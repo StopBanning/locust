@@ -165,3 +165,43 @@ fn a_tracker_choice_cannot_draft_for_a_menu_that_has_since_changed() {
     assert_eq!(rt.state.draft.text, "Mark \"Rollout\" as Done in the tracker, and say what that changes.");
     assert!(rt.state.status_change.is_none());
 }
+
+// StatusChip.tsx:19–45 and shell.css:8279–8304 keep the alternatives reachable from the thread.
+#[test]
+fn pressing_the_last_replys_status_reveals_the_whole_menu_above_the_composer() {
+    let mut s = State::default();
+    crate::scenes::thread_next_scene(&mut s);
+    let pane = s.ledger.as_mut().unwrap();
+    let items = vec![
+        ledger::Item::User("Review the tracker.\n\n".repeat(24)),
+        ledger::Item::Assistant { item_id: "tracker".into(), text: TABLE.into(), r#final: true },
+    ];
+    pane.items = items.clone();
+    pane.snapshot.items = items;
+    let mut rt = Runtime::with_text(s, crate::view, (1219.0, 600.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    for _ in 0..12 { rt.frame(0.033); }
+    rt.update(|_, tx| tx.scroll_to_bottom_instant("messages"));
+    rt.frame(0.033);
+    let rect = |rt: &Runtime<State>, key| rt.elements().into_iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}")).rect;
+    let composer_before = rect(&rt, "composer-box");
+    let (x, y) = rendered_status_point(&rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..24 { rt.frame(0.033); }
+
+    let [mx, my, mw, mh] = rect(&rt, "status-change");
+    let [vx, vy, vw, vh] = rect(&rt, "messages");
+    let composer = rect(&rt, "composer-box");
+    assert_eq!(composer, composer_before, "the menu uses the scroller's content, leaving the composer in place");
+    assert!(mx >= vx - 0.5 && mx + mw <= vx + vw + 0.5 && my >= vy - 0.5 && my + mh <= vy + vh + 0.5,
+        "all of the menu is in the visible thread: menu {:?}, viewport {:?}", [mx, my, mw, mh], [vx, vy, vw, vh]);
+    assert!(my + mh <= composer[1], "the menu stops above the composer");
+    let (x, y) = rt.find("status-change-green").expect("the bottom choice is reachable");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.033);
+    assert_eq!(rt.state.draft.text, "Mark \"Billing rename\" as Done in the tracker, and say what that changes.");
+}

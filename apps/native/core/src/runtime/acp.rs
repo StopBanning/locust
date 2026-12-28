@@ -388,7 +388,7 @@ impl Acp {
         self.admitted
     }
     pub fn confirm_exit(&mut self, timeout: Duration) -> bool {
-        let _guard = crate::invariants::lock(&self.reap_lock);
+        let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
         if self.reaped {
             return true;
@@ -431,7 +431,7 @@ impl Acp {
         let deadline = Instant::now() + budget;
         loop {
             {
-                let _guard = crate::invariants::lock(&self.reap_lock);
+                let _guard = crate::invariants::gate(&self.reap_lock);
                 if self.reaped {
                     return true;
                 }
@@ -931,7 +931,7 @@ impl Runtime for Acp {
 }
 impl Drop for Acp {
     fn drop(&mut self) {
-        let _guard = crate::invariants::lock(&self.reap_lock);
+        let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
         if !self.reaped {
             kill(self.child.id());

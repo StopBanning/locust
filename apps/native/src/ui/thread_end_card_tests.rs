@@ -153,6 +153,8 @@ fn the_three_icons_act_on_the_exact_current_file_and_not_an_old_turn() {
         assert_eq!([button.rect[2],button.rect[3]], [26.0,26.0]);
         press(&mut rt,&button);
     }
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view.as_ref().unwrap().0.path,"src/receipt.ts");
     assert_eq!(rt.state.file_view.as_ref().unwrap().1.as_deref(),Ok("the full saved file\n"));
     assert_eq!(board.text().map(|t| t.to_string()).as_deref(),Some("the full saved file\n"));
@@ -166,6 +168,8 @@ fn the_three_icons_act_on_the_exact_current_file_and_not_an_old_turn() {
         let old=row_button(&rt,label);
         rt.update(|s,_| s.ledger.as_mut().unwrap().items.retain(|i| !matches!(i,ledger::Item::Tool { summary,.. } if summary == "src/receipt.ts")));
         press(&mut rt,&old);
+        rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+        rt.frame(0.016);
         assert!(rt.state.file_view.is_none() && rt.state.handed_file_refusal.is_none() && board.text().is_none(),"{label} was stale");
     }
 }

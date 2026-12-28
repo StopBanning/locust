@@ -6,12 +6,12 @@
 use super::*;
 
 /// The family names a face's `name` table spells (UTF-16, as Windows/Unicode records keep them).
-fn names(face: &[u8], family: &str) -> bool {
+pub(super) fn names(face: &[u8], family: &str) -> bool {
     let utf16: Vec<u8> = family.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
     face.windows(utf16.len()).any(|w| w == utf16.as_slice())
 }
 
-fn u16_at(b: &[u8], at: usize) -> usize {
+pub(super) fn u16_at(b: &[u8], at: usize) -> usize {
     u16::from_be_bytes([b[at], b[at + 1]]) as usize
 }
 
@@ -29,7 +29,7 @@ fn weight_axis(face: &[u8]) -> Option<(f32, f32)> {
 }
 
 /// Bit 1 of `head.macStyle` (offset 44), set by an italic face.
-fn italic_bit(face: &[u8]) -> bool {
+pub(super) fn italic_bit(face: &[u8]) -> bool {
     let tables = u16_at(face, 4);
     let head = (0..tables).map(|i| 12 + i * 16).find(|&r| &face[r..r + 4] == b"head").expect("a head table");
     let at = u32::from_be_bytes([face[head + 8], face[head + 9], face[head + 10], face[head + 11]]) as usize;

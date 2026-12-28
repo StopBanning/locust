@@ -1,6 +1,6 @@
 //! Native ```` ```mermaid ```` diagrams: flowcharts, sequence, state, class and
 //! entity-relationship diagrams, gantt and pie charts, mindmaps, timelines, user journeys, git
-//! graphs, quadrant and XY charts, sankey, block, requirement and C4 diagrams, parsed and laid out
+//! graphs, quadrant and XY charts, sankey, block, packet, requirement and C4 diagrams, parsed and laid out
 //! in Rust and drawn with [`rune::Shape`]s and text, so they theme with the app and stay crisp at
 //! any scale. No JavaScript, web view or network.
 //!
@@ -75,6 +75,12 @@
 //! `space[:n]`, nested `block[:id[:n]] … end` groups, block arrows `id<["label"]>(right|left|up|down|x|y)`,
 //! edges with labels, and `style`/`classDef`/`class`. Blocks fill rows left to right and wrap.
 //!
+//! **Tree views** (`treeView-beta`): file and directory names (trailing slash for a directory),
+//! indentation or Unicode branch marks, aligned descriptions and highlight; default icon-free config only.
+//!
+//! **Packet diagrams** (`packet`, `packet-beta`): contiguous bit ranges or lengths, quoted labels,
+//! row splitting with the label repeated, title below. Default layout only; explicit diagram config is refused.
+//!
 //! **Requirement diagrams** (`requirementDiagram`): `requirement` (and the functional, interface,
 //! performance, physical and design-constraint kinds) and `element` blocks with their fields,
 //! `a - satisfies -> b` and `b <- copies - a` relationships of the seven kinds, `direction`, and
@@ -90,7 +96,7 @@
 //! **Leniency.** A statement that doesn't read is skipped and the rest still draws; a shape opener
 //! without its closer (`B[/items split view]`) is a plain rectangle holding the text as written;
 //! blocks left open close at the end. [`render`] returns `None`, so callers can show the source,
-//! only for a diagram type it doesn't know (kanban, packet, architecture, …), when nothing reads,
+//! only for a diagram type it doesn't know (architecture, treemap, …), when nothing reads,
 //! or past the size bounds (400 items, nesting 8 deep).
 //!
 //! **Streaming.** Each node, edge, participant, message and frame is its own element, keyed by
@@ -114,6 +120,7 @@ mod er;
 mod flowchart;
 mod flow_label;
 mod gantt;
+mod kanban;
 mod git;
 mod hover;
 mod ink;
@@ -121,6 +128,7 @@ mod journey;
 mod layered;
 mod layered_draw;
 mod mindmap;
+mod packet;
 mod parts;
 mod pie;
 mod quadrant;
@@ -133,7 +141,10 @@ mod sequence_draw;
 mod shape;
 mod state;
 mod steady;
+mod svg;
+pub use svg::{Picture,picture,MAX_SVG_CHARS};
 mod timeline;
+mod tree_view;
 mod xychart;
 
 use std::collections::HashMap;
@@ -318,6 +329,7 @@ pub(crate) enum Diagram {
     Class(class::ClassDiagram),
     Er(er::ErDiagram),
     Gantt(gantt::Gantt),
+    Kanban(kanban::Board),
     Pie(pie::Pie),
     Mindmap(mindmap::Mindmap),
     Timeline(timeline::Timeline),
@@ -327,6 +339,8 @@ pub(crate) enum Diagram {
     XyChart(xychart::XyChart),
     Sankey(sankey::Sankey),
     Block(block::BlockDiagram),
+    Packet(packet::Packet),
+    TreeView(tree_view::Tree),
     Requirement(requirement::Requirements),
     C4(c4::C4),
 }
@@ -354,8 +368,9 @@ pub fn may_draw(src: &str) -> bool {
 const KINDS: &[&str] = &[
     "graph", "flowchart", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDiagram", "classDiagram-v2", "erDiagram", "gantt", "pie",
     "mindmap", "timeline", "journey", "gitGraph", "gitGraph:", "quadrantChart", "xychart-beta", "xychart", "sankey-beta",
-    "sankey", "block-beta", "block", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
+    "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
+    "kanban",
 ];
 
 /// `src`'s front-matter title, and its lines with their indents, without comments, directives
@@ -420,7 +435,7 @@ pub(crate) fn parse(src: &str) -> Option<Parsed> {
 }
 
 fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Option<Parsed> {
-    let (fm_title, mut lines) = cleaned(src);
+    let (mut fm_title, mut lines) = cleaned(src);
     let (_, header) = lines.next()?;
     let (kind, rest) = header_parts(header);
     let (indents, body): (Vec<usize>, Vec<&str>) = lines.unzip();
@@ -431,6 +446,7 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "classDiagram" | "classDiagram-v2" => class::parse(rest, &body).map(|c| (c.title.clone(), Diagram::Class(c)))?,
         "erDiagram" => er::parse(rest, &body).map(|e| (e.title.clone(), Diagram::Er(e)))?,
         "gantt" => gantt::parse(rest, &body).map(|g| (g.title.clone(), Diagram::Gantt(g)))?,
+        "kanban" => kanban::parse(src, rest, &body, &indents, rejected).map(|k| (None, Diagram::Kanban(k)))?,
         "pie" => pie::parse(rest, &body).map(|p| (p.title.clone(), Diagram::Pie(p)))?,
         "mindmap" => mindmap::parse(&body, &indents).map(|m| (None, Diagram::Mindmap(m)))?,
         "timeline" => timeline::parse(rest, &body).map(|t| (t.title.clone(), Diagram::Timeline(t)))?,
@@ -440,6 +456,8 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "xychart-beta" | "xychart" => xychart::parse(rest, &body).map(|x| (x.title.clone(), Diagram::XyChart(x)))?,
         "sankey-beta" | "sankey" => sankey::parse(&body).map(|s| (None, Diagram::Sankey(s)))?,
         "block-beta" | "block" => block::parse(&body).map(|b| (None, Diagram::Block(b)))?,
+        "packet" | "packet-beta" => packet::parse(src, rest, &body, fm_title.take(), rejected).map(|p| (None, Diagram::Packet(p)))?,
+        "treeView-beta" => {let _ = fm_title.take(); tree_view::parse(src, rest, &body, &indents, rejected).map(|t| (None, Diagram::TreeView(t)))?},
         "requirementDiagram" => requirement::parse(&body).map(|r| (None, Diagram::Requirement(r)))?,
         "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body).map(|c| (c.title.clone(), Diagram::C4(c)))?,
         _ => return None,
@@ -456,6 +474,7 @@ pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color
         Diagram::Class(c) => class::draw(c, paint, hover),
         Diagram::Er(e) => er::draw(e, paint, hover),
         Diagram::Gantt(g) => gantt::draw(g, paint),
+        Diagram::Kanban(k) => kanban::draw(k, paint),
         Diagram::Pie(p) => pie::draw(p, paint),
         Diagram::Mindmap(m) => mindmap::draw(m, paint),
         Diagram::Timeline(t) => timeline::draw(t, paint),
@@ -465,6 +484,8 @@ pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color
         Diagram::XyChart(x) => xychart::draw(x, paint),
         Diagram::Sankey(s) => sankey::draw(s, paint),
         Diagram::Block(b) => block::draw(b, paint),
+        Diagram::Packet(p) => packet::draw(p, paint),
+        Diagram::TreeView(t) => tree_view::draw(t, paint),
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
     }?;

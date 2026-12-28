@@ -997,6 +997,10 @@ impl RunAlways {
     }
 }
 
+/// Ended turns remembered so a late question from one is refused. One entry a turn for as long as the engine runs, so
+/// the oldest go first. A question from a turn older than all of these would be asked on a card, never allowed.
+const ENDED_KEPT: usize = 2_000;
+
 /// In-process approval channel: raise a card, wait for decide(), release on turn end.
 pub struct Channel {
     inner: Mutex<Inner>,
@@ -1627,6 +1631,11 @@ impl Channel {
     pub fn release(&self, mission_id: &str) {
         let mut guard = crate::invariants::lock(&self.inner);
         guard.ended.insert(mission_id.to_owned(), Instant::now());
+        if guard.ended.len() > ENDED_KEPT
+            && let Some(oldest) = guard.ended.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone())
+        {
+            guard.ended.remove(&oldest);
+        }
         guard.always.release(mission_id);
         guard.teammates.remove(mission_id);
         guard.declined.retain(|_, (mission, _)| mission != mission_id);
@@ -2085,6 +2094,21 @@ fn decide_by_saved_rules(
             crate::approval_rules::RuleVerdict::Ask { why } => Ruled::Ask(why),
         },
     )
+}
+
+/// The exact saved-rule sentence for a card (App.tsx:4117–4123). The caller
+/// supplies the owner from its mission roster. This only previews a rule:
+/// the held request and the actual authority are rechecked when saving.
+pub fn rule_title(card: &Request, teammate_id: Option<String>, name: Option<&str>, effect: crate::approval_rules::RuleEffect) -> Option<String> {
+    use crate::approval_rules::{ApprovalRule, RuleContext, rule_candidate_of, rule_sentence, ruled_action_of};
+    let candidate = rule_candidate_of(&ruled_action_of(request_view(card)), &RuleContext {
+        teammate_id, folder: card.cwd.clone(),
+    })?;
+    Some(rule_sentence(&ApprovalRule {
+        rule_id: String::new(), effect, kind: candidate.kind, pattern: candidate.pattern,
+        teammate_id: candidate.teammate_id, folder: candidate.folder, created_at: String::new(),
+        uses: None, last_used_at: None,
+    }, name))
 }
 
 /// Whether “Yes, and don't ask again” may save a rule for this card.

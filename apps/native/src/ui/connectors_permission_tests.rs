@@ -24,6 +24,8 @@ fn fixture(dark: bool, smoothing: FontSmoothing, width: f32, on: bool) -> Runtim
     fonts.set_font_smoothing(smoothing);
     let mut rt = Runtime::with_text(s, view, (width, 1800.0), Env::new(dark, 1.0), fonts);
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     rt
 }
 
@@ -114,7 +116,7 @@ fn the_connectors_pane_names_each_state_and_draws_the_switch_before_health() {
                 assert_eq!(control.label.as_deref(), Some(label));
                 assert!(control.focusable && !control.inert);
                 let l = Look::new(dark);
-                assert_eq!(control.fill, l.c(if on { "switch-on" } else { "switch-off" }));
+                assert_eq!(crate::look::controls::switch_track_is_on(&rt.elements(), &control, &l), on);
                 near(control.rect[2], px("\n.lc-switch {", "width:"));
                 near(control.rect[3], px("\n.lc-switch {", "height:"));
                 let row = element(&rt, "settings-ask-connectors-row");
@@ -125,8 +127,9 @@ fn the_connectors_pane_names_each_state_and_draws_the_switch_before_health() {
                 near(fold.rect[1] - lede.rect[1] - lede.rect[3],
                     10.0);
                 assert!(fold.rect[3] >= type_::BODY.line_height);
-                near(row.rect[1] - fold.rect[1] - fold.rect[3],
-                    px(".lc-settings__pane .lc-settingcard {", "margin-top:"));
+                // Job232 fixes the reference's 4pt inter-block margin
+                // when these two elements appear to touch.
+                near(row.rect[1] - fold.rect[1] - fold.rect[3],l.t.px("space-4"));
                 near(health.rect[1] - row.rect[1] - row.rect[3], l.t.px("space-6"));
                 near(element(&rt, "connector-empty-note").rect[1] - health.rect[1], type_::LABEL.size);
                 near(row.rect[3], px("\n.lc-settingrow {", "min-height:"));
@@ -210,4 +213,23 @@ fn a_stale_connector_permission_press_never_writes_the_next_pane_or_store_or_val
         assert!(!locust_core::workspace_settings::load(&other).unwrap().ask_connectors, "{stale}");
         assert_eq!(rt.state.settings_panel.settings.ask_connectors, stale == 2);
     }
+}
+
+#[test]
+fn the_middle_connector_disclosure_keeps_its_muted_ink_when_hovered() {
+    let rule = CSS.rsplit_once(".lc-settings__pane .lc-settings__more > summary {").unwrap().1
+        .split_once('}').unwrap().0;
+    assert!(rule.contains("color: var(--lc-text-muted);"));
+    let mut rt = fixture(true, FontSmoothing::Off, 1120.0, false);
+    let (x, y) = rt.find(FOLD).unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..12 { rt.frame(0.05); }
+    let [x, y, w, h] = element(&rt, "settings-connectors-more-label").rect;
+    let muted = Look::new(true).c("text-muted");
+    assert!(rt.instances.iter().any(|i| {
+        let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+        i.params[1] == rune::render::KIND_GLYPH && (x..x+w).contains(&cx)
+            && (y..y+h).contains(&cy)
+            && [muted.premul(1.0), muted.premul_srgb(1.0)].contains(&i.fill)
+    }));
 }

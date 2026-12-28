@@ -136,6 +136,12 @@ fn turn_sets_itself_up(runtime: &str, command: &std::process::Command) -> bool {
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod hooks {
     use super::*;
+    /// The two independent receipts awaited by the mounted relay witness.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn relay_owner_receipt(store: &Store, teammate: &str) -> Option<String> {
+        crate::people::hub_of(store, teammate).filter(|id|
+            crate::people::owner_of(store, id).as_deref() == Some(teammate))
+    }
     pub static LOCK: Mutex<()> = Mutex::new(());
     pub static STATE: Mutex<(Option<Store>, Option<(PathBuf, Vec<String>)>)> =
         Mutex::new((None, None));
@@ -156,8 +162,13 @@ pub mod hooks {
     #[cfg(test)]
     pub(crate) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Held by the account admission witness after environment selection, before a run is registered.
+    pub static ON_ACCOUNT_START: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Held after registration and durable ownership, before launching a
+    /// fixture runtime: the pending outside Send now has its exact address.
+    pub static ON_REGISTERED_START: Mutex<Option<Box<dyn FnOnce(&str) + std::marker::Send>>> = Mutex::new(None);
+    /// Test-only cut between the running list and named account registration release.
     #[cfg(test)]
-    pub(crate) static ON_ACCOUNT_START: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    pub(super) static BEFORE_ACCOUNT_RELEASE: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -200,8 +211,10 @@ pub mod hooks {
         #[cfg(test)]
         {
             *crate::invariants::lock(&AFTER_COMMAND) = None;
-            *crate::invariants::lock(&ON_ACCOUNT_START) = None;
+            *crate::invariants::lock(&BEFORE_ACCOUNT_RELEASE) = None;
         }
+        *crate::invariants::lock(&ON_ACCOUNT_START) = None;
+        *crate::invariants::lock(&ON_REGISTERED_START) = None;
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
         *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -233,6 +246,8 @@ pub mod hooks {
             *crate::invariants::lock(&READINESS) = None;
             *crate::invariants::lock(&ON_AFTER_DISK) = None;
             *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
+            *crate::invariants::lock(&ON_ACCOUNT_START) = None;
+            *crate::invariants::lock(&ON_REGISTERED_START) = None;
         }
     }
     /// An empty saved-rules store for a test that asks for approval and expects a card. It holds LOCK as `install` does,
@@ -412,17 +427,8 @@ fn command_for_turn(
         "kilo" => {
             let store = store()
                 .ok_or_else(|| io::Error::other("Native data folder could not be determined"))?;
-            // A run that is no conversation's turn (a panel's) has a Kilo folder of its own, as Electron gives it one in
-            // the temp folder.
-            let own;
-            let home = match kilo_home {
-                Some(home) => home,
-                None => {
-                    own = std::env::temp_dir().join(format!("locust-kilo-{}", new_id()));
-                    std::fs::create_dir_all(&own)?;
-                    &own
-                }
-            };
+            let home = kilo_home
+                .ok_or_else(|| io::Error::other("Kilo run requires an isolated home folder"))?;
             crate::runtime::kilo::command(folder, &store, home)
         }
         _ => crate::runtime::codex::command(),
@@ -603,7 +609,8 @@ pub fn parse_roster(text: &str) -> Result<Vec<Teammate>, String> {
                 IN_LOCUST.to_string(),
                 None,
             ),
-            None => (None, None, IN_LOCUST.to_string(), None),
+            // No agent chosen yet, as every ready-made teammate starts: its turn names the one it runs on.
+            None => (None, None, String::new(), None),
         };
         out.push(Teammate {
             id: id.into(),
@@ -752,7 +759,68 @@ fn workspace_folder(electron: &Path) -> Option<PathBuf> {
 /// Opens a folder in the native app (Home's Choose folder, a project named in a message): its own `workspace.json`,
 /// in Electron's shape. Electron's is never written.
 pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
-    store.save_json("workspace.json", &crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy()))
+    let mut gate = crate::shared_write::lock(store, "workspace.json")?;
+    write_open_folder(store,path,&mut gate).map(|_|())
+}
+/// The workspace JSON keeps Electron's exact shape. Its existing native
+/// shared lock file carries the revision of the chooser, under that lock.
+/// An atomic rewrite with identical path bytes is still a different choice.
+#[derive(Clone,PartialEq,Eq)]
+pub struct OpenFolderReceipt {
+    bytes:Vec<u8>,
+    revision:Option<String>,
+}
+fn write_open_folder(store:&Store,path:&Path,gate:&mut std::fs::File)->Result<OpenFolderReceipt,String>{
+    use std::io::{Seek,SeekFrom,Write};
+    let revision=uuid_v4().map_err(|e|e.to_string())?;
+    // Change the revision before changing the path. If its write fails,
+    // nothing moves; a failed path write invalidates old receipts safely.
+    gate.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    gate.write_all(revision.as_bytes()).map_err(|e|e.to_string())?;
+    gate.set_len(revision.len() as u64).map_err(|e|e.to_string())?;
+    gate.sync_all().map_err(|e|e.to_string())?;
+    let value=crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy());
+    store.save_json("workspace.json",&value)?;
+    Ok(OpenFolderReceipt{bytes:value.to_string().into_bytes(),revision:Some(revision)})
+}
+fn read_open_folder_receipt(store:&Store,gate:&mut std::fs::File)->Result<Option<OpenFolderReceipt>,String>{
+    use std::io::{Read,Seek,SeekFrom};
+    gate.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    let mut revision=String::new();
+    gate.take(64).read_to_string(&mut revision).map_err(|e|e.to_string())?;
+    // An empty file comes from a Native version before the revision. A
+    // damaged revision is not permission to treat an older choice as new.
+    let revision=if revision.is_empty(){None}else{
+        if revision.len()!=36 || !revision.bytes().enumerate().all(|(i,b)|
+            if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()}){
+            return Err("The folder choice could not be read.".into());
+        }
+        Some(revision)
+    };
+    let path=store.check(&store.root().join("workspace.json")).map_err(|e|e.to_string())?;
+    let file=match std::fs::File::open(path) {
+        Ok(file)=>file,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound && revision.is_none()=>return Ok(None),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Err("The remembered folder could not be read.".into()),
+        Err(e)=>return Err(e.to_string()),
+    };
+    let mut bytes=Vec::new();
+    file.take(64*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>64*1024 {return Err("The remembered folder could not be read.".into());}
+    Ok(Some(OpenFolderReceipt {bytes,revision}))
+}
+/// A named project's admission may outlive a different folder choice.
+/// Called from the named-folder worker, never from a draw.
+pub fn open_folder_receipt(store: &Store)->Result<Option<OpenFolderReceipt>,String>{
+    let mut gate=crate::shared_write::lock(store,"workspace.json")?;
+    read_open_folder_receipt(store,&mut gate)
+}
+/// Compare and write under the same mutation gate as the ordinary chooser,
+/// and return our own exact installed choice before releasing that gate.
+pub fn set_open_folder_if_receipt(store:&Store,before:&Option<OpenFolderReceipt>,path:&Path)->Result<Option<OpenFolderReceipt>,String>{
+    let mut gate=crate::shared_write::lock(store,"workspace.json")?;
+    if read_open_folder_receipt(store,&mut gate)?!=*before {return Ok(None);}
+    write_open_folder(store,path,&mut gate).map(Some)
 }
 
 /// Where a turn of this teammate runs, and the project it belongs to when that is the teammate's own copy: a teammate
@@ -1123,7 +1191,7 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     let mut incomplete = HashSet::new();
     let mut cut_tail_only = HashSet::new();
     // A folder not there is empty; one there that cannot be listed is said, not taken for empty.
-    let (theirs, mut ours) = if first {
+    let (theirs, ours) = if first {
         let dirs: Vec<&Path> = [electron.as_deref(), native_dir.as_deref()].into_iter().flatten().collect();
         let mut lists = crate::history_cache::global().read_first_tracked(&dirs, limit).0.into_iter();
         let mut next = || match lists.next()? {
@@ -1152,8 +1220,14 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
         (electron.as_ref().and_then(|d| read(d)), native_dir.as_ref().and_then(|d| read(d)))
     };
     // A run whose answer belongs to an Electron panel (a commit message, a walkthrough) is never a conversation.
-    let panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
-    let theirs = theirs.map(|t| t.into_iter().filter(|s| !panel_runs.contains(&s.mission_id)).collect::<Vec<_>>());
+    let mut panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
+    if let Some(store) = store() {
+        panel_runs.extend(crate::panel_runs::PanelRuns::of_electron(store.root()).ids());
+    }
+    let visible = |s: &ledger::Summary| !panel_runs.contains(&s.mission_id)
+        && !crate::panel_runs::is_hidden(s.started_by_kind.as_deref());
+    let theirs = theirs.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
+    let mut ours = ours.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
     // A native folder not made yet is simply empty; only the native engine reads that as "nothing to show".
     if ours.is_none() && native_engine && native_dir.as_ref().is_some_and(|d| !d.exists()) {
         ours = Some(Vec::new());
@@ -1310,6 +1384,7 @@ pub(crate) fn choose_auto_compact(
 }
 
 pub struct Prior {
+    pub cloud: bool,
     pub runtime: String,
     pub account: Option<String>,
     /// Its newest turn is still running (written to within the last 15 minutes, no terminal record).
@@ -1574,6 +1649,7 @@ pub fn prior_from_records(records: &[Value], fresh: bool) -> Result<Prior, Strin
             .collect::<Vec<_>>()
     });
     Ok(Prior {
+        cloud: meta["cloudComputer"] == true,
         runtime,
         account,
         running: transcript.running && fresh,
@@ -1679,6 +1755,20 @@ pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
     )
 }
 
+/// Keep this descriptor until the selected account's actual process is over.
+/// Shared by the engine, window panel runs, and detached-start preparation.
+pub(crate) fn account_use_lease(
+    store: &Store,
+    runtime: &str,
+    account: Option<&str>,
+) -> Result<Option<crate::agent_accounts::Lease>, String> {
+    if account.is_none() { return Ok(None); }
+    if crate::agent_accounts::Agent::parse(runtime).is_none() {
+        return Err(crate::agent_accounts::NOT_SUPPORTED.into());
+    }
+    accounts_for(store).lease_for_launch(runtime, account)
+}
+
 pub fn account_launch_env(
     store: &Store,
     runtime: &str,
@@ -1693,14 +1783,29 @@ pub fn account_launch_env(
     accounts_for(store).launch_env(runtime, Some(account))
 }
 
+// Protected by the same RUNNING lock whenever a flag is inserted or removed.
+// Aliases of a cloud mission share the exact flag, so shutdown must not stop
+// either its mission id or its conversation anchor.
+static CLOUD_RUN_FLAGS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
 struct Registered(Vec<String>, Option<String>, Option<(String, String)>);
 impl Drop for Registered {
     fn drop(&mut self) {
         with_running(|m| {
-            self.0.iter().for_each(|k| drop(m.remove(k)));
+            let mut cloud = crate::invariants::lock(&CLOUD_RUN_FLAGS);
+            self.0.iter().for_each(|k| {
+                if let Some(flag) = m.remove(k) {
+                    if let Some(cloud) = cloud.as_mut() { cloud.remove(&(Arc::as_ptr(&flag) as usize)); }
+                }
+            });
             if let Some((_, mission)) = &self.2 { live_handoff::unregistered(mission); }
         });
         if let Some(id) = &self.1 {
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::BEFORE_ACCOUNT_RELEASE).take();
+                if let Some(hook) = hook { hook(); }
+            }
             with_running_accounts(|m| drop(m.remove(id)));
         }
         if let Some((teammate_id, mission_id)) = &self.2 {
@@ -1714,6 +1819,70 @@ impl Drop for Registered {
             }
         }
     }
+}
+
+/// Reserve the ordinary native slot: both transports compete for the same
+/// mission/anchor and pool, before a cloud computer is prepared.
+#[allow(clippy::too_many_arguments)]
+fn register_turn(id: &str, anchor: &str, teammate: &Teammate, folder: &Path,
+    runtime_name: &str, effective_account: Option<&str>, side_slot: Option<&str>,
+    compare_slot: Option<&str>, flag: &Arc<AtomicBool>, handoff: Option<&live_handoff::Reservation>, cloud: bool) -> Result<Registered, String> {
+    with_running(|m| {
+        // Shutdown sets CLOSING before taking this same run-register
+        // lock to capture its stop/checkpoint set. A slow admission may
+        // not register a new turn behind that final receipt.
+        if CLOSING.load(Ordering::SeqCst){return Err(SHUTTING_DOWN.into());}
+        if let Some(slot) = side_slot {
+            if m.contains_key(slot) {
+                return Err("A side question is already running in this conversation.".to_owned());
+            }
+        } else if let Some(slot) = compare_slot {
+            if m.contains_key(slot) {
+                return Err("A turn is already running in this conversation.".to_owned());
+            }
+        } else if m.contains_key(anchor) || live_handoff::blocks(anchor, handoff) {
+            return Err("A turn is already running in this conversation.".to_owned());
+        }
+        if live_turns(m) >= MAX_LIVE_TURNS {
+            return Err(too_many_live());
+        }
+        let mut keys = Vec::new();
+        let register_teammate = side_slot.is_none() && compare_slot.is_none();
+        if let Some(slot) = side_slot {
+            m.insert(slot.to_owned(), flag.clone());
+            keys.push(slot.to_owned());
+        } else if let Some(slot) = compare_slot {
+            m.insert(slot.to_owned(), flag.clone());
+            keys.push(slot.to_owned());
+        } else {
+            m.insert(anchor.to_owned(), flag.clone());
+            keys.push(anchor.to_owned());
+        }
+        m.insert(id.to_owned(), flag.clone());
+        keys.push(id.to_owned());
+        let account_key = if let (Some(agent), Some(acc)) = (
+            crate::agent_accounts::Agent::parse(runtime_name),
+            effective_account,
+        ) {
+            with_running_accounts(|am| am.insert(id.to_owned(), (agent, acc.to_owned())));
+            Some(id.to_owned())
+        } else {
+            None
+        };
+        let teammate_key = if register_teammate {
+            live_handoff::registered(id, anchor);
+            crate::invariants::lock(&ACTIVE_TEAMMATES).push((
+                teammate.id.clone(),
+                id.to_owned(),
+                folder.to_path_buf(),
+            ));
+            Some((teammate.id.clone(), id.to_owned()))
+        } else {
+            None
+        };
+        if cloud { crate::invariants::lock(&CLOUD_RUN_FLAGS).get_or_insert_with(HashSet::new).insert(Arc::as_ptr(flag) as usize); }
+        Ok(Registered(keys, account_key, teammate_key))
+    })
 }
 
 /// Every turn (and conversation anchor) this process is running now.
@@ -1760,8 +1929,45 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// Starts doing admission work before their run has an address. This is
+/// distinct from the account gate (which cloud starts do not enter).
+/// Update and read it under RUNNING's lock so a quit look cannot see a gap
+/// between the pending start and the admitted turn.
+static STARTING_TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct StartingTurn;
+impl StartingTurn {
+    fn begin()->Result<Self,String>{
+        with_running(|_|{
+            if CLOSING.load(Ordering::SeqCst){return Err(SHUTTING_DOWN.into());}
+            STARTING_TURNS.fetch_add(1,Ordering::SeqCst);
+            Ok(Self)
+        })
+    }
+}
+impl Drop for StartingTurn{
+    fn drop(&mut self){with_running(|_|{STARTING_TURNS.fetch_sub(1,Ordering::SeqCst);});}
+}
+pub const QUIT_ADMISSION_UNKNOWN:&str="Locust could not check whether every teammate is still working.";
+pub(crate) fn running_for_quit()->Result<Vec<String>,String>{
+    with_running(|m|{
+        // A named registered turn is already enough to ask. But a missing
+        // run address while another process's Send is in admission is not
+        // a known idle answer.
+        if m.is_empty() && STARTING_TURNS.load(Ordering::SeqCst)>0{
+            return Err(QUIT_ADMISSION_UNKNOWN.into());
+        }
+        Ok(m.keys().cloned().collect())
+    })
+}
+
 pub fn running_ids() -> Vec<String> {
     with_running(|m| m.keys().cloned().collect())
+}
+
+/// The same run-register look names the stop aliases and each turn itself.
+/// Browser history's liveMissionIds is the latter, never its old anchor.
+pub(crate) fn running_with_live_mission_ids() -> (Vec<String>, Vec<String>) {
+    with_running(|m| (m.keys().cloned().collect(), running_turn_ids(m)))
 }
 
 /// The folder Locust has open: Electron's last workspace, read only.
@@ -1777,13 +1983,24 @@ pub fn owns(conversation: &str) -> bool {
 /// What a press of Stop means for a run that may not have a name yet (Electron's `stopPress`).
 pub use crate::stop_press::{StopPress, StoppableRun, is_stoppable, stop_press};
 
+fn request_stop(flag: Arc<AtomicBool>) -> String {
+    flag.store(true, Ordering::Relaxed);
+    "Stop requested".to_string()
+}
 pub fn stop(conversation: &str) -> Result<String, String> {
-    with_running(|m| m.get(conversation).cloned())
-        .map(|flag| {
-            flag.store(true, Ordering::Relaxed);
-            "Stop requested".to_string()
-        })
+    with_running(|m| m.get(conversation).cloned()).map(request_stop)
         .ok_or_else(|| "This window did not start that turn, so it will not stop it.".to_string())
+}
+
+pub const STOP_MISSION_NOT_ACTIVE: &str = "That mission is no longer active.";
+
+/// Browser cancel names an exact run, not an anchor. Check and take its flag
+/// together: an older run's mission id may be a NEW run's conversation key.
+pub fn stop_mission(mission: &str) -> Result<String, String> {
+    with_running(|m| {
+        running_turn_ids(m).iter().any(|id| id == mission)
+            .then(|| m.get(mission).cloned()).flatten()
+    }).map(request_stop).ok_or_else(|| STOP_MISSION_NOT_ACTIVE.into())
 }
 
 static SHUTDOWN: std::sync::LazyLock<Mutex<Arc<crate::quit_receipt::QuitReceipt>>> =
@@ -1836,12 +2053,21 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
         // Dispose probes only in the process that owns them; admission closes
         // before the worker waits on any turn or transport.
         CLOSING.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        crate::cloud_service::close_owner();
         crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
         // codex-mission.ts dispose names the turns before asking them to stop,
         // since each leaves the running list as it settles.
         let cut_short = with_running(|m| {
-            m.values().for_each(|f| f.store(true, Ordering::Relaxed));
-            running_turn_ids(m)
+            let cloud = crate::invariants::lock(&CLOUD_RUN_FLAGS);
+            let mut local = HashMap::new();
+            for (key, flag) in m.iter() {
+                if !cloud.as_ref().is_some_and(|cloud| cloud.contains(&(Arc::as_ptr(flag) as usize))) {
+                    flag.store(true, Ordering::Relaxed);
+                    local.insert(key.clone(), flag.clone());
+                }
+            }
+            running_turn_ids(&local)
         });
         move || {
             // No login is owned by the window in split mode. Cancel the
@@ -2186,6 +2412,29 @@ fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String
 }
 
 fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool) -> Result<RouteSwitch, String> {
+    let earlier = earlier_turns(&prior.metadata);
+    route_switch_from_earlier(store, tip, prior, reply, left_out_by_you, source_folder, write, &earlier)
+}
+
+/// The browser has already read a whole, checked chain from its own
+/// profile. Compose the same preview as Send without consulting a second
+/// process's current folder or writing any attachments/checkpoints.
+pub(crate) fn desk_handoff_preview(store:&Store,tip:&str,prior:TurnRecords,runtime:&str,reply:&str,leave:&[String],earlier:&[crate::carry_on::EarlierTurn])->Value {
+    let from=prior.metadata["runtime"].as_str().unwrap_or_default().to_owned();
+    if from==runtime{return json!({"kind":"same"});}
+    match route_switch_from_earlier(store,tip,prior,Some(reply),leave,None,false,earlier){
+        Ok(sw)=>{
+            let mut out=json!({"kind":"switch","fromRuntime":from,"kept":sw.kept,"omitted":sw.omitted,
+                "unsettledCount":sw.checkpoint["unsettledActions"].as_array().map_or(0,Vec::len),
+                "taskByFile":sw.task_by_file,"taskClipped":sw.task_clipped});
+            if let Some(leave)=sw.link.get("leftOutByYou"){out["leftOutByYou"]=leave.clone();}
+            out
+        }
+        Err(message)=>json!({"kind":"refused","message":message}),
+    }
+}
+
+fn route_switch_from_earlier(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool, earlier:&[crate::carry_on::EarlierTurn]) -> Result<RouteSwitch, String> {
     let epoch = prior.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&prior.metadata, &prior.events, prior.incomplete, "route-switch", epoch, &crate::ledger_write::now());
     if checkpoint["resumeSafety"] == "unsafe" {
@@ -2210,7 +2459,7 @@ fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option
         &checkpoint,
         crate::carry_on::display_name(from),
         reply,
-        &earlier_turns(&prior.metadata),
+        earlier,
         crate::carry_on::how_turn_ended(&prior.events),
         left_out_by_you,
         task_file.as_deref(),
@@ -2254,8 +2503,20 @@ pub fn handoff_preview(conversation: &str, runtime: &str, reply: &str, left_out_
     }
 }
 
+/// Turns remembered as carried on; the oldest go first (carry-on.ts:92, 98).
+const CARRIED_REMEMBERED: usize = 500;
 /// Turns already carried on, so a second press while the first is starting is refused rather than run twice.
 static CARRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn remember_carried(mission: &str) {
+    let mut carried = crate::invariants::lock(&CARRIED);
+    carried.retain(|m| m != mission);
+    carried.push(mission.to_owned());
+    if carried.len() > CARRIED_REMEMBERED {
+        let drop_n = carried.len() - CARRIED_REMEMBERED;
+        carried.drain(..drop_n);
+    }
+}
 
 /// Turns that have left `RUNNING` and whose ending has not yet said whether it carries them on (main/index.ts run-end:
 /// 'carry on' before 'attention', 0.774), so the window tells of none of them too early.
@@ -2273,6 +2534,16 @@ impl Drop for Unsaid {
     fn drop(&mut self) {
         crate::invariants::lock(&UNSAID).retain(|m| m != &self.0);
     }
+}
+
+/// index.ts:2733–2747: carry on is decided before attention and
+/// before the linked chats see the ending. Keep this ordering together
+/// with the gate that owns the exact ended mission.
+fn settle_end_before_chat(unsaid: Unsaid, carry: impl FnOnce()) {
+    let mission = unsaid.0.clone();
+    carry();
+    drop(unsaid);
+    crate::chat_host::on_run_ended(&mission);
 }
 
 /// main/index.ts's 'attention' step, after 'carry on': whether the window may tell of a turn that has left
@@ -2367,7 +2638,7 @@ pub fn carry_with(
     if let Some(was) = crate::door_tools::conversation_folder(&prior.metadata["startedBy"]) {
         folder = Some(crate::door::check_folder(&store, &was).map_err(|why| format!("This conversation worked in {was}: {why}"))?);
     }
-    crate::invariants::lock(&CARRIED).push(mission.to_owned());
+    remember_carried(mission);
     let Some(decision) = decision else {
         let started = resume_from_checkpoint(&store, mission, &prior, teammate, folder.clone(), &mode, model);
         if started.is_err() {
@@ -2489,6 +2760,157 @@ fn resume_from_checkpoint(
         .map_err(|why| format!("The mission could not be resumed. {why}"))
 }
 
+/// A browser Resume has an explicit route, source and the host's chosen
+/// project. The owner rechecks the source; a wire client cannot make the
+/// ordinary carry API stand in for this operation.
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+pub struct ResumeRequest{
+    pub mission:String,pub runtime:String,pub mode:String,
+    pub model:Option<String>,pub effort:Option<String>,pub account:Option<String>,
+    pub folder:PathBuf,
+}
+struct ResumePrepared{anchor:String,mission:String,link:Value,omitted:Vec<String>}
+static RESUMING:Mutex<Vec<(PathBuf,String)>>=Mutex::new(Vec::new());
+struct ResumeClaim((PathBuf,String));
+impl Drop for ResumeClaim{
+    fn drop(&mut self){crate::invariants::lock(&RESUMING).retain(|m|m!=&self.0);}
+}
+pub const RESUME_UNKNOWN: &str = "Resume not confirmed. Check the conversation before trying again.";
+const RESUME_ADMISSION: &str = "host.resume_admission";
+/// What the claim says in the record. An exported conversation prints it, so it is a sentence.
+const RESUME_ASKED: &str = "A resume of this run was asked for.";
+const RESUME_REFUSED: &str = "That resume was refused, so nothing was started.";
+
+pub fn resume_answer_unknown(why: &str) -> bool {
+    why == RESUME_UNKNOWN || crate::desk_actions::unknown(why)
+}
+
+pub fn resume_recorded(request:ResumeRequest)->Result<Value,String>{
+    resume_request(request, false)
+}
+/// The desktop card can request its composer's mode, including Auto, via the
+/// ordinary Send policy. Browser Resume remains unable to request Auto.
+pub fn resume_window(request:ResumeRequest)->Result<Value,String>{
+    resume_request(request, true)
+}
+fn resume_request(request:ResumeRequest, desktop:bool)->Result<Value,String>{
+    let store=store().ok_or("Native data folder could not be determined.")?;
+    resume_recorded_from(&store,request,desktop,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared),false))
+}
+#[cfg(test)]
+fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)->bool,
+    start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
+    resume_recorded_from(store,request,false,active,start)
+}
+fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&dyn Fn(&str)->bool,
+    start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
+    let error=|code:&str,message:&str|json!({"ok":false,"error":{"code":code,"message":message}});
+    let refused=|message:&str|error("HANDOFF_REFUSED",message);
+    if !ledger::safe_id(&request.mission){return Ok(error("RUN_NOT_ACTIVE","That mission id is not one this app wrote."));}
+    let mission=&request.mission;
+    let mode=requested_mode(Some(&request.mode));
+    if mode==Mode::Auto && !desktop{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
+    // A source may have been removed or carried elsewhere since the
+    // browser showed it. Reuse the existing local conversation authority.
+    if !desktop {
+        if let Err(why)=crate::desk_actions::desk_queue_destination(store,&request.folder,mission){return Ok(refused(&why));}
+    }
+    let anchor=crate::desk_actions::conversation_root(store,mission)?;
+    if active(mission)||active(&anchor){return Ok(refused("That mission is still running, so there is nothing to resume."));}
+    if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str()){
+        return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
+    }
+    let _claim={
+        let key=(store.root().to_owned(),mission.clone());
+        let mut claims=crate::invariants::lock(&RESUMING);
+        if claims.contains(&key){return Ok(refused("That mission is already being resumed."));}
+        claims.push(key.clone());ResumeClaim(key)
+    };
+    if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str())||active(&anchor)||active(mission){
+        return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
+    }
+    // Even an in-process owner in a second Locust must see the same
+    // admission note. Native's normal shared engine holds engine.lock, but
+    // tooling can open the profile without it. Serialize just check/write.
+    let ledger_dir=store.ledger_dir().map_err(|_|"The mission could not be reconciled, so nothing was resumed.")?;
+    let disk_claim=match crate::shared_write::try_lock_at(store,&ledger_dir,&format!("resume-{mission}")){
+        Ok(lock)=>lock,Err(why)=>return Ok(refused(&why)),
+    };
+    let (path,record)=match crate::desk_actions::recorded_ledger(store,mission){
+        Ok(r)=>r,Err(_)=>return Ok(refused("That mission could not be read back from the local ledger, so there is nothing to continue from.")),
+    };
+    // Electron's data folder is read-only. A typed service must be able
+    // to vouch for the checkpoint it names in its response.
+    if !store.ledger_dir().is_ok_and(|d|path.starts_with(d)){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    // A prior launch that did not have a definite answer is never repeated,
+    // even on reconnect or from another window. A known refusal can be retried.
+    let previous=record.records.iter().rev().filter_map(|r|r.get("event")).find(|event|event["payload"]["code"]==RESUME_ADMISSION);
+    if previous.is_some_and(|event|event["payload"]["message"]!=RESUME_REFUSED) {return Err(RESUME_UNKNOWN.into());}
+    if desktop && !matches!(ledger::read_transcript(&path).recovery, Some(crate::recovery::Offer::Resume{..})) {
+        return Ok(refused("This mission cannot be resumed from here."));
+    }
+    let metadata=record.records.first().and_then(|r|r.get("metadata")).ok_or("The mission could not be reconciled, so nothing was resumed.")?;
+    let route=recorded_turn_route(metadata).ok_or("The conversation's route could not be read.")?;
+    let switching=route.runtime!=request.runtime||route.account!=request.account;
+    let epoch=record.records.iter().filter_map(|r|r["checkpoint"]["epoch"].as_u64()).max().unwrap_or(0)+1;
+    let events=record.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+    let reason=if switching{"route-switch"}else{"manual"};
+    let checkpoint=crate::carry_on::reconcile(metadata,&events,false,reason,epoch,&crate::ledger_write::now());
+    if checkpoint["resumeSafety"]=="unsafe"{
+        return Ok(refused(&format!("This mission cannot be resumed: {}",checkpoint["safetyReason"].as_str().unwrap_or_default())));
+    }
+    let owners=crate::people::presentation_owners(store)?.0;
+    let mut teammate=match owners.get(mission){
+        Some(id)=>roster_in(store)?.into_iter().find(|t|t.id==*id).ok_or("That teammate is no longer in the team.")?,
+        None=>nobody(None,None),
+    };
+    let workspace=metadata["workspaceId"].as_str().filter(|s|!s.is_empty()&&*s!="native");
+    if !desktop && workspace.is_none(){return Ok(refused("The conversation's folder could not be read."));}
+    // Desktop uses the ordinary recorded-folder resolver; no new folder is
+    // invented when a conversation belongs to a different workspace.
+    let named=(!request.folder.as_os_str().is_empty()).then_some(request.folder.clone());
+    let folder=match run_folder_choice(store,store.electron(),&teammate,named,workspace)?{
+        RunFolder::Here(path)=>path.canonicalize().map_err(|_|"The conversation's folder could not be read.")?,
+        why=>return Ok(refused(&why.refusal().unwrap_or_default())),
+    };
+    // The exact requested route (missing model/effort/account is the
+    // requested default, not the old account). Ordinary Send then applies
+    // its own policy, spend, mode and account admission checks.
+    teammate.runtime=Some(request.runtime.clone());teammate.model=request.model.clone();teammate.account=request.account.clone();
+    let original=metadata["prompt"].as_str().unwrap_or_default();
+    let file=crate::carry_on::long_task_file(original,&folder,mission);
+    let Some(brief)=crate::carry_on::compose_handoff_brief(original,&checkpoint,crate::carry_on::display_name(&route.runtime),
+        None,&[],crate::carry_on::how_turn_ended(&events),&[],file.as_deref())else{return Ok(refused("The original request is too long to carry into a resumed run."));};
+    let prompt=match &file{Some(file)=>crate::attachments::with_attachments(&brief.prompt,std::slice::from_ref(file)),None=>brief.prompt};
+    if crate::ledger_write::append_checkpoint(&path,&checkpoint).is_err(){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    let prepared=ResumePrepared{anchor:anchor.clone(),mission:mission.clone(),link:json!({"missionId":mission,"checkpointEpoch":epoch,"reason":if switching{"route-switch"}else{"follow-up"}}),omitted:brief.omitted};
+    let job=Send{teammate,conversation:Some(anchor.clone()),prompt,model:request.model,effort:request.effort};
+    let expected_runtime=request.runtime.clone();
+    let origin=Origin{mode:Some(mode),folder:Some(folder),started_by:Some(json!({"kind":"resume","epoch":epoch})),
+        runtime:Some(request.runtime),account:Some(request.account),..Default::default()};
+    // Claim the launch durably before entering the ordinary admission. A
+    // crash or ambiguous receipt cannot release this claim by elapsed time.
+    if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,RESUME_ASKED).is_err(){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    drop(disk_claim);
+    let started=match start(job,origin,&prepared){
+        Ok(started)=>started,
+        Err(why) if resume_answer_unknown(&why)=>return Err(RESUME_UNKNOWN.into()),
+        Err(why)=>{
+            if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,RESUME_REFUSED).is_err(){return Err(RESUME_UNKNOWN.into());}
+            return Ok(error(crate::desk_actions::start_error_code(&why),&format!("The mission could not be resumed. {why}")));
+        }
+    };
+    crate::desk_actions::resume_receipt(store,started,&anchor,mission,epoch,switching)
+        .filter(|receipt|receipt["data"]["runtime"]==expected_runtime)
+        .ok_or(RESUME_UNKNOWN.into())
+}
+
 /// main/carry-on.ts onRunEnded: when the person picked an agent in Settings and turned on Without asking, a turn
 /// that stopped on its plan, provider or process is carried on to it at once; when that cannot be, the stopped turn
 /// says why in its own thread.
@@ -2606,8 +3028,11 @@ pub struct Origin {
     pub as_runtime_command: bool,
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
+    /// A fresh local message selected this named checkout from the shown project.
+    pub named_project_from: Option<PathBuf>,
     pub started_by: Option<Value>,
-    /// The window's own first-send marker, so an early list refresh can match it before the receipt.
+    /// The window's unique send marker, for its live start phase. The first
+    /// send also writes it in its ledger so an early list refresh can match it.
     pub window_send_id: Option<String>,
     pub issue: Option<crate::github_issues::StartedIssue>,
     /// A follow-up's runtime and model, kept from the conversation rather than the teammate's saved route.
@@ -2628,6 +3053,11 @@ pub struct Origin {
     pub room_history: Option<crate::room_history::RoomHistory>,
     /// Picking up a turn Locust closed under (0.882): not live in this process, so its fresh ledger mtime does not block.
     pub allow_cut_off: bool,
+    pub cloud_queue: bool,
+    pub cloud_after: Option<String>,
+    /// The files the person picked for this message, by the names the composer holds. Only these may be copied from
+    /// outside the project for a turn on another computer.
+    pub picked_files: Vec<String>,
     /// The turn is an edited earlier message, started again from the turn before it.
     pub rewind: Option<Rewind>,
 }
@@ -2657,6 +3087,26 @@ static ACTIVE_TEAMMATES: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec:
 static STEER_CAPABLE: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 static STEER_QUEUES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 static RELAY_NOTICES: Mutex<Vec<RelayNotice>> = Mutex::new(Vec::new());
+// A failed write cannot reliably add its own ledger item. The engine owns
+// these short-lived receipts and includes them in the existing reads answer.
+static LEDGER_FAILURES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub(crate) fn ledger_failures() -> std::collections::BTreeMap<String, String> {
+    crate::invariants::lock(&LEDGER_FAILURES).iter().cloned().collect()
+}
+
+fn push_ledger_failure(mission: &str, reason: &str) {
+    let sentence = crate::ledger_failure::sentence(Some(reason));
+    {
+        let mut saved = crate::invariants::lock(&LEDGER_FAILURES);
+        saved.retain(|(id, _)| id != mission);
+        if saved.len() >= 32 { saved.remove(0); }
+        saved.push((mission.to_owned(), sentence));
+    }
+    for line in crate::ledger_failure::lines(Some(reason), None, false) {
+        push_relay_notice(mission, &line, "warning");
+    }
+}
 static RELAY_STARTING: Mutex<Vec<RelayStarting>> = Mutex::new(Vec::new());
 static ROOM_NOTICES: Mutex<Vec<crate::room_tasks::RoomNotice>> = Mutex::new(Vec::new());
 static RELAY: Mutex<Option<Arc<crate::relay::Relay<NativeRelayHost>>>> = Mutex::new(None);
@@ -2712,6 +3162,13 @@ pub(crate) fn reset_relay_state() {
 
 /// App.tsx's notice for a run whose teammate messages could not be read, word for word.
 pub(crate) const WORKROOM_UNREADABLE: &str = "Messages from teammates could not be read for this mission. Whatever was waiting is still waiting.";
+
+fn keep_started_owner(store: &Store, mission: &str, who: &str, was_rostered: bool, epoch: Option<u64>, route: Option<&Value>) {
+    let id = mission.to_owned();
+    crate::people::record_started_owner(store, mission, who, was_rostered, epoch, route, move || {
+        push_relay_notice(&id, "The conversation's teammate could not be recorded. Choose a teammate for this conversation to keep it with them.", "warning");
+    });
+}
 
 fn push_relay_notice(mission_id: &str, message: &str, level: &str) {
     let mut notices = crate::invariants::lock(&RELAY_NOTICES);
@@ -2788,7 +3245,7 @@ impl NativeRelayHost {
 }
 
 /// The turn's actual route, not today's profile. Imported Electron headers may keep the account only in the route id.
-fn recorded_turn_route(metadata: &Value) -> Option<crate::relay::TurnRoute> {
+pub(crate) fn recorded_turn_route(metadata: &Value) -> Option<crate::relay::TurnRoute> {
     let text = |key: &str| metadata[key].as_str().filter(|s| !s.is_empty());
     Some(crate::relay::TurnRoute {
         runtime: text("runtime")?.to_owned(),
@@ -2965,7 +3422,10 @@ impl crate::relay::RelayHost for NativeRelayHost {
 
     fn assign_owner(&self, teammate_id: &str, mission_id: &str) {
         if let Some(store) = store() {
-            let _ = crate::people::record_owner(&store, mission_id, teammate_id);
+            // Reuse the epoch written at admission, never a newer snapshot
+            // after someone has changed the owner.
+            let epoch = turn_header(mission_id).and_then(|h| h["ownerRepairEpoch"].as_u64());
+            keep_started_owner(&store, mission_id, teammate_id, true, epoch, None);
         }
     }
 
@@ -3107,7 +3567,17 @@ const PEER_LINKS_REFUSED: &str = "The messages this mission was shown could not 
 
 /// codex-mission.ts validPrompt: some words, at most MAX_PROMPT_LENGTH, and no NUL.
 fn valid_prompt(prompt: &str) -> bool {
-    !prompt.trim().is_empty() && prompt.encode_utf16().count() <= MAX_PROMPT_LENGTH && !prompt.contains('\0')
+    prompt_within(prompt, MAX_PROMPT_LENGTH)
+}
+
+/// The most a commit draft or a walkthrough is asked with: up to 40,000 characters of changes and the list of files.
+/// Electron cuts the changes at 40,000 and then refuses its own request over 8,000 (codex-mission.ts:1805), so a
+/// change of any size could not be drafted there.
+pub(crate) const MAX_PANEL_PROMPT_LENGTH: usize = 200_000;
+const PANEL_PROMPT_TOO_LONG: &str = "There are too many changed files to read at once.";
+
+fn prompt_within(prompt: &str, longest: usize) -> bool {
+    !prompt.trim().is_empty() && prompt.encode_utf16().count() <= longest && !prompt.contains('\0')
 }
 
 /// codex-mission.ts notReadyRefusal: which kind of not ready, as discovery found it.
@@ -3217,15 +3687,48 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
     send_inner(job, origin, None)
 }
 
-fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
+fn send_inner(job: Send, origin: Origin, handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
+    send_inner_with_place(job, origin, handoff, None, None, false)
+}
+
+/// An explicitly addressed cloud send never falls through to the local
+/// engine. This entry crosses exactly the normal route, policy, spend and
+/// live-turn gates. Its remote branch shares the registered native run slot
+/// and only creates a ledger after cloud preparation has succeeded.
+/// The enabled switch is checked before anything is read.
+pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    use crate::cloud_turn_dispatch::CloudDispatchError;
+    if !cfg!(unix) || !std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1") {
+        return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
+    }
+    let mut cloud_error = None;
+    send_inner_with_place(job, origin, None, Some(&mut cloud_error), None, false)
+        .map_err(|message| cloud_error.unwrap_or(CloudDispatchError::RuntimeStartFailed { message }))
+}
+
+#[cfg(unix)]
+#[path = "native/cloud_native.rs"]
+mod cloud_native;
+
+fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
+    let cloud = cloud_error.is_some();
     if CLOSING.load(Ordering::SeqCst) {
         return Err(SHUTTING_DOWN.into());
     }
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
-    if !valid_prompt(&job.prompt) {
+    let is_panel = origin.slot.is_some()
+        && crate::panel_runs::is_hidden(origin.started_by.as_ref().and_then(|v| v["kind"].as_str()));
+    if is_panel && panel_prompt {
+        if !prompt_within(&job.prompt, MAX_PANEL_PROMPT_LENGTH) { return Err(PANEL_PROMPT_TOO_LONG.into()); }
+    } else if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
-    let account_starting = StartingAccount::begin();
+    // The authoritative quit read must see admission even while the
+    // account gate, folders or runtime preparation have not answered.
+    let _starting_turn=StartingTurn::begin()?;
+    // A cloud-computer turn uses the account signed in there, not this
+    // computer's account admission or profile folder.
+    let account_starting = (!cloud).then(StartingAccount::begin);
     // Where the seconds before "started" go (start_timing): the send reached the host now.
     let clock = crate::start_timing::Clock::sent();
     let own_agent = origin.runtime.is_none() || origin.runtime == job.teammate.runtime;
@@ -3298,11 +3801,16 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         job.effort.as_deref(),
     );
 
-    if !supported(&job.teammate) {
+    if !cloud && !supported(&job.teammate) {
         return Err(format!("{} runs in Locust for now.", job.teammate.name));
     }
+    // codex-mission.ts:1746: only the unpicked, new conversation's default
+    // lookup may fall back to this computer's sign-in on a read failure.
+    // A specific named account still needs its lease and validated home below.
     let effective_account = account_at_start(&job, &origin, own_agent, |runtime| {
-        accounts_for(&store).for_new(runtime).ok().flatten()
+        // Do not choose a local default account for a cloud send. An explicit
+        // route account still crosses the organization's account policy.
+        if cloud { None } else { accounts_for(&store).for_new(runtime).ok().flatten() }
     });
     // Asking Scout always runs in Ask mode (read-only) and sealed against tools/connectors,
     // with its 14-day look log brief passed via slot.instructions, before policy evaluation. An app's own work sent
@@ -3325,7 +3833,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             runtime,
             model,
             mode.as_str(),
-            false,
+            cloud,
             effective_account.is_some(),
         ) {
             return Err(why);
@@ -3399,8 +3907,29 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     {
         return Err(why.into());
     }
+    if cloud {
+        // codex-mission.ts:1950–1962. A cloud request is addressed to
+        // this separate transport, never to a local account or CLI.
+        if !matches!(runtime_name, "codex" | "claude" | "opencode") {
+            return Err("Your cloud computer runs OpenCode, Claude Code and Codex teammates for now. Pick one of their models, or turn Cloud off.".into());
+        }
+        if is_side {
+            return Err("A question on the side is asked on this computer, not on your cloud computer.".into());
+        }
+        if job.model.as_deref().or(job.teammate.model.as_deref()).is_some_and(|model| model.starts_with("own-")) {
+            return Err("A model of your own answers from this computer, so it cannot go to your cloud computer. Pick an OpenCode model, or turn Cloud off.".into());
+        }
+        if effective_account.is_some() { return Err("Added accounts run on this computer. Choose This PC's sign-in for a cloud turn.".into()); }
+        #[cfg(unix)]
+        if let Some(error) = cloud_error {
+            return cloud_native::send(job, origin, store, mode, clock, effective_account, conversation_route.as_ref().map(|(tip, _)| tip.as_str()))
+                .map_err(|failure| { *error = Some(failure); "Cloud start was refused.".into() });
+        }
+        return Err("Cloud is not available in this window.".into());
+    }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
+    clock.track(origin.window_send_id.as_deref(), runtime_name);
     clock.mark(crate::start_timing::Phase::Looking);
     if let Some(why) = start_readiness_refusal(runtime_name, effective_account.as_deref()) {
         return Err(why);
@@ -3464,8 +3993,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     {
         return Err(why.into());
     }
+    let account_lease = account_use_lease(&store, runtime_name, effective_account.as_deref())?;
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
-    #[cfg(test)]
+    #[cfg(any(test,feature="test-hooks"))]
     {
         let hook = crate::invariants::lock(&hooks::ON_ACCOUNT_START).take();
         if let Some(hook) = hook { hook(); }
@@ -3489,6 +4019,15 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         let tip = prior.metadata["missionId"].as_str().ok_or(live_handoff::NOT_ACTIVE)?.to_owned();
         switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, origin.folder.as_deref(), true)?);
         (None, None, Some(tip))
+    } else if let Some(prepared)=checkpoint_resume {
+        // Explicit Resume is a new session briefed from the actual
+        // checkpoint, even on the same runtime (codex-mission.ts:3792–3808).
+        // Do not enter ordinary follow-up or route-switch reconciliation.
+        if real_tip(&prepared.anchor).ok().as_deref()!=Some(prepared.mission.as_str())||owns(&prepared.mission){
+            return Err("A later turn continues this conversation, so this one is not resumed.".into());
+        }
+        rewind_link=Some(prepared.link.clone());
+        (None,None,Some(prepared.mission.clone()))
     } else if let Some(side) = &side_req {
         let prepared = crate::side_question::prepare(&side.of, runtime_name, mode, &job.prompt)?;
         side_prompt = Some(prepared.runtime_prompt);
@@ -3528,7 +4067,20 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                         .into(),
                 );
             }
-            if prior.runtime != runtime_name || prior.account != effective_account {
+            // A session on the cloud computer is not a session on this
+            // machine. Electron codex-mission.ts:2209–2216 clears the resume
+            // id on either direction of that switch. The native ledger's
+            // mark permits this even with cloud features switched off; a turn
+            // Electron sent there has no mark, only its cloud receipt.
+            let was_cloud = prior.cloud
+                || (prior.runtime == runtime_name && prior.thread.is_some() && cloud_turn(tip));
+            if was_cloud {
+                if prior.cloud && origin.started_by.is_some() {
+                    return Err("Choose where to continue this cloud conversation before sending another turn.".into());
+                }
+                cold = Some((cold_earlier(tip, &job.prompt), false));
+                (Some(Continuation { mission_id: tip.to_owned(), thread: None }), None, Some(tip_owned))
+            } else if prior.runtime != runtime_name || prior.account != effective_account {
                 switched = Some(route_switch(&store, tip, &job.prompt, &origin.left_out_by_you, true)?);
                 (None, None, Some(tip_owned))
             } else {
@@ -3594,6 +4146,20 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     // turn there could use the person's connectors, so it is not started (codex-mission.ts:2540-2547, 0.825).
     if runtime_name == "cursor" && mode.sandbox() == "read-only" && crate::cursor_config::connectors_held_in(store.root(), &folder) {
         return Err(CURSOR_CONNECTORS_HELD.into());
+    }
+    // main/index.ts:10117–10119: only a valid, explicitly supplied issue
+    // in the teammate's own copy gets an issue branch. A named app folder,
+    // shared project, or comparison copy is not that peer.repositoryRoot.
+    // Reuse the guarded local git runner; a refused checkout is not a
+    // refused start. Do this before constructing the command or records.
+    if repository_root.is_some()
+        && !origin.started_by.as_ref().is_some_and(|by| by["kind"] == "mcp" && by["folder"].as_str().is_some())
+        && let Some(issue) = origin.issue.as_ref().and_then(|issue| crate::github_issues::StartedIssue::from_json(&issue.to_json()))
+    {
+        let _ = crate::github_issues::checkout_issue_branch(
+            &|args, cwd| crate::worktrees::run_git(args, cwd, Duration::from_secs(30)).map_err(|error| error.message),
+            &folder, issue.number, &issue.title,
+        );
     }
     let checkpoint_prompt = job.prompt.clone();
     // A switch starts the new agent with the brief, not the bare reply, and records the brief as the turn's words.
@@ -3868,9 +4434,25 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         }
     }
     let skill_copies = SkillCopies { copies: crate::skills::copies_of(&claude_plugins, run_skills.as_ref()), mission: id.clone() };
-    let kilo_home = match kilo_home {
-        None if runtime_name == "kilo" => Some(crate::runtime::kilo::conversation_home(&store, &id).map_err(|e| e.to_string())?.0),
-        held => held,
+    // A panel never continues this Kilo session. Unlike a conversation's
+    // durable home, its one-shot directory is ours to remove. Take its
+    // guard before any later refusal and move it into the actual worker.
+    struct PanelKiloHome(PathBuf);
+    impl Drop for PanelKiloHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let panel_kilo_home = if is_panel && runtime_name == "kilo" {
+        let home = std::env::temp_dir().join(format!("locust-kilo-{id}"));
+        // Exclusive creation: never take ownership of a pre-existing path.
+        std::fs::create_dir(&home).map_err(|e| e.to_string())?;
+        Some(PanelKiloHome(home))
+    } else { None };
+    let kilo_home = match (kilo_home, panel_kilo_home.as_ref()) {
+        (_, Some(home)) => Some(home.0.clone()),
+        (None, None) if runtime_name == "kilo" => Some(crate::runtime::kilo::conversation_home(&store, &id).map_err(|e| e.to_string())?.0),
+        (held, None) => held,
     };
     // The conversation counts as busy for `/context` from here until this start returns, running or refused
     // (codex-mission.ts `contextStarting`): before the turn registers and writes its ledger row, no read starts.
@@ -3991,57 +4573,15 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     let side_slot = side_req.as_ref().map(|s| format!("side:{}", s.of));
     let compare_slot = origin.slot.as_ref().map(|s| s.key.clone());
     let flag = Arc::new(AtomicBool::new(false));
-    let registered = with_running(|m| {
-        if let Some(slot) = &side_slot {
-            if m.contains_key(slot) {
-                return Err("A side question is already running in this conversation.".to_owned());
-            }
-        } else if let Some(slot) = &compare_slot {
-            if m.contains_key(slot) {
-                return Err("A turn is already running in this conversation.".to_owned());
-            }
-        } else if m.contains_key(&anchor) || live_handoff::blocks(&anchor, handoff.as_deref()) {
-            return Err("A turn is already running in this conversation.".to_owned());
+    let registered = register_turn(&id, &anchor, &job.teammate, &folder, runtime_name, effective_account.as_deref(),
+        side_slot.as_deref(), compare_slot.as_deref(), &flag, handoff.as_deref(), false)?;
+    // Now the ordinary anchor is reserved: a competing start cannot slip
+    // between the final exact-tip read and the new ledger's admission.
+    if let Some(prepared)=checkpoint_resume{
+        if real_tip(&prepared.anchor).ok().as_deref()!=Some(prepared.mission.as_str()){
+            return Err("A later turn continues this conversation, so this one is not resumed.".into());
         }
-        if live_turns(m) >= MAX_LIVE_TURNS {
-            return Err(too_many_live());
-        }
-        let mut keys = Vec::new();
-        let register_teammate = side_slot.is_none() && compare_slot.is_none();
-        if let Some(slot) = side_slot {
-            m.insert(slot.clone(), flag.clone());
-            keys.push(slot);
-        } else if let Some(slot) = compare_slot {
-            m.insert(slot.clone(), flag.clone());
-            keys.push(slot);
-        } else {
-            m.insert(anchor.clone(), flag.clone());
-            keys.push(anchor.clone());
-        }
-        m.insert(id.clone(), flag.clone());
-        keys.push(id.clone());
-        let account_key = if let (Some(agent), Some(acc)) = (
-            crate::agent_accounts::Agent::parse(runtime_name),
-            effective_account.as_deref(),
-        ) {
-            with_running_accounts(|am| am.insert(id.clone(), (agent, acc.to_owned())));
-            Some(id.clone())
-        } else {
-            None
-        };
-        let teammate_key = if register_teammate {
-            live_handoff::registered(&id, &anchor);
-            crate::invariants::lock(&ACTIVE_TEAMMATES).push((
-                job.teammate.id.clone(),
-                id.clone(),
-                folder.clone(),
-            ));
-            Some((job.teammate.id.clone(), id.clone()))
-        } else {
-            None
-        };
-        Ok(Registered(keys, account_key, teammate_key))
-    })?;
+    }
     drop(account_starting);
     let channel = approvals_channel();
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
@@ -4143,10 +4683,23 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         "sandbox": mode.sandbox(),
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
+        // The browser's start response must distinguish an empty workroom
+        // from its unreadable one (codex-mission.ts:3521–3522). The actual
+        // preparation knows; a later read cannot reconstruct the answer.
+        "peerDeliveryFailed": workroom_unreadable,
+        "receivedPeerCount": delivered.len(),
     });
+    let owner_epoch = crate::people::owner_removal_epoch(&saved);
+    if !is_nobody(&job.teammate) {
+        extra["ownerRepairEpoch"] = json!(owner_epoch);
+    }
     if !sealed && !is_side && !is_slot {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
     }
+    // A column/panel's ledger exists before the comparison store can
+    // remember its admission. Mark it at the admission itself; never offer
+    // it as a normal conversation queue while that other receipt is pending.
+    if is_slot { extra["panelSlot"] = json!(true); }
     if runtime_name == "opencode" {
         if let Some(version) = opencode_cli_version(&command) {
             extra["cliVersion"] = json!(version);
@@ -4160,6 +4713,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     }
     if let Some(by) = &origin.started_by {
         extra["startedBy"] = by.clone();
+        // A room start's member belongs in the first record, before the
+        // separately persisted roster ownership or room receipt can land.
+        if by["kind"] == "room" {
+            extra["roomMemberId"] = json!(job.teammate.id);
+        }
     }
     if let Some(relay_val) = &origin.relay {
         extra["relay"] = relay_val.clone();
@@ -4167,8 +4725,14 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if let Some(link) = &rewind_link {
         extra["continuesFrom"] = link.clone();
     }
+    if let Some(prepared)=checkpoint_resume{
+        extra["resumeOmittedBriefing"]=json!(prepared.omitted);
+    }
     if let Some(switch) = &switched {
         extra["continuesFrom"] = switch.link.clone();
+        // The browser's start receipt (codex-mission.ts:2148–2155) says
+        // exactly what was unsettled at the switch, not what a later read sees.
+        if let Some(actions)=switch.checkpoint["unsettledActions"].as_array() { extra["switchUnsettledCount"] = json!(actions.len()); }
         // The stopped turn's checkpoint, written into its own ledger when that ledger is the native engine's;
         // Electron's ledgers are only read.
         if let Some(path) = &switch.native_prior {
@@ -4176,10 +4740,20 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 .map_err(|_| "That conversation could not be reconciled, so it cannot be continued on another runtime.".to_string())?;
         }
     }
-    if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
-        extra["windowSendId"] = json!(marker);
+    if let Some(marker)=origin.window_send_id.as_deref().filter(|id|crate::ledger::safe_id(id))
+        && (job.conversation.is_none() || origin.slot.is_some() && marker.starts_with("compare_send_"))
+    {
+        extra["windowSendId"]=json!(marker);
     }
-    let mut writer = LedgerWriter::create_for_command(
+    // The hidden receipt must exist BEFORE the ledger can be listed.
+    // An unreadable native list refuses the run, rather than exposing it.
+    if is_panel { crate::panel_runs::hide_before_start(&store, &id)?; }
+    let record_command = if is_panel && panel_prompt {
+        LedgerWriter::create_for_panel_command
+    } else {
+        LedgerWriter::create_for_command
+    };
+    let mut writer = record_command(
         &store,
         &id,
         &job.prompt,
@@ -4241,17 +4815,15 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     // A turn for nobody stays nobody's: no owner, and no teammate a card's allow rule could be saved for.
     if !is_nobody(&job.teammate) {
         channel.register_teammate(&id, &job.teammate.id);
-        if let Err(error) = crate::people::record_owner(&store, &id, &job.teammate.id) {
-            eprintln!("The conversation's teammate was not recorded: {error}");
-        }
-        // A start remembers the route it used, for a teammate that has none yet (index.ts startMission): a relay's
-        // hop, a comparison's column and a side question are not starts of the teammate's own.
+        // A start remembers its own route, not a relay hop, comparison or side question.
+        // Both receipts use the same gate; a busy teammate file must not delay the turn's launch.
         let own_start = origin.relay.is_none() && origin.slot.is_none() && !is_side;
-        if own_start
-            && let Err(error) = crate::people::remember_route_of_start(&store, &job.teammate.id, &asked_route)
-        {
-            eprintln!("The route this turn started on was not remembered: {error}");
-        }
+        keep_started_owner(&store, &id, &job.teammate.id, in_roster.is_some(), owner_epoch, own_start.then_some(&asked_route));
+    }
+    #[cfg(any(test,feature="test-hooks"))]
+    {
+        let hook=crate::invariants::lock(&hooks::ON_REGISTERED_START).take();
+        if let Some(hook)=hook{hook(&id);}
     }
     // The conversation keeps these references for its next turns (bind), with the folder this turn stood in.
     let attached_ids: Vec<String> = attached.iter().map(|i| i.id.clone()).collect();
@@ -4319,10 +4891,22 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     let reads_folder = check_mode.sandbox() != "read-only";
     let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
     // A runtime that sets itself up on this start says so once it is being started, for as long as it says nothing.
-    let first_setup = turn_sets_itself_up(runtime_name, &command)
+    let sets_itself_up = turn_sets_itself_up(runtime_name, &command);
+    let first_setup = sets_itself_up
         .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
         .flatten();
+    clock.first_setup(sets_itself_up);
+    clock.admitted(&memory_id);
+    clock.show(if reads_folder { crate::start_timing::Phase::ReadingFolder } else { crate::start_timing::Phase::StartingRuntime });
     let issue_store = origin.as_runtime_command.then(|| store.clone());
+    // index.ts:10292–10302: only a fresh local admission says where the
+    // message moved. The engine's own writer records it, never a second
+    // process appending to a live ledger.
+    let named_project_note = (!cloud && job.conversation.is_none() && origin.rewind.is_none()
+        && origin.slot.is_none() && origin.started_by.is_none() && origin.as_runtime_command)
+        .then(|| origin.named_project_from.as_ref().zip(origin.folder.as_ref())).flatten()
+        .map(|(from,to)|format!("Working in {}, the project your message names, instead of {}.",
+            crate::folders::folder_name(&to.to_string_lossy()), crate::folders::folder_name(&from.to_string_lossy())));
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -4332,6 +4916,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             // Dropped last of all, when the closure's whole ending is done.
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;
+            if let Some(note)=named_project_note {
+                if let Err(error)=writer.append("adapter.diagnostic",json!({"level":"info","code":"host.named_project","message":note}),None){
+                    push_ledger_failure(&memory_id,&error.to_string());
+                }
+            }
             // The folder as it is before the run, read with git while the checkpoint below reads it, not after it
             // (O240); both are done before the runtime starts. Not for Cursor: its guard below writes the folder's
             // .cursor/cli.json first, and the folder is read after that, as it always was.
@@ -4344,8 +4933,13 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             });
             // Keep ownership through the final memory write so shutdown/continuation cannot race it.
             let memory_completion = registered;
+            let account_user = account_lease;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
+            let panic_channel = channel.clone();
+            // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
+            let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
+            let turn_body = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             {
                 let hook = crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT).take();
@@ -4399,6 +4993,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 slash_command,
                 plan_fallback,
             );
+            // The provider process has ended. The ordinary registration still
+            // guards the concluding ledger and relay work as before.
+            drop(account_user);
             drop(first_setup);
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
@@ -4432,8 +5029,6 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             let observed = if check_mode.sandbox() == "read-only" { None } else { seen_changes };
             let mut completed = false;
             let mut posted_relayed = Vec::new();
-            // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
-            let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
             // Read once, and kept for the own-branch receipt below (O74).
             let mut ended_transcript = None;
             if let Ok(path) = memory_store.write_path(&memory_id) {
@@ -4444,7 +5039,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                     && !transcript.items.iter().any(
                         |item| matches!(item, ledger::Item::Note { text, .. } if text == "Stopped"),
                     );
-                if completed && !is_side && !sealed {
+                if completed && !is_side && !sealed && !is_panel {
                     let reply = transcript
                         .items
                         .iter()
@@ -4547,6 +5142,44 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             if !is_side && !is_slot && let Some(root) = &checkpoint_root {
                 checkpoint_turn(&memory_store, &memory_id, root, &check_teammate, &checkpoint_prompt, &check_runtime, check_model.as_deref(), ended_transcript.as_ref());
             }
+            (posted_relayed, checked_turn, check_result, edited)
+            }));
+            let (posted_relayed, checked_turn, check_result, edited, panicked) = match turn_body {
+                Ok((posted_relayed, checked_turn, check_result, edited)) => {
+                    (posted_relayed, Some(checked_turn), check_result, edited, false)
+                }
+                Err(_) => {
+                    panic_channel.release(&memory_id);
+                    // A turn that panicked before writing its own end must not stay running forever
+                    // or be retried: record run.failed saying its outcome is unknown.
+                    if let Ok(path) = memory_store.write_path(&memory_id)
+                        && ledger::read_transcript(&path).running
+                    {
+                        let event = Normalizer::default().finish(
+                            false,
+                            "This turn stopped unexpectedly before it finished; its outcome is unknown.",
+                        );
+                        if let Err(refused) = crate::ledger_write::append_events(
+                            &path,
+                            |run, mission, adapter, sequence, at| {
+                                vec![json!({
+                                    "id": format!("{run}:app:{sequence}"),
+                                    "runId": run,
+                                    "missionId": mission,
+                                    "sequence": sequence,
+                                    "occurredAt": at,
+                                    "sourceAdapter": adapter,
+                                    "type": event.kind,
+                                    "payload": event.payload,
+                                })]
+                            },
+                        ) {
+                            push_ledger_failure(&memory_id, &format!("{refused}."));
+                        }
+                    }
+                    (Vec::new(), None, None, None, true)
+                }
+            };
             // The turn is no longer this window's: a carry-on or check-fix may now continue its conversation,
             // and the relay may hand off posted messages or return unanswered questions.
             #[cfg(any(test, feature = "test-hooks"))]
@@ -4558,6 +5191,10 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+            // The one-shot panel's process has really exited (or the
+            // turn caught its failure). Remove only its own home BEFORE
+            // releasing the run slot and answering the panel.
+            drop(panel_kilo_home);
             // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
             // starts: a queued message, a carry-on or a check-fix resumes the same session.
             drop(session_lock);
@@ -4590,7 +5227,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                     Ok(())
                 });
             }
-            if !is_side {
+            if !is_side && !is_panel {
                 let ended = crate::relay::EndedMission { mission_id: memory_id.clone(), peer: relay_teammate, relay: relay_origin };
                 run_end.ended(
                     || Ok(()),
@@ -4627,10 +5264,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             }
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
-            crate::scout::host::on_run_ended(&memory_store, &memory_id);
-            crate::chat_host::on_run_ended(&memory_id);
-            // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
-            if !switching { crate::app_queue::on_run_ended(&memory_id); }
+            if !is_panel {
+                crate::scout::host::on_run_ended(&memory_store, &memory_id);
+                // Last of the hosts' steps: the queued message belongs to a conversation.
+                if !switching { crate::app_queue::on_run_ended(&memory_id); }
+            }
             #[cfg(any(test, feature = "test-hooks"))]
             {
                 let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
@@ -4638,37 +5276,44 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                     hold(&memory_id);
                 }
             }
-            if person_sent && !switching {
-                carry_on_without_asking(&memory_store, &memory_id);
+            if is_panel {
+                // The final reply goes only to the panel which asked.
+                drop(unsaid);
+            } else {
+                settle_end_before_chat(unsaid, || {
+                    if person_sent && !switching && !panicked {
+                        carry_on_without_asking(&memory_store, &memory_id);
+                    }
+                });
             }
-            // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
-            drop(unsaid);
-            if let Some(result) = check_result {
-                run_check_fix(
-                    &memory_store,
-                    &checked_turn,
-                    crate::edit_check::CheckFixResultOrNoEdits::Result(result),
-                    &check_teammate,
-                    &memory_folder,
-                    check_mode,
-                    &check_runtime,
-                    check_model.as_deref(),
-                    check_effort.as_deref(),
-                );
-            } else if check_started_by_kind.as_deref() == Some("check-fix")
-                && edited == Some(false)
-            {
-                run_check_fix(
-                    &memory_store,
-                    &checked_turn,
-                    crate::edit_check::CheckFixResultOrNoEdits::NoEdits,
-                    &check_teammate,
-                    &memory_folder,
-                    check_mode,
-                    &check_runtime,
-                    check_model.as_deref(),
-                    check_effort.as_deref(),
-                );
+            if let Some(checked_turn) = checked_turn {
+                if let Some(result) = check_result {
+                    run_check_fix(
+                        &memory_store,
+                        &checked_turn,
+                        crate::edit_check::CheckFixResultOrNoEdits::Result(result),
+                        &check_teammate,
+                        &memory_folder,
+                        check_mode,
+                        &check_runtime,
+                        check_model.as_deref(),
+                        check_effort.as_deref(),
+                    );
+                } else if check_started_by_kind.as_deref() == Some("check-fix")
+                    && edited == Some(false)
+                {
+                    run_check_fix(
+                        &memory_store,
+                        &checked_turn,
+                        crate::edit_check::CheckFixResultOrNoEdits::NoEdits,
+                        &check_teammate,
+                        &memory_folder,
+                        check_mode,
+                        &check_runtime,
+                        check_model.as_deref(),
+                        check_effort.as_deref(),
+                    );
+                }
             }
         })
         .map_err(|e| format!("Could not start the turn: {e}"))?;
@@ -4764,103 +5409,114 @@ fn run_check_fix(
     );
 }
 
-/// One short read-only run for a panel ("Write it from the changes"), as Electron's panel runs are: the teammate's own
-/// agent and model, always Ask, kept in `panel-runs` beside the native ledgers so it is never listed as a
-/// conversation, stopped after three minutes. Answers with the run's final reply. Blocks: call it off the UI thread.
-pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<String, String> {
-    if !supported(teammate) {
-        return Err(format!("{} runs in Locust for now.", teammate.name));
+/// One short read-only panel run, using the SAME admission and ledger
+/// as messages (Electron main/index.ts:3465–3554). A panel is not a
+/// teammate conversation; it has its own slot, and spends like unowned
+/// work. Blocks only the engine's request worker.
+pub fn run_recorded_panel(mission: &str, folder: &Path, prompt: &str, kind: &str) -> Result<String, String> {
+    if !matches!(kind, "commit-draft" | "walkthrough") || !ledger::safe_id(mission) {
+        return Err("That conversation is not in the record.".into());
     }
     let store = store().ok_or("Native data folder could not be determined.")?;
-    let panel = Store::new(store.root().join("panel-runs"), store.electron().to_path_buf()).map_err(|e| e.to_string())?;
-    let runtime_name = teammate.runtime.as_deref().unwrap_or("codex");
-    let launch_env = account_launch_env(&store, runtime_name, teammate.account.as_deref())?;
+    let recorded = crate::desk_actions::recorded(&store, mission)
+        .map_err(|_| "That conversation is not in the record.")?;
+    let route = recorded_turn_route(&recorded).ok_or("That conversation is not in the record.")?;
+    let mut teammate = nobody(Some(route.runtime), route.model);
+    teammate.account = route.account;
+    run_panel(&teammate, folder, prompt, kind, mission, route.effort)
+}
+
+/// Kept for core tooling and its stand-ins. The app supplies its actual
+/// recorded turn through run_recorded_panel instead.
+pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<String, String> {
+    run_panel(teammate, folder, prompt, "panel-once", &teammate.id, None)
+}
+
+fn run_panel(teammate: &Teammate, folder: &Path, prompt: &str, kind: &str, of: &str,
+    effort: Option<String>) -> Result<String, String> {
+    let store = store().ok_or("Native data folder could not be determined.")?;
+    let runtime = teammate.runtime.clone().unwrap_or_else(|| "codex".into());
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
-    let session = if runtime_name == "copilot" { Some(uuid_v4().map_err(|e| e.to_string())?) } else { None };
-    let mut command = command_for_turn(runtime_name, folder, model.as_deref(), Mode::Ask, None, prompt, None, session.as_deref(), &[], None, false, None)
-        .map_err(|e| e.to_string())?;
-    command.current_dir(folder);
-    for (key, value) in &launch_env {
-        command.env(key, value);
-    }
-    if runtime_name == "opencode"
-        && let Some(own) = model.as_deref().filter(|m| crate::own_models::is_own_route_model(m))
-    {
-        crate::own_models::add_provider_env(&mut command, &store, own)?;
-    }
-    let codex_home = launch_env
-        .iter()
-        .find(|(k, _)| *k == "CODEX_HOME")
-        .map(|(_, v)| PathBuf::from(v));
-    let id = new_id();
-    let writer = LedgerWriter::create_for_command(
-        &panel,
-        &id,
-        prompt,
-        model.as_deref().unwrap_or("account-default"),
-        runtime_name,
-        &command,
-        None,
-        &Value::Null,
-    )
-    .map_err(|e| e.to_string())?;
-    let turn = Turn {
-        prompt: prompt.to_owned(),
-        folder: folder.to_owned(),
-        model,
-        effort: None,
-        resume: None,
-        mode: Mode::Ask,
-        approvals: None,
-        mission_id: id.clone(),
-        run_id: format!("run_{id}"),
+    let slot = format!("{kind}:{of}");
+    let started = send_inner_with_place(Send {
+        teammate: nobody(Some(runtime.clone()), model.clone()),
+        conversation: None, prompt: prompt.to_owned(), model, effort,
+    }, Origin {
+        mode: Some(Mode::Ask), runtime: Some(runtime), account: Some(teammate.account.clone()),
+        folder: Some(folder.to_owned()), slot: Some(SlotOrigin { key: slot, cwd: Some(folder.to_owned()), ..Default::default() }),
+        started_by: Some(json!({"kind":kind})), ..Default::default()
+    }, None, None, None, true).map_err(|why| {
+        if why == "A turn is already running in this conversation." {
+            if kind == "walkthrough" {"It is being walked through already.".into()} else {"A message is being written already.".into()}
+        } else { why }
+    })?;
+    let id = started.turn.ok_or("The panel run's start was not confirmed.")?;
+    // Electron waits at most 180 seconds for a draft, 240 for a
+    // walkthrough, then stops the exact run, never tries a second one.
+    let timeout = if kind == "walkthrough" { 240 } else { 180 };
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let done = TurnDeadline::new();
+    let watcher = {
+        let (flag, done) = (timed_out.clone(), done.clone());
+        std::thread::spawn(move || done.wait_and_flag(Duration::from_secs(timeout), &flag))
     };
-    let flag = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
-    {
-        // Three minutes, as Electron waits, then the run is stopped (never retried).
-        let (flag, done) = (flag.clone(), done.clone());
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(180) {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            if !done.load(Ordering::Relaxed) {
-                flag.store(true, Ordering::Relaxed);
-            }
-        });
+    while owns(&id) && !timed_out.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
     }
-    run_turn(
-        writer,
-        command,
-        turn,
-        flag.clone(),
-        Registered(Vec::new(), None, None),
-        runtime_name.to_owned(),
-        approvals_channel(),
-        None,
-        panel.clone(),
-        false,
-        false,
-        codex_home,
-        None,
-        None,
-    );
-    done.store(true, Ordering::Relaxed);
-    if flag.load(Ordering::Relaxed) {
-        return Err("It took too long to write.".into());
+    done.finish();
+    let _ = watcher.join();
+    if timed_out.load(Ordering::Relaxed) && owns(&id) {
+        let _ = stop_mission(&id);
+        return Err(if kind == "walkthrough" {"It took too long."} else {"It took too long to write."}.into());
     }
-    let transcript = ledger::read_transcript(panel.write_path(&id).map_err(|e| e.to_string())?);
-    transcript
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ledger::Item::Assistant { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .next_back()
-        .filter(|t| !t.trim().is_empty())
+    let recorded = crate::desk_actions::recorded(&store, &id)
+        .map_err(|_| "It did not answer.")?;
+    if !crate::panel_runs::is_hidden(recorded["startedBy"]["kind"].as_str()) {
+        return Err("The panel run could not be read.".into());
+    }
+    let records = turn_records(&id).ok_or("It did not answer.")?;
+    crate::carry_on::latest_final(&records.events).filter(|t| !t.trim().is_empty())
         .ok_or_else(|| "It did not answer.".to_owned())
+}
+
+/// Wakes a `run_once` timeout watcher as soon as the turn finishes instead of polling every 200 ms.
+#[derive(Default)]
+struct TurnDeadline {
+    done: Mutex<bool>,
+    wake: std::sync::Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl TurnDeadline {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn finish(&self) {
+        *crate::invariants::lock(&self.done) = true;
+        self.wake.notify_all();
+    }
+
+    fn wait_and_flag(&self, timeout: Duration, flag: &AtomicBool) {
+        let deadline = Instant::now() + timeout;
+        let mut done = crate::invariants::lock(&self.done);
+        while !*done {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() {
+                break;
+            }
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            let (guard, _) = self.wake.wait_timeout(done, rem).unwrap_or_else(|e| e.into_inner());
+            done = guard;
+        }
+        if !*done {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn terminal(kind: &str) -> bool {
@@ -4886,9 +5542,7 @@ fn record_failure(writer: &mut LedgerWriter, cancelled: bool, error: &io::Error)
     // codex-mission.ts:3516-3526 and 879-891: a failure that cannot itself be recorded is said beside the turn, in
     // ledgerFailure.ts's words, as a record refused mid-run is.
     if let Err(refused) = writer.append(&event.kind, json!(event.payload), event.thread.as_deref()) {
-        for line in crate::ledger_failure::lines(Some(&format!("{refused}.")), None, false) {
-            push_relay_notice(&writer.mission, &line, "warning");
-        }
+        push_ledger_failure(&writer.mission, &format!("{refused}."));
     }
 }
 
@@ -5379,6 +6033,27 @@ fn drive_runtime_with(
     store: &Store,
     pipe: Pipe,
 ) {
+    let _ = drive_runtime_controlled(runtime, writer, flag, registered, channel, mission_id, store, pipe, None);
+}
+
+/// Cloud runs distinguish an orderly disconnect from the person's Stop.
+/// A normalized terminal alone cannot settle the remote copy: the driver
+/// must also confirm that its own raw provider turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriveEnd { DurableTerminal, Unknown, Detached }
+
+#[allow(clippy::too_many_arguments)]
+fn drive_runtime_controlled(
+    runtime: &mut dyn Runtime,
+    writer: &mut LedgerWriter,
+    flag: &Arc<AtomicBool>,
+    registered: &mut Option<Registered>,
+    channel: &Channel,
+    mission_id: &str,
+    store: &Store,
+    pipe: Pipe,
+    closing: Option<&AtomicBool>,
+) -> DriveEnd {
     let ledger = RunLedger(Mutex::new(writer));
     std::thread::scope(|scope| {
         let (to, batches) = std::sync::mpsc::channel::<Vec<crate::runtime::Event>>();
@@ -5395,8 +6070,8 @@ fn drive_runtime_with(
             }
         });
         let mut disk = LedgerDisk { to, back };
-        drive_loop(runtime, ledger, &mut disk, flag, registered, channel, mission_id, store, pipe.max_waiting);
-    });
+        drive_loop(runtime, ledger, &mut disk, flag, registered, channel, mission_id, store, pipe.max_waiting, closing)
+    })
 }
 
 /// The run loop (codex-mission.ts `consume`): reads the runtime's events, and writes them through `disk`, one append in
@@ -5412,7 +6087,8 @@ fn drive_loop(
     mission_id: &str,
     store: &Store,
     max_waiting: usize,
-) {
+    closing: Option<&AtomicBool>,
+) -> DriveEnd {
     if runtime.can_steer() {
         crate::invariants::lock(&STEER_CAPABLE)
             .get_or_insert_with(std::collections::HashSet::new)
@@ -5438,6 +6114,15 @@ fn drive_loop(
     // The last pass, with an append on the disk, found nothing ready in the runtime.
     let mut quiet = false;
     loop {
+        // An orderly cloud quit keeps the last known events and does not
+        // send turn/interrupt or invent a provider terminal event.
+        if closing.is_some_and(|closing| closing.load(Ordering::Acquire)) {
+            let _ = text.flush_on(disk);
+            finish_steer();
+            release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
+            drop(registered.take());
+            return DriveEnd::Detached;
+        }
         // A card is next (codex-mission.ts:2312-2315, flushBeforeApproval): what the agent said before asking is on disk
         // before the card shows, not after the window it is held for, which a card waiting on a person holds open.
         let mut late = if runtime.asks_next() {
@@ -5468,14 +6153,12 @@ fn drive_loop(
         if let Err(error) = &late {
             // Tried, and said when the ledger still refuses them (approval_record_note).
             write_approvals(&mut ledger.writer(), mission_id, std::mem::take(&mut held));
-            for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
-                push_relay_notice(mission_id, &line, "warning");
-            }
+            push_ledger_failure(mission_id, &format!("{error}."));
             pass_on_denials(runtime, channel, mission_id);
             finish_steer();
             release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
             drop(registered.take());
-            return;
+            return DriveEnd::Unknown;
         }
         pass_on_denials(runtime, channel, mission_id);
         if !stopped && flag.load(Ordering::Relaxed) {
@@ -5546,9 +6229,7 @@ fn drive_loop(
                 // A record that cannot be written stops the run (returning drops the runtime, which ends its process),
                 // and the thread says so in ledgerFailure.ts's words: the run was stopped, never held.
                 if let Err(error) = &written {
-                    for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
-                        push_relay_notice(mission_id, &line, "warning");
-                    }
+                    push_ledger_failure(mission_id, &format!("{error}."));
                 }
                 if written.is_err() || done {
                     let mut writer = ledger.writer();
@@ -5561,14 +6242,12 @@ fn drive_loop(
                     finish_steer();
                     release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
-                    return;
+                    return if done && written.is_ok() { DriveEnd::DurableTerminal } else { DriveEnd::Unknown };
                 }
             }
             Ok(None) => {
                 if let Err(error) = written.and_then(|()| text.settle(disk, false)) {
-                    for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
-                        push_relay_notice(mission_id, &line, "warning");
-                    }
+                    push_ledger_failure(mission_id, &format!("{error}."));
                     let mut writer = ledger.writer();
                     write_approvals(&mut writer, mission_id, std::mem::take(&mut held));
                     flush_approvals(&mut writer, channel, mission_id);
@@ -5577,7 +6256,7 @@ fn drive_loop(
                     finish_steer();
                     release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
-                    return;
+                    return DriveEnd::Unknown;
                 }
             }
             Err(e) => {
@@ -5590,7 +6269,7 @@ fn drive_loop(
                 finish_steer();
                 release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                 drop(registered.take());
-                return;
+                return DriveEnd::Unknown;
             }
         }
     }
@@ -5611,13 +6290,10 @@ pub struct NativeBackgroundHost {
     extra_env: Vec<(String, String)>,
 }
 
-impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
-    fn run_claude(
-        &self,
-        args: &[String],
-        cwd: &Path,
-        account: Option<&str>,
-    ) -> crate::claude_background::ClaudeCliOutput {
+impl NativeBackgroundHost {
+    fn background_command(&self, cwd: &Path, account: Option<&str>)
+        -> Result<Command, crate::claude_background::ClaudeCliOutput>
+    {
         let mut cmd = if let Some(ref prog) = self.program {
             let mut c = Command::new(prog);
             c.args(&self.prefix_args);
@@ -5626,13 +6302,13 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             match crate::runtime::claude::bare_command(cwd) {
                 Ok(c) => c,
                 Err(e) => {
-                    return crate::claude_background::ClaudeCliOutput {
+                    return Err(crate::claude_background::ClaudeCliOutput {
                         code: 127,
                         stdout: String::new(),
                         stderr: format!(
                             "Claude Code is not installed or not signed in on this computer: {e}"
                         ),
-                    };
+                    });
                 }
             }
         };
@@ -5641,16 +6317,62 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             // when it is gone, do not launch on this computer's sign-in instead.
             let env_pairs = match account_launch_env(&self.store, "claude", Some(account_id)) {
                 Ok(pairs) => pairs,
-                Err(message) => return crate::claude_background::ClaudeCliOutput {
+                Err(message) => return Err(crate::claude_background::ClaudeCliOutput {
                     code: 1, stdout: String::new(), stderr: message,
-                },
+                }),
             };
             for (k, v) in env_pairs { cmd.env(k, v); }
         }
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
-        crate::runtime::claude::run_background_cli(cmd, cwd, args)
+        Ok(cmd)
+    }
+}
+
+impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
+    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<crate::agent_accounts::Lease>, String> {
+        account_use_lease(&self.store, "claude", account)
+    }
+
+    fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> crate::claude_background::ClaudeCliOutput {
+        match self.background_command(cwd, account) {
+            Ok(cmd) => crate::runtime::claude::run_background_cli(cmd, cwd, args),
+            Err(output) => output,
+        }
+    }
+
+    fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>)
+        -> Result<crate::claude_background::ClaudeCliOutput, String>
+    {
+        self.start_observation(args, cwd, account).map(|answer| answer.output)
+    }
+
+    fn start_observation(&self, args: &[String], cwd: &Path, account: Option<&str>)
+        -> Result<crate::claude_background::BackgroundLaunchAnswer, String>
+    {
+        // Building the command or failing to spawn it means Claude never
+        // received the request. After spawn, only an actual normal exit status
+        // establishes the CLI's returned refusal; a signal or lost wait does not.
+        use crate::claude_background::{BackgroundLaunchAnswer, ClaudeCliOutput};
+        let mut cmd = self.background_command(cwd, account).map_err(|out| out.stderr)?;
+        crate::runtime::claude::prepare_background_command(&mut cmd, cwd, args);
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(match child.wait_with_output() {
+            Ok(out) => BackgroundLaunchAnswer {
+                returned: out.status.code().is_some(),
+                output: ClaudeCliOutput {
+                    code: out.status.code().unwrap_or(1),
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                },
+            },
+            Err(err) => BackgroundLaunchAnswer {
+                returned: false,
+                output: ClaudeCliOutput { code: 127, stdout: String::new(), stderr: err.to_string() },
+            },
+        })
     }
 
     fn auto_compact_flags(&self, conversation: &str) -> Option<[String; 2]> {
@@ -5740,6 +6462,13 @@ pub fn background_runs_for_with_program(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "native/cloud_start_tests.rs"]
+mod cloud_start_tests;
+
+#[cfg(all(test,unix))]
+#[path = "native/cloud_opencode_tests.rs"]
+mod cloud_opencode_tests;
 
 #[cfg(test)]
 #[path = "long_history_tests.rs"]
@@ -5767,3 +6496,236 @@ mod auto_compact_launch_tests;
 #[cfg(test)]
 #[path = "carry_reply_129_core_tests.rs"]
 mod carry_reply_129_core_tests;
+
+#[cfg(test)]
+#[path = "native/quit_admission_tests.rs"]
+mod quit_admission_tests;
+
+#[cfg(test)]
+#[path = "native/desk_stop_tests.rs"]
+mod desk_stop_tests;
+
+#[cfg(test)]
+mod job222_resume_tests{
+    use super::*;
+    struct Fixture{root:PathBuf,store:Store,folder:PathBuf}
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("locust-resume-{}",crate::invariants::unique_nanos()));
+            let folder=root.join("project");std::fs::create_dir_all(&folder).unwrap();
+            let folder=folder.canonicalize().unwrap();
+            let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+            let mut writer=LedgerWriter::create_runtime_with(&store,"m_resume_source","Original task","old-model","fixture","codex",&[],None,
+                &json!({"workspaceId":crate::people::workspace_id(&folder),"cwd":folder,"mode":"accept-edits","sandbox":"workspace-write"})).unwrap();
+            writer.append("message.delta",json!({"itemId":"last","operation":"append","text":"Already inspected the report.","final":true,
+                "evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+            writer.append("run.cancelled",json!({"reason":"stopped","evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+            // A previous checkpoint shows why epoch 1 cannot be invented.
+            let path=store.ledger_dir().unwrap().join("m_resume_source.jsonl");
+            let read=crate::ledger::read_ledger(&path).unwrap();
+            let metadata=&read.records[0]["metadata"];
+            let events=read.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+            let checkpoint=crate::carry_on::reconcile(metadata,&events,false,"manual",1,&crate::ledger_write::now());
+            crate::ledger_write::append_checkpoint(&path,&checkpoint).unwrap();
+            Self{root,store,folder}
+        }
+        fn request(&self,runtime:&str)->ResumeRequest{
+            ResumeRequest{mission:"m_resume_source".into(),runtime:runtime.into(),mode:"plan".into(),model:Some("asked-model".into()),effort:Some("high".into()),account:None,folder:self.folder.clone()}
+        }
+        fn start(&self,job:Send,origin:Origin,prepared:&ResumePrepared)->Result<Started,String>{
+            let runtime=origin.runtime.clone().unwrap();
+            let mode=origin.mode.unwrap();
+            assert_eq!(job.model.as_deref(),Some("asked-model"));
+            assert_eq!(job.effort.as_deref(),Some("high"));
+            assert_eq!(mode,Mode::Plan);
+            assert_eq!(origin.account,Some(None));
+            assert_eq!(origin.folder.as_deref(),Some(self.folder.as_path()));
+            assert_eq!(job.conversation.as_deref(),Some("m_resume_source"));
+            assert!(job.prompt.contains("Original task"));assert!(job.prompt.contains("Already inspected the report."));
+            assert_eq!(prepared.link["checkpointEpoch"],2);
+            assert_eq!(prepared.link["reason"],if runtime=="codex"{"follow-up"}else{"route-switch"});
+            let (_,old)=crate::desk_actions::recorded_ledger(&self.store,"m_resume_source").unwrap();
+            assert!(old.records.iter().any(|r|r["checkpoint"]["epoch"]==2),"the source checkpoint is already durable");
+            let mission="m_resume_new";
+            let model=job.model.as_deref().unwrap();
+            let _writer=LedgerWriter::create_runtime_with(&self.store,mission,&job.prompt,model,"fixture",&runtime,&[],None,
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"effort":job.effort,
+                    "continuesFrom":prepared.link,"startedBy":origin.started_by,"resumeOmittedBriefing":prepared.omitted,
+                    "peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some(mission.into())})
+        }
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+    #[test]
+    fn job222_resume_uses_requested_route_and_durable_checkpoint_not_carry(){
+        for runtime in ["codex","claude"]{
+            let f=Fixture::new();
+            let value=resume_recorded_with(&f.store,f.request(runtime),&|_|false,|job,origin,prepared|f.start(job,origin,prepared)).unwrap();
+            assert_eq!(value["ok"],true,"{value}");
+            let d=&value["data"];
+            assert_eq!(d["runId"],"run_m_resume_new");assert_eq!(d["missionId"],"m_resume_new");
+            assert_eq!(d["runtime"],runtime);assert_eq!(d["mode"],"plan");assert_eq!(d["model"],"asked-model");
+            assert_eq!(d["sandbox"],"read-only");
+            assert_eq!(d["continuesFrom"],json!({"missionId":"m_resume_source","checkpointEpoch":2}));
+            assert_eq!(d["resumeSafety"],"safe");assert_eq!(d["unsettledCount"],0);
+            assert!(d["omittedBriefing"].is_array());assert_eq!(d["peerMessages"],json!([]));assert_eq!(d["peerDeliveryFailed"],false);
+            assert!(d.get("followsUp").is_none()&&d.get("switchedFrom").is_none());
+            assert_eq!(resume_recorded_with(&f.store,f.request(runtime),&|_|false,|_,_,_|panic!("old source must not start again")).unwrap()["ok"],false);
+        }
+    }
+    #[test]
+    fn job222_resume_production_admission_writes_epoch_and_requested_effort_before_fake_runtime(){
+        let f=Fixture::new();
+        let fake=(PathBuf::from("python3"),vec![
+            concat!(env!("CARGO_MANIFEST_DIR"),"/../scripts/fixtures/m1-app-server.py").into(),"success".into()]);
+        let _guard=hooks::install(f.store.clone(),Some(fake));
+        // A real ordinary admission, not the test's fabricated receipt.
+        let value=resume_recorded(f.request("codex")).unwrap();
+        assert_eq!(value["ok"],true,"{value}");
+        let id=value["data"]["missionId"].as_str().unwrap();
+        let meta=crate::ledger::read_metadata(&f.store.ledger_dir().unwrap().join(format!("{id}.jsonl"))).unwrap();
+        assert_eq!(meta.mode.as_deref(),Some("plan"));
+        assert_eq!(meta.effort.as_deref(),Some("high"));
+        assert_eq!(meta.checkpoint_epoch,Some(2));
+        assert_eq!(meta.parent.as_deref(),Some("m_resume_source"));
+        assert_eq!(meta.continues_reason.as_deref(),Some("follow-up"));
+        assert_eq!(value["data"]["continuesFrom"],json!({"missionId":"m_resume_source","checkpointEpoch":2}));
+        let deadline=std::time::Instant::now()+crate::load_waits::UNDER_LOAD;
+        while owns(id){
+            assert!(std::time::Instant::now()<deadline,"fake Resume did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn job222_resume_preserves_a_known_start_refusal_and_unknown_answer(){
+        let f=Fixture::new();
+        let refused=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|_,_,_|Err(too_many_live())).unwrap();
+        assert_eq!(refused["error"]["code"],"RUN_ALREADY_ACTIVE");
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("The mission could not be resumed."));
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|_,_,_|Err("Locust's engine did not answer: fixture lost receipt".into()));
+        assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
+    fn job222_resume_wrong_successor_epoch_is_unconfirmed_not_success(){
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|job,origin,prepared|{
+            let mut wrong=ResumePrepared{anchor:prepared.anchor.clone(),mission:prepared.mission.clone(),link:prepared.link.clone(),omitted:prepared.omitted.clone()};
+            let mode=origin.mode.unwrap();let runtime=origin.runtime.clone().unwrap();
+            wrong.link["checkpointEpoch"]=json!(1); // the successor does not name the checkpoint just written
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture",&runtime,&[],None,
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"continuesFrom":wrong.link,
+                    "startedBy":origin.started_by,"resumeOmittedBriefing":wrong.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some("m_resume_new".into())})
+        });
+        assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
+    fn job229_resume_another_profile_owner_cannot_claim_the_same_source() {
+        let f=Fixture::new();
+        let dir=f.store.ledger_dir().unwrap();
+        let existing=crate::shared_write::try_lock_at(&f.store,&dir,"resume-m_resume_source").unwrap();
+        let path=f.store.write_path("m_resume_source").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let value=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|panic!("second owner started")).unwrap();
+        assert_eq!(value["ok"],false);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        drop(existing);
+        let value=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared| {
+            let not_held=crate::shared_write::try_lock_at(&f.store,&dir,"resume-m_resume_source").expect("no lock across admission");
+            drop(not_held);
+            f.start(job,origin,prepared)
+        }).unwrap();
+        assert_eq!(value["ok"],true);
+    }
+    #[test]
+    fn job229_resume_window_uses_the_recorded_project_even_if_the_window_moved() {
+        let f=Fixture::new();
+        crate::folders::use_folder(&f.store,&f.folder,&crate::ledger_write::now()).unwrap();
+        let other=f.root.join("other");std::fs::create_dir(&other).unwrap();
+        let path=f.store.write_path("m_resume_source").unwrap();
+        let old=crate::ledger::read_ledger(&path).unwrap();
+        let events=old.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+        let cp=crate::carry_on::reconcile(&old.records[0]["metadata"],&events,false,"shutdown",2,&crate::ledger_write::now());
+        crate::ledger_write::append_checkpoint(&path,&cp).unwrap();
+        let mut request=f.request("claude");request.folder=other;request.mode="auto".into();
+        let result=resume_recorded_from(&f.store,request,true,&|_|false,|job,origin,prepared|{
+            assert_eq!(origin.folder.as_deref(),Some(f.folder.as_path()));
+            assert_eq!(origin.mode,Some(Mode::Auto)); // ordinary admission still checks the Auto setting
+            assert_eq!(prepared.link["reason"],"route-switch");
+            assert_eq!(job.conversation.as_deref(),Some("m_resume_source"));
+            Err("fixture admission refused".into())
+        }).unwrap();
+        assert_eq!(result["error"]["message"],"The mission could not be resumed. fixture admission refused");
+    }
+    #[test]
+    fn job229_resume_window_rechecks_offer_before_checkpoint_and_launch() {
+        let f=Fixture::new(); // deliberately stopped, never interrupted by quit
+        let path=f.store.write_path("m_resume_source").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_from(&f.store,f.request("claude"),true,&|_|false,|_,_,_|panic!("a disabled recovery card was bypassed")).unwrap();
+        assert_eq!(result["ok"],false);
+        assert_eq!(std::fs::read(path).unwrap(),before);
+    }
+    #[test]
+    fn job229_resume_known_refusal_releases_the_durable_claim() {
+        let f=Fixture::new();
+        let first=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|Err("fixture refusal".into())).unwrap();
+        assert_eq!(first["ok"],false);
+        let mut began=false;
+        let second=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|{began=true;Err("fixture refusal again".into())}).unwrap();
+        assert!(began,"the first answer was a definite refusal, not an unknown start");
+        assert_eq!(second["error"]["message"],"The mission could not be resumed. fixture refusal again");
+        // An exported conversation prints every host note, so each is a sentence.
+        let (path,_)=crate::desk_actions::recorded_ledger(&f.store,"m_resume_source").unwrap();
+        let said:Vec<_>=crate::ledger::read_ledger(&path).unwrap().records.iter()
+            .filter(|r|r["event"]["payload"]["code"]==RESUME_ADMISSION).map(|r|r["event"]["payload"]["message"].clone()).collect();
+        assert_eq!(said,[RESUME_ASKED,RESUME_REFUSED,RESUME_ASKED,RESUME_REFUSED]);
+    }
+    #[test]
+    fn job229_resume_lost_answer_keeps_a_durable_claim_and_never_restarts() {
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|Err("Locust's engine did not answer: fixture lost receipt".into()));
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+        let (path,_)=crate::desk_actions::recorded_ledger(&f.store,"m_resume_source").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|panic!("the lost Resume was admitted twice"));
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+        assert_eq!(std::fs::read(path).unwrap(),before);
+    }
+    #[test]
+    fn job229_resume_receipt_cannot_claim_a_runtime_other_than_the_one_chosen() {
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared|{
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture","codex",&[],None,
+                &json!({"mode":"plan","sandbox":"read-only","continuesFrom":prepared.link,"startedBy":origin.started_by,
+                    "resumeOmittedBriefing":prepared.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:"plan".into(),turn:Some("m_resume_new".into())})
+        });
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+    }
+    #[test]
+    fn job229_resume_other_agent_receipt_must_name_a_switch_not_follow_up() {
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared|{
+            assert_eq!(prepared.link["reason"],"route-switch");
+            let mut link=prepared.link.clone();link["reason"]=json!("follow-up");
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture","claude",&[],None,
+                &json!({"mode":"plan","sandbox":"read-only","continuesFrom":link,"startedBy":origin.started_by,
+                    "resumeOmittedBriefing":prepared.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:"plan".into(),turn:Some("m_resume_new".into())})
+        });
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+    }
+    #[test]
+    fn job222_resume_refuses_active_source_and_auto_before_checkpoint_or_launch(){
+        let f=Fixture::new();
+        let path=f.store.ledger_dir().unwrap().join("m_resume_source.jsonl");
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|true,|_,_,_|panic!("active run")).unwrap();
+        assert_eq!(result["ok"],false);
+        assert!(result["error"]["message"].as_str().unwrap().contains("still running"));
+        let mut request=f.request("codex");request.mode="auto".into();
+        assert!(resume_recorded_with(&f.store,request,&|_|false,|_,_,_|panic!("Auto from browser")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+    }
+}

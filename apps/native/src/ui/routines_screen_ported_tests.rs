@@ -182,6 +182,8 @@ fn a_second_press_a_settle_later_removes_the_routine() {
     press(&mut rt, "routine-remove-rt_one");
     age_the_arm(&mut rt);
     press(&mut rt, "routine-remove-rt_one");
+    rt.update(|s, _| wait_for_write_test(s));
+    settle(&mut rt);
     assert_eq!(saved_ids(&rt.state), ["rt_two"], "the confirmed press removed only that routine");
     assert!(!has(&rt, "routine-rt_one"));
     assert!(rt.state.routines.armed_remove.is_none());
@@ -277,10 +279,13 @@ fn a_routine_is_one_line_face_name_chip_run_then_its_actions() {
     for pair in rects.windows(2) {
         assert!((pair[1][0] - (pair[0][0] + pair[0][2]) - gap).abs() < 0.5, "one line, a gap apart: {pair:?}");
     }
-    let top = rects[1][1];
-    assert!((face[1] - top - length(&l, decl(".lc-automations .lc-routinerow > .lc-face", "margin-top"))).abs() < 0.5);
-    for r in &rects[2..] {
-        assert!((r[1] - top).abs() < 0.5, "every cell starts at the name's top: {r:?} vs {top}");
+    // Job232 fixes Electron's unequal-height boxes pinned to the top
+    // (shell.css:17393–17410). Their first line shares Run's centre.
+    let centre=|r:[f32;4]|r[1]+r[3]/2.0;
+    let title=info(&rt,"routine-title-rt_a").rect;
+    let seat=centre(rects[3]);
+    for r in [face,title,rects[2],rects[4]] {
+        assert!((centre(r)-seat).abs()<0.6,"first-line seat {r:?} vs {seat}");
     }
     let line = info(&rt, "routine-line-rt_a").rect;
     let actions = rects[4];
@@ -528,9 +533,10 @@ fn a03_the_login_clock_uses_the_screen_edge_not_the_card_inset() {
     let clock = info(&rt, "routines-login-clock").rect;
     let list = info(&rt, "routine-list").rect;
     let clock_inset = length(&l, decl(".lc-automations > .lc-routinelist", "margin-left"));
-    assert!((note[0] - shelf[0]).abs() < 0.1, "the note starts at the screen edge: note={note:?}, screen={shelf:?}");
-    assert!((clock[0] - shelf[0]).abs() < 0.1, "the clock starts at the screen edge");
-    assert!((list[0] - clock[0] - clock_inset).abs() < 0.1, "only the card keeps its inset");
+    // Job232 fixes the screen-edge foot in Electron (11605–11612).
+    assert!((note[0] - shelf[0]-clock_inset).abs() < 0.1, "the note starts at the list inset: note={note:?}, screen={shelf:?}");
+    assert!((clock[0] - shelf[0]-clock_inset).abs() < 0.1, "the clock starts at the list inset");
+    assert!((list[0] - clock[0]).abs() < 0.1, "the card and its foot share the inset");
     let words = info(&rt, "routines-login-words").rect;
     let gap = length(&l, decl(".lc-screen__note", "gap"));
     assert!((words[0] - clock[0] - clock[2] - gap).abs() < 0.1, "words follow the clock at the reference gap");
@@ -607,5 +613,30 @@ fn a05_the_save_and_template_offers_inherit_body_leading_on_both_lines() {
         assert!((hint[1] - title[1] - title[3] - gap).abs() < 0.1, "the title and meta have the reference gap");
         let top_rule = decl(".lc-routineadd", "border-top").split_whitespace().next().unwrap();
         assert!((title[1] - row[1] - pad - length(&l, top_rule)).abs() < 0.1, "the title sits inside the row padding and top line");
+    }
+}
+
+// AutomationsScreen.tsx:351–358: even the other routine's Run explains the
+// step being replayed for this teammate.
+#[test]
+fn job207_automation_run_hover_names_the_running_step() {
+    let (s, _root) = on_disk(json!([routine("rt_a", "Alpha", None), routine("rt_b", "Beta", None)]));
+    let mut rt = window(s);
+    for key in ["routine-run-rt_a", "routine-run-rt_b"] {
+        assert!(info(&rt, key).focusable, "{key} can be pressed while nobody runs one");
+    }
+    rt.update(|s, _| {
+        s.org.routines.push(crate::org::RoutineName { id: "rt_a".into(), name: "Alpha".into(), steps: 3, ..Default::default() });
+        s.mission_owners.insert("m_step".into(), "codec".into());
+        s.ledger_summaries.insert("m_step".into(), ledger::Summary {
+            mission_id: "m_step".into(), running: true, started_by_kind: Some("routine".into()),
+            started_by_routine: Some("rt_a".into()), started_by_step: Some(2), ..Default::default()
+        });
+    });
+    settle(&mut rt);
+    for key in ["routine-run-rt_a", "routine-run-rt_b"] {
+        assert_eq!(info(&rt, key).help.as_deref(), Some("Alpha is running: routine · step 2 of 3"));
+        assert!(!info(&rt, key).focusable, "{key} can't be started beside the running one");
+        assert!((info(&rt, key).opacity - 0.45).abs() < 0.01, "{key} looks off");
     }
 }

@@ -53,6 +53,7 @@ impl Arms {
 
 impl Action {
     fn available(&self, state: &AccountPanelState) -> bool {
+        if state.busy() { return false; }
         match self {
             Self::Delete => state.status.sync == AccountSyncState::On || state.status.has_key,
             Self::Bring => state.status.sync != AccountSyncState::On && state.status.elsewhere.is_some()

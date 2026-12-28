@@ -68,6 +68,12 @@ so the patch reads on its own:
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **Anchored transient menu scrolling** (Job 208): opt-in `El::modal_scroll_anchor` lets a
+  wheel reach a Rune viewport behind the menu scrim, but not through the menu surface.
+  The opening input’s viewport ancestry and the real offset after scroll, not pointer coordinates
+  or layout movement, decide when to dismiss (Electron ContextMenu.tsx:240–245 and
+  useDismissOnOutsidePress.ts:55–72). Ordinary modals keep their wheel policy. Held by the
+  mounted context-menu tests and the inline ordinary-modal test.
 - **HTML source scopes** (Job 178): `rune_kit::syntax::html_source` opts FileViewer's
   Source pre into the pinned ColouredCode scopes (FileViewer.tsx:369, codeColors.ts:37,
   140–143 and shell.css:1544–1561). Tags take string ink, attributes function ink,
@@ -115,8 +121,8 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   Rune Kit uses this for inline-code padding, so a padded chip cannot raise a wrapped list's leading.
   Held by the mounted Gemini inline-code list.
 
-- Rune Kit's reply Markdown can opt into upright emphasis at a specified weight. Its unwrapped
-  tables consequently keep the first text baseline since inline chips no longer raise it.
+- Code inside emphasised words stays upright (`flatten_spans`). Rune Kit's unwrapped reply
+  tables keep the first text baseline since inline chips no longer raise it.
   The reply highlight hook can opt into shell arguments as string tokens; the normal scanner
   default is unchanged. The mounted Gemini fixture checks those reply choices.
 
@@ -325,3 +331,7 @@ strings in flowchart labels. It passes Rune's spans to the same text measurement
 and paint path, before sizing node outlines and placing edge labels and groups.
 It does not interpret HTML or add link actions, and other diagram labels keep
 their plain-text path. No dependency or licence changes.
+
+- `rune::DRAWN_LAYER_Z`: the `zPosition` the window's drawing gets once the window has a system material, as a public
+  constant. A native view meant to be seen over the drawing (Locust's web views) puts its own layer above it; being the
+  later subview is not enough. Held by `src/ui/page_card_ui_tests.rs`.

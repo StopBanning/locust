@@ -151,7 +151,7 @@ fn append_open_conversations(
                     .and_then(|m| m.started_by_kind.as_deref())
                     == Some("mcp"),
             };
-            if let Some(named) = held_for(&mission, &s.org.titles) {
+            if let Some(named) = crate::auto_names::name_for(s, &mission) {
                 mission.title = named.clone();
             }
             rows.push(mission);
@@ -222,7 +222,7 @@ fn live_row(s: &State, id: String, flight: &Flight, prompt: &str) -> SidebarMiss
         needs_you: false,
         app_started: false,
     };
-    if let Some(named) = held_for(&mission, &s.org.titles) {
+    if let Some(named) = crate::auto_names::name_for(s, &mission) {
         mission.title = named.clone();
     }
     mission
@@ -260,6 +260,9 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
     let awaiting_sends: Vec<&str> = awaiting_send_id(s).into_iter()
         .chain(s.detached_sends.iter().filter_map(|send| send.awaiting_send_id()))
         .collect();
+    // Where each conversation walked so far starts, or None while its own chain is being walked. Every turn of a chain
+    // starts where the first one walked did, so a parent is followed once: 300 turns used to follow 44,850 (job 203 C).
+    let mut root_of: HashMap<&str, Option<&str>> = HashMap::new();
     for item in &s.recent {
         // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
         // receipt gives this flight a mission id, only its exact Native send marker can match.
@@ -274,29 +277,37 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
         }
         let mut root = item.id.as_str();
         // The chain walked so far, oldest last; a parent already on it is a cycle, starting where it first stood.
-        // Chains are a few links long, so a scan of it beats a map made for every row.
-        let mut path = vec![root];
-        while let Some(parent) = s
-            .ledger_summaries
-            .get(root)
-            .and_then(|m| m.parent.as_deref())
-        {
-            if !by_id.contains_key(parent) {
-                break;
+        let mut path = Vec::new();
+        loop {
+            match root_of.get(root) {
+                Some(Some(known)) => {
+                    root = *known;
+                    break;
+                }
+                Some(None) => {
+                    // Electron groups such a record by its stored rootId (status.ts:1528–1569).
+                    // Native stores only parent links: use the oldest member of the cycle
+                    // (stable ID for equal timestamps), never a branch leading to it.
+                    let cycle_start = path.iter().position(|id| *id == root).unwrap_or(0);
+                    root = path[cycle_start..]
+                        .iter()
+                        .copied()
+                        .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
+                        .unwrap_or(root);
+                    break;
+                }
+                None => {}
             }
-            if let Some(cycle_start) = path.iter().position(|id| *id == parent) {
-                // Electron groups such a record by its stored rootId (status.ts:1528–1569).
-                // Native stores only parent links: use the oldest member of the cycle
-                // (stable ID for equal timestamps), never a branch leading to it.
-                root = path[cycle_start..]
-                    .iter()
-                    .copied()
-                    .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
-                    .unwrap_or(root);
-                break;
-            }
-            root = parent;
+            root_of.insert(root, None);
             path.push(root);
+            parent_followed();
+            match s.ledger_summaries.get(root).and_then(|m| m.parent.as_deref()) {
+                Some(parent) if by_id.contains_key(parent) => root = parent,
+                _ => break,
+            }
+        }
+        for id in path {
+            root_of.insert(id, Some(root));
         }
         if let Some(&at) = group_at.get(root) {
             groups[at].1.push(item);
@@ -345,7 +356,7 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             needs_you: false,
             app_started: false,
         };
-        if let Some(title) = held_for(&mission, &s.org.titles) {
+        if let Some(title) = crate::auto_names::name_for(s, &mission) {
             mission.title = title.clone();
         }
         // Who started its first turn: the root's record, else the earliest turn listed, else this one.
@@ -474,8 +485,61 @@ pub(super) fn open_sidebar_mission(s: &mut State, row: &SidebarMission, tx: &mut
     }
 }
 
+/// Sidebar.tsx:546–552. One alarm for the earliest future snooze;
+/// the list holds the same clock reading until the alarm lands.
+#[derive(Default)]
+pub(super) struct SnoozeClock {
+    shown_ms: Option<i64>,
+    alarm: Option<(i64, f64)>,
+}
+
+pub(super) fn poll_snoozes(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    const SNOOZE_LATE_MS: i64 = 500;
+    const MAX_TIMEOUT_MS: i64 = 2_147_000_000;
+    let hidden = crate::pages::is(s, crate::pages::Page::Boot) || !tx.shown();
+    let clock = &mut s.sidebar_snooze;
+    if hidden {
+        // A hidden list asks for no more timer wakes. Retain its prior
+        // reading so the first shown frame detects an expiry while away.
+        clock.alarm = None;
+        return false;
+    }
+    let wall = (crate::label_wall_seconds(now) * 1000.0).round() as i64;
+    let landed = clock.alarm.is_some_and(|(_, due)| now >= due - 1e-6);
+    if landed {
+        clock.alarm = None;
+    }
+    let previous = clock.shown_ms;
+    if clock.alarm.is_none() {
+        clock.shown_ms = Some(wall);
+    }
+    // Read only on data polls (not every animation frame). An expiry or
+    // a change to the earliest snooze replaces this one-shot alarm.
+    let shown = clock.shown_ms.unwrap_or(wall);
+    let (mut end, mut caught_up) = (None, false);
+    for at in s.org.settled.values()
+        .filter_map(|entry| chrono::DateTime::parse_from_rfc3339(entry.until.as_deref()?).ok())
+        .map(|at| at.timestamp_millis())
+    {
+        if at > shown {
+            end = Some(end.map_or(at, |before: i64| before.min(at)));
+        } else if previous.is_some_and(|before| before < at) {
+            caught_up = true;
+        }
+    }
+    if end != clock.alarm.map(|(end, _)| end) {
+        clock.alarm = end.map(|end| {
+            let wait_ms = end.saturating_sub(wall).saturating_add(SNOOZE_LATE_MS).clamp(1, MAX_TIMEOUT_MS);
+            let wait = std::time::Duration::from_millis(wait_ms as u64);
+            tx.wake_after(wait);
+            (end, now + wait.as_secs_f64())
+        });
+    }
+    landed || caught_up
+}
+
 pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = s.sidebar_snooze.shown_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let selected = selected_conversation(s)
         .and_then(|(_, c)| c.conversation_id.clone())
         .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
@@ -527,7 +591,7 @@ pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
 /// the teammate its turns were listed under.
 pub(super) fn row_owner(s: &State, item: &SidebarMission) -> Option<String> {
     item.owner_id.clone()
-        .or_else(|| s.data.as_ref().and_then(|store| people::owner_of(store, &item.mission_id)))
+        .or_else(|| known_owner(s, &item.mission_id).map(str::to_owned))
         .or_else(|| {
             let keys = conversation_keys(item);
             let name = s.recent.iter().find(|r| keys.contains(&r.id) && !r.teammate.is_empty())?.teammate.as_str();
@@ -567,9 +631,15 @@ pub(super) fn row_routine(s: &State, item: &SidebarMission) -> Option<String> {
 }
 
 /// Who a run belongs to: the owners the list was read with, the team file's, else the teammate it was listed under.
+pub(super) fn known_owner<'a>(s: &'a State, id: &str) -> Option<&'a str> {
+    // App.tsx:1579–1586,8092–8095: the renderer's owner map and roster
+    // are already held when the row draws. Never stat either profile here.
+    s.mission_owners.get(id).map(String::as_str)
+        .or_else(|| (!s.mission_owners_known).then(|| s.people_panel.team["missionOwners"][id].as_str()).flatten())
+}
+
 fn run_owner(s: &State, id: &str) -> Option<String> {
-    s.mission_owners.get(id).cloned()
-        .or_else(|| s.data.as_ref().and_then(|store| people::owner_of(store, id)))
+    known_owner(s, id).map(str::to_owned)
         .or_else(|| {
             let name = s.recent.iter().find(|r| r.id == id && !r.teammate.is_empty())?.teammate.as_str();
             s.teammates.iter().find(|mate| mate.name == name).map(|mate| mate.id.clone())
@@ -627,8 +697,27 @@ pub(crate) fn row_runtime<'a>(s: &'a State, item: &SidebarMission) -> Option<&'a
     }
 }
 
+/// CSS white-space:nowrap collapses ASCII whitespace in a title before
+/// its one line is ellipsized. Keep the actual recorded name and the row's
+/// accessible label untouched (shell.css:19998–20007,18648–18654).
+pub(super) fn conversation_row_title(title:&str)->std::borrow::Cow<'_,str> {
+    if !title.bytes().any(|b|b.is_ascii_whitespace()&&b!=b' ')
+        && !title.contains("  ") && !title.starts_with(' ') && !title.ends_with(' ')
+    {
+        std::borrow::Cow::Borrowed(title)
+    } else {
+        std::borrow::Cow::Owned(title.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
 fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
+    if let Some(id) = s.rename_id.as_deref().filter(|id| conversation_keys(item).iter().any(|key| key == id)) {
+        // Sidebar.tsx:878–910; shell.css:20248–20255. The field replaces this row, not the foot of the list.
+        return row().key(format!("recent-{}", item.mission_id)).w_full().h(CONVERSATION_ROW_HEIGHT).center_y()
+            .child(inline_name(s, &l, id, "rename-draft".into(), "Name this conversation")
+                .h(28.0).ml(l.t.px("space-3")).mr(32.0));
+    }
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
@@ -664,7 +753,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                     .role("img").label(locust_core::inspector::runtime_display_name(runtime))));
         // `.lc-conv__nobody`: a 16 box, 2 either side, centred in the face's 20.
         title = title.child(mark.unwrap_or_else(|| el().size(16.0, 16.0).mx((OWNER_FACE - 16.0) / 2.0).radius(crate::look::shape::SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME)
-            .border(1.0, l.c("border-hairline")).a11y_hidden()
+            .border(1.0, l.c("border-hairline")).border_dash(3.0, 2.0).a11y_hidden()
             .key(format!("conversation-nobody-{}", item.mission_id))));
     }
     // A routine's run wears the Routines clock before its title, said to a screen reader; the conversation it was
@@ -704,11 +793,12 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if working {
         s.view_memo.drew_shimmer();
     }
+    let drawn_title=conversation_row_title(&item.title);
     let name = if working {
-        crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
+        crate::working_shimmer::title(drawn_title.as_ref(), l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
     } else {
         // `.lc-conv { color: var(--lc-text-secondary) }` at rest; `:hover` and `.is-active` raise it to text-name.
-        text(item.title.clone())
+        text(drawn_title.as_ref())
             .color(if picked { l.c("text-name") } else { l.c("text-secondary") })
             .group_color(l.c("text-name"))
     };
@@ -742,6 +832,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let id = item.mission_id.clone();
     // Whose it is goes in the hover with the title, as a second line no longer says it (Sidebar.tsx `hover`).
     let hover = std::iter::once(item.title.clone())
+        .chain(crate::auto_names::first_line(s, item))
         .chain(by.filter(|_| !blind).map(|mate| mate.name.clone()))
         .chain(from_routine.clone())
         .collect::<Vec<_>>()
@@ -766,7 +857,12 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
     let open_from_key = enter_on_conversation_button(open.clone());
     let actions_from_key = show_actions.clone();
+    let shortcut_menu_id = id.clone();
     // M1: the row takes the press, so its wash goes on the title, over the row's own hover (look::press).
+    // The title button takes pointer hover. The enclosing group also sees focus,
+    // which reveals Actions and hides the age without painting a row wash.
+    let title = if picked { title } else { title.hover(l.c("hover-surface")) };
+    let title = crate::look::press::hover_fade(title, crate::look::press::Fade::CONVERSATION_ROW);
     let title = crate::look::press::pressed_wash(&l, title, l.c("hover-surface"))
         .key(open_key)
         .role("button")
@@ -780,6 +876,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                 || (key.key == rune::Key::Function(10) && key.mods == rune::Mods { shift: true, ..Default::default() });
             if actions_key {
                 if !tx.key_repeat() { actions_from_key(s, tx); }
+                true
+            } else if org_menu_key(s, &shortcut_menu_id, key, tx) {
                 true
             } else {
                 open_from_key(s, key, tx)
@@ -801,8 +899,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .key(row_key)
         .w_full()
         .radius(ROW_RADIUS)
-        .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
-        .hover(l.c("hover-surface"))
+        .fill(if picked { crate::window_glass::sidebar_open_row(s, p, &l) } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover_group_focus_within()
         .help(hover)
         .child(title)
@@ -824,7 +921,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
 
 // HTML buttons take Enter as well as Space. A local key handler also keeps the
 // control reachable without enabling full keyboard access for the entire app.
-fn enter_on_conversation_button(
+pub(super) fn enter_on_conversation_button(
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> impl Fn(&mut State, &rune::KeyEvent, &mut Tx) -> bool {
     move |s, key, tx| {
@@ -1035,10 +1132,41 @@ pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
         // The list itself, the last laid (rune-kit select.rs `build`), and not the clear press target under it: Select.tsx
         // draws it as `.lc-menu`.
         if let Some(list) = layer.pop() {
-            layer.push(crate::window_glass::frosted_surface(s, p.dark, list));
+            // Select's kit surface has a shadow but no edge. Like Electron's
+            // .lc-menu, give it a visible one without moving its contents.
+            layer.push(crate::window_glass::frosted_surface(s, p.dark, list.border(1.0, l.c("border-strong"))));
         }
     }
     layer.into_iter().map(|e| e.on_key(source_key)).collect()
+}
+
+/// App.tsx:1209–1223, ContextMenu.tsx:308: the Actions menu's Rename,
+/// Pin, Settle and Bring back have letter shortcuts. The keyboard-opener
+/// keeps the focus on the conversation row, so give its inline menu the
+/// same direct choices as the pointer context menu. When closed (or the
+/// focus is in another row) the shortcut must not reach the conversation.
+fn org_menu_key(s: &mut State, mission_id: &str, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.org_menu_id.as_deref() != Some(mission_id)
+        || event.mods.ctrl || event.mods.alt || event.mods.cmd || event.mods.logo
+    {
+        return false;
+    }
+    let rune::Key::Text(typed) = &event.key else { return false };
+    let action = match typed.to_ascii_lowercase().as_str() {
+        "r" => "rename",
+        "p" => "pin",
+        "t" | "k" => {
+            let brought_back = recent_missions(s).iter().find(|m| m.mission_id == mission_id)
+                .is_some_and(|m| held_for(m, &s.org.settled).is_some());
+            if brought_back != typed.eq_ignore_ascii_case("k") { return false; }
+            "settle"
+        }
+        _ => return false,
+    };
+    if !tx.key_repeat() {
+        apply_org_action(s, mission_id, action);
+    }
+    true
 }
 
 fn org_menu(s: &State, p: &Palette, mission_id: &str) -> El {
@@ -1066,15 +1194,12 @@ fn org_menu(s: &State, p: &Palette, mission_id: &str) -> El {
     for (label, action) in actions {
         let id = id.clone();
         let action = action.to_owned();
-        menu = menu.child(
-            text(label.to_owned())
-                .key(format!("org-{action}-{id}"))
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .on_press(move |s: &mut State| {
-                    apply_org_action(s, &id, &action);
-                }),
-        );
+        let disabled = action == "delete" && s.conversation_delete_waiting;
+        let item = text(label.to_owned()).key(format!("org-{action}-{id}")).font(type_::LABEL)
+            .color(if disabled { p.muted } else { p.secondary });
+        menu = menu.child(if disabled { item.hit().disabled(true) } else {
+            item.on_press(move |s: &mut State| { apply_org_action(s, &id, &action); })
+        });
     }
     menu = menu.child(text("Snooze").font(type_::LABEL).color(p.muted));
     for choice in settled::snooze_choices(chrono::Local::now()) {
@@ -1153,25 +1278,13 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
                 .and_then(|(_, c)| c.conversation_id.clone())
                 .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
             if beside::beside_allowed(middle.as_deref(), mission_id) {
-                let snapshot = ledger_dir()
-                    .map(|dir| native::session(dir, mission_id.into()).poll())
-                    .transpose()
-                    .map_err(|e| e.to_string());
-                let snapshot = match snapshot {
-                    Ok(value) => value,
-                    Err(error) => {
-                        s.status = error;
-                        s.status_tone = StatusTone::Amber;
-                        return;
-                    }
-                };
-                let lines = snapshot.as_ref().map(|snap| beside::beside_lines(&snap.items)).unwrap_or_default();
+                // Drawn at once, and read off the window's thread (`beside::poll`).
                 s.beside = Some(beside::BesideState {
                     mission_id: mission_id.into(),
                     title,
                     owner_name,
-                    prompt: String::new(),
-                    reply_lines: lines,
+                    reader: ledger_dir().map(|dir| native::session(dir, mission_id.into())),
+                    ..Default::default()
                 });
             }
             Ok(())
@@ -1184,8 +1297,10 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
         }
         "rename" => {
             s.rename_id = Some(mission_id.into());
-            let current = s.org.titles.get(mission_id).cloned().unwrap_or_default();
+            let current = row.as_ref().map(|row| row.title.clone())
+                .or_else(|| s.org.titles.get(mission_id).cloned()).unwrap_or_default();
             s.rename_draft.replace_text(&current);
+            s.rename_draft.focused = true;
             Ok(())
         }
         "pin" => {
@@ -1206,11 +1321,8 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
             // Every turn of the conversation goes, as Electron's App deletes each of the row's `memberIds`: an earlier
             // turn left behind would bring the conversation back as that turn.
             let keys = row.as_ref().map(conversation_keys).unwrap_or_else(|| vec![mission_id.into()]);
-            let deleted = delete_conversation(s, &store, &keys);
-            if deleted.is_ok() {
-                after_deleting(s);
-            }
-            deleted
+            begin_delete(s, store, vec![(None, keys)]);
+            Ok(())
         }
         action if action.starts_with("snooze:") => org::settle_mission(
             &store,
@@ -1260,42 +1372,104 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
 
 /// Delete one conversation, every turn of it (`keys`): the one path the row menu's Delete and the Conversations
 /// screen's bar both take. Refused whole while any turn runs; a conversation only in Electron's record is said so.
-pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, keys: &[String]) -> Result<(), String> {
-    let running = locust_core::engine_api::api().running();
-    let dir = store.ledger_dir().map_err(|e| e.to_string())?;
+pub(super) struct DeleteReceipt {
+    store: crate::store::Store,
+    rows: Vec<(Option<String>, Vec<String>, Result<(), String>)>,
+}
+
+fn delete_files(store: &crate::store::Store, keys: &[String], running: &[String]) -> (Vec<String>, Result<(), String>) {
     if keys.iter().any(|k| running.contains(k)) {
-        return Err(locust_core::trash::STILL_RUNNING.to_owned());
+        return (Vec::new(), Err(locust_core::trash::STILL_RUNNING.to_owned()));
     }
+    let dir = match store.ledger_dir() {
+        Ok(dir) => dir,
+        Err(why) => return (Vec::new(), Err(why.to_string())),
+    };
     let mut deleted = Vec::new();
     let mut trash_error = None;
     for key in keys {
-        match locust_core::trash::delete_mission(&dir, key, &running) {
+        match locust_core::trash::delete_mission(&dir, key, running) {
             Ok(true) => {
                 locust_core::diagnostic_log::this_session().deleted(store.root(), key);
-                deleted.push(key.as_str());
+                deleted.push(key.clone());
             }
             Ok(false) => {}
             Err(error) => { trash_error = Some(error); break; }
         }
     }
     if deleted.is_empty() {
-        // Not in this app's record: Electron's conversations are read here, never changed.
-        return Err(trash_error.unwrap_or_else(|| locust_core::trash::ELECTRON_ONLY.to_owned()));
+        return (deleted, Err(trash_error.unwrap_or_else(|| locust_core::trash::ELECTRON_ONLY.to_owned())));
     }
-    let cleared = org::clear_org_for_deleted(store, &mut s.org, &deleted);
-    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
-    if shown.is_some_and(|id| keys.contains(&id)) {
-        s.ledger = None;
+    (deleted, trash_error.map_or(Ok(()), Err))
+}
+
+/// App.tsx's Delete uses the live set at the action, never a stale picture.
+/// One worker accepts the exact captured conversation members. A lost read
+/// refuses every selected row; it is never a list with no live turns.
+pub(super) fn begin_delete(s: &mut State, store: crate::store::Store, groups: Vec<(Option<String>, Vec<String>)>) {
+    if s.conversation_delete_waiting || groups.is_empty() { return; }
+    s.conversation_delete_waiting = true;
+    s.conversation_delete.request((store, groups), |(store, groups)| {
+        let running = locust_core::engine_api::api().running_now();
+        let rows = groups.into_iter().map(|(key, members)| {
+            let (deleted, result) = match &running {
+                Ok(running) => delete_files(&store, &members, running),
+                Err(why) => (Vec::new(), Err(why.clone())),
+            };
+            (key, deleted, result)
+        }).collect();
+        DeleteReceipt { store, rows }
+    });
+}
+
+fn apply_deleted(s: &mut State, store: &crate::store::Store, deleted: &[String]) -> Result<(), String> {
+    if deleted.is_empty() { return Ok(()); }
+    let ids: Vec<_> = deleted.iter().map(String::as_str).collect();
+    // The small pin/settled settings write uses the window's CURRENT
+    // organisation, not a snapshot which can overwrite a later rename.
+    let cleared = org::clear_org_for_deleted(store, &mut s.org, &ids);
+    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
+    if shown.is_some_and(|id| deleted.contains(id)) { s.ledger = None; }
+    s.parked_ledgers.retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| deleted.contains(id)));
+    cleared.map_err(|why| format!("Moved to Trash, but its pins and put-away marks could not be cleared: {why}"))
+}
+
+pub(super) fn poll_deleting(s: &mut State) -> bool {
+    if s.conversation_delete.is_pending() { return false; }
+    let Some(receipt) = s.conversation_delete.take() else {
+        if s.conversation_delete_waiting {
+            s.conversation_delete_waiting = false;
+            s.status = "The deletion did not answer. Read the conversation list again.".into();
+            s.conversation_delete_error = Some(s.status.clone());
+            s.status_tone = StatusTone::Amber;
+            refresh_recent(s);
+            return true;
+        }
+        return false;
+    };
+    s.conversation_delete_waiting = false;
+    let mut any = false;
+    let mut refusal = None;
+    for (key, deleted, result) in receipt.rows {
+        if !deleted.is_empty() {
+            any = true;
+            if let Err(why) = apply_deleted(s, &receipt.store, &deleted) { refusal.get_or_insert(why); }
+            s.recent.retain(|row| !deleted.contains(&row.id));
+            if let Some(key) = key { s.missions.picked.remove(&key); }
+        }
+        if let Err(why) = result { refusal.get_or_insert(why); }
     }
-    s.parked_ledgers
-        .retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| keys.contains(id)));
-    if let Err(error) = cleared {
-        return Err(format!("Moved to Trash, but its pins and put-away marks could not be cleared: {error}"));
-    }
-    match trash_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    if any { after_deleting(s); }
+    s.conversation_delete_error = refusal.clone();
+    if let Some(why) = refusal { s.status = why; s.status_tone = StatusTone::Amber; }
+    true
+}
+
+// App.tsx:10733–10745 shows this refusal in the main pane, even when the
+// deleted conversation was never open. Reuse the same .lc-diagnostic rule.
+pub(super) fn delete_error_view(s: &State, p: &Palette) -> Option<El> {
+    s.conversation_delete_error.as_deref().map(|why|
+        crate::failed_turn_cards::diagnostic("error", why, p).key("conversation-delete-error").role("alert"))
 }
 
 /// What follows a delete, once however many conversations went: the trash and storage lines, and the list read again.
@@ -1369,8 +1543,9 @@ pub(super) fn shimmering(s: &State) -> bool {
     if may_run && drawn_missions(s).iter().any(|item| item.phase == "running") {
         return true;
     }
-    let running = locust_core::engine_api::api().running();
-    !running.is_empty() && s.rooms.rooms.iter().any(|room| room_working(room, &running))
+    let known = crate::drawn_engine_presentation(s);
+    let running = known.as_ref().map_or(s.seen_live.as_slice(), |answer| answer.running.as_slice());
+    !running.is_empty() && s.rooms.rooms.iter().any(|room| room_working(room, running))
 }
 
 /// `.lc-project__head` (shell.css:20415 at 3f8b2e0b2): `padding: var(--lc-space-4) var(--lc-space-6) var(--lc-space-2)`
@@ -1379,12 +1554,14 @@ pub(super) fn shimmering(s: &State) -> bool {
 pub(super) const HEAD_TOP: f32 = 8.0;
 pub(super) const HEAD_SIDE: f32 = 16.0;
 pub(super) const HEAD_BOTTOM: f32 = 4.0;
+/// Its words sit on the page's own line height (shell.css:29,36), as a heading sets none.
+const HEAD_WORDS: rune::TextStyle = type_::SIDEBAR_HEAD.lh(type_::SIDEBAR_HEAD.size * type_::LEADING);
 
 /// A list heading as Sidebar.tsx:685-788 draws it (`lc-project__head is-plain` around `lc-project__name`): Needs you
 /// (`lc-tone-amber`), Pinned, Ungrouped, Recents.
 fn section_name(words: &str, colour: Color) -> El {
     row().w_full().pt(HEAD_TOP).px(HEAD_SIDE).pb(HEAD_BOTTOM).center_y()
-        .child(text(words.to_owned()).font(type_::SIDEBAR_HEAD).color(colour).min_w(0.0).shrink().truncate())
+        .child(text(words.to_owned()).font(HEAD_WORDS).color(colour).min_w(0.0).shrink().truncate())
 }
 
 /// Same nesting order for drawing and keyboard navigation; folded groups never enter it.
@@ -1555,7 +1732,11 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
         .child(crate::look::controls::glyph(l, icon, PLACE_ICON, Some(l.c("text-secondary"))).group_color(l.c("text-primary")))
         .child(text(words.to_owned()).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary"))
             .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
-        .role("button")
+        // Sidebar.tsx:1168–1179,1183–1205: each place is an ordinary
+        // HTML button, including the optional pinned places. The compact
+        // rail's same controls already take keyboard focus.
+        .role("button").focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015, keyboard only
         .label(words.to_owned())
 }
 
@@ -1567,9 +1748,15 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
             // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
             // line box is taller than the icon. Apply it to the three tabs, not the separate pinned rows.
             .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
-            .shrink()
+            // `flex: 1 1 auto` and `justify-content: center` (:9592): each place starts as wide as its word and takes a
+            // third of the spare room, so its line stands halfway between two words.
+            .grow_from_content(1.0)
+            .min_w(0.0)
             .center()
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
+            .border_layout()
+            // `.lc-sidebar__places button + button` (:9584): square, so the line does not curl at its ends.
+            .radius(if first { PLACE_RADIUS } else { crate::look::shape::SIDEBAR_PLACE_AFTER_A_LINE })
             .help(help)
             .key(format!("sidebar-place-{}", words.to_lowercase()))
             .on_press(press)
@@ -1581,10 +1768,6 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
         .px(PLACES_SIDE)
         .pb(PLACES_BOTTOM)
         .center_y()
-        // `flex: 1 1 auto` shares the spare room out a third to each place, its word centred in it: the words stand
-        // where `justify-content: space-around` puts them. Rune grows only from a zero basis, which would make the
-        // places equal thirds and cut "Conversations".
-        .justify_around()
         .child(tab(&crate::look::icons::INBOX, "Conversations", format!("All conversations ({})", window_keys("Ctrl 1")), crate::missions_screen::open, true))
         .child(tab(&crate::look::icons::USERS, "Rooms", format!("Rooms — ask several teammates at once ({})", window_keys("Ctrl 4")), crate::room_screen::open_list, false))
         .child(tab(&crate::look::icons::CLOCK, "Routines", "Routines — work that repeats".to_owned(), crate::routines_panel::open, false))
@@ -1627,6 +1810,112 @@ pub(super) fn open_background(s: &mut State) {
     s.background_runs.open = true;
 }
 
+/// Sidebar.tsx:703–722,890–910,1774–1790: one name editor, Enter
+/// commits its current value and Escape abandons it. An old field's
+/// queued event cannot act for the next editor.
+fn cancel_name(s: &mut State, id: &str) {
+    if s.rename_id.as_deref() == Some(id) {
+        s.rename_id = None;
+        s.rename_draft.clear();
+    }
+}
+
+fn save_name(s: &mut State, id: &str) {
+    if s.rename_id.as_deref() != Some(id) { return; }
+    let title = s.rename_draft.text.clone();
+    cancel_name(s, id);
+    if let Some(store) = s.data.clone() {
+        let result = if let Some(group) = id.strip_prefix("@rename-group:") {
+            if title.trim().is_empty() { Ok(()) } else { org::rename_group(&store, &mut s.org, group, &title) }
+        } else if let Some(mission) = id.strip_prefix("@new-project:") {
+            if title.trim().is_empty() { Ok(()) } else {
+                org::create_group(&store, &mut s.org, &title).and_then(|gid| {
+                    if mission.is_empty() { Ok(()) }
+                    else { org::assign_to_group(&store, &mut s.org, mission, Some(&gid)) }
+                })
+            }
+        } else {
+            let keys = recent_missions(s).iter().find(|m| conversation_keys(m).iter().any(|key| key == id))
+                .map(conversation_keys).unwrap_or_else(|| vec![id.to_owned()]);
+            org::rename_conversation(&store, &mut s.org, id, &keys, &title)
+        };
+        if let Err(words) = result {
+            s.status = words;
+            s.status_tone = StatusTone::Amber;
+        }
+    }
+}
+
+fn name_keys(input: El, id: &str) -> El {
+    let save_id = id.to_owned();
+    let cancel_id = id.to_owned();
+    input.on_submit(move |s: &mut State, tx| {
+        save_name(s, &save_id);
+        tx.blur();
+    }).on_input_key(move |s: &mut State, event, tx| {
+        if event.key != Key::Escape || s.rename_id.as_deref() != Some(cancel_id.as_str()) {
+            return false;
+        }
+        cancel_name(s, &cancel_id);
+        tx.blur();
+        true
+    })
+}
+
+/// All three names use the same lc-input frame. shell.css:10821–10830,
+/// 10846–10862 and :20248–20255/:20751–20757 override only the field
+/// height and horizontal padding, not its edge, raised ground or soft glow.
+fn sidebar_name_field(s: &State, l: &crate::look::controls::Look, id: &str, key: String, label: &str) -> El {
+    let focused=s.rename_draft.focused;
+    let mut field=text_input(&s.rename_draft, type_::BODY)
+        .key(key).label(label.to_owned()).grow(1.0).shrink().min_w(0.0)
+        .single_line().color(l.c("text-primary")).placeholder(label.to_owned(), l.c("text-muted"))
+        .px(l.t.px("space-3")).py(0.0).radius(l.t.px("radius-button"))
+        .fill(l.c("bg-raised")).border(1.0,l.c(if focused {"focus-edge"}else{"border-card"})).border_layout()
+        .no_focus_ring().on_edit(|s: &mut State| &mut s.rename_draft);
+    if focused {
+        field=field.box_shadow(rune::Shadow{spread:3.0,color:l.c("focus-glow"),..Default::default()});
+    }
+    name_keys(field,id)
+}
+
+// Both inline edits commit on blur, just as their actual Enter does. Escape clears the
+// id first, so the blur cannot save an abandoned name.
+fn inline_name(s: &State, l: &crate::look::controls::Look, id: &str, key: String, label: &str) -> El {
+    let on_blur = id.to_owned();
+    sidebar_name_field(s,l,id,key,label)
+        .on_focus_change_before_next_input(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
+}
+
+/// Sidebar.tsx:1774–1791: the new-name field is the first item in the
+/// conversation list, with the group-name frame; it has no separate Save
+/// button or caption. Enter creates it, Escape or blur abandons it.
+fn new_project_name(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let id=s.rename_id.as_deref().filter(|id|id.starts_with("@new-project:"))?;
+    let on_blur=id.to_owned();
+    Some(row().key("sidebar-new-project-row").w_full().px(l.t.px("space-3"))
+        .pt(l.t.px("space-2")).pb(l.t.px("space-2")-2.0) // the list itself has a 2pt gap
+        .child(sidebar_name_field(s,l,id,"rename-draft".into(),"Name this project").h(26.0)
+            .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+                if !focused {cancel_name(s,&on_blur);}
+            })))
+}
+
+// Sidebar.tsx:773,1929,1942 and shell.css:383–389: these are the
+// sidebar's 11.5px meta words, not its ordinary 12px label. The group
+// is a single cut line; the empty-list note explicitly opts into pretty wrapping.
+fn sidebar_meta_note(words: String, key: String, group: bool, p: &Palette, l: &crate::look::controls::Look) -> El {
+    let note = text(words).key(key).font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
+        .color(p.muted).w_full();
+    if group {
+        // shell.css:20499–20501.
+        note.pl(28.0).pr(l.t.px("space-3")).pt(l.t.px("space-2")).pb(l.t.px("space-3")).truncate()
+    } else {
+        // shell.css:11513–11517.
+        note.px(10.0).pb(l.t.px("space-4")).pretty_lines()
+    }
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
     let p = &crate::window_glass::sidebar_palette(s, p.dark);
@@ -1638,7 +1927,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if cloud_count > 0 {
         places = places.child(
             pinned_place(&l, &crate::look::icons::CLOUD, "Cloud tasks",
-                "Cloud tasks -- what Codex Cloud is doing, or did, for this folder", cloud_count, "cloud-tasks",
+                "Cloud tasks — what Codex Cloud is doing, or did, for this folder", cloud_count, "cloud-tasks",
                 crate::cloud_tasks::open_from_sidebar),
         );
     }
@@ -1647,7 +1936,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let live = crate::background_runs::live_count(&s.background_runs.runs);
         places = places.child(
             pinned_place(&l, &crate::look::icons::CLOCK, "In the background",
-                "In the background -- Claude turns that keep going if you close Locust", live, "background",
+                "In the background — Claude turns that keep going if you close Locust", live, "background",
                 open_background),
         );
     }
@@ -1656,7 +1945,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if benchmarks > 0 {
         places = places.child(
             pinned_place(&l, &crate::look::icons::TARGET, "Benchmarks",
-                "Benchmarks -- every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
+                "Benchmarks — every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
                 crate::benchmarks_panel::open),
         );
     }
@@ -1672,7 +1961,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
     // list, its rows and its notes stand 14 in from the column's sides; .lc-convlist starts with 4px top
     // padding (shell.css:19900–19904), distinct from the roster padding above it.
-    let mut recent = col().arrow_list().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0);
+    let mut recent = col().arrow_list().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0)
+        .children(new_project_name(s,&l));
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -1743,20 +2033,15 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if let Some((happened, safe)) = crate::conversation_list::unreadable_sentence(&unreadable) {
         recent = recent
             .child(
-                text(happened)
-                    .font(type_::LABEL)
-                    .color(p.amber)
-                    .w_full()
-                    .px(12.0)
-                    .wrap(),
-            )
-            .child(
-                text(safe)
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .w_full()
-                    .px(12.0)
-                    .wrap(),
+                // shell.css:20700–20721: a two-line notice, not a conversation row.
+                col().key("sidebar-unreadable").role("status").w_full().min_w(0.0)
+                    .gap(3.0).mx(l.t.px("space-2")).mt(2.0).mb(l.t.px("space-3"))
+                    .py(2.0).pl(9.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], l.c("amber-border")).border_layout()
+                    .child(text(happened).font(type_::LABEL.lh(type_::LABEL.size * 1.4))
+                        .color(l.c("text-secondary")).w_full().pretty_lines())
+                    .child(text(safe).font(type_::SIDEBAR_CAPTION.mono().lh(type_::SIDEBAR_CAPTION.size * 1.4))
+                        .color(l.c("text-muted")).w_full().pretty_lines()),
             );
     }
 
@@ -1773,30 +2058,25 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     }
     if s.recent_error.is_some() && missions.is_empty() {
         // The words above are all there is to say.
-    } else if missions.is_empty() && s.recent.is_empty() && !groups_shown {
-        recent = recent.child(
-            text(if s.recents.is_pending() {
-                "Loading…"
-            } else if !s.sidebar_query.text.trim().is_empty() {
-                NO_MATCH
-            } else {
-                "No recent conversations."
-            })
-            .font(type_::LABEL)
-            .color(p.muted)
-            .w_full()
-            .px(12.0)
-            .wrap(),
-        );
-    } else if missions.is_empty() {
-        recent = recent.child(
-            text(if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH })
-                .font(type_::LABEL)
-                .color(p.muted)
-                .w_full()
-                .px(12.0)
-                .wrap(),
-        );
+    } else if missions.is_empty() && !groups_shown {
+        // Sidebar.tsx:1928–1963. "Below" means the composer, never a page without it.
+        let words = if s.recents.is_pending() && s.recent.is_empty() {
+            "Loading…".to_owned()
+        } else if !s.sidebar_query.text.trim().is_empty() {
+            NO_MATCH.to_owned()
+        } else if !s.recent.is_empty() {
+            // A face/source filter can hide every held row; its narrowing already says why.
+            "Nothing in here yet.".to_owned()
+        } else if !crate::pages::is(s, crate::pages::Page::Conversation) && !crate::pages::is(s, crate::pages::Page::Home) {
+            "No conversations yet. They are kept here as they happen.".to_owned()
+        } else if s.teammates.is_empty() {
+            "No conversations yet. Write below and it is kept on this machine as it happens.".to_owned()
+        } else if let Some(mate) = s.teammates.get(s.selected) {
+            format!("No conversations yet. Write below and {} picks it up.", mate.name)
+        } else {
+            "No conversations yet. Pick a teammate, or write below and give it to one later.".to_owned()
+        };
+        recent = recent.child(sidebar_meta_note(words, "sidebar-empty-list".into(), false, p, &l));
     } else {
         let is_picked = |item: &SidebarMission| {
             let keys = conversation_keys(item);
@@ -1817,13 +2097,17 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let append_rows = |mut container: El, list: &[SidebarMission]| -> El {
             for (item, nested) in rows_with_children(list, &missions) {
                 if nested {
-                    container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().pl(16.0).child(mission_row(s, p, item, is_picked(item))));
+                    container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().ml(14.0).pl(6.0)
+                        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+                        .child(mission_row(s, p, item, is_picked(item))));
                     continue;
                 }
                 container = container.child(mission_row(s, p, item, is_picked(item)));
             }
             container
         };
+        // `.lc-convlist` and `.lc-convgroup` (shell.css:19900,20383) set no gap: headings, groups and rows touch.
+        let notes = std::mem::replace(&mut recent, col().w_full());
         // NEEDS YOU, above the pins (Sidebar.tsx `lc-project__name lc-tone-amber`), whenever anything waits.
         if !waiting.is_empty() {
             recent = recent.child(section_name("Needs you", l.c("amber-text")).key("sidebar-needs-you"));
@@ -1842,63 +2126,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 let renaming_here = s.rename_id.as_deref() == Some(rename_key.as_str());
                 let folded = s.folded_groups.contains(&gid);
                 if renaming_here {
-                    let save_gid = gid.clone();
-                    recent = recent.child(
-                        col()
-                            .w_full()
-                            .px(10.0)
-                            .pt(12.0)
-                            .pb(4.0)
-                            .gap(6.0)
-                            .child(
-                                text_input(&s.rename_draft, type_::BODY)
-                                    .key(format!("group-rename-input-{gid}"))
-                                    .w_full()
-                                    .single_line()
-                                    .color(p.text)
-                                    .placeholder("Project name", p.muted)
-                                    .padding(6.0)
-                                    .fill(p.field)
-                                    .on_edit(|s: &mut State| &mut s.rename_draft),
-                            )
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .child(
-                                        text("Save")
-                                            .key(format!("group-rename-save-{gid}"))
-                                            .font(type_::LABEL)
-                                            .color(p.secondary)
-                                            .on_press(move |s: &mut State| {
-                                                if let Some(store) = s.data.clone() {
-                                                    let title = s.rename_draft.text.clone();
-                                                    if !title.trim().is_empty()
-                                                        && let Err(words) = org::rename_group(
-                                                            &store,
-                                                            &mut s.org,
-                                                            &save_gid,
-                                                            &title,
-                                                        )
-                                                    {
-                                                        s.status = words;
-                                                        s.status_tone = StatusTone::Amber;
-                                                    }
-                                                }
-                                                s.rename_id = None;
-                                                s.rename_draft.clear();
-                                            }),
-                                    )
-                                    .child(
-                                        text("Cancel")
-                                            .font(type_::LABEL)
-                                            .color(p.muted)
-                                            .on_press(|s: &mut State| {
-                                                s.rename_id = None;
-                                                s.rename_draft.clear();
-                                            }),
-                                    ),
-                            ),
-                    );
+                    // Sidebar.tsx:703–728; shell.css:20751–20757.
+                    recent = recent.child(row().key(format!("group-header-{gid}")).w_full().center_y()
+                        .py(l.t.px("space-2")).px(l.t.px("space-3"))
+                        .child(inline_name(s, &l, &rename_key, format!("group-rename-input-{gid}"), "Project name")
+                            .h(26.0)));
                 } else {
                     let fold_gid = gid.clone();
                     let menu_gid = gid.clone();
@@ -1906,16 +2138,20 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     // (Sidebar.tsx:730-748), muted, text-secondary under the pointer (`.lc-project__head:hover`).
                     recent = recent.child(
                         row()
+                            .key(format!("group-header-{gid}"))
                             .w_full()
                             .center_y()
+                            .hover_group_focus_within()
                             .child(
                                 row()
                                     .key(format!("group-head-{gid}"))
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .pt(HEAD_TOP)
+                                    // Keep the total header padding, sharing it
+                                    // symmetrically beside the 24pt actions box.
+                                    .pt((HEAD_TOP+HEAD_BOTTOM)/2.0)
                                     .px(HEAD_SIDE)
-                                    .pb(HEAD_BOTTOM)
+                                    .pb((HEAD_TOP+HEAD_BOTTOM)/2.0)
                                     .center_y()
                                     .hover_group()
                                     .role("button")
@@ -1927,20 +2163,21 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                             s.folded_groups.insert(fold_gid.clone());
                                         }
                                     })
-                                    .child(text(gname.clone()).font(type_::SIDEBAR_HEAD)
+                                    .child(text(gname.clone()).font(HEAD_WORDS)
                                         .color(l.c("text-muted")).group_color(l.c("text-secondary"))
                                         .min_w(0.0).shrink().truncate().key(format!("group-name-{gid}"))),
                             )
                             .child(
-                                text("…")
+                                row().size(24.0, 24.0).center()
                                     .key(format!("group-menu-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.muted)
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .radius(crate::look::shape::SIDEBAR_GROUP_MENU)
+                                    .help("Rename or remove this project")
+                                    .label(format!("Actions for {gname}"))
+                                    .radius(l.t.px("radius-control"))
                                     .hover(l.c("hover-surface"))
-                                    .role("button")
+                                    .group_opacity(0.0, 1.0)
+                                    .role("button").focusable(true)
+                                    .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                                    .child(crate::look::controls::glyph(&l, &crate::look::icons::DOTS, 13.0, Some(l.c("text-muted"))).a11y_hidden())
                                     .on_press(move |s: &mut State| {
                                         s.group_remove_confirm = false;
                                         s.group_menu_id =
@@ -2031,12 +2268,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 if !folded {
                     if in_group.is_empty() {
                         recent = recent.child(
-                            text("Nothing in here yet.")
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .w_full()
-                                .px(14.0)
-                                .py(4.0),
+                            sidebar_meta_note(
+                                if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH }.into(),
+                                format!("group-empty-{gid}"), true, p, &l),
                         );
                     } else {
                         recent = append_rows(recent, &in_group);
@@ -2068,8 +2302,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let budget = s.sidebar_list_budget.max(LIST_PAGE);
         let drawn = list_window_count(entries.len(), budget, open_at);
         let not_drawn = entries.len().saturating_sub(drawn);
-        // The flat .lc-convlist has no row gap (shell.css:19900–19925). The
-        // sidebar scroller's 2px gap separates groups, not the rows inside one.
         let mut rows = col().w_full();
         for entry in &entries[..drawn] {
             rows = match entry {
@@ -2083,85 +2315,10 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         if not_drawn > 0 {
             recent = recent.child(list_more_button(&l, not_drawn, budget));
         }
-    }
-
-    if let Some(id) = &s.rename_id {
-        let id = id.clone();
-        recent = recent.child(
-            col()
-                .w_full()
-                .px(12.0)
-                .gap(6.0)
-                .child(
-                    text(if id.starts_with("@new-project:") {
-                        "Name this project"
-                    } else {
-                        "Name this conversation"
-                    })
-                    .font(type_::LABEL)
-                    .color(p.secondary),
-                )
-                .child(
-                    text_input(&s.rename_draft, type_::BODY)
-                        .key("rename-draft")
-                        .w_full()
-                        .color(p.text)
-                        .placeholder(
-                            if id.starts_with("@new-project:") {
-                                "Name this project"
-                            } else {
-                                "Name this conversation"
-                            },
-                            p.muted,
-                        )
-                        .padding(8.0)
-                        .fill(p.field)
-                        .on_edit(|s: &mut State| &mut s.rename_draft),
-                )
-                .child(
-                    text("Save")
-                        .key("rename-save")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(move |s: &mut State| {
-                            if let Some(store) = s.data.clone() {
-                                let title = s.rename_draft.text.clone();
-                                if let Err(words) = if let Some(mission) =
-                                    id.strip_prefix("@new-project:")
-                                {
-                                    org::create_group(&store, &mut s.org, &title).and_then(|gid| {
-                                        if mission.is_empty() {
-                                            Ok(())
-                                        } else {
-                                            org::assign_to_group(
-                                                &store,
-                                                &mut s.org,
-                                                mission,
-                                                Some(&gid),
-                                            )
-                                        }
-                                    })
-                                } else {
-                                    {
-                                        let keys = recent_missions(s)
-                                            .iter()
-                                            .find(|m| conversation_keys(m).contains(&id))
-                                            .map(conversation_keys)
-                                            .unwrap_or_else(|| vec![id.clone()]);
-                                        org::rename_conversation(
-                                            &store, &mut s.org, &id, &keys, &title,
-                                        )
-                                    }
-                                } {
-                                    s.status = words;
-                                    s.status_tone = StatusTone::Amber;
-                                }
-                            }
-                            s.rename_id = None;
-                            s.rename_draft.clear();
-                        }),
-                ),
-        );
+        if missions.is_empty() && !s.sidebar_query.text.trim().is_empty() {
+            recent = recent.child(sidebar_meta_note(NO_MATCH.into(), "sidebar-empty-list".into(), false, p, &l));
+        }
+        recent = notes.child(recent);
     }
 
     // `.lc-search` (shell.css:276 at 3f8b2e0b2): 14 in from each side, 32 high, radius 8, the raised fill and a hairline,
@@ -2189,11 +2346,26 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             .child(
                 text_input(&s.sidebar_query, rune::TextStyle::new(crate::look::type_::SIDEBAR_SEARCH_PX, 400.0))
                     .key("sidebar-search")
+                    .label("Search conversations")
                     .single_line()
                     .grow(1.0)
                     .color(l.c("text-primary"))
                     .placeholder("Search conversations", l.c("text-muted"))
-                    .on_edit(|s: &mut State| &mut s.sidebar_query),
+                    .on_edit_field(|s: &mut State| &mut s.sidebar_query)
+                    // Sidebar.tsx:1120–1126: the focused field has first
+                    // refusal; when empty it lets Escape reach the window.
+                    .on_input_key(|s: &mut State, event, tx| {
+                        if event.key != Key::Escape { return false; }
+                        if s.sidebar_query.text.is_empty() {
+                            // Rune's default text editor consumes Escape as
+                            // blur before the window key handler. Give the
+                            // next Escape to the window explicitly, just as
+                            // Sidebar.tsx lets the empty input's key bubble.
+                            return crate::on_key(s, event, tx);
+                        }
+                        s.sidebar_query.clear();
+                        true
+                    }),
             ),
     );
 
@@ -2303,9 +2475,9 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    // App.tsx:4214–4227,9416 passes the addressed teammate, not the owner of a live turn
-    // we are merely showing. Opening a saved conversation explicitly addresses its owner.
-    let on_id = if s.ledger_restored || s.selected != usize::MAX {
+    // App.tsx:4233,9477–9480,9544–9550 clears the addressed teammate on Home.
+    // A retained conversation can still be running when Home is shown.
+    let on_id = if !crate::pages::is(s, crate::pages::Page::Home) && (s.ledger_restored || s.selected != usize::MAX) {
         selected_conversation(s).map(|(mate, _)| mate.id.as_str())
     } else {
         None
@@ -2318,7 +2490,8 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         let filtering = s.sidebar_face_filter.as_deref() == Some(teammate.id.as_str());
         let view = views.get(&teammate.id);
         let (id, hover_id) = (teammate.id.clone(), teammate.id.clone());
-        let selected = l.c("bg-selected");
+        let selected = crate::window_glass::sidebar_open_row(s, p, l);
+        let pointed = s.rail_over_face.as_deref() == Some(teammate.id.as_str());
         let mut face = el()
             .key(format!("teammate-{}", teammate.id))
             .padding(FACE_PAD + FACE_EDGE)
@@ -2326,7 +2499,8 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .border(if filtering { 1.5 } else { FACE_EDGE }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
             .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
             // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
-            .hover(if on { Color::TRANSPARENT } else { l.c("hover-surface") })
+            // `:hover` alone paints the wash (shell.css:20119); the keyboard's focus shows the maker's mark too (26215-26226).
+            .hover(if on || !pointed { Color::TRANSPARENT } else { l.c("hover-surface") })
             .hover_group_focus()
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
         if view.is_some() {
@@ -2344,18 +2518,12 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         }
         // Pointing at a face opens its card, where the list filter is (RailFlyout.tsx `onFilter`); pressing it opens
         // the teammate's conversation.
+        let menu_id = teammate.id.clone();
         strip = strip.child(face
-            .on_hover_change(move |s: &mut State, over, _| {
-                if over {
-                    s.rail_over_face = Some(hover_id.clone());
-                    if !s.rail_pinned {
-                        s.rail_open = Some(hover_id.clone());
-                    }
-                } else if s.rail_over_face.as_deref() == Some(hover_id.as_str()) {
-                    s.rail_over_face = None;
-                    s.rail_left_at = Some(std::time::Instant::now());
-                }
+            .on_secondary_press(move |s: &mut State, at, _| {
+                context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
             })
+            .on_hover_change(move |s: &mut State, over, tx| rail::hover_face(s, &hover_id, over, tx))
             .on_press_tx(move |s: &mut State, tx| select_teammate(s, &id, tx)));
     }
     if rest > 0 {
@@ -2380,7 +2548,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
     let team_ink = if on_team { l.c("text-primary") } else { l.c("text-muted") };
     let mut team = row().key("sidebar-faces-team").py(TEAM_PAD).px(TEAM_PAD).gap(TEAM_GAP).center_y().radius(TEAM_RADIUS);
     team = if on_team {
-        team.fill(l.c("bg-selected"))
+        team.fill(crate::window_glass::sidebar_open_row(s, p, l))
     } else {
         team.hover(l.c("hover-surface")).hover_group()
     };
@@ -2497,6 +2665,16 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
                             .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
                 ),
         )
+}
+
+// Direct fixture helpers keep checking the same deletion body and receipt;
+// production presses use begin_delete and poll_deleting above.
+#[cfg(test)]
+pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, keys: &[String]) -> Result<(), String> {
+    let running = locust_core::engine_api::api().running_now()?;
+    let (deleted, result) = delete_files(store, keys, &running);
+    apply_deleted(s, store, &deleted)?;
+    result
 }
 
 #[cfg(test)]
@@ -2664,16 +2842,18 @@ mod review_tests {
         assert!(on_key(&mut s, &event(Key::Enter, false), &mut tx));
         assert!(!s.palette_open);
         s.find_open = true;
-        s.find_pieces = vec!["word word".into()];
-        s.find_show_earlier = true;
         s.find_query.replace_text("word");
+        s.find_query.focused = true;
+        s.find_hits = vec![rune::FindSpan { from: (0, 0), to: (0, 4) }, rune::FindSpan { from: (0, 5), to: (0, 9) }];
         on_key(&mut s, &event(Key::Enter, false), &mut tx);
         assert_eq!(s.find_index, 1);
         on_key(&mut s, &event(Key::Enter, true), &mut tx);
         assert_eq!(s.find_index, 0);
         on_key(&mut s, &event(Key::Escape, false), &mut tx);
         assert!(!s.find_open);
-        assert!(s.find_query.text.is_empty());
+        // ThreadFind.tsx:109-115: closing hides the bar and its marks; the query stays for the next time it opens.
+        assert_eq!(s.find_query.text, "word");
+        assert!(s.find_hits.is_empty() && !s.find_query.focused);
     }
 
     #[test]
@@ -2933,6 +3113,9 @@ mod renderer_model_mark_tests {
     fn keeps_the_empty_place_for_a_model_of_your_own_or_a_runtime_not_yet_known() {
         let rt = draw("mission_own", Some(("opencode", "own-0a1b2c3d/llama-local")));
         assert!(rt.find("conversation-nobody-mission_own").is_some());
+        let nobody = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-nobody-mission_own")).unwrap();
+        assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+            i.rect.iter().zip(nobody.rect).all(|(a,b)| (*a-b).abs()<0.6)));
         assert!(rt.find("conversation-runtime-mission_own").is_none());
         let rt = draw("mission_starting", None);
         assert!(rt.find("conversation-nobody-mission_starting").is_some());
@@ -3074,6 +3257,24 @@ fn recent_list_built() {
 fn recent_list_built() {}
 
 #[cfg(test)]
+thread_local! {
+    /// How many parents this thread looked up while grouping the list into conversations.
+    static PARENTS_FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn parent_followed() {
+    PARENTS_FOLLOWED.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+fn parent_followed() {}
+
+#[cfg(test)]
+#[path = "sidebar_long_chain_tests.rs"]
+mod sidebar_long_chain_tests;
+
+#[cfg(test)]
 #[path = "sidebar_deleted_org_tests.rs"]
 mod sidebar_deleted_org_tests;
 
@@ -3117,3 +3318,14 @@ mod sidebar_first_send_refresh_tests;
 #[cfg(test)]
 #[path = "job165_roster_tests.rs"]
 mod job165_roster_tests;
+
+#[cfg(test)]
+pub(crate) fn wait_for_delete_test(rt: &mut rune::Runtime<State>) {
+    rt.frame(0.0); // deliver the queued real press before waiting for its receipt
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.conversation_delete_waiting {
+        rt.update_if(|s, _| poll_deleting(s));
+        assert!(std::time::Instant::now() < deadline, "delete did not answer");
+        std::thread::yield_now();
+    }
+}

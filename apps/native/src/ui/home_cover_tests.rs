@@ -717,3 +717,45 @@ fn the_cover_draws_bare_ghost_eyes_and_closed_critter_arcs_with_terminal_faces_o
         assert_ne!(on[2].face_paint, sleeper.face_paint);
     }
 }
+
+// ScoutCards.tsx:210–218 and :239–246: both versions of the last-look
+// receipt change once a minute, without input, and stop on navigation.
+#[test]
+fn job209_a_quiet_scouts_last_look_ticks_on_home_and_stops_when_home_leaves() {
+    struct ResetWall;
+    impl Drop for ResetWall {
+        fn drop(&mut self) { LABEL_WALL_BASE.with(|clock| clock.set(None)); }
+    }
+    let _reset = ResetWall;
+    let base = chrono::Utc::now().timestamp_millis();
+    LABEL_WALL_BASE.with(|clock| clock.set(Some(base as f64 / 1000.0)));
+    let last = chrono::DateTime::from_timestamp_millis(base - 60_000).unwrap().to_rfc3339();
+    for named in [true, false] {
+        let mut s = watching_scout(false, Some(&last));
+        s.scout.now_ms = None;
+        if !named { s.scout.state.as_mut().unwrap().settings.teammate_id = None; }
+        for mate in &mut s.teammates { mate.busy = false; }
+        s.window_focused = false;
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 1400.0), rune::Env::new(true, 1.0));
+        rt.set_system_reduced_motion(true);
+        rt.poll = Some(crate::poll);
+        for _ in 0..8 { rt.frame(0.0); }
+        let key = if named { "home-card-watch" } else { "scout-watching-receipt" };
+        let shown = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.clone()).expect("the real receipt");
+        let phrase = |minute| if named { format!("Looked {minute} min ago · all clear") } else { format!("looked {minute} min ago · nothing needs you") };
+        assert_eq!(shown(&rt), phrase(1));
+        let wake = rt.wake_deadline().expect("a quiet Home has a last-look timer");
+        assert!((wake - 60.0).abs() < 0.001, "one minute: {wake}");
+        rt.frame(59.999);
+        assert_eq!(shown(&rt), phrase(1), "no early redraw of the last look");
+        rt.frame(0.002);
+        assert_eq!(shown(&rt), phrase(2), "the actual last-look receipt changed with no input");
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Board));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find(key).is_none(), "Home's receipt is no longer mounted");
+        rt.frame(60.0); // a previous one-shot may still wake once
+        assert_eq!(rt.wake_deadline(), None, "the unmounted receipt asks for no further minute wakes");
+    }
+}

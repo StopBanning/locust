@@ -72,13 +72,13 @@ impl VoiceHost {
         if self.is_closed() {
             return false;
         }
-        let _io = lock(&self.settings_io);
+        let _io = crate::invariants::gate(&self.settings_io);
         !self.is_closed() && self.voice().ready_selected(mode) && !self.is_closed()
     }
 
     /// Reads disk, but never opens the keychain. Run on a worker.
     pub fn settings(&self) -> Result<Settings, String> {
-        let _io = lock(&self.settings_io);
+        let _io = crate::invariants::gate(&self.settings_io);
         self.require_open()?;
         Ok(self.voice().settings())
     }
@@ -134,7 +134,7 @@ impl VoiceHost {
 
     /// Reads/writes disk but does not open the keychain. Run on a worker.
     pub fn consent(&self) -> Result<Settings, String> {
-        let _io = lock(&self.settings_io);
+        let _io = crate::invariants::gate(&self.settings_io);
         self.require_open()?;
         self.voice().consent()
     }
@@ -287,7 +287,7 @@ impl<H: Borrow<VoiceHost>> Saving<H> {
             return Err(CLOSED.into());
         }
         drop(state);
-        let _io = lock(&host.settings_io);
+        let _io = crate::invariants::gate(&host.settings_io);
         host.voice().save_with_guard(change, || host.require_open())
     }
 }

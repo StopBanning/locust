@@ -74,6 +74,17 @@ fn fit_bound(a: &Anchor, t: [f32; 4], len: f32, vp: (f32, f32)) -> Option<f32> {
     Some((own.max(other) - 0.5).floor().max(0.0))
 }
 
+/// A one-line field taller than its line holds that line in the middle, as a browser's `<input>` does: its words,
+/// caret, selection and presses all read the inset. A multi-line field keeps its first line at the top.
+fn one_line_inset(n: &Node, inset: [f32; 4], h: f32) -> [f32; 4] {
+    let (Some(input), Some(spec)) = (&n.input, &n.text) else { return inset };
+    let spare = (h - inset[1] - inset[3] - spec.style.line_px()) * 0.5;
+    if !input.single_line || !(spare > 0.0) {
+        return inset;
+    }
+    [inset[0], inset[1] + spare, inset[2], inset[3] + spare]
+}
+
 impl<S: 'static> Measurement<'_, S> {
     /// Places every node from `taffy`'s layout: ids, local and window rects, insets, and
     /// anchored overlays beside their anchors.
@@ -104,7 +115,7 @@ impl<S: 'static> Measurement<'_, S> {
                 nodes[i].local.y = y - py;
             }
             nodes[i].target = [x, y, x + l.w, y + l.h];
-            nodes[i].inset = l.inset;
+            nodes[i].inset = one_line_inset(&nodes[i], l.inset, l.h);
         }
     }
 

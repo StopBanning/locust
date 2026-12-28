@@ -47,7 +47,10 @@ pub(crate) fn ghost_float() -> LoopSpec {
                     at,
                     from + (to - from) * (f32::from(step - 1) / f32::from(STEPS)),
                 ]);
-                points.push([at, from + (to - from) * t]);
+                // At the CSS keyframe edge the next interval starts at
+                // exactly this authored value, not a one-bit lerp residue
+                // that would turn its next plateau into a tiny slope.
+                points.push([at, if step == STEPS { to } else { from + (to - from) * t }]);
             }
         }
         points

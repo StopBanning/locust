@@ -168,12 +168,32 @@ impl RuntimeCommands<'_> {
         out
     }
 
+    /// A browser may read the already kept commands. No CLI is started by this read,
+    /// and a damaged native file cannot masquerade as an empty list or Electron's older one.
+    pub(crate) fn list_checked(&self) -> Result<BTreeMap<String, Vec<CommandInfo>>, String> {
+        let file = crate::desk_reads::profile_json(self.store, FILE)?;
+        let mut out = BTreeMap::new();
+        if let Some(file) = file {
+            if file["schemaVersion"] != 1 || !file["byRuntime"].is_object() {
+                return Err("The saved commands could not be read.".into());
+            }
+            for runtime in COMMAND_RUNTIMES {
+                if let Some(rows) = file["byRuntime"].get(runtime) {
+                    if !rows.is_array() { return Err("The saved commands could not be read.".into()); }
+                    out.insert(runtime.to_owned(), visible(runtime, &commands_from(rows)));
+                }
+            }
+        }
+        out.insert("codex".into(), codex_commands());
+        Ok(out)
+    }
+
     /// Take a runtime's list as its CLI sent it; true when it changed.
     pub fn set(&self, runtime: &str, commands: &[CommandInfo]) -> Result<bool, String> {
         if !COMMAND_RUNTIMES.contains(&runtime) {
             return Err(format!("{runtime} lists no commands of its own."));
         }
-        let _writing = crate::invariants::lock(&WRITING);
+        let _writing = crate::invariants::gate(&WRITING);
         let mut held = self.held();
         if held.get(runtime).map(Vec::as_slice).unwrap_or(&[]) == commands {
             return Ok(false);
@@ -206,8 +226,7 @@ impl RuntimeCommands<'_> {
     }
 
     /// OpenCode's commands, read from a server `opencode` starts (opencode::command's for the folder; `v2` for
-    /// OpenCode 2, which lists none) and kept as Claude Code's are. On the shelf: the window's `/` menu refresh will
-    /// call it, as Electron's `refreshListedCommands('opencode')` does when the window asks for the lists.
+    /// OpenCode 2, which lists none) and kept as Claude Code's are. The window refresh calls it before a run.
     pub fn learn_opencode(&self, opencode: std::process::Command, v2: bool) -> Result<Vec<CommandInfo>, String> {
         let listed = crate::runtime::opencode_commands::read_commands(opencode, v2, crate::runtime::opencode_commands::TIMEOUT)?;
         self.set("opencode", &listed)?;
@@ -246,20 +265,115 @@ pub fn list_changes() -> u64 {
 }
 
 /// The lists the window shows, as it reads them (index.ts:6934-6939, the window's runtime-commands read): the first
-/// read with Claude Code ready here asks it for its own in the background (`refreshListedCommands('claude')`), and with
-/// them the models its picker lists, so both are there for the window's next read.
-pub fn read_for_window(store: &Store, folder: &std::path::Path) -> BTreeMap<String, Vec<CommandInfo>> {
-    let ready = crate::agents::held_answer().is_some_and(|found| found.iter().any(|f| f.id == "claude" && f.installed && f.ready));
+/// read with Claude Code ready here asks it for its own list and models in the background. OpenCode's own server list
+/// follows its readiness/version, so the kept commands reach the window without starting a turn.
+pub fn read_for_window(
+    store: &Store,
+    folder: &std::path::Path,
+    claude_ready: bool,
+    opencode_ready: Option<&str>,
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> BTreeMap<String, Vec<CommandInfo>> {
     let (asking, at) = (store.clone(), folder.to_path_buf());
-    ask_claude_once_with(ready, move || {
+    let claude_wake = wake.clone();
+    ask_claude_once_with(claude_ready, move || {
         let learned = crate::runtime::claude::bare_command(&at)
             .map_err(|e| e.to_string())
             .and_then(|claude| learn_claude_for_window(&asking, claude, &at, crate::runtime::claude_commands::Wait::default()));
         if let Err(why) = learned {
             crate::diagnostic_log::note(asking.root(), "runtime-commands", &format!("could not list claude's commands: {why}"));
         }
+        if let Some(wake) = claude_wake {wake();}
     });
+    if let Some(version) = opencode_ready {
+        let (asking, at) = (store.clone(),folder.to_path_buf());
+        opencode_asks().ask(version.to_owned(), move || {
+            let keep=refresh_opencode(&asking,&at,
+                || crate::agents::discover_for_start(Some("opencode")).into_iter().find(|agent|agent.id=="opencode"),
+                || crate::runtime::discovery::find_named("opencode").map_err(|why|why.to_string()),
+                |store,folder,path,version|{
+                    let command=crate::runtime::opencode::command_for_version(path,version,folder,
+                        crate::approval::Mode::Ask,store,false).map_err(|why|why.to_string())?;
+                    for_store(store).learn_opencode(command,false).map(|_|())
+                });
+            if let Some(wake)=wake {wake();}
+            keep
+        });
+    }
     for_store(store).list()
+}
+
+/// The session owns one active request. A later discovered version is
+/// queued behind an outstanding list, never racing a V1 save with a V2 clear.
+type OpenCodeAsk = Box<dyn FnOnce() -> bool + Send>;
+#[derive(Default)]
+struct OpenCodeRequests {
+    asked: Option<String>,
+    active: Option<String>,
+    next: Option<(String, OpenCodeAsk)>,
+}
+#[derive(Default)]
+struct OpenCodeAsks(Mutex<OpenCodeRequests>);
+fn opencode_asks()->&'static std::sync::Arc<OpenCodeAsks>{
+    static ASK:std::sync::OnceLock<std::sync::Arc<OpenCodeAsks>>=std::sync::OnceLock::new();
+    ASK.get_or_init(Default::default)
+}
+impl OpenCodeAsks {
+    fn ask(self:&std::sync::Arc<Self>,version:String,run:impl FnOnce()->bool+Send+'static)->bool{
+        let mut state=crate::invariants::lock(&self.0);
+        if state.active.as_deref()==Some(version.as_str()){state.next=None;return false;}
+        if state.next.as_ref().is_some_and(|(v,_)|v==&version){return false;}
+        if state.active.is_some(){
+            state.next=Some((version,Box::new(run)));
+            return true;
+        }
+        if state.asked.as_deref()==Some(version.as_str()){return false;}
+        state.active=Some(version.clone());
+        drop(state);
+        let owner=self.clone();
+        std::thread::spawn(move||{
+            let mut job:(String,OpenCodeAsk)=(version,Box::new(run));
+            loop {
+                let (version,run)=job;
+                let keep=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(false);
+                let mut state=crate::invariants::lock(&owner.0);
+                state.asked=keep.then_some(version);
+                match state.next.take(){
+                    Some(next)=>{
+                        state.active=Some(next.0.clone());
+                        job=next;
+                    }
+                    None=>{state.active=None;break;}
+                }
+            }
+        });
+        true
+    }
+}
+
+/// index.ts:6915–6932. Discovery is checked again before using the
+/// executable. Unknown/unready remains eligible for the next reading.
+/// V2 has no command server: remove an old V1 list without starting one.
+fn refresh_opencode(
+    store:&Store,folder:&std::path::Path,
+    discover:impl FnOnce()->Option<crate::agents::Found>,
+    executable:impl FnOnce()->Result<std::path::PathBuf,String>,
+    learn:impl FnOnce(&Store,&std::path::Path,std::path::PathBuf,&str)->Result<(),String>
+)->bool {
+    let Some(found)=discover().filter(|agent|agent.id=="opencode"&&agent.installed&&agent.ready) else{return false;};
+    let Some(version)=found.version.as_deref() else{return false;};
+    let Ok(path)=executable() else{return false;};
+    if crate::runtime::opencode::version_uses_acp(version){
+        if let Err(why)=for_store(store).set("opencode",&[]){
+            crate::diagnostic_log::note(store.root(),"runtime-commands",&format!("could not clear opencode's commands: {why}"));
+        }
+        return false;
+    }
+    if crate::runtime::opencode::version_major(version)!=Some(1){return false;}
+    if let Err(why)=learn(store,folder,path,version){
+        crate::diagnostic_log::note(store.root(),"runtime-commands",&format!("could not list opencode's commands: {why}"));
+    }
+    true
 }
 
 /// refreshListedCommands's gate (index.ts:6912-6920): once a session, and not before Claude Code is ready, when it is

@@ -102,7 +102,9 @@ pub fn delete_mission(
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&trash_dir, fs::Permissions::from_mode(0o700));
     }
-    let _ = fs::remove_file(&to);
+    // rename is the one mutation. Removing a prior receipt before it
+    // answers would lose that receipt when a duplicate delete finds no
+    // live source (for example after an uncertain browser response).
     match fs::rename(&from, &to) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -201,6 +203,7 @@ pub fn empty_trash(store: &Store) -> Result<usize, String> {
     let ledger_dir = store.ledger_dir().map_err(|_| ERR_EMPTY.to_string())?;
     let (gone, ids) = empty_trash_dir(&ledger_dir)?;
     let _ = crate::references::forget(store, &ids);
+    let _ = crate::conversation_names::forget(store, &ids);
     let _ = crate::people::unassign_missions(store, &ids);
     let trashed: std::collections::HashSet<String> = ids.into_iter().collect();
     if let Ok(cmp_store) = crate::compare::CompareStore::from_store(store)
@@ -400,6 +403,22 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    // A lost delete receipt is not permission to destroy the restorable
+    // record on a second press.
+    #[test]
+    fn a_second_delete_of_the_same_mission_keeps_the_trash_receipt() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        write_mission(&ledger, "mission_a", "2026-09-17T10:00:00.000Z", "a");
+        assert!(delete_mission(&ledger, "mission_a", &[]).unwrap());
+        let path = ledger.join(TRASH_DIR).join("mission_a.jsonl");
+        let original = fs::read(&path).unwrap();
+        assert!(!delete_mission(&ledger, "mission_a", &[]).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(restore_mission(&ledger, "mission_a").unwrap());
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn unreadable_trashed_file_is_still_listed_by_id_and_unsafe_ids_refuse() {
         let (root, store) = temp_store();
@@ -414,6 +433,22 @@ mod tests {
 
         assert_eq!(restore_mission(&ledger, "../escape").unwrap_err(), ERR_RESTORE);
         assert_eq!(restore_mission(&ledger, "").unwrap_err(), ERR_RESTORE);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn emptying_the_trash_takes_a_conversations_short_name_with_it() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        for id in ["m_gone", "m_kept"] {
+            write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "a");
+            crate::conversation_names::keep(&store, id, &crate::conversation_names::Named { name: Some("Receipt tax rounding".into()), tried: 1 }).unwrap();
+        }
+        fs::create_dir_all(ledger.join(".trash")).unwrap();
+        fs::rename(ledger.join("m_gone.jsonl"), ledger.join(".trash/m_gone.jsonl")).unwrap();
+        empty_trash(&store).unwrap();
+        let left = crate::conversation_names::names(&store);
+        assert!(left.contains_key("m_kept") && !left.contains_key("m_gone"), "{left:?}");
         let _ = fs::remove_dir_all(root);
     }
 

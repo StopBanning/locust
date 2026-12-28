@@ -117,3 +117,14 @@ fn heads_the_more_menu_and_is_no_longer_a_header_button_of_its_own() {
     // Ask on the side follows it for a runtime that can copy its session (App.tsx `headerActions`).
     assert_eq!(labels, ["Verbose", "Open in terminal (Claude Code)", "Ask on the side", "Send feedback", "Delete conversation"]);
 }
+
+// OpenInTerminal.tsx:61–63,77. The retained More-menu entry wears the full
+// offer title, not merely the shortened action label.
+#[test]
+fn job207_terminal_offer_menu_keeps_the_full_session_hover() {
+    let mut rt = window("claude", false);
+    open_menu(&mut rt);
+    let row = rt.elements().into_iter().find(|e| e.role == "menuitem" &&
+        e.label.as_deref() == Some("Open in terminal (Claude Code)")).expect("real terminal action");
+    assert_eq!(row.help.as_deref(), Some("Open in Claude Code, in a terminal\nThe same session, in Wren's folder. What you do there comes back into this conversation, and it runs with Claude Code's own permissions, not this conversation's mode."));
+}

@@ -6,36 +6,16 @@
 //! `locust_core::failure_words::failed_on_provider_side`.
 use super::*;
 
-pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
     let pane = s.ledger.as_ref()?;
     if !pane.snapshot.busy_continue || turn_running(s) || s.flight.is_some() || s.sending.is_pending() {
         return None;
     }
     let l = crate::look::controls::Look::of(p);
-    // `.lc-rerun`: the sentence in muted words beside one press.
-    Some(
-        row()
-            .key("busy-continue")
-            .w_full()
-            .max_w(720.0)
-            .px(24.0)
-            .pb(12.0)
-            .gap(12.0)
-            .center_y()
-            .child(
-                text(locust_core::failure_words::BUSY_CONTINUE_SENTENCE)
-                    .font(l.ty.body)
-                    .color(l.c("text-muted"))
-                    .grow(1.0)
-                    .shrink()
-                    .wrap(),
-            )
-            .child(
-                crate::look::controls::button(&l, "Continue", crate::look::controls::Tone::Neutral, false)
-                    .key("busy-continue-action")
-                    .on_press_tx(continue_after_busy),
-            ),
-    )
+    let press = crate::rerun_note::press(&l, Some(&crate::look::icons::PLAY), "Continue", false)
+        .key("busy-continue-action").on_press_tx(continue_after_busy);
+    let note = crate::rerun_note::view(&l, Some(locust_core::failure_words::BUSY_CONTINUE_SENTENCE.to_owned()), press);
+    Some(crate::rerun_note::in_column(note.key("busy-continue"), column_width))
 }
 
 /// Continue: Locust's words sent into the same conversation, the person's draft kept for after.

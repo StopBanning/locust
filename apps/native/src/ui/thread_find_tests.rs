@@ -9,11 +9,10 @@ use rune::{Env, Key, Runtime};
 fn bar(pieces: &[&str]) -> Runtime<State> {
     let mut s = State::default();
     s.find_pieces = pieces.iter().map(|p| (*p).to_owned()).collect();
-    s.find_show_earlier = true;
     open_find(&mut s);
     let mut rt = Runtime::new(
         s,
-        |s, _| thread_find_bar(s, &Palette::new(true)).unwrap_or_else(el),
+        |s, _| col().children(thread_find_bar(s, &Palette::new(true))).child(drawn_pieces(s)),
         (900.0, 120.0),
         Env::new(true, 1.0),
     );
@@ -26,7 +25,6 @@ fn type_query(rt: &mut Runtime<State>, query: &str) {
     press(rt, "find-query");
     rt.paste(query);
     rt.frame(0.016);
-    rt.update(|s, _| refresh_find_hits(s));
     rt.frame(0.016);
 }
 
@@ -44,8 +42,13 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     settle(rt);
 }
 
+/// The matches marked on the page, as threadFind.ts says them. The page has no text of an empty piece (nor has
+/// Electron's, whose walker rejects an empty node), so its texts are counted back to the pieces they came from.
 fn hits(rt: &Runtime<State>) -> Vec<FindHit> {
-    rt.state.find_hits.clone()
+    let pieces = &rt.state.find_pieces;
+    let drawn: Vec<usize> = (0..pieces.len()).filter(|&i| !pieces[i].is_empty()).collect();
+    let said = |(text, byte): (usize, usize)| (drawn[text], pieces[drawn[text]][..byte].encode_utf16().count());
+    rt.state.find_hits.iter().map(|h| FindHit { from: said(h.from), to: said(h.to) }).collect()
 }
 
 fn hit(from: (usize, usize), to: (usize, usize)) -> FindHit {
@@ -100,8 +103,7 @@ fn takes_what_is_typed_as_words_never_as_a_pattern() {
 #[test]
 fn finds_nothing_for_an_empty_or_blank_query_and_stops_at_the_most_it_looks_for() {
     // case: finds nothing for an empty or blank query, and stops at the most it looks for
-    let mut rt = bar(&["anything"]);
-    rt.update(|s, _| refresh_find_hits(s));
+    let rt = bar(&["anything"]);
     assert!(hits(&rt).is_empty(), "nothing typed, nothing found");
 
     let mut rt = bar(&["anything"]);

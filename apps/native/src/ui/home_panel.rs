@@ -33,6 +33,12 @@ pub(super) struct Panel {
     pub away: Option<AwaySummary>,
     /// What each away row's run came to, read once when the summary is (AwayList's saidOf).
     pub away_said: HashMap<String, String>,
+    away_job: Latest<AwayRead>,
+    away_requested: Option<(std::path::PathBuf, Vec<away::AwayRow>, Vec<String>)>,
+    /// Home came on screen before any history had been read, as it does when the window opens.
+    away_waits: bool,
+    #[cfg(test)]
+    away_test_read: Option<crate::attention_watch::RecordReader>,
     pub to_look_at: HashSet<String>,
     /// `to_look_at` has been read from the data folder (once, on the first finish or open of the session).
     pub unseen_loaded: bool,
@@ -49,7 +55,7 @@ pub(super) struct Panel {
     /// Loaded once for this window; keep the original comparison range while a splash is on screen.
     pub seen_version: Option<String>,
     seen_version_loaded: bool,
-    changelog_marked: bool,
+    pub(super) changelog_marked: bool,
     splash_closed: bool,
     pub current_version: String,
     pub first_launch_done: bool,
@@ -57,6 +63,10 @@ pub(super) struct Panel {
     pub cover_clock: locust_core::cover_script::CoverClock,
     /// What Home last measured of itself, and what that decided (FirstLaunch.tsx's measure step).
     pub fit: HomeMeasure,
+    /// The reader's last scroll on this Home visit (FirstLaunch.tsx:329–348).
+    /// A layout alone is never a choice to follow the end. Scroll offset
+    /// observers only write the cell; actual size changes use a layout Tx.
+    follow_end: std::rc::Rc<std::cell::Cell<(u64, bool)>>,
     /// Show all, pressed on the folded accounts line: the whole list stays open (FirstLaunch.tsx `agentsOpen`).
     pub agents_open: bool,
     /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
@@ -66,6 +76,8 @@ pub(super) struct Panel {
     starter_pointer_compare: Option<String>,
     /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
     pub(super) short_window: std::cell::Cell<bool>,
+    /// The accounts' usage folds by the separate 740px window query (shell.css:23955–23963).
+    pub(super) usage_chip: std::cell::Cell<bool>,
     hovered_agent_mark: Option<String>,
     focused_agent_mark: Option<String>,
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
@@ -78,6 +90,8 @@ pub(super) struct Panel {
     cover_bot_wake: Option<i64>,
     cover_last_beats: std::cell::Cell<Option<(&'static str, &'static str)>>,
     cover_was_playing: bool,
+    // None until the mounted cover reports its actual window intersection.
+    cover_on_screen: Option<bool>,
     cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
@@ -112,12 +126,11 @@ pub(super) struct CoverZzz {
     pub opacity: [rune::Live<f32>; 3],
     pub offset: [rune::Live<[f32; 2]>; 3],
     pub since: Option<f64>,
-    wake: Option<i64>,
 }
 
 impl Default for CoverZzz {
     fn default() -> Self {
-        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None, wake: None }
+        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None }
     }
 }
 
@@ -163,32 +176,29 @@ fn button(label: impl Into<String>, p: &Palette) -> El {
         .padding(7.0)
 }
 
-fn primary(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(p.text)
-        .padding(7.0)
-        .fill(p.selected)
-        .radius(crate::look::shape::HOME_PANEL_PRIMARY_CORNER)
-}
-
 pub(super) fn open_home(s: &mut State) {
     // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
     // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
     // Home sent a message typed there into it as a follow-up (Colin, 4 Dec: it went to an old lane's conversation).
-    if s.flight.is_none() || s.send_origin.is_some() {
-        fresh_conversation(s);
+    // A turn still running is let go of the same way, and goes on (App.tsx onHome asks nothing about one): held on to,
+    // the next message waited behind it.
+    fresh_conversation(s);
+    show_home(s);
+    // Home draws the AI agents (first, when none is installed): ask for them if nothing has answered yet.
+    if s.settings_panel.agents.is_none() {
+        crate::agents_section::request(s);
     }
+}
+
+/// Home, and everything it reads but the AI agents, which a window asks for as it starts.
+pub(super) fn show_home(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Home);
+    s.home.away_waits = s.recent.is_empty();
     sync_board_asks(s);
     refresh_away(s);
     refresh_changelog(s);
     crate::usage_line::request(s);
     crate::scout_cards::request_refresh_state(s);
-    // Home draws the AI agents (first, when none is installed): ask for them if nothing has answered yet.
-    if s.settings_panel.agents.is_none() {
-        crate::agents_section::request(s);
-    }
 }
 
 pub(super) fn open_board(s: &mut State) {
@@ -209,12 +219,6 @@ pub(super) fn open_boot(s: &mut State) {
         boot_view::BootPhase::Probing,
         now,
     ));
-    s.nothing_installed = s
-        .home
-        .boot
-        .finished
-        .map(|(_, ready, _)| ready == 0)
-        .unwrap_or(true);
 }
 
 /// SplashApp.tsx:31–43 and main/index.ts (3f8b2e0b2):11222–11261.
@@ -338,6 +342,10 @@ pub(super) fn refresh_changelog(s: &mut State) {
 
 /// Just this profile's one-line receipt, not a seeded copy from Electron (main/index.ts:9438,9445,9486).
 const SEEN_VERSION_FILE: &str = "seen-version.json";
+pub(super) fn save_seen_version(store: &crate::store::Store, version: &str) -> Result<(), String> {
+    store.save_json(SEEN_VERSION_FILE, &serde_json::json!({ "version": version }))
+}
+
 
 fn previous_seen(folder: &std::path::Path) -> Option<String> {
     use std::io::Read;
@@ -360,6 +368,22 @@ fn ready_for_changelog(s: &State) -> bool {
         agents.iter().any(|a| a.ready && a.status == locust_core::agents::Probe::Ready)
             || s.agent_accounts.accounts.iter().any(|a| a.state == locust_core::agent_accounts::AccountState::Ready)
     })
+}
+
+/// App.tsx:8905–8906,9954–9964: a chosen teammate is still a
+/// recipient when no agent is ready, but the idle workroom shows Home until
+/// a ready agent appears. An opened transcript or a first send owns its
+/// workroom regardless of discovery. Some callers have an independently
+/// ready route before a discovery request exists; a missing answer is not
+/// evidence against it.
+pub(super) fn workroom_home(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Home)
+        || (crate::pages::is(s, crate::pages::Page::Conversation)
+            && s.load_error.is_none() && !crate::terminal_panel::has_shown_run(s)
+            && selected_conversation(s).is_some_and(|(_, conversation)| conversation.turns.is_empty())
+            && (s.settings_panel.agents.is_some() || s.settings_panel.agents_job.is_pending()
+                || s.settings_panel.agents_discovery_error || !s.selected_ready)
+            && !ready_for_changelog(s))
 }
 
 /// App.tsx:8987–8988. An open dialog remains open through the seen write until the person closes it.
@@ -387,26 +411,34 @@ pub(super) fn update_whats_new(s: &mut State, tx: &Tx) -> bool {
     {
         s.home.changelog_marked = true;
         if let Some(store) = &s.data {
-            let _ = store.save_json(SEEN_VERSION_FILE, &serde_json::json!({ "version": s.home.current_version }));
+            let _ = save_seen_version(store, &s.home.current_version);
         }
     }
     changed
 }
 
+struct AwayRead {
+    root: std::path::PathBuf,
+    summary: Option<AwaySummary>,
+    said: HashMap<String, String>,
+}
+
+pub(super) fn set_away_waker(s: &State, wake: Waker) {
+    s.home.away_job.set_waker(wake);
+}
+
+/// App.tsx:8599–8612 derives the list and said lines from previously received
+/// records, not from disk in render. On the native window the mark and the
+/// actual ledger reads belong on its worker. Keep the last card until the
+/// whole answer has arrived; a repeated Home press joins the same read.
 fn refresh_away(s: &mut State) {
     let Some(store) = s.data.clone() else {
+        s.home.away_job.cancel();
+        s.home.away_requested = None;
         s.home.away = None;
+        s.home.away_said.clear();
         return;
     };
-    let Some(mark) = away::read_attention_mark(&store) else {
-        s.home.away = None;
-        return;
-    };
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    if away::was_away(Some(&mark), now_ms, AWAY_MINIMUM_MS).is_none() {
-        s.home.away = None;
-        return;
-    }
     let rows = recent_as_missions(s)
         .into_iter()
         .map(|r| away::AwayRow {
@@ -420,14 +452,49 @@ fn refresh_away(s: &mut State) {
             root_id: r.root_id,
         })
         .collect::<Vec<_>>();
-    let needs = s.home.asks.keys().cloned().collect();
-    s.home.away = away::since_you_were_away(&mark, &rows, &[], &needs);
-    s.home.away_said = s
-        .home
-        .away
-        .as_ref()
-        .map(|summary| away_said_for(summary, |id| locust_core::native::turn_records(id).map(|turn| turn.events)))
-        .unwrap_or_default();
+    let mut needs: Vec<_> = s.home.asks.keys().cloned().collect();
+    needs.sort();
+    let requested = (store.root().to_path_buf(), rows, needs);
+    if s.home.away_requested.as_ref() == Some(&requested) { return; }
+    s.home.away_requested = Some(requested.clone());
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    #[cfg(test)]
+    let read = s.home.away_test_read.clone().unwrap_or_else(|| std::sync::Arc::new(native::turn_records));
+    #[cfg(not(test))]
+    let read: crate::attention_watch::RecordReader = std::sync::Arc::new(native::turn_records);
+    s.home.away_job.request((store, requested, now_ms), move |(store, (root, rows, needs), now_ms)| {
+        let summary = away::read_attention_mark(&store)
+            .filter(|mark| away::was_away(Some(mark), now_ms, AWAY_MINIMUM_MS).is_some())
+            .and_then(|mark| away::since_you_were_away(&mark, &rows, &[], &needs.into_iter().collect()));
+        let said = summary.as_ref().map(|summary| away_said_for(summary, |id| {
+            read(id).filter(|turn| turn.metadata["missionId"].as_str() == Some(id)).map(|turn| turn.events)
+        })).unwrap_or_default();
+        AwayRead { root, summary, said }
+    });
+}
+
+/// The conversations have been read: "While you were away" is said of them, if Home was waiting to say it.
+pub(super) fn history_landed(s: &mut State) {
+    if s.home.away_waits && !s.recent.is_empty() {
+        s.home.away_waits = false;
+        refresh_away(s);
+    }
+}
+
+/// The answer is global to the Home/tray receipt, as Electron's awaySummary
+/// is. A newer request or Got it cancels the old answer, never resurrects it.
+pub(super) fn poll_away(s: &mut State) -> bool {
+    if s.home.away_job.is_pending() { return false; }
+    let Some(answer) = s.home.away_job.take() else {
+        s.home.away_requested = None;
+        return false;
+    };
+    s.home.away_requested = None;
+    if s.data.as_ref().is_none_or(|store| store.root() != answer.root.as_path()) { return false; }
+    let changed = s.home.away != answer.summary || s.home.away_said != answer.said;
+    s.home.away = answer.summary;
+    s.home.away_said = answer.said;
+    changed
 }
 
 /// What each finished or failed row's run came to, from its record's events.
@@ -441,14 +508,15 @@ pub(super) fn away_said_for(summary: &AwaySummary, events_of: impl Fn(&str) -> O
 }
 
 pub(super) fn sync_board_asks(s: &mut State) -> bool {
-    let waiting = locust_core::engine_api::api().waiting();
-    update_board_asks(s, &waiting)
+    let Some(answer) = crate::read_engine_presentation(s) else { return false };
+    update_board_asks(s, &answer.waiting)
 }
 
 fn update_board_asks(s: &mut State, waiting: &[approval::Request]) -> bool {
     let old = std::mem::take(&mut s.home.asks);
     s.home.waiting_for.clear();
     for req in waiting {
+        if s.approval_delivered.contains(&req.approval_id) { continue; }
         s.home.waiting_for.insert(
             req.mission_id.clone(),
             if req.summary.is_empty() {
@@ -499,17 +567,26 @@ fn answer_board(s: &mut State, approval_id: &str, approve: bool) {
     } else {
         approval::Decision::Deny
     };
-    match locust_core::engine_api::api().decide(approval_id, decision, None) {
+    crate::approval_card::reply_on_worker(s, approval_id, move |id| {
+        let api = locust_core::engine_api::api();
+        api.decide(&id, decision, None)
+    });
+}
+
+/// The same delivered approval can be seen in the conversation and on the
+/// Board. A refusal retains its row, even if another card is in view.
+pub(super) fn board_reply_finished(s: &mut State, id: &str, answer: &Result<(), String>) -> bool {
+    let Some(mission) = s.home.asks.iter()
+        .find(|(_, ask)| ask.approval_id == id).map(|(mission, _)| mission.clone()) else { return false };
+    match answer {
         Ok(()) => {
-            crate::approval_card::dismiss(s, approval_id);
+            s.home.asks.remove(&mission);
+            s.home.waiting_for.remove(&mission);
             s.approval_notice = None;
-            sync_board_asks(s);
         }
-        Err(e) => {
-            sync_board_asks(s);
-            s.approval_notice = Some(e);
-        }
+        Err(words) => s.approval_notice = Some(words.clone()),
     }
+    true
 }
 
 fn workroom_visible(s: &State) -> bool {
@@ -597,7 +674,7 @@ pub(super) fn opened(s: &mut State, id: &str) {
     if seen {
         save_unseen(s);
     }
-    if crate::pages::is(s, crate::pages::Page::Home) {
+    if workroom_home(s) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
     if crate::pages::is(s, crate::pages::Page::Board) {
@@ -635,7 +712,10 @@ fn mark_away_seen(s: &mut State) {
         return;
     }
     let _ = away::away_counts_from(&serde_json::json!({"ran":0,"failed":0,"missed":0,"waiting":0}));
+    s.home.away_job.cancel();
+    s.home.away_requested = None;
     s.home.away = None;
+    s.home.away_said.clear();
 }
 
 /// App.tsx:10104–10107. Open the picker for the person's own comparison without filling the box.
@@ -776,7 +856,7 @@ fn make_template(store: &store::Store, template: &starters::TeamTemplate, save: 
 
 fn apply_template(s: &mut State, template_id: &str) {
     // A press painted just before another press, discovery change or roster refresh has to ask again.
-    if !crate::pages::is(s, crate::pages::Page::Home) || !templates_reachable(s) || s.home.template_job.is_some() {
+    if !workroom_home(s) || !templates_reachable(s) || s.home.template_job.is_some() {
         return;
     }
     let Some(template) = starters::template_by_id(template_id) else { return };
@@ -829,23 +909,26 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
     let ease = rune::Curve::tween(crate::look::motion::seconds_from_millis(hover_ms), rune::Easing::EASE);
     let tight = s.home.fit.tight;
     let gap = l.t.px("space-3");
+    let import = chip_button(l,TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer);
+    let import = if crate::people_panel::team_import_busy(s) { import.disabled(true).hit() } else {
+        import.on_press_tx(|s:&mut State,tx:&mut Tx| {
+            if crate::pages::is(s,crate::pages::Page::Home) && templates_reachable(s) {
+                crate::people_panel::import_team_from_image(s,tx);
+            }
+        })
+    };
     let header = row().key("home-templates-top").w_full().gap(l.t.px("space-4")).center_y()
         .child(text(START_WITH_A_TEAM).key("home-templates-heading").role("heading").level(2)
             .font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
             .color(l.c("text-secondary")).grow(1.0))
-        .child(chip_button(l, TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
-                    crate::people_panel::import_team_from_image(tx);
-                }
-            }))
+        .child(import)
         // TeamTemplates.tsx:48–50 and shell.css:22373–22375: the icon is not part of the button's name.
         .child(chip_surface(l, NEW_TEAMMATE).key("home-templates-new-teammate").ml(gap).cursor(rune::Cursor::Pointer)
             .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
                 .key("home-templates-new-plus").a11y_hidden())
             .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
             .on_press(|s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
+                if workroom_home(s) && templates_reachable(s) {
                     crate::people_panel::open_home_new(s);
                 }
             }));
@@ -998,7 +1081,7 @@ fn cover_ready(s: &State) -> bool {
 
 /// The parts' clock runs only while the cover is on, in front, and not asked to hold still.
 fn cover_playing(s: &State) -> bool {
-    cover_ready(s) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
+    cover_ready(s) && s.home.cover_on_screen != Some(false) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
 }
 
 #[cfg(test)]
@@ -1067,10 +1150,19 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
 pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     use locust_core::home_cover::{DOZE_AFTER_MS, LightingPlan, hopper_wakes};
 
-    if !crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
+    if !workroom_home(s) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
         s.home.cover_clock.set_playing(false, cover_now());
         s.home.cover_pointer_at = None;
         return false;
+    }
+    if !tx.shown() || s.home.cover_on_screen == Some(false) {
+        // No owner for the cover's data or paint cadence. Keep its banked
+        // clock and clear only the request markers so re-entry can wake once.
+        s.home.cover_clock.set_playing(false, cover_now());
+        s.home.cover_pointer_at = None;
+        s.home.cover_frame_wake = None;
+        s.home.cover_bot_wake = None;
+        return std::mem::take(&mut s.home.cover_was_playing);
     }
     let now = cover_now();
     crate::cover_watch::observe(s, s.frame_clock, rune::last_input());
@@ -1145,10 +1237,16 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let elapsed = s.home.cover_clock.elapsed(now);
     let (worker, thinker, _) = locust_core::cover_script::cover_beats(elapsed);
     let changed = s.home.cover_last_beats.get() != Some((worker.name, thinker.name));
+    // The cover's paused clock already supplies its existing pose samples.
+    // Keep that exact cadence: moving the grid changed the actual cover
+    // paint at the same wall times. Only the redundant wake is removed.
     let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, BOT_FRAMES_PER_SECOND, &mut s.home.cover_bot_wake) else {
         return changed;
     };
-    tx.wake_after(wake);
+    // This same paint frame also samples the sleeping marks. Their
+    // authored CSS steps are sampled on every actual frame, not capped
+    // here: the existing 30Hz wake is only their floor.
+    tx.paint_after(wake);
     let pane_top = f64::from(s.home.cover_pane_origin[1]);
     let pane_bottom = s.home.fit.pane_height.map_or(f64::INFINITY, |height| pane_top + height);
     for (motion, box_) in s.home.cover_bots.get_mut().iter_mut().zip(s.home.cover_face_boxes) {
@@ -1165,9 +1263,10 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
-/// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
-fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
+/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock
+/// at every paint, including other owners' frames. The cover's shared
+/// paint wake provides the same nominal 30Hz it had before.
+fn step_zzz(s: &mut State, now: f64, _tx: &mut Tx) {
     use locust_core::home_cover::zzz_frame;
     // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
     if s.home.cover_sleeper.awake || !cover_ready(s) {
@@ -1182,11 +1281,6 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
         let z = zzz_frame(i, age, reduced);
         s.home.cover_zzz.opacity[i].set(z.opacity as f32);
         s.home.cover_zzz.offset[i].set([(z.dx * k) as f32, (z.dy * k) as f32]);
-    }
-    if cover_playing(s)
-        && let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, crate::look::motion::HOME_COVER_SLEEP_FRAME_FPS, &mut s.home.cover_zzz.wake)
-    {
-        tx.wake_after(wake);
     }
 }
 
@@ -1437,6 +1531,12 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .h(at.height as f32)
         .mt(at.reach as f32)
         .key("home-cover")
+        .on_intersection(|s: &mut State, on, tx| {
+            if s.home.cover_on_screen.replace(on) != Some(on) {
+                tx.paint_after(Duration::ZERO);
+            }
+            tx.live_only();
+        })
         .on_layout_tx(|s: &mut State, [_, _, w, _], tx| {
             let w = f64::from(w);
             if s.home.fit.card_width == Some(w) {
@@ -1525,7 +1625,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         });
         if ready && (!sleeper || s.home.cover_sleeper.awake) {
             slot = slot.on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if !crate::pages::is(s, crate::pages::Page::Home)
+                if !workroom_home(s)
                     || !cover_ready(s) || (sleeper && !s.home.cover_sleeper.awake)
                 {
                     tx.live_only();
@@ -1563,7 +1663,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             .on_layout_tx(move |s: &mut State, _, tx| {
                 // The exiting pane may still get layout while its replacement is on screen.
                 // Do not restart the unmounted canvas clock (the-home-cover-rests-after-inactivity.test.ts:120).
-                if !crate::pages::is(s, crate::pages::Page::Home) {
+                if !workroom_home(s) {
                     return;
                 }
                 let now = cover_now();
@@ -1598,7 +1698,7 @@ fn cover_beam(m: locust_core::home_cover::CoverBox, k: f32, active: bool) -> El 
             rune::canvas(beam_light(side))
                 .size(side, side)
                 .absolute((w - side) / 2.0, (h - side) / 2.0)
-                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS))
+                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS).max_fps(crate::look::motion::SLOW_LOOP_FPS))
                 .key("home-cover-beam-light"),
         );
     }
@@ -1715,10 +1815,6 @@ pub(super) fn teammate_status(s: &State, id: &str, busy: bool, runtime: Option<&
 pub(super) fn teammate_status_color(view: &locust_core::teammate_reach::StatusView, p: &Palette) -> Color {
     match view.tone { "red" => p.red, "amber" => p.amber, "live" => p.green, _ => p.muted }
 }
-pub(super) fn teammate_presence(view: &locust_core::teammate_reach::StatusView, p: &Palette) -> El {
-    if view.presence == "none" { return el().w(6.0).h(6.0); }
-    el().w(6.0).h(6.0).radius(crate::look::shape::HOME_PANEL_TEAMMATE_PRESENCE_CORNER).fill(teammate_status_color(view, p)).role("status").label(view.presence)
-}
 /// Use recorded owner ids, never matching a person's display name.
 pub(super) fn teammate_section(s: &State, id: &str, busy: bool, runtime: Option<&str>) -> crate::team_board::Section {
     use crate::team_board::{Status, board_section_of};
@@ -1786,7 +1882,7 @@ fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     }
     // Read the resulting .lc-empty p cascade (shell.css:5776–5781,6427–6435):
     // its 13px muted pretty-wrap wins, while the centered 66ch measure and 1.7 leading remain.
-    let style = type_::BODY.lh(type_::BODY.size * type_::PROSE_LEADING);
+    let style = type_::BODY.lh(type_::BODY.size * type_::INTRO_LEADING);
     let range = words.len().saturating_sub(FREE.len())..words.len();
     let mut caption = text(words).font(style).color(l.c("text-muted")).pretty_lines()
         .max_w(rune::text::advance("0", style) * 66.0).shrink().align(Align::Center).key("home-intro");
@@ -1804,10 +1900,15 @@ fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
 }
 
 fn home_discovery_claim(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    // FirstLaunch.tsx:890–897. Native's discovery job retains the previous list on error;
-    // None is an initial read only, not evidence that discovery returned an empty list.
+    // FirstLaunch.tsx:891–897. A failed first discovery is different from a pending
+    // discovery. A later failure keeps the last true list, so no claim replaces it.
     s.settings_panel.agents.is_none().then(|| {
-        row().w_full().justify_center().child(text("looking for the AI agents on this machine")
+        let words = if s.settings_panel.agents_discovery_error {
+            "Locust could not look for AI agents — nothing of yours was read"
+        } else {
+            "looking for the AI agents on this machine"
+        };
+        row().w_full().justify_center().child(text(words)
             .font(type_::HOME_DISCOVERY_CLAIM).color(l.c("text-muted")).pretty_lines()
             .align(Align::Center).shrink().key("home-discovery-claim"))
     })
@@ -1825,6 +1926,19 @@ fn waiting_line_for(s: &State, teammate: &str) -> Option<String> {
         "command" => Waiting::Approval { what: ask.command.as_deref().unwrap_or(summary), asking: false, command: true },
         _ => Waiting::Approval { what: summary, asking: false, command: false },
     })
+}
+
+/// App.tsx:10098–10102: the active run's own held action, not a
+/// generic working badge or Missions' formatted register/label/detail.
+fn live_line_for(s: &State, teammate: &str) -> Option<String> {
+    s.seen_live.iter()
+        .filter(|mission| {
+            s.mission_owners.get(mission.as_str()).map(String::as_str)
+                .or_else(|| s.people_panel.team["missionOwners"][mission.as_str()].as_str()) == Some(teammate)
+        })
+        .find_map(|mission| crate::missions_screen::held_live_action(s, mission))
+        .flatten()
+        .map(str::to_owned)
 }
 
 /// When a teammate last worked: the newest conversation recorded as theirs (by owner id), or, newer still, the newest
@@ -1865,7 +1979,7 @@ fn home_agents_folded(s: &State, shown: &[&locust_core::agents::Found]) -> bool 
 
 fn home_starters_shown(s: &State) -> bool {
     // FirstLaunch.tsx:646–652,871–873. The same decision folds accounts and mounts starters.
-    crate::pages::is(s, crate::pages::Page::Home) && home_agents_folded(s, &shown_home_agents(s))
+    workroom_home(s) && home_agents_folded(s, &shown_home_agents(s))
 }
 
 fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&locust_core::agents::Found]) -> El {
@@ -1912,19 +2026,19 @@ fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&lo
         }
     }
     // shell.css:7029–7044. Show all changes both label ink and background as it eases.
-    line.child(marks).child(rune::spacer()).child(
+    line.child(marks).children(crate::usage_line::chip(s, l)).child(rune::spacer()).child(
         row().key("home-agents-show-all").role("button").label("Show all").focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).radius(l.t.px("radius-control"))
             .px(l.t.px("space-4")).py(3.0)
             .hover(l.c("hover-surface")).hover_group().hover_motion(hover, hover)
             .child(text("Show all").font(type_::BODY).color(l.c("text-secondary")).group_color(l.c("text-primary")))
             .on_press(|s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Home) { s.home.agents_open = true; }
+                if workroom_home(s) { s.home.agents_open = true; }
             }),
     )
 }
 
-fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+pub(super) fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     let (label, lede, missing) = match (&s.home.folder_path, s.home.folder_invented) {
         (None, _) => (NO_FOLDER_CHOSEN, FOLDER_LEDE.to_owned(), true),
         (Some(path), true) => (MADE_FOLDER, folders::made_folder_note(path), false),
@@ -1946,21 +2060,21 @@ fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
             .child(path_line))
         .child(crate::look::controls::button(l, CHOOSE_FOLDER, crate::look::controls::Tone::Neutral, false)
             .border_layout().key("home-choose-folder").on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if crate::pages::is(s, crate::pages::Page::Home) && (s.home.folder_path.is_none() || s.home.folder_invented) {
+                if workroom_home(s) && (s.home.folder_path.is_none() || s.home.folder_invented) {
                     crate::restored_folders_card::choose_workspace(s, tx);
                 }
             })))
 }
 
 /// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
-fn window_short() -> bool {
+pub(super) fn window_short() -> bool {
     rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
 }
 
 /// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
 /// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
 /// window's rule still gives the left padding its 12.
-fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+pub(super) fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
     let left = if short { 12.0 } else { 14.0 };
     match (tight, short) {
         (true, _) => (66.0, 8.0, left),
@@ -1968,6 +2082,9 @@ fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
         (false, false) => (76.0, 12.0, left),
     }
 }
+
+/// What three runs of text can gain on one line by each being rounded up to a whole pixel, at one pixel to the point.
+const ROUNDED_UP: f32 = 3.0;
 
 /// A card's lines in a short window sit on `line-height: 1.2` (shell.css:24010), as the card's own text inherits.
 fn card_line(style: rune::TextStyle) -> rune::TextStyle {
@@ -2010,6 +2127,12 @@ fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
 /// `--lc-thread-max-width: clamp(760px, 68vw, 840px)`: the floor, for a window not measured yet.
 const HOME_COLUMN_FLOOR: f32 = 760.0;
 
+/// The same permanent symmetric scrollbar seat on FirstLaunch and IdleTeammate.
+/// shell.css:3342–3379 (space-6 and stable both-edges),18074–18085 (10px track).
+pub(super) fn empty_side_inset(l: &crate::look::controls::Look) -> f32 {
+    l.t.px("space-6") + crate::look::content_scrollbar(l.dark).strip()
+}
+
 /// Home's column at this window width (tokens.css:679).
 fn home_column_width(window: f32) -> f32 {
     (window * 0.68).clamp(HOME_COLUMN_FLOOR, 840.0)
@@ -2043,10 +2166,13 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
                 .child(text(s.teammates.len().to_string()).font(type_::HOME_SECTION_HEAD).color(l.c("text-muted")).ml(10.0).key("home-team-count")),
         )
         .child(rune::spacer())
-        .child(chip_button(l, &format!("+  {NEW_TEAMMATE}")).key("home-new-teammate").on_press(|s: &mut State| {
-            crate::people_panel::open(s);
-            if crate::pages::is(s, crate::pages::Page::Home) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
+        .child(chip_surface(l, NEW_TEAMMATE).key("home-new-teammate")
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
+                .key("home-new-teammate-plus").a11y_hidden())
+            .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+            .on_press(|s: &mut State| {
+            if workroom_home(s) {
+                crate::people_panel::open_home_new(s);
             }
         }));
     // `.lc-hometeam__grid`: `repeat(3, minmax(0, 1fr))` with a `--lc-space-3` gap; one column at 600px of section or
@@ -2064,7 +2190,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
         one = one.child(home_team_card(s, l, p, mate, &faces));
     }
     if crate::scout_cards::invite_offer_active(s) {
-        one = one.child(crate::scout_cards::invite_team_tile(l));
+        one = one.child(crate::scout_cards::invite_team_tile(s, l));
     }
     section.child(one)
 }
@@ -2072,8 +2198,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
 /// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
 /// a pill on `--lc-chip-bg` with its inner ring and top highlight, the icon first (`padding: 0 14px 0 11px; gap: 6px`),
 /// `--lc-chip-text` at 12px on a 14px line, `--lc-chip-bg-hover` under the pointer, a 2px lime ring on focus.
-/// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
-/// empty_home_team_tests pins those words on the team's head.
+/// The team's head uses its own 13px plus icon (HomeTeam.tsx:97).
 fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
     chip_surface(l, words)
         .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
@@ -2174,7 +2299,9 @@ fn home_team_card(
         // `.lc-hometeam__free` as overridden (25586-25596): no box, muted, `--lc-text-description`, a "·" before it
         // with `--lc-space-2` after, and `--lc-space-2` from the name.
         let space = l.t.px("space-2");
-        agent = agent.child(
+        // Rune rounds each run of text up to a whole pixel, and this line has three; the browser rounds none. Without
+        // the points that takes, "DeepSeek V4.1 Flash" lost its end on a card that Electron fits it on.
+        agent = agent.mr(-ROUNDED_UP).child(
             row()
                 .ml(space - 5.0)
                 .gap(space)
@@ -2184,12 +2311,14 @@ fn home_team_card(
         );
     }
     let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
-    let status = teammate_status(s, &mate.id, mate.busy, mate.runtime.as_deref(), &mate.role);
+    let live = live_line_for(s, &mate.id);
+    let status = teammate_status(s, &mate.id, mate.busy || live.is_some(), mate.runtime.as_deref(), &mate.role);
     // HomeTeam.tsx (0.606/0.609/0.610): the state beside the name, the same fact the sidebar face draws; while they
     // wait, what on, under the name in the role's place; idle, what they last did on hover.
     let activity = faces.get(&mate.id).map_or(locust_core::bot_rig::FaceActivity::Idle, |v| v.activity);
     let state = locust_core::home_team_state::team_card_state(Some(&status), activity);
-    let doing = state.as_ref().filter(|st| st.tone != "red").and_then(|_| waiting_line_for(s, &mate.id));
+    let doing = state.as_ref().filter(|st| st.tone != "red")
+        .and_then(|_| waiting_line_for(s, &mate.id).or(live));
     let looked_line = looked.as_ref().map(|(line, _)| line.clone());
     let busy_line = doing.is_some();
     let watch_line = doing.is_none() && looked_line.is_some();
@@ -2204,10 +2333,16 @@ fn home_team_card(
         name_row = name_row.child(state_pill(l, st).key(format!("home-card-state-{}", mate.id)));
     }
     // `.lc-hometeam__role` 13px secondary; `.is-doing` primary.
-    let mut role = text(sub_text).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
-    if watch_line {
+    let mut role = text(sub_text.clone()).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
+    if busy_line {
+        // HomeTeam.tsx:141: the whole active/waiting text is also its title.
+        role = role.help(sub_text);
+    } else if watch_line {
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
+        if !s.scout.looking {
+            role = crate::scout_cards::timed_watch(s, crate::scout_cards::WATCH_TEAM, role);
+        }
     }
     let hovered = s.home.hovered_card.as_deref() == Some(mate.id.as_str());
     let reduced = s.reduced_motion.get();
@@ -2254,8 +2389,6 @@ fn home_team_card(
         .fill(ground)
         .border(1.0, edge)
         .border_layout()
-        .hover(l.c("hover-surface"))
-        .hover_border(l.c("hover-border"))
         .hover_motion(ease, ease)
         .hover_group_focus()
         .focusable(true)
@@ -2275,9 +2408,8 @@ fn home_team_card(
                     ..Default::default()
                 }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
-            // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
-            // its "blocked" label on Home.
-            .child(row().gap(5.0).center_y().min_w(0.0).child(teammate_presence(&status, p)).child(role.shrink()))
+            // No presence dot: the state is said beside the name (HomeTeam.tsx:127-141).
+            .child(row().min_w(0.0).child(role.shrink()))
             .child(agent))
         .child(go)
         // HomeTeam.tsx `onClick={() => onMessage(mate.teammateId)}`: pressing the card is talking to them (App.tsx
@@ -2286,6 +2418,11 @@ fn home_team_card(
         .key(format!("home-card-{}", mate.id))
         .role("button")
         .label(home_card_label(&mate.name, &mate.role, state.as_ref().map(|st| st.spoken.as_str()), mate.busy, route.as_ref().map(|r| r.route.as_str())));
+    // shell.css:7394–7402 and 7588–7593: focus reveals the chevron and keeps its ring.
+    // Only pointer hover on the card itself paints its wash and border.
+    if hovered {
+        card = card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"));
+    }
     if state.is_none() {
         let last_worked = locust_core::home_team_state::last_worked_phrase(last_worked_at(s, &mate.id).as_deref(), chrono::Utc::now());
         card = card.help(last_worked);
@@ -2303,6 +2440,8 @@ fn home_team_card(
         .label(format!("{}: look now", mate.name))
         .help(if looking { "Looking…" } else { "Look now" })
         .key("scout-look-now")
+        // HomeTeam.tsx:187–190 and shell.css:7384–7392: a separate keyboard button, not a decorative eye.
+        .focusable(!looking).focus_ring(2.0, 1.0, l.c("lime-border-strong"))
         .child(crate::look::controls::glyph(l, &crate::look::icons::EYE, 13.0, Some(muted)));
     if looking {
         eye = eye.opacity(0.5).disabled(true);
@@ -2376,7 +2515,7 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
         away_or_board_button(entry, move |s: &mut State| {
             // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
             s.open_when_listed = Some((mission_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
-            if crate::pages::is(s, crate::pages::Page::Home) {
+            if workroom_home(s) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
         })
@@ -2392,7 +2531,7 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
             .help(format!("{}: due {when}, Locust was closed", item.name));
         list = list.child(away_or_board_button(entry, |s: &mut State| {
             crate::routines_panel::open(s);
-            if crate::pages::is(s, crate::pages::Page::Home) {
+            if workroom_home(s) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
         }));
@@ -2544,6 +2683,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         }
         s.home.fit.column = measured;
         s.home.fit.decide();
+        follow_home_end(s, tx);
     });
     // `.lc-empty__inner { max-width: var(--lc-thread-max-width) }`: the window's, not the pane's, 68% (tokens.css:679).
     let width = rune::memo::layout_with("app-body", |r| home_column_width(r[2])).unwrap_or(HOME_COLUMN_FLOOR);
@@ -2551,11 +2691,13 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // A centred column, as Home's `max-width` holds it in Electron. It fills the window's column and scrolls inside
     // it: without `grow` and `min_h(0)` the pane grew to its content, nothing scrolled, and what fell below the
     // window could not be pressed (Scout's Send, when the accounts came above the team).
+    let follow_end = s.home.follow_end.clone();
+    let visit = s.page_visit;
     col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(28.0)
+        .px(empty_side_inset(&l))
         .items_center()
         // `.lc-empty__inner { margin-top: auto; margin-bottom: auto }` (shell.css:5003): centred when there is room,
         // and when there is none the spacers are nothing and the page scrolls from its top.
@@ -2564,6 +2706,14 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .child(col().key("home-room-below").grow(1.0).min_h(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .key("home-pane")
+        .on_scroll_offset(move |at| {
+            if follow_end.get().0 != visit { follow_end.set((visit, false)); }
+            // FirstLaunch.tsx:335–339 sets atEnd on a real scroll,
+            // not when a measuring observer discovers that content fits.
+            if rune::scroll_watch_state().0 {
+                follow_end.set((visit, at.max[1] - at.offset[1] < 4.0));
+            }
+        })
         .on_pointer_move_local(|s: &mut State, at, tx| cover_pointer(s, Some(at), tx))
         .on_hover_change(|s: &mut State, over, tx| {
             if !over {
@@ -2579,7 +2729,16 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             }
             s.home.fit.pane_height = Some(h);
             s.home.fit.decide();
+            follow_home_end(s, tx);
         })
+}
+
+/// FirstLaunch.tsx:340–348 observes the pane and its content. On their
+/// size changes only, follow the reader's own choice of the end.
+fn follow_home_end(s: &State, tx: &mut Tx) {
+    if s.home.follow_end.get() == (s.page_visit, true) {
+        tx.scroll_to_bottom_instant("home-pane");
+    }
 }
 
 /// StarterList.tsx:121–132 / shell.css:6643–6668: unfilled links, not composer chips.
@@ -2832,17 +2991,18 @@ pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: 
             } else {
                 section.members.len()
             };
-            let mut cards: Vec<El> = Vec::new();
+            let mut cards: Vec<(String, El)> = Vec::new();
             if section.key == ConversationBoardKey::NeedsYou {
                 for card in &scout_waits {
-                    cards.push(crate::scout_cards::board_wait_card(s, card, &l));
+                    cards.push((format!("scout:{}", card.card_id), crate::scout_cards::board_wait_card(s, card, &l)));
                 }
                 for (id, name) in &routine_waits {
-                    cards.push(crate::routines_panel::board_wait_card(s, id, name, &l));
+                    cards.push((format!("routine:{id}"), crate::routines_panel::board_wait_card(s, id, name, &l)));
                 }
             }
             for card in section.members {
-                cards.push(board_card(s, p, &l, &missions, section.key, card, now));
+                let id = card.row.mission_id.clone();
+                cards.push((id, board_card(s, &l, &missions, section.key, card, now)));
             }
             columns.push(conversation_board::board_column(&l, section.key, count, cards));
         }
@@ -2858,18 +3018,7 @@ pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: 
 
 // BoardScreen.tsx:311–316; shell.css:11564–11601, shared centered empty treatment.
 fn board_empty(l: &crate::look::controls::Look, viewport_height: f32) -> El {
-    let muted = l.c("text-muted");
-    col().key("board-empty").w_full().max_w(440.0).min_w(0.0)
-        .self_center().items_center().mt(viewport_height * 0.14)
-        .gap(l.t.px("space-3")).px(l.t.px("space-6"))
-        .child(el().key("board-empty-tile").size(44.0, 44.0).center().mb(l.t.px("space-2"))
-            .radius(crate::look::shape::BOARD_EMPTY_TILE)
-            .fill(l.c("chip-bg")).border(1.0, l.c("border-hairline"))
-            .child(crate::look::controls::glyph(l, &crate::look::icons::COLUMNS, 18.0, Some(muted)).key("board-empty-columns")))
-        .child(text(BOARD_CLEAR).key("board-empty-title").font(type_::BOARD_EMPTY_TITLE)
-            .align(rune::Align::Center).color(l.c("text-name")))
-        .child(text(BOARD_CLEAR_LINE).key("board-empty-description").w_full().font(type_::BODY)
-            .pretty_lines().align(rune::Align::Center).color(muted))
+    conversation_board::empty_state(l, "board-empty", &crate::look::icons::COLUMNS, BOARD_CLEAR, BOARD_CLEAR_LINE, viewport_height)
 }
 
 // BoardScreen.tsx:317–320 and shell.css:11605–11612; the anonymous text is the second item of the flex row.
@@ -2883,21 +3032,11 @@ fn board_quiet_note(l: &crate::look::controls::Look) -> El {
             .color(muted).wrap().min_w(0.0).shrink())
 }
 
-#[cfg(test)]
-thread_local! {
-    static DRAWN_BOARD_COMMAND: std::cell::Cell<Option<rune::TextStyle>> = const { std::cell::Cell::new(None) };
-}
-
-fn board_command_style() -> rune::TextStyle {
-    type_::LABEL.mono()
-}
-
 /// One conversation on the Board: Electron's two-line card (`conversation_board::conv_card`), its teammate's face at 20
 /// beside the title and the one line `Who · under … · state`; a request the conversation is making keeps its words and
-/// its buttons under the card, as `lc-boardwait` draws them (`answer_board` is the approval path).
+/// its buttons inside the same card, as `lc-boardwait` draws them (`answer_board` is the approval path).
 fn board_card(
     s: &State,
-    p: &Palette,
     l: &crate::look::controls::Look,
     missions: &[crate::conversation_list::SidebarMission],
     column: ConversationBoardKey,
@@ -2940,11 +3079,47 @@ fn board_card(
                 .role("img").label(locust_core::inspector::runtime_display_name(runtime))
         })
     });
-    let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
-    let open_id = mission_id.clone();
-    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta);
-    let conv = away_or_board_button(conv, move |s: &mut State| {
-        // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+    let Some(ask) = ask else {
+        let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
+        return open_from_board(conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta).help(card.row.title.clone()), &mission_id);
+    };
+    // BoardScreen.tsx:153-182: one card holds the conversation, what it asks and the answers.
+    let state = if ask.command.is_some() { WANTS_TO_RUN } else { state_line.as_str() };
+    let open = open_from_board(conversation_board::wait_open(l, &mission_id, face, &card.row.title, who.as_deref(), state)
+        .key(format!("board-card-{mission_id}")).help(card.row.title.clone()), &mission_id);
+    let name = who.as_deref().unwrap_or("This conversation");
+    let mut said = Vec::new();
+    let acts = if let Some(command) = &ask.command {
+        said.push(conversation_board::wait_command(l, &ask.approval_id, crate::approval_card::command_text("", command)));
+        if let Some(where_) = &ask.where_ {
+            said.push(conversation_board::wait_where(l, &ask.approval_id, where_));
+        }
+        let (allow_id, deny_id) = (ask.approval_id.clone(), ask.approval_id.clone());
+        let busy = s.approval_replies.contains_key(&ask.approval_id);
+        let allow = crate::look::controls::primary_button_wrapped(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
+            .key(format!("board-allow-{mission_id}"));
+        let deny = crate::look::controls::ghost_button_wrapped(l, DENY).label(format!("Deny {name} this command"))
+            .key(format!("board-deny-{mission_id}"));
+        if busy {
+            // Both answers belong to the same in-flight request, not to the
+            // conversation's newer card. Their existing labels stay readable.
+            vec![allow, deny.disabled(true).focusable(false).opacity(0.5)]
+        } else {
+            vec![allow.on_press(move |s: &mut State| answer_board(s, &allow_id, true)),
+                deny.on_press(move |s: &mut State| answer_board(s, &deny_id, false))]
+        }
+    } else {
+        let label = if ask.kind == "question" { ANSWER } else { REVIEW };
+        vec![open_from_board(conversation_board::wait_boxed(l, label).key(format!("board-review-{mission_id}")), &mission_id)]
+    };
+    conversation_board::wait_card(l, format!("board-request-{}", ask.approval_id), open, said, acts)
+}
+
+/// A press that opens this conversation from the Board, as a pressed notification does (main.rs
+/// `open_pressed_notification`): the row, or its conversation's tip. It is also what takes a finish out of Ready to look at.
+fn open_from_board(el: El, mission_id: &str) -> El {
+    let open_id = mission_id.to_owned();
+    away_or_board_button(el, move |s: &mut State| {
         s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
         load_unseen(s);
         if s.home.to_look_at.remove(&open_id) {
@@ -2953,48 +3128,7 @@ fn board_card(
         if crate::pages::is(s, crate::pages::Page::Board) {
             crate::pages::show(s, crate::pages::Page::Conversation);
         }
-    });
-    let Some(ask) = ask else { return conv };
-    let state = if ask.command.is_some() { WANTS_TO_RUN.into() } else { state_line };
-    // The request's own mark (BoardScreen.tsx `data-board-ask`), on the line that says what it needs.
-    let mut wait = col().w_full().gap(6.0).px(16.0).child(text(state).font(type_::LABEL).color(p.amber).key(format!("board-request-{}", ask.approval_id)));
-    if let Some(command) = &ask.command {
-        // BoardScreen.tsx: the command held at its flags (`CommandText`), in the code face (`.lc-boardwait__command`).
-        let style = board_command_style();
-        #[cfg(test)]
-        DRAWN_BOARD_COMMAND.with(|f| f.set(Some(style)));
-        wait = wait.child(
-            crate::approval_card::command_text("", command)
-                .key(format!("board-command-{}", ask.approval_id))
-                .font(style)
-                .color(p.secondary)
-                .wrap(),
-        );
-    }
-    if let Some(where_) = &ask.where_ {
-        wait = wait.child(text(conversation_board::in_where(where_)).font(type_::LABEL.mono()).color(p.muted));
-    }
-    let approval_id = ask.approval_id.clone();
-    if ask.command.is_some() {
-        let deny_id = approval_id.clone();
-        wait = wait.child(
-            row()
-                .gap(8.0)
-                .child(primary(ALLOW_ONCE, p).key(format!("board-allow-{mission_id}")).on_press(move |s: &mut State| answer_board(s, &approval_id, true)))
-                .child(button(DENY, p).on_press(move |s: &mut State| answer_board(s, &deny_id, false))),
-        );
-    } else {
-        let label = if ask.kind == "question" { ANSWER } else { REVIEW };
-        let open_id = mission_id.clone();
-        wait = wait.child(button(label, p).on_press(move |s: &mut State| {
-            // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
-            s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
-            if crate::pages::is(s, crate::pages::Page::Board) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
-            }
-        }));
-    }
-    col().w_full().gap(8.0).child(conv).child(wait)
+    })
 }
 
 #[path = "boot_screen.rs"]
@@ -3157,9 +3291,9 @@ fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static st
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
     let family = type_::WHATS_NEW_NOTE;
-    let one_ch = rune::text::measure("0", &[], family, None).0;
+    let measure = crate::look::controls::ch_width(family,58.0);
     text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
-        .self_start().w_full().max_w(58.0 * one_ch).pretty_lines()
+        .self_start().w_full().max_w(measure).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
@@ -3203,6 +3337,7 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &
             .list(20.0, l.t.px("space-2"))
             .list_markers_outside(true)
             .list_marker_font(type_::REPLY_LIST_MARKER)
+            .inline_code_text(l.c("text-secondary"))
             .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
             .block_flow(rune_kit::markdown::BlockFlow {
                 para: [body.size; 2],
@@ -3622,6 +3757,122 @@ mod review_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// App.tsx:8599–8612, FirstLaunch.tsx:964–965. Opening Home retains
+    /// the previous list and its answer until the real record work returns.
+    #[test]
+    fn job211_home_away_read_holds_its_previous_card_and_accepts_input() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("fixture-away-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        away::write_attention_mark(&store, "2026-01-01T00:00:00Z").unwrap();
+        let mut s = State::default();
+        board_scene(&mut s);
+        s.data = Some(store);
+        s.browser.initialized = true;
+        // A returning Home has an installed runtime and the normal message
+        // box, rather than the no-agent first-launch layout.
+        crate::scenes::seed_picture_agents(&mut s);
+        s.engine_presentation_poll = true;
+        s.engine_presentation_known = true;
+        s.engine_presentation = Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+        s.home.away = Some(AwaySummary {
+            since: "2026-01-01T00:00:00Z".into(),
+            ran: vec![away::AwayItem { mission_id: "m_done".into(), title: "Finished earlier".into(),
+                at: "2026-11-10T11:00:00Z".into(), owner_id: None, routine_id: None }],
+            failed: vec![], missed: vec![], waiting: 0,
+        });
+        s.home.away_said.insert("m_done".into(), "Earlier reading is still here.".into());
+        let (called, calls) = mpsc::channel();
+        let (released, release) = mpsc::channel();
+        let release = Arc::new(std::sync::Mutex::new(release));
+        s.home.away_test_read = Some(Arc::new(move |id| {
+            called.send(id.to_owned()).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Some(native::TurnRecords {
+                path: Default::default(), metadata: serde_json::json!({"missionId":id}),
+                events: vec![serde_json::json!({"type":"message.delta","payload":{"itemId":"m","operation":"replace","text":"New saved answer.","final":true}})],
+                checkpoints: 0, incomplete: false,
+            })
+        }));
+        let (wake, woke) = mpsc::channel();
+        set_away_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = rune::Runtime::new(s, crate::view, (1440.0, 1500.0), rune::Env::new(true, 1.0));
+        rt.set_system_reduced_motion(true);
+        rt.poll = Some(|s, _, _| poll_away(s));
+        rt.frame(0.0);
+        let nav = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+        assert!(rt.accessibility_action(nav, rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "m_done");
+        let shown = |rt: &rune::Runtime<State>, words: &str| rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words));
+        assert!(shown(&rt, "Earlier reading is still here."));
+        assert!(!shown(&rt, "New saved answer."));
+        assert!(rt.accessibility_action(nav, rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert!(calls.try_recv().is_err(), "another Home press joins the same outstanding read");
+        // Let the Home column settle its measured cover and footer before
+        // clicking the drawn input. A real pointer press gets its own frame
+        // (focus and caret are delivered there), then the keyboard speaks.
+        for _ in 0..4 { rt.frame(0.1); }
+        let (x,y) = rt.find("composer").expect("Home's composer remains mounted");
+        assert!(rt.element_at(x,y).is_some_and(|hit| hit.key() == Some("composer") || hit.path().contains("/composer/")), "the drawn composer is reachable at its centre");
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref() == Some("composer")), "the pointer focused the real input");
+        rt.key(rune::Key::Text("While the reading waits".into()).into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.text, "While the reading waits");
+        assert!(shown(&rt, "Earlier reading is still here."));
+        assert!(woke.try_recv().is_err(), "no repeating worker wake");
+        released.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(30)).expect("the reading wakes the window by itself");
+        rt.frame(0.0);
+        assert!(shown(&rt, "New saved answer."));
+        assert!(!shown(&rt, "Earlier reading is still here."));
+        assert_eq!(rt.state.draft.text, "While the reading waits");
+        assert!(calls.try_recv().is_err(), "one record read for this visit");
+    }
+
+    /// The window opens on Home before any history is read. What ended while the person was away is said as soon as it
+    /// is, not at their next press of Home (App.tsx:8609-8612 works it out whenever the list changes).
+    #[test]
+    fn home_opened_before_the_history_says_what_ended_once_the_history_lands() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("home-away-waits-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        away::write_attention_mark(&store, "2026-01-01T00:00:00Z").unwrap();
+        let mut s = State::default();
+        board_scene(&mut s);
+        s.data = Some(store);
+        let mut rows = std::mem::take(&mut s.recent);
+        for row in &mut rows { row.state = "completed".into(); }
+        let (wake, woke) = std::sync::mpsc::channel();
+        set_away_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+        s.home.away_test_read = Some(Arc::new(|_| None));
+        let read = |s: &mut State| {
+            woke.recv_timeout(std::time::Duration::from_secs(30)).expect("the away reading wakes its window");
+            poll_away(s);
+        };
+        show_home(&mut s);
+        read(&mut s);
+        assert!(s.home.away.as_ref().is_none_or(|said| said.ran.is_empty()), "nothing is known to have ended yet");
+        history_landed(&mut s);
+        assert!(!s.home.away_job.is_pending(), "no history has landed: nothing to read again");
+        s.recent = rows;
+        history_landed(&mut s);
+        read(&mut s);
+        assert!(!s.home.away.as_ref().expect("said without another press of Home").ran.is_empty());
+        history_landed(&mut s);
+        assert!(!s.home.away_job.is_pending(), "once is enough");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn away_counts_conversations_once_across_continued_turns() {
         let root = { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); let root = std::env::temp_dir().join(format!("home-away-grouping-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))); let _ = std::fs::remove_dir_all(&root); root };
@@ -3648,7 +3899,12 @@ mod review_tests {
                 ..Default::default()
             },
         );
+        let (wake, woke) = std::sync::mpsc::channel();
+        set_away_waker(&s, std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        s.home.away_test_read = Some(Arc::new(|_| None));
         refresh_away(&mut s);
+        woke.recv_timeout(std::time::Duration::from_secs(30)).expect("Home's away reading wakes its window");
+        poll_away(&mut s);
         let summary = s.home.away.as_ref().unwrap();
         assert_eq!(summary.ran.len(), 2);
         assert_eq!(summary.waiting, 1);
@@ -3683,14 +3939,43 @@ mod finish_review_tests {
 pub(super) fn choose_folder(tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: "Choose a project folder".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut State, answer, tx| {
-        let Ok(Some(path)) = answer else { return };
-        if s.data.is_none() { return; }
+        s.workspace_notice=None;
+        let path=match answer {
+            Ok(Some(path))=>path,
+            Ok(None)=>return,
+            Err(_)=>{
+                s.workspace_notice=Some("The folder could not be chosen. The workspace is unchanged.".into());
+                return;
+            }
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if let Err(e) = crate::pages::open_project_folder(s, &path, &now, tx) {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
+            s.workspace_notice=Some(e);
         }
     });
+}
+
+/// App.tsx:10796–10802 and shell.css:4977–4985,10609–10617.
+/// The picker failure keeps the same words in the main column; only a
+/// project-less window needs the direct Choose folder retry.
+pub(super) fn workspace_notice_view(s:&State,p:&Palette)->Option<El>{
+    let words=s.workspace_notice.as_ref()?;
+    let l=crate::look::controls::Look::of(p);
+    let amber=l.c("amber-text");
+    let mut notice=row().key("workspace-picker-notice").w_full().min_w(0.0).center_y().gap(l.t.px("space-3"))
+        .pl(l.t.px("space-4")).border_sides([0.0,0.0,0.0,2.0],l.c("border-card")).border_layout()
+        .role("alert").child(crate::look::controls::glyph(&l,&crate::look::icons::SHIELD,12.0,Some(amber)).a11y_hidden())
+        .child(text(words.clone()).font(type_::BODY).color(amber).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
+    if s.home.folder_path.is_none(){
+        notice=notice.child(crate::look::controls::button(&l,"Choose folder",crate::look::controls::Tone::Neutral,false)
+            .key("workspace-picker-retry").shrink_weight(0.0)
+            .on_press_tx(|s:&mut State,tx:&mut Tx|{
+                if s.home.folder_path.is_none() && s.workspace_notice.is_some() {
+                    crate::restored_folders_card::choose_workspace(s,tx);
+                }
+            }));
+    }
+    Some(notice)
 }
 
 #[cfg(test)]
@@ -3784,7 +4069,14 @@ mod renderer_runtime_tests {
             // Home's card says it beside the name, mid-line (HomeTeam.tsx, homeTeamState `lowerFirst`); Team says it as a line.
             let said = if home { "sign-in needed" } else { "Sign-in needed" };
             assert!(elements.iter().any(|e| e.text.as_deref() == Some(said)), "home={home}");
-            assert!(elements.iter().any(|e| e.label.as_deref() == Some("blocked")), "home={home}");
+            // Home's card has no presence dot (HomeTeam.tsx:112-141): its name says the state, and Team's face keeps its mark.
+            let blocked = elements.iter().any(|e| e.label.as_deref() == Some("blocked"));
+            if home {
+                assert!(!blocked, "no dot before the role");
+                assert!(elements.iter().any(|e| e.key.as_deref() == Some("home-card-tm_wisp") && e.label.as_deref().is_some_and(|name| name.to_lowercase().contains("sign-in needed"))));
+            } else {
+                assert!(blocked);
+            }
             assert!(!elements.iter().any(|e| e.text.as_ref().is_some_and(|t| t.contains("Docs & QA · idle"))), "home={home}");
         }
     }
@@ -3991,7 +4283,6 @@ mod home_issue_starter_tests {
 
     #[test]
     fn board_request_command_uses_the_code_face() {
-        DRAWN_BOARD_COMMAND.with(|f| f.set(None));
         let mut s = State::default();
         crate::pages::show(&mut s, crate::pages::Page::Board);
         s.recent = vec![ConversationRow {
@@ -4025,8 +4316,9 @@ mod home_issue_starter_tests {
             .find(|e| e.key.as_deref() == Some("board-command-ap_cmd"))
             .expect("board command element");
         assert_eq!(el.text.as_deref().map(|t| t.replace('\u{2060}', "")).as_deref(), Some("ls -la"));
-        let style = DRAWN_BOARD_COMMAND.with(|f| f.get()).expect("board command style recorded");
-        assert_eq!(style.family, rune::Family::Mono, "board request command uses the code face (lc-mono)");
+        // shell.css:12121 `font: var(--lc-text-mono-caption) / 1.5 var(--lc-font-mono)`: one line of it is that tall.
+        assert_eq!(type_::BOARD_COMMAND.family, rune::Family::Mono, "board request command uses the code face (lc-mono)");
+        assert!((el.rect[3] - type_::BOARD_COMMAND.line_height).abs() < 0.6, "{:?}", el.rect);
     }
 }
 
@@ -4230,17 +4522,78 @@ mod first_launch_tests {
         }
     }
 
+    // FirstLaunch.tsx:891–897; App.tsx:3748–3765. Drive the real discovery
+    // request and receipt, not a painted fixture's error flag.
+    #[test]
+    fn failed_first_discovery_says_so_and_later_failures_keep_the_true_list() {
+        use locust_core::discovery_service::{DiscoveryService, Seams};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use std::time::{Duration, Instant};
+
+        let true_list = vec![ready("opencode", "OpenCode")];
+        for dark in [true, false] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let worker_calls = calls.clone();
+            let worker_list = true_list.clone();
+            let service = crate::agents_section::use_discovery(DiscoveryService::new(Seams {
+                probe: Box::new(move || {
+                    if worker_calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        worker_list.clone()
+                    } else {
+                        panic!("synthetic discovery error")
+                    }
+                }),
+                now: Box::new(|| 0),
+                ttl_ms: 10_000,
+                held: Box::new(|| None),
+            }));
+            let mut rt = launch(first_launch_state(), dark, FontSmoothing::Off);
+            let ask = |rt: &mut Runtime<State>, failed: bool| {
+                service.invalidate();
+                rt.update(|s, _| crate::agents_section::request(s));
+                let until = Instant::now() + Duration::from_secs(30);
+                loop {
+                    rt.update(|s, _| { crate::agents_section::poll(s); });
+                    if rt.state.settings_panel.agents_discovery_error == failed
+                        && !rt.state.settings_panel.agents_job.is_pending()
+                    {
+                        break;
+                    }
+                    assert!(Instant::now() < until, "discovery receipt did not land");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                rt.frame(0.0);
+            };
+            ask(&mut rt, true);
+            assert!(rt.state.settings_panel.agents.is_none());
+            let claim = visible(&rt, "home-discovery-claim");
+            assert_eq!(claim.text.as_deref(), Some("Locust could not look for AI agents — nothing of yours was read"));
+            assert_eq!(claim.text_color, Some(crate::look::tokens(dark).color("text-muted")));
+
+            ask(&mut rt, false);
+            assert_eq!(rt.state.settings_panel.agents.as_ref(), Some(&true_list));
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-agents").is_some());
+
+            ask(&mut rt, true);
+            assert_eq!(rt.state.settings_panel.agents.as_ref(), Some(&true_list));
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-agents").is_some());
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        }
+    }
+
     #[test]
     fn the_inline_free_button_only_picks_the_home_composer_model() {
         // case: FirstLaunch.tsx:915–955, App.tsx:10055–10060,6382–6403, shell.css:4029–4037,5776–5781,6427–6435.
         let mut s = first_launch_state();
-        s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+        s.settings_panel.agents = Some(vec![ready("claude", "Claude Code"), ready("opencode", "OpenCode")]);
         let id = "launch-fixture";
         let model = "opencode/test-free";
         s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
             runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
         s.selected = 0;
-        s.models.insert(id.into(), vec![locust_core::engine::Models {
+        s.models.insert(crate::LEDGER_TARGET.into(), vec![locust_core::engine::Models {
             teammate: None, runtime: "opencode".into(), model: None, effort: None,
             models: vec![locust_core::engine::Model { id: model.into(), name: "Free fixture".into(), efforts: vec![] }],
         }]);
@@ -4250,7 +4603,7 @@ mod first_launch_tests {
         assert_eq!(intro.text_color, Some(crate::look::tokens(true).color("text-muted")));
         close_to(intro.rect[3], 13.0 * 1.7);
         click(&mut rt, "Use a free model");
-        let chosen = &rt.state.page_picks[&(crate::pages::Page::Home, id.into())];
+        let chosen = &rt.state.page_picks[&(crate::pages::Page::Home, crate::LEDGER_TARGET.into())];
         assert_eq!((chosen.runtime.as_deref(), chosen.model.as_str()), (Some("opencode"), model));
         assert!(rt.state.picks.is_empty());
         assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "choosing never sends");
@@ -4265,12 +4618,12 @@ mod first_launch_tests {
         let mut opencode = ready("opencode", "OpenCode");
         opencode.ready = false;
         opencode.status = Probe::AuthRequired;
-        s.settings_panel.agents = Some(vec![opencode]);
+        s.settings_panel.agents = Some(vec![ready("claude", "Claude Code"), opencode]);
         let id = "launch-fixture";
         s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
             runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
         s.selected = 0;
-        s.models.insert(id.into(), vec![locust_core::engine::Models {
+        s.models.insert(crate::LEDGER_TARGET.into(), vec![locust_core::engine::Models {
             teammate: None, runtime: "opencode".into(), model: None, effort: None,
             models: vec![locust_core::engine::Model { id: "opencode/test-free".into(), name: "Free fixture".into(), efforts: vec![] }],
         }]);
@@ -4347,3 +4700,28 @@ mod home_board_pet_tests;
 #[cfg(test)]
 #[path = "team_templates_parity_tests.rs"]
 mod team_templates_parity_tests;
+
+#[cfg(test)]
+mod away_when_history_lands_tests {
+    use super::*;
+
+    /// Home opens before any history is read, so "since you were away" has nothing to count; the window's own look
+    /// takes it up once the first conversations are in, and only once.
+    #[test]
+    fn the_away_line_is_read_again_when_the_first_history_lands() {
+        let mut s = State::default();
+        crate::home_panel::home_reference_scene(&mut s);
+        s.demo = false;
+        let rows = std::mem::take(&mut s.recent);
+        assert!(!rows.is_empty(), "the scene has conversations");
+        show_home(&mut s);
+        assert!(s.home.away_waits);
+        let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
+        rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+        rt.frame(0.0);
+        assert!(rt.state.home.away_waits, "nothing has landed yet");
+        rt.update(move |s, tx| { s.recent = rows; crate::poll(s, 0.1, tx); });
+        rt.frame(0.016);
+        assert!(!rt.state.home.away_waits, "the window's look takes it up");
+    }
+}

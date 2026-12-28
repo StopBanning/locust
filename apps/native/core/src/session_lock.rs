@@ -342,7 +342,9 @@ impl Inner {
         }
         let now = (self.seams.now)();
         let text = Body { beat_at: Some(iso(now)), ..self.mine.clone() }.to_text();
-        let scratch = PathBuf::from(format!("{}.{}.{}.beat.tmp", self.path.display(), self.mine.pid, self.mine.mission_id));
+        // A name of its own for each beat: two beats at once sharing one would let the second empty the file the first is
+        // about to put in place, and a lock read blank is taken for an abandoned one.
+        let scratch = PathBuf::from(format!("{}.{}.{}.{}.beat.tmp", self.path.display(), self.mine.pid, self.mine.mission_id, crate::invariants::unique_nanos()));
         std::fs::write(&scratch, text)?;
         // Looked at again with the new body ready, so the write follows the look at once: a takeover since the first
         // look (only possible once this lock went ten minutes unbeaten) is seen here, and this lock is lost, never
@@ -422,28 +424,79 @@ mod beater {
     use super::*;
 
     static HELD: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
+    static WAKE: std::sync::Condvar = std::sync::Condvar::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
 
     pub(super) fn watch(inner: &Arc<Inner>) {
         crate::invariants::lock(&HELD).push(Arc::downgrade(inner));
+        WAKE.notify_all();
         STARTED.call_once(|| {
-            let _ = std::thread::Builder::new().name("locust-session-lock-beat".into()).spawn(|| loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                beat_due();
-            });
+            let _ = std::thread::Builder::new()
+                .name("locust-session-lock-beat".into())
+                .spawn(|| beat_loop_on(&HELD, &WAKE, std::time::Duration::from_secs(1), || false, None));
         });
     }
 
-    pub(super) fn beat_due() {
-        let held: Vec<Arc<Inner>> = {
-            let mut list = crate::invariants::lock(&HELD);
-            list.retain(|w| w.upgrade().is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst)));
-            list.iter().filter_map(Weak::upgrade).collect()
-        };
-        for inner in held {
-            if (inner.seams.now)() - inner.last_beat.load(Ordering::SeqCst) >= BEAT_MS {
-                let _ = inner.beat();
+    #[cfg(test)]
+    pub(super) fn beat_loop(every: std::time::Duration, stop: impl Fn() -> bool) {
+        beat_loop_on(&HELD, &WAKE, every, stop, None);
+    }
+
+    pub(super) fn beat_loop_on(
+        held: &Mutex<Vec<Weak<Inner>>>,
+        wake: &std::sync::Condvar,
+        every: std::time::Duration,
+        stop: impl Fn() -> bool,
+        wakes: Option<&std::sync::atomic::AtomicUsize>,
+    ) {
+        let mut list = crate::invariants::lock(held);
+        loop {
+            if let Some(counter) = wakes {
+                counter.fetch_add(1, Ordering::Relaxed);
             }
+            if stop() {
+                return;
+            }
+            if still_held(&mut list).is_empty() {
+                // Sleep until `watch` adds a lock (or stop signals `wake`).
+                list = wake.wait(list).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            list = wake.wait_timeout(list, every).unwrap_or_else(|e| e.into_inner()).0;
+            if stop() {
+                return;
+            }
+            let held_now = still_held(&mut list);
+            drop(list);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| beat_list(&held_now)));
+            drop(held_now);
+            list = crate::invariants::lock(held);
+        }
+    }
+
+    /// Drops the locks that were let go of or lost, and gives back the rest.
+    fn still_held(list: &mut Vec<Weak<Inner>>) -> Vec<Arc<Inner>> {
+        list.retain(|w| w.upgrade().is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst)));
+        list.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn beat_due() {
+        let held = still_held(&mut crate::invariants::lock(&HELD));
+        beat_list(&held);
+    }
+
+    /// One pass at a time. Two over the same lock could both find it due, and the slower one then puts its own body back
+    /// over a takeover written after the faster one's beat: this lock would never learn that it was lost.
+    pub(super) fn beat_list(held: &[Arc<Inner>]) {
+        static PASS: Mutex<()> = Mutex::new(());
+        let _pass = crate::invariants::lock(&PASS);
+        for inner in held {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if (inner.seams.now)() - inner.last_beat.load(Ordering::SeqCst) >= BEAT_MS {
+                    let _ = inner.beat();
+                }
+            }));
         }
     }
 }

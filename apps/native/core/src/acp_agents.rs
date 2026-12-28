@@ -735,7 +735,7 @@ impl AcpAgentsStore {
     }
 
     pub fn save(&self, name: &str, command_line: &str) -> Result<Vec<AcpAgent>, String> {
-        let _lock = crate::invariants::lock(&self.serial);
+        let _lock = crate::invariants::gate(&self.serial);
         let Some(clean) = clean_agent_name(name) else {
             return Err("Give it a name of up to 40 letters.".into());
         };
@@ -766,7 +766,7 @@ impl AcpAgentsStore {
     }
 
     pub fn remove(&self, id: &str) -> Result<Vec<AcpAgent>, String> {
-        let _lock = crate::invariants::lock(&self.serial);
+        let _lock = crate::invariants::gate(&self.serial);
         let agents = self.read();
         let kept: Vec<AcpAgent> = agents.into_iter().filter(|a| a.id != id).collect();
         self.write_agents(&kept)?;

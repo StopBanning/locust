@@ -634,7 +634,137 @@ fn an_undo_read_answer_for_a_previous_same_folder_turn_is_ignored() {
     rt.state.turn_undo_job.request(scope, |scope| Answer::States(scope, vec![("old".into(), ready(1, &[]))]));
     received.recv_timeout(Duration::from_secs(3)).expect("fixture read completed");
     rt.state.ledger.as_mut().unwrap().snapshot.turn_metas[0].mission_id = "replacement".into();
-    poll(&mut rt.state);
+    poll(&mut rt.state, 0.0, &mut Tx::default());
     assert!(matches!(rt.state.turn_undo.states.get("old"), Some(UndoState::None)), "a stale scope must not publish a Ready result");
     assert!(!rt.state.turn_undo.states.contains_key("replacement"));
+}
+
+/// Most teammates have no folder of their own and work in the one Locust has open. Their turns had no Undo at all.
+#[test]
+fn a_teammate_without_a_folder_of_its_own_is_offered_undo_where_it_worked() {
+    let (_temp, store, work) = turn_that_wrote("mission_plain");
+    let mut rt = window(&work, "mission_plain", UndoState::None, 800.0);
+    rt.update(|s, _| {
+        s.data = Some(store);
+        s.ledger.as_mut().unwrap().header.folder = None;
+        s.teammates[0].folder = None;
+        s.home.folder_path = Some(work.to_string_lossy().into_owned());
+    });
+    let scope = read_scope(&rt.state).expect("its turns are read for Undo");
+    assert_eq!(scope.folder, work);
+    let state = locust_core::checkpoints::undo_state(rt.state.data.as_ref().unwrap(), &scope.folder, "mission_plain");
+    assert!(matches!(state, UndoState::Ready { files: 2, .. }), "{state:?}");
+}
+
+// TurnUndo.tsx:39–53 — after the empty answer, even a completely quiet window
+// asks again at 750 ms and can draw the newly written checkpoint.
+#[test]
+fn job209_turn_undo_uses_the_answer_clock_for_a_late_checkpoint() {
+    let (_temp, store, work) = turn_that_wrote("unrelated");
+    let _hook = locust_core::native::hooks::install(store.clone(), None);
+    let mut rt = window(&work, "mission_late_undo", UndoState::None, 1400.0);
+    crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    let (send, received) = std::sync::mpsc::channel();
+    rt.state.turn_undo_job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    received.recv_timeout(Duration::from_secs(30)).expect("first empty read completes");
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Undo these changes")));
+    let deadline = rt.wake_deadline().expect("an empty answer schedules the next read even with no other input");
+    assert!((deadline - (0.5 + 0.75)).abs() < 0.001, "retry is due 750ms after the answer: {deadline}");
+    // A checkpoint arrives after the card already asked for its receipt.
+    let turn = Turn::begin(&store, &work);
+    std::fs::write(work.join("report.md"), "later\n").unwrap();
+    turn.finish(&store, "mission_late_undo").unwrap();
+    rt.frame(0.749);
+    assert!(!rt.state.turn_undo_job.is_pending(), "no early read");
+    assert!(received.try_recv().is_err(), "no early answer");
+    rt.frame(0.002);
+    received.recv_timeout(Duration::from_secs(30)).expect("the timed reread reaches the store");
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Undo these changes")), "the real file card now offers Undo");
+    assert_eq!(rt.wake_deadline(), None, "a ready receipt ends the retry");
+}
+
+// TurnUndo.tsx:51–55 — leaving the thread cancels the scheduled retry,
+// including when the window still retains that ledger behind the new page.
+#[test]
+fn job209_turn_undo_does_not_read_the_hidden_thread_at_its_old_deadline() {
+    let (_temp, store, work) = turn_that_wrote("unrelated");
+    let _hook = locust_core::native::hooks::install(store, None);
+    let mut rt = window(&work, "mission_hidden_undo", UndoState::None, 1400.0);
+    let (send, received) = std::sync::mpsc::channel();
+    rt.state.turn_undo_job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
+    rt.poll = Some(poll);
+    // The test mounts the real file card, and its poll is the app's undo reader.
+    rt.frame(0.0);
+    received.recv_timeout(Duration::from_secs(30)).expect("first read");
+    rt.frame(0.0);
+    assert!(rt.wake_deadline().is_some());
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+    rt.frame(0.0);
+    rt.frame(0.751);
+    assert!(!rt.state.turn_undo_job.is_pending());
+    assert!(received.try_recv().is_err(), "a hidden card never requests again");
+    assert_eq!(rt.wake_deadline(), None);
+}
+
+// TurnUndo.tsx:31–56 asks each finished turn for its own receipt, not the
+// conversation's current running state. The older file card remains mounted
+// while a follow-up is running; its late checkpoint must still offer Undo.
+#[test]
+fn job210_finished_card_retries_undo_during_a_follow_up() {
+    // This witness installs the core's process-wide ledger store. Keep it
+    // out of another window test's engine even in a six-thread package run.
+    const CHILD: &str = "LOCUST_JOB210_UNDO_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::job210_finished_card_retries_undo_during_a_follow_up", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (_temp, store, work) = turn_that_wrote("unrelated");
+    let _hook = locust_core::native::hooks::install(store.clone(), None);
+    let old = "mission_undo_before_follow_up";
+    let live = "mission_follow_up";
+    let mut rt = window(&work, old, UndoState::None, 1400.0);
+    rt.update(|s, _| {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+        let pane = s.ledger.as_mut().unwrap();
+        pane.items.insert(0, ledger::Item::User("Write those files.".into()));
+        pane.items.push(ledger::Item::User("Keep working.".into()));
+        pane.snapshot.turn_metas.push(ledger::Metadata { mission_id: live.into(), ..Default::default() });
+        pane.snapshot.tip = live.into();
+        pane.snapshot.running = true;
+    });
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Edited 2 files")),
+        "the old turn's real file card is still drawn");
+    let (send, received) = std::sync::mpsc::channel();
+    rt.state.turn_undo_job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    received.recv_timeout(Duration::from_secs(30)).expect("first read");
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Undo these changes")));
+    let deadline = rt.wake_deadline().expect("the older card asks again even during the follow-up");
+    assert!((deadline - 1.25).abs() < 0.001, "answer + 750ms: {deadline}");
+    let turn = Turn::begin(&store, &work);
+    std::fs::write(work.join("report.md"), "late record\n").unwrap();
+    turn.finish(&store, old).unwrap();
+    rt.frame(0.751);
+    received.recv_timeout(Duration::from_secs(30)).expect("the older card's retry");
+    rt.frame(0.0);
+    let offer = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some("Undo these changes"))
+        .expect("the real older file card offers Undo while the follow-up is working");
+    assert!(offer.rect[3] > 0.0);
+    assert!(!rt.state.turn_undo.states.contains_key(live), "the unfinished card must not ask for Undo");
+    settle(&mut rt);
+    press(&mut rt, "/undo-ask");
+    settle(&mut rt);
+    assert!(rt.state.turn_undo.asking.contains(old), "the press reached the older card");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Keep them")), "a real press on the older card asks for confirmation");
 }

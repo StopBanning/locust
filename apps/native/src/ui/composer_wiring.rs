@@ -1,10 +1,21 @@
 use super::*;
 
+const EDITED_FROM_THE_CLOUD_QUEUE: &str = "This was waiting for your cloud computer. Check where it goes before you press Send.";
 const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again";
 
 #[path = "queue_io.rs"]
 mod queue_io;
-pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
+pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit, desk_append};
+#[cfg(test)]
+pub(crate) fn hold_desk_queue_write_for_test(s:&mut State,gate:Option<std::sync::Arc<dyn Fn()+Send+Sync>>) {
+    s.queue_io.desk_gate=gate;
+}
+#[cfg(test)]
+pub(crate) fn begin_queue_for_test(s: &mut State) {
+    let store = s.data.clone().expect("fixture store");
+    queue_io::begin(s, store);
+}
+
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     let originals = std::mem::take(&mut s.queue_originals);
@@ -131,6 +142,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
+    crate::cloud_window::promote_choice(s, previous, next);
 }
 
 fn fill_destination(s: &State) -> String {
@@ -151,6 +163,10 @@ pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: St
     if fill_destination(s) == key {
         s.draft.replace_text(text);
         s.attached = files;
+        // Composer.tsx:1359–1363: a handBack received for the box
+        // on screen returns the actual keyboard to that field. An
+        // answer for a draft elsewhere must not take focus here.
+        s.draft.focused = true;
         true
     } else {
         s.drafts.fill_at(&key, text, files);
@@ -168,21 +184,18 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
         .or_else(|| conversation_draft_key(s))
 }
 
-/// Electron App.tsx:7351–7378. Display and enqueue use the same destination, but the
-/// other working run can prevent this conversation from sending another turn.
+/// Electron App.tsx:7355-7395: a message waits behind the live run ON SCREEN and no other. A teammate may have several
+/// conversations going at once, and each takes its own turns.
 fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let Some(target) = composer_target(s) else { return (None, None); };
     // A starting row is itself the live run on screen (App.tsx:7443 `liveOnScreen`), before it has an id.
-    if crate::send_away::on_starting_row(s) { return (queue_key_now(s), None); }
+    if crate::send_away::on_starting_row(s) || crate::send_away::cloud_queue_waiting(s).is_some() { return (queue_key_now(s), None); }
     let shown = target.conversation_id();
     let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
         || shown.is_some_and(|id| s.seen_live.iter().any(|live| live == id)));
-    let busy = s.flight.as_ref().filter(|f| f.teammate_id == target.teammate.id)
-        .and_then(|f| f.conversation_id.as_deref())
-        .or_else(|| s.seen_live.iter().find(|id| s.mission_owners.get(*id) == Some(&target.teammate.id)).map(String::as_str));
     let shown_is_theirs = shown.is_some() && target.ledger.is_none_or(|p| p.header.id == target.teammate.id);
-    let (key, wait_for) = composer::queue::queue_home(shown_live, busy, shown, shown_is_theirs);
+    let (key, wait_for) = composer::queue::queue_home(shown_live, shown_live, shown, shown_is_theirs);
     (key.map(str::to_owned).or_else(|| queue_key_now(s)), wait_for.map(str::to_owned))
 }
 
@@ -230,11 +243,12 @@ pub(super) fn queue_verdict_for(s: &State, row: &composer::QueuedRow) -> (bool, 
     let (running, phase) = queued_run(s, row);
     (running, composer::queued_verdict(composer::VerdictInput {
         running, phase, on_screen: queue_key_now(s).as_deref() == Some(row.key.as_str()),
-        restored: row.restored, held: row.held.as_deref(),
+        restored: row.restored, held: row.held.as_deref().or_else(|| crate::cloud_window::queue_hold_reason(s, row, running)),
     }))
 }
 
 pub(super) fn composer_queue_waiting(s: &State) -> bool {
+    if crate::send_away::cloud_queue_waiting(s).is_some() { return true; }
     let (destination, waits_for) = queue_route(s);
     queue_on_screen_running(s) || waits_for.is_some() || (destination != queue_key_now(s)
         && destination.as_ref().is_some_and(|key| s.seen_live.contains(key)
@@ -285,16 +299,16 @@ pub(super) fn load_composer_store(s: &mut State) {
 // The app and its first-frame tests enter through the same persisted preference path.
 pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
     let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
-    s.appearance = prefs.theme.to_appearance();
-    s.settings_panel.theme = prefs.theme;
+    s.settings_panel.view_zoom.set(crate::workspace_settings::load_view_zoom(store));
+    crate::settings_panel::apply_theme(s, prefs.theme);
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;
     // Put behind the page before the window is first shown (main/index.ts:1606).
     crate::window_glass::attach_glass(s);
 }
 
-pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool) {
-    queue_io::rekey(s, from, to, hold);
+pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
+    queue_io::rekey(s, from, to, hold, cloud_mission);
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
@@ -302,12 +316,17 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
     // unread queue back in that window would silently erase the saved queue.
     if s.queue_io.reading() { return s.queue_rows.is_empty(); }
 
-    let Some(store) = s.data.as_ref() else {
+    let Some(store) = s.data.clone() else {
         return s.demo;
     };
-    match composer::write_queue(store, &s.queue_rows) {
-        Ok(saved) => {
-            queue_io::carry_uncertainty(&mut s.queue_rows, &saved);
+    let written = if s.queue_io.managed() {
+        queue_io::persist_observed(s, &store)
+    } else {
+        composer::write_queue(&store, &s.queue_rows).map(|saved|
+            queue_io::carry_uncertainty(&mut s.queue_rows, &saved))
+    };
+    match written {
+        Ok(()) => {
             s.queue_error = None;
             return true;
         }
@@ -340,7 +359,7 @@ fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<St
         held: None,
         retry_at: None,
         wait_for,
-        tries: None,
+        tries: None, cloud_runtime: None, cloud_after: None,
     });
     if !persist_queue(s) {
         s.queue_rows.pop();
@@ -373,7 +392,9 @@ pub(super) fn discovered_ready(s: &State) -> Option<bool> {
 
 /// Whether the box's agent can take this message: discovery's word when it has one, else the window's.
 pub(super) fn selected_ready_now(s: &State) -> bool {
-    if s.settings_panel.agents.is_none() && s.settings_panel.agents_discovery_error {
+    if s.settings_panel.agents.is_none()
+        && (s.settings_panel.agents_discovery_error || s.settings_panel.agents_job.is_pending())
+    {
         return false;
     }
     discovered_ready(s).unwrap_or(s.selected_ready)
@@ -389,6 +410,9 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     // comparison on screen comes before every one of them (`asking === undefined` in each).
     if let Some(cmp) = crate::compare_view::asked(s) {
         return composer::asking_placeholder(crate::compare_view::asked_columns(cmp));
+    }
+    if crate::cloud_window::selected_agent(s).is_some() {
+        return crate::cloud_window::COMPUTER_PLACEHOLDER.into();
     }
     if crate::background_runs::chosen(s) {
         return crate::background_runs::PLACEHOLDER.into();
@@ -455,7 +479,7 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
         selected_display,
         teammate_name,
         discovery_loading: s.settings_panel.agents.is_none() && s.settings_panel.agents_job.is_pending(),
-        discovery_error: s.settings_panel.agents_discovery_error,
+        discovery_error: s.settings_panel.agents.is_none() && s.settings_panel.agents_discovery_error,
         ready_elsewhere,
         auth_required,
         installed_silent,
@@ -468,8 +492,8 @@ pub(super) fn queue_front(s: &State) -> Option<composer::QueuedRow> {
     // Another start's message under the shared key is not this row's to show, edit, discard or send.
     if !crate::send_away::owns_queue(s) { return None; }
     let (key, _) = queue_route(s);
-    let own: Vec<_> = composer::queued_in(&s.queue_rows, key.as_deref())
-        .into_iter()
+    let own = composer::queued_in(&s.queue_rows, key.as_deref());
+    let own: Vec<_> = composer::queue::displayed_queue(&own).into_iter()
         .cloned()
         .collect();
     let mut front = own.first()?.clone();
@@ -486,13 +510,25 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
     let Some(front) = queue_front(s) else {
         return false;
     };
+    if edit && front.cloud_runtime.is_some() {
+        // The box has no pinned previous mission. The words always come back, as Electron's Edit gives them back, and
+        // when the box would no longer send them to the same cloud copy it says so before the person presses Send.
+        let (runtime, mission) = crate::cloud_window::queue_route_for_cloud(s);
+        if !s.cloud_computer.switch || mission.is_none() || mission != front.cloud_after
+            || runtime != front.cloud_runtime || crate::cloud_window::selected_agent(s).is_none() {
+            s.composer_note = Some(EDITED_FROM_THE_CLOUD_QUEUE.into());
+        }
+    }
     if s.queue_io.managed() { return queue_io::remove(s, front, edit); }
     let before = s.queue_rows.clone();
-    s.queue_rows = composer::without_queue_of(&s.queue_rows, Some(&front.key));
+    let own = composer::queued_in(&s.queue_rows, Some(&front.key));
+    let ids: std::collections::HashSet<_> = composer::queue::displayed_queue(&own).into_iter().map(|r| r.id.clone()).collect();
+    s.queue_rows.retain(|row| row.key != front.key || !ids.contains(&row.id));
     if !persist_queue(s) {
         s.queue_rows = before;
         return false;
     }
+    if s.queue_send_now.as_ref().is_some_and(|(key,id)|key==&front.key&&ids.contains(id)){s.queue_send_now=None;}
     if edit {
         s.draft.replace_text(front.text);
         s.attached = front.attachments;
@@ -502,13 +538,19 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
 }
 
 pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
+    if crate::startup_engine_waiting(s) { return Some(locust_core::engine_api::OWNER_UNKNOWN); }
     composer::send_blocked_reason(composer::SendBlocked {
         nothing_installed: s.nothing_installed,
+        install_list_above: page_shown(s) == pages::Page::Home,
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
         route_can_run: s.route_can_run,
         busy: s.team.is_pending() || (page_shown(s) == pages::Page::Conversation && s.opening_teammate.is_some()),
         empty: s.draft.text.trim().is_empty() && s.attached.is_empty(),
     })
+}
+
+pub(super) fn slash_row_key(index: usize) -> String {
+    format!("slash-item-{index}")
 }
 
 pub(super) fn slash_choices_now(s: &State) -> Vec<composer::SlashCommand> {
@@ -689,51 +731,127 @@ pub(super) fn attach_pasted_paths(s: &mut State, paths: &[std::path::PathBuf]) {
     attach_selected_paths(s, paths, true);
 }
 
-fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
-    let text_file = |path: &std::path::Path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
-    let display_path = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
-    if !paths.iter().any(|path| text_file(path)) {
-        // Leave the existing PDF, photo and other attachment intake alone.
-        attach_files(s, &paths.iter().map(|path| display_path(path)).collect::<Vec<_>>());
-        return;
-    }
-    // Electron picks relative to the open project even when the run uses a worktree or a
-    // teammate's folder. Native can run with a teammate folder and no open project.
-    let workspace = s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
+pub(super) struct AttachmentOrigin {
+    target: composer::DraftTarget,
+    workspace: Option<std::path::PathBuf>,
+    /// The project open then, which every conversation's relative paths are read from.
+    project: Option<String>,
+    /// The route of the picked draft, not the conversation on screen when
+    /// a slow native picker returns.
+    cloud_copy: bool,
+}
+
+pub(super) fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
+    s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
         let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
         let (current, new) = crate::thread_view::conversation_folders(s, teammate);
         match if crate::pages::is(s, crate::pages::Page::Home) { new } else { current } {
             native::RunFolder::Here(path) if path.is_absolute() => Some(path),
             _ => None,
         }
-    });
-    let mut placed = Vec::new();
-    let mut note = None;
-    for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
-        if text_file(source) {
-            let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
-                locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
-            });
-            match result {
-                Ok(path) => placed.push(path),
-                Err(why) => note = Some(why),
+    })
+}
+
+pub(super) fn attachment_origin(s: &mut State) -> Option<AttachmentOrigin> {
+    let workspace = attachment_workspace(s);
+    let cloud_copy = crate::cloud_window::selected_agent(s).is_some();
+    Some(AttachmentOrigin { target: capture_draft_key(s)?, workspace, project: s.home.folder_path.clone(), cloud_copy })
+}
+
+fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
+    let Some(origin) = attachment_origin(s) else { return };
+    attach_paths_at(s, paths, pasted, origin);
+}
+
+pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], pasted: bool, origin: AttachmentOrigin) {
+    let text_file = |path: &std::path::Path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+    // Electron index.ts:7238–7259 places an outside pick, of any kind, in
+    // the project's attachments folder. A cloud message cannot name an
+    // absolute file on this computer. The existing copy worker is already
+    // scoped to the actual picked paths; never infer file authority from prose.
+    let cloud_copy = origin.cloud_copy;
+    let display_path = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    if !cloud_copy && !paths.iter().any(|path| text_file(path)) {
+        // Leave the existing PDF, photo and other attachment intake alone.
+        let placed = paths.iter().map(|path| display_path(path)).collect::<Vec<_>>();
+        land_attachment(s, &origin, &placed, &[], None);
+        return;
+    }
+    let workspace = origin.workspace.clone();
+    s.attaching = true;
+    let job = s.waiting.sibling();
+    #[cfg(test)]
+    let stand_in = TEST_TEXT_ATTACHMENT.with(|slot| slot.borrow().clone());
+    job.request((paths.to_vec(), workspace, pasted), move |(paths, workspace, pasted)| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut placed = Vec::new();
+            let mut copied = Vec::new();
+            let mut note = None;
+            for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
+                if cloud_copy || text_file(source) {
+                    let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
+                        #[cfg(test)]
+                        if let Some(attach) = stand_in.as_ref() { return attach(folder, source, pasted).map(|path|(path,false)); }
+                        locust_core::attachments_for_run::take_text_attachment_receipt(folder, source, pasted)
+                    });
+                    match result {
+                        Ok((path,was_copied)) => { if was_copied {copied.push(path.clone());} placed.push(path); },
+                        Err(why) => note = Some(why.to_owned()),
+                    }
+                } else { placed.push(display_path(source)); }
             }
-        } else {
-            placed.push(display_path(source));
-        }
+            (placed, copied, note)
+        }));
+        result.unwrap_or_else(|_| (Vec::new(), Vec::new(), Some("Those files could not be attached. Your message is untouched.".into())))
+    });
+    s.text_attachment_jobs.push(TextAttachmentJob { origin, pasted, job });
+}
+
+pub(super) struct TextAttachmentJob {
+    origin: AttachmentOrigin,
+    pasted: bool,
+    job: rune::Latest<(Vec<String>, Vec<String>, Option<String>)>,
+}
+
+pub(super) fn poll_text_attachments(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.text_attachment_jobs.len() {
+        let Some((placed, copied, mut note)) = s.text_attachment_jobs[at].job.take() else { at += 1; continue };
+        let job = s.text_attachment_jobs.remove(at);
+        if !placed.is_empty() && !job.pasted { note = None; }
+        land_attachment(s, &job.origin, &placed, &copied, note);
+        changed = true;
     }
-    if !placed.is_empty() {
-        attach_files(s, &placed);
-        // The local picker returns the successful paths if any copied; paste
-        // reports each refusal even when another file was attached.
-        if !pasted {
-            return;
-        }
+    if changed && s.text_attachment_jobs.is_empty() { s.attaching = false; }
+    changed
+}
+
+fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], copied: &[String], mut note: Option<String>) {
+    let key = resolve_draft_key(s, &origin.target);
+    let here = fill_destination(s) == key;
+    // A relative path must never name a file in a replacement project, so it is left out, and said. Another
+    // conversation on screen has a folder of its own, which says nothing about the one the files were picked for.
+    let same_place = if here { attachment_workspace(s) == origin.workspace } else { s.home.folder_path == origin.project };
+    let kept: Vec<String> = placed.iter().filter(|path| same_place || std::path::Path::new(path).is_absolute()).cloned().collect();
+    if kept.len() < placed.len() { note = Some("Those files could not be attached. Your message is untouched.".into()); }
+    if here {
+        if !kept.is_empty() { attach_files(s, &kept); }
+        if let Some(note) = note { s.composer_note = Some(note); }
+    } else if !kept.is_empty() || note.is_some() {
+        s.drafts.return_to(&key, "", &kept, note.as_deref());
     }
-    if let Some(note) = note {
-        s.composer_note = Some(note.to_owned());
+    if let Some(folder)=&origin.workspace {
+        for path in copied.iter().filter(|path|kept.contains(path)&&(!here||s.attached.contains(path))) {
+            s.drafts.mark_copy(&key,folder.clone(),path.clone());
+        }
     }
 }
+
+#[cfg(test)]
+pub(super) type TestTextAttachment = std::sync::Arc<dyn Fn(&std::path::Path, &std::path::Path, bool) -> Result<String, &'static str> + Send + Sync>;
+#[cfg(test)]
+thread_local! { pub(super) static TEST_TEXT_ATTACHMENT: std::cell::RefCell<Option<TestTextAttachment>> = const { std::cell::RefCell::new(None) }; }
 
 /// Files going with the next message, kept to a message's limit. A PDF among the new ones starts being opened for the
 /// agent at once (Electron's `readAttachedPdfs`), in the folder the turn will run in (`native::folder_for`: the
@@ -785,7 +903,7 @@ fn attachment_source(folder: &std::path::Path, path: &str) -> Option<(std::path:
 
 pub(super) fn save_pasted_image(s: &mut State, png: &[u8]) -> Option<String> {
     if png.len() > composer::MAX_PASTED_BYTES {
-        s.composer_note = Some("That image is too large to attach.".into());
+        s.composer_note = Some("That is too large to paste. Attach it with the + button instead.".into());
         return None;
     }
     let store = s.data.as_ref()?;
@@ -862,6 +980,9 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             } else {
                 s.slash_at = (s.slash_at + len - 1) % len;
             }
+            // Composer.tsx:771–775 scrollIntoView({ block: 'nearest' }).
+            // Reveal the actual selected menu row, not its surrounding thread.
+            tx.scroll_into_view_in("slash-menu", slash_row_key(s.slash_at));
             true
         }
         composer::KeyAction::SlashChoose => {
@@ -966,14 +1087,14 @@ pub(super) fn cycle_mode(s: &mut State) {
 /// App.tsx:5127-5136 `askCompare`: the words leave the box once a column has them, and come back with the reason when
 /// none would take them.
 fn ask_comparison(s: &mut State, typed: &str) {
+    if crate::compare_view::file_work_busy(s) { return }
     let (words, files) = crate::page_points_ui::with_points(s, typed, &s.attached);
     let prompt = composer::with_attachments(&words, &files);
-    if let Err(why) = crate::compare_view::ask_compare(s, &prompt) {
+    if let Err(why) = crate::compare_view::ask_compare(s, &prompt, typed) {
         s.composer_note = Some(why);
         return;
     }
-    crate::tag_send::send_tags(s, &composer::with_attachments(typed, &s.attached));
-    crate::page_points_ui::sent(s);
+    // The worker owns this press, its words and attached files until the host answers.
     s.composer_note = None;
     s.draft.clear();
     s.attached.clear();
@@ -983,6 +1104,7 @@ fn ask_comparison(s: &mut State, typed: &str) {
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
+    if crate::cloud_window::pending_here(s) || crate::named_project_send::unknown_here(s).is_some() { return; }
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
@@ -1019,12 +1141,26 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         terminal_panel::run_command(s);
         return;
     }
+    // No message, comparison, cloud or queued send gets a guessed owner.
+    // The draft and its files remain in the box until the choice has landed.
+    if crate::startup_engine_waiting(s) {
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     // App.tsx:5127-5136: every column of the comparison on screen gets it, before any other way to send.
     if crate::compare_view::asked(s).is_some() {
         ask_comparison(s, &typed);
         return;
     }
     crate::compare_view::leave_kept(s);
+    if crate::cloud_window::choice_unknown(s) {
+        s.composer_note = Some(crate::cloud_window::CHOICE_UNKNOWN.into());
+        return;
+    }
+    // Cloud's exact box belongs to its preparation request until it answers.
+    if crate::cloud_window::pending_here(s) || (crate::cloud_window::use_old_stand_in(s) && crate::cloud_window::submit(s, &typed)) {
+        return;
+    }
     if crate::background_runs::pending(s) {
         return;
     }
@@ -1039,6 +1175,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     let here_is_running = queue_on_screen_running(s);
     if composer_queue_waiting(s) {
+        if crate::cloud_window::selected_agent(s).is_some() && !s.queue_io.managed() {
+            s.composer_note = Some("Wait until this cloud turn has finished before sending again.".into());
+            return;
+        }
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() { return; }
@@ -1054,7 +1194,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         s.attached.clear();
         s.tagged.clear();
         if send_now && here_is_running {
-            s.queue_send_now = queue_key_now(s);
+            s.queue_send_now = queue_front(s).map(|row|(row.key,row.id));
             stop(s);
             // Queued send after stop is drained in poll when the turn ends.
         } else if here_is_running {
@@ -1085,6 +1225,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if s.compare.composer_mode == compare_view::CompareComposerMode::Direct {
         crate::folder_line_pick::poll(s, tx);
     }
+    if crate::named_project_send::hold(s, &typed, send_now) { return; }
     if crate::folder_confirmation::hold_send(s) {
         return;
     }
@@ -1148,6 +1289,10 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 }
 
 pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
+    if crate::startup_engine_waiting(s) {
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     if s.queue_io.blocked() || s.queue_in_flight.is_some()
         || !crate::send_away::owns_queue(s)
         || queue_key_now(s).as_deref() != Some(key)
@@ -1161,7 +1306,8 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
         s.composer_note = Some("The message before this one has not been answered yet. This one waits for it.".into());
         return;
     }
-    s.queue_send_now = Some(key.to_owned());
+    if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
+    s.queue_send_now = Some((key.to_owned(),id.to_owned()));
     if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
 }
 
@@ -1170,8 +1316,8 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
     settle_steer(s);
-    if s.steering.is_pending() {
-        tx.wake_after(STEER_LOOK);
+    if crate::startup_engine_waiting(s) { return; }
+    if s.steering.is_pending() || s.queue_io.blocked() {
         return;
     }
     let Some(key) = queue_key_now(s) else {
@@ -1181,9 +1327,11 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
         .first()
         .map(|r| (*r).clone());
     let Some(front) = front else {
+        if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
         return;
     };
-    let forced = s.queue_send_now.as_deref() == Some(key.as_str());
+    let forced = s.queue_send_now.as_ref().is_some_and(|(armed,id)|armed==&key&&id==&front.id);
+    if !forced&&s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
     let (waiting_run, verdict) = queue_verdict_for(s, &front);
     if waiting_run || turn_running(s) || (!forced && !matches!(verdict, composer::QueuedVerdict::Send)) {
         return;
@@ -1193,6 +1341,8 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
         tx.wake_after(std::time::Duration::from_millis(wait));
         return;
     }
+    if crate::cloud_window::queue_admission(s, &front).is_err() { return; }
+    if front.cloud_runtime.is_some() && !s.queue_io.managed() { return; }
     let (going, rest) = composer::take_next(&s.queue_rows, &key);
     let Some(mut going) = going else {
         return;
@@ -1204,7 +1354,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     // A folded row can exceed the size of one saved row. Do not remove the originals when the flight slot could
     // not put that fold back safely. Recovering every original row across the acknowledgement needs a wider change.
     if composer::queue_store::serialize_queued(std::slice::from_ref(&going)).is_err() {
-        s.queue_send_now = None;
+        if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
         if let Some(front) = s.queue_rows.iter_mut().find(|row| row.key == key) {
             front.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into());
         }
@@ -1224,7 +1374,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if !persist_queue(s) {
         s.queue_rows = before;
         // A failed removal consumed the button press, not the row. Fixing the disk must not send it.
-        s.queue_send_now = None;
+        if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
         if let Some(front) = s.queue_rows.iter_mut().find(|row| row.key == key) {
             front.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into());
         }
@@ -1233,7 +1383,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     }
     // Remove durably BEFORE dispatch. An explicit Send that wasn't acknowledged is offered back held.
     // A fresh automatic send explicitly refused as busy still uses the existing retry backoff.
-    s.queue_send_now = None;
+    if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
     if forced {
         going.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into());
     }
@@ -1273,25 +1423,28 @@ mod blockers1_pdf_attach_tests;
 #[path = "restored_queue_window_persistence_tests.rs"]
 mod restored_queue_window_persistence_tests;
 
-/// How often the window looks again for a Send now's answer, or at what apps queued while a turn works.
-const STEER_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often the window looks again at what apps queued while a turn works.
 const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
 /// 7396-7405 `steerableKey`, and :11199, `queueKey === steerableKey && queueKey === liveOnScreen`).
 pub(super) fn steerable_now(s: &State) -> Option<String> {
+    if crate::cloud_window::selected_agent(s).is_some()
+        || queue_front(s).is_some_and(|r| r.cloud_runtime.is_some()
+            || matches!(r.held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE|composer::queue::QUEUE_EDIT_RECOVERY_NOTE))) { return None; }
     let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
     if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
         return None;
     }
     let tip = pane.snapshot.tip.as_str();
-    locust_core::engine_api::api().takes_mid_turn(tip).then(|| tip.to_owned())
+    crate::drawn_engine_presentation(s).is_some_and(|known| known.takes_mid_turn(tip)).then(|| tip.to_owned())
 }
 
 /// Send now on the queued card (App.tsx@3dd0bca:11202-11216): off the queue FIRST, so the run ending meanwhile cannot
 /// also send it as the next turn, then given to the running turn. Only words go (`steerInto`, :7383-7394): a file or
 /// a slash command stays queued. True when it went to the run.
 pub(super) fn steer_queued_now(s: &mut State) -> bool {
+    if crate::startup_engine_waiting(s) { return false; }
     if s.steering.is_pending() || s.queue_io.blocked() {
         return false;
     }
@@ -1307,27 +1460,37 @@ pub(super) fn steer_queued_now(s: &mut State) -> bool {
         return false;
     }
     let went: Vec<composer::QueuedRow> = own[..own.len() - (folded.len() - 1)].to_vec();
+    if s.queue_io.managed() { return queue_io::steer_row(s,mission,going.text,went); }
     let before = s.queue_rows.clone();
     s.queue_rows.retain(|row| !went.iter().any(|w| w.id == row.id));
     if !persist_queue(s) {
         s.queue_rows = before;
         return false;
     }
-    let message_id = format!("steer_{}", composer::new_queue_id());
-    s.steering.request((mission, going.text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
-        let given = locust_core::engine_api::api().steer_message(&mission, &text, "person", &message_id);
-        (went, given)
-    });
+    start_steering(s,mission,going.text,went);
     true
 }
 
-/// A Send now's answer. Refused, its rows go back at the front, still waiting, as they were (App.tsx@3dd0bca:11214);
-/// anything else (given, or its answer lost) is not queued again (`steerInto`: `!== 'refused'`).
+fn start_steering(s:&mut State,mission:String,text:String,went:Vec<composer::QueuedRow>) {
+    let message_id = format!("steer_{}", composer::new_queue_id());
+    s.steering.request((mission, text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
+        // The receiver validates the live mission and current steer capability
+        // in the same request (mid_turn::steer_message). The painted snapshot
+        // is not admission, and a refusal restores the exact queue rows.
+        let given = locust_core::engine_api::api().steer_message(&mission, &text, "person", &message_id);
+        (went, given)
+    });
+}
+
+/// A Send now's answer. Refused, its rows go back at the front, still waiting, as they were (App.tsx@3dd0bca:11214).
+/// Native's durable queue additionally keeps an unknown delivery held, never an automatic retry.
 pub(super) fn settle_steer(s: &mut State) -> bool {
     let Some((went, given)) = s.steering.take() else {
         return false;
     };
-    if given == locust_core::mid_turn::Given::Refused {
+    if s.queue_io.managed() {
+        queue_io::steer_returned(s,went,given);
+    } else if given == locust_core::mid_turn::Given::Refused {
         let mut rows = went;
         rows.append(&mut s.queue_rows);
         s.queue_rows = rows;
@@ -1398,7 +1561,7 @@ mod page_draft_tests {
         s.conversations.get_mut("codec").unwrap().conversation_id = Some("old-conversation".into());
         s.draft.replace_text("A follow-up.");
         pages::show(&mut s, pages::Page::Home);
-        assert_eq!(conversation_draft_key(&s).as_deref(), Some("pending:codec"));
+        assert_eq!(conversation_draft_key(&s).as_deref(), Some("pending:@ledger"));
         assert_eq!(s.draft.text, "");
         s.draft.replace_text("A new message.");
         pages::show(&mut s, pages::Page::Conversation);

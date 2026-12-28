@@ -28,6 +28,7 @@ fn taught(text: &str) -> usize {
 
 // --- the-about-you-line-is-taught-once ---
 
+// case: is taught in the note’s own paragraph and in memory’s rules
 #[test]
 fn the_about_you_line_is_taught_by_the_notes_section_alone_when_there_is_a_note() {
     let brief = brief(Some("Keep answers short."));

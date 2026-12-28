@@ -270,6 +270,22 @@ fn the_live_door_reads_titles_from_its_own_store() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Another app is told the short name the window shows, with or without a team file.
+#[test]
+fn the_live_door_reads_the_short_names_beneath_the_persons() {
+    let dir = temp("engine-short-names");
+    let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    for id in ["mission_1", "mission_2"] {
+        crate::conversation_names::keep(&store, id, &crate::conversation_names::Named { name: Some("Receipt tax rounding".into()), tried: 1 }).unwrap();
+    }
+    let engine = Engine { store: store.clone(), settings: Arc::new(Mutex::new(Settings::default())), voice: false };
+    assert_eq!(engine.conversation_titles()["mission_1"], "Receipt tax rounding");
+    crate::people::set_mission_title(&store, "mission_1", "Mine").unwrap();
+    assert_eq!(engine.conversation_titles()["mission_1"], "Mine");
+    assert_eq!(engine.conversation_titles()["mission_2"], "Receipt tax rounding");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // locust-mcp-tools.ts:444–453,573–580 — list reads names and saved titles, not a migration.
 #[test]
 fn the_doors_readers_do_not_import_the_electron_team_into_native() {

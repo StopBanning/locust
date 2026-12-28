@@ -70,7 +70,7 @@ impl ErrorFacts {
                 );
             }
             return format!(
-                "OpenCode was refused by the provider and stopped{suffix}. Its sign-in may have expired -- `opencode auth login` in a terminal."
+                "OpenCode was refused by the provider and stopped{suffix}. Its sign-in may have expired — `opencode auth login` in a terminal."
             );
         }
         if let Some(s) = quoted.filter(|s| !s.is_empty()) {

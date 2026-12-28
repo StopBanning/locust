@@ -10,9 +10,36 @@ mod keys;
 mod press;
 mod scroll;
 
+// Debug-only wake source attribution for mounted idle audits. The release
+// path has no recorder, caller locations or other work for an ordinary wake.
+type WakeRequest = (&'static str, u32, bool, std::time::Duration);
+#[cfg(debug_assertions)]
+thread_local! {
+    static WAKE_AUDIT: std::cell::RefCell<Option<Vec<WakeRequest>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(debug_assertions)]
+fn record_wake(at: &'static std::panic::Location<'static>, paint: bool, duration: std::time::Duration) {
+    WAKE_AUDIT.with(|audit| {
+        if let Some(asks) = audit.borrow_mut().as_mut() {
+            asks.push((at.file(), at.line(), paint, duration));
+        }
+    });
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum FocusRequest {
+    Key(String, Option<String>),
+    Path(String),
+}
+
 /// What a handler may say about the commit it causes.
 #[derive(Clone, Debug, Default)]
 pub struct Tx {
+    // Set only by a focused input's decline handler, then consumed by
+    // the actual ordinary key edit. Never by a submit/paste/IME callback.
+    pub(crate) ordinary_edit_allowed: bool,
+    pub(crate) ordinary_edits: u64,
+    pub(crate) menu_scroll_source: Option<(rune_motion::NodeId, Vec<(rune_motion::NodeId, [f64; 2])>)>,
     pub(crate) shortcut_activation_token: Option<String>,
     pub(crate) key_repeat: bool,
     /// `Tx::drag_repeat`.
@@ -24,6 +51,10 @@ pub struct Tx {
     pub(crate) physical_key: Option<crate::PhysicalKeyCode>,
     pub(crate) key_base: Option<char>,
     pub(crate) focused: Option<String>,
+    pub(crate) focused_path: Option<String>,
+    pub(crate) focused_ancestors: Vec<String>,
+    pub(crate) navigation_menu_visible: bool,
+    pub(crate) focus_request: Option<FocusRequest>,
     pub(crate) instant: bool,
     pub(crate) motion: Option<Spring>,
     /// The layout curve from [`Tx::motion_curve`]; `motion` holds its spring stand-in.
@@ -53,6 +84,8 @@ pub struct Tx {
     pub(crate) scroll_pages: Vec<(String, i32)>,
     /// Scroll viewports to move to offsets (`Tx::scroll_to` and kin).
     pub(crate) scroll_offsets: Vec<crate::runtime::ScrollRequest>,
+    /// `Tx::reveal_found`.
+    pub(crate) reveal_found: bool,
     /// Elements to hold where they show across this commit (`Tx::keep_on_screen`).
     pub(crate) keep_on_screen: Vec<String>,
     pub(crate) wakes: Vec<std::time::Duration>,
@@ -85,6 +118,8 @@ pub struct Tx {
     pub(crate) srgb_blend: Option<bool>,
     /// `Tx::record_rewind`.
     pub(crate) rewind: Option<Option<crate::rewind::Rewind>>,
+    pub(crate) zoom_at_event: Option<f32>,
+    pub(crate) requested_view_zoom: Option<f32>,
     pub(crate) font_smoothing: Option<crate::text::FontSmoothing>,
     pub(crate) font_families: Option<(String, String)>,
     pub(crate) blur: bool,
@@ -127,6 +162,29 @@ pub enum Shell {
 }
 
 impl Tx {
+    /// Zoom factor currently held by this window, including an earlier request in the same
+    /// event batch. It is not a font-size preference and is independent of display DPI.
+    pub fn view_zoom(&self) -> f32 {
+        self.requested_view_zoom.or(self.zoom_at_event).unwrap_or(1.0)
+    }
+
+    /// Set whole-view zoom, applied once when this transaction reaches the runtime.
+    pub fn set_view_zoom(&mut self, factor: f32) {
+        if crate::runtime::valid_zoom(factor) { self.requested_view_zoom = Some(factor); }
+    }
+
+    /// Convert a logical rect from the event's displayed view to native window points.
+    pub fn logical_to_window(&self, rect: [f32; 4]) -> [f32; 4] {
+        crate::runtime::zoom_rect(rect, self.zoom_at_event.unwrap_or(1.0))
+    }
+
+    /// A focused text input's declining key hook certifies that the
+    /// potential plain key edit writes only its own documented state.
+    /// The runtime accepts this only after a successful ordinary text edit;
+    /// it does not exempt any other callback or commit.
+    pub fn allow_ordinary_text_edit(&mut self) { self.ordinary_edit_allowed = true; }
+
+
     /// Whether any of the window is on screen as this runs: false while it is hidden, minimised or wholly covered by
     /// other windows (or its displays sleep). A window behind another app's that still shows counts as shown, focused
     /// or not. A poll that steps its own motion with `wake_after` asks for those frames only while this holds.
@@ -180,8 +238,8 @@ impl Tx {
     /// Work only a frame carries out that changes its pixels without a model change: a scroll
     /// or a text flight. A `wake_after` only schedules.
     pub(crate) fn frame_work(&self) -> bool {
-        !self.pick_reads.is_empty() || !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty()
-            || !self.keep_on_screen.is_empty() || !self.text_flights.is_empty() || !self.launches.is_empty() || self.select.is_some()
+        !self.pick_reads.is_empty() || !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty() || self.reveal_found
+            || !self.keep_on_screen.is_empty() || !self.text_flights.is_empty() || !self.launches.is_empty() || self.select.is_some() || self.focus_request.is_some()
     }
 
     /// An app marker on the next frame, e.g. `tx.trace_event(format_args!("lab:{step:?}"))`.
@@ -208,14 +266,41 @@ impl Tx {
     /// display's rate this way, until it stops asking. That needs a display link pacing the
     /// surface (macOS); hidden, covered, faded out or unpaced, a wake due sooner than a frame
     /// waits about a frame (60 Hz), so a poll that keeps asking never spins the loop.
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn wake_after(&mut self, duration: std::time::Duration) {
+        #[cfg(debug_assertions)]
+        record_wake(std::panic::Location::caller(), false, duration);
         self.wakes.push(duration);
     }
 
     /// Schedule a frame to sample attached Live paint, not to read app data.
     /// Duplicate deadlines coalesce and all paint deadlines are dropped when hidden.
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn paint_after(&mut self, duration: std::time::Duration) {
+        #[cfg(debug_assertions)]
+        record_wake(std::panic::Location::caller(), true, duration);
         self.paint_wakes.push(duration);
+    }
+
+    /// Runs a diagnostic operation, collecting each real `wake_after` and
+    /// `paint_after` request made on this thread (file, line, paint-only, delay).
+    /// Nested capture restores its outer recorder; panic also leaves it clean.
+    /// Release builds run the operation without attribution.
+    pub fn audit_wakes<T>(f: impl FnOnce() -> T) -> (T, Vec<WakeRequest>) {
+        #[cfg(debug_assertions)]
+        {
+            struct Restore(Option<Vec<WakeRequest>>);
+            impl Drop for Restore {
+                fn drop(&mut self) { WAKE_AUDIT.with(|audit| { audit.replace(self.0.take()); }); }
+            }
+            let prior = WAKE_AUDIT.with(|audit| audit.replace(Some(Vec::new())));
+            let _restore = Restore(prior);
+            let result = f();
+            let asks = WAKE_AUDIT.with(|audit| audit.replace(None).unwrap_or_default());
+            (result, asks)
+        }
+        #[cfg(not(debug_assertions))]
+        { (f(), Vec::new()) }
     }
 
     /// Whether this callback should drain app data as well as stepping paint.

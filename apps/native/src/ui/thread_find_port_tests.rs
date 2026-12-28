@@ -110,8 +110,6 @@ fn window(pieces: &[&str], earlier: usize) -> Runtime<State> {
 fn window_in(pieces: &[&str], earlier: usize, smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
     s.find_pieces = pieces.iter().map(|p| (*p).to_owned()).collect();
-    // The test's own pieces are what is searched (main.rs `find_pieces_now` reads them once the earlier turns are in).
-    s.find_show_earlier = true;
     s.find_earlier_turns = earlier;
     open_find(&mut s);
     let text = fonts(smoothing);
@@ -125,6 +123,8 @@ fn window_in(pieces: &[&str], earlier: usize, smoothing: rune::FontSmoothing) ->
             column.child(
                 col().key("turns").w_full().grow(1.0).fill(Palette::new(true).raised).on_press(|s: &mut State| s.thread_away = true),
             )
+            // The test's own pieces are what is searched.
+            .child(drawn_pieces(s))
         },
         (WIDE, 300.0),
         Env::new(true, 1.0),
@@ -157,7 +157,6 @@ fn type_query(rt: &mut Runtime<State>, query: &str) {
     settle(rt);
     rt.paste(query);
     rt.frame(0.016);
-    rt.update(|s, _| refresh_find_hits(s));
     settle(rt);
 }
 
@@ -482,11 +481,9 @@ fn the_count_is_mono_caption_in_64_and_earlier_turns_are_a_small_bordered_button
         let lit = glyph_run(&rt, info(&rt, "find-earlier-words").rect).expect("its words draw").2;
         same(lit, colour(&css(".lc-threadfind__earlier:hover", "color")), "primary under the pointer");
         // Pressed, it brings the earlier turns into the search.
-        rt.update(|s, _| s.find_show_earlier = false);
-        rt.frame(1.0 / 60.0);
         press_at(&mut rt, "find-earlier");
         settle(&mut rt);
-        assert!(rt.state.find_show_earlier, "the earlier turns are searched");
+        assert_eq!(rt.state.earlier_turn_budgets.get(&crate::messages::conversation_history_key(&rt.state)), Some(&usize::MAX), "the earlier turns are put on the page and searched");
     }
 }
 

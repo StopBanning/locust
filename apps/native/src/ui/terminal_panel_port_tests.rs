@@ -72,7 +72,7 @@ fn shell(script: &str) -> (terminal::Terminal, std::path::PathBuf) {
     (t, dir)
 }
 
-fn wait_for(screen: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, words: &str) {
+fn wait_for(screen: &std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>, words: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !crate::invariants::lock(screen).screen().contents().contains(words) {
         assert!(std::time::Instant::now() < deadline, "never saw {words:?}");
@@ -234,7 +234,7 @@ fn at_eight_tabs_new_terminal_is_disabled() {
     let mut rt = panel(1600.0, true, |s| {
         for _ in 0..8 {
             let (t, dir) = shell("sleep 30");
-            s.terminal.tabs.push(t);
+            s.terminal.tabs.push(t.into());
             dirs.push(dir);
         }
     });
@@ -261,7 +261,7 @@ fn a_tab_says_its_shell_and_folder_and_its_close_names_the_shell() {
     let leaf = dir.file_name().unwrap().to_string_lossy().into_owned();
     let full = t.folder.to_string_lossy().into_owned();
     let mut rt = panel(1600.0, true, move |s| {
-        s.terminal.tabs.push(t);
+        s.terminal.tabs.push(t.into());
         s.terminal.meta = vec![crate::terminal_panel::TabMeta { shell: "zsh".into(), exit_written: false }];
     });
     let tab = info(&rt, "terminal-tab-0");
@@ -290,8 +290,8 @@ fn the_open_tab_is_on_the_selected_ground_and_the_others_muted() {
     let (a, d1) = shell("sleep 30");
     let (b, d2) = shell("sleep 30");
     let mut rt = panel(1600.0, true, move |s| {
-        s.terminal.tabs.push(a);
-        s.terminal.tabs.push(b);
+        s.terminal.tabs.push(a.into());
+        s.terminal.tabs.push(b.into());
         s.terminal.active = 1;
     });
     let open = info(&rt, "terminal-tab-1");
@@ -322,18 +322,21 @@ fn closing_the_open_tab_opens_the_last_and_closing_another_keeps_the_open_one() 
     let mut dirs = vec![];
     for name in ["a", "b", "c", "d"] {
         let (t, dir) = shell("sleep 30");
-        s.terminal.tabs.push(t);
+        s.terminal.tabs.push(t.into());
         s.terminal.meta.push(crate::terminal_panel::TabMeta { shell: name.into(), exit_written: false });
         dirs.push(dir);
     }
     s.terminal.active = 2;
     crate::terminal_panel::close_tab(&mut s, 0);
+    super::wait_closed(&mut s);
     assert_eq!(s.terminal.meta[s.terminal.active].shell, "c", "the same tab stays open");
     let open = s.terminal.active;
     crate::terminal_panel::close_tab(&mut s, open);
+    super::wait_closed(&mut s);
     assert_eq!(s.terminal.meta[s.terminal.active].shell, "d", "the last tab left opens");
     s.terminal.active = 0;
     crate::terminal_panel::close_tab(&mut s, 0);
+    super::wait_closed(&mut s);
     assert_eq!(s.terminal.meta[s.terminal.active].shell, "d");
     s.terminal.tabs.clear();
     for d in dirs {
@@ -361,7 +364,7 @@ fn the_message_and_an_error_are_secondary_at_thirteen_with_twelve_of_padding() {
 fn a_shell_that_ends_says_so_in_its_own_screen() {
     let (t, dir) = shell("exit 3");
     let mut s = State::default();
-    s.terminal.tabs.push(t);
+    s.terminal.tabs.push(t.into());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while s.terminal.tabs[0].exit.is_none() || !s.terminal.meta.first().is_some_and(|m| m.exit_written) {
         crate::terminal_panel::poll(&mut s);
@@ -423,7 +426,7 @@ fn the_cursor_is_primary_and_a_selection_has_primary_letters() {
     let (t, dir) = shell("printf 'xy'; sleep 30");
     wait_for(&t.screen, "xy");
     let rt = panel(1600.0, true, move |s| {
-        s.terminal.tabs.push(t);
+        s.terminal.tabs.push(t.into());
         s.terminal.selection = Some((0, 1));
     });
     let x = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("x")).unwrap();
@@ -450,7 +453,7 @@ fn ctrl_c_with_nothing_selected_goes_to_the_shell() {
     wait_for(&t.screen, "ready");
     let mut s = State::default();
     s.terminal.open = true;
-    s.terminal.tabs.push(t);
+    s.terminal.tabs.push(t.into());
     let mut rt = rune::Runtime::new(s, |s, _| crate::terminal_panel::view(s, &Palette::new(true)), (1200.0, 600.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     let (x, y) = rt.find("terminal-screen").unwrap();
@@ -481,7 +484,7 @@ fn the_wheel_moves_through_the_scrollback() {
     let (t, dir) = shell("seq 1 300; printf done; sleep 30");
     wait_for(&t.screen, "done");
     let screen = t.screen.clone();
-    let mut rt = panel(1600.0, true, move |s| s.terminal.tabs.push(t));
+    let mut rt = panel(1600.0, true, move |s| s.terminal.tabs.push(t.into()));
     let e = info(&rt, "terminal-screen");
     rt.pointer_move(e.rect[0] + 40.0, e.rect[1] + 40.0);
     rt.wheel_xy(e.rect[0] + 40.0, e.rect[1] + 40.0, 0.0, 200.0);
@@ -502,4 +505,202 @@ fn in_the_compact_layout_the_panel_floats_on_the_right_with_the_drawers_shadow()
     assert!((p[0] + p[2] - 1100.0).abs() < 0.5 && p[1].abs() < 0.5 && (p[3] - 700.0).abs() < 0.5, "pinned right, top to bottom: {p:?}");
     let shadows = look(true).t.shadows("shadow-drawer");
     assert_eq!((shadows[0].x, shadows[0].y, shadows[0].blur), (-18.0, 0.0, 40.0));
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_a_program_asks_and_the_real_terminal_cell_sends_its_mouse_edges() {
+    // Complete status query, then enable SGR press/release and wait for a click
+    // at cell 3,4. No external program except the shell's own stty and dd.
+    let(t,dir)=shell("stty raw -echo; printf '\\033[5n'; r=$(dd bs=1 count=4 2>/dev/null); [ \"$r\" = \"$(printf '\\033[0n')\" ] || exit 4; printf '\\033[?1000;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<0;3;4m')\" ] && printf 'PRIMARY RECEIVED'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<2;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<2;3;4m')\" ] && printf 'CLICK RECEIVED'");
+    let screen=t.screen.clone();
+    wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.0,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let (cw,ch)=cell_size();
+    let [x,y]=rt.state.terminal.origin;
+    let point=(x+2.5*cw,y+3.5*ch);
+    rt.pointer_down(point.0,point.1);rt.frame(0.016);
+    rt.pointer_up(point.0,point.1);rt.frame(0.016);
+    wait_for(&screen,"PRIMARY RECEIVED");
+    rt.secondary_down(point.0,point.1);rt.frame(0.016);
+    rt.secondary_up(point.0,point.1);rt.frame(0.016);
+    wait_for(&screen,"CLICK RECEIVED");
+    assert!(rt.state.terminal.selection.is_none());
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_reporting_off_or_platform_selection_modifier_does_not_send_mouse_input() {
+    for enabled in [false,true] {
+        let script=if enabled{"stty raw -echo; printf '\\033[?1002;1006hREADY'; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY'"}else{"stty raw -echo; printf READY; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY'"};
+        let(t,dir)=shell(script);
+        let screen=t.screen.clone();wait_for(&screen,"READY");
+        let mut rt=Box::new(panel(1219.0,true,|s|s.terminal.tabs.push(t.into())));
+        for _ in 0..4{rt.frame(0.016);}
+        let (cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+        if enabled{
+            // Native host uses the same modifier receipt as a pointer event.
+            rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods{shift:!cfg!(target_os="macos"),alt:cfg!(target_os="macos"),..Default::default()}));rt.frame(0.016);
+        }
+        rt.pointer_down(x+0.5*cw,y+0.5*ch);rt.frame(0.016);
+        rt.pointer_move(x+3.5*cw,y+0.5*ch);rt.frame(0.016);
+        rt.pointer_up(x+3.5*cw,y+0.5*ch);rt.frame(0.016);
+        assert!(rt.state.terminal.selection.is_some(),"drag selected words instead of reporting");
+        rt.physical_input(rune::PhysicalInput::Modifiers(Default::default()));rt.frame(0.016);
+        rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+        wait_for(&screen,"ONLY KEY");
+        drop(rt);let _=std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_osc_reports_the_actual_drawn_theme_after_a_theme_change() {
+    fn report(dark:bool,n:u8)->String{
+        let l=look(dark);
+        let named=if n==11{"bg-chrome"}else{"text-primary"};
+        let hex=l.c(named).hex();
+        let[r,g,b]=[&hex[1..3],&hex[3..5],&hex[5..7]];
+        format!("\\033]{n};rgb:{r}{r}/{g}{g}/{b}{b}\\033\\\\")
+    }
+    let mut script="stty raw -echo; printf READY; ".to_owned();
+    for dark in [true,false]{
+        script.push_str("r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] || exit 4; printf '\\033]10;?;?;?\\007'; ");
+        for n in [10,11,12]{
+            script.push_str(&format!("r=$(dd bs=1 count=25 2>/dev/null); [ \"$r\" = \"$(printf '{}')\" ] || exit 5; ",report(dark,n)));
+        }
+        script.push_str(if dark{"printf DARK; "}else{"printf LIGHT; "});
+    }
+    let(t,dir)=shell(&script);
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+    wait_for(&screen,"DARK");
+    WINDOW.with(|c|c.set((1219.,false)));
+    rt.update(|_,_|{});rt.frame(0.016);
+    rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+    wait_for(&screen,"LIGHT");
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_reporting_drag_and_wheel_go_to_the_program_not_local_scrollback() {
+    let(t,dir)=shell("stty raw -echo; printf '\\033[?1002;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=10 2>/dev/null); c=$(dd bs=1 count=9 2>/dev/null); d=$(dd bs=1 count=10 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<32;4;4M')\" ] && [ \"$c\" = \"$(printf '\\033[<0;4;4m')\" ] && [ \"$d\" = \"$(printf '\\033[<64;4;4M')\" ] && printf 'DRAG AND WHEEL'");
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let (cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+    let point=(x+2.5*cw,y+3.5*ch);let next=(x+3.5*cw,y+3.5*ch);
+    rt.pointer_down(point.0,point.1);rt.frame(0.016);
+    rt.pointer_move(next.0,next.1);rt.frame(0.016);
+    rt.pointer_up(next.0,next.1);rt.frame(0.016);
+    rt.wheel_xy(next.0,next.1,0.,ch*2.);rt.frame(0.016);
+    wait_for(&screen,"DRAG AND WHEEL");
+    assert!(rt.state.terminal.selection.is_none());
+    assert_eq!(crate::invariants::lock(&screen).screen().scrollback(),0);
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_mouse_release_outside_the_grid_reaches_the_program_at_the_clamped_corner() {
+    let(t,dir)=shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<0;1;1m')\" ] && printf 'OUTSIDE RELEASE'");
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let(cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+    rt.pointer_down(x+2.5*cw,y+3.5*ch);rt.frame(0.016);
+    rt.pointer_move(x-20.,y-20.);rt.frame(0.016);
+    rt.pointer_up(x-20.,y-20.);rt.frame(0.016);
+    wait_for(&screen,"OUTSIDE RELEASE");
+    assert!(rt.state.terminal.selection.is_none());
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+/// MouseService.ts:29-40 holds both far edges too: a release past the right and bottom is the last cell, not one the
+/// program does not have.
+#[cfg(unix)]
+#[test]
+fn a_mouse_release_past_the_far_corner_reaches_the_program_as_the_last_cell() {
+    let (t, dir) = shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; dd bs=1 count=9 >/dev/null 2>&1; r=; while :; do c=$(dd bs=1 count=1 2>/dev/null); r=$r$c; [ \"$c\" = m ] && break; done; printf '\\033[2J\\033[HGOT %s END' \"${r#?}\"");
+    let screen = t.screen.clone();
+    wait_for(&screen, "READY");
+    let mut rt = Box::new(panel(1219., true, |s| s.terminal.tabs.push(t.into())));
+    for _ in 0..4 { rt.frame(0.016); }
+    let (cw, ch) = cell_size();
+    let [x, y] = rt.state.terminal.origin;
+    let (rows, cols) = { let p = crate::invariants::lock(&screen); let (r, c) = p.screen().size(); (r.get(), c.get()) };
+    let past = (x + f32::from(cols) * cw + 40., y + f32::from(rows) * ch + 40.);
+    rt.pointer_down(x + 2.5 * cw, y + 3.5 * ch);
+    rt.frame(0.016);
+    rt.pointer_move(past.0, past.1);
+    rt.frame(0.016);
+    rt.pointer_up(past.0, past.1);
+    rt.frame(0.016);
+    wait_for(&screen, "END");
+    let got = crate::invariants::lock(&screen).screen().contents();
+    assert!(got.contains(&format!("GOT [<0;{cols};{rows}m END")), "{got}");
+    drop(rt);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A button held in one terminal while another comes to the front: the one now shown never hears it let go.
+#[cfg(unix)]
+#[test]
+fn a_mouse_release_is_never_sent_to_another_terminal() {
+    let (first, first_dir) = shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; sleep 30");
+    let (second, second_dir) = shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY' || printf 'SOMETHING ELSE'; sleep 30");
+    let (one, two) = (first.screen.clone(), second.screen.clone());
+    wait_for(&one, "READY");
+    wait_for(&two, "READY");
+    let mut rt = Box::new(panel(1219., true, |s| {
+        for t in [first, second] {
+            s.terminal.tabs.push(t.into());
+            s.terminal.meta.push(crate::terminal_panel::TabMeta { shell: "sh".into(), exit_written: false });
+        }
+        s.terminal.active = 0;
+    }));
+    for _ in 0..4 { rt.frame(0.016); }
+    let (cw, ch) = cell_size();
+    let [x, y] = rt.state.terminal.origin;
+    rt.pointer_down(x + 2.5 * cw, y + 3.5 * ch);
+    rt.frame(0.016);
+    assert!(rt.state.terminal.mouse_capture.is_some(), "the first terminal has the button");
+    rt.update(|s, _| s.terminal.active = 1);
+    rt.frame(0.016);
+    rt.pointer_up(x + 2.5 * cw, y + 3.5 * ch);
+    rt.frame(0.016);
+    assert!(rt.state.terminal.mouse_capture.is_none(), "and it is let go");
+    rt.state.terminal.tabs[1].term.as_mut().unwrap().input(b"x").unwrap();
+    wait_for(&two, "ONLY KEY");
+    rt.state.terminal.tabs.clear();
+    drop(rt);
+    for dir in [first_dir, second_dir] { let _ = std::fs::remove_dir_all(dir); }
+}
+
+/// A click on an address belongs to the program while it reads the mouse, and opens the address otherwise.
+#[cfg(unix)]
+#[test]
+fn a_link_opens_only_where_the_program_is_not_reading_the_mouse() {
+    for reporting in [false, true] {
+        let mouse = if reporting { "\\033[?1000;1006h" } else { "" };
+        let (t, dir) = shell(&format!("stty raw -echo; printf '{mouse}https://example.com/a READY'; sleep 30"));
+        let screen = t.screen.clone();
+        wait_for(&screen, "READY");
+        let mut rt = Box::new(panel(1219.0, true, |s| s.terminal.tabs.push(t.into())));
+        for _ in 0..4 { rt.frame(0.016); }
+        let ((cw, ch), [x, y]) = (cell_size(), rt.state.terminal.origin);
+        rt.pointer_down(x + 4.5 * cw, y + 0.5 * ch);
+        rt.frame(0.016);
+        rt.pointer_up(x + 4.5 * cw, y + 0.5 * ch);
+        rt.frame(0.016);
+        let opened: &[&str] = if reporting { &[] } else { &["https://example.com/a"] };
+        assert_eq!(rt.take_url_requests(), opened, "reporting {reporting}");
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -1,4 +1,4 @@
-type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String, Option<String>)>>>;
+type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String, Option<String>, Option<String>)>>>;
 use super::process::Control;
 use super::{Event, Runtime, Steer, Turn, events::Normalizer};
 use crate::approval::{Channel, Mode};
@@ -43,7 +43,23 @@ enum Wire {
     Message(Value),
     Malformed(String),
 }
+/// Only a raw, identified app-server terminal notification is evidence that
+/// the remote child ended. A local pipe closing or a watchdog firing is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudEnd { Unknown, Confirmed }
+
+struct CloudWire {
+    folder: std::path::PathBuf,
+    turn: Option<String>,
+    early: Vec<Value>,
+    early_bytes: usize,
+    awaiting: bool,
+    end: CloudEnd,
+    closing: Option<&'static AtomicBool>,
+}
+
 pub struct Codex {
+    cloud: Option<CloudWire>,
     child: Child,
     /// The end of the server's stderr (app-server-process.ts, N10): always drained, its last 4,096 characters kept.
     stderr: Arc<Mutex<String>>,
@@ -140,16 +156,33 @@ fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>) -> Queu
 }
 impl Codex {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        Self::spawn_inner(command, None)
+    }
+    #[allow(dead_code)] // Guarded transport is not mounted yet.
+    pub(crate) fn spawn_cloud(command: &mut Command, folder: std::path::PathBuf) -> io::Result<Self> {
+        Self::spawn_inner(command, Some(CloudWire {
+            folder, turn: None, early: Vec::new(), early_bytes: 0, awaiting: false,
+            end: CloudEnd::Unknown, closing: None,
+        }))
+    }
+    fn spawn_inner(command: &mut Command, cloud: Option<CloudWire>) -> io::Result<Self> {
+        let remote = cloud.is_some();
         let compact_limit_override = command.get_args().any(|arg|
             arg.to_str().is_some_and(|arg| arg.starts_with("model_auto_compact_token_limit=")));
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
-        let (stderr, stderr_reader) = super::process::stderr_end(
+        let mut child = super::process::spawn(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })?;
+        let (stderr, stderr_reader) = if remote {
+            // gh/ssh may print credentials or sign-in addresses to stderr. Do not retain them.
+            (Arc::new(Mutex::new(String::new())), None)
+        } else {
+            let (tail, reader) = super::process::stderr_end(
             child
                 .stderr
                 .take()
                 // Invariant: spawn configured this pipe and it has not been taken.
                 .expect("spawn configured this pipe and it has not been taken"),
-        );
+            );
+            (tail, Some(reader))
+        };
         // spawn configured a piped stdin; no prior take occurs.
         let mut stdin = child
             .stdin
@@ -202,18 +235,23 @@ impl Codex {
                 };
                 let terminal = value.is_err();
                 if let Ok(Wire::Message(v)) = &value
+                    && (!remote || crate::invariants::lock(&lifecycle).as_ref().is_some_and(|(_, _, thread, turn)| {
+                        thread.is_some() && super::events::thread_id(&v["params"]) == *thread
+                            && turn.as_deref().is_some() && turn.as_deref() == v["params"]["turnId"].as_str()
+                    }))
                     && let Some((id, item)) = crate::approval_patch::item_of(&v["params"])
                     && let Some(changes) = crate::approval_patch::file_changes_of(&item)
                 {
                     crate::invariants::lock(&changes_reader).insert(id, changes);
                 }
-                if let Some((channel, mission, thread)) =
+                if let Some((channel, mission, thread, turn)) =
                     crate::invariants::lock(&lifecycle).as_ref()
                 {
                     let own_end = matches!(&value, Ok(Wire::Message(v)) if v["method"] == "turn/completed"
                             && thread.as_ref().is_some_and(|id| {
                                 super::events::thread_id(&v["params"]).as_ref() == Some(id)
-                            }));
+                            }) && (!remote || (turn.as_deref().is_some() && turn.as_deref() == v["params"]["turn"]["id"].as_str()
+                                && matches!(v["params"]["turn"]["status"].as_str(), Some("completed" | "failed" | "interrupted")))));
                     if terminal || own_end {
                         channel.release(mission);
                     }
@@ -232,9 +270,10 @@ impl Codex {
             }
         });
         Ok(Self {
+            cloud,
             child,
             stderr,
-            stderr_reader: Some(stderr_reader),
+            stderr_reader,
             input,
             control,
             lines,
@@ -292,8 +331,13 @@ impl Codex {
         self.cancel = Some(flag);
         self
     }
+    pub(crate) fn with_cloud_closing(mut self, flag: &'static AtomicBool) -> Self {
+        if let Some(cloud) = &mut self.cloud { cloud.closing = Some(flag); }
+        self
+    }
     fn cancelled(&self) -> bool {
-        crate::run_cli::interrupted()
+        self.cloud.as_ref().and_then(|c| c.closing).is_some_and(|f| f.load(Ordering::Acquire))
+            || crate::run_cli::interrupted()
             || self
                 .cancel
                 .as_ref()
@@ -318,7 +362,7 @@ impl Codex {
         match self.lines.recv_timeout(super::line_wait()) {
             Ok(Ok(Wire::Message(v))) => Ok(Some(v)),
             Ok(Ok(Wire::Malformed(line))) => {
-                let event = self.normal.malformed(&line);
+                let event = self.normal.malformed(if self.cloud.is_some() { "Unrecognised cloud protocol line." } else { &line });
                 self.queued.push_back(event);
                 Ok(None)
             }
@@ -336,7 +380,7 @@ impl Codex {
                 Ok(Ok(Wire::Message(v))) => return Ok(Some(v)),
                 // A line that is not JSON is said and skipped, as `receive` does, so draining goes on past it.
                 Ok(Ok(Wire::Malformed(line))) => {
-                    let event = self.normal.malformed(&line);
+                    let event = self.normal.malformed(if self.cloud.is_some() { "Unrecognised cloud protocol line." } else { &line });
                     self.queued.push_back(event);
                 }
                 Ok(Err(e)) => return Err(e),
@@ -346,9 +390,13 @@ impl Codex {
         }
     }
     fn transport_failure(&mut self, message: &str) -> Event {
+        let message = if self.cloud.is_some() {
+            if self.stopping.is_some() { "Your cloud computer did not confirm Stop." }
+            else { "The connection to your cloud computer ended." }
+        } else { message };
         self.queued.clear();
         let diagnostic = self.normal.diagnostic("native.transport", message);
-        let cancelled = self.stopping.is_some();
+        let cancelled = self.stopping.is_some() && self.cloud.is_none();
         let mut terminal = self.normal.finish(cancelled, message);
         if !cancelled {
             // codex-app-server-run.ts `lose`: the server's own last words after ours, so the card's "last word" is its
@@ -385,7 +433,68 @@ impl Codex {
         let said = said.trim();
         if said.is_empty() { why.to_owned() } else { format!("{why}\n{said}") }
     }
-    fn notification(&mut self, v: Value) -> io::Result<()> {
+    fn notification(&mut self, mut v: Value) -> io::Result<()> {
+        if let Some(cloud) = &mut self.cloud {
+            // The reply to turn/start identifies this turn. Notifications may
+            // arrive before that reply, including the terminal one. Keep them
+            // bounded and use that authoritative id, not a stale turn/started.
+            if cloud.awaiting && v["id"].is_null() && v["method"].is_string() {
+                cloud.early_bytes = cloud.early_bytes.saturating_add(serde_json::to_vec(&v)?.len());
+                if cloud.early.len() >= MAX_QUEUED_RECORDS || cloud.early_bytes > 16 * 1024 * 1024 {
+                    return Err(err("Too many cloud turn notifications before admission."));
+                }
+                cloud.early.push(v);
+                return Ok(());
+            }
+            if !v["id"].is_null() && matches!(v["method"].as_str(), Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/tool/requestUserInput")) {
+                let p = &v["params"];
+                let own = super::events::thread_id(p).is_some_and(|id| self.normal.thread.as_ref() == Some(&id))
+                    && cloud.turn.as_deref().is_some() && p["turnId"].as_str() == cloud.turn.as_deref();
+                let cwd_ok = p["cwd"].is_null() || p["cwd"].as_str().is_some_and(|cwd| {
+                    let at = std::path::Path::new(cwd);
+                    at.starts_with(&cloud.folder) && !at.components().any(|c| matches!(c, std::path::Component::ParentDir))
+                });
+                if !own || !cwd_ok {
+                    // A remote card never borrows this computer's folder or
+                    // another turn's authority. Refuse before raising it.
+                    let result = if v["method"] == "item/tool/requestUserInput" {
+                        crate::approval::codex_unanswered_questions(&crate::approval::questions_of(p))
+                    } else { crate::approval::codex_refusal() };
+                    return self.send(json!({"jsonrpc":"2.0","id":v["id"],"result":result}));
+                }
+                if v["params"]["cwd"].is_null() { v["params"]["cwd"] = json!(cloud.folder); }
+            }
+            if v["id"].is_null() {
+                let p = &v["params"];
+                let from = super::events::thread_id(p);
+                let turn_id = p["turn"]["id"].as_str().or_else(|| p["turnId"].as_str());
+                let own_thread = from.is_some() && from == self.normal.thread;
+                let own_turn = cloud.turn.as_deref().is_some() && cloud.turn.as_deref() == turn_id;
+                // The ordinary normalizer trusts same-thread completion and
+                // infers plan completion from idle status; neither establishes
+                // the remote child ended. No synthetic terminal may settle it.
+                match v["method"].as_str() {
+                    Some("turn/completed") => {
+                        if !own_thread || !own_turn || !matches!(p["turn"]["status"].as_str(), Some("completed" | "interrupted" | "failed")) {
+                            return Ok(());
+                        }
+                        cloud.end = CloudEnd::Confirmed;
+                    }
+                    Some("turn/started") if !own_thread || !own_turn => return Ok(()),
+                    Some("thread/status/changed") => return Ok(()),
+                    Some(method) if method.starts_with("item/") && (!own_thread || !own_turn) => return Ok(()),
+                    _ if from.is_some() && !own_thread => return Ok(()),
+                    _ if turn_id.is_some() && !own_turn => return Ok(()),
+                    _ => {}
+                }
+                // Early acknowledged notifications were not authoritative at
+                // the reader. Keep their patches now, when both ids match.
+                if own_thread && own_turn
+                    && let Some((id, item)) = crate::approval_patch::item_of(p)
+                    && let Some(changes) = crate::approval_patch::file_changes_of(&item)
+                { crate::invariants::lock(&self.changes_by_item).insert(id, changes); }
+            }
+        }
         let Some(method) = v["method"].as_str() else {
             // The answer to a reason we steered in: refused, the person is told it was not passed on.
             match v["id"].as_u64() {
@@ -458,7 +567,8 @@ impl Codex {
             return Ok(crate::approval::codex_unanswered_questions(&questions));
         };
         let (mission, run, cancel) = (self.mission_id.clone(), self.run_id.clone(), self.cancel.clone());
-        let is_cancelled = move || crate::run_cli::interrupted() || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed));
+        let closing = self.cloud.as_ref().and_then(|c| c.closing);
+        let is_cancelled = move || closing.is_some_and(|f| f.load(Ordering::Acquire)) || crate::run_cli::interrupted() || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed));
         match channel.ask_codex_with_changes(
             &run,
             &mission,
@@ -504,8 +614,9 @@ impl Codex {
         let mission = self.mission_id.clone();
         let run = self.run_id.clone();
         let cancel = self.cancel.clone();
+        let closing = self.cloud.as_ref().and_then(|c| c.closing);
         let is_cancelled = move || {
-            crate::run_cli::interrupted()
+            closing.is_some_and(|f| f.load(Ordering::Acquire)) || crate::run_cli::interrupted()
                 || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
         };
         match channel.ask_codex_with_changes(
@@ -564,7 +675,7 @@ impl Codex {
     }
     fn request_within(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Value> {
         self.answer_within_or_refusal(method, params, within)?.map_err(|refused| {
-            let said = refused["message"].as_str().unwrap_or("Codex refused request");
+            let said = if self.cloud.is_some() { "Codex refused a cloud request." } else { refused["message"].as_str().unwrap_or("Codex refused request") };
             let info = refused.get("codexErrorInfo").or_else(|| refused.pointer("/data/codexErrorInfo"));
             let unauthorized = info.is_some_and(|kind| kind == "unauthorized" || kind.get("unauthorized").is_some());
             if unauthorized {
@@ -578,7 +689,11 @@ impl Codex {
     /// Finishes a rejected handshake through the same normalizer as the rest of the run.
     /// Electron's codex-app-server-run.ts:284–296 keeps the CLI's own last words on loss.
     pub(crate) fn start_failure(&mut self, cancelled: bool, error: &io::Error) -> Event {
-        let why = error.to_string();
+        let why = if self.cloud.is_some() {
+            if cancelled { "Your cloud computer did not confirm Stop.".into() }
+            else { "The connection to your cloud computer could not start the turn.".into() }
+        } else { error.to_string() };
+        let cancelled = cancelled && self.cloud.is_none();
         let said = if !cancelled && error.kind() == io::ErrorKind::UnexpectedEof {
             self.last_words(&why)
         } else {
@@ -593,6 +708,11 @@ impl Codex {
 
     /// The server's answer to a request: its result, or its refusal (`error`, code and words) as it sent it.
     fn answer_within_or_refusal(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Result<Value, Value>> {
+        // Stop before a remote turn is asked for must not launch it. Once the request is written, its answered id is
+        // needed to interrupt it (`answer_to`).
+        if self.cloud.is_some() && method == "turn/start" && self.cancelled() {
+            return Err(err("Interrupted before the turn started"));
+        }
         let id = self.begin_request(method, params)?;
         self.answer_to(id, method, within)
     }
@@ -604,7 +724,12 @@ impl Codex {
             if Instant::now() >= deadline {
                 return Err(err(format!("The app server did not answer {method} in time.")));
             }
-            if self.cancelled() {
+            // Stop while a remote `turn/start` is already written waits, within this deadline, for the turn's id: the
+            // drive loop then interrupts that turn. Closing Locust is not a Stop and never waits for the remote.
+            let need_remote_id = method == "turn/start"
+                && self.cloud.as_ref().is_some_and(|c| !c.closing.is_some_and(|f| f.load(Ordering::Acquire)))
+                && !crate::run_cli::interrupted();
+            if self.cancelled() && !need_remote_id {
                 return Err(err("Interrupted before the turn started"));
             }
             let Some(v) = self.receive()? else { continue };
@@ -635,7 +760,7 @@ impl Codex {
             Ok(Ok(result)) => result,
             Ok(Err(refused)) if super::goal::not_known(&refused) => return GoalAnswer::NoStandingGoals,
             Ok(Err(refused)) => {
-                return GoalAnswer::Refused(refused["message"].as_str().unwrap_or("Codex refused the goal.").to_owned());
+                return GoalAnswer::Refused(if self.cloud.is_some() { "Codex refused the cloud goal.".into() } else { refused["message"].as_str().unwrap_or("Codex refused the goal.").to_owned() });
             }
             Err(e) => return GoalAnswer::Refused(e.to_string()),
         };
@@ -717,10 +842,18 @@ pub fn thread_config(settings: &Value, read_failure: Option<&str>, sealed: bool)
 }
 impl Runtime for Codex {
     fn start(&mut self, turn: &Turn) -> io::Result<()> {
+        if let Some(cloud) = &self.cloud {
+            // Local approval/file callbacks and command guards do not have
+            // authority over paths in the copy. Do not send their config.
+            if cloud.folder != turn.folder || self.thread_config.is_some() || self.fork || self.slash.is_some()
+                || self.sealed {
+                return Err(err("That turn cannot use this cloud connection."));
+            }
+        }
         *crate::invariants::lock(&self.approval_lifecycle) = turn
             .approvals
             .as_ref()
-            .map(|ch| (ch.clone(), turn.mission_id.clone(), None));
+            .map(|ch| (ch.clone(), turn.mission_id.clone(), None, None));
         self.approvals = turn.approvals.clone();
         self.mission_id = turn.mission_id.clone();
         self.run_id = turn.run_id.clone();
@@ -733,7 +866,7 @@ impl Runtime for Codex {
         self.send(json!({"jsonrpc":"2.0","method":"initialized"}))?;
         // The run's skills, before the thread starts so its first turn lists them (codex-app-server-run.ts). Refused,
         // the turn runs without them.
-        if !self.sealed {
+        if !self.sealed && self.cloud.is_none() {
             let roots = crate::skills::roots(&turn.mission_id);
             if !roots.is_empty() {
                 let _ = self.request("skills/extraRoots/set", json!({"extraRoots": roots}));
@@ -762,7 +895,7 @@ impl Runtime for Codex {
                 config[key] = value.clone();
             }
         }
-        if !self.sealed
+        if !self.sealed && self.cloud.is_none()
             && let Some(browser) = crate::browser_tools::config(&turn.mission_id)
         {
             config["mcp_servers.locust_browser"] = browser;
@@ -812,7 +945,7 @@ impl Runtime for Codex {
         // The model Codex started or reopened the thread on, for a plan mode's settings when the turn names none.
         let thread_model = result["model"].as_str().filter(|m| !m.trim().is_empty()).map(str::to_owned);
         self.normal.thread = Some(thread.clone());
-        if let Some((_, _, id)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() {
+        if let Some((_, _, id, _)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() {
             *id = Some(thread.clone());
         }
         // A new thread holds no standing goal; a reopened one asks after the goal it holds, before its turn, so what
@@ -853,6 +986,7 @@ impl Runtime for Codex {
         // read-only. A server that refuses it, or a turn with no model to name, is sent today's turn: the same request
         // without it, carrying the brief that tells it to plan.
         let fallback = self.plan_fallback.clone().unwrap_or_else(|| turn.prompt.clone());
+        if let Some(cloud) = &mut self.cloud { cloud.awaiting = true; }
         let result = if turn.mode == Mode::Plan && self.slash.is_none() {
             match turn.model.clone().filter(|m| !m.trim().is_empty()).or(thread_model) {
                 Some(model) => {
@@ -878,6 +1012,16 @@ impl Runtime for Codex {
             .as_str()
             .map(str::to_owned)
             .or(self.normal.turn.clone());
+        if let Some(cloud) = &mut self.cloud {
+            cloud.awaiting = false;
+            // An absent id cannot establish that a later event belongs to us.
+            cloud.turn = result["turn"]["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+            if cloud.turn.is_none() { return Err(err("Codex did not return the cloud turn's ID.")); }
+            if let Some((_, _, _, id)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() { *id = cloud.turn.clone(); }
+            let early = std::mem::take(&mut cloud.early);
+            cloud.early_bytes = 0;
+            for event in early { self.notification(event)?; }
+        }
         Ok(())
     }
     fn next_event(&mut self) -> io::Result<Option<Event>> {
@@ -898,10 +1042,11 @@ impl Runtime for Codex {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            return Ok(Some(
-                self.normal
-                    .finish(true, "Codex cancellation timed out; process killed"),
-            ));
+            return Ok(Some(if self.cloud.is_some() {
+                self.normal.finish(false, "Your cloud computer did not confirm Stop.")
+            } else {
+                self.normal.finish(true, "Codex cancellation timed out; process killed")
+            }));
         }
         if self.stopping.is_some() {
             self.send_interrupt();
@@ -986,6 +1131,23 @@ impl Runtime for Codex {
     }
 }
 impl Codex {
+    /// Do not infer remote completion from a normalized cancellation/failure,
+    /// since these also represent a lost ssh connection or watchdog timeout.
+    pub fn cloud_end(&self) -> Option<CloudEnd> {
+        self.cloud.as_ref().map(|cloud| cloud.end)
+    }
+
+    /// Closing Locust must not send turn/interrupt. Close only the local
+    /// connection; if remote completion was never confirmed, the receipt
+    /// remains Working. Whether ssh closure leaves a live remote child is
+    /// still a provider integration question, not a promise of this seam.
+    #[allow(dead_code)] // Engine shutdown will own this seam.
+    pub(crate) fn close_cloud_connection(mut self) -> CloudEnd {
+        let end = self.cloud_end().unwrap_or(CloudEnd::Unknown);
+        self.control.close_and_reap(&mut self.child);
+        end
+    }
+
     fn send_interrupt(&mut self) {
         if !self.interrupt_owed {
             return;

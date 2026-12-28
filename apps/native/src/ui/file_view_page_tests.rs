@@ -22,6 +22,7 @@ fn fixture_with_html(dark: bool, name: &str, html: &str) -> (Folder, rune::Runti
     s.demo = false;
     s.ledger.as_mut().unwrap().header.folder = Some(folder.0.to_string_lossy().into_owned());
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: name.into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
     rt.frame(0.25);
@@ -76,7 +77,7 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
         let [Command::Load(address)]: [Command; 1] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
         assert!(address.starts_with("locust-page://") && address.ends_with("/preview.html"), "{address}");
-        assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(&address).body, HTML.as_bytes());
+        assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(rt.state.file_view_page.tab.unwrap(), &address, &address).body, HTML.as_bytes());
         let old = rt.state.file_view_page.tab;
         {
             let mut host = crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap());
@@ -84,7 +85,21 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         }
         press(&mut rt, "file-reader/reload");
         assert_ne!(rt.state.file_view_page.tab, old, "Electron remounts the frame");
-        assert!(matches!(take_commands(&rt.state).as_slice(), [Command::Load(original)] if original == &address));
+        // FileViewer.tsx:180,319–335 increments the frame key and restarts its
+        // original source. A Native remount also revokes the prior grant.
+        let [Command::Load(reloaded)]: [Command; 1] = take_commands(&rt.state).try_into().expect("one remounted load") else { panic!("not a reloaded preview") };
+        assert!(reloaded.starts_with("locust-page://") && reloaded.ends_with("/preview.html"), "{reloaded}");
+        assert_ne!(reloaded, address, "a remounted frame must have a fresh origin");
+        {
+            let host = crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap());
+            let new = rt.state.file_view_page.tab.unwrap();
+            assert_eq!(host.read_preview(old.unwrap(), &address, &address).status, 404);
+            assert_eq!(host.read_preview(new, &reloaded, &address).status, 404);
+            assert_eq!(host.read_preview(new, &address, &reloaded).status, 404);
+            let received = host.read_preview(new, &reloaded, &reloaded);
+            assert_eq!(received.status, 200);
+            assert_eq!(received.body, HTML.as_bytes(), "Reload uses the original source, not the visited page");
+        }
         press(&mut rt, "file-reader/source");
         assert!(rt.find("file-reader/code").is_some());
         for control in ["file-reader/frame", "file-reader/point", "file-reader/reload"] { assert!(rt.find(control).is_none(), "{control}"); }
@@ -178,6 +193,32 @@ fn point_in_the_viewer_inserts_the_quote_without_sending_or_losing_typed_words()
     assert!(rt.find("file-reader/pagehint").is_none());
 }
 
+// FileViewer.tsx:126–129: Point hands the keyboard to the page. Escape
+// must reach that precise pending pick, not the composer's draft.
+#[test]
+fn job226_point_gives_the_preview_focus_and_escape_reaches_that_page() {
+    let (_folder, mut rt) = fixture(true);
+    rt.on_key = Some(crate::on_key);
+    let _ = take_commands(&rt.state);
+    rt.state.draft.replace_text("Keep my draft");
+    rt.update(|_, tx| tx.focus_key("composer"));
+    rt.frame(0.25);
+    assert!(info(&rt, "composer").focused, "the composer had the keyboard before Point");
+    press(&mut rt, "file-reader/point");
+    let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
+    assert!(info(&rt, "file-reader/frame").focused, "Point took the keyboard to the actual preview");
+    assert!(!info(&rt, "composer").focused);
+    rt.key(Key::Escape.into());
+    rt.frame(0.25);
+    assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]), "Escape reached this pick once");
+    reply.send(PointAnswer::Nothing).unwrap();
+    rt.update(|s, tx| { poll(s, tx); });
+    rt.frame(0.25);
+    assert_eq!(info(&rt, "file-reader/point").label.as_deref(), Some(POINT));
+    assert!(rt.find("file-reader/pagehint").is_none());
+    assert_eq!(rt.state.draft.text, "Keep my draft");
+}
+
 // FileViewer.tsx:111–125: cancellation and teardown never apply to a different view.
 #[test]
 fn pointing_stops_on_a_second_press_and_cannot_answer_after_the_viewer_closes() {
@@ -226,6 +267,47 @@ fn the_file_view_point_hint_floats_over_both_frames_without_moving_the_page() {
     }
 }
 
+// FileViewer.tsx:319–325 and shell.css:21214–21234,25494–25501.
+#[test]
+fn the_mounted_file_point_hint_is_frosted_only_in_liquid() {
+    let css = |selector: &str, token: &str| {
+        CSS.split_once(selector).unwrap().1.split_once('}').unwrap().0
+            .lines().find_map(|line| line.trim().strip_prefix(token))
+            .unwrap().trim().trim_end_matches(';')
+    };
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let (_folder, mut rt) = fixture(dark);
+            rt.update(|s, _| {
+                s.mac_glass = liquid;
+                s.settings_panel.liquid_offered = liquid;
+                s.settings_panel.look = if liquid { locust_core::workspace_settings::LookChoice::Liquid } else { locust_core::workspace_settings::LookChoice::Standard };
+            });
+            rt.frame(0.25);
+            press(&mut rt, "file-reader/point");
+            // The page's measured width sets the hint's own on the frame after, so it is read once it has settled.
+            rt.frame(0.0);
+            let hint = info(&rt, "file-reader/pagehint");
+            let paint = rt.state.file_view_page.positioned_hint.as_ref()
+                .unwrap_or_else(|| panic!("the native hint receives its paint: dark={dark} liquid={liquid} picking={}", rt.state.file_view_page.picking.is_some()));
+            let selector = if dark { ":root[data-look='liquid'] {" } else { ":root[data-look='liquid'][data-theme='light'] {" };
+            let expected = if liquid {
+                crate::look::parse_color(css(selector, "--lc-liquid-float:")).unwrap()
+            } else {
+                Look::new(dark).c("bg-control")
+            };
+            // One 8-bit step of alpha apart at most: the sheet's own number and the token it became.
+            let same = |a: rune::Color, b: rune::Color| [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)].iter().all(|(a, b)| (a - b).abs() < 1.0 / 255.0);
+            assert!(same(hint.fill, expected), "dark={dark} liquid={liquid}: {:?}, the sheet's {expected:?}", hint.fill);
+            assert!(same(paint.fill, expected) && paint.frosted == liquid, "dark={dark} liquid={liquid}: {:?}", paint.fill);
+            let blur = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR
+                && i.rect.iter().zip(hint.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0));
+            assert_eq!(blur, liquid, "dark={dark}: {:?}, blurs {:?}", hint.rect, rt.instances.iter()
+                .filter(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR).map(|i| i.rect).collect::<Vec<_>>());
+        }
+    }
+}
+
 // App.tsx:2341–2343 stays on the source when the page is refused; the reason it swallows is shown as DocPreview.tsx:57,64
 // shows it, in `.lc-viewer__refusal`'s ink (shell.css:21690–21695).
 #[test]
@@ -263,4 +345,20 @@ fn a_page_that_cannot_be_shown_gives_way_to_its_source_and_says_why() {
         assert!(rt.find("file-reader/frame").is_some() && said(&rt, why).is_none());
         assert!(matches!(take_commands(&rt.state)[..], [Command::Load(_)]));
     }
+}
+
+#[test]
+fn the_point_hint_is_as_much_larger_as_the_window_shows_everything() {
+    let hint = PointHint {
+        rect: [100.0, 40.0, 200.0, 24.0], words: "Point at a part".into(), horizontal: 8.0, vertical: 4.0, radius: 6.0, size: 13.0,
+        ink: rune::Color::WHITE, fill: rune::Color::WHITE, edge: rune::Color::WHITE, frosted: true,
+        shadow: Some(rune::Shadow { x: 0.0, y: 2.0, blur: 8.0, spread: 0.0, color: rune::Color::WHITE, inset: false }),
+    };
+    assert_eq!(hint.in_window(1.0), hint);
+    let large = hint.in_window(1.5);
+    assert_eq!(large.rect, [150.0, 60.0, 300.0, 36.0]);
+    assert_eq!((large.horizontal, large.vertical, large.radius, large.size), (12.0, 6.0, 9.0, 19.5));
+    let shadow = large.shadow.unwrap();
+    assert_eq!((shadow.y, shadow.blur), (3.0, 12.0));
+    assert_eq!((large.words, large.frosted), (hint.words, true));
 }

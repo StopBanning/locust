@@ -1,0 +1,30 @@
+# A local task list.
+Task = Struct.new(:id, :name, :done, keyword_init: true) do
+  def label
+    "#{id}: #{name}"
+  end
+end
+
+def save(rows, path = "./report.txt")
+  lines = rows.reject(&:done).map(&:label)
+  File.write(path, lines.join("\n"))
+end
+
+def report(rows)
+  count = rows.count { |row| !row.done }
+  puts "Pending: #{count}"
+end
+
+rows = [
+  Task.new(id: 7, name: "Café", done: false),
+  Task.new(id: 8, name: 'Review', done: true)
+]
+
+begin
+  report(rows)
+  save(rows)
+rescue IOError => error
+  warn error.message
+ensure
+  puts "Finished"
+end

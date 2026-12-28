@@ -154,6 +154,7 @@ fn post(post_id: &str, missions: &[(&str, &str)]) -> crate::room_store::RoomPost
         at: String::new(),
         missions: missions.iter().map(|(a, b)| ((*a).into(), (*b).into())).collect::<BTreeMap<_, _>>(),
         queued: Vec::new(),
+        starting: Vec::new(),
         refused: BTreeMap::new(),
         to: Vec::new(),
     }

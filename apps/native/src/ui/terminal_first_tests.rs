@@ -131,7 +131,7 @@ fn keeps_a_pasted_unicode_character_whole_at_every_ipc_boundary() {
     }
     let mut s = State::default();
     s.terminal.open = true;
-    s.terminal.tabs.push(shell);
+    s.terminal.tabs.push(shell.into());
     let mut rt = rune::Runtime::new(s, |s, _| crate::terminal_panel::view(s, &Palette::new(true)), (900.0, 500.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     let (x, y) = rt.find("terminal-screen").expect("the terminal is drawn");

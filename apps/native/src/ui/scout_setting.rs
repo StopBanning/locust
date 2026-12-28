@@ -74,6 +74,7 @@ fn save_goal(s: &mut State) {
 }
 
 fn save_notes_draft(s: &mut State) {
+    if s.scout.setting_busy { return; }
     let Some(text) = s.scout.notes_draft.as_ref().map(|e| e.text.clone()) else {
         return;
     };
@@ -238,12 +239,24 @@ fn toggle_line(
     l: &Look,
     on_toggle: impl Fn(&mut State) + 'static,
 ) -> El {
+    toggle_line_note(heading, scout_note(l, lede), checked, disabled, key, l, on_toggle)
+}
+
+fn toggle_line_note(
+    heading: &'static str,
+    note: El,
+    checked: bool,
+    disabled: bool,
+    key: &'static str,
+    l: &Look,
+    on_toggle: impl Fn(&mut State) + 'static,
+) -> El {
     let mut sw = controls::switch(l, checked, heading, disabled)
         .key(key);
     if !disabled {
         sw = sw.on_press(move |s: &mut State| on_toggle(s));
     }
-    setting_line(heading, lede, sw, l)
+    scout_subline(l, col().gap(1.0).child(scout_heading(l, heading)).child(note), sw)
 }
 
 fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
@@ -277,11 +290,11 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
     sec = sec.child(
         row()
             .w_full()
-            .gap(8.0)
+            .gap(l.t.px("space-2")).mt(l.t.px("space-2"))
             .center_y()
             .flex_wrap()
             .child(
-                controls::button(l, "Hide", Tone::Neutral, false)
+                controls::quiet_control(l, "Hide", true, false)
                     .role("button")
                     .label("Hide")
                     .key("scout-saw-hide")
@@ -291,7 +304,7 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
                     }),
             )
             .child(
-                controls::button(l, "Refresh", Tone::Neutral, false)
+                controls::quiet_control(l, "Refresh", false, false)
                     .role("button")
                     .label("Refresh")
                     .key("scout-saw-refresh")
@@ -323,28 +336,27 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
             }
             let total = entries.len();
             let shown = s.scout.log_shown.min(total);
-            let mut list = col().w_full().gap(8.0).key("scout-saw-list").role("list").label("What Scout saw");
+            // ScoutSetting.tsx:143–147, shell.css:25103–25107: one bounded
+            // scroll seat with separators, never an unbounded column of cards.
+            let mut list = col().w_full().mt(l.t.px("space-2")).max_h(420.0).min_h(0.0)
+                .key("scout-saw-list").role("list").label("What Scout saw")
+                .border(1.0, l.c("border-hairline")).border_layout()
+                .radius(l.t.px("radius-control")).clip_rounded(l.t.px("radius-control"))
+                .fill(l.c("bg-raised")).scroll(ScrollSpec { stick_bottom: false });
             for (idx, entry) in entries.iter().take(shown).enumerate() {
-                let mut item = col()
-                    .w_full()
-                    .gap(3.0)
-                    .padding(8.0)
-                    .radius(crate::look::shape::SCOUT_SETTING_SCOUT_SAW_SECTION_ITEM)
-                    .fill(l.c("bg-raised"))
-                    .border(1.0, l.c("border-card"))
+                let mut item = col().w_full().gap(2.0).px(6.0).py(4.0)
                     .key(format!("scout-saw-entry-{idx}")).role("listitem")
-                    .child(
-                        text(look_name(entry, tz))
-                            .font(rune::TextStyle::new(crate::look::type_::SCOUT_SETTINGS_NOTE_LABEL_PX, 600.0))
-                            .color(l.c("text-primary")),
-                    );
+                    .child(text(look_name(entry, tz)).key(format!("scout-log-date-{idx}"))
+                        .font(type_::COMPOSER_CHIP.features("'tnum' 1").lh(type_::COMPOSER_CHIP.size * type_::LEADING))
+                        .color(l.c("text-secondary")));
+                if idx > 0 {
+                    item = item.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+                }
+                let style = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.5);
                 for line in look_lines(entry, &snap.held) {
-                    item = item.child(
-                        text(line)
-                            .font(type_::LABEL)
-                            .color(l.c("text-secondary"))
-                            .wrap(),
-                    );
+                    item = item.child(row().w_full().pl(18.0).items_start()
+                        .child(text("•").font(style).color(l.c("text-primary")).a11y_hidden().ml(-16.0).w(16.0))
+                        .child(text(line).font(style).color(l.c("text-primary")).grow(1.0).min_w(0.0).wrap_anywhere()));
                 }
                 list = list.child(item);
             }
@@ -353,8 +365,8 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
                 let more = SCOUT_SAW_PAGE.min(total - shown);
                 let label = format!("Show {more} more");
                 sec = sec.child(
-                    controls::ghost_button(l, &label)
-                        .role("button")
+                    controls::quiet_control(l, &label, false, false)
+                        .mt(l.t.px("space-2")).self_start().role("button")
                         .label(label)
                         .key("scout-saw-more")
                         .on_press(|s: &mut State| {
@@ -380,7 +392,7 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
     use locust_core::scout_away::{ScoutAwaySet, ScoutAwayStatus};
     let (status, busy) = crate::phone_section::scout_away_view(s);
     let mut words = Vec::new();
-    let mut actions = row().mt(l.t.px("space-2")).gap(l.t.px("space-2")).center_y();
+    let mut actions = row().mt(l.t.px("space-2")).gap(l.t.px("space-2")).center_y().flex_wrap();
     let (on, can_switch) = match status {
         None => (false, false),
         Some(ScoutAwayStatus::Off { blocked, message }) => {
@@ -403,7 +415,7 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             words.push(format!("Merge the pull request in {repo} to start. Locust notices once it is merged."));
             if let Some(message) = message { words.push(message.clone()); }
             let (repo, pr) = (repo.clone(), pr.clone());
-            actions = actions.child(controls::button(l, "Open the pull request", Tone::Neutral, false)
+            actions = actions.child(controls::quiet_control(l, "Open the pull request", true, false)
                 .key("scout-away-open-pr").on_press(move |s: &mut State| open_away_pr(s, &repo, &pr)));
             (true, true)
         }
@@ -415,11 +427,11 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             if let Some(pr) = update {
                 words.push(format!("Merge the update in {repo}. The away look goes on as it was until then."));
                 let (repo, pr) = (repo.clone(), pr.clone());
-                actions = actions.child(controls::button(l, "Open the pull request", Tone::Neutral, false)
+                actions = actions.child(controls::quiet_control(l, "Open the pull request", true, false)
                     .key("scout-away-open-pr").on_press(move |s: &mut State| open_away_pr(s, &repo, &pr)));
             } else if *outdated {
                 words.push("A newer away look is ready: your own /locust comments reach your phone as you write them. It comes in by a pull request you merge.".into());
-                let mut update = controls::button(l, "Update it", Tone::Neutral, busy).key("scout-away-update");
+                let mut update = controls::quiet_control(l, "Update it", true, busy).key("scout-away-update");
                 if !busy {
                     update = update.on_press(|s: &mut State| crate::phone_section::set_scout_away(s, ScoutAwaySet::Update));
                 }
@@ -477,10 +489,10 @@ pub(super) fn section_at(
         _ => SCOUT_OFF_LEDE.to_owned(),
     };
 
-    let mut header_keys = row().gap(8.0).center_y();
+    let mut header_keys = row().gap(l.t.px("space-3")).center_y();
     if on {
         let look_label = "Look now";
-        let mut look_btn = controls::button(l_ref(&l), look_label, Tone::Neutral, s.scout.looking || busy)
+        let mut look_btn = controls::quiet_control(l_ref(&l), look_label, true, s.scout.looking || busy)
             .role("button")
             .label(look_label)
             .key("scout-setting-look-now");
@@ -491,7 +503,7 @@ pub(super) fn section_at(
 
         if let Some(tid) = st.and_then(|st| st.settings.teammate_id.clone()) {
             header_keys = header_keys.child(
-                controls::button(&l, "Change its model", Tone::Neutral, false)
+                controls::quiet_control(&l, "Change its model", true, false)
                     .role("button")
                     .label("Change its model")
                     .key("scout-setting-change-model")
@@ -599,11 +611,10 @@ pub(super) fn section_at(
         .goal_draft
         .as_ref()
         .is_some_and(|e| e.text.trim() != saved_goal);
-    let goal_field = text_input(goal_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
+    let goal_field = text_input(goal_edit, type_::COMPOSER_CHIP.lh(type_::COMPOSER_CHIP.size * 1.5))
         .key("scout-goal-input")
         .w_full()
-        .min_h((l.t.px("text-body") * 1.5 * 2.0 + 18.0).max(64.0))
-        .mt(l.t.px("space-2"))
+        .min_h(64.0)
         .px(11.0)
         .py(8.0)
         .radius(l.t.px("radius-button"))
@@ -638,6 +649,9 @@ pub(super) fn section_at(
     } else {
         goal_field
     };
+    let goal_field = rune::resize_textarea_vertical(goal_field, &s.scout.goal_resize, rune::VerticalTextarea {
+        initial_height: 64.0, min_height: 64.0, handle_key: "scout-goal-resize".into(),
+    }, |s: &mut State| (!s.scout.setting_busy).then_some(&mut s.scout.goal_resize)).mt(l.t.px("space-2"));
     let mut goal_col = col().w_full().gap(1.0)
         .child(scout_heading(&l, SCOUT_GOAL_HEADING))
         .child(scout_note(&l, SCOUT_GOAL_LEDE))
@@ -645,16 +659,16 @@ pub(super) fn section_at(
     if goal_dirty {
         goal_col = goal_col.child(
             row()
-                .gap(8.0)
+                .gap(l.t.px("space-2")).mt(l.t.px("space-2")).center_y().flex_wrap()
                 .child(
-                    controls::button(&l, "Save", Tone::Active, busy)
+                    controls::quiet_control(&l, "Save", true, busy)
                         .role("button")
                         .label("Save")
                         .key("scout-goal-save")
                         .on_press(|s: &mut State| save_goal(s)),
                 )
                 .child(
-                    controls::button(&l, "Cancel", Tone::Neutral, busy)
+                    controls::quiet_control(&l, "Cancel", false, busy)
                         .role("button")
                         .label("Cancel")
                         .key("scout-goal-cancel")
@@ -683,61 +697,70 @@ pub(super) fn section_at(
         .notes_draft
         .as_ref()
         .is_some_and(|e| e.text != saved_notes);
+    let notes_field = text_input(notes_edit, type_::COMPOSER_CHIP.lh(type_::COMPOSER_CHIP.size * 1.5))
+        .key("scout-notes-input")
+        .w_full()
+        .min_h(64.0)
+        .px(11.0)
+        .py(8.0)
+        .radius(l.t.px("radius-button"))
+        .border(1.0, l.c("border-card"))
+        .border_layout()
+        .fill(l.c("bg-raised"))
+        .color(l.c("text-primary"))
+        .placeholder(SCOUT_NOTES_PLACEHOLDER, p.muted)
+        .role("textbox")
+        .label(if saved_notes.is_empty() {
+            SCOUT_NOTES_PLACEHOLDER
+        } else {
+            "Scout’s notes"
+        })
+        // ScoutSetting.tsx:273: the textarea, not just Save, is disabled
+        // throughout the outstanding settings action.
+        .disabled(busy)
+        .read_only(busy)
+        .focusable(!busy);
+    let notes_field = if !busy {
+        notes_field.on_edit(|s: &mut State| {
+            let saved = s
+                .scout
+                .notes_pending
+                .clone()
+                .unwrap_or_else(|| {
+                    s.scout
+                        .state
+                        .as_ref()
+                        .map(|st| st.notes.join("\n"))
+                        .unwrap_or_default()
+                });
+            s.scout
+                .notes_draft
+                .get_or_insert_with(|| TextEdit::new(&saved))
+        })
+    } else { notes_field };
+    let notes_field = rune::resize_textarea_vertical(notes_field, &s.scout.notes_resize, rune::VerticalTextarea {
+        initial_height: type_::COMPOSER_CHIP.size * 1.5 * 4.0 + 18.0, min_height: 64.0,
+        handle_key: "scout-notes-resize".into(),
+    }, |s: &mut State| (!s.scout.setting_busy).then_some(&mut s.scout.notes_resize)).mt(l.t.px("space-2"));
     let mut notes_col = col().w_full().gap(1.0)
         .child(scout_heading(&l, view::notes_heading(st.notes.len())))
         .child(scout_note(&l, format!(
             "What Scout keeps from its looks, one line each, and reads on every look. Change or clear them here. It keeps the newest {MAX_SCOUT_NOTES} lines, each up to {MAX_SCOUT_NOTE} characters."
         )))
-        .child(
-            text_input(notes_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
-                .key("scout-notes-input")
-                .w_full()
-                .min_h((l.t.px("text-body") * 1.5 * 4.0 + 18.0).max(64.0))
-                .mt(l.t.px("space-2"))
-                .px(11.0)
-                .py(8.0)
-                .radius(l.t.px("radius-button"))
-                .border(1.0, l.c("border-card"))
-                .border_layout()
-                .fill(l.c("bg-raised"))
-                .color(l.c("text-primary"))
-                .placeholder(SCOUT_NOTES_PLACEHOLDER, p.muted)
-                .role("textbox")
-                .label(if saved_notes.is_empty() {
-                    SCOUT_NOTES_PLACEHOLDER
-                } else {
-                    "Scout’s notes"
-                })
-                .on_edit(|s: &mut State| {
-                    let saved = s
-                        .scout
-                        .notes_pending
-                        .clone()
-                        .unwrap_or_else(|| {
-                            s.scout
-                                .state
-                                .as_ref()
-                                .map(|st| st.notes.join("\n"))
-                                .unwrap_or_default()
-                        });
-                    s.scout
-                        .notes_draft
-                        .get_or_insert_with(|| TextEdit::new(&saved))
-                }),
-        );
+        .child(notes_field);
     if notes_dirty {
         notes_col = notes_col.child(
             row()
-                .gap(8.0)
+                .gap(l.t.px("space-2")).mt(l.t.px("space-2")).center_y().flex_wrap()
                 .child(
-                    controls::button(&l, "Save", Tone::Active, busy)
+                    controls::quiet_control(&l, "Save", true, busy)
                         .role("button")
                         .label("Save")
                         .key("scout-notes-save")
                         .on_press(|s: &mut State| save_notes_draft(s)),
                 )
                 .child(
-                    controls::button(&l, "Cancel", Tone::Neutral, busy)
+                    controls::quiet_control(&l, "Cancel", false, busy)
                         .role("button")
                         .label("Cancel")
                         .key("scout-notes-cancel")
@@ -831,13 +854,16 @@ pub(super) fn section_at(
     ));
 
     let check_lede = match check_command {
-        None => "Set a check in Settings > Project folder first, such as npm test.".to_owned(),
-        Some(cmd) => format!(
-            "When the folder has changed, Scout runs {cmd}, never while a turn is working here. A check that starts failing needs you now."
-        ),
+        None => scout_note(&l, "Set a check in Settings > Project folder first, such as npm test."),
+        Some(cmd) => {
+            // ScoutSetting.tsx:308–310: only the actual command is a mono run.
+            let before = "When the folder has changed, Scout runs ";
+            scout_note(&l, format!("{before}{cmd}, never while a turn is working here. A check that starts failing needs you now."))
+                .spans(vec![rune::Span::new(before.len(), before.len() + cmd.len()).mono()])
+        }
     };
     let check_disabled = busy || (check_command.is_none() && !watches.check);
-    root = root.child(toggle_line(
+    root = root.child(toggle_line_note(
         "This folder’s check",
         check_lede,
         watches.check,
@@ -956,7 +982,11 @@ pub(super) fn section_at(
         },
     ));
 
-    crate::settings_panel::components::settings_box(&l, "scout-setting", root)
+    let mut out = crate::settings_panel::components::settings_box(&l, "scout-setting", root);
+    if crate::phone_section::away_mount_needed(s) {
+        out = out.on_layout_tx(|s: &mut State, _, tx| crate::phone_section::arm_away_mount(s, tx));
+    }
+    out
 }
 
 fn l_ref(l: &Look) -> &Look {
@@ -1243,6 +1273,241 @@ mod tests {
         assert!(collect_rt_text(&empty_rt).contains(SCOUT_NOTES_PLACEHOLDER));
     }
 
+    // ScoutSetting.tsx:219–223,273–279: the notes textarea is disabled
+    // while its save is outstanding. Actual key and button presses exercise
+    // the same editor and action-job receipt as the Settings page.
+    #[test]
+    fn job210_scout_notes_cannot_be_typed_in_during_their_save() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        let (started, began) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let hold = Mutex::new(hold);
+        s.scout.notes_work_for_test = Some(Arc::new(move |text| {
+            started.send(text.clone()).unwrap();
+            hold.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release notes save");
+            on_state(|_| {}, |st| st.notes = vec![text])
+        }));
+        let (wake, heard) = mpsc::channel();
+        s.scout.action_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = render_state(s, draw_no_cmd);
+        rt.poll = Some(poll);
+        let field = "scout-notes-input";
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(field))
+            .and_then(|e| e.text).unwrap_or_default();
+        let disabled = |rt: &rune::Runtime<State>| rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(field)).expect("the real notes field").1.is_disabled();
+        rt.update(|_, tx| tx.scroll_into_view(field));
+        rt.frame(0.0);
+        click_key(&mut rt, field);
+        rt.key(Key::Text("kept note".into()).into());
+        rt.frame(0.0);
+        assert_eq!(words(&rt), "kept note");
+        rt.update(|_, tx| tx.scroll_into_view("scout-notes-save"));
+        rt.frame(0.0);
+        click_key(&mut rt, "scout-notes-save");
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "kept note");
+        rt.update(|_, tx| tx.scroll_into_view(field));
+        rt.frame(0.0);
+        click_key(&mut rt, field);
+        rt.key(Key::Text(" wrong".into()).into());
+        rt.frame(0.0);
+        assert_eq!(words(&rt), "kept note", "the actual notes box refuses keys while saving");
+        assert!(disabled(&rt), "its disabled state is told to assistive technology");
+        assert!(began.try_recv().is_err(), "one save only");
+        release.send(()).unwrap();
+        heard.recv_timeout(Duration::from_secs(30)).expect("the worker wakes its owner");
+        rt.frame(0.0);
+        assert!(!disabled(&rt), "the actual textarea reopens on its answer");
+        assert_eq!(words(&rt), "kept note");
+        click_key(&mut rt, field);
+        rt.key(Key::End.into());
+        rt.key(Key::Text(" again".into()).into());
+        rt.frame(0.0);
+        assert!(words(&rt).contains("again"), "can type again when the save is over");
+    }
+
+
+    // ScoutSetting.tsx:194–201,246,273: Look now shares the genuine
+    // settings act. It must not permit another action or edit while held.
+    #[test]
+    fn job216_look_now_holds_the_settings_and_notes_until_its_answer() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        let (started, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            started.send(std::thread::current().id()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            on_state(|_| {}, |st| st.notes = vec!["kept note".into()])
+        }));
+        let (wake, woken) = mpsc::channel();
+        s.scout.action_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        rt.poll = Some(poll);
+        let look = "scout-setting-look-now";
+        let field = "scout-notes-input";
+        let scroll = |rt: &mut rune::Runtime<State>, key: &'static str| {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(0.0);
+        };
+        let disabled = |rt: &rune::Runtime<State>, key: &str| rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(key)).expect("mounted control").1.is_disabled();
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(field)).and_then(|e| e.text).unwrap_or_default();
+        scroll(&mut rt, look);
+        // Both are real actions on the last idle frame. The first takes
+        // the window's shared action job; the stale settings change must
+        // not supersede it or say a refusal about a change never made.
+        assert!(rt.accessibility_action(look, rune::accesskit::Action::Click, None));
+        assert!(rt.accessibility_action("scout-watch-github", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert_ne!(began.recv_timeout(Duration::from_secs(30)).unwrap(), std::thread::current().id());
+        assert!(disabled(&rt, look));
+        assert!(disabled(&rt, field));
+        assert!(rt.state.scout.setting_message.is_none(), "a stale switch press did not try to change settings");
+        click_key(&mut rt, look);
+        assert!(began.try_recv().is_err());
+        scroll(&mut rt, field);
+        click_key(&mut rt, field);
+        rt.key(Key::Text("wrong".into()).into());
+        rt.frame(0.0);
+        assert!(!words(&rt).contains("wrong"));
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while disabled(&rt, field) {
+            rt.frame(0.0);
+            if disabled(&rt, field) {
+                assert!(Instant::now() < end);
+                let _ = woken.recv_timeout(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().notes, ["kept note"], "the held fake's receipt landed");
+        // Rune may materialise a new clean caret draft on the next draw;
+        // only an old/dirty draft masking the receipt would be a fault.
+        assert!(rt.state.scout.notes_draft.as_ref().is_none_or(|edit| edit.text == "kept note"),
+            "a clean caret draft follows the new saved notes");
+        rt.settle_all();
+        rt.frame(1.0);
+        assert_eq!(words(&rt), "kept note");
+        assert!(!disabled(&rt, look));
+    }
+
+
+    // ScoutSetting.tsx:273–279: the receiver updates saved notes, not
+    // an unsubmitted local change the person made before the look.
+    #[test]
+    fn job216_a_scout_look_keeps_the_persons_unsaved_edited_notes() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        s.scout.look_work_for_test = Some(Arc::new(|| on_state(|_| {}, |st| st.notes = vec!["Scout learned this".into()])));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        rt.poll = Some(poll);
+        let field = "scout-notes-input";
+        rt.update(|_, tx| tx.scroll_into_view(field));
+        rt.frame(0.0);
+        click_key(&mut rt, field);
+        rt.key(Key::Text("My unfinished change".into()).into());
+        rt.frame(0.0);
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(field)).and_then(|e| e.text).unwrap_or_default();
+        assert_eq!(words(&rt), "My unfinished change");
+        assert!(rt.accessibility_action("scout-setting-look-now", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.setting_busy {
+            rt.frame(0.0);
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        rt.settle_all();
+        rt.frame(1.0);
+        assert_eq!(words(&rt), "My unfinished change");
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().notes, ["Scout learned this"]);
+        assert!(rt.accessibility_action("scout-notes-cancel", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(1.0);
+        assert_eq!(words(&rt), "Scout learned this");
+    }
+
+    #[test]
+    fn job216_scout_does_not_start_a_look_behind_an_already_held_settings_press() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        s.scout.notes_draft = Some(TextEdit::new("Keep this note"));
+        let (started, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.notes_work_for_test = Some(Arc::new(move |words| {
+            started.send(words.clone()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            on_state(|_| {}, |st| st.notes = vec![words])
+        }));
+        let (looked, unexpected) = mpsc::channel();
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            looked.send(()).unwrap();
+            on_state(|_| {}, |_| {})
+        }));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        // Queue both actual controls before the first changes the displayed
+        // busy state. The earlier note's job owns the receipt.
+        assert!(rt.accessibility_action("scout-notes-save", rune::accesskit::Action::Click, None));
+        assert!(rt.accessibility_action("scout-setting-look-now", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "Keep this note");
+        assert!(unexpected.try_recv().is_err());
+        assert!(rt.state.scout.setting_busy);
+        rt.poll = Some(poll);
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.setting_busy {
+            rt.frame(0.0);
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        let field = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("scout-notes-input")).unwrap();
+        assert_eq!(field.text.as_deref(), Some("Keep this note"));
+        assert!(unexpected.try_recv().is_err());
+    }
+
+
+    #[test]
+    fn job216_a_faulted_scout_look_restores_both_settings_controls() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        s.scout.look_work_for_test = Some(Arc::new(|| panic!("stand-in look fault")));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        rt.poll = Some(poll);
+        click_key(&mut rt, "scout-setting-look-now");
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.setting_busy {
+            rt.frame(0.0);
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        for key in ["scout-setting-look-now", "scout-notes-input"] {
+            let node = rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id()==Some(key)).unwrap().1;
+            assert!(!node.is_disabled(), "fault releases the real control: {key}");
+        }
+    }
+
     // case: offer the folder’s check only once the folder has a check command, and say which
     #[test]
     fn offers_the_folders_check_only_once_folder_has_check_command() {
@@ -1435,6 +1700,55 @@ mod tests {
         assert!(on_rt.find("scout-saw-open").is_some());
         assert!(on_rt.state.scout.log.is_none());
         assert!(!on_rt.state.scout.log_loading);
+    }
+
+    // ScoutSetting.tsx:257,273,143–147 and shell.css:25094,25103–25107:
+    // drag the actual textarea handle without changing its text or focus, and
+    // scroll the single bounded log viewport, not the whole Settings page.
+    #[test]
+    fn job232_scout_log_scrolls_and_the_real_goal_and_notes_fields_resize() {
+        let mut s=State::default();
+        s.scout.state=Some(on_state(|_|{},|st|{st.notes=vec!["A saved note".into()];}));
+        s.scout.log_open=true;
+        s.scout.log=Some(Ok(ScoutLogSnapshot{entries:(0..30).map(|i|ScoutLogEntry{
+            at:"2026-10-22T12:00:00.000Z".into(),until:None,looks:i+1,skipped_quiet_hours:true,
+            raised:vec![],aside:vec![],off:vec![],github_unread:false,github:None,away:false
+        }).collect(),held:vec![]}));
+        let mut rt=Box::new(render_state(s,draw_npm_cmd));
+        let get=|rt:&rune::Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
+        for (field,handle,initial) in [("scout-goal-input","scout-goal-resize",64.0),
+            ("scout-notes-input","scout-notes-resize",102.0)] {
+            rt.update(|_,tx|tx.scroll_key_to(field,0.0));rt.frame(0.0);
+            let original=get(&rt,field);
+            assert!((original.rect[3]-initial).abs()<=1.0,"initial textarea height: {:?}",original.rect);
+            let [x,y,w,h]=get(&rt,field).visible;
+            assert!(w>0. && h>0.,"the field really is visible");
+            rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);rt.frame(0.0);
+            assert!(get(&rt,field).focused,"the field owns the caret before dragging its grip");
+            let (x,y)=rt.find(handle).unwrap();
+            rt.pointer_down(x,y);rt.pointer_move(x,y+40.);rt.pointer_up(x,y+40.);rt.frame(0.0);
+            let grown=get(&rt,field);
+            assert!((grown.rect[3]-original.rect[3]-40.).abs()<1.0,"the mounted grip changes the field: {:?} to {:?}",original.rect,grown.rect);
+            assert_eq!(grown.text,original.text);
+            assert!(grown.focused,"vertical resize leaves the caret on its field");
+        }
+        rt.update(|_,tx|tx.scroll_key_to("scout-saw-list",0.0));rt.frame(0.0);
+        let list=get(&rt,"scout-saw-list");
+        assert!((list.rect[3]-420.).abs()<1.0);
+        assert!(rt.layout_audit().iter().any(|p|p.path==list.path&&p.scroll_y));
+        let l=Look::new(true);
+        let date=get(&rt,"scout-log-date-0");
+        assert_eq!(date.text_style.unwrap().size,14.);
+        assert_eq!(date.text_color,Some(l.c("text-secondary")));
+        let all=rt.elements();
+        let line=all.iter().find(|e|e.text.as_deref()==Some("Not taken: Scout’s quiet hours. The first look after them catches up.")).unwrap();
+        assert_eq!(line.text_style.unwrap().size,13.5);
+        assert_eq!(line.text_color,Some(l.c("text-primary")));
+        let [x,y,w,h]=list.visible;
+        rt.wheel(x+w/2.,y+h/2.,-100.);
+        for _ in 0..8{rt.frame(0.05);}
+        assert!(get(&rt,"scout-log-date-0").rect[1]<date.rect[1]-10.);
+        assert_eq!(get(&rt,"scout-saw-list").rect,list.rect,"only the log scrolls");
     }
 
     #[test]

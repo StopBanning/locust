@@ -83,6 +83,7 @@ fn button(shown: bool, working: bool, hovered: bool, p: &Palette) -> Option<El> 
             .border(1.0, border_color)
             .role("button")
             .label(aria_label(working))
+            .help(aria_label(working))
             .focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .hover_group_focus()

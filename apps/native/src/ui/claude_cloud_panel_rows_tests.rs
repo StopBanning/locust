@@ -141,6 +141,7 @@ fn window(fake: bool) -> (World, Runtime<State>) {
     std::fs::write(locust_core::claude_cloud::store_path_of(&store), sessions.to_string()).unwrap();
     let seen = Arc::new(Seen::default());
     let mut s = State::default();
+    s.browser.initialized = true;
     s.engine = Some(native::Kind::Native);
     s.data = Some(store);
     s.cloud.make = fake.then(|| fake_claude(&root, &seen));
@@ -350,6 +351,22 @@ fn closing_the_panel_ends_its_rows_and_their_watches() {
 #[cfg(unix)]
 #[test]
 fn a_follow_up_on_this_computer_runs_claude_code_for_its_receipt() {
+    // The real CLI resolver reads the process PATH. Keep its stand-in in
+    // an exact child; a lock among this file's writers cannot isolate
+    // unrelated readers of PATH in the same test executable.
+    const CHILD: &str = "LOCUST_JOB244_CLAUDE_PATH_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let path = std::env::var_os("PATH");
+        let name = format!("{}::a_follow_up_on_this_computer_runs_claude_code_for_its_receipt", module_path!());
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::env::var_os("PATH"), path, "the receipt stand-in never changes its parent's CLI resolver");
+        return;
+    }
+
     use std::os::unix::fs::PermissionsExt;
     let (w, mut rt) = window(false);
     let bin = w.root.join("bin");
@@ -358,7 +375,7 @@ fn a_follow_up_on_this_computer_runs_claude_code_for_its_receipt() {
     std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\necho '{\"ok\":true}'\n").unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    // nextest runs each test in a process of its own; nothing else here reads PATH meanwhile.
+    // The exact child runs no unrelated test or callback.
     unsafe { std::env::set_var("PATH", path) };
     open_cloud(&mut rt);
     click(&mut rt, &key("more", ID));
@@ -387,4 +404,68 @@ fn a_watch_on_a_row_already_read_waits_ninety_seconds_for_its_first_read() {
     assert_eq!(w.seen.teleports.load(Ordering::SeqCst), 1, "read again before 90 s");
     pump_by(&mut rt, "the watch's first read", 15.0, |_| w.seen.teleports.load(Ordering::SeqCst) == 2);
     assert!(rt.state.cloud.now_ms - started >= 90_000);
+}
+
+/// CloudTasks.tsx:374–387,503–513. The same input that submitted the
+/// follow-up cannot take new text while its send is unsettled. A refusal
+/// preserves that draft and makes the input editable again.
+#[test]
+fn job210_claude_cloud_followup_field_cannot_be_edited_during_its_send() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let (_world, mut rt) = window(true);
+    open_cloud(&mut rt);
+    let (arrive, entered) = mpsc::channel();
+    let (release, answer) = mpsc::channel();
+    let answer = Arc::new(Mutex::new(answer));
+    rt.state.cloud.make = Some(Arc::new(move |store: &Store, reads| {
+        let arrive = arrive.clone();
+        let answer = answer.clone();
+        ClaudeCloud::new(locust_core::claude_cloud::store_path_of(store), CloudPlatform::Win32, || {
+            Some(ClaudeLaunch {
+                discovered_path: "C:\\npm\\claude.cmd".into(),
+                executable_path: "C:\\npm\\claude.cmd".into(),
+                prefix_args: Vec::new(), env: None,
+            })
+        }).with_reads(reads).with_process_env(Vec::new)
+            .with_exec(move |_: &str, _: &[String], options: &ExecOptions| {
+                arrive.send(options.env["LOCUST_CLAUDE_CLOUD_TASK"].clone()).unwrap();
+                answer.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+                let refusal = "{\"ok\":false,\"error\":\"fixture says no\"}".to_owned();
+                ExecReply { code: 1, output: refusal.clone(), stdout: Some(refusal) }
+            })
+    }));
+    let field = key("more", ID);
+    let send = key("send", ID);
+    click(&mut rt, &field);
+    rt.paste("Keep these words");
+    rt.frame(0.0);
+    click(&mut rt, &send);
+    assert_eq!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), "Keep these words");
+    assert!(words(&rt).contains("Sending…"));
+    let editable = |rt: &Runtime<State>| rt.elements().iter().any(|e| e.key.as_deref() == Some(field.as_str()) && e.focusable);
+    assert!(!editable(&rt), "the real sending textbox is disabled");
+    click(&mut rt, &field);
+    rt.paste("not another message");
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.0);
+    assert_eq!(row(&rt.state, ID).unwrap().draft.text, "Keep these words");
+    assert!(entered.try_recv().is_err(), "Return on the held field cannot start a second send");
+    release.send(()).unwrap();
+    // No sleep or fake status flag: let the actual refusal enter the poll.
+    let watchdog = Instant::now() + Duration::from_secs(30);
+    while !words(&rt).contains("fixture says no") {
+        assert!(Instant::now() < watchdog, "the real refusal never landed");
+        let now = rt.state.cloud.now_ms as f64 / 1000.0;
+        rt.update(|s, tx| { crate::poll(s, now, tx); });
+        rt.frame(0.0);
+        std::thread::yield_now();
+    }
+    assert!(editable(&rt), "refusal restores the real textbox");
+    assert_eq!(row(&rt.state, ID).unwrap().draft.text, "Keep these words");
+    click(&mut rt, &field);
+    rt.key(rune::Key::End.into());
+    rt.paste(" again");
+    rt.frame(0.0);
+    assert_eq!(row(&rt.state, ID).unwrap().draft.text, "Keep these words again");
 }

@@ -122,33 +122,29 @@ fn near(got: f32, want: f32, what: &str) {
     assert!((got - want).abs() <= 0.5, "{what}: drawn {got}, Electron {want}");
 }
 
-// case: .lc-agentline p is --lc-text-prose on a 1.7 line, 15 and 17 and 19 by reply size
+// case: .lc-agentline p is --lc-text-prose by reply size; here one over it on a 1.4 line (`look::reading_size`)
 #[test]
-fn a_one_line_reply_stands_on_electrons_prose_line_at_every_reply_size() {
-    let p = rule(SHELL_CSS, ".lc-agentline p", 0);
-    assert_eq!(value(p, "font-size"), "var(--lc-text-prose)");
-    let leading = number(value(p, "line-height"));
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+fn a_one_line_reply_stands_on_its_reading_line_at_every_reply_size() {
+    assert_eq!(value(rule(SHELL_CSS, ".lc-agentline p", 0), "font-size"), "var(--lc-text-prose)");
+    for size in ["standard", "large", "largest"] {
         let rt = window_with(ANSWER, 1280.0, size);
-        let want = token("text-prose", block) * leading;
+        let want = crate::look::reading_size::line(size);
         near(words(&rt, ANSWER).rect[3], want, &format!("a one-line reply's line at {size}"));
     }
 }
 
-// case: .lc-bubble is --lc-text-said on the body's --lc-leading-prose, at most 78% of the column
+// case: .lc-bubble takes at most 78% of the column. Its words are the reply's own size and line (Colin, 24 Dec 2026),
+// where Electron sets them in --lc-text-said on the body's --lc-leading-prose.
 #[test]
-fn the_persons_message_is_set_in_the_said_size_on_the_bodys_leading_and_takes_at_most_78_percent() {
+fn the_persons_message_is_set_as_the_reply_is_and_takes_at_most_78_percent() {
     let bubble = rule(SHELL_CSS, ".lc-bubble", 0);
-    assert_eq!(value(bubble, "font-size"), "var(--lc-text-said)");
-    assert!(!bubble.contains("line-height"), "the bubble inherits the body's line height");
-    let leading = token("leading-prose", None);
     // The bubble is its words' own element, padded: `padding: var(--lc-space-5) var(--lc-space-6)`, 12 above and below.
     assert_eq!(value(bubble, "padding"), "var(--lc-space-5) var(--lc-space-6)");
     let above_and_below = 2.0 * token("space-5", None);
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+    for size in ["standard", "large", "largest"] {
         let rt = window_with(ANSWER, 1280.0, size);
         let line = words(&rt, NEXT).rect[3] - above_and_below;
-        near(line, token("text-said", block) * leading, &format!("the person's one line at {size}"));
+        near(line, crate::look::reading_size::line(size), &format!("the person's one line at {size}"));
     }
     // A long message wraps at the bubble's ceiling: 78% of the column.
     let long = "Please read every file in the folder, then tell me which of them still call the old total \
@@ -197,16 +193,16 @@ fn the_column_is_840_wide_at_ordinary_window_widths() {
     }
 }
 
-// case: .lc-heading--1/2/3 are 1.15em, 1.05em and 1em of the reply's 13.5 on a 1.3 line
+// Known difference (27 Dec 2026): titles are 1.5, 1.375 and 1.125 of the chosen reply size on a 1.3 line, as Claude sets them, where
+// Electron's are 1.15, 1.05 and 1.
 #[test]
-fn a_replys_headings_are_a_step_above_its_inherited_size() {
-    let heading = last_rule(".lc-heading", "line-height");
-    let leading = number(value(heading, "line-height"));
-    let base = token("text-body", None);
-    let rt = window("# Big\n\nWords.\n\n## Middle\n\nMore words.\n\n### Small\n\nLast words.");
-    for (n, words_) in [(1, "Big"), (2, "Middle"), (3, "Small")] {
-        let em = number(value(last_rule(&format!(".lc-heading--{n}"), "font-size"), "font-size"));
-        near(words(&rt, words_).rect[3], base * em * leading, &format!("heading {n}'s line"));
+fn a_replys_headings_scale_with_its_paragraph_size() {
+    for size in ["standard", "large", "largest"] {
+        let base = crate::look::reading_size::px(size);
+        let rt = window_with("# Big\n\nWords.\n\n## Middle\n\nMore words.\n\n### Small\n\nLast words.", 1280.0, size);
+        for (n, words_, em) in [(1, "Big", 1.5), (2, "Middle", 1.375), (3, "Small", 1.125)] {
+            near(words(&rt, words_).rect[3], base * em * 1.3, &format!("heading {n}'s line at {size}"));
+        }
     }
 }
 
@@ -240,15 +236,14 @@ fn a_replys_code_block_is_padded_10_by_12_inside_its_border() {
     near(line[1] - card.rect[1], 1.0 + 10.0, "the code's first line down from the card's edge");
 }
 
-// case: .lc-list is 20 in, its items 4 apart
+// case: .lc-list is 20 in, its items 4 apart. Known difference (27 Dec 2026): a list is two of the reply's letters in, 32 at 16.
 #[test]
-fn a_replys_list_is_20_in_and_its_items_4_apart() {
-    let list = last_rule(".lc-list", "padding-left");
-    let indent = number(value(list, "padding-left"));
+fn a_replys_list_is_32_in_and_its_items_4_apart() {
+    let list = last_rule(".lc-list", "gap");
     assert_eq!(value(list, "gap"), "var(--lc-space-2)");
     let rt = window("Two things:\n\n- the cart\n- the tax");
     let (lead, one, two) = (words(&rt, "Two things:").rect, words(&rt, "the cart").rect, words(&rt, "the tax").rect);
-    near(one[0] - lead[0], indent, "an item's words from the reply's edge");
+    near(one[0] - lead[0], 32.0, "an item's words from the reply's edge");
     near(two[1] - (one[1] + one[3]), token("space-2", None), "between two items");
 }
 
@@ -268,32 +263,11 @@ fn between(above: [f32; 4], below: [f32; 4]) -> f32 {
     below[1] - (above[1] + above[3])
 }
 
-/// The reply body's gap between blocks: `.lc-agentline__body` is a flex column (the last rule to set `gap`), so its
-/// children's margins add to it and never collapse.
-fn body_gap() -> f32 {
-    let body = last_rule(".lc-agentline__body", "gap");
-    assert_eq!(value(body, "display"), "flex", "the reply body is a flex column");
-    assert_eq!(value(body, "gap"), "var(--lc-space-4)");
-    token("space-4", None)
-}
-
 /// A token's value, from a `var(--lc-...)` or a plain px value.
 fn px(v: &str) -> f32 {
     match v.strip_prefix("var(--lc-").and_then(|n| n.strip_suffix(')')) {
         Some(name) => token(name, None),
         None => number(v),
-    }
-}
-
-/// A CSS `margin` shorthand's top and bottom.
-fn margin_top_bottom(v: &str) -> (f32, f32) {
-    let parts: Vec<&str> = v.split_whitespace().collect();
-    match parts.as_slice() {
-        [all] => (px(all), px(all)),
-        [y, _] => (px(y), px(y)),
-        [t, _, b] => (px(t), px(b)),
-        [t, _, b, _] => (px(t), px(b)),
-        _ => panic!("a margin of {v}"),
     }
 }
 
@@ -310,77 +284,70 @@ fn block_round(rt: &rune::Runtime<State>, inner: [f32; 4]) -> [f32; 4] {
 }
 
 // Electron agentText.ts:219–224,420–424 and ThreadItems.tsx:589–594
-// keep adjacent prose in one text block. shell.css:17152–17157 preserves
-// the written break; :1526–1532 applies the 8px gap only to block edges.
+// keep adjacent prose in one text block, so a written blank line is a whole
+// empty line there. Known difference (27 Dec 2026): two paragraphs stand 12 apart at every size.
 #[test]
-fn a_written_prose_blank_is_one_reply_line_not_the_structural_gap() {
-    let prose = rule(SHELL_CSS, ".lc-agentline p", 0);
-    assert_eq!(value(prose, "margin"), "0");
-    assert_eq!(value(last_rule(".lc-para", "white-space"), "white-space"), "pre-line");
-    let leading = number(value(prose, "line-height"));
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+fn a_written_prose_blank_sets_two_paragraphs_12_apart() {
+    for size in ["standard", "large", "largest"] {
         let rt = Box::new(window_with("The cart adds up first.\n\nThen tax goes on top.", 1280.0, size));
         near(
             between(words(&rt, "The cart adds up first.").rect, words(&rt, "Then tax goes on top.").rect),
-            token("text-prose", block) * leading,
-            &format!("the blank line at {size}"),
+            12.0,
+            &format!("between two paragraphs at {size}"),
         );
     }
 }
 
-// case: .lc-heading has margin var(--lc-space-2) 0 0, on top of the body's gap
+// case: .lc-heading has margin var(--lc-space-2) 0 0, on top of the body's gap (12 over it and 8 under).
+// Known difference (27 Dec 2026): 24 over a title, so it opens its part of the reply, and 10 under.
 #[test]
-fn a_replys_heading_has_4_more_above_it_and_only_the_gap_below() {
-    let gap = body_gap();
-    let (top, bottom) = margin_top_bottom(value(last_rule(".lc-heading", "margin"), "margin"));
+fn a_replys_heading_stands_24_under_the_words_before_it_and_10_over_its_own() {
     let rt = window("Some words.\n\n## Middle\n\nMore words.");
     let (lead, heading, next) = (words(&rt, "Some words.").rect, words(&rt, "Middle").rect, words(&rt, "More words.").rect);
-    near(between(lead, heading), gap + top, "above a heading");
-    near(between(heading, next), gap + bottom, "under a heading");
+    near(between(lead, heading), 24.0, "above a heading");
+    near(between(heading, next), 10.0, "under a heading");
 }
 
-// case: .lc-code has margin var(--lc-space-1) 0 (2 each side), on top of the body's gap
+// case: .lc-code has margin var(--lc-space-1) 0 (2 each side), on top of the body's gap. Known difference (27 Dec 2026): 12 and 16.
 #[test]
-fn a_replys_code_block_stands_10_from_the_words_either_side() {
-    let gap = body_gap();
-    let code = last_rule(".lc-code", "margin");
-    let (top, bottom) = margin_top_bottom(value(code, "margin"));
+fn a_replys_code_block_stands_12_under_its_words_and_16_over_the_next() {
     let rt = window("Run this:\n\n```\nlet total = cart.sum();\n```\n\nThen look.");
     let frame = block_round(&rt, words(&rt, "let total = cart.sum();").rect);
-    near(between(words(&rt, "Run this:").rect, frame), gap + top, "above a code block");
-    near(between(frame, words(&rt, "Then look.").rect), gap + bottom, "under a code block");
+    near(between(words(&rt, "Run this:").rect, frame), 12.0, "above a code block");
+    near(between(frame, words(&rt, "Then look.").rect), 16.0, "under a code block");
 }
 
-// case: .lc-quote has margin var(--lc-space-2) 0 (4 each side), on top of the body's gap
+// case: .lc-quote has margin var(--lc-space-2) 0 (4 each side), on top of the body's gap. Known difference (27 Dec 2026): 14 and 16.
 #[test]
-fn a_replys_quote_stands_12_from_the_words_either_side() {
-    let gap = body_gap();
-    let (top, bottom) = margin_top_bottom(value(rule(SHELL_CSS, ".lc-quote", 0), "margin"));
+fn a_replys_quote_stands_14_under_its_words_and_16_over_the_next() {
     let rt = window("A caution:\n\n> Tax is never rounded early.\n\nSo round last.");
     let quoted = words(&rt, "Tax is never rounded early.").rect;
-    near(between(words(&rt, "A caution:").rect, quoted), gap + top, "above a quote");
-    near(between(quoted, words(&rt, "So round last.").rect), gap + bottom, "under a quote");
+    near(between(words(&rt, "A caution:").rect, quoted), 14.0, "above a quote");
+    near(between(quoted, words(&rt, "So round last.").rect), 16.0, "under a quote");
 }
 
-// case: .lc-list has margin 0, so a list stands only the body's gap from the words either side
+// case: .lc-list has margin 0, so a list stands only the body's gap from the words either side. Known difference (27 Dec 2026): 12 and 16,
+// so the next paragraph does not read as one more item.
 #[test]
-fn a_replys_list_stands_8_from_the_words_either_side() {
-    let gap = body_gap();
-    assert_eq!(value(last_rule(".lc-list", "margin"), "margin"), "0");
+fn a_replys_list_stands_12_under_its_words_and_16_over_the_next() {
     let rt = window("Two things:\n\n- the cart\n- the tax\n\nThat is all.");
-    near(between(words(&rt, "Two things:").rect, words(&rt, "the cart").rect), gap, "above a list");
-    near(between(words(&rt, "the tax").rect, words(&rt, "That is all.").rect), gap, "under a list");
+    near(between(words(&rt, "Two things:").rect, words(&rt, "the cart").rect), 12.0, "above a list");
+    near(between(words(&rt, "the tax").rect, words(&rt, "That is all.").rect), 16.0, "under a list");
 }
 
-// case: a list item's words are an li's text, not a p: --lc-text-body (13.5) on the body's --lc-leading-prose
+// Reply lists deliberately use the paragraph line, including nested and quoted lists.
 #[test]
-fn a_replys_list_item_is_the_body_size_at_every_reply_size() {
-    assert!(!SHELL_CSS.contains("\n.lc-agentline li {"), "no rule sets a reply's list item size");
-    assert!(!last_rule(".lc-list li", "text-wrap").contains("font-size"), "a list item takes no size of its own");
-    let want = token("text-body", None) * token("leading-prose", None);
+fn reply_lists_and_numbered_markers_use_the_paragraph_line_at_every_size() {
     for size in ["standard", "large", "largest"] {
-        let rt = window_with("Two things:\n\n- the cart\n- the tax", 1280.0, size);
-        near(words(&rt, "the cart").rect[3], want, &format!("a list item's line at {size}"));
+        let rt = window_with("Words.\n\n- Outer item\n  - Nested item\n\n5. Numbered item\n\n> - Quoted item", 1280.0, size);
+        let want = crate::look::reading_size::line(size);
+        for item in ["Outer item", "Nested item", "Numbered item", "Quoted item"] {
+            near(words(&rt, item).rect[3], want, &format!("{item}'s line at {size}"));
+        }
+        let marker = words(&rt, "5.").rect;
+        let numbered = words(&rt, "Numbered item").rect;
+        near(marker[1], numbered[1], "the numbered marker starts on its item's line");
+        near(marker[3], want, "the numbered marker uses the larger line");
     }
 }
 
@@ -393,11 +360,17 @@ mod reply_table_layout_tests;
 #[path = "reply_line_layout_tests.rs"]
 mod reply_line_layout_tests;
 
+#[path = "reply_stays_through_a_panel_tests.rs"]
+mod reply_stays_through_a_panel_tests;
+
 #[path = "reply_block_gap_tests.rs"]
 mod reply_block_gap_tests;
 
 #[path = "reply_heading_list_tests.rs"]
 mod reply_heading_list_tests;
+
+#[path = "client_reply_look_tests.rs"]
+mod client_reply_look_tests;
 
 #[path = "reply_width_curve_tests.rs"]
 mod reply_width_curve_tests;
@@ -413,13 +386,13 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
     // Electron's own example, run on so that it is wider than the bubble beside a link at the widest column too.
     const NAME: &str = "asks_a_side_question_in_a_freshly_briefed_acp_session_without_appending_to_the_parent_and_keeps_its_own_route_through_every_carry_on_the_conversation_takes";
     let _fonts = rune::text::with_families("Figtree", "Geist Mono");
-    // Plain words, and words beside a link (drawn as pieces, each of which must wrap the same way).
+    // Plain words, and words beside a link.
     let plain = format!("Bug. {NAME}");
     let linked = format!("Bug in https://github.com/acme/shop/pull/12 again. {NAME}");
     // A link whose own label is the long word. Electron's case has no long link, but its CSS breaks one too:
     // `.lc-bubble` sets `overflow-wrap: anywhere` ("A word longer than the bubble -- a test name, a path, a link --
     // breaks inside it", shell.css:960-962 on main 3dd0bca), and `.lc-link` (:16375-16386) sets no overflow-wrap of
-    // its own, so the link inherits it. Here the link piece's own wrap_anywhere is what breaks it (round 29's B5).
+    // its own, so the link inherits it.
     let long_link = format!("Bug in [{NAME}](https://ci.example.com/runs/4412) again.");
     for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
         for (width, message) in [
@@ -445,23 +418,22 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
             rt.frame(0.0);
             rt.frame(0.016);
             let column = item(&rt, 0).rect;
-            // The innermost drawn text holding the long word: the bubble itself for plain words, its piece beside a link.
+            // The innermost drawn text holding the long word: the bubble's own words.
             let drawn = rt
                 .elements()
                 .into_iter()
-                .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
+                .filter(|e| !e.exiting && !e.path.contains("#link-") && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
                 .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
                 .unwrap_or_else(|| panic!("no {message:?} drawn"));
             if message == &long_link {
-                // The long word is the link's own label, so the piece measured is the link the person can press.
-                assert!(drawn.key.as_deref().is_some_and(|k| k.ends_with("user-link")), "{smoothing:?} at {width}: the long word is not drawn as the link ({:?})", drawn.key);
-                assert_eq!(drawn.text.as_deref(), Some(NAME), "{smoothing:?} at {width}: the link's label is not the long word");
+                // The long word is the link's own label, so the words measured hold the link the person can press.
+                assert!(rt.find("https://ci.example.com/runs/4412").is_some(), "{smoothing:?} at {width}: the long word is not a link");
+                assert_eq!(drawn.text.as_deref(), Some(format!("Bug in {NAME} (ci.example.com) again.").as_str()), "{smoothing:?} at {width}: the link's label is not the long word");
             }
             let bubble = drawn.rect;
-            // The bubble's own words carry its padding (16 a side, 12 above and below); a piece beside a link has none.
-            let (pad_x, pad_y) = if drawn.text.as_deref() == Some(message.as_str()) { (32.0, 24.0) } else { (0.0, 0.0) };
-            let said = locust_core::workspace_settings::ask_sizes("standard").said;
-            let style = type_::said(said);
+            // The bubble's own words carry its padding: 16 a side, 12 above and below.
+            let (pad_x, pad_y) = (32.0, 24.0);
+            let style = type_::prose("standard");
             let word = rune::text::advance(NAME, style);
             let ceiling = column[2] * BUBBLE_MAX;
             let at = format!("{smoothing:?} at {width}, {message:?}");
@@ -472,7 +444,7 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
             assert!(bubble[0] >= column[0] - 0.5, "{at}: the bubble runs past the column's left edge");
             // The word broke inside it: no line holds more than the words' width, so the words take at least as many
             // lines as their whole advance needs at that width. A word that ran off the edge would take fewer.
-            let line = style.size * type_::LEADING;
+            let line = style.line_px();
             let all = rune::text::advance(drawn.text.as_deref().unwrap_or_default(), style);
             let lines = (all / (bubble[2] - pad_x)).ceil();
             assert!(lines >= 2.0, "{at}: the words must need two lines or more");

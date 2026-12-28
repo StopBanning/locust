@@ -208,6 +208,34 @@ pub fn remove_copies(copies: &[PathBuf]) {
     }
 }
 
+/// Electron main/index.ts:1274–1278 and claude-skills.ts:220–222: the
+/// profile owner clears what crashed runs left. Our scratch names include
+/// the creating process id (fresh above); a live or uncertain creator may
+/// be a local fallback owner, so only an ESRCH proves it gone. Do not
+/// follow a scratch-root link or delete an unrecognised entry.
+#[cfg(unix)]
+pub(crate) fn sweep_abandoned_copies(profile: &Path) {
+    for scratch in [profile.join("claude-skills"), profile.join("run-skills")] {
+        if !std::fs::symlink_metadata(&scratch).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&scratch) else { continue };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
+            let name = entry.file_name();
+            let Some((pid, nanos)) = name.to_str().and_then(|name| name.split_once('-')) else { continue };
+            let Ok(pid) = pid.parse::<i32>() else { continue };
+            if pid <= 0 || nanos.parse::<u128>().is_err() { continue; }
+            // Signal zero asks only whether this process id exists. EPERM
+            // and every other uncertain answer keep the copy.
+            if unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
 /// Where a run's skills come from.
 #[derive(Debug, Clone, Default)]
 pub struct Sources {

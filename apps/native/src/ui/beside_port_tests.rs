@@ -89,7 +89,7 @@ fn with_sable(state: &str) -> State {
     s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_sable", "Sable")];
     s.conversations.insert("tm_wren".into(), Conversation { conversation_id: Some("mission_wren".into()), turns: vec![] });
     s.recent.push(ConversationRow { id: "mission_sable".into(), title: "Count from 1 to 150.".into(), teammate: "Sable".into(), started_by: "native".into(), state: state.into(), updated: "2026-09-27T10:00:01.000Z".into() });
-    s.beside = Some(BesideState { mission_id: "mission_sable".into(), title: "Count from 1 to 150.".into(), owner_name: Some("Sable".into()), prompt: String::new(), reply_lines: vec!["1\n2\n3".into()] });
+    s.beside = Some(BesideState { mission_id: "mission_sable".into(), title: "Count from 1 to 150.".into(), owner_name: Some("Sable".into()), items: vec![ledger::Item::Assistant { item_id: "m".into(), text: "1\n2\n3".into(), r#final: true }], ..Default::default() });
     s
 }
 

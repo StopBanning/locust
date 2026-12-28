@@ -1,0 +1,30 @@
+param(
+    [string]$Root = ".",
+    [string]$Output = "./report.json"
+)
+# Build a local inventory.
+function Get-Inventory {
+    param([string]$Path)
+    if (!(Test-Path -LiteralPath $Path)) {
+        throw "Missing folder: $Path"
+    }
+    Get-ChildItem -LiteralPath $Path -File |
+        Where-Object { $_.Extension -in '.txt', '.md' } |
+        ForEach-Object {
+            [PSCustomObject]@{
+                Name = $_.Name
+                Size = $_.Length
+                Modified = $_.LastWriteTime
+            }
+        }
+}
+try {
+    $rows = @(Get-Inventory -Path $Root)
+    $rows | ConvertTo-Json -Depth 3 |
+        Set-Content -LiteralPath $Output
+    Write-Host "Saved $($rows.Count) rows"
+}
+catch {
+    Write-Warning $_.Exception.Message
+    exit 1
+}

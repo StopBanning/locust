@@ -260,6 +260,10 @@ pub trait Locust: Send + Sync {
     fn routine_last_step(&self, _routine_id: &str) -> Option<String> {
         None
     }
+    /// Durable receipt reads can fail separately from a known absence.
+    fn routine_last_step_checked(&self, routine_id: &str) -> Result<Option<String>, String> {
+        Ok(self.routine_last_step(routine_id))
+    }
     /// How a waiting read_reply sleeps between looks.
     fn pause(&self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
@@ -1517,8 +1521,10 @@ impl<L: Locust> Tools<L> {
         if let Some(failed) = routine["lastFailed"].as_str() {
             return ToolResult::refused(format!("The run ended with its check still failing: {failed}"));
         }
-        let Some(last) = self.locust.routine_last_step(id) else {
-            return ToolResult::refused("The run ended, and Locust has no answer from it to give.");
+        let last = match self.locust.routine_last_step_checked(id) {
+            Ok(Some(last)) => last,
+            Ok(None) => return ToolResult::refused("The run ended, and Locust has no answer from it to give."),
+            Err(_) => return ToolResult::refused("The run ended, but its last step receipt could not be read."),
         };
         let newest = self.locust.newest(&last).unwrap_or(last);
         let Some(turn) = self.locust.read(&newest) else {

@@ -135,6 +135,7 @@ impl Server {
             return Err("The browser window's lock must be its own file.".into());
         }
         lock.try_lock().map_err(|_| "Another Locust window already offers this browser.".to_owned())?;
+        let lock = crate::shared_write::Locked::new(lock);
         lock.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|_| "The browser window's lock could not be made private.".to_owned())?;
         match std::fs::symlink_metadata(&socket) {

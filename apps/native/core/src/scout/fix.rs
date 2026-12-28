@@ -258,6 +258,7 @@ pub struct ScoutFixes {
     deps: Arc<dyn ScoutFixDeps>,
     scheduler: Arc<dyn ScoutScheduler>,
     state: Mutex<FixEngineState>,
+    copy_actions: Mutex<()>,
 }
 
 impl ScoutFixes {
@@ -273,6 +274,7 @@ impl ScoutFixes {
             deps,
             scheduler,
             state: Mutex::new(FixEngineState::new()),
+            copy_actions: Mutex::new(()),
         })
     }
 
@@ -561,6 +563,7 @@ impl ScoutFixes {
     /// Into the person's folder, beside their own edits; refused, file by file, where they changed
     /// the same files since.
     pub fn apply(&self, fix_id: &str) -> FixApplyResult {
+        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
         if !is_fix_id(fix_id) {
             return FixApplyResult::Gone;
         }
@@ -582,7 +585,32 @@ impl ScoutFixes {
         }
     }
 
+    pub(super) fn check_folder(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        self.deps.copies().checked_source(fix_id,folder).map(drop)
+    }
+
+    pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        let _copy=match self.copy_actions.try_lock() {
+            Ok(guard)=>guard,
+            // A dead worker does not own a live copy lease. The current
+            // call still checks its exact source and pre-change hashes.
+            Err(std::sync::TryLockError::Poisoned(error))=>{
+                let guard=error.into_inner();self.copy_actions.clear_poison();guard
+            }
+            Err(std::sync::TryLockError::WouldBlock)=>return Err("Scout is already working on a fix. Try again.".into()),
+        };
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        let copies=self.deps.copies();
+        Ok(match copies.keep_in(fix_id,folder)?{
+            BringIn::Brought(files)=>{let _=copies.discard(fix_id);FixApplyResult::Brought(files)},
+            BringIn::YourChanges(files)=>FixApplyResult::YourChanges(files),
+            BringIn::Nothing=>FixApplyResult::Nothing,
+        })
+    }
+
     pub fn discard(&self, fix_id: &str) {
+        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
         if is_fix_id(fix_id) {
             let _ = self.deps.copies().discard(fix_id);
         }

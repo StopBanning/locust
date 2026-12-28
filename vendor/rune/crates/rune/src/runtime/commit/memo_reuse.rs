@@ -300,6 +300,7 @@ fn same_handlers(
         on_spellcheck_languages,
         modal,
         on_press,
+        on_press_outside,
         on_double_press,
         on_secondary_press,
         on_hover,
@@ -325,6 +326,10 @@ fn same_handlers(
         on_scroll_offset,
         selection_copy,
         on_selection_change,
+        find,
+        on_found,
+        find_skip,
+        mark_text,
         cursor,
         press_scale,
         #[cfg(debug_assertions)]
@@ -347,6 +352,7 @@ fn same_handlers(
         }
         && opt_rc_eq(&a.on_spellcheck_languages, on_spellcheck_languages)
         && opt_rc_eq(&a.on_press, on_press)
+        && opt_rc_eq(&a.on_press_outside, on_press_outside)
         && opt_rc_eq(&a.on_double_press, on_double_press)
         && opt_rc_eq(&a.on_secondary_press, on_secondary_press)
         && opt_rc_eq(&a.on_hover, on_hover)
@@ -380,6 +386,10 @@ fn same_handlers(
         && opt_rc_eq(&a.on_scroll_offset, on_scroll_offset)
         && opt_rc_eq(&a.selection_copy, selection_copy)
         && opt_rc_eq(&a.on_selection_change, on_selection_change)
+        && opt_rc_eq(&a.find, find)
+        && opt_rc_eq(&a.on_found, on_found)
+        && a.find_skip == *find_skip
+        && a.mark_text == *mark_text
         && a.cursor == *cursor
         && a.press_scale == *press_scale
 }
@@ -589,6 +599,8 @@ pub(super) fn try_reuse_memo(
     let root_taffy = old_slice[0].taffy;
 
     if moved {
+        #[cfg(any(test,feature="frame-profile"))]
+        if built.prefix_child {crate::memo::note_prefix_move(flat.len);}
         for k in 0..flat.len {
             let new_idx = new_start + k;
             let slot = &mut ctx.old_nodes[flat.start + k];

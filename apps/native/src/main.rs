@@ -58,6 +58,8 @@ mod update_banner;
 mod quit_to_install;
 #[path = "ui/failure_offers.rs"]
 mod failure_offers;
+#[path = "ui/rerun_note.rs"]
+mod rerun_note;
 #[cfg(target_os = "macos")]
 mod browser_mac;
 #[path = "ui/browser_panel.rs"]
@@ -95,12 +97,12 @@ mod restored_folders_card;
 mod claude_cloud_panel;
 #[path = "ui/cloud_tasks.rs"]
 mod cloud_tasks;
-#[cfg(test)]
 #[path = "ui/cloud_hours.rs"]
 mod cloud_hours;
-#[cfg(test)]
 #[path = "ui/cloud_setup.rs"]
 mod cloud_setup;
+#[path = "ui/cloud_window.rs"]
+mod cloud_window;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]
@@ -263,6 +265,8 @@ mod prompt_rail;
 mod jump_to_bottom;
 #[path = "ui/time_marker.rs"]
 mod time_marker;
+#[path = "ui/auto_names.rs"]
+mod auto_names;
 #[path = "ui/conversation_list.rs"]
 mod conversation_list;
 #[path = "ui/view_memo.rs"]
@@ -316,6 +320,8 @@ mod draw_cache;
 mod turn_undo;
 #[path = "ui/header_menu.rs"]
 mod header_menu;
+#[path = "ui/row_notices.rs"]
+mod row_notices;
 #[path = "ui/review_action.rs"]
 mod review_action;
 #[path = "ui/what_locust_can_stop_ui.rs"]
@@ -344,6 +350,10 @@ mod claude_app_card;
 mod link_open;
 #[path = "ui/folder_line_pick.rs"]
 mod folder_line_pick;
+#[path = "ui/named_project_send.rs"]
+mod named_project_send;
+#[path = "ui/reply_figure.rs"]
+mod reply_figure;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/file_view_page.rs"]
@@ -404,6 +414,20 @@ mod compare_chart;
 mod trash_section;
 #[path = "ui/phone_section.rs"]
 mod phone_section;
+#[path = "ui/desk_reads.rs"]
+mod desk_reads;
+#[path = "ui/desk_folder_switch.rs"]
+mod desk_folder_switch;
+#[path = "ui/desk_conversations.rs"]
+mod desk_conversations;
+#[path = "ui/desk_team_ui.rs"]
+mod desk_team_ui;
+#[path = "ui/desk_team_actions.rs"]
+mod desk_team_actions;
+#[path = "ui/desk_local_extras.rs"]
+mod desk_local_extras;
+#[path = "ui/desk_routines.rs"]
+mod desk_routines;
 #[path = "ui/your_account_section.rs"]
 mod your_account_section;
 #[path = "ui/side_chat.rs"]
@@ -440,6 +464,14 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LEDGER_TARGET: &str = "@ledger";
+
+/// Who a message typed on Home goes to: nobody (App.tsx:740 `addressedTeammate`, "a plain conversation -- the same thing
+/// the home screen sends"). It runs on the agent the box shows, and `native::nobody` is what its turn is sent as.
+fn nobody() -> &'static Teammate {
+    static NOBODY: std::sync::LazyLock<Teammate> =
+        std::sync::LazyLock::new(|| Teammate { id: LEDGER_TARGET.into(), name: String::new(), ..native::nobody(None, None) });
+    &NOBODY
+}
 const CARRY_TARGET: &str = "@carry-models";
 
 mod ledger_warming;
@@ -500,9 +532,7 @@ fn active_matches(s: &State, teammate_id: &str, conversation_id: Option<&str>) -
             && (conversation_id.is_none()
                 || pane.conversation.conversation_id.as_deref() == conversation_id)
     } else {
-        s.teammates
-            .get(s.selected)
-            .is_some_and(|t| t.id == teammate_id)
+        s.teammates.get(s.selected).map_or(LEDGER_TARGET, |t| t.id.as_str()) == teammate_id
             && (conversation_id.is_none()
                 || s.conversations
                     .get(teammate_id)
@@ -524,6 +554,7 @@ fn begin_ledger(
     tx.settle();
     // App.tsx: a run built from the saved record is `restored`; one this window is waiting on is live.
     s.ledger_restored = after_tip.is_none();
+    s.opened_live_owner = None;
     let Some(dir) = ledger_dir() else {
         s.status = "Locust's data folder could not be found.".into();
         s.status_tone = StatusTone::Red;
@@ -531,6 +562,7 @@ fn begin_ledger(
     };
     people_panel::refresh_memories(s);
     s.ledger_job.cancel();
+    s.ledger_disk_job.cancel();
     if s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) != Some(id.as_str()) {
         s.earlier_turn_budgets.clear();
         s.calls = call_words::ThreadCalls::default();
@@ -562,10 +594,7 @@ fn begin_ledger(
                     // Kept as its reader left it: drawn at once. Changed since, or its reader lost to a poll in flight
                     // when it was left: the thread stays on screen and the first poll reads what changed.
                     let worker = match kept.worker.take() {
-                        Some(worker) => {
-                            reread = worker.changed_on_disk();
-                            worker
-                        }
+                        Some(worker) => worker,
                         None => {
                             reread = true;
                             native::session_for(dir.clone(), id.clone(), folder.as_deref())
@@ -582,11 +611,22 @@ fn begin_ledger(
             }
         }
     };
-    worker = bench_replay(worker, &id);
+    worker = bench_replay(worker, &id).with_history_projection();
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
+    // The parked reader's step index is for its exact receipt. Filtering
+    // CarryOn after a send can change those items; never reuse it then.
+    s.ledger_history = worker.history_projection().filter(|_| items == snapshot.items)
+        .map(|history| ((items.as_ptr() as usize, items.len()), history));
     let loading = items.is_empty() || reread;
+    // App.tsx:7580–7616 shows an already read run immediately. A finished
+    // parked Session needs only the first ordinary disk probe, not a stat
+    // of every turn on this press or a new history read when unchanged.
+    let parked_idle = reopened && !loading && !snapshot.running && after_tip.is_none();
+    if parked_idle {
+        s.ledger_disk_check_at = 0.0;
+    }
     // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
     let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
     s.ledger = Some(LedgerPane {
@@ -600,7 +640,7 @@ fn begin_ledger(
         dir,
         snapshot,
         cold_tip,
-        due: 0.0,
+        due: if parked_idle { f64::INFINITY } else { 0.0 },
         loading,
         after_tip,
         after_tip_deadline: None,
@@ -637,6 +677,7 @@ const PARKED_LEDGERS: usize = ledger_warming::COUNT;
 
 /// Keep the shown conversation for a quick return (State::parked_ledgers). One with nothing read yet is dropped.
 fn park_ledger(s: &mut State) {
+    s.ledger_history = None;
     let Some(pane) = s.ledger.take() else {
         return;
     };
@@ -735,6 +776,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
             switch_recent_draft(s, previous_key);
             s.diff_notes.switch(conversation_draft_key(s));
             tx.scroll_to_bottom("messages");
+            runtime_commands_ui::wake_model_retry_mount(s, tx);
             return;
         }
     }
@@ -743,6 +785,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
+    runtime_commands_ui::wake_model_retry_mount(s, tx);
 }
 
 #[cfg(test)]
@@ -768,13 +811,79 @@ fn label_wall_seconds(now: f64) -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// The startup owner is unresolved, or its selected kind has not yet
+/// landed in this window. Neither condition authorizes a local Send or a
+/// door fallback chosen by an uninitialised Kind.
+pub(crate) fn startup_engine_waiting(s: &State) -> bool {
+    locust_core::engine_api::awaiting_owner()
+        || (locust_core::engine_api::startup_join_expected() && s.engine.is_none())
+}
+
+pub(crate) fn startup_running_unknown(s: &State) -> bool {
+    locust_core::engine_api::startup_join_expected() && drawn_engine_presentation(s).is_none()
+}
+
+// Only these optional answers may be used to draw the engine's state.
+// A missing answer cannot drive an ending or authorize an action.
+fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+    if s.engine_presentation_poll {
+        return s.engine_presentation_known.then(|| s.engine_presentation.as_ref().expect("known presentation").clone());
+    }
+    let answer = locust_core::engine_api::api().presentation_snapshot();
+    s.engine_presentation_known = answer.is_some();
+    if let Some(known) = &answer {
+        if let Some(failures) = &known.ledger_failures {
+            s.ledger_failures.clone_from(failures);
+        }
+        s.engine_presentation = Some(known.clone());
+    }
+    answer
+}
+
+/// The engine answered before and does not now. Its next answer is a recovery, unlike the first one after launch, which
+/// finds the list and the open conversation already being read.
+fn engine_was_lost(s: &State) -> bool {
+    s.engine_presentation.is_some() && !s.engine_presentation_known
+}
+
+fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+    if s.engine_presentation_poll {
+        s.engine_presentation.clone()
+    } else if locust_core::engine_api::shared() {
+        // Do not draw a newer generation before the same poll has applied it
+        // to the cards, ledger and Board.
+        s.engine_presentation.clone()
+    } else {
+        // The local owner also needs just one copy per data pass. A newly
+        // constructed fixture can read its short memory register before setup.
+        s.engine_presentation.clone().or_else(|| locust_core::engine_api::api().presentation_snapshot())
+    }
+}
+
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let owner_waiting = startup_engine_waiting(s);
+    let lost = engine_was_lost(s);
+    let engine = read_engine_presentation(s);
+    if lost && engine.is_some() && s.engine == Some(Kind::Native) {
+        // A terminal ledger may have landed while the engine's answer was
+        // unknown. Re-read once on recovery, even without another ledger write.
+        if let Some(pane) = s.ledger.as_mut() { pane.due = now; }
+    }
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
+                if cloud_window::tracks_receipts(s) {
+                    let markers: Vec<_> = worker.window_send_ids().map(str::to_owned).collect();
+                    changed |= cloud_window::reconcile_uncertain(s, &markers);
+                }
                 // The ledger terminal event precedes native checkpoint/memory persistence.
-                if s.engine == Some(Kind::Native) && locust_core::engine_api::api().owns(worker.anchor()) {
+                let was_live = s.ledger.as_ref().is_some_and(|pane|
+                    pane.conversation.conversation_id.as_deref() == Some(worker.anchor()) && pane.snapshot.running);
+                let held_live = engine.as_ref().map_or_else(
+                    || was_live || s.engine_presentation.as_ref().is_some_and(|last| last.owns(worker.anchor()) || last.owns(&snapshot.tip)),
+                    |known| known.owns(worker.anchor()) || known.owns(&snapshot.tip));
+                if (s.engine == Some(Kind::Native) || owner_waiting) && held_live {
                     snapshot.running = true;
                     if !snapshot.tip.is_empty() {
                         snapshot.turn_edits.insert(snapshot.tip.clone(), None);
@@ -806,6 +915,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     // Bound after_tip waiting to 30 s, then show "No new reply yet" and unlock Send.
                     let mut timed_out = false;
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_some_and(|d| now >= d)
+                        && (!owner_waiting && (s.engine != Some(Kind::Native) || engine.is_some()))
                     {
                         pane.after_tip = None;
                         pane.after_tip_deadline = None;
@@ -852,6 +962,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         tx.settle();
                     }
                     pane.items = snapshot.items.clone();
+                    s.ledger_history = worker.history_projection()
+                        .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
                     s.changes.invalidate_history_turns();
                     s.carry_offer = carry_offer_for(s, &snapshot);
                     let pane = s.ledger.as_mut().expect("the pane being updated");
@@ -968,23 +1080,32 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let checks: HashMap<String, String> = locust_core::engine_api::api()
-        .running_checks()
-        .into_iter()
-        .collect();
-    let check_just_finished = s.ledger.as_ref().is_some_and(|pane| {
-        !pane.snapshot.tip.is_empty()
-            && s.running_checks.contains_key(&pane.snapshot.tip)
-            && !checks.contains_key(&pane.snapshot.tip)
-    });
-    if s.running_checks != checks {
-        s.running_checks = checks;
-        changed = true;
+    let mut check_just_finished = false;
+    if let Some(answer) = &engine {
+        let checks: HashMap<String, String> = answer.checks.iter().cloned().collect();
+        check_just_finished = s.ledger.as_ref().is_some_and(|pane| {
+            !pane.snapshot.tip.is_empty()
+                && s.running_checks.contains_key(&pane.snapshot.tip)
+                && !checks.contains_key(&pane.snapshot.tip)
+        });
+        if s.running_checks != checks {
+            s.running_checks = checks;
+            changed = true;
+        }
     }
 
     if !s.sending.is_pending()
         && let Some(pane) = s.ledger.as_mut()
     {
+        // An answer can land just after a take. Use the pending observation
+        // first so a new cadence request cannot overwrite it.
+        let disk_pending = s.ledger_disk_job.is_pending();
+        if !disk_pending
+            && let Some(probe) = s.ledger_disk_job.take()
+            && pane.worker.as_ref().is_some_and(|worker| worker.holds_disk_probe(&probe))
+        {
+            pane.due = pane.due.min(now);
+        }
         if check_just_finished {
             pane.due = now;
         }
@@ -998,7 +1119,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 .conversation
                 .conversation_id
                 .as_deref()
-                .is_some_and(|id| locust_core::engine_api::api().owns(id));
+                .is_some_and(|id| engine.as_ref().or(s.engine_presentation.as_ref()).is_some_and(|answer| answer.owns(id)));
         if engine_owns && pane.due == f64::INFINITY {
             pane.due = now;
         }
@@ -1013,6 +1134,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if pollable {
             if now >= pane.due {
                 if let Some(mut worker) = pane.worker.take() {
+                    // Any old stamp receipt is for the Session's previous
+                    // read, not the one about to begin.
+                    s.ledger_disk_job.cancel();
                     pane.due = f64::INFINITY;
                     // Whether the tip started cold is read once per tip: its first record says.
                     let known = pane.cold_tip.clone();
@@ -1037,18 +1161,25 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else if pane.worker.is_some() {
                 tx.wake_after(Duration::from_secs_f64((pane.due - now).max(0.0)));
             }
-        } else if now >= s.ledger_disk_check_at
+        } else if !disk_pending && now >= s.ledger_disk_check_at
             && let Some(worker) = pane.worker.as_ref()
         {
             // A finished conversation is read again when its record changes on disk, as Electron's ledger reader
             // re-reads a watched file: a relayed turn that started and ended between two polls, or a relay note
-            // written after the last run let go, would otherwise never reach the open thread (CI 6 Dec 2026,
-            // relay_stops_at_hop_cap: the pane still showed only the first share). A stat of its files, once a second.
+            // written after the last run let go, would otherwise never reach the open thread.
+            // Keep the existing one-second cadence, with the real Session and
+            // its last known snapshot still on the pane. A metadata-only
+            // request wakes only on change; the ordinary reader then polls.
             s.ledger_disk_check_at = now + 1.0;
-            if worker.changed_on_disk() {
-                pane.due = now;
-                tx.wake_after(Duration::ZERO);
-            }
+            #[cfg(test)]
+            let read = s.ledger_disk_test.take();
+            s.ledger_disk_job.request_opt(worker.disk_probe(), move |probe| {
+                #[cfg(test)]
+                let changed = read.map_or_else(|| probe.changed_on_disk(), |read| read(&probe));
+                #[cfg(not(test))]
+                let changed = probe.changed_on_disk();
+                changed.then_some(probe)
+            });
         }
     }
     changed
@@ -1060,18 +1191,37 @@ fn door_roster() -> Result<Vec<Teammate>, String> {
     Engine::local().and_then(|engine| engine.teammates())
 }
 
-fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
-    let chosen = native::choose(
-        native::forced(),
-        door_roster,
-        native::load_roster,
-    )?;
-    if chosen.0 == Kind::Native {
-        join_engine(true);
-        open_door();
-        open_phone();
+/// App.tsx:3915–3938 lands the roster and its profile together. The worker
+/// owns the disk read for the native roster, its looks, and its saved instructions.
+fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, Vec<Teammate>, Option<serde_json::Value>), String> {
+    let store = store.or_else(native::store);
+    let mut profile = None;
+    let mut read_native = || {
+        let Some(store) = &store else { return native::load_roster() };
+        let raw = people::team(store)?;
+        let roster = native::parse_roster(&raw.to_string())?;
+        profile = Some(raw);
+        Ok(roster)
+    };
+    let choose = held.is_none();
+    let (kind, roster) = match held {
+        Some(Kind::Native) => read_native().map(|team| (Kind::Native, team)),
+        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
+        None => native::choose(native::forced(), door_roster, read_native),
+    }?;
+    if choose {
+        if kind == Kind::Native {
+            join_engine(true);
+            open_door();
+            open_phone();
+        } else {
+            locust_core::engine_api::choose_local_after_join();
+        }
     }
-    Ok(chosen)
+    if kind == Kind::Door {
+        profile = store.as_ref().and_then(|store| people::team(store).ok());
+    }
+    Ok((kind, roster, profile))
 }
 
 /// Plan E3: this process joins the one engine, starting it when none answers, so a turn begun in the window, Quick Ask,
@@ -1079,33 +1229,55 @@ fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
 /// A headless run (`--bench-headless` replays and snapshots) never joins or starts one: it runs no turns, and an engine
 /// it started outlived it (`--engine`, orphaned to launchd), one per capture, 29 Nov. With no engine it has nothing to
 /// end, however the run stops (`exit` skips drops, and rune's own errors exit inside the vendored crate).
+/// Resolve the sole owner's selection. The worker speaks to the real host;
+/// tests supply a held answer at this same selection boundary. A definite
+/// failure publishes Local before any fallback startup work is started.
+fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    match answer {
+        Ok(engine) => {
+            if window { engine.watch_conversation_starts(); }
+            locust_core::engine_api::install(engine)
+        }
+        Err(why) => {
+            locust_core::engine_api::choose_local_after_join();
+            Err(why)
+        }
+    }
+}
+
+/// The selection gate is also used with a stand-in transport in mounted
+/// tests. A pending declaration must not skip the actual join.
+fn join_engine_with(window: bool, headless: bool,
+    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    use locust_core::engine_api as owner;
+    if headless || owner::joined_shared()
+        || (owner::startup_join_expected() && !owner::awaiting_owner())
+    {
+        return Ok(());
+    }
+    finish_engine_join(window, answer())
+}
+
 #[cfg(not(test))]
 /// `window`: the window alone joins the engine's feed of admitted starts; Quick Ask (`--quick`) joins for its turns only.
 pub(crate) fn join_engine(window: bool) {
-    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || locust_core::engine_api::shared() {
-        return;
-    }
-    let (Some(store), Ok(exe)) = (native::store(), std::env::current_exe()) else { return };
-    match locust_core::engine_process::join_or_start(store.root(), &exe) {
-        Ok(engine) => {
-            if window {
-                engine.watch_conversation_starts();
-            }
-            let _ = locust_core::engine_api::install(engine);
-        }
-        Err(why) => {
-            eprintln!("{why} Turns run in this process instead.");
-            if window {
-                let _ = std::thread::Builder::new().name("chat-local-startup".into())
-                    .spawn(|| locust_core::engine_api::api().chat_startup());
-            }
+    let headless = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
+        (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
+        _ => Err("Locust's engine could not be reached.".into()),
+    });
+    if let Err(why) = joined {
+        eprintln!("{why} Turns run in this process instead.");
+        if window && !locust_core::engine_api::shared() {
+            let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                .spawn(|| locust_core::engine_api::api().chat_startup());
         }
     }
 }
 
 /// Tests keep the engine in their own process, with its fakes.
 #[cfg(test)]
-pub(crate) fn join_engine(_window: bool) {}
+pub(crate) fn join_engine(_window: bool) { locust_core::engine_api::choose_local_after_join(); }
 
 fn load_team(s: &mut State) {
     load_team_for(s, None);
@@ -1118,12 +1290,44 @@ fn load_team_for(s: &mut State, held_engine: Option<Kind>) {
     s.load_error = None;
     s.status = "Loading teammates…".into();
     s.status_tone = StatusTone::Muted;
-    s.team.request(held_engine, |kind| match kind {
-        Some(Kind::Native) => native::load_roster().map(|team| (Kind::Native, team)),
-        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
-        None => choose_engine(),
+    #[cfg(test)]
+    let hold = s.team_read_hold.take();
+    s.team.request((held_engine, s.data.clone()), move |(kind, store)| {
+        let answer = read_team(kind, store);
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(); }
+        answer
     });
     refresh_recent(s);
+}
+
+fn poll_team(s: &mut State) -> bool {
+    if let Some(result) = s.team.take() {
+        startup_mark!("team");
+        match result {
+            Ok((kind, team, profile)) => {
+                let changed_engine = s.engine != Some(kind);
+                s.engine = Some(kind);
+                // An unreadable profile is not an empty roster's instructions.
+                // Keep the previous raw answer; never reread the files on this poll.
+                apply_team_inner(s, team, profile, false);
+                // `read_team` joined the shared engine before this answer, so who is running can now be asked.
+                if kind == Kind::Native {
+                    compare_view::recover_after_join(s);
+                }
+                // The first list was asked before the engine was known; native reads its own folder too.
+                if changed_engine && !list_read_holds(s) {
+                    refresh_recent(s);
+                }
+            }
+            Err(error) => {
+                s.status = error.clone();
+                s.status_tone = StatusTone::Red;
+                s.load_error = Some(error);
+            }
+        }
+        true
+    } else { false }
 }
 
 fn setup(s: &mut State, waker: Waker) {
@@ -1132,6 +1336,8 @@ fn setup(s: &mut State, waker: Waker) {
     locust_core::engine_api::on_change(waker.clone());
     #[cfg(any(test, target_os = "macos"))]
     let tray_waker = waker.clone();
+    // The cloud computer: the switch read and the waker kept; nothing built before the first frame.
+    cloud_window::setup(s, waker.clone());
     setup_presentation(s, waker, true);
     #[cfg(any(test, target_os = "macos"))]
     menu_bar::window::setup(s, tray_waker);
@@ -1141,6 +1347,15 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    attention_watch::set_waker(s, waker.clone());
+    #[cfg(target_os = "macos")]
+    notify::set_waker(waker.clone());
+    home_panel::set_away_waker(s, waker.clone());
+    remote_control_card::set_waker(s, waker.clone());
+    remote_mcp_card::set_waker(s, waker.clone());
+    backup_section::set_waker(s, waker.clone());
+    settings_panel::set_io_waker(s, waker.clone());
+    update_banner::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
         crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
@@ -1169,30 +1384,54 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.live_faces.job.set_waker(waker.clone());
     compare_view::set_file_work_waker(s, waker.clone());
     s.sending.set_waker(waker.clone());
+    named_project_send::set_waker(s,waker.clone());
     s.send_waker = Some(waker.clone());
+    locust_core::antigravity_usage::set_late_usage_waker(waker.clone());
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
+    s.auto_names.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
     s.model_job.set_waker(waker.clone());
     s.picker_usage_job.set_waker(waker.clone());
     s.settings_panel.agents_job.set_waker(waker.clone());
+    s.settings_panel.door_job.set_waker(waker.clone());
+    s.claude_app_job.set_waker(waker.clone());
     s.own_models.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
     s.setup_card_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
+    s.own_commands.set_settings_commands_waker(waker.clone());
+    s.settings_panel.set_update_waker(waker.clone());
+    s.agent_accounts.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
     s.runtime_commands.compact_choice_job.set_waker(waker.clone());
     s.settings_panel.agents_recheck.set_waker(waker.clone());
+    s.agents_install.set_waker(waker.clone());
+    s.agent_setup_notes.set_waker(waker.clone());
+    s.agents_install_job.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
+    s.steering.set_waker(waker.clone());
+    s.quit_guard.close_read.set_waker(waker.clone());
+    s.exchange_stop_job.set_waker(waker.clone());
+    s.conversation_delete.set_waker(waker.clone());
+    s.restore_apply.set_waker(waker.clone());
+    header_menu::set_folder_open_waker(s, waker.clone());
+    save_record::set_waker(s, waker.clone());
     s.handoff_job.set_waker(waker.clone());
+    s.handoff_preview_clock.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
+    step_pictures::set_waker(s, waker.clone());
+    s.folder_empty_read.job.set_waker(waker.clone());
+    pdf_pages_ui::set_waker(s, waker.clone());
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
+    s.ledger_disk_job.set_waker(waker.clone());
+    s.beside_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     usage_panel::set_waker(s, waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
@@ -1201,11 +1440,17 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.pet_picks.remove_job.set_waker(waker.clone());
     *s.pet_faces.waker.borrow_mut() = Some(waker.clone());
     s.people_panel.month_job.set_waker(waker.clone());
+    s.people_panel.lesson_job.set_waker(waker.clone());
+    s.people_panel.skill_job.set_waker(waker.clone());
+    s.routines.shelf_job.set_waker(waker.clone());
+    s.routines.write_job.set_waker(waker.clone());
+    s.tune_ledger.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
+    your_account_section::setup(s, waker.clone());
     s.rooms.change_job.set_waker(waker.clone());
     s.rooms.action_job.set_waker(waker);
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !s.demo && s.session_places.is_none() {
@@ -1267,7 +1512,12 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         });
     }
     startup_mark!("startup_folder");
+    if startup && !s.demo && !SCENE_RUN.load(std::sync::atomic::Ordering::Relaxed) {
+        compare_view::recover_once_joined(s);
+    }
     if startup && !cfg!(test) && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        // App.tsx:2350,2980: a window opens with nobody picked and no conversation on screen, which is Home.
+        home_panel::show_home(s);
         home_panel::begin_startup_boot(s, std::env::args().any(|arg| arg == "--background"));
     }
     // No secrets stored in native yet → keeps_key false → note stays down. Never reads the keychain.
@@ -1312,7 +1562,11 @@ fn selected_conversation(s: &State) -> Option<(&Teammate, &Conversation)> {
     if let Some(pane) = &s.ledger {
         return Some((&pane.header, &pane.conversation));
     }
-    let teammate = s.teammates.get(s.selected)?;
+    let Some(teammate) = s.teammates.get(s.selected) else {
+        // A message sent from Home, on its way: nobody's, until its conversation has a name and opens as a ledger.
+        let flight = s.flight.as_ref().filter(|f| f.teammate_id == LEDGER_TARGET)?;
+        return Some((flight.header.as_ref()?, s.conversations.get(LEDGER_TARGET)?));
+    };
     Some((teammate, s.conversations.get(&teammate.id)?))
 }
 
@@ -1377,9 +1631,13 @@ fn composer_target(s: &State) -> Option<ComposerTarget<'_>> {
         Some(ComposerTarget { teammate, conversation: Some(conversation), ledger: s.ledger.as_ref(), page })
     } else {
         // Electron draws the box on every workroom screen, picked teammate or not (App.tsx:10838 `screen ===
-        // 'workroom'`; addressedTeammate, App.tsx:740, may be undefined). usize::MAX is "no one picked", which
-        // opening an unowned conversation leaves behind: Home must still have its box, on the fallback route.
-        let teammate = s.teammates.get(s.selected).or_else(|| s.teammates.first())?;
+        // 'workroom'`). Going Home lets go of whoever was picked (App.tsx onHome), so its message is nobody's: it needs
+        // no team at all, and never goes to whoever happens to be first in one. Nor does the box of a window with
+        // nobody picked, which a conversation nobody owns leaves behind: its words are not the first teammate's draft.
+        let teammate = match page {
+            pages::Page::Home => nobody(),
+            _ => s.teammates.get(s.selected).unwrap_or_else(|| nobody()),
+        };
         Some(ComposerTarget { teammate, conversation: None, ledger: None, page })
     }
 }
@@ -1428,6 +1686,8 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if startup_engine_waiting(s) { return false; }
+    if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() || named_project_send::switching(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
             && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
@@ -1460,7 +1720,7 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
+    !startup_engine_waiting(s) && !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -1509,6 +1769,29 @@ fn send(s: &mut State, tx: &mut Tx) {
 }
 
 fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraft>) {
+    if startup_engine_waiting(s) {
+        s.scout.pending_send_card_id = None;
+        if let Some(original) = original {
+            s.draft.replace_text(original.words);
+            s.attached = original.files;
+        }
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
+    // Every entry including starters and acknowledged queue sends must pass
+    // the same dispatch boundary. No older/local engine receives a cloud send.
+    let cloud = match cloud_window::admission(s) {
+        Ok(cloud) => cloud,
+        Err(why) => {
+            s.scout.pending_send_card_id = None;
+            if let Some(original) = original {
+                s.draft.replace_text(original.words);
+                s.attached = original.files;
+            }
+            s.composer_note = Some(why);
+            return;
+        }
+    };
     if !can_send(s) {
         s.scout.pending_send_card_id = None;
         return;
@@ -1541,11 +1824,24 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let from_page = page != pages::Page::Conversation;
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
     let edit = target.ledger.and_then(|_| edit_message::for_send(s));
+    if cloud.is_some() && edit.is_some() {
+        s.scout.pending_send_card_id = None;
+        if let Some(original) = original {
+            s.draft.replace_text(original.words);
+            s.attached = original.files;
+        }
+        s.composer_note = Some("Not sent: An earlier message cannot be edited on your cloud computer yet.".into());
+        return;
+    }
     let picked_mode = target.picked_mode(s).map(str::to_owned);
     let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
     let fresh_model = target.fresh_account_default(runtime);
+    if from_page && teammate_id == LEDGER_TARGET {
+        // Named by its agent, as Recent names a conversation nobody owns (`recent_header`).
+        header.name = engine::runtime_name(runtime).into();
+    }
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
@@ -1560,14 +1856,23 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         // saved route, which is not the unaddressed route shown by Home.
         model: model.to_owned(), effort: None, runtime: None, account: None,
     }));
+    if from_page && teammate_id == LEDGER_TARGET && let Some(pick) = &pick {
+        // Nobody has no saved route to read while it starts: the chip goes on naming the model this went to.
+        if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); }
+        if let Some(account) = &pick.account { header.account = account.clone(); }
+    }
     if from_page {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
         s.ledger = None;
+        s.ledger_history = None;
         s.edit.editing = None;
         s.picks.remove(&teammate_id);
         s.conversations.insert(teammate_id.clone(), Conversation::default());
         s.composer_mode = picked_mode.clone();
+        if teammate_id == LEDGER_TARGET {
+            s.selected = usize::MAX;
+        }
     }
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
@@ -1585,8 +1890,14 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         || (words.clone(), None), |draft| (draft.words, Some(draft.files)),
     );
     let consumes_files = files.is_some();
+    // The files a person picked for these words: the box's own, or the queued row's that is going now.
+    let picked_files = if consumes_files { s.attached.clone() }
+        else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
+    let named_project = named_project_send::take_move(s);
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
-    let message = terminal_panel::carry(s, words);
+    send_away::set_named_project(s,named_project.clone());
+    send_away::set_cloud(s, cloud.clone());
+    let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
     s.own_turn = None;
@@ -1599,10 +1910,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         message: Some(message.clone()),
     });
 
-    let window_send_id = (conversation_id.is_none() && s.engine == Some(Kind::Native)).then(|| {
-        format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
-    });
-    s.window_send_id = window_send_id.clone();
+    let window_send_id = send_away::phase_id(s).map(str::to_owned);
+    s.window_send_id = if (conversation_id.is_none() || cloud.is_some()) && s.engine == Some(Kind::Native) { window_send_id.clone() } else { None };
 
     // An idle ledger result must not clear a new send. Reopen after acceptance.
     if s.ledger.is_some() {
@@ -1617,6 +1926,12 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
 
     s.model_menu = None;
     let native_job = (s.engine == Some(Kind::Native)).then(|| flight_teammate(s, &teammate_id));
+    // Only the presented flight header follows the named folder. The
+    // actual engine job reaches it through its explicit Origin.folder,
+    // not by rewriting the selected teammate's saved route.
+    if let Some(moved)=&named_project && let Some(header)=s.flight.as_mut().and_then(|f|f.header.as_mut()) {
+        header.folder=Some(moved.to.to_string_lossy().into_owned());
+    }
     let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
@@ -1629,22 +1944,36 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     s.stop_when_named = None;
     s.edit.receipt = Arc::default();
     let receipt = s.edit.receipt.clone();
+    let cloud_queue = s.queue_in_flight.as_ref().is_some_and(|row| row.cloud_runtime.is_some());
+    let cloud_after = s.queue_in_flight.as_ref().and_then(|row| row.cloud_after.clone());
+    let named_wake=s.send_waker.clone();
     #[cfg(test)]
     let test_send = s.test_send.clone();
+    #[cfg(test)]
+    let test_admission = s.cloud_computer.test_admission.clone();
     s.sending.request(
         (teammate_id, conversation_id, message, pick, native_job),
         move |(id, conversation, message, pick, native_job)| {
             #[cfg(test)]
-            if let Some(send) = test_send {
-                return send(conversation, message);
+            if cloud.is_none() && let Some(send) = test_send {
+                return if let Some(moved)=&named_project {
+                    moved.run(named_wake.as_ref(),||send(conversation,message))
+                } else {send(conversation,message)};
             }
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
             let runtime = pick.as_ref().and_then(|p| p.runtime.clone());
-            let account = pick.as_ref().and_then(|p| p.account.clone());
+            let account = if cloud.is_some() { Some(None) } else { pick.as_ref().and_then(|p| p.account.clone()) };
             if let Some(teammate) = native_job {
                 let teammate = teammate
                     .ok_or_else(|| "That teammate is no longer in the team.".to_string())?;
+                // The window's own name for nobody is not an owner to record.
+                let teammate = if teammate.id == LEDGER_TARGET {
+                    let Teammate { runtime, model, account, folder, .. } = teammate;
+                    Teammate { account, folder, ..native::nobody(runtime, model) }
+                } else {
+                    teammate
+                };
                 // Files first, so the teammate starts on the folder as it was (0.502). All of them or none; a refusal
                 // is still an edit, and the note above the new turn says nothing was put back (0.512).
                 if let Some((folder, turns)) = &put_back {
@@ -1654,15 +1983,14 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                     })?;
                     *invariants::lock(&receipt) = Some(edit_message::note_of(&answer));
                 }
-                return locust_core::engine_api::api().send(
-                    native::Send {
+                let job = native::Send {
                         teammate,
                         conversation,
                         prompt: message,
                         model: model.map(str::to_owned),
                         effort: effort.map(str::to_owned),
-                    },
-                    native::Origin {
+                    };
+                let origin = native::Origin {
                         // A direct send from this window, not a host, relay or routine origin.
                         as_runtime_command: true,
                         reference_ids: Some(references),
@@ -1673,9 +2001,22 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         mode,
                         left_out_by_you,
                         rewind,
+                        folder: cloud.as_ref().map(|c| c.folder()).or_else(||named_project.as_ref().map(|m|m.to.clone())),
+                        named_project_from: named_project.as_ref().map(|m|m.from.clone()),
+                        cloud_queue, cloud_after, picked_files,
                         ..Default::default()
-                    },
-                );
+                    };
+                if let Some(cloud) = cloud {
+                    #[cfg(test)]
+                    if let Some(send) = test_admission {
+                        return send(job, origin).map_err(|e| cloud.report(e));
+                    }
+                    return locust_core::engine_api::api().cloud_send(job, origin)
+                        .map_err(|e| cloud.report(e));
+                }
+                return if let Some(moved)=&named_project {
+                    moved.run(named_wake.as_ref(),||locust_core::engine_api::api().send(job,origin))
+                } else {locust_core::engine_api::api().send(job,origin)};
             }
             let engine = Engine::local()?;
             match conversation {
@@ -1695,10 +2036,23 @@ fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Op
     })?;
     let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
         .and_then(|m| locust_core::agent_accounts::account_from_route(&m.resolved_route_id));
-    let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
-        .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
-    let ready = locust_core::carry_on::installed_runtimes();
-    carry_offer_route(s, from, spent_account, chosen.as_ref(), &ready)
+    // App.tsx:6543–6568: use the held discovery and saved plan, never discover or read the roster on a ledger paint.
+    let ready: Vec<String> = s.settings_panel.agents.as_deref().unwrap_or(&[]).iter()
+        .filter(|found| locust_core::agents::connected(found)
+            && locust_core::route_at_start::is_mission_runtime(&found.id)
+            && (found.id != "antigravity" || found.through_cli))
+        .map(|found| found.id.clone()).collect();
+    carry_offer_route(s, from, spent_account, s.settings_panel.plan_runs_out.as_ref(), &ready)
+}
+
+/// Discovery, the added accounts and limit reads can land after the finished ledger. The same card then gets its
+/// new offer; do not wait for a second ledger read or offer a route based on an older answer.
+fn refresh_carry_offer(s: &mut State) -> bool {
+    let Some(pane) = s.ledger.as_ref().filter(|pane| !pane.loading) else { return false };
+    let offer = carry_offer_for(s, &pane.snapshot);
+    if offer == s.carry_offer { return false }
+    s.carry_offer = offer;
+    true
 }
 
 /// App.tsx `carryOnReady` and `carryOnOffer`: an agent at its own limit is no one to hand work to, and another signed-in
@@ -1771,7 +2125,7 @@ fn native_thread_models(s: &State) -> Option<String> {
         return None;
     }
     let teammate = composer_target(s)?.teammate;
-    let runtime = teammate.runtime.as_deref()?;
+    let runtime = teammate.runtime.as_deref().unwrap_or_else(|| default_composer_runtime(s));
     if s.models.contains_key(&teammate.id) {
         return None;
     }
@@ -1803,11 +2157,20 @@ fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, 
     true
 }
 
+/// The teammate whose own agent the models list starts with. None lists every agent here alike: for nobody, and for a
+/// teammate with no agent yet, which has none of its own to list first.
+fn models_start_with(s: &State, id: &str) -> Option<String> {
+    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none());
+    (!unset && id != LEDGER_TARGET && id != CARRY_TARGET).then(|| id.to_owned())
+}
+
 fn request_models(s: &mut State, id: String) {
     // On the native engine the list is this computer's own (models.rs), in the door's words, read off the UI thread.
     let native_list = s.engine == Some(Kind::Native);
+    runtime_commands_ui::model_retry_superseded(s);
+    let own = models_start_with(s, &id);
     s.model_job.request(id, move |id| {
-        let teammate = if id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
+        let teammate = own.as_deref();
         let result = if native_list {
             // The teammate's own agent first (its saved model and level), then every other agent installed here, as
             // Electron's RoutePicker lists them: a model of another agent moves this reply there.
@@ -1830,17 +2193,16 @@ fn request_models(s: &mut State, id: String) {
 /// Native: the turn this window may stop, from the process's own registry. It survives leaving the view and
 /// reopening the turn from Recent, because ownership is the registry and not `own_turn` (cleared on every view change).
 fn native_stop_key(s: &State) -> Option<String> {
-    if s.engine != Some(Kind::Native) {
-        return None;
-    }
+    if startup_engine_waiting(s) { return None; }
+    if s.engine != Some(Kind::Native) { return None; }
+    let known = drawn_engine_presentation(s)?;
     match &s.ledger {
-        Some(p) if p.snapshot.running => locust_core::engine_api::api().owned_key(
-            Some(&p.snapshot.tip),
-            p.conversation.conversation_id.as_deref(),
-        ),
+        Some(p) if p.snapshot.running => [Some(p.snapshot.tip.as_str()), p.conversation.conversation_id.as_deref()]
+            .into_iter().flatten().find(|id| !id.is_empty() && known.owns(id)).map(str::to_owned),
         Some(_) => None,
         None => selected_conversation(s)
-            .and_then(|(_, c)| locust_core::engine_api::api().owned_key(None, c.conversation_id.as_deref())),
+            .and_then(|(_, c)| c.conversation_id.as_deref())
+            .filter(|id| known.owns(id)).map(str::to_owned),
     }
 }
 
@@ -1885,26 +2247,38 @@ fn can_stop(s: &State) -> bool {
 const STOP_ELSEWHERE: &str = "This turn runs in another Locust process (Quick Ask or --ask), and only that one can stop it.";
 
 fn stop(s: &mut State) {
+    if startup_engine_waiting(s) {
+        s.status = locust_core::engine_api::OWNER_UNKNOWN.into();
+        s.status_tone = StatusTone::Amber;
+        s.composer_note = Some(s.status.clone());
+        return;
+    }
     if stop_press_ui::remembered(s) {
         return;
     }
-    if !can_stop(s) || s.stopping.is_pending() {
+    if !can_stop(s) || s.stopping.is_pending() || s.stopping_receipt_pending {
         return;
     }
     send_away::stop_pressed_again(s);
     let stop_turn = send_away::turn_to_stop(s);
-    // A stop seen in this window: its receipt says "You stopped this run".
-    s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
+    // Attribute this press to its own admitted mission, never the conversation
+    // anchor (which survives many sends) or a provisional start.
+    if let Some(turn) = &stop_turn { s.stopped_by_you.insert(turn.clone()); }
+    s.stopping_person_turn = stop_turn.clone();
     if let Some(key) = native_stop_key(s) {
         s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
+        s.stopping_receipt_pending = true;
         s.stopping.request(key, |id| {
-            let result = locust_core::engine_api::api().stop(&id);
+            // The painted key is only an offer. The existing Stop road
+            // makes a fresh ownership check and addresses that exact run.
+            let result = stop_press_ui::stop_by_id(true, &id);
             (id, result)
         });
         return;
     }
     if let Some(own) = &s.own_turn {
         s.stopping_turn = stop_turn.or_else(|| Some(own.conversation.clone()));
+        s.stopping_receipt_pending = true;
         s.stopping.request(own.conversation.clone(), |id| {
             let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
@@ -1917,6 +2291,10 @@ fn carry(s: &mut State, id: String, runtime: String, model: String) {
 }
 
 fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, account: Option<String>) {
+    if startup_engine_waiting(s) {
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     if s.flight.is_some() || s.sending.is_pending() {
         return;
     }
@@ -1974,6 +2352,15 @@ fn list_read_holds(s: &State) -> bool {
             || native::store().and_then(|store| store.ledger_dir().ok()).is_some_and(|dir| dir.is_dir()))
 }
 
+type OwnerNames = (HashMap<String, String>, HashMap<String, String>);
+
+fn recent_owner_answer(store: Option<&store::Store>, last: OwnerNames) -> (OwnerNames, bool) {
+    match store.and_then(|store| people::presentation_owners(store).ok()) {
+        Some(owners) => (owners, true),
+        None => (last, false),
+    }
+}
+
 fn refresh_recent(s: &mut State) {
     if s.demo {
         return;
@@ -1984,7 +2371,12 @@ fn refresh_recent(s: &mut State) {
     let on_native = s.engine == Some(Kind::Native);
     s.recents.cancel();
     // The window's first list is the newest screenful, and the whole list is read right behind it (ledger_warming.rs).
-    s.recents.request_staged(on_native, |on_native, first| {
+    // A refused profile read is not a known empty owner map. Capture the
+    // last landed IDs and names with the request, just like the list itself.
+    let last_owners = s.mission_owners.clone();
+    let last_names = s.recent.iter().filter(|row| last_owners.contains_key(&row.id) && !row.teammate.is_empty())
+        .map(|row| (row.id.clone(), row.teammate.clone())).collect::<HashMap<_, _>>();
+    s.recents.request_staged((on_native, last_owners, last_names), |(on_native, last_owners, last_names), first| {
         // Electron's folder (read-only) and native's own, merged newest first; native rows are marked.
         let listed = if first { native::list_first(on_native) } else { native::list_recent(native::MAX_LISTED_MISSIONS, on_native) };
         if let Some(listed) = listed {
@@ -1993,8 +2385,8 @@ fn refresh_recent(s: &mut State) {
                 locust_core::diagnostic_log::this_session().check_read(store.root(), listed.summaries.iter().map(|m| m.mission_id.as_str()));
             }
             // The teammate each conversation belongs to, by name, as Electron's list shows it; the agent when unknown.
-            let owners = native::store().map(|store| locust_core::people::owner_names(&store)).unwrap_or_default();
             let store_opt = native::store();
+            let ((mission_owners, owners), owner_read) = recent_owner_answer(store_opt.as_ref(), (last_owners, last_names));
             let workroom_messages = store_opt
                 .as_ref()
                 .map(|st| {
@@ -2003,16 +2395,6 @@ fn refresh_recent(s: &mut State) {
                         .messages
                         .into_iter()
                         .map(|m| (m.message_id.clone(), m))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mission_owners = store_opt
-                .as_ref()
-                .and_then(|st| locust_core::people::team(st).ok())
-                .and_then(|t| t["missionOwners"].as_object().cloned())
-                .map(|obj| {
-                    obj.into_iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2045,7 +2427,7 @@ fn refresh_recent(s: &mut State) {
                     updated: m.updated.clone(),
                 })
                 .collect();
-            return Ok(RecentBatch {
+            return Ok((RecentBatch {
                 rows,
                 summaries: listed
                     .summaries
@@ -2058,22 +2440,22 @@ fn refresh_recent(s: &mut State) {
                 local: true,
                 total: listed.total,
                 damage: listed.damage,
-            });
+            }, owner_read));
         }
         if on_native {
             return Err("Local conversations could not be read.".to_string());
         }
         // An unreadable local folder falls back to MCP and its visibility rules.
-        Ok(RecentBatch {
+        Ok((RecentBatch {
             rows: Engine::local()?.conversations()?,
             summaries: HashMap::new(),
             workroom_messages: HashMap::new(),
-            mission_owners: HashMap::new(),
+            mission_owners: last_owners,
             relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
             local: false,
             total: None,
             damage: native::ListDamage::default(),
-        })
+        }, false))
     });
 }
 
@@ -2083,9 +2465,6 @@ fn detach(s: &mut State) {
     side_chat::close(s);
     s.selection_ask = None;
     s.left_out_by_you.clear();
-    s.exchange_stopping = false;
-    s.find_show_earlier = false;
-    s.find_pieces.clear();
     send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
@@ -2093,6 +2472,7 @@ fn detach(s: &mut State) {
     s.waiting.cancel();
     s.opening.cancel();
     s.ledger_job.cancel();
+    s.ledger_disk_job.cancel();
     // A dispatched send is unknown until the host answers. Only untracked, never-dispatched text can come back now.
     let flight = s.flight.take();
     if !awaiting_host && let Some(message) = flight.and_then(|f| f.message) {
@@ -2121,6 +2501,8 @@ fn tracking_error(s: &mut State, teammate_id: &str, message: &str) {
 fn target_index(s: &mut State, teammate_id: &str) -> Option<usize> {
     match s.teammates.iter().position(|t| t.id == teammate_id) {
         Some(index) => Some(index),
+        // A conversation started on Home is nobody's, and has nobody to have left the team.
+        None if teammate_id == LEDGER_TARGET && s.ledger.is_none() => Some(usize::MAX),
         None => {
             // Fix: removal cancels all local tracking, including landed stale results.
             tracking_error(
@@ -2201,6 +2583,9 @@ fn read_saved_home_setup(team: &serde_json::Value) -> Option<(TurnPick, String)>
 
 fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     s.saved_home_setup = read_saved_home_setup(&team);
+    s.settings_panel.plan_runs_out =
+        locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]);
+    refresh_carry_offer(s);
     let mut map = HashMap::new();
     for entry in team["teammates"].as_array().into_iter().flatten() {
         if let Some(id) = entry["teammateId"].as_str() {
@@ -2215,19 +2600,20 @@ fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     }
     s.teammate_connectors = map;
     // Keep template starters and custom role titles ready before the Team screen opens.
+    s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
     s.people_panel.team = team;
 }
 
 fn apply_team(s: &mut State, team: Vec<Teammate>) {
-    apply_team_inner(s, team, None);
+    apply_team_inner(s, team, None, true);
 }
 
 /// A worker has already read the roster used for the reply; do not read it again on the window thread.
 fn apply_team_loaded(s: &mut State, team: Vec<Teammate>, loaded: serde_json::Value) {
-    apply_team_inner(s, team, Some(loaded));
+    apply_team_inner(s, team, Some(loaded), false);
 }
 
-fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>) {
+fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>, read_if_missing: bool) {
     let selected = s.teammates.get(s.selected).map(|t| t.id.clone());
     for old in &s.teammates {
         let same_runtime = team
@@ -2246,7 +2632,7 @@ fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_jso
     if let Some(loaded) = loaded {
         s.looks = native::parse_looks(&loaded.to_string());
         take_team_connectors(s, loaded);
-    } else {
+    } else if read_if_missing {
         sync_teammate_connectors(s);
         s.looks = native::load_looks();
     }
@@ -2304,6 +2690,7 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 }
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
+    s.pending_open_owner = None;
     let previous_draft = conversation_draft_key(s);
     crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2314,9 +2701,13 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     }
     if let Some(summary) = s.ledger_summaries.get(&row.id).cloned() {
         // status.ts:1077–1099, App.tsx:7631–7637: the shown run's owner is fresher than
-        // the saved owner map. Capture it before detaching the observer for the old view.
-        let owner = recent_run_owner(s, &row.id).map(str::to_owned)
-            .or_else(|| s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, &row.id)));
+        // the renderer's already held missionOwnersRef. Capture it before detaching
+        // the observer, but never make a new blocking profile read on the press.
+        let live_owner = recent_run_owner(s, &row.id).map(str::to_owned);
+        let opened_live_owner = live_owner.as_ref().map(|owner| (row.id.clone(), owner.clone()));
+        let owner = live_owner.or_else(|| sidebar::known_owner(s, &row.id).map(str::to_owned));
+        let owner_unknown = owner.is_none() && !s.mission_owners_known && s.data.is_some();
+        let pending_owner = owner_unknown.then(|| (row.id.clone(), !s.recents.is_pending()));
         let header = recent_header(s, &summary, owner.as_deref());
         detach_keeping_reader(s);
         s.own_turn = None;
@@ -2330,6 +2721,8 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         // An unowned conversation must not leave the previous teammate selected.
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
+        s.pending_open_owner = pending_owner;
+        s.opened_live_owner = opened_live_owner;
         switch_recent_draft(s, previous_draft);
         return;
     }
@@ -2381,6 +2774,48 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     }
 }
 
+/// An unknown owner is not the same as a known unowned conversation.
+fn recent_owner_waiting(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Conversation)
+        && s.pending_open_owner.as_ref().is_some_and(|(id, _)| {
+            s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) == Some(id.as_str())
+        })
+}
+
+/// The ordinary history answer gives the owner to an open whose first frame
+/// was made before that profile arrived. No second reader and no navigation.
+fn land_pending_open_owner(s: &mut State) {
+    if !s.mission_owners_known { return; }
+    let Some((id, _)) = s.pending_open_owner.take() else { return };
+    let Some(pane) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id.as_deref() == Some(id.as_str())) else { return };
+    let owner = recent_run_owner(s, &id).or_else(|| sidebar::known_owner(s, &id));
+    let Some(index) = owner.and_then(|owner| s.teammates.iter().position(|mate| mate.id == owner)) else { return };
+    let old = &pane.header;
+    let mut owner = s.teammates[index].clone();
+    owner.runtime = old.runtime.clone().or(owner.runtime);
+    owner.model = old.model.clone().or(owner.model);
+    owner.busy = old.busy;
+    let folder_changed = old.folder != owner.folder;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header = owner.clone();
+    s.selected = index;
+    if let Some(flight) = s.flight.as_mut().filter(|flight|
+        flight.conversation_id.as_deref() == Some(id.as_str()) && flight.teammate_id == LEDGER_TARGET)
+    {
+        flight.teammate_id = owner.id.clone();
+        flight.header = Some(owner.clone());
+    }
+    if folder_changed {
+        // The old Session was opened without this owner's folder. Keep the
+        // drawn words until its correct workspace reader answers.
+        s.ledger_job.cancel();
+        s.ledger_disk_job.cancel();
+        pane.worker = Some(bench_replay(native::session_for(pane.dir.clone(), id.clone(), owner.folder.as_deref()), &id).with_history_projection());
+        pane.due = 0.0;
+        pane.loading = true;
+    }
+}
+
 fn switch_recent_draft(s: &mut State, previous: Option<String>) {
     let next = conversation_draft_key(s);
     switch_draft_box(s, previous, next);
@@ -2412,12 +2847,26 @@ fn fresh_conversation(s: &mut State) {
         s.status = "Ready".into();
         s.status_tone = StatusTone::Muted;
     }
+    // With nobody picked and nothing on screen, the workroom is Home (App.tsx:10018-10078).
+    let goes_home = s.teammates.get(s.selected).is_none() && pages::is(s, pages::Page::Conversation);
+    if goes_home { pages::show_without_draft(s, pages::Page::Home); }
+    // Once, from the conversation left to the box now on screen: again, and Home's own words go under that conversation.
     switch_recent_draft(s, previous);
+    if goes_home { home_panel::show_home(s); }
     s.tagged.clear();
     s.handed_file_refusal = None;
 }
 
+#[path = "ui/workroom_zoom.rs"]
+mod workroom_zoom;
+
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if workroom_zoom::key(s,event,tx) { return true; }
+    // main.tsx:101–103 renders ElsewhereApp in place of App. The covered
+    // computer does not receive the workroom's process-wide shortcuts.
+    if s.elsewhere_cover.covered {
+        return false;
+    }
     if s.window_fallback.failed() {
         return false;
     }
@@ -2433,7 +2882,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if issue_list::key(s, event) {
         return true;
     }
-    if file_view_page::escape(s, event) || page_points_ui::key(s, event) {
+    if file_view_page::escape(s, event) || page_points_ui::key(s, event, tx.key_repeat()) {
         return true;
     }
     if thread_view::mode_menu_digit(s, event) {
@@ -2455,6 +2904,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.key == Key::Escape {
         if voice_panel::cancel(s) { return true; }
+        // SelectionAsk.tsx:67–70: Escape puts away an offer, not the
+        // person's drafted words or the conversation behind it.
+        if s.selection_ask.take().is_some() {
+            s.selection_ask_rect = None;
+            return true;
+        }
         // The box's pickers float above everything else, so Escape puts them away first (Big Brother's side-by-side
         // drive, 29 Nov: the model picker stayed open over Home after Escape; Electron's closes).
         if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || compare_view::compare_menu_open(s) {
@@ -2462,8 +2917,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.rail_open.is_some() {
-            s.rail_open = None;
-            s.rail_pinned = false;
+            rail::close(s);
             return true;
         }
         if crate::pages::is(s, crate::pages::Page::Changes) {
@@ -2530,7 +2984,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.find_open {
-            close_find(s);
+            hide_find_with_focus(s, tx);
             return true;
         }
         if s.org_menu_id.is_some() {
@@ -2549,6 +3003,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if !s.sidebar_query.text.is_empty() {
             s.sidebar_query.clear();
+            return true;
+        }
+        // CommitChanges.tsx:88–90 closes the open Commit form, unless an
+        // actual commit operation is in flight.
+        if s.commit.open && crate::pages::is(s, crate::pages::Page::Conversation) && s.commit.working.is_none() {
+            s.commit.open = false;
             return true;
         }
         if s.side_chat.is_some() {
@@ -2590,22 +3050,30 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    if s.find_open && event.key == Key::Enter {
-        s.find_pieces = find_pieces_now(s);
-        refresh_find_hits(s);
-        s.find_index = thread_find::step_hit(s.find_index, s.find_hits.len(), event.mods.shift);
+    // ThreadFind.tsx:165-168: Enter in the bar's own field; anywhere else it is that place's Enter.
+    if s.find_open && s.find_query.focused && event.key == Key::Enter {
+        step_find(s, event.mods.shift, tx);
         return true;
     }
     if prompt_rail::handle_key(s, event, tx) {
         return true;
     }
-    if question_card::handle_key(s, event) {
+    if question_card::handle_key(s, event, tx) {
         return true;
     }
     if decision_card::handle_key(s, event, tx) {
         return true;
     }
-    if !event.mods.shift && !event.mods.alt && (event.is_command('q') || event.is_command('w')) {
+    #[cfg(target_os = "macos")]
+    if event.mods.ctrl && !event.mods.shift && !event.mods.alt && event.is_command('f') {
+        tx.toggle_full_screen();
+        return true;
+    }
+    if !event.mods.shift && !event.mods.alt && event.is_command('w') {
+        quit_guard_dialog::request_window_close(s, tx);
+        return true;
+    }
+    if !event.mods.shift && !event.mods.alt && event.is_command('q') {
         quit_guard_dialog::request_close(s, tx);
         return true;
     }
@@ -2617,7 +3085,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(id) = selected_conversation(s).map(|(t, _)| t.id.clone()) else { return };
         s.mode_menu = false;
         s.reference_menu = false;
-        s.plus_menu = false;
+        thread_view::close_plus(s);
         if s.model_menu.as_ref() != Some(&id) {
             live_handoff::model_chip_pressed(s, id);
         }
@@ -2634,6 +3102,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
+            if s.model_menu.is_some() {
+                // RoutePicker.tsx:421–430: a model request goes back to the
+                // search even when the picker was open for Effort.
+                tx.focus_key("model-search");
+            }
         }
         return true;
     }
@@ -2645,6 +3118,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
+            if s.model_menu.is_some() {
+                // RoutePicker.tsx:421–430 looks for a range first, falling
+                // back to its search when the selected model has no effort.
+                s.model_query.focused = true;
+                tx.focus_key("effort-scale");
+            }
         }
         return true;
     }
@@ -2652,8 +3131,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if event.is_command('f') {
-        // Seed find pieces from the open conversation's visible text.
-        s.find_pieces = find_pieces_now(s);
+        if !s.find_open {
+            s.find_return_path = tx.focused_path().map(str::to_owned);
+        }
         open_find(s);
         return true;
     }
@@ -2730,28 +3210,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     false
-}
-
-fn find_pieces_now(s: &State) -> Vec<String> {
-    if !s.find_pieces.is_empty() && (s.find_show_earlier || s.demo) {
-        return s.find_pieces.clone();
-    }
-    let mut pieces = Vec::new();
-    if let Some((_, conversation)) = selected_conversation(s) {
-        for (who, body) in &conversation.turns {
-            pieces.push(format!("{who}: {body}"));
-        }
-    }
-    if let Some(pane) = &s.ledger {
-        for item in &pane.items {
-            match item {
-                ledger::Item::User(text) => pieces.push(text.clone()),
-                ledger::Item::Assistant { text, .. } => pieces.push(text.clone()),
-                _ => {}
-            }
-        }
-    }
-    pieces
 }
 
 // Locust supplies UTC ISO timestamps. Fractional seconds are irrelevant here.
@@ -2901,6 +3359,18 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
 /// A pressed notification opens its conversation (main/attention.ts). Its row may not be in the list yet: the list is
 /// read again and the open waits for it, for up to ten seconds.
 fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
+    if let Some(id) = &clicked {
+        #[cfg(any(test, target_os = "macos"))]
+        menu_bar::window::bring_forward(s);
+        // A notification without a conversation only brings the window forward.
+        if id.is_empty() { return true; }
+    }
+    open_notification_target(s, tx, clicked)
+}
+
+// A Dock reopen owns its own show/focus receipt. Share just the choice and
+// the ledger read; a notification's focus action must not consume that receipt.
+fn open_notification_target(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
     if let Some(id) = clicked {
         s.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(10)));
         refresh_recent(s);
@@ -2927,23 +3397,54 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 
 fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
     // The list shows the moment it is read; its newest records warm behind it (ledger_warming.rs).
-    let landed = match s.recents.take() {
-        Some(Ok(batch)) => Some(Ok(ledger_warming::stage(s, batch))),
+    let landed = match s.recents.take_answer() {
+        Some(Ok((mut batch, owner_read))) => {
+            if owner_read {
+                s.mission_owners_known = true;
+            } else {
+                // A read that was outstanding while an owner was assigned
+                // must not put back the old snapshot it started with.
+                batch.mission_owners = s.mission_owners.clone();
+                if !s.mission_owners_known {
+                    for (id, owner) in s.people_panel.team["missionOwners"].as_object().into_iter().flatten() {
+                        if let Some(owner) = owner.as_str() {
+                            batch.mission_owners.entry(id.clone()).or_insert_with(|| owner.to_owned());
+                        }
+                    }
+                }
+                for row in &mut batch.rows {
+                    if let Some(name) = batch.mission_owners.get(&row.id)
+                        .and_then(|id| s.teammates.iter().find(|t| &t.id == id)).map(|t| &t.name)
+                    { row.teammate = name.clone(); }
+                }
+            }
+            Some(Ok(ledger_warming::stage(s, batch)))
+        }
         Some(Err(words)) => Some(Err(words)),
         None => None,
     };
     let warmed = ledger_warming::take(s);
     if let Some(result) = landed {
+        if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
         // The core's first read of the data folder has reached the window (`--startup-times`' first poll).
         startup_mark!(startup_times::FIRST_POLL);
         match result {
-            Ok(batch) => {
+            Ok(mut batch) => {
+                if (s.engine == Some(Kind::Native) || startup_engine_waiting(s)) && !s.engine_presentation_known {
+                    for row in &mut batch.rows {
+                        if s.recent.iter().any(|old| old.id == row.id && old.state == "running") {
+                            row.state = "running".into();
+                        }
+                    }
+                }
                 home_panel::record_finishes(s, &batch.rows);
                 teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
                 s.recent = batch.rows;
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
                 s.ledger_summaries = batch.summaries.into();
+                cloud_window::reconcile_uncertain_read(s);
+                s.agent_setup_notes.history = s.agent_setup_notes.history.wrapping_add(1);
                 let model_runs: Vec<_> = s.ledger_summaries.values()
                     .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
                     .collect();
@@ -2957,6 +3458,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                     }
                 }
                 s.mission_owners = batch.mission_owners;
+                land_pending_open_owner(s);
                 s.relay_hop_cap = batch.relay_hop_cap;
                 s.ledger_available = batch.local;
                 s.recent_total = batch.total;
@@ -2980,7 +3482,17 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         }
         return true;
     }
-    warmed
+    // If no already-asked history result exists, this explicit open asks
+    // the existing list reader once. A failed read is never an automatic retry.
+    if !s.recents.is_pending() && recent_owner_waiting(s)
+        && s.pending_open_owner.as_ref().is_some_and(|(_, ask)| *ask)
+    {
+        if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
+        refresh_recent(s);
+    }
+    // Parked finished panes serve a later press, not the view. Home and
+    // Missions can use a newly held live line, so retain that redraw.
+    warmed && s.parked_ledgers.iter().any(|pane|pane.snapshot.running)
 }
 
 #[cfg(test)]
@@ -2991,6 +3503,7 @@ thread_local! {
 /// Sample the visual clock on paint frames. Only real data wakes go through
 /// the conversation/engine/store poll below; the band is still a Live glyph fill.
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    workroom_zoom::sync(s,tx);
     let data = tx.poll_for_data();
     if s.window_fallback.failed() {
         return data && poll_data(s, now, tx);
@@ -3005,21 +3518,40 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if let Some(wake) = look::orb::tick(s, now) { tx.paint_after(wake); }
         if let Some(wake) = look::send_metal::tick(s, now) { tx.paint_after(wake); }
     }
+    poll_find(s, now, tx);
     let mut changed = home_panel::poll_cover(s, tx);
+    changed |= rail::poll(s, now, tx);
+    changed |= messages::poll_plan_peek(s, now, tx);
+    changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
+    thread_view::poll_plus_dip(s, now, tx);
+    changed |= row_notices::poll(s, now, tx);
     if data {
+        // Read the updated org (including Snooze and Bring back) before
+        // choosing the next expiry.
         changed |= poll_data(s, now, tx);
+        changed |= sidebar::poll_snoozes(s, now, tx);
+        changed |= scout_cards::poll_watch(s, now, tx);
     }
     changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
         return changed;
     }
+    changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
+    poll_visual_tail(s, now, stood, changed, tx)
+}
+
+// The production visual work after the non-demo data poll. The mounted
+// idle audit also exercises this exact road with synthetic fixture data,
+// without installing or calling account, cloud or ledger readers.
+fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
+    let band_moving = turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s));
     changed |= s
         .bot_stage
-        .poll(now, s.reduced_motion.get(), s.window_focused && tx.shown(), tx);
+        .poll_with_band(now, s.reduced_motion.get(), s.window_focused && tx.shown(), band_moving, tx);
     if changed
         && turn_motion_drawn(s, tx)
         && s.bot_stage.active_count() == 0
@@ -3028,7 +3560,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     {
         tx.paint_after(wake);
     }
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
+    if band_moving {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.paint_after(wake);
         }
@@ -3061,8 +3593,25 @@ fn live_word_moving(s: &State) -> bool {
 }
 
 fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let before_known = s.engine_presentation_known;
+    let before = s.engine_presentation.clone();
+    let lost = engine_was_lost(s);
+    let answer = if !s.demo { read_engine_presentation(s) } else { None };
+    let presentation_changed = before_known != s.engine_presentation_known;
+    let visible_changed = answer.as_ref().is_some_and(|answer|
+        before.as_ref().is_none_or(|before| !answer.same_presentation(before)));
+    // All consumers of this data pass see exactly the same generation. A
+    // reply arriving during it owns the next data wake, not half this frame.
+    s.engine_presentation_poll = true;
+    let changed = poll_data_in_generation(s, now, tx, lost && answer.is_some()) | presentation_changed | visible_changed;
+    s.engine_presentation_poll = false;
+    changed
+}
+
+fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back: bool) -> bool {
     #[cfg(test)]
     DATA_POLLS.with(|count| count.set(count.get() + 1));
+    let engine = read_engine_presentation(s);
     #[cfg(any(test, target_os = "macos"))]
     let tray_changed = menu_bar::window::poll(s, now, tx);
     #[cfg(not(any(test, target_os = "macos")))]
@@ -3072,8 +3621,21 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
-    s.prompt_rail.tick(std::time::Instant::now());
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed;
+    let rail_flash = prompt_rail::poll(s, now, tx);
+    let exchange_stopped = exchange_strip::poll(s);
+    let folder_opened = header_menu::poll_folder_open(s);
+    let terminal_resumed = terminal_panel::poll_resume(s, tx) | terminal_panel::poll_workers(s);
+    let deleted = sidebar::poll_deleting(s);
+    let closing = quit_guard_dialog::poll_close(s, tx);
+    let copy_removed = own_copies::poll_remove(s);
+    let folders_applied = restored_folders_card::poll_apply(s) | restored_folders_card::poll_scan(s,tx);
+    let approval_answered = approval_card::poll_replies(s);
+    let record_saved = save_record::poll(s, tx);
+    let copies_saved = handed_files::poll_copies(s, tx);
+    let text_attached = composer_wiring::poll_text_attachments(s);
+    let file_opened = reply_actions::poll_file_open(s);
+    let team_imported = people_panel::poll_team_import(s);
+    let seen = team_imported | idle_teammate::poll_folder(s) | home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached | file_opened;
     if s.demo {
         return seen;
     }
@@ -3087,23 +3649,32 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= reference_chips::poll(s);
-    changed |= agents_section::poll(s);
+    let agent_changed = agents_section::poll(s);
+    changed |= agent_changed;
     changed |= github_section::poll(s);
     changed |= skills_from_github::poll(s);
     changed |= claude_app_card::poll(s);
+    changed |= settings_panel::poll_door(s);
     changed |= link_open::poll(s);
     changed |= folder_line_pick::poll(s, tx);
-    changed |= remote_control_card::poll(s);
+    changed |= named_project_send::poll(s, tx);
+    changed |= remote_control_card::poll(s, now, tx);
     changed |= remote_mcp_card::poll(s);
-    changed |= phone_section::poll(s);
+    changed |= phone_section::poll_window(s, now, tx);
+    changed |= your_account_section::poll(s, now, tx);
     changed |= settings_panel::sync_code_font(s, tx);
-    changed |= agent_accounts_card::poll(s);
+    let account_changed = agent_accounts_card::poll(s);
+    changed |= account_changed;
     changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
+    changed |= backup_section::poll(s);
     changed |= agent_card_ui::poll(s);
-    changed |= take_limits(s);
-    changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    let limit_changed = take_limits(s) | picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    changed |= limit_changed;
+    if agent_changed || account_changed || limit_changed {
+        changed |= refresh_carry_offer(s);
+    }
     changed |= people_panel::poll(s);
     changed |= people_panel::poll_voice_preview(s, tx);
     changed |= own_models_card::poll(s);
@@ -3112,16 +3683,17 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     failed_turn_cards::note_live(s);
     changed |= own_commands_ui::poll(s, tx);
     // The Mac stays awake while a turn runs, or always when the person asked it to (powerSaveBlocker).
-    os_hosts::keep_awake(locust_core::engine_api::api().running().len(), s.settings_panel.stay_awake);
+    // Preserve the last count across loss of the engine's read connection.
+    os_hosts::keep_awake(s.engine_presentation.as_ref().map_or(0, |answer| answer.running.len()), s.settings_panel.stay_awake);
     changed |= connectors_section::poll(s);
     changed |= issue_list::poll(s);
     changed |= attention_watch::poll(s);
+    changed |= home_panel::poll_away(s);
     changed |= scout_cards::poll(s);
     changed |= background_runs::poll(s, now, tx);
-    changed |= claude_cloud_panel::poll(s, now);
+    changed |= claude_cloud_panel::poll(s, now, tx);
     changed |= tag_send::poll(s);
     changed |= next_steps::poll(s, tx);
-    changed |= rail::poll(s);
     changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
@@ -3130,20 +3702,23 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= page_card_ui::poll(s, tx);
     changed |= step_pictures::poll_changed(s, now);
     changed |= pdf_pages_ui::poll_changed(s, now);
-    changed |= changes_panel::poll(s);
-    changed |= turn_undo::poll(s);
+    changed |= changes_panel::poll(s, tx);
+    changed |= turn_undo::poll(s, now, tx);
     changed |= edit_message::poll(s);
     changed |= commit_panel::poll(s);
     changed |= pull_request_chip::poll(s, tx);
+    attention_watch::wake_finish(s, tx);
     changed |= pet_picks::poll(s);
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);
     changed |= side_chat::poll(s);
-    changed |= review_changes::poll(s, tx);
+    changed |= beside::poll(s, now, tx);
+    changed |= review_changes::poll(s, now, tx);
     changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll_kept_opening(s, tx);
     changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
+    compare_view::wake_draft_deadline(s,tx);
     changed |= compare_view::poll_kept_sources(s);
     changed |= tune_teammate::poll(s);
     changed |= setup_card::poll(s);
@@ -3166,24 +3741,40 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= sync_approvals(s);
     changed |= home_panel::sync_board_asks(s);
     // A turn started or ended outside this window's own send (the door, a carry-on): read the list again.
-    let mut live = locust_core::engine_api::api().running();
-    live.extend(locust_core::engine_api::api().waiting().into_iter().map(|card| card.mission_id));
-    live.sort();
-    live.dedup();
-    let live_changed = live != s.seen_live;
+    let live = engine.as_ref().map(|answer| {
+        let mut live = answer.running.clone();
+        live.extend(answer.waiting.iter().map(|card| card.mission_id.clone()));
+        live.sort();
+        live.dedup();
+        live
+    });
+    let live_changed = live.as_ref().is_some_and(|live| live != &s.seen_live);
     let started = locust_core::engine_api::take_conversation_starts();
     if started || live_changed {
-        s.seen_live = live;
+        if let Some(live) = live { s.seen_live = live; }
         refresh_recent(s);
-        if live_changed {
+        if live_changed || engine_is_back {
             wake_ledger_pane(s, now, tx);
             room_screen::refresh(s);
         }
         changed = true;
-    } else if s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
-        // A live run the last read was too early to know (live_list.rs): read the list again.
+    } else if engine.is_some() && s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
         refresh_recent(s);
         changed = true;
+    }
+    if let Some(answer) = &engine
+        && crate::pages::is(s, crate::pages::Page::Missions)
+    {
+        let running: std::collections::HashSet<_> = answer.running.iter().cloned().collect();
+        if s.missions.running != running { s.missions.running = running; changed = true; }
+    }
+    if engine_is_back {
+        // Recovery can have the same names but a settled ledger or new check.
+        if !started && !live_changed { refresh_recent(s); }
+        wake_ledger_pane(s, now, tx);
+        if crate::pages::is(s, crate::pages::Page::Missions) {
+            missions_screen::refresh_running(s);
+        }
     }
     let mut watched_ids: Vec<String> = s.seen_live.clone();
     if let Some(pane) = &s.ledger {
@@ -3232,20 +3823,25 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some((id, result)) = s.model_job.take() {
-        changed = true;
+        let retry = runtime_commands_ui::model_retry_answered(s, &id);
         match result {
             Ok(models) => {
-                s.models.insert(id, models);
+                changed |= s.models.replace_if_changed(id, models);
                 if s.compare.composer_mode != compare_view::CompareComposerMode::Direct && s.compare.picks.is_empty() {
                     compare_view::ensure_default_picks(s);
                     if !s.compare.picks.is_empty() {
+                        changed = true;
                         s.compare.model_menu = None;
                     }
                 }
             }
+            // App.tsx:2724–2727: a refused background catalogue read
+            // keeps the old list and the account-default route available.
+            Err(_) if retry => {}
             Err(error) => {
-                s.models.insert(id.clone(), Vec::new());
+                changed |= s.models.replace_if_changed(id.clone(), Vec::new());
                 if s.model_menu.as_ref() == Some(&id) {
+                    changed = true;
                     s.status = error;
                     s.status_tone = StatusTone::Red;
                     s.model_menu = None;
@@ -3253,7 +3849,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some((id, result)) = s.stopping.take() {
+    let stop_settled = !s.stopping.is_pending();
+    if let Some((id, result)) = stop_settled.then(|| s.stopping.take()).flatten() {
+        s.stopping_receipt_pending = false;
         changed = true;
         match result {
             Ok(_) => {
@@ -3280,6 +3878,11 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Err(error) => send_away::stop_failed(s, &id, error),
         }
+    } else if s.stopping_receipt_pending && stop_settled {
+        s.stopping_receipt_pending = false;
+        let id = s.stopping_turn.clone().unwrap_or_default();
+        send_away::stop_failed(s, &id, "Locust's engine did not answer.".into());
+        changed = true;
     }
 
     if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, model_request()) {
@@ -3289,6 +3892,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if s.engine.is_some() && !s.demo && free_offer::failed_free_model(s).is_some() {
                 request_models(s, id);
             } else if id != LEDGER_TARGET && s.engine != Some(Kind::Native) {
+                runtime_commands_ui::model_retry_superseded(s);
                 s.model_job.request(id, |id| {
                     let result = Engine::local().and_then(|e| e.list_models(Some(&id)));
                     (id, result)
@@ -3297,26 +3901,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if let Some(result) = s.team.take() {
-        changed = true;
-        startup_mark!("team");
-        match result {
-            Ok((kind, team)) => {
-                let changed_engine = s.engine != Some(kind);
-                s.engine = Some(kind);
-                apply_team(s, team);
-                // The first list was asked before the engine was known; native reads its own folder too.
-                if changed_engine && !list_read_holds(s) {
-                    refresh_recent(s);
-                }
-            }
-            Err(error) => {
-                s.status = error.clone();
-                s.status_tone = StatusTone::Red;
-                s.load_error = Some(error);
-            }
-        }
-    }
+    changed |= poll_team(s);
 
     // A covering page (such as Settings) still shows the pending flight in the sidebar
     // and running count. Only move its slot once settled, and never take it through
@@ -3343,6 +3928,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             match result {
                 Ok(started) => {
                     send_away::accepted_on_screen(s, &started);
+                    send_away::named_project_admitted(s);
                     issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()
@@ -3364,6 +3950,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                     edit_message::sent(s, &started.conversation_id);
+                    send_away::settle_queue_on_screen(s);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
                     // The acknowledged start replaces only its own temporary queue address.
@@ -3372,7 +3959,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         None => queue_key_now(s),
                     };
                     if let Some(from) = from {
-                        send_away::queue_accepted(s, &from, &started.conversation_id);
+                        send_away::queue_receipt(s, &from, &started);
                     }
                     let same_conv =
                         flight_conv.as_deref() == Some(started.conversation_id.as_str());
@@ -3382,6 +3969,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     {
                         promote_draft(s, &origin.draft_key, &started.conversation_id);
                     }
+                    if let Some(origin) = &origin { send_away::cloud_admitted_on_screen(s, origin, &started); }
                     let use_ledger =
                         s.ledger_available || s.ledger.is_some() || s.engine == Some(Kind::Native);
                     s.own_turn = if !same_conv {
@@ -3476,6 +4064,15 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }
+                    if let Some(origin) = &origin {
+                        send_away::named_project_refused(s, origin, &error);
+                        send_away::cloud_refused_on_screen(s, origin, &error);
+                    }
+                    if id == LEDGER_TARGET && s.ledger.is_none() && pages::is(s, pages::Page::Conversation) {
+                        // It never became a conversation, so there is none to stand in: back where it was typed. While
+                        // its flight still says whose box is on screen: without it the words just put back are lost.
+                        pages::show(s, pages::Page::Home);
+                    }
                     s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()
@@ -3508,7 +4105,12 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    changed |= land_recent(s, tx, now);
+    if land_recent(s, tx, now) {
+        changed = true;
+        auto_names::look(s);
+    }
+    changed |= auto_names::poll(s);
+    home_panel::history_landed(s);
     changed |= send_away::reconcile_unconfirmed_stops(s);
 
     if let Some(result) = s.opening.take() {
@@ -3552,7 +4154,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
-    handoff_divider::refresh_preview(s);
+    changed |= handoff_divider::refresh_preview(s, now, tx);
+    changed |= runtime_commands_ui::poll_model_retries(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.
@@ -3565,6 +4168,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     phone_section::mirror_desk(s);
+    #[cfg(any(test, target_os = "macos"))]
+    menu_bar::window::sync_badge(s);
     changed
 }
 
@@ -3641,8 +4246,25 @@ fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn on_quit(s: &mut State, tx: &mut Tx) {
+// The queue and a background receipt share Electron's existing six-second
+// local checkpoint budget (index.ts:11519–11536), not six seconds each.
+fn flush_local_receipts_before_exit(s: &mut State, tx: &mut Tx) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     flush_queue_before_exit(s, tx);
+    if let Err(why)=settings_panel::flush_for_quit(s,deadline){
+        eprintln!("{why}");
+        if !cfg!(test) {QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);}
+    }
+    if let Err(why) = background_runs::flush_for_quit(s, deadline) {
+        eprintln!("{why}");
+        if !cfg!(test) {
+            QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+        }
+    }
+}
+
+fn on_quit(s: &mut State, tx: &mut Tx) {
+    flush_local_receipts_before_exit(s, tx);
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() {
         // A close handled by the tray never calls on_close. Do that teardown once on
@@ -3650,6 +4272,10 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         let was_visible = menu_bar::window::dispose(s);
         clear_closing_window(s, was_visible);
     }
+    // The cloud computer's owner stops taking requests; nothing here waits on a remote call.
+    cloud_window::close(s);
+    // Voice typing's owner refuses new work and drops a late answer; nothing waits on the network.
+    voice_panel::dispose(s);
     // An explicit app quit can skip the window's on_close. Stop its terminal
     // host (including late creates) at this real before-quit hook as well.
     terminal_panel::dispose(s);
@@ -3658,6 +4284,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
     // Claude Code's Remote Control server ends with Locust, waited for.
     remote_control_card::dispose();
     remote_mcp_card::dispose();
+    your_account_section::dispose(s);
     phone_section::dispose(s);
     // A test's window quitting must not stop the turns of the other tests running beside it in this process (a
     // window test's on_quit stopped another's queued run seconds after it started); each test stops its own.
@@ -3669,6 +4296,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         engine.shut_down();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
         if let Err(why) = engine.shutdown_receipt() {
+            quit_to_install::record_failed_quit();
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -3700,6 +4328,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     s.send_refusals.clear();
     s.draft_return_note = None;
     s.ledger = None;
+    s.ledger_history = None;
     s.thread_away = false;
     s.prompt_rail.reset();
     s.status.clear();
@@ -3719,8 +4348,9 @@ fn on_close(s: &mut State, tx: &mut Tx) {
     if s.quit_guard.tray.is_some() && rune::quitting() {
         return; // on_quit already did the real teardown for this window.
     }
-    flush_queue_before_exit(s, tx);
+    flush_local_receipts_before_exit(s, tx);
     clear_closing_window(s, true);
+    your_account_section::dispose(s);
     phone_section::dispose(s);
     save_window_bounds();
     // Native turns live in this process: ask each to stop now and let a background thread watch them write their
@@ -3774,9 +4404,10 @@ fn reply_link_ink(p: &Palette) -> (Color, Color) {
     (p.text, p.text.alpha(0.45))
 }
 
-/// Inline code as `.lc-code--inline` draws it (shell.css:1858, and the later rule at :16422 wherever both set one): a
-/// `--lc-diff-surface` chip with 4px corners (Rune's chip radius) inside a 1px `--lc-border-hairline` border (:1862), 5px
-/// of room each side (`type_::INLINE_CODE_PAD`), its words in regular-weight mono at 0.92em in `--lc-text-secondary`.
+/// Inline code: words in regular-weight mono at 0.92em (`.lc-code--inline`, shell.css:1858, there in
+/// `--lc-text-secondary`) in the ink of the client that wrote them (`Palette::for_client`, 27 Dec 2026), on a light wash
+/// of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron draws a
+/// filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     let t = look::tokens(p.dark);
     MarkdownStyle::neutral(p.dark)
@@ -3784,12 +4415,12 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .muted(p.muted)
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
-        .inline_code_bg(t.color("diff-surface"))
-        .inline_code_ring(t.color("border-hairline"), type_::INLINE_CODE_BORDER)
-        .inline_code_text(t.color("text-secondary"))
+        .inline_code_bg(p.text.alpha(if p.dark { 0.09 } else { 0.06 }))
+        .inline_code_text(p.code)
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)
+        .syntax_theme(look::code_ink::code_theme(p.dark, t.color("text-secondary")))
         .rule(p.hairline)
         .body_font(type_::BODY)
 }
@@ -3799,22 +4430,60 @@ fn page_shown(s: &State) -> pages::Page {
     s.page
 }
 
+/// The same shell class that removes the ordinary button words in the
+/// workroom header (App.tsx:9366–9371, shell.css:7890–7894).
+fn workroom_wide_viewer(s:&State)->bool {
+    if !terminal_panel::shown_in_workroom(page_shown(s)) {return false;}
+    let browser_open=crate::invariants::lock(&s.browser.host).open;
+    s.terminal.open || browser_open || changes_panel::in_slot(s)
+}
+
+/// Compact's viewer and inspector are out of row flow (shell.css:9789–9796,
+/// 9835–9842). The matching reservation is made once by the workroom above.
+fn compact_side_drawer(pane:El,compact:bool,p:&Palette)->El {
+    if !compact {return pane;}
+    let mut pane=pane.pin(None,Some(0.0),Some(0.0),Some(0.0)).raise();
+    for shadow in look::controls::Look::of(p).t.shadows("shadow-drawer") {pane=pane.box_shadow(shadow);}
+    pane
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    look::configure_fonts(&s.settings_panel.settings, settings_panel::fonts_preview_mounted(s));
+    phone_section::observe_system_theme(s,cx.system_dark());
     startup_mark!("first_view");
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
     let _memo = s.view_memo.open();
     // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
     s.view_memo.set_shimmer(false);
+    s.scout.watch_drawn.set(0);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
+    // Electron main.tsx:28–29,58,85,101–103: replace the app, rather than
+    // laying glass over it. There must be no underlying input, button,
+    // accessibility node or on-layout job owned by the covered page.
+    if s.elsewhere_cover.covered {
+        cx.set_titlebar(window_glass::standard_titlebar());
+        return elsewhere_cover::view(s, &Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark())));
+    }
     #[cfg(test)]
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
+    let _pet_frame = s.pet_faces.begin_frame(s.data.as_ref().map(|store| store.root()));
     look::faces::set_plush(s.settings_panel.settings.plush);
-    // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
+    // The same scale receipt drives the physical frame and every drawn
+    // titlebar-height anchor. A headless Chrome simulation has a leading
+    // inset too; a real non-Mac native frame does not.
+    s.chrome_leading.set(cx.titlebar_inset());
+    s.chrome_zoom.set(if cfg!(target_os="macos") || s.mac_glass || s.chrome_leading.get()>0.0 {
+        cx.view_zoom()
+    } else {1.0});
+    // The lights move for the glass whatever page is open, and move back
+    // to the approved Standard origin at 100% (mac-glass.ts `apply`).
     if let Some(titlebar) = window_glass::liquid_titlebar(s) {
         cx.set_titlebar(titlebar);
+    } else if s.chrome_zoom.get()!=1.0 {
+        cx.set_titlebar(window_glass::drawn_titlebar(s));
     }
     if s.icon_gallery {
         return look::gallery::icons_view(s.appearance.unwrap_or_else(|| cx.system_dark()));
@@ -3823,6 +4492,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     let p = window_glass::page_palette(s, s.appearance.unwrap_or_else(|| cx.system_dark()));
+    terminal_panel::observe_theme(s,&p);
     // SplashApp.tsx:66–79 mounts only BootScreen; shell.css:19876–19888
     // centers its own bezel on transparent ground, outside the workroom.
     if pages::is(s, pages::Page::Boot) {
@@ -3847,6 +4517,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if pages::is(s, pages::Page::Home) {
         // Electron shell.css:23992–24026: the viewport's height, not the remaining pane under the cover.
         s.home.short_window.set(cx.layout_with("app-window", |r| r[3] <= 860.0).unwrap_or(false));
+        // Usage folds at 740px, independently of the 860px Home cover rules.
+        s.home.usage_chip.set(cx.layout_with("app-window", |r| r[3] <= 740.0).unwrap_or(false));
     }
     terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };
@@ -3874,10 +4546,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Team => people_panel::view(s, &p),
         pages::Page::Benchmarks => benchmarks_panel::view(s, &p),
         pages::Page::Missions => {
-            let narrow = cx
-                .layout_with("missions-rows", |r| if r[2] < missions_screen::NARROW_BELOW { 1.0 } else { 0.0 })
-                .is_some_and(|n| n > 0.5);
-            missions_screen::view(s, &p, narrow)
+            let sidebar = if s.layout_compact.get() { window_glass::rail_width(s) } else { window_glass::sidebar_width(s) };
+            let narrow = missions_screen::narrow(
+                cx.layout_with("missions-rows", |r| r[2]),
+                cx.layout_with("app-window", |r| r[2]),
+                sidebar,
+                &look::controls::Look::of(&p),
+            );
+            missions_screen::view_with_viewport(s, &p, narrow, cx.layout_with("app-window", |r| r[3]).unwrap_or(0.0))
         }
         pages::Page::Compare if compare_with_composer =>
             thread_view_with_layout(s, &p, Some(cx)),
@@ -3887,33 +4563,74 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
     // of screen. Workroom's own column mounts it immediately before the composer.
-    if page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking {
-        thread = col().grow(1.0).h_full().min_w(0.0)
-            .child(thread.grow(1.0).min_h(0.0))
-            .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
-    }
-    if let Some(find) = thread_find_bar(s, &p) {
+    let outside_composer = page != pages::Page::Conversation && !home_with_composer && !compare_with_composer;
+    let pane_note = outside_composer && s.keychain_asking;
+    let pane_receipts = outside_composer.then(|| row_notices::view(s, &p)).flatten();
+    if page == pages::Page::Conversation {
+        // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
+        // reader who had scrolled up back to the bottom.
         thread = col()
+            .key("conversation-column")
             .grow(1.0)
             .h_full()
             .min_w(0.0)
-            .child(find)
-            .child(thread);
+            .children(thread_find_bar(s, &p))
+            .child(thread.key("thread-column"));
     }
     // The conversation keeps room for its message box; side panels (terminal, beside, viewer) shrink first.
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
     let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
+    let browser_shown = terminal_panel::shown_in_workroom(page_shown(s))
+        && crate::invariants::lock(&s.browser.host).open;
     let changes_shown = changes_panel::in_slot(s);
     // App.tsx:11398–11400 holds the toggle on other screens without
     // drawing Activity there. Only a shown conversation has a run to inspect.
+    let rail_width = window_glass::rail_width(s);
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
-        .then(|| inspector_panel::panel(s, &p)).flatten();
+        .then(|| if cx.view_zoom()>1.0 && compact
+            && cx.layout_with("app-window",move |r|r[2]-rail_width<688.0).unwrap_or(false) {
+                inspector_panel::panel_with_tabs(s, &p, true)
+            } else {inspector_panel::panel(s,&p)}).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
+    // A draft attachment may be opened from Home, without changing the draft
+    // or treating an earlier conversation's viewer as that attachment.
+    let home_attachment_view=pages::is(s,pages::Page::Home)
+        && s.file_view_draft.is_some()
+        && s.file_view_draft==crate::composer_wiring::conversation_draft_key(s)
+        && s.file_view.as_ref().is_some_and(|(target,_)|s.attached.contains(&target.path));
     let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
-        || compare_view::column_viewer_shown(s)) && reply_actions::viewer_in_slot(s);
-    let window = if terminal_shown || changes_shown || file_viewer_shown {
+        || compare_view::column_viewer_shown(s) || home_attachment_view) && reply_actions::viewer_in_slot(s);
+    let wide_viewer = terminal_shown || browser_shown || changes_shown;
+    let window = if wide_viewer || file_viewer_shown || inspector.is_some() {
         cx.layout_with("app-window", |r| r[2])
+    } else { None };
+    // App.tsx:9371 and shell.css:7885–7887,9807–9842. One width
+    // from the viewport; the wide .has-viewer.has-changes wins, then
+    // the ordinary viewer, then Activity's own width. Compact drawers
+    // are absolute and reserve precisely one matching content inset.
+    // A zoomed logical viewport can be smaller than Electron's fixed 520pt
+    // viewer minimum. Keep both panes usable instead of drawing the viewer
+    // across the rail and reducing the workroom to zero. At 100% retain the
+    // original CSS clamp, including its normal compact behavior.
+    let zoomed_panes = (cx.view_zoom() > 1.0 && compact).then(|| {
+        window.map(|w| (w - window_glass::rail_width(s)).max(0.0))
+    }).flatten();
+    let fit_drawer = |width: f32| zoomed_panes.map_or(width, |available| {
+        // The mounted 2.0736 case has a usable 238pt thread. Keep the
+        // nominal viewer whenever it leaves at least that much (~240pt);
+        // otherwise make room. Don't widen an already usable narrow box
+        // simply to avoid its existing under-row wrapping.
+        if available - width >= 240.0 {width} else {width.min(available - 380.0_f32.min(available * 0.5))}
+    });
+    let compact_inset = if !compact {
+        None
+    } else if wide_viewer {
+        Some(fit_drawer(terminal_panel::panel_width(window)))
+    } else if file_viewer_shown {
+        Some(fit_drawer(reply_actions::viewer_width(window)))
+    } else if inspector.is_some() {
+        Some(fit_drawer(look::tokens(p.dark).px("inspector-width")))
     } else { None };
     // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
     // even in compact. The thread takes the remaining width.
@@ -3921,18 +4638,48 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // together after Ctrl+I. The normal workroom flex child has min-width:0
     // (shell.css:563–567): both side panels keep their widths even there.
     let reserve_two_panes = terminal_shown && inspector.is_some() && !s.layout_compact.get();
+    // Keep the mounted screen at the same path when a keychain warning comes
+    // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
-        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 }).child(thread);
-    if file_viewer_shown && s.layout_compact.get() {
-        thread = thread.pr(reply_actions::viewer_width(window));
-    } else if terminal_shown && s.layout_compact.get() {
-        thread = thread.pr(terminal_panel::panel_width(window));
+        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown || zoomed_panes.is_some() { 0.0 } else { 380.0 })
+        // The permanent zero-height lane holds the conditional diagnostic
+        // without renaming the screen's scroll and input seats.
+        .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
+        .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
+        .children(pane_receipts)
+        .children(outside_composer.then(||home_panel::workspace_notice_view(s,&p)).flatten())
+        .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
+    if let Some(inset)=compact_inset {
+        thread=thread.pr(inset);
     }
+    // A side panel, the terminal or the sidebar taking or giving back room re-wraps the reply at once, as Electron does
+    // (.lc-inspector and its neighbours have no transition, shell.css:9320). Sliding every line from its old place while
+    // the scroll place jumps emptied the reply until the lines came home. The panel itself keeps its own entrance.
+    let reply_width = cx.layout_with("messages", |r| r[2]);
+    let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
-    if let Some(browser) = browser_panel::view(s, &p) { right = right.child(browser); }
+    let browser = if browser_shown {
+        if zoomed_panes.is_some() {
+            browser_panel::view_with_width(s, &p, Some(fit_drawer(terminal_panel::panel_width(window))))
+        } else {
+            browser_panel::view(s, &p)
+        }
+    } else { None };
+    if let Some(browser) = browser {
+        // BrowserPanel.tsx:202 mounts .lc-viewer; its parent's
+        // .has-changes sets the same viewport clamp as Terminal.
+        let width=fit_drawer(terminal_panel::panel_width(window));
+        let browser=browser.w(width).min_w(width).max_w(width).shrink_weight(0.0);
+        right=right.child(compact_side_drawer(browser,compact,&p));
+    }
     if terminal_shown {
-        right = right.child(terminal_panel::view_in(s, &p, window));
+        let terminal = if zoomed_panes.is_some() {
+            terminal_panel::view_with_width(s, &p, fit_drawer(terminal_panel::panel_width(window)))
+        } else {
+            terminal_panel::view_in(s, &p, window)
+        };
+        right = right.child(terminal);
     }
     // App.tsx:11180 and the following alternatives put the file first.
     // Terminal and Browser are independent siblings at :11144–11167.
@@ -3947,14 +4694,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if changes_shown {
         // .has-changes sets the same clamp as the wide Terminal viewer.
-        right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx));
+        right = right.child(compact_side_drawer(changes_panel::beside_view(s, &p, fit_drawer(terminal_panel::panel_width(window)), cx),compact,&p));
     } else if let Some(inspector) = inspector {
-        right = right.child(inspector);
+        let inspector = if zoomed_panes.is_some() { inspector.w(fit_drawer(look::tokens(p.dark).px("inspector-width"))).min_w(0.0) } else { inspector };
+        right = right.child(compact_side_drawer(inspector,compact,&p));
     }
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
         if let Some(viewer) = reply_actions::viewer_in_window(s, &p, window, height) {
+            let viewer = if zoomed_panes.is_some() { viewer.w(fit_drawer(reply_actions::viewer_width(window))).min_w(0.0) } else { viewer };
             right = right.child(viewer);
         }
     }
@@ -3968,6 +4717,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // filters. Keep counting the window's live conversation projection even while a
     // search, face, or source filter hides those conversations in the Sidebar.
     let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
+    // Electron App.tsx:9518, organizationPolicy.tsx:11–14 (3f8b2e0b2):
+    // a broken policy is an alert above the workroom, even outside Settings.
+    // Keep the pane path stable when the alert appears or is withdrawn.
+    let policy_alert = thread_view::apart(|| locust_core::org_policy::current().error.map(|words| {
+        text(words).key("workroom-policy-alert").role("alert")
+            .font(look::type_::BODY).color(look::tokens(p.dark).color("amber-text"))
+            .w_full().wrap().pretty_lines()
+    }));
+    let right = col().key("app-workroom").grow(1.0).min_w(0.0).min_h(0.0).h_full()
+        .child(col().key("workroom-policy-lane").w_full().children(policy_alert))
+        .child(right.min_h(0.0).shrink());
     let mut body = row()
         .key("app-body")
         .w_full()
@@ -3975,6 +4735,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .child(sidebar)
         .child(right);
+    if s.chrome_zoom.get()!=1.0 {
+        // Even an overflowing decorative drawing (e.g. the wide sidebar's
+        // negative-margin SVG wordmark) must stay below the native bar.
+        // This clip also bounds actual hit targets. Keep the 100% tree.
+        body=body.clip_rounded(look::shape::MAC_CHROME_BODY_CLIP);
+    }
     if let Some(top) = flyout_top
         && let Some(card) = rail::flyout(s, &p, top - window_glass::titlebar_height(s))
     {
@@ -3986,9 +4752,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(rail::title_bar(s, &p, running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
+        .children(update_banner::restart_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
-        .child(body);
+        .child(body)
+        .children(runtime_commands_ui::model_retry_mount(s));
     if !compact {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).
         app = app.children(sidebar::source_menu_layer(s, &p));
@@ -4052,6 +4820,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
+    app = app.children(cloud_window::setup_layer(s, &p));
     if s.feedback_dialog.open {
         app = app.child(
             dialog_scrim("feedback", s, &p).child(
@@ -4088,13 +4857,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
         .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
+            if !focused { terminal_panel::clear_active_announcement(s); }
             #[cfg(not(test))]
             if !s.demo && s.engine == Some(Kind::Native) {
                 locust_core::chat_host::window_away(!focused || !_tx.shown());
             }
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
+                settings_panel::window_focused(s);
                 agents_section::window_focused(s, std::time::Instant::now());
+                commit_panel::window_focused(s);
                 // A folder deleted or added while the window was away: the chip and the title look again.
                 thread_view::forget_run_folders();
             }
@@ -4264,6 +5036,8 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         AppSpec {
             setup: Some(setup),
             poll: Some(poll),
+            fonts: look::BASE_FONTS,
+            families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
             ..AppSpec::new(
                 "Locust — benchmark",
                 (1100.0, 780.0),
@@ -4288,14 +5062,23 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
             view,
         )
     };
-    let app = benchmark_app(spec)
+    // With a conversation it is the window people have, glass included: what stands behind the page costs time too.
+    let real = BENCH_CONVERSATION.get().is_some();
+    let app = if real { main_window_look(App::new(spec)) } else { benchmark_app(spec) }
         .args(Vec::<String>::new())
         .accessory()
         .open_inactive()
-        .macos_window(rune::MacWindowOptions::default().level(-1))
+        // Behind every other window, where WebKit paints nothing: a picture of a web page needs it in sight.
+        .macos_window(rune::MacWindowOptions::default().level(if std::env::var_os("LOCUST_BENCH_IN_SIGHT").is_some() { 0 } else { -1 }))
+        .on_window(move |window| {
+            #[cfg(target_os = "macos")]
+            if real { browser_mac::attach(window); }
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
+        })
         .window_options(rune::WindowOptions {
             click_through: true,
-            ..Default::default()
+            ..if real { window_glass::window_options(std::env::consts::OS) } else { Default::default() }
         });
     let handle = app.handle();
     let mut recorded = false;
@@ -4420,36 +5203,37 @@ static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Set when the window was started with `--scene`: it draws a made-up scene, never the computer it runs on.
 static SCENE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The host for a door request, captured on the window thread before dispatch. Transport errors must not
+/// masquerade as a successful reply with all switches off (LocustMcpSettings.tsx:18–29).
+pub(crate) type DoorRequest = Arc<dyn Fn(locust_core::engine_api::DoorChange) -> Result<locust_core::door::State, String> + Send + Sync>;
+
 #[cfg(test)]
 thread_local! {
-    /// A test's own door, on its thread only: it hears each change a press asks for and answers as the host would.
-    pub(crate) static TEST_DOOR: std::cell::RefCell<Option<Box<dyn FnMut(locust_core::engine_api::DoorChange) -> locust_core::door::State>>> =
-        std::cell::RefCell::new(None);
+    /// A test's own door. Capture its worker-safe host on the test thread; never touch the real door in these tests.
+    pub(crate) static TEST_DOOR: std::cell::RefCell<Option<DoorRequest>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
-/// this window. None when there is no door at all.
-pub(crate) fn door_now(change: locust_core::engine_api::DoorChange) -> Option<locust_core::door::State> {
+#[cfg(test)]
+pub(crate) fn door_request() -> Option<DoorRequest> {
+    TEST_DOOR.with_borrow(Clone::clone)
+}
+
+#[cfg(not(test))]
+pub(crate) fn door_request() -> Option<DoorRequest> {
     use locust_core::engine_api::DoorChange;
-    #[cfg(test)]
-    if let Some(state) = TEST_DOOR.with(|d| d.borrow_mut().as_mut().map(|answer| answer(change.clone()))) {
-        return Some(state);
-    }
     if locust_core::engine_api::shared() {
-        return match locust_core::engine_api::api().door(change) {
-            Ok(state) => Some(state),
-            Err(why) => Some(locust_core::door::State { message: Some(why), ..Default::default() }),
-        };
+        Some(Arc::new(|change| locust_core::engine_api::api().door(change)))
+    } else {
+        let door = DOOR.get()?;
+        Some(Arc::new(move |change| Ok(match change {
+            DoorChange::Load => door.load(),
+            DoorChange::Read => door.state(None),
+            DoorChange::Enabled(on) => door.set_enabled(on),
+            DoorChange::OwnMode(on) => door.set_own_mode(on),
+            DoorChange::Conversations(on) => door.set_conversations(on),
+            DoorChange::EditorAnswers(on) => door.set_editor_answers(on),
+        })))
     }
-    let door = DOOR.get()?;
-    Some(match change {
-        DoorChange::Load => door.load(),
-        DoorChange::Read => door.state(None),
-        DoorChange::Enabled(on) => door.set_enabled(on),
-        DoorChange::OwnMode(on) => door.set_own_mode(on),
-        DoorChange::Conversations(on) => door.set_conversations(on),
-        DoorChange::EditorAnswers(on) => door.set_editor_answers(on),
-    })
 }
 
 /// Open the door as the person left it, once the window is on the native engine: the shared engine serves it, or,
@@ -4465,8 +5249,13 @@ fn open_door() {
             let _ = DOOR.set(door);
         }
     }
-    if let Some(why) = door_now(locust_core::engine_api::DoorChange::Load).and_then(|d| d.message) {
-        eprintln!("Locust's door: {why}");
+    if let Some(request) = door_request() {
+        if let Some(why) = match request(locust_core::engine_api::DoorChange::Load) {
+            Ok(state) => state.message,
+            Err(why) => Some(why),
+        } {
+            eprintln!("Locust's door: {why}");
+        }
     }
 }
 
@@ -4478,7 +5267,6 @@ fn open_door() {}
 fn open_phone() {
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         phone_section::open();
-        your_account_section::open();
     }
 }
 
@@ -4557,6 +5345,10 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("kit-light", kit_light_scene),
     ("icons", icons_scene),
     ("icons-light", icons_light_scene),
+    ("cloud-computers", cloud_window::computers_scene),
+    ("cloud-computers-light", cloud_window::computers_light_scene),
+    ("cloud-setup", cloud_window::setup_scene),
+    ("cloud-setup-light", cloud_window::setup_light_scene),
     ("browser", browser_panel::scene),
     ("browser-light", browser_panel::light_scene),
     ("terminal", terminal_panel::scene),
@@ -4599,6 +5391,9 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-decision", thread_decision_scene),
     ("thread-decision-light", thread_decision_light_scene),
     ("thread-attachment", thread_attachment_scene),
+    ("thread-host-failure", thread_host_failure_scene),
+    ("attached-files", attached_files_scene),
+    ("attached-files-light", attached_files_light_scene),
     ("thread-end", thread_end_scene),
     ("thread-files", thread_files_scene),
     ("thread-files-light", thread_files_light_scene),
@@ -4612,6 +5407,11 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-gemini-reply-light", thread_gemini_reply_light_scene),
     ("thread-gemini-inline-list", thread_gemini_inline_list_scene),
     ("thread-gemini-inline-list-light", thread_gemini_inline_list_light_scene),
+    scenes::READING_SCENES[0],
+    scenes::READING_SCENES[1],
+    scenes::READING_SCENES[2],
+    scenes::READING_SCENES[3],
+    scenes::READING_SCENES[4],
     ("thread-folder", thread_folder_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
@@ -4650,6 +5450,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("approval-rules-light", approval_rules_scene_light),
     ("routines", routines_panel::scene),
     ("routines-light", routines_panel::light_scene),
+    ("routine-editor", routines_panel::editor_scene),
+    ("routine-editor-light", routines_panel::light_editor_scene),
     ("settings", settings_panel::scene),
     ("settings-reference-general", settings_reference_scenes::general),
     ("settings-reference-agents", settings_reference_scenes::agents),
@@ -4675,6 +5477,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("models-apple", models_apple_scene),
     ("carry-on", carry_on_scene),
     ("carry-on-light", carry_on_light_scene),
+    ("limit-alone", limit_alone_scene),
+    ("limit-alone-light", limit_alone_light_scene),
     ("settings-door-light", settings_panel::door_light_scene),
     ("settings-phone", phone_section::scene),
     ("settings-phone-light", phone_section::light_scene),
@@ -4697,6 +5501,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("composer-blocked-light", composer_blocked_light_scene),
     ("diagram", diagram_scene),
     ("diagram-light", diagram_light_scene),
+    ("diagram-kinds", diagram_kinds_scene),
+    ("diagram-kinds-light", diagram_kinds_light_scene),
     ("math", math_scene),
     ("math-light", math_light_scene),
     ("documents", documents_scene),
@@ -4725,6 +5531,14 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("home", home_panel::home_parity_scene),
     ("home-cover", home_cover_scene),
     ("home-reference", home_panel::home_reference_scene),
+    ("home-first-ready", scenes::job232_scenes::first_ready),
+    ("home-first-ready-light", scenes::job232_scenes::first_ready_light),
+    ("room-exchange", scenes::job232_scenes::room_exchange),
+    ("room-exchange-light", scenes::job232_scenes::room_exchange_light),
+    ("room-form", scenes::job232_scenes::room_form),
+    ("room-form-light", scenes::job232_scenes::room_form_light),
+    ("compare-two-answers", scenes::job232_scenes::compare_answers),
+    ("compare-two-answers-light", scenes::job232_scenes::compare_answers_light),
     ("rail-flyout", rail::flyout_scene),
     ("rail-flyout-light", rail::flyout_light_scene),
     ("settings-sidebar", rail::sidebar_setting_scene),
@@ -4811,6 +5625,7 @@ fn startup_times_watch(app: App<State>) -> App<State> {
     });
     let mut said = false;
     app.on_frame_drawn(move |_| {
+        cloud_window::frame_drawn();
         if first_frame_completes(&mut said) {
             handle.quit();
         }
@@ -4845,6 +5660,11 @@ fn main() {
         if std::env::args().any(|arg| arg == startup_times::FLAG) {
             startup_times::begin(move || main_start.elapsed());
         }
+    }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if std::env::args().nth(1).as_deref()==Some(locust_core::update_exchange::FLAG){
+        let result=locust_core::update_exchange::helper_main();
+        std::process::exit(if result.is_ok(){0}else{1});
     }
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
     // else this binary does at start.
@@ -5040,6 +5860,7 @@ fn main() {
     }
     HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
     SCENE_RUN.store(args.iter().any(|a| a == "--scene"), std::sync::atomic::Ordering::Relaxed);
+    prepare_window_engine(headless);
 
     if !headless && let Some(store) = locust_core::native::store() {
         // Only while no engine has the stores; an engine still exiting from the last Restore and restart gets a moment.
@@ -5122,10 +5943,17 @@ fn main() {
         engine.shutdown_receipt().err()
     };
     let failed = failed.or_else(|| QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take());
+    if failed.is_some() {quit_to_install::record_failed_quit();}
     if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);
     }
+}
+
+/// Before setup can schedule anything that asks for the owner, a real
+/// window starts in the unknown state. Tooling/picture runs do not join.
+fn prepare_window_engine(headless: bool) {
+    if !headless { locust_core::engine_api::expect_join(); }
 }
 
 /// The production main-window builder, including the callback for an incoming deep link.
@@ -5133,7 +5961,7 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
     main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
         scenes: SCENES,
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(code_font),
         ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
     })
@@ -5141,6 +5969,7 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
     .on_close(on_close)
     .on_open_url_at(link_open::opened)
     .on_quit(on_quit)
+    .on_frame_drawn(|_| cloud_window::frame_drawn())
 }
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.
@@ -5164,7 +5993,7 @@ pub(crate) fn picture_render(scenes: &'static [(&'static str, fn(&mut State))], 
         poll: Some(poll),
         on_key: Some(on_key),
         scenes,
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
         ..AppSpec::new("Locust", (1215.0, 800.0), State::default, view)
     }));
@@ -5172,6 +6001,18 @@ pub(crate) fn picture_render(scenes: &'static [(&'static str, fn(&mut State))], 
 }
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+#[path = "ui/reading_font_tests.rs"]
+mod reading_font_tests;
+#[cfg(test)]
+#[path = "ui/layout_audit_tests.rs"]
+mod layout_audit_tests;
+#[cfg(test)]
+#[path = "ui/wake_audit_tests.rs"]
+mod wake_audit_tests;
+#[cfg(test)]
+#[path = "ui/keyboard_audit_tests.rs"]
+mod keyboard_audit_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]
@@ -5194,6 +6035,10 @@ mod a_conversation_opens_at_once_tests;
 #[cfg(test)]
 #[path = "ui/native_window_tests.rs"]
 mod native_window_tests;
+#[cfg(test)]
+#[path = "ui/engine_presentation_window_tests.rs"]
+mod engine_presentation_window_tests;
+
 #[cfg(test)]
 #[path = "ui/window_drive_tests.rs"]
 mod window_drive_tests;
@@ -5324,3 +6169,11 @@ mod changes_slot_tests;
 #[cfg(test)]
 #[path = "ui/fresh_route_171_tests.rs"]
 mod fresh_route_171_tests;
+
+#[cfg(test)]
+#[path = "ui/engine_action_window_tests.rs"]
+mod engine_action_window_tests;
+
+#[cfg(test)]
+#[path = "ui/job247_panel_zoom_tests.rs"]
+mod job247_panel_zoom_tests;

@@ -25,14 +25,28 @@ fn fix(with_roles: bool) -> RoutineImportPreview {
     }
 }
 
-fn editor(team: Vec<Teammate>, preview: &RoutineImportPreview) -> Vec<rune::ElementInfo> {
+fn opened(team: Vec<Teammate>, preview: &RoutineImportPreview) -> rune::Runtime<State> {
     let mut s = State::default();
     s.teammates = team;
     crate::pages::show(&mut s, crate::pages::Page::Routines);
     open_chain_draft(&mut s, preview);
     let mut rt = rune::Runtime::new(s, draw_routine_window, (1100.0, 2400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
-    rt.elements()
+    rt
+}
+
+fn editor(team: Vec<Teammate>, preview: &RoutineImportPreview) -> Vec<rune::ElementInfo> {
+    opened(team, preview).elements()
+}
+
+/// Which steps' "Checker: must approve" boxes are ticked (RoutineDialog.tsx:505–517, a real checkbox).
+fn checkers(rt: &rune::Runtime<State>) -> Vec<bool> {
+    let tree = rt.accessibility_tree();
+    (0..3).map(|i| {
+        let key = format!("routine-step-check-{i}");
+        let (_, node) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key.as_str())).expect("each step's checkbox");
+        node.toggled() == Some(rune::accesskit::Toggled::True)
+    }).collect()
 }
 
 fn three() -> Vec<Teammate> {
@@ -50,13 +64,14 @@ fn who_buttons(all: &[rune::ElementInfo]) -> usize {
 // case: shows who takes each step, the checker marked on the last, and the run set to change files in a copy
 #[test]
 fn the_editor_shows_who_takes_each_step_the_checker_and_the_copy() {
-    let all = editor(three(), &fix(true));
+    let rt = opened(three(), &fix(true));
+    let all = rt.elements();
     assert_eq!(who_buttons(&all), 3);
     let said = words(&all);
     assert!(said.contains("Takes step 1: Atlas (runs it)"), "{said}");
     assert!(said.contains("Takes step 2: Wren"));
     assert!(said.contains("Takes step 3: Sable"));
-    assert_eq!(said.matches("✓ Checker: must approve").count(), 1, "the last step alone checks");
+    assert_eq!(checkers(&rt), [false, false, true], "the last step alone checks");
     assert!(all.iter().any(|e| e.label.as_deref() == Some("In a copy, you keep, chosen")), "set to change files in a copy");
 }
 
@@ -73,11 +88,12 @@ fn each_step_says_its_proposed_role() {
 // case: keeps the checker for a teammate on their own: every step is theirs and the last still has to approve
 #[test]
 fn one_teammate_keeps_the_checker() {
-    let all = editor(vec![mate("tm_wren", "Wren", "Code & Migrations")], &fix(true));
+    let rt = opened(vec![mate("tm_wren", "Wren", "Code & Migrations")], &fix(true));
+    let all = rt.elements();
     assert_eq!(who_buttons(&all), 3);
     let said = words(&all);
     assert!(said.contains("Wren (runs it)"));
-    assert_eq!(said.matches("✓ Checker: must approve").count(), 1);
+    assert_eq!(checkers(&rt), [false, false, true]);
 }
 
 // case: still draws no choice for one teammate on a plain routine

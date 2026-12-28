@@ -1,0 +1,30 @@
+# Local report configuration.
+version: 2
+name: "Weekly report"
+enabled: true
+fallback: null
+items:
+  - id: 7
+    title: Café
+    tags: [review, local]
+    done: false
+  - id: 8
+    title: 'Review'
+    tags: []
+    done: true
+defaults: &defaults
+  retries: 3
+  timeout: 1.5
+jobs:
+  report:
+    <<: *defaults
+    input: ./notes.txt
+    output: ./report.json
+    script: |
+      echo "Preparing report"
+      echo "Done"
+  summary:
+    <<: *defaults
+    description: >-
+      A short summary
+      of local work.

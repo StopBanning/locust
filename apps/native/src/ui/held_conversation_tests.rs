@@ -26,6 +26,9 @@ struct HeldElsewhere {
 }
 
 impl locust_core::engine_api::EngineApi for HeldElsewhere {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, _: native::Origin) -> Result<Started, String> {
         self.prompts.lock().unwrap().push(job.prompt);
         Err(locust_core::session_lock::held_by(locust_core::session_lock::App::Electron).into())
@@ -203,7 +206,7 @@ fn gives_the_composer_its_words_back_and_queues_nothing() {
         let key = queue_key_now(s).expect("a conversation on screen");
         s.queue_rows.push(composer::QueuedRow {
             id: "q_held".into(), key, text: "Then run the tests".into(), origin: composer::Origin::Person,
-            attachments: Vec::new(), issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
+            attachments: Vec::new(), issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         });
     });
     rt.update(|s, tx| drain_queue_after_turn(s, tx));

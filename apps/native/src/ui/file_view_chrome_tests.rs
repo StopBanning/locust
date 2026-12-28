@@ -28,6 +28,7 @@ fn real_window(dark: bool, alternate: bool, width: f32) -> (Folder, Folder, rune
     } else {
         open_file(&mut s, FileTarget { path: "plan.md".into(), start: 0, end: 0 });
     }
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::with_text(s, crate::view, (width, 800.0), rune::Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
     for _ in 0..6 { rt.frame(0.016); }
@@ -143,6 +144,7 @@ fn job182_a33_refusal_window(dark: bool) -> (Folder, rune::Runtime<State>) {
     s.ledger.as_mut().unwrap().header.folder = Some(folder.0.to_string_lossy().into_owned());
     s.appearance = Some(dark);
     open_file(&mut s, FileTarget { path: "notes/missing.md".into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
     for _ in 0..6 { rt.frame(0.016); }

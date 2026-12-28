@@ -1,6 +1,7 @@
 //! The secondary gesture (right-click, macOS control-click, the Menu key and Shift+F10):
 //! which element's menu it opens.
 use super::*;
+use crate::PointerButton;
 
 impl<S: 'static> Runtime<S> {
     /// The nearest element with `on_secondary_press` (or a link with `on_link_secondary`) at
@@ -25,17 +26,23 @@ impl<S: 'static> Runtime<S> {
 
     /// Capture a secondary gesture without activating primary actions or text selection.
     pub fn secondary_down(&mut self, x: f32, y: f32) {
+        if self.capture_canvas_button(x,y,PointerButton::Secondary){return}
         self.pointer = Some((x, y));
         self.release_hover_hold();
         self.keyboard_focus = false;
         self.dismiss_help();
         self.secondary_capture = self.secondary_target(x, y).map(str::to_owned);
+        self.outside_press(x, y, self.secondary_capture.clone());
         self.secondary_region_down(x, y, self.secondary_capture.is_some());
         let i = self.secondary_capture.as_ref().and_then(|p| self.nodes.iter().position(|n| &n.path == p));
         self.secondary_link_down(i, x, y);
     }
 
     pub fn secondary_up(&mut self, x: f32, y: f32) {
+        if self.capture.is_some() && self.capture_button==PointerButton::Secondary {
+            self.release_capture(x,y);
+            return;
+        }
         self.pointer = Some((x, y));
         let down_link = self.take_secondary_link();
         self.secondary_region_up(x, y);
@@ -92,6 +99,7 @@ impl<S: 'static> Runtime<S> {
             let n = &self.nodes[index];
             if !self.allowed(index) { return false; }
             if let Some(f) = n.handlers.on_secondary_press.clone() {
+                tx.menu_scroll_source = Some(self.menu_scroll_source(index));
                 let path = n.path.clone();
                 let point = self.pointer_event(index, x, y);
                 log_event!(self, "secondary press {path}");

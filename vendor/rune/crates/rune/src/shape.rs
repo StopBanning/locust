@@ -620,3 +620,69 @@ impl LiveShape {
         std::sync::Arc::ptr_eq(&self.current, &other.current)
     }
 }
+
+impl Shape {
+    /// Bounds of actual mapped operations, including non-scaling stroke ink.
+    /// A fitted label scene can shrink its shapes without shrinking their ink.
+    pub fn svg_bounds(&self,origin:[f32;2],size:[f32;2])->Option<[f32;4]>{
+        let [w,h]=self.view_box.unwrap_or(size);
+        if ![w,h,size[0],size[1]].iter().all(|n|n.is_finite()&&*n>0.0){return None;}
+        let mut bounds=[origin[0],origin[1],origin[0]+size[0],origin[1]+size[1]];
+        for op in &self.ops{
+            let (points,margin)=match op{
+                Op::Fill{points,..}=>(points,0.0),
+                Op::Stroke{points,width,..}=>(points,*width/2.0),
+            };
+            if !margin.is_finite()||margin<0.0{return None;}
+            for point in points{
+                let x=origin[0]+point[0]*size[0]/w;
+                let y=origin[1]+point[1]*size[1]/h;
+                if !x.is_finite()||!y.is_finite(){return None;}
+                bounds=[bounds[0].min(x-margin),bounds[1].min(y-margin),bounds[2].max(x+margin),bounds[3].max(y+margin)];
+            }
+        }
+        Some(bounds)
+    }
+
+    /// Append the actual shape's operations as inert SVG geometry, in their
+    /// painted order. The same view-box stretch and non-scaling stroke
+    /// widths as runtime/paint/content.rs and paint/shape.rs are used.
+    /// No authored strings or external references occur in these elements.
+    /// Refuses a non-finite coordinate or an over-budget picture.
+    pub fn append_svg(&self,out:&mut String,origin:[f32;2],size:[f32;2],limit:usize)->Option<()> {
+        use std::fmt::Write;
+        let [w,h]=self.view_box.unwrap_or(size);
+        if ![w,h,size[0],size[1]].iter().all(|x|x.is_finite()&&*x>0.0){return None;}
+        let map=|p:[f32;2]| [origin[0]+p[0]*size[0]/w,origin[1]+p[1]*size[1]/h];
+        let append_point=|out:&mut String,p:[f32;2]|->Option<()>{
+            let p=map(p);
+            if !p.iter().all(|v|v.is_finite()&&v.abs()<=50_000.0){return None;}
+            write!(out,"{:.3},{:.3} ",p[0],p[1]).ok()?;
+            (out.len()<=limit).then_some(())
+        };
+        for op in &self.ops{
+            match op{
+                Op::Fill{points,color,cycle}=>{
+                    let c=color.alpha(color.a*cycle.map_or(1.0,|c|c.still));
+                    write!(out,"<polygon fill=\"{}\" points=\"",c.hex()).ok()?;
+                    for &p in points{append_point(out,p)?;}
+                    out.push_str("\"/>");
+                }
+                Op::Stroke{points,closed,width,cap,color}=>{
+                    if !width.is_finite()||*width<=0.0{return None;}
+                    // Rune paints each segment's own cap, not a single
+                    // path's miter/bevel at corners. Keep its segment geometry.
+                    for i in 0..if *closed{points.len()}else{points.len().saturating_sub(1)}{
+                        let cap=if *cap==LineCap::Round{"round"}else{"butt"};
+                        write!(out,"<polyline fill=\"none\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linecap=\"{cap}\" points=\"",color.hex(),width).ok()?;
+                        append_point(out,points[i])?;append_point(out,points[(i+1)%points.len()])?;
+                        out.push_str("\"/>");
+                        if out.len()>limit{return None;}
+                    }
+                }
+            }
+            if out.len()>limit{return None;}
+        }
+        Some(())
+    }
+}

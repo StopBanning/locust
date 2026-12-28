@@ -45,6 +45,14 @@ fn rolled_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Put a log that has reached its cap aside as `.1`. One generation: a rename over an existing `.1` replaces it, so
+/// the oldest is dropped.
+pub(crate) fn roll_when_full(path: &Path) {
+    if should_roll(fs::metadata(path).ok().map(|meta| meta.len())) {
+        let _ = fs::rename(path, rolled_path(path));
+    }
+}
+
 /// Append one line now. See [`note_at`].
 pub fn note(root: &Path, label: &str, detail: &str) {
     note_at(root, Utc::now(), label, detail);
@@ -56,11 +64,7 @@ pub fn note(root: &Path, label: &str, detail: &str) {
 pub fn note_at(root: &Path, at: DateTime<Utc>, label: &str, detail: &str) {
     let _ = fs::create_dir_all(root);
     let path = log_path(root);
-    let bytes = fs::metadata(&path).ok().map(|meta| meta.len());
-    if should_roll(bytes) {
-        // One generation: a rename over an existing `.1` replaces it, so the oldest is dropped.
-        let _ = fs::rename(&path, rolled_path(&path));
-    }
+    roll_when_full(&path);
     let line = diagnostic_line(&at.to_rfc3339_opts(SecondsFormat::Millis, true), label, &private(detail));
     let mut open = fs::OpenOptions::new();
     open.create(true).append(true);

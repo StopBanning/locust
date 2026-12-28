@@ -9,11 +9,11 @@ use locust_core::protocol_tags::{self, NextStep};
 /// That is `type_::REPLY_LIST`: the body's `--lc-text-body` on `--lc-leading-prose`, as a reply's list items keep it.
 const WORDS: rune::TextStyle = type_::REPLY_LIST;
 /// The brief under a suggested task's title: the inherited 13.5 on Electron's 1.45 lines (`.lc-nextstep__brief`).
-const BRIEF: rune::TextStyle = WORDS.lh(type_::REPLY_BASE_PX * 1.45);
+const BRIEF: rune::TextStyle = WORDS.lh(type_::REPLY_BASE_PX * 1.45).prose();
 /// Lines of it shown before "…" (`-webkit-line-clamp: 2`).
 const BRIEF_LINES: usize = 2;
 /// `.lc-nextstep__title { font-weight: 500 }` (shell.css:7001) on the body's type.
-const TITLE: rune::TextStyle = rune::TextStyle { weight: 500.0, ..WORDS };
+const TITLE: rune::TextStyle = rune::TextStyle { weight: 500.0, ..WORDS }.prose();
 /// `.lc-nextsteps { max-width: 560px; margin-top: 10px }` (shell.css:6961).
 const BOX_MAX_W: f32 = 560.0;
 const BOX_MARGIN_TOP: f32 = 10.0;
@@ -248,7 +248,7 @@ pub(super) fn view(
             .gap(WORDS_GAP)
             .child(
                 // `.lc-nextstep__title`: primary, weight 500.
-                text(step.title.clone())
+                text(step.title.clone()).key(format!("next-step-title-{scope}-{idx}"))
                     .font(TITLE)
                     .color(l.c("text-primary"))
                     .wrap(),
@@ -289,7 +289,10 @@ pub(super) fn view(
             });
 
         // `.lc-nextstep`'s grid: words | ×, 10 apart; the actions on a row of their own 8 below.
-        let top_row = row().w_full().items_start().gap(GRID_COL_GAP).child(words).child(away_btn);
+        // The × shares the title's line. Electron's start-aligned grid (shell.css:7006–7008) drew it lower: the row
+        // starts that much higher, in the task's own padding, and the words stay where Electron has them.
+        let lift = (AWAY_SIZE - TITLE.line_px()) / 2.0;
+        let top_row = row().w_full().items_start().gap(GRID_COL_GAP).mt(-lift).child(words.pt(lift)).child(away_btn);
 
         // `.lc-nextstep__actions` (shell.css:7019): at the right, 6 apart.
         let mut actions = row().w_full().justify_end().gap(ACTIONS_GAP);

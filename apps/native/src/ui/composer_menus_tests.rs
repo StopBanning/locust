@@ -200,3 +200,291 @@ fn the_picker_lists_routes_and_nothing_before_them() {
     let all = drawn(crate::scenes::menu_model_scene);
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Teammate’s own")), "RoutePicker.tsx has no row before the routes");
 }
+
+// Composer.tsx:765–775,1486–1499: the selected slash row scrolls into
+// view and its arrows wrap in both directions, while the box owns keys.
+#[test]
+fn the_slash_rows_the_arrows_reach_are_fully_visible_in_both_wrap_directions() {
+    let mut s = State::default();
+    crate::composer_slash_scene(&mut s);
+    // Composer.tsx:2094–2125: the long list also contains the person's own
+    // commands. The newly taller 384px menu must still overflow this fixture.
+    s.own_commands.listed = (0..18).map(|i| locust_core::own_commands::StoredCommand {
+        name: format!("fixture-{i}"), description: Some("A local fixture command".into()),
+        teammate: None, mode: None, body: "Fixture".into(), source: locust_core::own_commands::Source::Global,
+    }).collect();
+    let names: Vec<_> = crate::composer_wiring::slash_choices_now(&s).iter().map(|command| {
+        match &command.hint {
+            Some(hint) => format!("/{} {hint}", command.name),
+            None => format!("/{}", command.name),
+        }
+    }).collect();
+    assert!(names.len() > 5, "the witness needs a long real menu");
+    let mut rt = Runtime::new(s, crate::view, (1500.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x,y) = rt.find("composer").expect("the actual textarea");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    fn row(rt: &Runtime<State>, name: &str) -> rune::ElementInfo {
+        let prefix = format!("{name} — ");
+        rt.elements().into_iter().find(|e| !e.exiting && e.role == "option"
+            && e.help.as_deref().is_some_and(|help| help.starts_with(&prefix)))
+            .unwrap_or_else(|| panic!("missing actual option and full title for {name}"))
+    }
+    fn visible(rt: &Runtime<State>, name: &str) {
+        let row = row(rt, name);
+        assert!(row.visible[3] + 0.75 >= row.rect[3], "{name} row is clipped: {:?} vs {:?}", row.visible, row.rect);
+    }
+    fn arrow(rt: &mut Runtime<State>, key: Key) {
+        rt.key(KeyEvent { key, mods: rune::Mods::default() });
+        for _ in 0..8 { rt.frame(0.05); }
+    }
+    visible(&rt, &names[0]);
+    let last = row(&rt, names.last().unwrap());
+    assert!(last.visible[3] + 0.75 < last.rect[3], "the final row must need a reveal in this fixture");
+    // Up from the first wraps to the last; Down returns to the first.
+    arrow(&mut rt, Key::Up);
+    assert_eq!(rt.state.slash_at, names.len() - 1);
+    visible(&rt, names.last().unwrap());
+    arrow(&mut rt, Key::Down);
+    assert_eq!(rt.state.slash_at, 0);
+    visible(&rt, &names[0]);
+    // Walk down through the overflowing rows, then wrap from bottom to top.
+    for (i,name) in names.iter().enumerate().skip(1) {
+        arrow(&mut rt, Key::Down);
+        assert_eq!(rt.state.slash_at, i);
+        visible(&rt, name);
+    }
+    arrow(&mut rt, Key::Down);
+    assert_eq!(rt.state.slash_at, 0);
+    visible(&rt, &names[0]);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref()==Some("composer") && e.focused),
+        "the slash menu's scrolling never takes focus from the textarea");
+}
+
+// Composer.tsx:949–954,963–980,1006–1011: clicking a completion returns
+// the real keyboard to the message field. The next typed words belong there.
+fn completion_window() -> Runtime<State> {
+    let mut s = State::default();
+    crate::scenes::composer_base_scene(&mut s, false);
+    s.browser.initialized = true;
+    let mut rt = Runtime::new(s, crate::view, (1200., 1200.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt
+}
+
+fn completion_press(rt: &mut Runtime<State>, rect: [f32; 4]) {
+    let [x, y, w, h] = rect;
+    rt.pointer_down(x + w/2., y + h/2.);
+    rt.pointer_up(x + w/2., y + h/2.);
+    rt.frame(0.016);
+}
+
+fn completion_type(rt: &mut Runtime<State>, query: &str) {
+    let field = find(&rt.elements(), "composer").rect;
+    completion_press(rt, field);
+    rt.paste(query);
+    for _ in 0..20 { rt.frame(0.05); }
+    assert_eq!(rt.state.draft.text, query);
+    assert!(find(&rt.elements(), "composer").focused);
+}
+
+fn still_typing_after_completion(rt: &mut Runtime<State>, before: &str) {
+    assert_eq!(rt.state.draft.text, before, "the selected row ran its actual action");
+    assert!(find(&rt.elements(), "composer").focused, "the actual composer must keep the keys");
+    rt.key(rune::KeyEvent::from(rune::Key::Text("next".into())));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, format!("{before}next"));
+}
+
+#[test]
+fn a_pointer_picked_teammate_completion_returns_the_message_keyboard() {
+    let mut rt = completion_window();
+    completion_type(&mut rt, "Ask @Arg");
+    let row = find(&rt.elements(), "tag-choice-argon").rect;
+    completion_press(&mut rt, row);
+    assert_eq!(rt.state.tagged, ["argon"]);
+    still_typing_after_completion(&mut rt, "Ask ");
+}
+
+#[test]
+fn a_pointer_picked_file_completion_returns_the_message_keyboard() {
+    let mut rt = completion_window();
+    completion_type(&mut rt, "Read @README");
+    // The file completion has no key on base: use the actual drawn name
+    // and its centre, just as a pointer in the window can.
+    let all = rt.elements();
+    let label = words(&all, "README.md");
+    // Composer.tsx:2074: the completion's full path remains available on hover.
+    assert!(all.iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("file-completion-")) && e.help.as_deref() == Some("README.md")));
+    let row = label.rect;
+    completion_press(&mut rt, row);
+    assert_eq!(rt.state.attached, ["README.md"]);
+    still_typing_after_completion(&mut rt, "Read ");
+}
+
+#[test]
+fn a_pointer_picked_runtime_command_returns_the_keyboard_for_arguments() {
+    let mut rt = completion_window();
+    rt.update(|s, _| {
+        s.runtime_commands.by_runtime.insert("codex".into(), vec![
+            locust_core::runtime_commands::CommandInfo {
+                name: "review".into(), description: "Review a change".into(), argument_hint: "what to review".into(),
+            },
+        ]);
+    });
+    completion_type(&mut rt, "/rev");
+    let index = crate::composer_wiring::slash_choices_now(&rt.state).iter()
+        .position(|c| c.name == "review" && matches!(c.action, composer::SlashAction::Runtime)).unwrap();
+    // Composer.tsx:2114: the command, argument hint and detail are the title.
+    let elements = rt.elements();
+    let completion = find(&elements, &crate::composer_wiring::slash_row_key(index));
+    assert_eq!(completion.help.as_deref(), Some("/review what to review — Review a change"));
+    let row = completion.rect;
+    completion_press(&mut rt, row);
+    assert!(crate::composer_wiring::slash_choices_now(&rt.state).is_empty(), "the command takes arguments now");
+    still_typing_after_completion(&mut rt, "/review ");
+}
+
+// Composer.tsx:1387–1396: only a press on a non-control part of the
+// message box focuses the textarea at the end, not a press on its controls.
+#[test]
+fn clicking_the_composer_padding_focuses_at_the_end_but_not_the_plus_button() {
+    let mut rt = completion_window();
+    rt.update(|s, tx| {
+        s.draft.replace_text("Keep these words");
+        s.draft.set_selection(1, 3);
+        tx.blur();
+    });
+    rt.frame(0.016);
+    assert!(!find(&rt.elements(), "composer").focused);
+    let [x, y, _, h] = find(&rt.elements(), "composer-box").rect;
+    // 8px inset on the box: a point within its own padding, not its field
+    // or +. Read the hit target to ensure this actually witnesses that path.
+    let at = (x + 4., y + h/2.);
+    let hit = rt.element_at(at.0, at.1).expect("the box's padding is drawn");
+    assert_eq!(hit.key(), Some("composer-box"));
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(0.016);
+    assert!(find(&rt.elements(), "composer").focused);
+    assert_eq!((rt.state.draft.anchor, rt.state.draft.focus), (16, 16));
+    rt.key(rune::KeyEvent::from(rune::Key::Text("!".into())));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "Keep these words!");
+
+    // Ordinary text input presses must keep their own caret placement.
+    let [x, y, _, h] = find(&rt.elements(), "composer").rect;
+    rt.pointer_down(x + 1., y + h/2.);
+    rt.pointer_up(x + 1., y + h/2.);
+    rt.frame(0.016);
+    assert!(rt.state.draft.focus < rt.state.draft.text.len(), "a press inside the field is not a jump to the end");
+    let caret = rt.state.draft.focus;
+
+    // The + is an interactive child; it opens its own menu and must not
+    // execute the box's move-to-end action.
+    let plus = find(&rt.elements(), "plus").rect;
+    completion_press(&mut rt, plus);
+    assert!(rt.state.plus_menu, "the child got its real press");
+    assert_eq!(rt.state.draft.focus, caret);
+}
+
+/// Composer.tsx:1403: a press on any of the box's buttons, disabled ones too, is not a press on the box. The box shows
+/// the I-beam (shell.css:8707) and a disabled button the arrow.
+#[test]
+fn a_press_on_the_disabled_send_does_not_start_typing() {
+    let mut rt = completion_window();
+    rt.update(|s, tx| {
+        s.draft.replace_text("");
+        tx.blur();
+    });
+    rt.frame(0.016);
+    rt.settle_all();
+    let send = find(&rt.elements(), "send").rect;
+    completion_press(&mut rt, send);
+    assert!(!find(&rt.elements(), "composer").focused, "the disabled Send keeps its press");
+    assert_eq!(rt.cursor(), rune::Cursor::Default);
+    let [x, y, _, h] = find(&rt.elements(), "composer-box").rect;
+    rt.pointer_move(x + 4., y + h / 2.);
+    rt.frame(0.016);
+    assert_eq!(rt.cursor(), rune::Cursor::Text);
+}
+
+#[test]
+fn job231_d_mode_menu_connector_note_is_visible_under_the_modes() {
+    let mut s=State::default();
+    crate::mode_menu_scene(&mut s);
+    // Claude's connector note exists even with no configured local server.
+    if let Some(ledger)=s.ledger.as_mut(){ledger.header.runtime=Some("claude".into());}
+    for mate in &mut s.teammates {mate.runtime=Some("claude".into());}
+    s.picks.clear();
+    let mut rt=Runtime::new(s,crate::view,(1219.0,900.0),Env::new(true,1.0));
+    rt.frame(0.0);rt.settle_all();rt.frame(1.0);
+    let all=rt.elements();
+    let foot=find(&all,"mode-connectors-note");
+    let menu=find(&all,"mode-menu");
+    let l=crate::look::controls::Look::new(true);
+    assert!(foot.path.starts_with(&menu.path));
+    assert_eq!(foot.border_width,1.0);
+    let note=all.iter().find(|e|e.path.starts_with(&foot.path)&&e.text.as_deref().is_some_and(|t|t.contains("Your connectors work"))).unwrap();
+    assert_eq!(note.text_color,Some(l.c("text-muted")));
+    assert_eq!(note.text_style.unwrap().size,type_::BODY.size);
+    assert!((note.target[0]-foot.target[0]-12.0).abs()<0.5);
+}
+
+// Composer.tsx:2093–2123, shell.css:13937–14041. Actual slash and @
+// listbox rows share one baseline and the same bounded surface.
+#[test]
+fn job232_completions_use_the_shared_bounded_baseline_menu(){
+    let mut s=State::default();
+    crate::composer_slash_scene(&mut s);
+    s.own_commands.listed = (0..18).map(|i| locust_core::own_commands::StoredCommand {
+        name: format!("fixture-{i}"), description: Some("A local fixture command".into()),
+        teammate: None, mode: None, body: "Fixture".into(), source: locust_core::own_commands::Source::Global,
+    }).collect();
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1500.,1100.),Env::new(true,1.)));
+    rt.frame(0.);
+    rt.frame(0.05);
+    let l=crate::look::controls::Look::new(true);
+    let all=rt.elements();
+    let menu=find(&all,"slash-menu");
+    near(menu.rect[3],384.0,"maximum height");
+    assert_eq!(menu.fill,l.c("bg-raised-2"));
+    assert_eq!(menu.border,l.c("border-strong"));
+    let [x,y,w,h]=menu.rect;
+    let snap=[x.round(),y.round(),(x+w).round()-x.round(),(y+h).round()-y.round()];
+    assert!(rt.instances.iter().any(|i|i.radii==[11.,11.,0.,0.] &&
+        i.fill==menu.fill.premul(1.) && i.rect.iter().zip(snap).all(|(a,b)|(*a-b).abs()<0.6)),
+        "only the top corners of the real menu are rounded");
+    let item=find(&all,&crate::composer_wiring::slash_row_key(0));
+    let name=words(&all,"/ask");
+    let detail=words(&all,"Reads and explains. Every write is refused.");
+    near(name.text_style.unwrap().size,14.,"name size");
+    near(detail.text_style.unwrap().size,13.,"detail size");
+    near(name.rect[0]-item.rect[0],12.,"row left inset");
+    let name_group=&all[name.parent.unwrap()];
+    assert!(name_group.rect[2]>=73.5,"name has the minimum: {:?}",name_group.rect);
+    near(detail.rect[0]-name_group.rect[0]-name_group.rect[2],8.,"name and detail gap");
+    assert!((name.rect[1]-detail.rect[1]).abs()<3.0,"one baseline, not stacked text");
+    assert_eq!(item.fill,l.c("hover-surface-strong"));
+    let second=find(&all,&crate::composer_wiring::slash_row_key(1)).rect;
+    rt.pointer_move(second[0]+second[2]/2.,second[1]+second[3]/2.);
+    for _ in 0..12 {rt.frame(0.05);}
+    assert_eq!(rt.state.slash_at,1,"pointer chooses the same highlight as the keys");
+    let all=rt.elements();
+    assert_eq!(find(&all,&crate::composer_wiring::slash_row_key(1)).fill,l.c("hover-surface-strong"));
+    // The actual mention road has the same layout and truncation.
+    rt.update(|s,_| {s.scene_popup=ComposerScenePopup::None;s.draft.replace_text("@README");});
+    for _ in 0..12 {rt.frame(0.05);}
+    let all=rt.elements();
+    assert_eq!(find(&all,"at-menu").fill,l.c("bg-raised-2"));
+    let item=find(&all,"file-completion-0");
+    let name=words(&all,"README.md");
+    let detail=words(&all,"the folder itself");
+    near(name.rect[0]-item.rect[0],12.,"file inset");
+    assert!((name.rect[1]-detail.rect[1]).abs()<3.0);
+    completion_press(&mut rt,item.rect);
+    assert!(rt.find("at-menu").is_none(),"the real completion still closes the list");
+}

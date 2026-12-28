@@ -5,34 +5,13 @@
 use super::*;
 use std::sync::mpsc;
 
-/// HOME for this test's process, put back as it was when dropped (nextest runs each test in a process of its own).
-struct HomeAs(Option<std::ffi::OsString>);
-
-impl HomeAs {
-    fn set(home: &Path) -> Self {
-        let was = std::env::var_os("HOME");
-        // SAFETY: set before any thread of this test reads the environment; put back on drop.
-        unsafe { std::env::set_var("HOME", home) };
-        HomeAs(was)
-    }
-}
-
-impl Drop for HomeAs {
-    fn drop(&mut self) {
-        // SAFETY: as in `set`.
-        match self.0.take() {
-            Some(was) => unsafe { std::env::set_var("HOME", was) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
-    }
-}
-
 /// Copilot's arguments for one turn in `mode`, built on a thread of their own, or None when building them did not end
 /// within five seconds.
-fn copilot_args(mode: Mode) -> Option<Vec<String>> {
+fn copilot_args(home: PathBuf, mode: Mode) -> Option<Vec<String>> {
     let (sent, built) = mpsc::channel();
     std::thread::spawn(move || {
         crate::runtime::copilot::FAKE_LAUNCHER.with(|f| *f.borrow_mut() = Some(PathBuf::from("/usr/bin/true")));
+        crate::runtime::copilot::FAKE_MCP_HOME.with(|f| *f.borrow_mut() = Some(home));
         let command = crate::runtime::copilot::command(Path::new("/work/repo"), "Say hi.", mode, None, None, None, None, &[], None).unwrap();
         let _ = sent.send(command.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
     });
@@ -49,16 +28,48 @@ fn copilot_in_ask_starts_none_of_the_persons_mcp_servers_and_only_a_read_only_ru
     let home = t.0.join("home");
     fs::create_dir_all(home.join(".copilot")).unwrap();
     fs::write(home.join(".copilot/mcp-config.json"), r#"{"mcpServers":{"notes":{},"robinhood-trading":{}}}"#).unwrap();
-    let _home = HomeAs::set(&home);
-    let ask = copilot_args(Mode::Ask).expect("an Ask command is built");
+    let ask = copilot_args(home, Mode::Ask).expect("an Ask command is built");
     assert!(ask.join(" ").contains("--disable-mcp-server notes --disable-mcp-server robinhood-trading"), "{ask:?}");
     let unread = t.0.join("unread-home");
     fs::create_dir_all(unread.join(".copilot")).unwrap();
     let made = std::process::Command::new("mkfifo").arg(unread.join(".copilot/mcp-config.json")).status().unwrap();
     assert!(made.success());
-    let _unread = HomeAs::set(&unread);
-    let edit = copilot_args(Mode::AcceptEdits).expect("an Edit run never reads the person's Copilot settings");
+    let edit = copilot_args(unread, Mode::AcceptEdits).expect("an Edit run never reads the person's Copilot settings");
     assert!(!edit.iter().any(|a| a == "--disable-mcp-server"), "{edit:?}");
+}
+
+// Both workers have chosen their own home before either command reads it.
+// A process-wide HOME override would necessarily hand at least one command
+// the other worker's settings. Keep the real command builder, fake launcher,
+// and two private directories, with no process environment write at all.
+#[test]
+fn job244_copilot_command_workers_do_not_read_each_others_home() {
+    let t = Temp::new();
+    let home = |name: &str| {
+        let home = t.0.join(name);
+        fs::create_dir_all(home.join(".copilot")).unwrap();
+        fs::write(home.join(".copilot/mcp-config.json"),
+            json!({"mcpServers":{(name):{}}}).to_string()).unwrap();
+        home
+    };
+    let a = home("first-fixture-server");
+    let b = home("second-fixture-server");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let worker = |home: PathBuf, barrier: std::sync::Arc<std::sync::Barrier>| {
+        std::thread::spawn(move || {
+            crate::runtime::copilot::FAKE_LAUNCHER.with(|f| *f.borrow_mut() = Some(PathBuf::from("/usr/bin/true")));
+            crate::runtime::copilot::FAKE_MCP_HOME.with(|f| *f.borrow_mut() = Some(home));
+            barrier.wait();
+            let command=crate::runtime::copilot::command(Path::new("/work/repo"), "Say hi.", Mode::Ask, None,None,None,None,&[],None).unwrap();
+            command.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        })
+    };
+    let first=worker(a,barrier.clone());
+    let second=worker(b,barrier);
+    let disabled = |args: Vec<String>| args.windows(2).filter(|pair| pair[0]=="--disable-mcp-server")
+        .map(|pair|pair[1].clone()).collect::<Vec<_>>();
+    assert_eq!(disabled(first.join().unwrap()),["first-fixture-server"]);
+    assert_eq!(disabled(second.join().unwrap()),["second-fixture-server"]);
 }
 
 /// A Cursor stand-in that notes each launch beside the working folder.
@@ -106,7 +117,7 @@ fn no_cursor_turn_in_ask_starts_beside_an_edit_run_holding_connector_rules_in_it
 // The Windows-only Cursor start is later-platform (Windows and Linux stay on Electron until the Mac switch is done, as
 // the ledger's later-platform rows say); the Rust app runs on a Mac, where a read-only Cursor run keeps its sandbox
 // (codex_mission_tests.rs, `--mode ask --sandbox enabled`). Not ported:
-// case: runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run
+// later-platform: runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run
 
 /// One OpenCode 1 run through the engine: the config its command was given, the folder it ran in, and the prompt it
 /// was sent.

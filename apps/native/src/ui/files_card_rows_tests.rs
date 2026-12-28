@@ -294,6 +294,8 @@ fn counted_file_open_and_show_use_the_same_workspace_file_as_copy() {
     let (saved, mut rt) = FileFixture::mounted();
     let open = button(&rt, "Open src/receipt.ts").expect("Open on the counted row");
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     let (target, file) = rt.state.file_view.as_ref().expect("Open mounts the adjacent file view");
     assert_eq!(target.path, "src/receipt.ts");
     assert_eq!(file.as_deref(), Ok("export const receipt = 420;\n"));
@@ -334,4 +336,73 @@ fn the_unreported_files_use_the_recorded_runtime_and_a_stopped_row_explains_itse
     assert!(!shown(&rt).iter().any(|e| e.text.as_deref() == Some("Claude Code did not report the change")), "not the teammate’s current Claude route");
     assert_eq!(said(&rt, "not confirmed").help.as_deref(),
         Some("Codex CLI started this change and never said it finished. The file may still have changed."));
+}
+
+// ActivityCard.tsx:570,917,966: the three finished-files row kinds share the file menu.
+// The fallback name of a pathless tool is not a file, and must still do nothing.
+#[test]
+fn job206_finished_files_open_the_menu_on_each_actual_path_not_on_a_tool_name() {
+    let mut s = scene(true);
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items.insert(2, ledger::Item::Tool {
+        name: "Write".into(), summary: "notes/unknown.md".into(),
+        status: ledger::Status::Done, detail: Box::new(ledger::ToolDetail::default()),
+    });
+    pane.snapshot.items = pane.items.clone();
+    let mut rt = Runtime::new(s, |s, _| {
+        let p = Palette::new(true);
+        col().w_full().h_full().child(crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "", &p, s))
+            .children(crate::context_menu::view(s, &p, (740.0, 1500.0), None))
+    }, (740.0, 1500.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.02);
+    for (shown_name, expected_name) in [
+        ("receipt.ts", "receipt.ts"),
+        ("totals.bin", "totals.bin"),
+        ("notes/unknown.md", "unknown.md"),
+    ] {
+        let node = said(&rt, shown_name);
+        let [x, y, w, h] = node.rect;
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.04);
+        let menu = rt.state.row_menu.as_ref().expect("secondary press opens the actual file menu");
+        assert_eq!(menu.title, expected_name);
+        let copy = shown(&rt).into_iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Copy file name"))
+            .expect("the shared menu really draws Copy file name");
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        press(&mut rt, &copy);
+        for _ in 0..8 { rt.frame(0.016); }
+        assert_eq!(board.text().map(|v| v.to_string()).as_deref(), Some(expected_name));
+    }
+    let tool = said(&rt, "edit_file");
+    let [x, y, w, h] = tool.rect;
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.04);
+    assert!(rt.state.row_menu.is_none(), "a pathless tool is not offered as a file");
+}
+
+/// ActivityCard.tsx:609–646; shell.css:2127–2140,2168–2184; Thread.tsx:668–688.
+#[test]
+fn job232_file_card_rows_and_trace_have_named_controls_and_measured_space() {
+    let rt = draw(scene(false));
+    let els = shown(&rt);
+    let foot = card(&rt);
+    let names = ["receipt.ts", "plan.md", "rows.ts"].map(|word| said(&rt, word));
+    for pair in names.windows(2) {
+        let gap = pair[1].rect[1] - pair[0].rect[1] - pair[0].rect[3];
+        assert!(gap >= 8.0, "file names have distinct rows: {gap} points");
+    }
+    for e in els.iter().filter(|e| e.role == "button" && e.path.starts_with(&format!("{}/", foot.path))) {
+        assert!(e.label.as_deref().is_some_and(|name| !name.is_empty()) || e.text.as_deref().is_some_and(|name| !name.is_empty()),
+            "file card button has no accessible name: {:?}", e.key);
+    }
+    let duration = els.iter().find(|e| e.key.as_deref().is_some_and(|key| key.contains("/trace-words/") && key.ends_with("/time/words")))
+        .or_else(|| els.iter().find(|e| e.key.as_deref().is_some_and(|key| key.contains("/trace-words/"))))
+        .expect("trace time");
+    assert!((duration.rect[0] - foot.rect[0]).abs() < 0.6, "trace and files share their left edge");
+    let copy = els.iter().find(|e| e.key.as_deref().is_some_and(|key| key.contains("/trace-copy/"))).expect("copy at trace's end");
+    assert_eq!(copy.label.as_deref(), Some("Copy this reply"));
 }

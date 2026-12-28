@@ -684,3 +684,406 @@ fn a_version_held_back_by_the_release_check_says_so_and_still_offers_update() {
     assert_eq!(update_line(Some(&v), at_noon()).as_deref(), Some("0.160.0 is out, and held back: Locust's check of new versions could not read it yet. Update to try it anyway."));
     assert!(offers_update(Some(&v)));
 }
+
+#[test]
+fn a_panicking_install_or_changed_clears_updating_records_failed_and_never_retries_on_its_own() {
+    struct Panicking {
+        saved: Mutex<Option<Saved>>,
+        installs: Mutex<Vec<String>>,
+        panic_on_install: bool,
+        panic_on_changed: bool,
+    }
+
+    impl Effects for Arc<Panicking> {
+        fn discover(&self) -> Vec<Discovered> {
+            vec![codex()]
+        }
+        fn npm_root(&self) -> Option<String> {
+            Some(MAC_ROOT.into())
+        }
+        fn real_path(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn latest(&self, _: &str) -> Option<Release> {
+            Some(released("0.156.1", 14))
+        }
+        fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
+            None
+        }
+        fn in_use(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn install(&self, runtime: &str, version: &str) -> Result<(), String> {
+            self.installs.lock().unwrap().push(format!("{runtime}@{version}"));
+            if self.panic_on_install {
+                panic!("boom during install");
+            }
+            Ok(())
+        }
+        fn load(&self) -> Option<Saved> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn save(&self, saved: &Saved) {
+            *self.saved.lock().unwrap() = Some(saved.clone());
+        }
+        fn updated(&self, _: &str) {}
+        fn changed(&self) {
+            if self.panic_on_changed {
+                panic!("boom during changed");
+            }
+        }
+        fn now(&self) -> i64 {
+            now()
+        }
+    }
+
+    let fx_install = Arc::new(Panicking {
+        saved: Mutex::new(None),
+        installs: Mutex::new(Vec::new()),
+        panic_on_install: true,
+        panic_on_changed: false,
+    });
+    let u = Updates::new(Box::new(fx_install.clone()));
+    u.tick();
+    assert_eq!(u.updating(), None, "updating must be cleared after a panicking install");
+    assert!(
+        matches!(first(&u), Status::Failed { ref version, ref what, .. } if version == "0.156.1" && what.contains("stopped unexpectedly")),
+        "expected Failed view saying the update stopped unexpectedly, got {:?}",
+        first(&u)
+    );
+    assert!(!u.take_updated());
+    assert_eq!(*fx_install.installs.lock().unwrap(), vec!["codex@0.156.1"]);
+    // A second automatic tick must never retry an install after an uncertain panic.
+    u.tick();
+    assert_eq!(*fx_install.installs.lock().unwrap(), vec!["codex@0.156.1"]);
+    assert_eq!(u.updating(), None);
+
+    let fx_changed = Arc::new(Panicking {
+        saved: Mutex::new(None),
+        installs: Mutex::new(Vec::new()),
+        panic_on_install: false,
+        panic_on_changed: true,
+    });
+    let u2 = Updates::new(Box::new(fx_changed.clone()));
+    u2.tick();
+    assert_eq!(u2.updating(), None, "updating must be cleared after a panicking changed callback");
+    assert!(
+        matches!(first(&u2), Status::Failed { ref version, ref what, .. } if version == "0.156.1" && what.contains("stopped unexpectedly")),
+        "expected Failed view after panicking changed callback, got {:?}",
+        first(&u2)
+    );
+    assert!(fx_changed.installs.lock().unwrap().is_empty(), "install must not run if changed panicked before it");
+}
+
+#[test]
+fn update_guard_drop_survives_panicking_now_and_allows_next_update() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct GuardFx {
+        saved: Mutex<Option<Saved>>,
+        installs: Mutex<Vec<String>>,
+        panic_now_remaining: AtomicUsize,
+    }
+
+    impl Effects for Arc<GuardFx> {
+        fn discover(&self) -> Vec<Discovered> {
+            vec![
+                codex(),
+                Discovered {
+                    id: "copilot".into(),
+                    version: Some("1.0.0".into()),
+                    executable: Some(Executable {
+                        discovered_path: "/opt/homebrew/bin/copilot".into(),
+                        executable_path: "/opt/homebrew/bin/node".into(),
+                        prefix_args: vec![format!("{MAC_ROOT}/@github/copilot/bin/copilot.js")],
+                    }),
+                },
+            ]
+        }
+        fn npm_root(&self) -> Option<String> {
+            Some(MAC_ROOT.into())
+        }
+        fn real_path(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn latest(&self, _: &str) -> Option<Release> {
+            None
+        }
+        fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
+            None
+        }
+        fn in_use(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn install(&self, runtime: &str, version: &str) -> Result<(), String> {
+            self.installs.lock().unwrap().push(format!("{runtime}@{version}"));
+            Ok(())
+        }
+        fn load(&self) -> Option<Saved> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn save(&self, saved: &Saved) {
+            *self.saved.lock().unwrap() = Some(saved.clone());
+        }
+        fn updated(&self, _: &str) {}
+        fn changed(&self) {}
+        fn now(&self) -> i64 {
+            if self.panic_now_remaining.fetch_add(1, Ordering::SeqCst) < 2 {
+                panic!("boom reading clock during update cleanup");
+            }
+            now()
+        }
+    }
+
+    let mut latest = BTreeMap::new();
+    latest.insert("@openai/codex".into(), released("0.156.1", 14));
+    latest.insert("@github/copilot".into(), released("1.1.0", 14));
+    let fx = Arc::new(GuardFx {
+        saved: Mutex::new(Some(Saved {
+            automatic: true,
+            chosen: false,
+            checked_at: Some(now()),
+            latest,
+            last: BTreeMap::new(),
+            held: None,
+        })),
+        installs: Mutex::new(Vec::new()),
+        // Panic once at update_one's post-install fx.now(), then once inside UpdateGuard::drop's fx.now().
+        panic_now_remaining: AtomicUsize::new(0),
+    });
+    let u = Updates::new(Box::new(fx.clone()));
+
+    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| u.update_now("codex")));
+    assert!(first.is_err(), "update_one should unwind from its own fx.now() panic without aborting in drop");
+    assert_eq!(u.updating(), None, "UpdateGuard::drop must clear current");
+    assert!(
+        matches!(
+            u.state().agents.iter().find(|v| v.runtime == "codex").map(|v| &v.status),
+            Some(Status::Failed { version, what, at })
+                if version == "0.156.1" && what.contains("stopped unexpectedly") && at == &iso(0)
+        ),
+        "UpdateGuard::drop should fall back to iso(0) when fx.now() panics, got {:?}",
+        u.state().agents
+    );
+
+    let next = u.update_now("copilot");
+    assert!(
+        matches!(
+            next.agents.iter().find(|v| v.runtime == "copilot").map(|v| &v.status),
+            Some(Status::Updated { from, to, .. }) if from == "1.0.0" && to == "1.1.0"
+        ),
+        "next update should succeed after UpdateGuard::drop recovers, got {:?}",
+        next.agents
+    );
+    assert_eq!(*fx.installs.lock().unwrap(), vec!["codex@0.156.1", "copilot@1.1.0"]);
+}
+
+#[test]
+fn update_guard_drop_survives_panicking_keep_and_allows_next_update() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct GuardFx {
+        saved: Mutex<Option<Saved>>,
+        installs: Mutex<Vec<String>>,
+        panic_save_remaining: AtomicUsize,
+    }
+
+    impl Effects for Arc<GuardFx> {
+        fn discover(&self) -> Vec<Discovered> {
+            vec![
+                codex(),
+                Discovered {
+                    id: "copilot".into(),
+                    version: Some("1.0.0".into()),
+                    executable: Some(Executable {
+                        discovered_path: "/opt/homebrew/bin/copilot".into(),
+                        executable_path: "/opt/homebrew/bin/node".into(),
+                        prefix_args: vec![format!("{MAC_ROOT}/@github/copilot/bin/copilot.js")],
+                    }),
+                },
+            ]
+        }
+        fn npm_root(&self) -> Option<String> {
+            Some(MAC_ROOT.into())
+        }
+        fn real_path(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn latest(&self, _: &str) -> Option<Release> {
+            None
+        }
+        fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
+            None
+        }
+        fn in_use(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn install(&self, runtime: &str, version: &str) -> Result<(), String> {
+            self.installs.lock().unwrap().push(format!("{runtime}@{version}"));
+            Ok(())
+        }
+        fn load(&self) -> Option<Saved> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn save(&self, saved: &Saved) {
+            if self.panic_save_remaining.fetch_add(1, Ordering::SeqCst) < 2 {
+                panic!("boom persisting update state");
+            }
+            *self.saved.lock().unwrap() = Some(saved.clone());
+        }
+        fn updated(&self, _: &str) {}
+        fn changed(&self) {}
+        fn now(&self) -> i64 {
+            now()
+        }
+    }
+
+    let mut latest = BTreeMap::new();
+    latest.insert("@openai/codex".into(), released("0.156.1", 14));
+    latest.insert("@github/copilot".into(), released("1.1.0", 14));
+    let fx = Arc::new(GuardFx {
+        saved: Mutex::new(Some(Saved {
+            automatic: true,
+            chosen: false,
+            checked_at: Some(now()),
+            latest,
+            last: BTreeMap::new(),
+            held: None,
+        })),
+        installs: Mutex::new(Vec::new()),
+        // Panic once at update_one's keep(), then once inside UpdateGuard::drop's keep().
+        panic_save_remaining: AtomicUsize::new(0),
+    });
+    let u = Updates::new(Box::new(fx.clone()));
+
+    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| u.update_now("codex")));
+    assert!(first.is_err(), "update_one should unwind from keep() without aborting in UpdateGuard::drop");
+    assert_eq!(u.updating(), None, "UpdateGuard::drop must clear current");
+    assert!(
+        matches!(
+            u.state().agents.iter().find(|v| v.runtime == "codex").map(|v| &v.status),
+            Some(Status::Failed { version, what, .. }) if version == "0.156.1" && what.contains("stopped unexpectedly")
+        ),
+        "UpdateGuard::drop should still record Failed in views when keep() panics, got {:?}",
+        u.state().agents
+    );
+
+    let next = u.update_now("copilot");
+    assert!(
+        matches!(
+            next.agents.iter().find(|v| v.runtime == "copilot").map(|v| &v.status),
+            Some(Status::Updated { from, to, .. }) if from == "1.0.0" && to == "1.1.0"
+        ),
+        "next update should succeed and persist after UpdateGuard::drop recovers, got {:?}",
+        next.agents
+    );
+    assert!(
+        matches!(
+            fx.saved.lock().unwrap().as_ref().and_then(|s| s.last.get("copilot")),
+            Some(Status::Updated { to, .. }) if to == "1.1.0"
+        ),
+        "copilot update should be saved after save() recovers"
+    );
+}
+
+#[test]
+fn press_update_survives_panicking_final_changed_and_allows_next_update() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct GuardFx {
+        saved: Mutex<Option<Saved>>,
+        installs: Mutex<Vec<String>>,
+        changed_calls: AtomicUsize,
+    }
+
+    impl Effects for Arc<GuardFx> {
+        fn discover(&self) -> Vec<Discovered> {
+            vec![
+                codex(),
+                Discovered {
+                    id: "copilot".into(),
+                    version: Some("1.0.0".into()),
+                    executable: Some(Executable {
+                        discovered_path: "/opt/homebrew/bin/copilot".into(),
+                        executable_path: "/opt/homebrew/bin/node".into(),
+                        prefix_args: vec![format!("{MAC_ROOT}/@github/copilot/bin/copilot.js")],
+                    }),
+                },
+            ]
+        }
+        fn npm_root(&self) -> Option<String> {
+            Some(MAC_ROOT.into())
+        }
+        fn real_path(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn latest(&self, _: &str) -> Option<Release> {
+            None
+        }
+        fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
+            None
+        }
+        fn in_use(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn install(&self, runtime: &str, version: &str) -> Result<(), String> {
+            self.installs.lock().unwrap().push(format!("{runtime}@{version}"));
+            Ok(())
+        }
+        fn load(&self) -> Option<Saved> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn save(&self, saved: &Saved) {
+            *self.saved.lock().unwrap() = Some(saved.clone());
+        }
+        fn updated(&self, _: &str) {}
+        fn changed(&self) {
+            // Call 0 is inside update_one before install; call 1 is press_update's final notify.
+            if self.changed_calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                panic!("boom notifying window after manual update");
+            }
+        }
+        fn now(&self) -> i64 {
+            now()
+        }
+    }
+
+    let mut latest = BTreeMap::new();
+    latest.insert("@openai/codex".into(), released("0.156.1", 14));
+    latest.insert("@github/copilot".into(), released("1.1.0", 14));
+    let fx = Arc::new(GuardFx {
+        saved: Mutex::new(Some(Saved {
+            automatic: true,
+            chosen: false,
+            checked_at: Some(now()),
+            latest,
+            last: BTreeMap::new(),
+            held: None,
+        })),
+        installs: Mutex::new(Vec::new()),
+        changed_calls: AtomicUsize::new(0),
+    });
+    let u = Updates::new(Box::new(fx.clone()));
+
+    let first = u.update_now("codex");
+    assert!(
+        matches!(
+            first.agents.iter().find(|v| v.runtime == "codex").map(|v| &v.status),
+            Some(Status::Updated { from, to, .. }) if from == "0.153.0" && to == "0.156.1"
+        ),
+        "press_update should return Updated even if its final changed() panics, got {:?}",
+        first.agents
+    );
+
+    let second = u.update_now("copilot");
+    assert!(
+        matches!(
+            second.agents.iter().find(|v| v.runtime == "copilot").map(|v| &v.status),
+            Some(Status::Updated { from, to, .. }) if from == "1.0.0" && to == "1.1.0"
+        ),
+        "next manual update should succeed after press_update catches changed() panic, got {:?}",
+        second.agents
+    );
+    assert_eq!(*fx.installs.lock().unwrap(), vec!["codex@0.156.1", "copilot@1.1.0"]);
+    assert_eq!(fx.changed_calls.load(Ordering::SeqCst), 4);
+}

@@ -22,13 +22,15 @@ fn drawn(state: RemoteControlState) -> Drawn {
     s.remote_control = Some(state);
     let mut rt = Runtime::new(s, view, (900.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let all = rt.elements();
     let look = crate::look::controls::Look::new(true);
     let switch = all.iter().find(|e| e.key.as_deref() == Some("remote-control-switch"));
     Drawn {
         texts: all.iter().filter_map(|e| e.text.clone()).collect(),
         status: all.iter().find(|e| e.role == "status").and_then(|e| e.text.clone()),
-        checked: switch.map(|e| e.fill == look.c("switch-on")),
+        checked: switch.map(|e| crate::look::controls::switch_track_is_on(&all, e, &look)),
         pressable: switch.map(|e| e.focusable),
         keys: all.iter().filter_map(|e| e.key.clone()).collect(),
     }
@@ -109,4 +111,16 @@ fn settings_search_finds_remote_control_and_claude_ai_under_ai_agents_and_phone_
         assert!(page_matches(page_by_id(SettingsPageId::Runtimes), word), "{word}");
     }
     assert!(page_matches(page_by_id(SettingsPageId::App), "phone"));
+}
+
+// RemoteControlSetting.tsx:81; shell.css:25730–25745, ordinary settings note.
+#[test]
+fn job233_f_remote_control_truncation_uses_settings_note_style() {
+    let mut s=State::default();s.remote_control=Some(RemoteControlState{phase:Phase::Stopping,truncated:true,..off()});
+    let mut rt=Box::new(Runtime::new(s,view,(900.0,900.0),Env::new(true,1.0)));
+    rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+    let words=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("remote-control-truncated")).unwrap();
+    let l=crate::look::controls::Look::new(true);let style=words.text_style.unwrap();
+    assert_eq!(style.size,12.0);assert!((style.line_height-12.0*1.42).abs()<0.01);
+    assert_eq!(words.text_color,Some(l.c("text-secondary")));
 }

@@ -26,10 +26,23 @@ use std::{
     rc::Rc,
 };
 
+/// A page lies over what Rune draws, and the hint about pointing over the page.
+const PAGE_Z: f64 = rune::DRAWN_LAYER_Z + 1.0;
+const HINT_Z: f64 = PAGE_Z + 1.0;
+
+/// Puts `view` over the window's drawing. Being the later subview is not enough: with a system material under the window
+/// (the sidebar's frost, Liquid glass) Rune's own layer is raised over its siblings, and a web view left at zero runs
+/// unseen behind it.
+fn over_the_drawing(view: &NSView, z: f64) {
+    view.setWantsLayer(true);
+    if let Some(layer) = view.layer() { layer.setZPosition(z); }
+}
+
 pub struct Ivars {
     host: Shared,
     id: u64,
     preview: bool,
+    mount: Option<String>,
     in_card: bool,
     downloads: RefCell<Vec<Coming>>,
 }
@@ -86,7 +99,10 @@ define_class!(
     unsafe impl WKNavigationDelegate for BrowserDelegate {
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         unsafe fn ended(&self, view: &WKWebView) {
-            let again = crate::invariants::lock(&self.ivars().host).page_ended(self.ivars().id);
+            let again = {
+                let mut host = crate::invariants::lock(&self.ivars().host);
+                host.mount_matches(self.ivars().id, self.ivars().mount.as_deref()) && host.page_ended(self.ivars().id)
+            };
             if again { unsafe { view.reload() }; }
         }
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -107,12 +123,18 @@ define_class!(
             let new_window = target.is_none();
             let download = unsafe { action.shouldPerformDownload() };
             let main_frame = target.is_none_or(|f| unsafe { f.isMainFrame() });
+            let mut host = crate::invariants::lock(&self.ivars().host);
+            if !host.mount_matches(self.ivars().id, self.ivars().mount.as_deref()) {
+                drop(host);
+                decision.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
             if !crate::browser::navigation_is_checked(main_frame, &url, self.ivars().preview) {
+                drop(host);
                 decision.call((WKNavigationActionPolicy::Allow,));
                 return;
             }
             let parsed = url::Url::parse(&url).ok();
-            let mut host = crate::invariants::lock(&self.ivars().host);
             let tool_allowed = parsed.as_ref().is_some_and(|u| {
                 host.tabs
                     .iter()
@@ -127,10 +149,8 @@ define_class!(
                 rules::Go::Refuse
             } else if self.ivars().preview {
                 // A page and its frames stay in the page's own folder (page_preview::rules).
-                host.tabs
-                    .iter()
-                    .find(|t| t.id == self.ivars().id)
-                    .map_or(rules::Go::Refuse, |t| rules::navigation(&t.url, &url, new_window, download))
+                self.ivars().mount.as_deref()
+                    .map_or(rules::Go::Refuse, |mount| rules::navigation(mount, &url, new_window, download))
             } else if parsed.as_ref().is_some_and(|u| matches!(u.scheme(), "https" | "http")) {
                 rules::Go::Allow
             } else {
@@ -152,7 +172,7 @@ define_class!(
                 rules::Go::Save | rules::Go::Refuse => WKNavigationActionPolicy::Cancel,
             },));
             if go == rules::Go::Save {
-                dialogs::save_own(view, &self.ivars().host, &url);
+                dialogs::save_own(view, &self.ivars().host, self.ivars().id, self.ivars().mount.as_deref().unwrap_or(""), &url);
             }
         }
         /// What WebKit does by itself when nobody answers this: show what it can, drop the rest. A previewed page's own
@@ -164,6 +184,15 @@ define_class!(
             response: &WKNavigationResponse,
             decision: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
+            let url = unsafe { response.response() }
+                .URL()
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if !crate::invariants::lock(&self.ivars().host).preview_response_allowed(self.ivars().id, self.ivars().mount.as_deref(), &url) {
+                decision.call((WKNavigationResponsePolicy::Cancel,));
+                return;
+            }
             if unsafe { response.canShowMIMEType() } {
                 decision.call((WKNavigationResponsePolicy::Allow,));
                 return;
@@ -172,19 +201,9 @@ define_class!(
             if !self.ivars().preview {
                 return;
             }
-            let url = unsafe { response.response() }
-                .URL()
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let page = crate::invariants::lock(&self.ivars().host)
-                .tabs
-                .iter()
-                .find(|t| t.id == self.ivars().id)
-                .map(|t| t.url.clone())
-                .unwrap_or_default();
-            if rules::navigation(&page, &url, false, true) == rules::Go::Save {
-                dialogs::save_own(view, &self.ivars().host, &url);
+            let page = self.ivars().mount.as_deref().unwrap_or("");
+            if rules::navigation(page, &url, false, true) == rules::Go::Save {
+                dialogs::save_own(view, &self.ivars().host, self.ivars().id, self.ivars().mount.as_deref().unwrap_or(""), &url);
             }
         }
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -253,7 +272,9 @@ define_class!(
             // open it in their own browser. This must go on answering None, because the preview's block rules let a new
             // window through to here. `define_class!` methods may not `return` early (it wraps the body's value), so
             // the browser's own handling sits under this check.
-            if !self.ivars().preview {
+            let current = crate::invariants::lock(&self.ivars().host)
+                .mount_matches(self.ivars().id, self.ivars().mount.as_deref());
+            if current && !self.ivars().preview {
                 let url = unsafe { action.request().URL() }
                     .and_then(|u| u.absoluteString())
                     .map(|s| s.to_string())
@@ -268,7 +289,7 @@ define_class!(
                     }
                     Err(message) => host.error = Some(message),
                 }
-            } else if crate::invariants::lock(&self.ivars().host).refusal.is_none() {
+            } else if current && crate::invariants::lock(&self.ivars().host).refusal.is_none() {
                 let url = unsafe { action.request().URL() }
                     .and_then(|u| u.absoluteString())
                     .map(|s| s.to_string())
@@ -343,8 +364,9 @@ define_class!(
             let response = {
                 let mut h = crate::invariants::lock(&self.ivars().host);
                 let address = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
-                h.page_reads(self.ivars().id, &address);
-                h.read_preview(&address)
+                let mount = self.ivars().mount.as_deref().unwrap_or("");
+                h.page_reads(self.ivars().id, mount, &address);
+                h.read_preview(self.ivars().id, mount, &address)
             };
             let keys = [
                 NSString::from_str("Content-Type"),
@@ -389,8 +411,9 @@ define_class!(
     }
 );
 impl BrowserDelegate {
-    fn new(mtm: MainThreadMarker, host: Shared, id: u64, preview: bool, in_card: bool) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, in_card, downloads: RefCell::default() });
+    fn new(mtm: MainThreadMarker, host: Shared, id: u64, mount: Option<String>, in_card: bool) -> Retained<Self> {
+        let preview = mount.is_some();
+        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, mount, in_card, downloads: RefCell::default() });
         unsafe { msg_send![super(this), init] }
     }
     /// A download ended: kept where the person chose, or forgotten.
@@ -400,22 +423,32 @@ impl BrowserDelegate {
             let Some(at) = all.iter().position(|one| std::ptr::eq(&*one.download, download)) else { return };
             all.remove(at)
         };
-        if !finished {
-            let _ = std::fs::remove_file(&coming.waiting);
-        } else if let Err(why) = rules::keep_download(&coming.waiting, &coming.chosen) {
-            crate::invariants::lock(&self.ivars().host).say(format!("That file was not saved: {why}"));
-        }
+        // Only owned Rust paths and the existing notice mailbox cross this
+        // boundary. The WKDownload and its retained delegate stay on AppKit.
+        let (waiting, chosen) = (coming.waiting, coming.chosen);
+        let host = self.ivars().host.clone();
+        std::thread::spawn(move || {
+            if !finished {
+                let _ = std::fs::remove_file(&waiting);
+            } else if let Err(why) = rules::keep_download(&waiting, &chosen) {
+                crate::invariants::lock(&host).say(format!("That file was not saved: {why}"));
+            }
+        });
     }
 }
 struct Page {
     view: Retained<WKWebView>,
     delegate: Retained<BrowserDelegate>,
-    preview: bool,
+    mount: Option<String>,
     ready: Rc<Cell<bool>>,
     layout: crate::browser_panel::NativeFrame,
     /// A page in its turn's card: what it is seen through, and where the page sits in that.
     frame: Option<Retained<NSView>>,
     inside: crate::browser_panel::NativeFrame,
+    /// The corners it was last cut to.
+    round: Option<crate::browser::Round>,
+    /// WebKit's zoom of the page itself, as last set.
+    zoom: f64,
 }
 /// However a page is let go of, what it was seen through goes with it.
 impl Drop for Page {
@@ -548,12 +581,13 @@ fn page(
     shared: &Shared,
     id: u64,
     profile: &Profile,
-    preview: bool,
+    mount: Option<String>,
     mtm: MainThreadMarker,
 ) -> Result<Page, String> {
+    let preview = mount.is_some();
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
     let in_card = crate::invariants::lock(shared).places.is_some();
-    let delegate = BrowserDelegate::new(mtm, shared.clone(), id, preview, in_card);
+    let delegate = BrowserDelegate::new(mtm, shared.clone(), id, mount.clone(), in_card);
     if let Some(tab) = crate::invariants::lock(shared).tabs.iter_mut().find(|t| t.id == id) {
         tab.failed = None;
     }
@@ -644,24 +678,26 @@ fn page(
         Ok(Page {
             frame: in_card.then(|| card::window_onto(mtm, &view)),
             inside: Default::default(),
+            round: None,
+            zoom: 1.,
             view,
             delegate,
-            preview,
+            mount,
             ready,
             layout: Default::default(),
         })
     }
 }
 pub fn sync(shared: &Shared) -> Result<bool, String> {
-    sync_in(shared, &NATIVE, None)
+    sync_in(shared, &NATIVE, None, false)
 }
 /// Only the FileViewer owns this nonpersistent preview surface. The ordinary browser and its tools never see it.
 pub fn sync_file_preview(shared: &Shared, hint: Option<&PointHint>) -> Result<bool, String> {
-    sync_in(shared, &FILE_PREVIEW, hint)
+    sync_in(shared, &FILE_PREVIEW, hint, true)
 }
 /// The pages that run in the open conversation's turns (page_card_ui): each in its own place, none of them the browser's.
 pub fn sync_cards(shared: &Shared) -> Result<bool, String> {
-    sync_in(shared, &CARD_PAGES, None)
+    sync_in(shared, &CARD_PAGES, None, true)
 }
 /// Takes a still picture of the page in card tab `tab`, with WebKit's own `takeSnapshot`, and lands it as number `number`:
 /// in memory only. Called with neither the host nor the views borrowed, in case WebKit answers at once.
@@ -673,7 +709,9 @@ pub(crate) fn picture_card(tab: u64, number: u64, picture: std::sync::Arc<crate:
         if let Some(wake) = &wake { wake(); }
     });
 }
-fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>) -> Result<bool, String> {
+/// `grows`: the page is part of the window's contents, as Electron's frames in a reply and in the viewer are, so it is
+/// drawn larger with them. The Browser panel's page is a view of its own there, and only its place moves.
+fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>, grows: bool) -> Result<bool, String> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err("Browser views require the UI thread.".into());
     };
@@ -703,11 +741,26 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
         for id in ids {
             let (profile,commands)={let mut h=crate::invariants::lock(shared);let Some(t)=h.tabs.iter_mut().find(|t|t.id==id)else{continue;};{let mut commands=std::mem::take(&mut t.commands);if commands.is_empty()&&!n.pages.contains_key(&id)&&!t.url.is_empty()&&t.failed.is_none(){commands.push_back(Command::Load(t.url.clone()));}(t.profile.clone(),commands)}};
             for command in commands {
-                let is_preview=match &command {Command::Load(url)=>url.starts_with("locust-page:"),_=>n.pages.get(&id).is_some_and(|p|p.preview)};
-                if n.pages.get(&id).is_some_and(|p|p.preview!=is_preview)&& let Some(p)=n.pages.remove(&id){unsafe {p.view.stopLoading();p.view.removeFromSuperview();}}
+                // Every mount has its own delegate, even when both are local previews.
+                // Do not let an older queued load or history command use a replacement grant.
+                let mount = {
+                    let h = crate::invariants::lock(shared);
+                    match &command {
+                        Command::Load(url) => {
+                            if !h.load_matches(id, url) { continue; }
+                            h.preview_mount(id).map(str::to_owned)
+                        }
+                        _ => {
+                            let mount = n.pages.get(&id).and_then(|p| p.mount.as_deref());
+                            if !h.mount_matches(id, mount) { continue; }
+                            mount.map(str::to_owned)
+                        }
+                    }
+                };
+                if n.pages.get(&id).is_some_and(|p|p.mount != mount)&& let Some(p)=n.pages.remove(&id){unsafe {p.view.stopLoading();p.view.removeFromSuperview();}}
                 // What was asked of a page that could not be shown goes with it: only a new address starts another.
                 if !n.pages.contains_key(&id)&&!matches!(command,Command::Load(_))&&crate::invariants::lock(shared).tabs.iter().any(|t|t.id==id&&t.failed.is_some()){continue;}
-                if !n.pages.contains_key(&id){let p=page(&mut n,shared,id,&profile,is_preview,mtm)?;n.pages.insert(id,p);}
+                if !n.pages.contains_key(&id){let p=page(&mut n,shared,id,&profile,mount,mtm)?;n.pages.insert(id,p);}
                 let Some(p)=n.pages.get(&id)else{continue;};
                 unsafe {
                     match command {
@@ -824,14 +877,22 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
             let parent=unsafe {&*handle.ns_view.as_ptr().cast::<NSView>()};
             let mut h=crate::invariants::lock(shared);
             let mut overlay_page = None;
+            let zoom = h.zoom;
             for (id,p) in &mut n.pages {unsafe {
-                let place=h.places.as_ref().map(|places|places.get(id).copied());
+                if !h.mount_matches(*id, p.mount.as_deref()) {
+                    if let Some(frame) = &p.frame { frame.setHidden(true); }
+                    p.view.setHidden(true);
+                    continue;
+                }
+                let place=h.places.as_ref().map(|places|places.get(id).map(|place|place.in_window(zoom)));
                 let cut=place.map(|place|place.and_then(|place|place.cut()));
                 let here=match &place{Some(place)=>place.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
                 let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&here;
                 let outer: &NSView = match &p.frame { Some(frame) => frame, None => &p.view };
-                if outer.superview().is_none() { parent.addSubview(outer); p.layout = Default::default(); }
-                let [x,y,w,height]=match cut{Some(cut)=>cut.map_or([0.;4],|(seen,_)|seen),None=>h.rect};
+                if outer.superview().is_none() { parent.addSubview(outer); over_the_drawing(outer, PAGE_Z); p.layout = Default::default(); }
+                let [x,y,w,height]=match cut{Some(cut)=>cut.map_or([0.;4],|(seen,_)|seen),None=>crate::browser::in_window(h.rect, zoom)};
+                let larger=if grows{f64::from(zoom)}else{1.};
+                if p.zoom!=larger{p.view.setPageZoom(larger);p.zoom=larger;}
                 let y=if parent.isFlipped(){y as f64}else{parent.bounds().size.height-y as f64-height as f64};
                 p.layout.apply([x as f64,y,w.max(0.) as f64,height.max(0.) as f64], |[x,y,w,height]| {
                     outer.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
@@ -840,27 +901,39 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                     // A plain NSView counts up from its bottom edge. A page that gives way to its picture keeps its size
                     // behind an empty frame: hidden, WebKit stops running its frames, and may have none ready when it is back.
                     let inside = match place.cut() {
-                        Some((seen, [left, top, wide, tall])) => [left, seen[3] - top - tall, wide, tall],
-                        None => [0., 0., place.rect[2], place.rect[3]],
+                        // WebKit draws whole points and leaves its own ground in what is over, so the page is a part of a
+                        // point larger than its card, which cuts it.
+                        Some((seen, [left, top, wide, tall])) => [left, seen[3] - top - tall.ceil(), wide.ceil(), tall.ceil()],
+                        None => [0., 0., place.rect[2].ceil(), place.rect[3].ceil()],
                     };
                     p.inside.apply(inside.map(f64::from), |[x,y,w,height]| {
                         p.view.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
                     });
+                    let corners = place.corners();
+                    if p.round != Some(corners) { card::round(frame, corners); p.round = Some(corners); }
                     frame.setHidden(!visible);
                 } else if let Some(frame) = &p.frame { frame.setHidden(true); }
                 if (!visible||cut==Some(None))&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
                 p.view.setHidden(!visible);
                 if visible && hint.is_some() { overlay_page = Some((*id, p.view.clone())); }
+                let url=p.view.URL().and_then(|u|u.absoluteString()).map(|s|s.to_string()).unwrap_or_default();
+                let loading=p.view.isLoading();
+                if !url.is_empty() && (!loading || url != "about:blank") && !h.observed_page_url(*id, p.mount.as_deref(), &url) {
+                    if let Some(frame) = &p.frame { frame.setHidden(true); }
+                    p.view.setHidden(true);
+                    changed = true;
+                    continue;
+                }
                 if let Some(t)=h.tabs.iter_mut().find(|t|t.id==*id){
-                    let url=p.view.URL().and_then(|u|u.absoluteString()).map(|s|s.to_string()).unwrap_or_default();let title=p.view.title().map(|t|t.to_string()).unwrap_or_else(||"New tab".into());
-                    let loading=p.view.isLoading();let back=p.view.canGoBack();let forward=p.view.canGoForward();
+                    let title=p.view.title().map(|t|t.to_string()).unwrap_or_else(||"New tab".into());
+                    let back=p.view.canGoBack();let forward=p.view.canGoForward();
                     if !url.is_empty()&&t.url!=url {t.url=url;changed=true;}
                     if (t.title.as_str(),t.loading,t.back,t.forward)!=(title.as_str(),loading,back,forward){t.title=title;t.loading=loading;t.back=back;t.forward=forward;changed=true;}
                 }
                 let _keep_delegate_alive=&p.delegate;
             }}
             if let (Some(paint), Some((id, page))) = (hint, overlay_page) {
-                n.hint.get_or_insert_with(|| floating_hint::Overlay::new(mtm)).show(parent, &page, id, paint);
+                n.hint.get_or_insert_with(|| floating_hint::Overlay::new(mtm)).show(parent, &page, id, &paint.in_window(zoom));
             } else if let Some(overlay) = &n.hint { overlay.hide(); }
         })?;
         Ok(changed)
@@ -875,6 +948,8 @@ const POINT_WORLD: &str = "locust-native-point";
 /// made-up page in a test. Each answer comes once, on the main thread.
 #[allow(non_snake_case)] // WebKit's own name for the call.
 trait PointView: Clone + 'static {
+    /// Give the picker the page keyboard before it starts (FileViewer.tsx:127).
+    fn take_keyboard(&self);
     /// The page's address; none when the page is gone.
     fn address(&self) -> Option<String>;
     /// Runs `body` as a function body in `POINT_WORLD`: the JSON string it returned, read (none when it said something
@@ -885,6 +960,14 @@ trait PointView: Clone + 'static {
 }
 
 impl PointView for Retained<WKWebView> {
+    fn take_keyboard(&self) {
+        // A hidden/replaced tab must never steal the keyboard from the page now shown.
+        let view: &NSView = self;
+        if !view.isHidden() && let Some(window) = view.window() {
+            window.makeFirstResponder(Some(view));
+        }
+    }
+
     fn address(&self) -> Option<String> {
         let url = unsafe { self.URL() }?;
         Some(url.absoluteString().map(|s| s.to_string()).unwrap_or_default())
@@ -920,7 +1003,9 @@ impl PointView for Retained<WKWebView> {
         });
         unsafe {
             let config = WKSnapshotConfiguration::new(mtm);
-            config.setRect(NSRect::new(NSPoint::new(rect.x, rect.y), NSSize::new(rect.width, rect.height)));
+            // The page measures in its own pixels, the picture is cut in the view's points (browser-point.ts:206 `zoomOf`).
+            let zoom = self.pageZoom();
+            config.setRect(NSRect::new(NSPoint::new(rect.x * zoom, rect.y * zoom), NSSize::new(rect.width * zoom, rect.height * zoom)));
             config.setAfterScreenUpdates(true);
             self.takeSnapshotWithConfiguration_completionHandler(Some(&config), &taken);
         }
@@ -932,6 +1017,7 @@ impl PointView for Retained<WKWebView> {
 /// rect alone.
 fn point(view: &impl PointView, reply: std::sync::mpsc::SyncSender<locust_core::browser_point::PointAnswer>, mtm: MainThreadMarker) {
     use locust_core::browser_point::{BROWSER_PICKER_SCRIPT, BROWSER_POINT_PROBE, PointAnswer, point_answer};
+    view.take_keyboard();
     let url = view.address().unwrap_or_default();
     let probe = format!("return JSON.stringify({BROWSER_POINT_PROBE})");
     let picker = format!("return {BROWSER_PICKER_SCRIPT}.then(function (picked) {{ return JSON.stringify(picked === undefined ? null : picked) }})");

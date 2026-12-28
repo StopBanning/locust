@@ -35,6 +35,22 @@ pub(crate) struct PointHint {
     pub fill: rune::Color,
     pub edge: rune::Color,
     pub shadow: Option<rune::Shadow>,
+    pub frosted: bool,
+}
+
+impl PointHint {
+    /// The label as the window shows it, with everything in it this much larger than it was laid out.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn in_window(&self, zoom: f32) -> Self {
+        if zoom == 1. { return self.clone(); }
+        let mut paint = self.clone();
+        paint.rect = crate::browser::in_window(self.rect, zoom);
+        for length in [&mut paint.horizontal, &mut paint.vertical, &mut paint.radius, &mut paint.size] { *length *= zoom; }
+        if let Some(shadow) = &mut paint.shadow {
+            for length in [&mut shadow.x, &mut shadow.y, &mut shadow.blur] { *length *= zoom; }
+        }
+        paint
+    }
 }
 
 #[derive(Default)]
@@ -112,7 +128,7 @@ pub(super) fn opened(s: &mut State) {
         // App.tsx:2336–2341: when the host grants a local page address the current file opens running.
         let prior = s.file_view_page.host.as_ref().map_or(0, |host| crate::invariants::lock(host).next);
         let wake = crate::invariants::lock(&s.browser.host).wake_first_tab.clone();
-        let mut fresh = Host { workspace: Some(place.folder.clone()), next: prior, wake_first_tab: wake, ..Default::default() };
+        let mut fresh = Host { workspace: Some(place.folder.clone()), data_root: s.data.as_ref().map(|store| store.root().to_path_buf()), next: prior, wake_first_tab: wake, ..Default::default() };
         let absolute = crate::file_menu::rooted_path(&place.path, place.folder.to_str());
         let Ok(tab) = fresh.add(Profile(None)) else { return };
         if let Err(why) = fresh.open_page(tab, Path::new(&absolute), &place.folder) {
@@ -138,7 +154,6 @@ pub(super) fn close(s: &mut State) {
         host.open = false;
         host.rect = [0.; 4];
         host.workspace = None;
-        host.preview = Default::default();
         #[cfg(target_os = "macos")]
         { s.file_view_page.sync_pending = true; }
     }
@@ -303,7 +318,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(host) = &s.file_view_page.host {
         if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
             let shown = s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place));
-            crate::invariants::lock(host).occluded = !shown || crate::browser_panel::occluded(s);
+            { let mut host = crate::invariants::lock(host); host.occluded = !shown || crate::browser_panel::occluded(s); host.zoom = tx.view_zoom(); }
             match crate::browser_mac::sync_file_preview(host, s.file_view_page.positioned_hint.as_ref()) {
                 Ok(moved) => changed |= moved,
                 // A test has no window for a view to live in, and no page fails there for want of one.
@@ -360,7 +375,14 @@ pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
         let target = crate::browser_panel::viewer_action_active(l, &icons::TARGET, "file-reader/point", name, name, false, pointing);
         head = head.child(target.checked(pointing).on_press_tx({
             let place = place.clone();
-            move |s: &mut State, tx| { point(s, &place); tx.wake_after(Duration::ZERO); }
+            move |s: &mut State, tx| {
+                let starting = s.file_view_page.picking.is_none();
+                point(s, &place);
+                if starting && s.file_view_page.picking.is_some() {
+                    tx.focus_key("file-reader/frame");
+                }
+                tx.wake_after(Duration::ZERO);
+            }
         })).child(crate::browser_panel::viewer_action(l, &icons::REFRESH, "file-reader/reload", RELOAD, RELOAD, false)
             .on_press_tx({
                 let place = place.clone();
@@ -388,14 +410,9 @@ pub(super) fn source_body(l: &Look, source: &str) -> El {
         highlights.iter().filter_map(|(range, paint)| {
             let ink = match paint {
                 Paint::Color(color) => *color,
-                Paint::Kind(Syntax::String | Syntax::Inserted) => l.c("green-text"),
-                Paint::Kind(Syntax::Keyword | Syntax::Type) => l.c("violet-text"),
-                Paint::Kind(Syntax::Function) => l.c("blue-text"),
-                Paint::Kind(Syntax::Number) => l.c("amber-text"),
-                Paint::Kind(Syntax::Comment) => l.c("text-muted"),
-                Paint::Kind(Syntax::Deleted) => l.c("red-text"),
-                Paint::Kind(Syntax::Parameter) => l.c("text-primary"),
-                _ => return None,
+                // The pinned HTML grammar leaves its brackets in the code's own ink.
+                Paint::Kind(Syntax::Punctuation) => return None,
+                Paint::Kind(kind) => crate::look::code_ink::code_ink(l.dark, *kind)?,
             };
             Some(rune::Span::new(range.start, range.end).color(ink))
         }).collect()
@@ -424,6 +441,7 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
     let hint = hint(s, l, &owner);
     Some(col().key("file-reader/pagewrap").w_full().grow(1.0).min_h(0.0).fill(rune::Color::WHITE)
         .child(col().key("file-reader/frame").label(format!("{}, running", crate::file_menu::file_base_name(&owner.path)))
+            .focusable(s.file_view_page.picking.is_some())
             .w_full().grow(1.0).min_h(0.0)
             .on_layout_tx(move |s: &mut State, rect, tx| {
                 if visible(s, &owner) && let Some(host) = &s.file_view_page.host {
@@ -440,6 +458,7 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
 fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
     let (words, ink) = s.file_view_page.picking.is_some().then_some((HINT, l.c("text-primary")))
         .or_else(|| s.file_view_page.said.as_deref().map(|said| (said, l.c("amber-text"))))?;
+    let frosted = crate::window_glass::liquid(s);
     let paint = PointHint {
         rect: [0.; 4],
         words: words.to_owned(), ink,
@@ -447,8 +466,9 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
         vertical: l.t.px("space-2"),
         radius: l.t.px("radius-control"),
         size: l.t.px("text-description"),
-        fill: l.c("bg-control"),
-        edge: l.c("border-control"),
+        fill: if frosted { crate::window_glass::liquid_float(l.dark) } else { l.c("bg-control") },
+        edge: if frosted { crate::window_glass::liquid_washes(l.dark).2 } else { l.c("border-control") },
+        frosted,
         shadow: l.t.shadows("shadow-pending").first().copied(),
     };
     let owner = owner.clone();
@@ -468,7 +488,7 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
     if let Some(shadow) = paint.shadow {
         label = label.box_shadow(shadow);
     }
-    let label = label.on_layout_tx(move |s: &mut State, rect, tx| {
+    let label = crate::window_glass::frosted_surface(s, l.dark, label).on_layout_tx(move |s: &mut State, rect, tx| {
         if !visible(s, &owner) { return; }
         // An absent hint, or an old queued layout decision, must not leave an AppKit overlay behind.
         let said_now = if s.file_view_page.picking.is_some() { Some(HINT) } else { s.file_view_page.said.as_deref() };
@@ -480,7 +500,8 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
             tx.wake_after(Duration::ZERO);
         }
     });
-    Some(row().key("file-reader/pagehint-band")
+    // The band comes and goes at once with its status: an element fades in over 0.2 s unless told not to.
+    Some(row().key("file-reader/pagehint-band").transition(rune::Transition::none())
         .pin(Some(HINT_SIDE_INSET), Some(l.t.px("space-4")), Some(HINT_SIDE_INSET), None)
         .center().child(label))
 }

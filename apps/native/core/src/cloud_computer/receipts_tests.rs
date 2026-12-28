@@ -1043,3 +1043,19 @@ fn an_older_list_miss_cannot_probe_or_clear_a_replacement_receipt() {
         BTreeMap::from([(REPLACEMENT.into(), REPO.into())])
     );
 }
+
+// Electron cloud-turns.ts:429 records the repository and computer together for each task.
+#[test]
+fn opening_receipts_refuses_one_computer_recorded_against_two_repositories() {
+    let contents = r#"{"turns":{},"tasks":{
+        "t_abc123":{"taskId":"t_abc123","codespace":"owned-space","repo":"acme/hearth"},
+        "t_def456":{"taskId":"t_def456","codespace":"owned-space","repo":"other/hearth"}
+    }}"#;
+    let f = Fixture::new(Some(contents));
+    let gh = |_: GhRequest<'_>| panic!("opening receipts must not call GitHub");
+    let result = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron);
+    let Err(error) = result else { panic!("conflicting repository ownership was accepted") };
+    assert_eq!(error, UNREADABLE);
+    assert!(!f.local.exists(), "the conflicting ownership was not published");
+    assert_eq!(fs::read_to_string(&f.electron).unwrap(), contents);
+}

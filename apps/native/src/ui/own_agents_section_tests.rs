@@ -260,3 +260,89 @@ mod geometry;
 
 #[path = "own_agents_stale_press_tests.rs"]
 mod stale_press;
+
+// AcpAgentsSettings.tsx:57–68,73–92,97–130: add a command that
+// actually answers ACP, then reopen the same profile and confirm removal.
+// The launch resolver and model catalog are the real consumer.
+#[inline(never)]
+fn job247_agent_window(data: &store::Store) -> Box<Runtime<State>> {
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.data = Some(data.clone());
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
+    poll(&mut s);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(Runtime::with_text(s, crate::view, (1215.0, 2600.0), Env::new(true, 1.0), fonts));
+    rt.frame(0.0);
+    rt
+}
+fn job247_agent_press(rt: &mut Runtime<State>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    for _ in 0..10 { rt.frame(0.05); }
+    let (x, y) = rt.find(key).expect(key);
+    rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.0);
+}
+fn job247_agent_answer(rt: &mut Runtime<State>) {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_agents.busy {
+        rt.update_if(|s, _| poll(s));
+        assert!(std::time::Instant::now() < end, "ACP fixture did not answer");
+        std::thread::yield_now();
+    }
+    rt.invalidate(); rt.frame(0.0);
+}
+
+#[test]
+fn job247_custom_agent_add_reopen_cancel_remove_updates_launch_and_catalog() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dirs = Dirs(std::env::temp_dir().join(format!("locust-job247-acp-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    std::fs::create_dir_all(&dirs.0).unwrap();
+    std::fs::write(dirs.0.join("stub-agent.py"), STUB_PY).unwrap();
+    let data = store::Store::new(dirs.0.join("native"), dirs.0.join("electron")).unwrap();
+    let mut rt = job247_agent_window(&data);
+    job247_agent_press(&mut rt, "acp-agent-command");
+    rt.paste(stub_command(&dirs));
+    rt.frame(0.0);
+    job247_agent_press(&mut rt, "acp-agent-test");
+    job247_agent_answer(&mut rt);
+    assert!(said(&rt).contains("It offers 2 models"));
+    assert!(locust_core::acp_agents::agents_for_store(&data).is_empty());
+    job247_agent_press(&mut rt, "acp-agent-name");
+    rt.paste("Fixture ACP");
+    rt.frame(0.0);
+    job247_agent_press(&mut rt, "acp-agent-add");
+    job247_agent_answer(&mut rt);
+    let agents = locust_core::acp_agents::agents_for_store(&data);
+    assert_eq!(agents.len(), 1, "{:?}", rt.state.own_agents.said);
+    let agent_id = agents[0].id.clone();
+    assert_eq!(agents[0].name, "Fixture ACP");
+    let catalog = locust_core::acp_agents::acp_catalog(&agents);
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog[0]["agentName"], "Fixture ACP");
+    let launches = locust_core::acp_agents::AcpAgentsStore::for_store(&data);
+    assert_eq!(launches.resolve(&agent_id).unwrap().agent.name, "Fixture ACP");
+    drop(rt);
+
+    let mut fresh = job247_agent_window(&data);
+    let key = format!("acp-agent-remove-{agent_id}");
+    assert!(fresh.find(&key).is_some());
+    job247_agent_press(&mut fresh, &key);
+    assert!(text_in(&fresh, &format!("acp-agent-{agent_id}")).contains("Remove Fixture ACP?"));
+    fresh.key(rune::Key::Escape.into());
+    fresh.frame(0.0);
+    assert!(launches.resolve(&agent_id).is_ok(), "cancellation does not remove a route");
+    job247_agent_press(&mut fresh, &key);
+    // The previous armed instant is a fixture clock, as in
+    // own_agents_stale_press_tests. The actual second press still confirms.
+    fresh.state.own_agents.armed.as_mut().unwrap().1 -= Duration::from_secs(1);
+    job247_agent_press(&mut fresh, &key);
+    assert!(locust_core::acp_agents::agents_for_store(&data).is_empty());
+    assert!(launches.resolve(&agent_id).is_err());
+    assert!(locust_core::acp_agents::acp_catalog(&locust_core::acp_agents::agents_for_store(&data)).is_empty());
+    drop(fresh);
+    let after = job247_agent_window(&data);
+    assert!(after.find(&key).is_none());
+}

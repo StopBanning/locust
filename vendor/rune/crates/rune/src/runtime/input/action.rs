@@ -10,6 +10,8 @@ pub(super) enum Action {
     /// The pointer entered a `focus_highlight` row (`Some`) or left every such row.
     HoverFocus(Option<String>),
     Dismiss(String),
+    DismissOnScroll(NodeId, u64),
+    OutsidePress(String, Option<String>),
     PointerMove(String, PointerEvent),
     Hover(String),
     HoverChange(String, bool),
@@ -165,6 +167,7 @@ fn handler_name(action: &Action) -> &'static str {
         Action::Physical(..) => "on_key",
         Action::FocusControl(_) | Action::HoverFocus(_) | Action::Focus(..) | Action::Blur => "a focus change",
         Action::Dismiss(_) => "a modal's dismiss",
+        Action::OutsidePress(..) => "on_press_outside",
         Action::AtBottom(..) => "on_at_bottom",
         Action::FarFromBottom(..) => "on_far_from_bottom",
         Action::VisibleRows(..) => "on_visible_rows",
@@ -181,13 +184,15 @@ fn handler_name(action: &Action) -> &'static str {
 #[cfg(debug_assertions)]
 fn stall_path(action: &Action) -> Option<&str> {
     match action {
-        Action::Dismiss(path) | Action::AtBottom(path, _) | Action::FarFromBottom(path, _) | Action::VisibleRows(path, _)
+        Action::Dismiss(path) | Action::OutsidePress(path, _) | Action::AtBottom(path, _) | Action::FarFromBottom(path, _) | Action::VisibleRows(path, _)
         | Action::Layout(path, _) | Action::ScreenLayout(path, _) | Action::Focus(path, ..) | Action::FocusControl(path) => Some(path),
         _ => action_path(action),
     }
 }
 
 pub(super) fn merge(tx: &mut Tx, one: Tx) {
+    tx.ordinary_edits += one.ordinary_edits;
+    if one.menu_scroll_source.is_some() { tx.menu_scroll_source = one.menu_scroll_source; }
     tx.pick_reads.extend(one.pick_reads);
     tx.paste |= one.paste;
     tx.clipboard_reads.extend(one.clipboard_reads);
@@ -199,6 +204,7 @@ pub(super) fn merge(tx: &mut Tx, one: Tx) {
     tx.scroll_to.extend(one.scroll_to);
     tx.scroll_bottom.extend(one.scroll_bottom);
     tx.scroll_pages.extend(one.scroll_pages);
+    tx.reveal_found |= one.reveal_found;
     tx.scroll_offsets.extend(one.scroll_offsets);
     tx.keep_on_screen.extend(one.keep_on_screen);
     tx.evict_memos.extend(one.evict_memos);
@@ -222,10 +228,12 @@ pub(super) fn merge(tx: &mut Tx, one: Tx) {
     tx.playground.extend(one.playground);
     tx.open_urls.extend(one.open_urls);
     tx.srgb_blend = one.srgb_blend.or(tx.srgb_blend);
+    tx.requested_view_zoom = one.requested_view_zoom.or(tx.requested_view_zoom);
     tx.font_smoothing = one.font_smoothing.or(tx.font_smoothing);
     if one.font_families.is_some() { tx.font_families = one.font_families; }
     if one.rewind.is_some() { tx.rewind = one.rewind; }
     tx.blur |= one.blur;
+    if one.focus_request.is_some() { tx.focus_request = one.focus_request; }
     if one.select.is_some() {
         tx.select = one.select;
         tx.select_from_change = one.select_from_change;
@@ -274,7 +282,22 @@ impl<S: 'static> Runtime<S> {
         let (name, path, at) = (handler_name(&action), stall_path(&action).map(str::to_owned), self.handler_location(&action));
         let stall = crate::tooling::perf_warn::Stall::start();
         let timed = self.interaction_note(&action).map(|note| (note, crate::time::Instant::now()));
+        let source = match &action {
+            Action::Press(path, ..) | Action::SecondaryPress(path, _) | Action::LinkSecondary(path, ..)
+            | Action::Link(path, _) | Action::A11y(path, _) => self.live_index(path),
+            _ => None,
+        }.map(|i| self.menu_scroll_source(i));
+        let edits = tx.ordinary_edits;
+        let key_release = matches!(&action, Action::KeyUp(_) |
+            Action::Physical(crate::PhysicalInput::Key { pressed: false, .. }, _));
         let ran = self.dispatch_action(action, tx);
+        // Even a declined handler may write. A release with no handler
+        // is the exception; the release/physical roads count all callbacks
+        // themselves, including those returning false.
+        if tx.ordinary_edits == edits && (!key_release || ran) {
+            crate::runtime::cx::non_text_edit();
+        }
+        if ran && let Some(source) = source { tx.menu_scroll_source = Some(source); }
         if ran && let Some((note, started)) = timed { self.interaction_ran(note, started); }
         #[cfg(debug_assertions)]
         if ran && name.starts_with("on_") { self.watch.meter.handler(name, path.as_deref(), at); }
@@ -305,6 +328,7 @@ impl<S: 'static> Runtime<S> {
 
     fn dispatch_action(&mut self, action: Action, tx: &mut Tx) -> bool {
         let mut one = self.transaction();
+        one.requested_view_zoom = tx.requested_view_zoom;
         // Debug builds name the element too, for the stale-view warning.
         #[cfg(debug_assertions)]
         let live_label = live_only_handler(&action).map(|h| match action_path(&action) {
@@ -341,10 +365,23 @@ impl<S: 'static> Runtime<S> {
                 }
                 None => std::mem::take(&mut self.hover_focus),
             },
+            Action::DismissOnScroll(id, generation) => {
+                if !self.menu_scroll_watch.as_ref().is_some_and(|w| w.0 == id && w.1 == generation) { return false; }
+                let Some(i) = self.active_modal().filter(|&i| self.nodes[i].id == id) else { return false };
+                let Some(f) = self.nodes[i].handlers.modal.as_ref().map(|m| m.dismiss.clone()) else { return false };
+                self.set_focus(None, self.keyboard_focus);
+                f(states!(self), &mut one);
+                true
+            }
             Action::Dismiss(path) => {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.modal.as_ref().map(|m| m.dismiss.clone())) else { return false };
                 self.set_focus(None, self.keyboard_focus);
                 f(states!(self), &mut one);
+                true
+            }
+            Action::OutsidePress(path, target) => {
+                let Some(f) = self.node(&path).and_then(|n| n.handlers.on_press_outside.clone()) else { return false };
+                f(states!(self), target.as_deref(), &mut one);
                 true
             }
             Action::PointerMove(path, point) => {

@@ -20,11 +20,19 @@ pub(super) struct Panel {
     pub all_shown: bool,
     pub working: Option<Then>,
     pub result: Option<CommitResult>,
+    /// A refusal belongs to this outcome, never to the unrelated reply links.
+    link_refusal: Option<String>,
+    #[cfg(test)]
+    test_link_open: Option<fn(&mut State, &str) -> Result<(), String>>,
     pub was_running: bool,
     /// The teammate is writing the message from the changes.
     pub drafting: bool,
     /// Why the teammate's message is not in the box, when it is not.
     pub draft_said: Option<String>,
+    #[cfg(test)]
+    test_commit: Option<std::sync::Arc<dyn Fn(Then) -> CommitResult + Send + Sync>>,
+    #[cfg(test)]
+    test_draft: Option<std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>>,
 }
 
 pub(super) type ReadAnswer = (PathBuf, FolderChanges);
@@ -82,24 +90,44 @@ fn read(s: &mut State, folder: PathBuf) {
     });
 }
 
+/// CommitChanges.tsx:71–78: a quiet window coming back re-reads the
+/// current folder even if the last read said it was clean.
+pub(super) fn window_focused(s: &mut State) {
+    if crate::pages::is(s, crate::pages::Page::Conversation) && !turn_running(s)
+        && let Some(folder) = root(s)
+    {
+        read(s, folder);
+    }
+}
+
 /// Read when the conversation is shown and when a run ends: never on a timer.
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     let folder = root(s);
     let running = turn_running(s);
-    let stale = s.commit.changes.as_ref().map(|(f, _)| Some(f.clone())) != Some(folder.clone());
-    if let Some(folder) = folder.clone()
-        && should_reread(stale, s.commit_read_job.is_pending(), s.commit.was_running, running)
-    {
-        read(s, folder);
-    }
-    s.commit.was_running = running;
-    if let Some((read_from, changes)) = s.commit_read_job.take()
+    // CommitChanges.tsx:59–78 consumes the folder answer before another
+    // read. Latest becomes not-pending as the answer lands; asking again
+    // before taking it discards that answer, so a cold folder never draws.
+    // Sample pending first: a result landing between take and the pending
+    // sample would otherwise be discarded by the next request.
+    let pending = s.commit_read_job.is_pending();
+    let landed = s.commit_read_job.take();
+    // A completed read for an old folder also frees this lane: if it
+    // arrived during this pass, immediately ask for the new folder.
+    let pending = pending && landed.is_none();
+    if let Some((read_from, changes)) = landed
         && folder.as_ref() == Some(&read_from)
     {
         s.commit.changes = Some((read_from, changes));
         changed = true;
     }
+    let stale = s.commit.changes.as_ref().map(|(f, _)| Some(f.clone())) != Some(folder.clone());
+    if let Some(folder) = folder.clone()
+        && should_reread(stale, pending, s.commit.was_running, running)
+    {
+        read(s, folder);
+    }
+    s.commit.was_running = running;
     if let Some((drafted_in, answer)) = s.commit_draft_job.take() {
         s.commit.drafting = false;
         if drafted_in == s.commit.folder {
@@ -117,6 +145,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 crate::changes_panel::committed(s, &done_in);
             }
             s.commit.result = Some(result);
+            s.commit.link_refusal = None;
             read(s, done_in);
         }
         changed = true;
@@ -219,6 +248,7 @@ pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
             s.commit.open = true;
             s.commit.folder = folder.clone();
             s.commit.result = None;
+            s.commit.link_refusal = None;
             s.commit.all_shown = false;
             s.commit.draft_said = None;
             s.commit.message = TextEdit::new(&draft);
@@ -229,27 +259,38 @@ pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
 /// "Write it from the changes": the conversation's teammate writes the message from the diff, read-only.
 fn draft(s: &mut State) {
     if !s.commit.open || s.commit.drafting || s.commit.working.is_some()
-        || turn_running(s) || root(s).as_ref() != Some(&s.commit.folder)
+        || root(s).as_ref() != Some(&s.commit.folder)
     {
         return;
     }
-    let Some((teammate, _)) = selected_conversation(s) else { return };
+    let Some((teammate, conversation)) = selected_conversation(s) else { return };
+    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
+        .or_else(|| conversation.conversation_id.clone());
     let teammate = teammate.clone();
     let asks = asks(s);
     let folder = s.commit.folder.clone();
     s.commit.drafting = true;
     s.commit.draft_said = None;
-    s.commit_draft_job.request((folder, asks, teammate), |(folder, asks, teammate)| {
-        let answer = crate::commit_draft::write(&folder, &asks, &teammate);
+    #[cfg(test)]
+    let test_draft = s.commit.test_draft.clone();
+    s.commit_draft_job.request((folder, asks, teammate, mission), move |(folder, asks, teammate, mission)| {
+        #[cfg(test)]
+        if let Some(test_draft) = test_draft {
+            return (folder, test_draft());
+        }
+        let answer = mission.as_deref().ok_or_else(|| "That conversation is not in the record. The message you had is still in the box.".to_owned())
+            .and_then(|id| crate::commit_draft::write_recorded(locust_core::engine_api::api(), id, &folder, &asks))
+            .map(|message| format!("{message}\n\nLocust-Teammate: {}", teammate.name));
         (folder, answer)
     });
 }
 
 fn go(s: &mut State, then: Then, shown_files: &[String]) {
     // CommitChanges.tsx:189–202 disables each action while work is live or the draft is empty. Recheck at dispatch:
-    // a hit target from the last frame can outlive its folder, running state, draft or offered actions.
+    // a hit target from the last frame can outlive its folder, draft or offered actions. An already open panel remains
+    // usable during a turn (CommitChanges.tsx:99,190–201); the commit host still verifies the shown files.
     if !s.commit.open || s.commit.result.is_some() || s.commit.working.is_some() || s.commit.drafting
-        || turn_running(s) || s.commit.message.text.trim().is_empty()
+        || s.commit.message.text.trim().is_empty()
     {
         return;
     }
@@ -273,10 +314,37 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
     let message = s.commit.message.text.clone();
     let folder = s.commit.folder.clone();
     s.commit.working = Some(then);
-    s.commit_job.request((folder, message, then, shown), |(folder, message, then, shown)| {
+    #[cfg(test)]
+    let test_commit = s.commit.test_commit.clone();
+    s.commit_job.request((folder, message, then, shown), move |(folder, message, then, shown)| {
+        #[cfg(test)]
+        if let Some(test_commit) = test_commit {
+            return (folder, test_commit(then));
+        }
         let result = commits().commit(&folder, &message, then, Some(&shown), None);
         (folder, result)
     });
+}
+
+// CommitChanges.tsx:238–253; main/index.ts:6437–6459. Use the same
+// checked browser road as a reply, but leave its receipt where it was.
+fn open_pull_request_link(s: &mut State, folder: &PathBuf, result: &CommitResult, url: &str) {
+    if !s.commit.open || &s.commit.folder != folder || s.commit.result.as_ref() != Some(result) {
+        return;
+    }
+    #[cfg(test)]
+    if let Some(open) = s.commit.test_link_open {
+        s.commit.link_refusal = open(s, url).err();
+        return;
+    }
+    let previous = s.link_refusal.take();
+    crate::published_cards::open_web_link(s, url);
+    s.commit.link_refusal = s.link_refusal.take().map(|(_, why)| {
+        if why == locust_core::published_links::NO_BROWSER {
+            "That link could not be opened. Nothing on this machine changed.".into()
+        } else { why }
+    });
+    s.link_refusal = previous;
 }
 
 /// The panel under the header (the dialog Electron opens below its Commit button).
@@ -290,8 +358,18 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
     let mut card = col().w_full().max_w(380.0).gap(gap).padding(l.t.px("space-4"))
         .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()
-        .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
-        .key("commit-form").role("dialog").label("Commit");
+        .key("commit-form").role("dialog").label("Commit")
+        // CommitChanges.tsx:81–87: the header and the form are one press
+        // boundary. Outside pointer down dismisses without taking the press.
+        .on_press_outside(|s: &mut State, target, _| {
+            if s.commit.working.is_some() || s.commit.drafting { return; }
+            if target.is_some_and(|path| path.split('/').any(|part| part == "commit-header")) { return; }
+            s.commit.open = false;
+        });
+    // shell.css:23507, tokens.css:589,912.
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
     let said = |words: &str, tone: Color| {
         text(words.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(tone).w_full().wrap_anywhere()
     };
@@ -303,7 +381,22 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             // CommitChanges.tsx:260 colours the after receipt from its state, regardless of its words.
             let failed_after = i == last && matches!(result, CommitResult::Done { after: Some(_), .. });
             let tone = l.c(if refused || failed_after { "amber-text" } else { "text-secondary" });
-            card = card.child(said(&line, tone));
+            if i == 1 && let CommitResult::Done { pull_request_url: Some(url), .. } = result {
+                // shell.css:23624–23642: an inline, underlined lime button in
+                // the outcome paragraph. The label omits the GitHub prefix.
+                let word = url.strip_prefix("https://github.com/").unwrap_or(url).to_owned();
+                let (folder, shown, url) = (s.commit.folder.clone(), result.clone(), url.clone());
+                card = card.child(row().w_full().items_baseline()
+                    .child(text("Pull request opened: ").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(tone))
+                    .child(link(&l, word, false).font(type_::BODY.lh(type_::BODY.size * 1.5))
+                        .min_w(0.0).shrink().wrap_anywhere().key("commit-pr-link").cursor(rune::Cursor::Pointer)
+                        .on_press(move |s: &mut State| open_pull_request_link(s, &folder, &shown, &url))));
+                if let Some(why) = &s.commit.link_refusal {
+                    card = card.child(said(why, l.c("amber-text")));
+                }
+            } else {
+                card = card.child(said(&line, tone));
+            }
         }
         // CommitChanges.tsx `CommitOutcome`: a refusal's one button is Back, a commit's is Done, each an `.lc-button`.
         let (word, key, back): (&str, &str, fn(&mut State)) = if refused {
@@ -360,7 +453,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 );
             }
             card = card.child(list);
-            let busy = s.commit.working.is_some() || s.commit.drafting || turn_running(s);
+            let busy = s.commit.working.is_some() || s.commit.drafting;
             let mut label_row = row().w_full().gap(gap).items_baseline()
                 .child(text("Message").font(MESSAGE_LABEL).color(l.c("text-muted")))
                 .child(rune::spacer());
@@ -539,11 +632,147 @@ mod tests {
         rt
     }
 
+    #[test]
+    fn light_commit_panel_paints_electrons_outer_shadow_ring() {
+        let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        let light = tokens.split_once(":root[data-theme='light'] {").unwrap().1;
+        let shadow = light.split_once("--lc-shadow-menu: ").unwrap().1.split(';').next().unwrap();
+        let ring = shadow.rsplit_once("rgba(").unwrap().1;
+        let expected = crate::look::parse_color(&format!("rgba({ring}")).unwrap().premul(1.0);
+        let rt = panel(false);
+        let (rect, _) = rt.presented("commit-form").unwrap();
+        assert!(rt.instances.iter().any(|i| i.border == expected && i.rect[2] > rect[2]));
+    }
+
     fn press(rt: &mut Runtime<State>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.016);
+    }
+
+    fn commit_dismissal_window() -> Runtime<State> {
+        let mut s = State::default();
+        scene(&mut s);
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.browser.initialized = true;
+        let mut rt = Runtime::new(s, |s, _| {
+            col().w_full().h_full().child(view(s, &Palette::new(true)).unwrap_or_else(el))
+                .child(row().key("outside-commit-fixture").role("button").focusable(true)
+                    .child(text("Other control").font(type_::BODY))
+                    .on_press(|s: &mut State| s.status = "Other control was pressed".into()))
+                .child(text(s.status.clone()).key("outside-commit-receipt").font(type_::BODY))
+        }, (740.0, 720.0), Env::new(true, 1.0));
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        rt
+    }
+
+    // CommitChanges.tsx:81–92 — a mousedown outside the form dismisses it
+    // without swallowing that control's own press, except while busy/drafting.
+    #[test]
+    fn job207_commit_away_dismisses_on_down_but_the_other_control_still_acts() {
+        for (working, drafting, closes) in [(None, false, true), (None, true, false), (Some(Then::Commit), false, false)] {
+            let mut rt = commit_dismissal_window();
+            rt.update(|s, _| { s.commit.working = working; s.commit.drafting = drafting; });
+            rt.frame(0.016);
+            assert!(rt.find("commit-form").is_some());
+            let (x,y) = rt.find("outside-commit-fixture").unwrap();
+            rt.pointer_down(x,y);
+            rt.frame(0.016);
+            assert_eq!(rt.find("commit-form").is_none(), closes, "the real outside down dismisses only idle Commit");
+            rt.pointer_up(x,y);
+            rt.frame(0.016);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("outside-commit-receipt")
+                && e.text.as_deref() == Some("Other control was pressed")));
+        }
+    }
+
+    // CommitChanges.tsx:88–90 — Escape closes even while drafting but not
+    // while a commit action is outstanding.
+    #[test]
+    fn job207_commit_escape_closes_unless_a_commit_action_is_working() {
+        for (working, drafting, closes) in [(None,false,true), (None,true,true), (Some(Then::Commit),false,false)] {
+            let mut rt = commit_dismissal_window();
+            rt.update(|s, _| {
+                s.commit.working = working;
+                s.commit.drafting = drafting;
+                s.draft.replace_text("My separate draft");
+            });
+            rt.frame(0.016);
+            rt.key(Key::Escape.into());
+            rt.frame(0.016);
+            assert_eq!(rt.find("commit-form").is_none(), closes);
+            if closes { assert_eq!(rt.state.draft.text, "My separate draft", "Escape dismisses Commit, not the unrelated draft"); }
+        }
+    }
+
+    // CommitChanges.tsx:71–78: returning to a quiet window reads Git again.
+    // A real local repository gains a change while the window is unfocused.
+    #[test]
+    fn job207_commit_control_reads_the_folder_on_actual_window_return() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let folder = store.root().join("commit-return");
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap();
+            assert!(out.status.success(), "fixture git: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+        let mut s = State::default();
+        crate::scenes::thread_end_scene(&mut s);
+        s.browser.initialized = true;
+        s.teammates[s.selected].folder = Some(folder.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = Some(folder.to_string_lossy().into_owned());
+        s.commit.changes = Some((folder.clone(), FolderChanges::None(Nothing::Clean)));
+        s.commit.open = false;
+        let mut rt = Runtime::new(s, crate::view, (1400.0, 850.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("commit-header").is_none(), "clean Git has no Commit control");
+        rt.window_focus(false);
+        rt.frame(0.016);
+        std::fs::write(folder.join("new.txt"), "a local edit").unwrap();
+        let (wake, heard) = std::sync::mpsc::channel();
+        rt.update(|s, _| s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); })));
+        rt.window_focus(true);
+        rt.frame(0.016);
+        if heard.try_recv().is_err() {
+            assert!(rt.state.commit_read_job.is_pending(), "refocus asks the real folder reader");
+            heard.recv_timeout(std::time::Duration::from_secs(30)).expect("local folder read finished");
+        }
+        rt.update(|s, _| { assert!(poll(s)); });
+        rt.frame(0.016);
+        assert!(rt.find("commit-header").is_some(), "the actual header offers Commit for the newly dirty folder");
+    }
+
+    // CommitChanges.tsx:59–78: a read answers for the folder it was asked about. The person has opened a conversation in
+    // another folder meanwhile: the first folder's files must not offer a Commit there.
+    #[test]
+    fn an_answer_for_the_folder_just_left_never_offers_its_files_in_the_next_one() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let [left, now] = ["left", "now"].map(|name| {
+            let folder = store.root().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let out = std::process::Command::new("git").current_dir(&folder).args(["init", "-q"]).output().unwrap();
+            assert!(out.status.success(), "fixture git: {}", String::from_utf8_lossy(&out.stderr));
+            folder
+        });
+        std::fs::write(left.join("new.txt"), "a local edit").unwrap();
+        let mut s = State::default();
+        crate::scenes::thread_end_scene(&mut s);
+        s.browser.initialized = true;
+        s.commit.changes = None;
+        let (wake, heard) = std::sync::mpsc::channel();
+        s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        read(&mut s, left.clone());
+        heard.recv_timeout(std::time::Duration::from_secs(30)).expect("the first folder's read finished");
+        s.teammates[s.selected].folder = Some(now.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = Some(now.to_string_lossy().into_owned());
+        assert_eq!(root(&s), Some(now), "the conversation on screen is in the other folder");
+        poll(&mut s);
+        assert!(s.commit.changes.is_none(), "the folder left behind answered for this one: {:?}", s.commit.changes);
+        assert!(s.commit_read_job.is_pending() || heard.try_recv().is_ok(), "the folder on screen is asked at once");
     }
 
     // CommitChanges.tsx `lc-commit__actions`: Commit (`lc-primarybutton`), Commit and push, Open a pull request (`lc-button`).
@@ -590,6 +819,64 @@ mod tests {
             rt.update(|s, _| working = s.commit.working);
             assert_eq!(working, Some(then), "{key}");
         }
+    }
+
+    fn a_turn_starts_under_the_open_panel(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            s.flight = Some(Flight {
+                teammate_id: s.teammates[s.selected].id.clone(),
+                conversation_id: None,
+                header: None,
+                after_tip: None,
+                message: None,
+            });
+        });
+        rt.frame(0.016);
+        assert!(turn_running(&rt.state) && rt.state.commit.open);
+    }
+
+    // CommitChanges.tsx:99,174–201: a new run hides the unopened header,
+    // not the controls of the panel which is already open. The host checks
+    // the shown files (main/folder-commit.ts:174–183), not the running flag.
+    #[test]
+    fn job208_open_commit_controls_keep_working_when_a_turn_starts() {
+        let enabled = |rt: &Runtime<State>, key: &str| {
+            !rt.accessibility_tree().nodes.iter()
+                .find(|(_, node)| node.author_id() == Some(key))
+                .expect("the open control").1.is_disabled()
+        };
+        for (key, then) in [
+            ("commit-action-commit", Then::Commit),
+            ("commit-action-push", Then::Push),
+            ("commit-action-pull-request", Then::PullRequest),
+        ] {
+            let mut rt = panel(true);
+            let (sent, heard) = std::sync::mpsc::channel();
+            rt.state.commit.test_commit = Some(std::sync::Arc::new(move |action| {
+                sent.send(action).unwrap();
+                CommitResult::Refused("Fixture refused the commit.".into())
+            }));
+            a_turn_starts_under_the_open_panel(&mut rt);
+            assert!(enabled(&rt, key), "{key} is still available");
+            press(&mut rt, key);
+            assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), then);
+        }
+        let mut rt = panel(true);
+        let (sent, heard) = std::sync::mpsc::channel();
+        rt.state.commit.test_draft = Some(std::sync::Arc::new(move || {
+            sent.send(()).unwrap();
+            Ok("Fixture commit text".into())
+        }));
+        a_turn_starts_under_the_open_panel(&mut rt);
+        assert!(enabled(&rt, "commit-message"));
+        assert!(enabled(&rt, "commit-write-it"));
+        press(&mut rt, "commit-message");
+        rt.key(Key::End.into());
+        rt.key(Key::Text(" Added.".into()).into());
+        rt.frame(0.016);
+        assert!(rt.state.commit.message.text.contains(" Added."));
+        press(&mut rt, "commit-write-it");
+        heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     }
 
     #[test]

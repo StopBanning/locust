@@ -64,6 +64,18 @@ impl Line {
     }
 
     fn deliver(&self) {
+        struct ClearDelivering<'a> {
+            waiting: &'a Mutex<Waiting>,
+            cleared: bool,
+        }
+        impl Drop for ClearDelivering<'_> {
+            fn drop(&mut self) {
+                if !self.cleared {
+                    self.waiting.lock().unwrap_or_else(|e| e.into_inner()).delivering = false;
+                }
+            }
+        }
+        let mut guard = ClearDelivering { waiting: &self.waiting, cleared: false };
         loop {
             let (callbacks, event) = {
                 let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
@@ -71,15 +83,18 @@ impl Line {
                     (Some(callbacks), Some(event)) => (callbacks, event),
                     _ => {
                         waiting.delivering = false;
+                        guard.cleared = true;
                         return;
                     }
                 }
             };
-            match event {
+            // Event is already popped so one panicking callback costs only that event
+            // and never replays it or leaves `delivering` stuck true.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match event {
                 Event::Open => callbacks.on_open(),
                 Event::Message(text) => callbacks.on_message(text),
                 Event::Close => callbacks.on_close(),
-            }
+            }));
         }
     }
 }

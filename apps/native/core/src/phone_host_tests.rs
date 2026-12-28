@@ -930,3 +930,58 @@ fn a_phone_unpaired_while_its_message_was_arriving_is_refused_and_nothing_is_don
     assert_eq!(body_json(&answer), json!({"message": "This phone was unpaired."}));
     assert!(calls.decided.lock().unwrap().is_empty());
 }
+
+#[test]
+fn job225_wrong_key_addresses_are_bounded_without_releasing_a_live_lockout() {
+    let (_dir, host, _, _, listener, clock) = harness();
+    let on = host.set_enabled(true);
+    let key = key_of(on.url.as_deref());
+    let port = port_of(on.url.as_deref());
+    let wrong_key = "y".repeat(32); // public-guard: allow, made-up pairing input
+    let request = |from: String, key: &str| {
+        let mut req = get_req(port, "/api/state", Some(key));
+        req.remote_addr = from;
+        listener.request(req).status
+    };
+    let blocked = "192.168.1.50".to_owned();
+    for _ in 0..MAX_WRONG {
+        assert_eq!(request(blocked.clone(), &wrong_key), 401);
+    }
+    for index in 1..MAX_WRONG_ADDRESSES {
+        assert_eq!(request(format!("fd00::{index:x}"), &wrong_key), 401);
+    }
+    let new = "fd00::ffff".to_owned();
+    // At saturation don't forget a still-live lockout or admit another unpaired address.
+    assert_eq!(request(new.clone(), &wrong_key), 429);
+    assert_eq!(request(blocked.clone(), &key), 429);
+    // A different correctly paired phone is not shut out merely because the map is full.
+    assert_eq!(request(new.clone(), &key), 200);
+    let handler = listener.active_handler.lock().unwrap().clone().unwrap();
+    assert_eq!(handler.wrong.lock().unwrap().by_address.len(), MAX_WRONG_ADDRESSES);
+    clock.fetch_add(WRONG_WINDOW_MS, Ordering::Relaxed);
+    assert_eq!(request(new.clone(), &wrong_key), 401);
+    assert_eq!(handler.wrong.lock().unwrap().by_address.len(), 1);
+    assert_eq!(request(blocked, &key), 200);
+    host.dispose();
+}
+
+#[test]
+fn job225_this_address_expires_even_between_global_sweeps() {
+    let (_dir, host, _, _, listener, clock) = harness();
+    let on = host.set_enabled(true);
+    let key = key_of(on.url.as_deref());
+    let port = port_of(on.url.as_deref());
+    for _ in 0..MAX_WRONG {
+        assert_eq!(listener.request(get_req(port, "/api/state", None)).status, 401);
+    }
+    clock.fetch_add(WRONG_WINDOW_MS - 1, Ordering::Relaxed);
+    let mut other = get_req(port, "/api/state", Some(&key));
+    other.remote_addr = "fd00::fe".into();
+    assert_eq!(listener.request(other).status, 200);
+    let handler = listener.active_handler.lock().unwrap().clone().unwrap();
+    let swept = handler.wrong.lock().unwrap().swept_at;
+    clock.fetch_add(1, Ordering::Relaxed);
+    assert_eq!(listener.request(get_req(port, "/api/state", Some(&key))).status, 200);
+    assert_eq!(handler.wrong.lock().unwrap().swept_at, swept);
+    assert!(!handler.wrong.lock().unwrap().by_address.contains_key("192.168.1.50"));
+}

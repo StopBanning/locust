@@ -16,9 +16,10 @@ fn window() -> rune::Runtime<State> {
         "route":{"runtime":"opencode", "model":"own-abc123/private-model", "mode":"ask"}
     }]});
     open_share_card(&mut s);
-    let mut rt = rune::Runtime::new(s, |s, _| if s.people_panel.share_card_open {
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text(s, |s, _| if s.people_panel.share_card_open {
         share_card_dialog(s, &Palette::new(true))
-    } else { el() }, (1000.0, 800.0), rune::Env::new(true, 1.0));
+    } else { el() }, (1000.0, 800.0), rune::Env::new(true, 1.0), fonts);
     frame(&mut rt);
     rt
 }
@@ -384,4 +385,180 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
     if let Some(path) = std::env::var_os("LOCUST_TEAM_CARD_TEST_PICTURE") {
         std::fs::copy(&output.0, path).unwrap();
     }
+}
+
+#[test]
+fn the_shared_team_preview_and_export_draw_the_teammates_worn_pet() {
+    const TEAM_CARD: &str = include_str!("../../../desktop/src/renderer/src/components/TeamCard.tsx");
+    let face = TEAM_CARD.lines().find(|line| line.contains("<TeammateBot") && line.contains("avatar={teammate.avatar}")).unwrap();
+    let size: f32 = face.split_once("size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.people_panel.share_card_payload["teammates"][0]["avatar"]["pet"] =
+            json!({"id": "hoodie-cat", "source": "bundled"});
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.rgba(2, 2, vec![255; 16]);
+        s.pet_faces.sheets.borrow_mut().insert("bundled/hoodie-cat".into(), crate::pet_faces::Sheet::Ready {
+            cells: [((0, 0), image)].into(),
+            rows: 11,
+            tweens: 1,
+            puppet: None,
+        });
+    });
+    frame(&mut rt);
+
+    let key = "pet-team-share-face-tm_share_0";
+    let (preview, _) = rt.presented(key).expect("the picture preview draws the pet");
+    assert_eq!([preview[2], preview[3]], [size, size]);
+    let mut picture = share_card_picture(&rt.state, &rt.state.people_panel.share_card_payload, true);
+    picture.pet_sheets = rt.state.pet_faces.snapshot(picture.looks.values().filter_map(|look| look.pet.as_ref()));
+    let (art, _) = share_card_frame(&picture);
+    let (export, _) = art.presented(key).expect("the exported picture draws the same pet");
+    assert_eq!([export[2], export[3]], [size, size]);
+}
+
+/// The saved picture is drawn on a worker, where the window's pets are not: Save image hands them over with the rest.
+#[test]
+fn save_image_takes_the_pets_the_window_has_drawn() {
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.people_panel.share_card_payload["teammates"][0]["avatar"]["pet"] = json!({"id": "hoodie-cat", "source": "bundled"});
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.rgba(2, 2, vec![255; 16]);
+        s.pet_faces.sheets.borrow_mut().insert("bundled/hoodie-cat".into(), crate::pet_faces::Sheet::Ready {
+            cells: [((0, 0), image)].into(), rows: 11, tweens: 1, puppet: None,
+        });
+    });
+    frame(&mut rt);
+    let (began, started) = mpsc::channel();
+    rt.state.people_panel.share_card_draw = Some(std::sync::Arc::new(move |picture, _| {
+        began.send(picture.clone()).unwrap();
+        Err(std::io::Error::other("only the picture is wanted here"))
+    }));
+    press(&mut rt, "team-card-save");
+    rt.resolve_file_dialog(Some(std::env::temp_dir().join(format!("locust-pets-{}.png", locust_core::invariants::unique_nanos())))).unwrap();
+    frame(&mut rt);
+    let picture = started.recv_timeout(Duration::from_secs(10)).expect("the export worker was given the picture");
+    assert!(share_card_frame(&picture).0.presented("pet-team-share-face-tm_share_0").is_some(), "the saved picture draws the pet");
+}
+
+#[test]
+fn the_team_header_actions_use_electrons_ghost_hover_fill_and_tooltips() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let hover = css.split_once(".lc-ghostbutton:hover {").unwrap().1.split_once('}').unwrap().0;
+    let fill = hover.split_once("background: var(--lc-").unwrap().1.split_once(");").unwrap().0;
+    let look = crate::look::controls::Look::new(true);
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    s.people_panel.team = json!({"teammates": [{"teammateId":"fixture","name":"Wren","role":"Custom"}]});
+    let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)),
+        (852.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    for (key, title) in [
+        ("team-import-image", "Add the teammates on a Locust team card"),
+        ("team-share", "Save your team as an image anyone with Locust can add"),
+    ] {
+        let (x, y) = rt.find(key).unwrap();
+        let rest = rt.painted_fill(key).unwrap().premul(1.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let mid = rt.painted_fill(key).unwrap().premul(1.0);
+        let end = look.c(fill).premul(1.0);
+        assert_ne!(mid, rest);
+        assert_ne!(mid, end);
+        for _ in 0..12 { rt.frame(0.05); }
+        let painted = rt.painted_fill(key).unwrap().premul(1.0);
+        assert!(painted.into_iter().zip(end).all(|(a,b)| (a-b).abs() < 0.002));
+        rt.frame(1.0);
+        assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(title));
+        rt.pointer_leave();
+        for _ in 0..8 { rt.frame(0.05); }
+    }
+}
+
+#[test]
+fn share_status_uses_the_description_line_height_and_secondary_ink() {
+    let mut rt = window();
+    rt.update(|s, _| s.people_panel.share_card_said = Some("Saved.".into()));
+    frame(&mut rt);
+    let nodes = rt.elements();
+    let claim = nodes.iter().find(|node| node.key.as_deref() == Some("team-card-claim")).unwrap();
+    let status = nodes.iter().find(|node| node.key.as_deref() == Some("team-card-said")).unwrap();
+    let look = crate::look::controls::Look::of(&Palette::new(true));
+    // shell.css:22273–22282 and tokens.css:545, plus the shell's inherited leading.
+    let line_height = 13.0 * 1.55;
+    assert!((status.rect[3] - line_height).abs() < 0.5, "{:?}", status.rect);
+    assert!((claim.rect[3] / line_height - (claim.rect[3] / line_height).round()).abs() < 0.05);
+    assert_eq!(claim.text_color, Some(look.c("text-muted")));
+    assert_eq!(status.text_color, Some(look.c("text-secondary")));
+}
+
+
+// TeamCard.tsx:92–98 / shell.css:22273–22282. The final (orphan) line is
+// measured from real painted glyphs, against the independent greedy and
+// pretty references at the actual current paragraph width. No source flag.
+fn shared_paragraph_last_ink(rt: &rune::Runtime<State>, rect: [f32; 4]) -> f32 {
+    let [x,y,w,h]=rect;
+    let bottom=y+h;
+    let line=type_::BODY.line_px();
+    let bounds=rt.instances.iter().filter(|i| {
+        let [left,top,wide,high]=i.rect;
+        i.params[1]==rune::render::KIND_GLYPH && i.fill[3]>0.0
+            && left>=x-2.0 && left+wide<=x+w+2.0
+            && top+high/2.0>=bottom-line && top+high/2.0<bottom
+    }).fold((f32::INFINITY,f32::NEG_INFINITY),|(lo,hi),i|
+        (lo.min(i.rect[0]),hi.max(i.rect[0]+i.rect[2])));
+    assert!(bounds.0.is_finite() && bounds.1.is_finite(),"no ink in last line {rect:?}");
+    bounds.1-bounds.0
+}
+
+#[inline(never)]
+fn share_pretty_window() -> Box<rune::Runtime<State>> {
+    let mut s=State::default();
+    s.people_panel.team=json!({"teammates":[
+        {"teammateId":"tm_share_fixture_a","name":"Wren","role":"Custom","roleTitle":"Shows receipts","hue":"lime"},
+        {"teammateId":"tm_share_fixture_b","name":"Newt","role":"Docs & QA","hue":"blue"}
+    ]});
+    open_share_card(&mut s);
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|share_card_dialog(s,&Palette::new(true)),
+        (1000.0,800.0),rune::Env::new(true,1.0),fonts));
+    frame(&mut rt);
+    rt
+}
+
+#[inline(never)]
+fn share_pretty_reference(
+    rt:&rune::Runtime<State>,key:&str,types:&mut rune::text::TextSystem,
+) -> Option<(f32,f32,[f32;4])> {
+    let found=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let value=found.text.as_deref().unwrap();
+    let width=found.rect[2];
+    let options=rune::text::RichLayoutOptions::new();
+    let greedy=types.layout_rich_with(value,&[],type_::BODY,1.0,Some(width),options);
+    let pretty=types.layout_rich_with(value,&[],type_::BODY,1.0,Some(width),options.pretty_lines());
+    let g=greedy.lines().last().map(|l|l.metrics().advance-l.metrics().hanging_advance).unwrap_or_default();
+    let p=pretty.lines().last().map(|l|l.metrics().advance-l.metrics().hanging_advance).unwrap_or_default();
+    (p>g+13.0).then_some((g,p,found.rect))
+}
+
+#[test]
+fn job235_share_status_uses_pretty_breaks_at_the_normal_dialog_width() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=share_pretty_window();
+    rt.set_viewport((1120.0,1000.0),1.0);
+    let mut reference=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    for words in 1..=48 {
+        let message=format!("The team image was saved. {} The copy is ready to share.", "Review the saved image. ".repeat(words));
+        rt.update(|s,_|s.people_panel.share_card_said=Some(message));
+        for _ in 0..4 {rt.frame(0.05);}
+        if let Some((greedy,pretty,rect))=share_pretty_reference(&rt,"team-card-said",&mut reference) {
+            let drawn=shared_paragraph_last_ink(&rt,rect);
+            assert!((drawn-pretty).abs()<(drawn-greedy).abs(),"status: ink {drawn}, pretty {pretty}, plain {greedy}");
+            eprintln!("share status measured {:?}, last line ink {drawn}, pretty {pretty}, plain {greedy}",rect);
+            return;
+        }
+    }
+    panic!("no ordinary status whose orphan can move");
 }

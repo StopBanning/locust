@@ -208,7 +208,9 @@ fn roster_reads_electrons_shape_and_marks_what_native_cannot_run() {
         !supported(&team[3]),
         "no route yet: nothing to run natively"
     );
-    assert_eq!(team[3].role, "Custom");
+    assert_eq!((team[3].role.as_str(), team[3].runs_in.as_str()), ("Custom", ""));
+    let on_one = Teammate { runtime: Some("claude".into()), ..team[3].clone() };
+    assert!(supported(&on_one), "and runs on whichever agent its turn names");
     assert_eq!(team[4].runs_in, IN_LOCUST);
     assert!(!supported(&team[4]), "Gemini still runs in Locust for now");
 }
@@ -707,6 +709,9 @@ fn only_codex_runs_natively_and_nothing_else_is_started() {
     let first: Value = serde_json::from_str(fs::read_to_string(&newest).unwrap().lines().next().unwrap()).unwrap();
     let meta = &first["metadata"];
     assert_eq!(meta["continuesFrom"], json!({"missionId": "claude_c", "checkpointEpoch": 1, "reason": "route-switch"}));
+    // codex-mission.ts:2148–2155: the start receipt, including the actual
+    // checkpoint's unsettled count, is written by admission itself.
+    assert_eq!(meta["switchUnsettledCount"].as_u64(), Some(checkpoint["checkpoint"]["unsettledActions"].as_array().unwrap().len() as u64));
     let brief = meta["prompt"].as_str().unwrap();
     assert!(brief.starts_with("You are taking over this conversation from another agent (Claude Code), which finished its last turn."), "{brief}");
     assert!(brief.ends_with("The person now asks:\n\nSynthetic follow-up"), "{brief}");
@@ -1909,6 +1914,9 @@ fn a_record_that_cannot_be_written_mid_run_stops_the_run_and_says_what_is_safe()
     let said = || relay_live_state(&[started.conversation_id.clone()]).notices.into_iter().map(|n| n.message).collect::<Vec<_>>();
     wait("the failure is said", || said().iter().any(|m| m == crate::ledger_failure::TITLE));
     let said = said();
+    let wire = crate::engine_process::answer_chat_loopback(&json!({"op":"reads"}));
+    let receipt = &wire["ok"]["ledger_failures"][&started.conversation_id];
+    assert!(receipt.as_str().is_some_and(crate::ledger_failure::is_start_refusal), "the engine broadcasts the actual failed write in its existing reads response: {wire:?}");
     assert!(said.iter().any(|m| m.ends_with("Locust stopped the run rather than continue without a durable record.")), "{said:?}");
     assert!(said.iter().any(|m| m.starts_with("Not undone: Files the run already changed are still changed.")), "{said:?}");
     assert!(!kinds(&path).iter().any(|k| k == "run.completed"), "nothing more is written: {:?}", kinds(&path));
@@ -2034,13 +2042,13 @@ fn a_managed_turn_is_refused_before_an_agent_starts() {
     struct Reopen;
     impl Drop for Reopen {
         fn drop(&mut self) {
-            crate::org_policy::use_policy(None);
+            crate::org_policy::use_policy_on_this_thread(None);
         }
     }
     let _reopen = Reopen;
     let restrict = |policy: Value| {
         let mut skipped = Vec::new();
-        crate::org_policy::use_policy(Some(crate::org_policy::PolicyState {
+        crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
             path: "/admin/policy.json".into(),
             present: true,
             policy: crate::org_policy::parse_policy(&policy, &mut |k| skipped.push(k.to_owned())).unwrap(),
@@ -2056,7 +2064,7 @@ fn a_managed_turn_is_refused_before_an_agent_starts() {
     auto.teammate.runs_in = "accept-edits".into();
     let refused = send(auto).err().expect("refused");
     assert!(refused.contains("Accept edits exceeds the highest allowed mode, Ask."), "{refused}");
-    crate::org_policy::use_policy(Some(crate::org_policy::PolicyState {
+    crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
         path: "/admin/policy.json".into(),
         present: true,
         policy: serde_json::Map::new(),
@@ -2064,10 +2072,46 @@ fn a_managed_turn_is_refused_before_an_agent_starts() {
     }));
     assert!(send(job(&t, None, "Work")).err().expect("refused").contains("cannot use the organization policy"));
     assert_eq!(ledgers(), 0, "a refused turn recorded something");
-    // An open policy lets the same turn start.
-    crate::org_policy::use_policy(None);
+    // An open policy lets the same turn start. Do not change another test's
+    // process-wide policy, even while this one starts its fake driver.
+    restrict(json!({}));
+
     let started = send(job(&t, None, "Work")).expect("starts");
     wait("the turn to end", || !owns(&started.conversation_id));
+}
+
+// The actual admission must read the test's own policy, not change a
+// concurrently drawing/reading worker's machine policy. A global restrictive
+// fixture used by the test above used to make every unscoped reader refuse.
+#[test]
+fn job244_managed_admission_does_not_change_an_unseparated_policy_reader() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hooks=hooks::install(store.clone(),fake("success"));
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) { crate::org_policy::use_policy_on_this_thread(None); }
+    }
+    let _clear=Clear;
+    let (ready,baseline)=std::sync::mpsc::sync_channel(1);
+    let (look,asked)=std::sync::mpsc::sync_channel(1);
+    let worker=std::thread::spawn(move||{
+        let before=crate::org_policy::current();
+        ready.send(before).unwrap();
+        asked.recv().unwrap();
+        crate::org_policy::current()
+    });
+    let before=baseline.recv().unwrap();
+    let held=crate::org_policy::PolicyState {
+        path:"/fixture/managed.json".into(),present:true,error:None,
+        policy:crate::org_policy::parse_policy(&json!({"allowedAgents":["claude"]}),&mut |_|{}).unwrap(),
+    };
+    crate::org_policy::use_policy_on_this_thread(Some(held));
+    let refusal=send(job(&t,None,"Work")).unwrap_err();
+    assert!(refusal.contains("allowedAgents in /fixture/managed.json"),"{refusal}");
+    assert!(ledgers(&t).is_empty(),"refused admission recorded nothing");
+    look.send(()).unwrap();
+    assert_eq!(worker.join().unwrap(),before,"another worker still reads its own baseline");
 }
 
 /// An organization's policy on this test's thread only, opened again when the test ends however it ends.
@@ -2383,6 +2427,48 @@ os.execv(sys.executable, [sys.executable, fixture_path, scenario] + sys.argv[5:]
     ))
 }
 
+// The conversation slot is only the first release in Registered::drop.
+// The named-account map has its own lock and is removed after it.
+fn account_turn_finished(mission: &str, agent: crate::agent_accounts::Agent, account: &str) -> bool {
+    !owns(mission) && !account_in_use(agent, account)
+}
+
+#[test]
+fn job245_account_removal_waits_for_the_release_after_the_running_list() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("success"));
+    let accounts = crate::agent_accounts::Accounts::new(
+        store.root(),
+        Arc::new(|_, _, _, _| Ok(Box::new(|| {}))),
+        Box::new(|| None),
+        Box::new(account_in_use),
+    );
+    let account = accounts.add("codex", "Fixture account").unwrap();
+    let _ = crate::agent_accounts::register(Arc::new(accounts));
+    let accounts = accounts_for(&store);
+    let (at, reached) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    *crate::invariants::lock(&hooks::BEFORE_ACCOUNT_RELEASE) = Some(Box::new(move || {
+        let _ = at.send(());
+        // Dropping the sender also lets the actual worker out on panic.
+        let _ = held.recv();
+    }));
+    let mut mate = codex(&t);
+    mate.account = Some(account.id.clone());
+    let run = send(Send { teammate: mate, ..job(&t, None, "Synthetic prompt") }).unwrap();
+    reached.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the actual turn released its slot");
+    let agent = crate::agent_accounts::Agent::Codex;
+    assert!(!owns(&run.conversation_id), "the old wait already succeeds");
+    assert!(!account_turn_finished(&run.conversation_id, agent, &account.id),
+        "the corrected wait cannot finish before account release");
+    assert_eq!(accounts.remove(&account.id).unwrap_err(), crate::agent_accounts::BUSY_REMOVE);
+    release.send(()).unwrap();
+    wait("both turn and account to finish", || account_turn_finished(&run.conversation_id, agent, &account.id));
+    assert!(!account_in_use(agent, &account.id));
+    accounts.remove(&account.id).unwrap();
+}
+
 #[test]
 fn named_codex_and_claude_accounts_launch_with_own_home_and_fail_cleanly() {
     let t = Temp::new();
@@ -2481,10 +2567,10 @@ fn named_codex_and_claude_accounts_launch_with_own_home_and_fail_cleanly() {
             error: None,
         };
         policy.policy.insert("accounts".into(), json!(false));
-        crate::org_policy::use_policy(Some(policy));
+        crate::org_policy::use_policy_on_this_thread(Some(policy));
         let blocked = send_from(job(&t, None, "Policy off"), Origin { account: Some(Some(codex_work.id.clone())), ..Default::default() });
         assert!(blocked.unwrap_err().contains("organization"), "accounts:false must refuse named account");
-        crate::org_policy::use_policy(None);
+        crate::org_policy::use_policy_on_this_thread(None);
     }
 
     // 4) Live account_in_use refuses removal while turn runs, then releases cleanly; and Claude uses CLAUDE_CONFIG_DIR.
@@ -2509,7 +2595,7 @@ fn named_codex_and_claude_accounts_launch_with_own_home_and_fail_cleanly() {
     wait("claude account busy", || account_in_use(crate::agent_accounts::Agent::Claude, &claude_work.id));
     assert_eq!(accounts.remove(&claude_work.id).unwrap_err(), crate::agent_accounts::BUSY_REMOVE);
     fs::write(&gate, "go").unwrap();
-    wait("claude turn finish", || !owns(&claude_run.conversation_id));
+    wait("claude turn finish and account release", || account_turn_finished(&claude_run.conversation_id, crate::agent_accounts::Agent::Claude, &claude_work.id));
     assert!(!account_in_use(crate::agent_accounts::Agent::Claude, &claude_work.id));
     accounts.remove(&claude_work.id).unwrap();
 
@@ -3166,6 +3252,31 @@ fn a_follow_up_to_an_undone_turn_starts_with_what_undo_put_back() {
     assert_eq!(kinds(&newest).last().map(String::as_str), Some("run.completed"), "{:?}", records(&newest));
 }
 
+
+/// codex-mission.ts:2203–2217: this computer and the cloud one each keep their own sessions. A reply here to a turn that
+/// Electron sent there (its record is only in cloud-turns.json) starts again, told what was said, and resumes nothing.
+#[test]
+fn a_reply_here_to_a_turn_electron_ran_on_the_cloud_computer_does_not_resume_its_session() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap().conversation_id;
+    finished(&first);
+    std::fs::create_dir_all(t.electron()).unwrap();
+    std::fs::write(t.electron().join("cloud-turns.json"), json!({
+        "tasks": {"t_abc123": {"taskId": "t_abc123", "codespace": "fixture-codespace", "repo": "acme/hearth", "folder": "/work", "base": "main", "createdAt": "2026-01-01T00:00:00Z"}},
+        "turns": {first.as_str(): {"missionId": first, "taskId": "t_abc123", "state": "there", "at": "2026-01-01T00:00:02Z"}}
+    }).to_string()).unwrap();
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("cold"));
+    let reply = send(job(&t, Some(&first), "Synthetic follow-up")).unwrap();
+    finished(&reply.conversation_id);
+    let tip = real_tip(&first).unwrap();
+    assert_ne!(tip, first);
+    let records = ledger_of(&t, &tip);
+    assert_eq!(kinds(&path_of(&t, &tip)).last().map(String::as_str), Some("run.completed"), "{records:?}");
+    let link = &records[0]["metadata"]["continuesFrom"];
+    assert_eq!((&link["missionId"], link.get("runtimeThreadId")), (&json!(first), None), "still in this conversation, with no session resumed");
+    assert_eq!(records[0]["metadata"]["prompt"], "Synthetic follow-up");
+}
 
 /// Two native turns of one conversation (the second resumes the first), their ledgers, and the turn ids.
 fn two_turns_started(t: &Temp) -> (String, String) {
@@ -4783,6 +4894,8 @@ fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
 
 #[path = "quit_receipt_tests.rs"]
 mod quit_receipt_tests;
+#[path = "carry_and_kilo_bounds_tests.rs"]
+mod carry_and_kilo_bounds_tests;
 #[test]
 fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
     // Owns the process-wide running map briefly, so do not overlap a different test's
@@ -4823,3 +4936,301 @@ fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
     assert_eq!(after["lastRunAt"], at);
     assert_eq!(after["schedule"], row["schedule"]);
 }
+
+#[test]
+fn turn_deadline_watcher_does_not_poll_and_wakes_immediately_on_finish() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let done = TurnDeadline::new();
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel();
+
+    let (flag_bg, done_bg) = (flag.clone(), done.clone());
+    let watcher = std::thread::spawn(move || {
+        done_bg.wait_and_flag(Duration::from_secs(180), &flag_bg);
+        let _ = exited_tx.send(());
+    });
+
+    // Wait until the watcher has entered its wait so zero wake-ups cannot pass.
+    let wait_start = Instant::now();
+    while done.wakes.load(Ordering::SeqCst) == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let entered = done.wakes.load(Ordering::SeqCst);
+    assert!(entered >= 1, "expected watcher to enter its wait, got {entered} wakes");
+
+    std::thread::sleep(Duration::from_millis(650));
+    let before_finish = done.wakes.load(Ordering::SeqCst);
+    assert!(
+        before_finish <= 2,
+        "expected turn deadline watcher to sleep instead of polling every 200 ms, got {before_finish} wakes"
+    );
+
+    done.finish();
+    exited_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("finishing the turn must wake the deadline watcher at once");
+    watcher.join().unwrap();
+    assert!(!flag.load(Ordering::Relaxed), "finishing before the deadline must not set the stop flag");
+
+    // When the turn does not finish in time, the deadline still sets the stop flag in one wake.
+    let timed_out = AtomicBool::new(false);
+    let short = TurnDeadline::new();
+    short.wait_and_flag(Duration::from_millis(30), &timed_out);
+    assert!(timed_out.load(Ordering::Relaxed), "reaching the deadline must set the stop flag");
+    let short_wakes = short.wakes.load(Ordering::SeqCst);
+    assert!((1..=2).contains(&short_wakes), "expected 1..=2 wakes for deadline expiry, got {short_wakes}");
+}
+
+// Electron main/index.ts:3465–3505 uses ordinary admission and its
+// hidden receipt. These run the real fake runtime, not a substitute gate.
+#[test]
+fn job222_panel_run_is_hidden_but_counted_and_uses_the_ordinary_gates() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("success"));
+    let denied = ManagedHere::with(json!({"allowedAgents":["claude"]}));
+    assert!(run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap_err().contains("allowed AI agent"));
+    assert_eq!(turns_recorded(&store),0);
+    drop(denied);
+    let managed = ManagedHere::with(json!({"monthlyLimitUsd":10}));
+    spend_receipt(&t,"fixture_panel_spend",10.0,&chrono::Local::now().to_rfc3339(),false);
+    assert!(run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap_err().contains("10.00 USD"));
+    assert_eq!(turns_recorded(&store),0);
+    drop(managed);
+    let keys=with_running(|m|{
+        let keys:Vec<_>=(0..MAX_LIVE_TURNS).map(|i|format!("fixture-panel-slot-{i}")).collect();
+        for id in &keys {m.insert(id.clone(),Arc::new(AtomicBool::new(false)));}
+        keys
+    });
+    let full=run_once(&codex(&t), &t.0, "Synthetic prompt");
+    with_running(|m|for id in &keys{m.remove(id);});
+    assert_eq!(full.unwrap_err(),too_many_live());
+    assert_eq!(turns_recorded(&store),0);
+    let answer=run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap();
+    assert_eq!(answer,"Hello world");
+    let panel=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(panel.len(),1);
+    let path=store.write_path(&panel[0]).unwrap();
+    let rec=records(&path);
+    assert_eq!(rec[0]["metadata"]["mode"],"ask");
+    assert_eq!(rec[0]["metadata"]["startedBy"]["kind"],"panel-once");
+    assert!(crate::usage_ledger::usage_turns_readable(&store).unwrap().iter().any(|u|u.conversation==panel[0]));
+    assert!(!list_recent(100,true).unwrap().summaries.iter().any(|s|s.mission_id==panel[0]));
+}
+
+#[test]
+fn job222_panel_owner_uses_the_recorded_route_and_never_guesses_a_missing_account(){
+    let t=Temp::new();let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    for (id,account) in [("m_panel_default","default"),("m_panel_named","account_00000000000000000000000000000001")] {
+        let extra=json!({"resolvedRouteId":format!("codex:synthetic-model-account:{account}"),"effort":"low","mode":"ask"});
+        let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&store,id,"Original","synthetic-model","fixture","codex",&[],None,&extra).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    }
+    let refusal=run_recorded_panel("m_panel_named",&t.0,"Synthetic prompt","commit-draft").unwrap_err();
+    assert!(!refusal.is_empty());
+    assert_eq!(turns_recorded(&store),2,"a named account never falls back to the machine");
+    assert_eq!(run_recorded_panel("m_panel_default",&t.0,"Synthetic prompt","commit-draft").unwrap(),"Hello world");
+    let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(hidden.len(),1);
+    let written=records(&store.write_path(&hidden[0]).unwrap());
+    let meta=&written[0]["metadata"];
+    assert_eq!(meta["model"],"synthetic-model");
+    assert_eq!(meta["effort"],"low");
+    assert_eq!(meta["resolvedRouteId"],"codex:synthetic-model-account:default");
+}
+
+// A commit draft carries up to 40,000 characters of changes; only the person's own words stop at 8,000.
+#[test]
+fn a_draft_of_a_big_change_is_asked_for_and_a_message_that_long_is_not() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("panel-large-change"));
+    let long = "+ a changed line\n".repeat(2_600);
+    assert!(long.len() > crate::commit_draft::MAX_DRAFT_DIFF_CHARS);
+    assert_eq!(run_once(&codex(&t), &t.0, &long).unwrap(), "Hello world");
+    let kept = turns_recorded(&store);
+    let refused = run_once(&codex(&t), &t.0, &"a".repeat(MAX_PANEL_PROMPT_LENGTH + 1)).unwrap_err();
+    assert_eq!(refused, PANEL_PROMPT_TOO_LONG);
+    let typed = Send { teammate: codex(&t), conversation: None, prompt: long, model: None, effort: None };
+    assert_eq!(send_from(typed, Origin::default()).err().as_deref(), Some(INVALID_PROMPT));
+    assert_eq!(turns_recorded(&store), kept, "a refused request leaves no record");
+}
+
+#[test]
+fn job222_panel_run_refuses_a_damaged_hidden_receipt_before_an_agent_runs(){
+    let t=Temp::new();let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    store.save_json("panel-runs.json",&json!({"missionIds":"damaged"})).unwrap();
+    let refusal=run_once(&codex(&t),&t.0,"Synthetic prompt").unwrap_err();
+    assert!(refusal.contains("panel run could not be recorded"),"{refusal}");
+    assert_eq!(turns_recorded(&store),0);
+}
+
+/// A panel's short run ("Write it from the changes") answers when it ends, not when its three minutes are up.
+#[test]
+fn a_panel_run_answers_as_soon_as_it_ends() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), fake("success"));
+    let from = Instant::now();
+    let answer = run_once(&codex(&t), &t.0, "Synthetic prompt");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert!(from.elapsed() < Duration::from_secs(120), "it waited for its deadline: {:?}", from.elapsed());
+}
+
+// Job 217 E3: main/index.ts:10117–10119 checks a validated issue out in
+// the peer's own copy, before the agent command, and ignores checkout
+// refusal. Use only local fixture repositories and the fake app-server.
+fn issue_branch_git(cwd:&Path,args:&[&str])->String {
+    let out=Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    assert!(out.status.success(),"fixture git {args:?}: {}",String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+fn issue_branch_fixture(own:bool)->(Temp,Store,PathBuf) {
+    let t=Temp::new();
+    let store=t.store();
+    let work=t.0.join("work");
+    issue_branch_git(&work,&["init","-q","-b","main"]);
+    issue_branch_git(&work,&["config","user.email","fixture@locust.test"]); // made-up fixture; public-guard: allow
+    issue_branch_git(&work,&["config","user.name","Fixture"]);
+    let empty_hooks=t.0.join("empty-hooks");
+    fs::create_dir_all(&empty_hooks).unwrap();
+    issue_branch_git(&work,&["config","core.hooksPath",empty_hooks.to_str().unwrap()]);
+    fs::write(work.join("README.md"),"project\n").unwrap();
+    issue_branch_git(&work,&["add","README.md"]);
+    issue_branch_git(&work,&["commit","-q","-m","initial"]);
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[
+        {"teammateId":"tm_codec","name":"Codec","worktree":own}
+    ],"missionOwners":{},"settings":{}})).unwrap();
+    (t,store,work)
+}
+fn started_issue_for_branch()->crate::github_issues::StartedIssue {
+    crate::github_issues::StartedIssue {number:23,title:"Fix note".into(),url:"https://github.com/synthetic-fixture/project/issues/23".into()}
+}
+fn branch_at_issue_admission(t:&Temp,origin:Origin,conversation:Option<&str>)->(Started,PathBuf,String) {
+    let (sent,heard)=std::sync::mpsc::channel();
+    *crate::invariants::lock(&hooks::AFTER_COMMAND)=Some(Box::new(move|command|{
+        let folder=command.get_current_dir().unwrap().to_path_buf();
+        let branch=issue_branch_git(&folder,&["symbolic-ref","--short","HEAD"]);
+        sent.send((folder,branch)).unwrap();
+    }));
+    let started=send_from(job(t,conversation,"Synthetic issue work"),origin).unwrap();
+    let (folder,branch)=heard.recv_timeout(Duration::from_secs(30)).expect("the admitted command saw its branch");
+    finished(&started.conversation_id);
+    (started,folder,branch)
+}
+
+#[test]
+fn job217_issue_admission_checks_out_the_named_branch_in_its_own_copy_before_the_agent() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let issue=started_issue_for_branch();
+    let (started,folder,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue.clone()),..Default::default()},None);
+    let own=work.join(".locust/worktrees/tm_codec");
+    assert_eq!(fs::canonicalize(folder).unwrap(),fs::canonicalize(&own).unwrap());
+    assert_eq!(branch,"fix/23-fix-note","the real command is constructed after the issue checkout");
+    assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+    assert_eq!(crate::github_issues::remembered(&store,started.turn.as_ref().unwrap()),Some(issue));
+    // A normal answer, with no explicit issue, is not put back on locust/codec.
+    let (_,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,..Default::default()},Some(&started.conversation_id));
+    assert_eq!(branch,"fix/23-fix-note");
+}
+
+#[test]
+fn job217_issue_admission_does_not_checkout_in_the_shared_project_or_from_an_invalid_issue() {
+    for own in [false,true] {
+        let (t,store,work)=issue_branch_fixture(own);
+        let _hook=hooks::install(store.clone(),fake("success"));
+        let mut issue=started_issue_for_branch();
+        if own {issue.url="https://example.invalid/issues/23".into();}
+        let (_,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue),..Default::default()},None);
+        assert_eq!(branch,if own {"locust/codec"} else {"main"});
+        assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+        assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
+    }
+}
+
+#[test]
+fn job217_issue_admission_keeps_the_ordinary_turn_when_git_refuses_the_checkout() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let reserved=t.0.join("other-copy");
+    issue_branch_git(&work,&["worktree","add","-q","-b","fix/23-fix-note",reserved.to_str().unwrap()]);
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let issue=started_issue_for_branch();
+    let (started,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue.clone()),..Default::default()},None);
+    assert_eq!(branch,"locust/codec","Git's refusal is quiet; the turn still starts in its own copy");
+    assert_eq!(issue_branch_git(&reserved,&["symbolic-ref","--short","HEAD"]),"fix/23-fix-note");
+    assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+    assert_eq!(crate::github_issues::remembered(&store,started.turn.as_ref().unwrap()),Some(issue));
+}
+
+#[test]
+fn job217_issue_admission_never_uses_an_apps_named_folder_as_an_issue_copy() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let (_,_,branch)=branch_at_issue_admission(&t,Origin {
+        folder:Some(work.clone()),started_by:Some(json!({"kind":"mcp","folder":work.to_string_lossy()})),
+        issue:Some(started_issue_for_branch()),..Default::default()
+    },None);
+    assert_ne!(branch,"fix/23-fix-note");
+    assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
+    assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+}
+
+#[test]
+fn job217_issue_admission_refused_before_folder_resolution_never_checks_out_a_branch() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let _hook=hooks::install(store,fake("success"));
+    let outcome=send_from(job(&t,None,""),Origin {as_runtime_command:true,issue:Some(started_issue_for_branch()),..Default::default()});
+    assert!(outcome.is_err());
+    assert!(ledgers(&t).is_empty());
+    assert!(!work.join(".locust/worktrees/tm_codec").exists());
+    assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
+}
+
+#[test]
+fn job223_a_persons_send_cannot_gain_the_panel_prompt_limit_by_naming_a_panel() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    for kind in ["commit-draft","walkthrough","panel-once"] {
+        let typed=Send{teammate:codex(&t),conversation:None,prompt:"a".repeat(MAX_PROMPT_LENGTH+1),model:None,effort:None};
+        let origin=Origin{started_by:Some(json!({"kind":kind})),slot:Some(SlotOrigin{key:format!("{kind}:fixture"),..Default::default()}),..Default::default()};
+        // Exercise the same serialized Origin that an ordinary engine
+        // request accepts, not the internal run_panel constructor.
+        let origin=crate::engine_process::origin_from(&crate::engine_process::origin_json(&origin)).unwrap();
+        assert_eq!(send_from(typed,origin).err().as_deref(),Some(INVALID_PROMPT));
+    }
+    assert_eq!(turns_recorded(&store),0);
+}
+
+#[test]
+fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_writer() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("panel-large-record"));
+    let prompt="fixture change\n".repeat(3_000);
+    let metadata=json!({"startedBy":{"kind":"commit-draft"},"panelSlot":true,"mode":"ask","sandbox":"read-only"});
+    assert!(LedgerWriter::create_runtime_with(&store,"m_forged",&prompt,"fixture","fixture","codex",&[],None,&metadata).is_err());
+    let mut command=Command::new("fixture");
+    command.current_dir(&t.0);
+    for (field,value) in [
+        ("startedBy",json!({"kind":"scout"})),("panelSlot",json!(false)),
+        ("mode",json!("auto")),("sandbox",json!("workspace-write")),
+    ] {
+        let mut wrong=metadata.clone();wrong[field]=value;
+        assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,None,&wrong).is_err(),"{field}");
+    }
+    let continuation=crate::ledger_write::Continuation{mission_id:"m_before".into(),thread:None};
+    let mut hidden_continuation=metadata.clone();hidden_continuation["continuesFrom"]=Value::Null;
+    assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,Some(&continuation),&hidden_continuation).is_err());
+    assert_eq!(turns_recorded(&store),0);
+    assert_eq!(run_once(&codex(&t),&t.0,&prompt).unwrap(),"Hello world");
+    let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(hidden.len(),1);
+    let kept=records(&store.write_path(&hidden[0]).unwrap());
+    assert_eq!(kept[0]["metadata"]["prompt"],prompt);
+    assert_eq!(kept[0]["metadata"]["sandbox"],"read-only");
+}
+
+#[path = "owner_repair_241_tests.rs"]
+mod owner_repair_241_tests;

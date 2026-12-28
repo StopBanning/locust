@@ -1,12 +1,26 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Panel {
+    #[cfg(test)]
+    pub(super) test_resume: Option<Result<(), String>>,
+
     pub open: bool,
-    pub tabs: Vec<terminal::Terminal>,
+    pub tabs: Vec<Tab>,
+    closing_tabs: Vec<ClosingTab>,
+    resume_jobs: Vec<ResumeJob>,
+    command_jobs: Vec<CommandJob>,
+    #[cfg(test)]
+    test_resume_work: Option<std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
+    #[cfg(test)]
+    test_bang: Option<std::sync::Arc<dyn Fn(&str, &terminal::TerminalContext) -> Result<own_command::Running, String> + Send + Sync>>,
+    #[cfg(test)]
+    test_close: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+
     pub active: usize,
     /// TerminalPanel.tsx:55–71 creates once at mount; hiding the panel keeps that mount and any pending shell.
     mounted: bool,
     open_job: Option<Latest<(OpenTerminal, OpenPermit)>>,
+    speech_was_open: bool,
     opening: OpenHost,
     #[cfg(test)]
     test_open: Option<std::sync::Arc<TestOpen>>,
@@ -14,6 +28,7 @@ pub(super) struct Panel {
     pub commands: Vec<Entry>,
     command_log_cap: std::cell::Cell<Option<f32>>,
     pub preview: Option<vt100::Parser>,
+    colors: std::cell::Cell<terminal::TerminalColors>,
     pub catchup: Latest<Result<usize, String>>,
     /// The turn the last catch-up was asked from, and whether the window had focus at the last poll (App.tsx 0.391:
     /// asked when a conversation is shown, and again on focus; Electron has no button that asks).
@@ -28,6 +43,9 @@ pub(super) struct Panel {
     pub selection_from: Option<usize>,
     pub cols: usize,
     pub origin: [f32; 2],
+    mouse_capture:Option<(ScreenId,u8)>,
+    last_mouse:Option<(ScreenId,Vec<u8>)>,
+    mouse_wheel:f32,
     /// Each open tab's shell and whether its exit was written into it, beside `tabs` (TerminalPanel.tsx `TerminalTab`).
     pub meta: Vec<TabMeta>,
     /// The shells a new tab can run (terminal-host.ts `listShells`): the login shell here, so no chooser is drawn.
@@ -35,6 +53,43 @@ pub(super) struct Panel {
     /// The shell chooser under the arrow (TerminalPanel.tsx `menuOpen`).
     pub menu: bool,
 }
+/// The panel keeps the mounted tab and its scrollback while the child
+/// is being ended on a worker. Only the process handle moves away.
+pub(super) struct Tab {
+    term: Option<terminal::Terminal>,
+    pub folder: std::path::PathBuf,
+    pub screen: std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>,
+    pub exit: Option<u32>,
+}
+impl From<terminal::Terminal> for Tab {
+    fn from(term: terminal::Terminal) -> Self {
+        Self { folder: term.folder.clone(), screen: term.screen.clone(), exit: term.exit, term: Some(term) }
+    }
+}
+impl Tab {
+    fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.input(bytes))
+    }
+    fn key_input(&mut self, bytes: &[u8], echo: &str) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.key_input(bytes, echo))
+    }
+    fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.resize(cols, rows))
+    }
+    fn poll(&mut self) -> Result<(), String> {
+        if let Some(term) = self.term.as_mut() { term.poll()?; self.exit = term.exit; }
+        Ok(())
+    }
+}
+type ScreenId = std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>;
+struct ClosingTab { screen: ScreenId, job: Latest<()> }
+struct ResumeJob { mission: String, offer: Option<TerminalOffer>, job: Latest<Result<(), String>> }
+struct CommandJob {
+    index: usize,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    job: Latest<(Result<own_command::Running, String>, OpenPermit)>,
+}
+
 type OpenTerminal = Result<(terminal::Terminal, String), String>;
 #[cfg(test)]
 type TestOpen = dyn Fn(&terminal::TerminalContext, &Shell) -> Result<terminal::Terminal, String> + Send + Sync;
@@ -52,9 +107,10 @@ struct OpenLifecycle {
 #[derive(Default)]
 struct Opening {
     pending: usize,
+    spawning: usize,
     closing: bool,
 }
-struct OpenPermit(OpenHost);
+struct OpenPermit(OpenHost, bool);
 
 impl OpenHost {
     fn reserve(&self, mounted: usize) -> Result<OpenPermit, &'static str> {
@@ -62,13 +118,20 @@ impl OpenHost {
         if opening.closing {
             return Err("Locust is closing. No terminal was started.");
         }
-        if mounted.saturating_add(opening.pending) >= MOST_TABS {
+        if mounted.saturating_add(opening.spawning) >= MOST_TABS {
             return Err("Close a terminal tab before opening another.");
         }
         opening.pending += 1;
-        Ok(OpenPermit(self.clone()))
+        opening.spawning += 1;
+        Ok(OpenPermit(self.clone(), true))
     }
 
+    fn track(&self) -> Result<OpenPermit, &'static str> {
+        let mut opening = crate::invariants::lock(&self.0.opening);
+        if opening.closing { return Err("Locust is closing. No terminal was started."); }
+        opening.pending += 1;
+        Ok(OpenPermit(self.clone(), false))
+    }
     fn close(&self) {
         crate::invariants::lock(&self.0.opening).closing = true;
     }
@@ -87,6 +150,7 @@ impl Drop for OpenPermit {
     fn drop(&mut self) {
         let mut opening = crate::invariants::lock(&self.0.0.opening);
         opening.pending -= 1;
+        if self.1 { opening.spawning -= 1; }
         self.0.0.settled.notify_all();
     }
 }
@@ -154,6 +218,7 @@ fn terminal_context(s: &State) -> terminal::TerminalContext {
     }
 }
 
+#[cfg(test)]
 fn folder(s: &State) -> Option<std::path::PathBuf> {
     resolve_folder(s.data.clone(), &terminal_context(s))
 }
@@ -238,6 +303,7 @@ fn add_shell(s: &mut State, id: Option<&str>) {
     s.terminal.error = None;
     let context = terminal_context(s);
     let store = s.data.clone();
+    let colors=s.terminal.colors.get();
     #[cfg(test)]
     let test_open = s.terminal.test_open.clone();
     let job = s.review_job.sibling();
@@ -250,7 +316,7 @@ fn add_shell(s: &mut State, id: Option<&str>) {
             let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
             let path = resolve_folder(store, &context)
                 .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())?;
-            permit.spawn(|| terminal::Terminal::open(&path, &shell.file, &args)
+            permit.spawn(|| terminal::Terminal::open_with_colors(&path, &shell.file, &args, colors)
                 .map(|term| (term, shell.name)))
         })).unwrap_or_else(|_| Err(OPEN_FAILED.into()));
         (answer, permit)
@@ -265,8 +331,10 @@ fn poll_open(s: &mut State) -> bool {
     s.terminal.open_job = None;
     match answer {
         Ok((term, shell)) => {
+            term.set_colors(s.terminal.colors.get());
             s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
-            s.terminal.tabs.push(term);
+            clear_active_announcement(s);
+            s.terminal.tabs.push(term.into());
             s.terminal.meta.push(TabMeta { shell, exit_written: false });
             s.terminal.active = s.terminal.tabs.len() - 1;
             s.terminal.selection = None;
@@ -284,20 +352,52 @@ fn tab_shell(s: &State, i: usize) -> String {
 /// TerminalPanel.tsx's close: the tab goes and, if it was the open one, the last tab left opens (`next.at(-1)`); a tab
 /// before the open one closing leaves the same tab open.
 pub(super) fn close_tab(s: &mut State, i: usize) {
-    if i >= s.terminal.tabs.len() {
-        return;
+    let Ok(permit) = s.terminal.opening.track() else { return };
+    let Some(tab) = s.terminal.tabs.get_mut(i) else { return };
+    let Some(term) = tab.term.take() else { return };
+    let screen = tab.screen.clone();
+    let job = s.review_job.sibling();
+    #[cfg(test)]
+    let hold = s.terminal.test_close.clone();
+    job.request((term, permit), move |(term, _permit)| {
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(); }
+        drop(term);
+    });
+    s.terminal.closing_tabs.push(ClosingTab { screen, job });
+}
+
+fn poll_close_tabs(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.terminal.closing_tabs.len() {
+        if s.terminal.closing_tabs[at].job.take().is_none() { at += 1; continue; }
+        let closed = s.terminal.closing_tabs.swap_remove(at);
+        if let Some(i) = s.terminal.tabs.iter().position(|tab| std::sync::Arc::ptr_eq(&tab.screen, &closed.screen)) {
+            finish_close_tab(s, i);
+        }
+        changed = true;
     }
+    changed
+}
+
+#[cfg(test)]
+fn wait_closed(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !s.terminal.closing_tabs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the shell did not close");
+        poll_close_tabs(s);
+        std::thread::yield_now();
+    }
+}
+fn finish_close_tab(s: &mut State, i: usize) {
     s.terminal.tabs.remove(i);
-    if i < s.terminal.meta.len() {
-        s.terminal.meta.remove(i);
-    }
+    if i < s.terminal.meta.len() { s.terminal.meta.remove(i); }
     let left = s.terminal.tabs.len();
     if i == s.terminal.active {
         s.terminal.active = left.saturating_sub(1);
         s.terminal.selection = None;
-    } else if i < s.terminal.active {
-        s.terminal.active -= 1;
-    }
+    } else if i < s.terminal.active { s.terminal.active -= 1; }
 }
 /// App.tsx:3030,9379–9380,10383 at 3f8b2e0b2: the title-bar gate is the
 /// run held for the shown key, including a settled run reopened in the thread.
@@ -358,7 +458,9 @@ pub(super) fn close_competing_panes(s: &mut State) {
     s.inspector_open = false;
     s.review = None;
     s.beside = None;
+    crate::reply_actions::cancel_file_open(s);
     s.file_view = None;
+    crate::reply_actions::release_document(s);
     s.file_view_folder = None;
     s.file_view_draft = None;
     s.file_view_history = Default::default();
@@ -384,37 +486,110 @@ pub(super) fn run_command(s: &mut State) {
     let command = own_command::bang(&s.draft.text)
         .unwrap_or_default()
         .to_owned();
-    let folder = folder(s);
-    let result = own_command::validate(&command, folder.as_deref())
-        .and_then(|_| {
-            folder
-                .as_deref()
-                .ok_or_else(|| "Choose a folder first. Nothing was run.".to_owned())
-        })
-        .and_then(|folder| own_command::Running::start(&command, folder));
-    match result {
-        Ok(r) => {
-            s.terminal.commands.push(Entry {
-                key: key(s),
-                command,
-                running: Some(r),
-                result: None,
-                carried: false,
-            });
-            s.draft.clear();
-        }
-        Err(e) => s.composer_note = Some(e),
-    }
+    let Ok(permit) = s.terminal.opening.track() else { return };
+    let index = s.terminal.commands.len();
+    let origin = key(s);
+    let store = s.data.clone();
+    let context = terminal_context(s);
+    let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stopping.clone();
+    let job = s.review_job.sibling();
+    #[cfg(test)]
+    let stand_in = s.terminal.test_bang.clone();
+    job.request((command.clone(), store, context, permit), move |(command, store, context, permit)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if permit.0.closing() { return Err("Locust is closing. Nothing was run.".into()); }
+            #[cfg(test)]
+            let result = if let Some(run) = stand_in { run(&command, &context) } else { start_bang(&command, store, &context, &stopped) };
+            #[cfg(not(test))]
+            let result = start_bang(&command, store, &context, &stopped);
+            let mut r = result?;
+            if permit.0.closing() { drop(r); return Err("Locust is closing. The command was ended.".into()); }
+            if stopped.load(std::sync::atomic::Ordering::Acquire) { r.stop(); }
+            Ok(r)
+        })).unwrap_or_else(|_| Err("That command could not be started. Nothing was run.".into()));
+        (answer, permit)
+    });
+    s.terminal.commands.push(Entry { key: origin, command, running: None, result: None, carried: false });
+    s.terminal.command_jobs.push(CommandJob { index, stopping, job });
+    s.draft.clear();
 }
+
+fn start_bang(command: &str, store: Option<locust_core::store::Store>, context: &terminal::TerminalContext, stopped: &std::sync::atomic::AtomicBool) -> Result<own_command::Running, String> {
+    let folder = resolve_folder(store, context);
+    own_command::validate(command, folder.as_deref())?;
+    let folder = folder.as_deref().ok_or_else(|| "Choose a folder first. Nothing was run.".to_owned())?;
+    if stopped.load(std::sync::atomic::Ordering::Acquire) { return Err("That command could not be started. Nothing was run.".into()); }
+    own_command::Running::start(command, folder)
+}
+
+fn stop_command(s: &mut State, index: usize) {
+    use std::sync::atomic::Ordering;
+    if let Some(held) = s.terminal.command_jobs.iter().find(|worked| worked.index == index) {
+        held.stopping.store(true, Ordering::Release);
+        return;
+    }
+    let Ok(permit) = s.terminal.opening.track() else { return };
+    let Some(running) = s.terminal.commands.get_mut(index).and_then(|e| e.running.take()) else { return };
+    let job = s.review_job.sibling();
+    job.request((running, permit), |(mut running, permit)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { running.stop(); running }))
+            .map_err(|_| "That command could not be stopped.".into());
+        (answer, permit)
+    });
+    s.terminal.command_jobs.push(CommandJob { index, stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), job });
+}
+
+fn poll_command_jobs(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.terminal.command_jobs.len() {
+        let Some((answer, _permit)) = s.terminal.command_jobs[at].job.take() else { at += 1; continue; };
+        let held = s.terminal.command_jobs.swap_remove(at);
+        match answer {
+            Ok(running) => {
+                let needs_stop = held.stopping.load(std::sync::atomic::Ordering::Acquire) && !running.stopped;
+                s.terminal.commands[held.index].running = Some(running);
+                if needs_stop { stop_command(s, held.index); }
+            }
+            Err(why) => {
+                let stopped = held.stopping.load(std::sync::atomic::Ordering::Acquire);
+                s.terminal.commands[held.index].result = Some(own_command::ResultRow {
+                    output: if stopped { String::new() } else { why }, omitted: None,
+                    exit: if stopped { None } else { Some(1) }, stopped, elapsed: 0,
+                });
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+/// A recovery redraw keeps the same owned terminal host and outstanding receipts.
+pub(super) fn keep_workers(old: &mut Panel, fresh: &mut Panel) {
+    fresh.tabs = std::mem::take(&mut old.tabs);
+    fresh.commands = std::mem::take(&mut old.commands);
+    fresh.meta = std::mem::take(&mut old.meta);
+    fresh.active = old.active;
+    fresh.open_job = old.open_job.take();
+    fresh.opening = std::mem::take(&mut old.opening);
+    fresh.closing_tabs = std::mem::take(&mut old.closing_tabs);
+    fresh.resume_jobs = std::mem::take(&mut old.resume_jobs);
+    fresh.command_jobs = std::mem::take(&mut old.command_jobs);
+    fresh.mounted = old.mounted;
+}
+
 /// End every tab and bang command (Electron `createTerminalHost(...).dispose`).
 pub(super) fn dispose(s: &mut State) {
+    s.terminal.opening.close();
     for entry in &mut s.terminal.commands {
         if let Some(running) = &mut entry.running {
             running.stop();
         }
     }
     s.terminal.commands.clear();
-    s.terminal.opening.close();
+    s.terminal.command_jobs.clear();
+    s.terminal.closing_tabs.clear();
+    s.terminal.resume_jobs.clear();
     // Clear any queued/landed result before waiting; a spawn already on a worker
     // still holds its permit until its PTY has been ended on that worker.
     s.terminal.open_job = None;
@@ -456,8 +631,22 @@ fn ask_terminal_back(s: &mut State, can_ask: bool) {
     }
 }
 
+pub(super) fn poll_workers(s: &mut State) -> bool {
+    poll_open(s) | poll_close_tabs(s) | poll_command_jobs(s)
+}
+/// Losing the active screen clears only its live region; expected typed
+/// echo is independent of focus, and other tabs keep their own output.
+pub(super) fn clear_active_announcement(s: &State) {
+    if let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        crate::invariants::lock(&t.screen).clear_announcement();
+    }
+}
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_open(s) || s.terminal.open;
+    let mut changed = poll_workers(s) | s.terminal.open;
+    if !s.terminal.open && s.terminal.speech_was_open {
+        clear_active_announcement(s);
+    }
+    s.terminal.speech_was_open = s.terminal.open;
     // Take a landed answer before sending another request. Latest would otherwise drop it.
     let can_ask = !s.terminal.catchup.is_pending();
     if can_ask && let Some(result) = s.terminal.catchup.take() {
@@ -487,6 +676,9 @@ pub(super) fn poll(s: &mut State) -> bool {
             changed = true;
         }
     }
+    if s.terminal.open && let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        crate::invariants::lock(&t.screen).publish_announcement();
+    }
     for e in &mut s.terminal.commands {
         if let Some(r) = &mut e.running {
             match r.poll() {
@@ -503,10 +695,10 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 /// Electron keeps these entries locally and carries finished output with the next message once.
-pub(super) fn carry(s: &mut State, prompt: String) -> String {
+fn carrying(s: &State) -> Vec<(usize,String)> {
     let key = key(s);
     let mut blocks = vec![];
-    for e in &mut s.terminal.commands {
+    for (i,e) in s.terminal.commands.iter().enumerate() {
         if e.key != key || e.carried {
             continue;
         }
@@ -518,7 +710,7 @@ pub(super) fn carry(s: &mut State, prompt: String) -> String {
                     .map(|c| format!("exit {c}"))
                     .unwrap_or_else(|| "ended".into())
             };
-            blocks.push(format!(
+            blocks.push((i,format!(
                 "The person's command and its output ({how}):\n!{}\n{}{}",
                 e.command,
                 if r.output.is_empty() {
@@ -530,15 +722,21 @@ pub(super) fn carry(s: &mut State, prompt: String) -> String {
                     .as_ref()
                     .map(|n| format!("\n{n}"))
                     .unwrap_or_default()
-            ));
-            e.carried = true;
+            )));
         }
     }
-    if blocks.is_empty() {
-        prompt
-    } else {
-        format!("{}\n\n{prompt}", blocks.join("\n\n"))
+    blocks
+}
+fn with_carry(prompt:String, blocks:Vec<(usize,String)>)->String {
+    if blocks.is_empty(){prompt}else{
+        format!("{}\n\n{prompt}",blocks.into_iter().map(|(_,text)|text).collect::<Vec<_>>().join("\n\n"))
     }
+}
+pub(super) fn preview_carry(s:&State,prompt:String)->String {with_carry(prompt,carrying(s))}
+pub(super) fn carry(s:&mut State,prompt:String)->String {
+    let blocks=carrying(s);
+    for (index,_) in &blocks {s.terminal.commands[*index].carried=true;}
+    with_carry(prompt,blocks)
 }
 /// .lc-commandlog uses the regular width token even in Electron's compact shell.
 pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
@@ -548,14 +746,18 @@ pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
 }
 
 pub(super) fn commands(s: &State, p: &Palette) -> El {
+    commands_with_cap(s,p,None)
+}
+pub(super) fn commands_with_cap(s: &State,p: &Palette,cap:Option<f32>)->El {
     let l = crate::look::controls::Look::of(p);
     let mut out = col()
         .key("command-log")
         .w_full()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
-        .gap(l.t.px("space-4"))
-        .px(l.t.px("space-6"));
+        // CommandEntry uses the same bubble/column edge as the person's message
+        // (OwnCommand.tsx:47–48); this log already sits in the measured column.
+        .gap(l.t.px("space-4"));
     if own_command::bang(&s.draft.text).is_some() {
         out = out.child(
             text(own_command::MODE_NOTE)
@@ -611,18 +813,23 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
             bar = bar.child(
                 crate::look::controls::button(&l, "Stop", crate::look::controls::Tone::Neutral, false)
                     .key(format!("command-stop-{i}")).label("Stop this command")
-                    .on_press(move |s: &mut State| {
-                        if let Some(r) = s.terminal.commands.get_mut(i).and_then(|e| e.running.as_mut()) {
-                            r.stop();
-                        }
-                    }),
+                    .on_press(move |s: &mut State| stop_command(s, i)),
             );
         }
         let entry = entry.child(bar);
         out = out.child(row().w_full().justify_end()
             .child(row().key(format!("command-width-{i}")).w_frac(0.78).justify_end().child(entry)));
     }
-    row().w_full().justify_center().child(out.max_w(s.terminal.command_log_cap.get().unwrap_or(840.0)))
+    // The log already scrolls. At an enlarged, short logical viewport,
+    // bound that scroll seat rather than push the composer beneath the window.
+    let out=out.max_w(s.terminal.command_log_cap.get().unwrap_or(840.0));
+    let mut lane=row().w_full().justify_center();
+    if let Some(cap)=cap {
+        lane=lane.min_h(0.0).max_h(cap).child(out.max_h(cap));
+    } else {
+        lane=lane.child(out);
+    }
+    lane
 }
 /// The words the end of a shell writes into its tab (TerminalPanel.tsx:146).
 pub(super) fn exit_line(code: u32) -> String {
@@ -632,6 +839,19 @@ pub(super) fn exit_line(code: u32) -> String {
 /// colours are black = `--lc-bg-app`, red, green, yellow = amber, blue, magenta = violet, cyan = blue, white =
 /// `--lc-text-secondary`, and the bright eight the same accents, with bright black = `--lc-text-muted` and bright
 /// white = `--lc-text-primary`.
+// Use exactly the foreground, ground, and cursor applied by grid below
+// (TerminalPanel.tsx:12–20,115,160), including a changed System appearance.
+// A tiny color receipt, not a screen/parser lock; hidden tabs follow too.
+pub(super) fn observe_theme(s:&State,p:&Palette) {
+    let l=crate::look::controls::Look::of(p);
+    let rgb=|color:Color| [color.r,color.g,color.b].map(|v|(rune::color::srgb_encode(v).clamp(0.,1.)*255.).round() as u8);
+    let foreground=rgb(l.c("text-primary"));
+    let colors=terminal::TerminalColors{foreground,background:rgb(l.c("bg-chrome")),cursor:foreground};
+    if s.terminal.colors.replace(colors)!=colors {
+        for tab in &s.terminal.tabs {if let Some(term)=&tab.term{term.set_colors(colors);}}
+    }
+}
+
 pub(super) fn ansi_base(l: &crate::look::controls::Look, n: u8) -> Color {
     const NAMES: [&str; 16] = [
         "bg-app", "red", "green", "amber", "blue", "violet", "blue", "text-secondary",
@@ -695,18 +915,28 @@ pub(super) fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
         s.terminal.error = Some("The browser could not be opened. Your shell is unchanged.".into());
     }
 }
-fn grid(parser: &vt100::Parser, l: &crate::look::controls::Look, selection: Option<(usize, usize)>) -> El {
-    let screen = parser.screen();
+fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Option<(usize, usize)>, reporting:bool) -> El {
     let (rows, cols) = screen.size();
     let (cell_w, cell_h) = cell_size();
     // xterm's theme (TerminalPanel.tsx:15-16): primary ink on the chrome ground, primary selection ink on the selected
     // ground, and a primary cursor whose accent is the ground.
     let (ink, ground) = (l.c("text-primary"), l.c("bg-chrome"));
-    let mut out = col().gap(0.);
-    for y in 0..rows.get() {
+    // xterm 6.0.0 AccessibilityManager.ts:65–73,177–196: expose each
+    // visible buffer row once (including an empty row), not one glyph per
+    // accessibility node. The position is in the retained buffer, not the
+    // viewport; drawing and pointer handling of the individual cells stay.
+    let history = screen.scrollback_len();
+    let first = history.saturating_sub(screen.scrollback());
+    let total = history + usize::from(rows.get());
+    let mut out = col().gap(0.).role("list").key("terminal-output");
+    for (y, spoken) in screen.rows(0, cols.get()).enumerate() {
+        let position = first + y + 1;
+        let y = y as u16;
         let words: Vec<String> = (0..cols.get()).map(|x| screen.cell(y, x).map(|c| c.contents().to_owned()).unwrap_or_default()).collect();
         let links = links_in(&words);
-        let mut line = row().gap(0.).h(cell_h);
+        let mut line = row().gap(0.).h(cell_h).role("listitem")
+            .label(if spoken.is_empty() { "\u{a0}".to_owned() } else { spoken })
+            .position_in_set(position, total);
         for x in 0..cols.get() {
             if let Some(c) = screen.cell(y, x) {
                 if c.is_wide_continuation() {
@@ -741,8 +971,9 @@ fn grid(parser: &vt100::Parser, l: &crate::look::controls::Look, selection: Opti
                 .color(fg)
                 .fill(bg)
                 .w(if c.is_wide() { cell_w * 2. } else { cell_w })
-                .h(cell_h);
-                if let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
+                .h(cell_h)
+                .a11y_hidden();
+                if !reporting && let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
                     let url = url.clone();
                     cell = cell.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut State, tx: &mut Tx| open_link(s, &url, tx));
                 }
@@ -833,7 +1064,11 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => b"\x1b[D".to_vec(),
         _ => return false,
     };
-    if let Err(e) = t.input(&data) {
+    let echo = match &event.key {
+        Key::Text(words) if !event.mods.ctrl && !event.mods.cmd => words.as_str(),
+        _ => "",
+    };
+    if let Err(e) = t.key_input(&data, echo) {
         s.terminal.error = Some(e);
     }
     true
@@ -842,8 +1077,8 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 fn paste_into(s: &mut State, data: &str) {
     if let Some(t) = s.terminal.tabs.get_mut(s.terminal.active) {
         let bracketed = crate::invariants::lock(&t.screen).screen().bracketed_paste();
-        let data = if bracketed { format!("\x1b[200~{data}\x1b[201~") } else { data.to_owned() };
-        if let Err(e) = t.input(data.as_bytes()) {
+        let wire = if bracketed { format!("\x1b[200~{data}\x1b[201~") } else { data.to_owned() };
+        if let Err(e) = t.key_input(wire.as_bytes(), data) {
             s.terminal.error = Some(e);
         }
     }
@@ -880,7 +1115,84 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 /// is more than one shell, Hide), the tab strip, a message, then the open tab's screen. `window` is the window's width,
 /// for the panel's share of it; in the compact layout the panel floats over the right edge with the drawer's shadow
 /// (shell.css:9834-9841 at 3f8b2e0b2).
+fn mouse_reporting(s:&State)->bool {
+    s.terminal.tabs.get(s.terminal.active).is_some_and(|t|t.term.is_some()&&t.exit.is_none()&&
+        crate::invariants::lock(&t.screen).mouse_mode().protocol!=terminal::MouseProtocol::Off)
+}
+fn force_selection(mods:rune::Mods)->bool {
+    // SelectionService.ts:401–406 uses Shift outside macOS. The requested
+    // native Option escape also works on macOS (xterm's optional setting).
+    if cfg!(target_os="macos"){mods.alt}else{mods.shift}
+}
+fn mouse_send(s:&mut State,point:[f32;2],cell_w:f32,cell_h:f32,action:terminal::MouseAction,button:u8,mods:rune::Mods){
+    use terminal::{MouseAction as A, MouseEvent,MouseModifiers};
+    let Some(t)=s.terminal.tabs.get_mut(s.terminal.active)else{return};
+    let mut local=[point[0]-s.terminal.origin[0],point[1]-s.terminal.origin[1]];
+    let (rows,cols,mode)={
+        let parser=crate::invariants::lock(&t.screen);
+        let (r,c)=parser.screen().size();
+        (r.get(),c.get(),parser.mouse_mode())
+    };
+    let width=f32::from(cols)*cell_w;
+    let height=f32::from(rows)*cell_h;
+    // xterm 6 MouseService.ts:29–40 clamps document-level drag/release
+    // to the edges of the real canvas, so a release outside cannot strand
+    // a button in the program. Leave new presses outside the grid alone.
+    if matches!(action,A::Drag|A::Release) {
+        local[0]=local[0].clamp(0.,(width-1.).max(0.));
+        local[1]=local[1].clamp(0.,(height-1.).max(0.));
+    } else if local[0]<0.||local[1]<0.||local[0]>=width||local[1]>=height{return}
+    let event=MouseEvent{action,button,
+        cell:[(local[0]/cell_w).floor() as u16+1,(local[1]/cell_h).floor() as u16+1],
+        // CoreMouseService.ts:289–291 increments cells only; SGR pixel
+        // coordinates remain MouseService's zero-based floor.
+        pixel:[local[0].floor() as u16,local[1].floor() as u16],
+        mods:MouseModifiers{shift:mods.shift,alt:mods.alt,ctrl:mods.ctrl}};
+    let Some(packet)=mode.report(event)else{return};
+    if matches!(action,A::Drag|A::Move)&&s.terminal.last_mouse.as_ref().is_some_and(|(screen,old)|std::sync::Arc::ptr_eq(screen,&t.screen)&&old==&packet){return}
+    if let Err(e)=t.input(&packet){s.terminal.error=Some(e);return}
+    s.terminal.last_mouse=Some((t.screen.clone(),packet));
+}
+fn drag_terminal(s:&mut State,d:&mut rune::Drag,tx:&mut Tx,cell_w:f32,cell_h:f32){
+    use terminal::MouseAction as A;
+    let point=d.window_point();
+    let button=match tx.button(){rune::PointerButton::Primary=>0,rune::PointerButton::Middle=>1,rune::PointerButton::Secondary=>2,_=>return};
+    if d.phase==rune::Phase::Down{
+        s.terminal.mouse_capture=None;
+        s.terminal.selection_from=None;
+        if mouse_reporting(s)&&!force_selection(tx.mods()) {
+            let Some(tab)=s.terminal.tabs.get(s.terminal.active)else{return};
+            s.terminal.mouse_capture=Some((tab.screen.clone(),button));
+            s.terminal.selection=None;
+            tx.focus_key("terminal-screen");
+            mouse_send(s,point,cell_w,cell_h,A::Press,button,tx.mods());
+            return
+        }
+    }else if let Some((screen,held_button))=s.terminal.mouse_capture.clone(){
+        if d.phase==rune::Phase::Up{s.terminal.mouse_capture=None;}
+        // A changed tab never receives another terminal's release or drag.
+        if s.terminal.tabs.get(s.terminal.active).is_some_and(|t|std::sync::Arc::ptr_eq(&screen,&t.screen)){
+            mouse_send(s,point,cell_w,cell_h,if d.phase==rune::Phase::Up{A::Release}else{A::Drag},held_button,tx.mods());
+        }
+        return
+    }
+    if button!=0{return}
+    let x=((point[0]-s.terminal.origin[0])/cell_w).max(0.) as usize;
+    let y=((point[1]-s.terminal.origin[1])/cell_h).max(0.) as usize;
+    let pos=y*s.terminal.cols.max(1)+x.min(s.terminal.cols.saturating_sub(1));
+    if d.phase==rune::Phase::Down{
+        s.terminal.selection=None;s.terminal.selection_from=Some(pos);
+    }else if let Some(a)=s.terminal.selection_from{
+        s.terminal.selection=(a!=pos||s.terminal.selection.is_some()).then_some((a,pos));
+        if d.phase==rune::Phase::Up{s.terminal.selection_from=None;}
+    }
+}
+
 pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
+    view_with_width(s,p,panel_width(window))
+}
+pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
+    observe_theme(s,p);
     let l = crate::look::controls::Look::of(p);
     let opening = s.terminal.open_job.is_some();
     let cannot_create = opening || s.terminal.tabs.len() >= MOST_TABS;
@@ -916,7 +1228,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
     }
     head = head.child(
         head_action(&l, &crate::look::icons::CLOSE, "terminal-hide", "Hide terminal", "Hide terminal (shells keep running)", false)
-            .on_press(|s: &mut State| s.terminal.open = false),
+            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.open = false; }),
     );
     // `.lc-terminal__tabs`: a strip that scrolls sideways, a hairline under it; each tab and its close at 8 of padding.
     let mut tabs = row().key("terminal-tabs").w_full().scroll_x().border_sides([0., 0., 1., 0.], l.c("border-hairline"))
@@ -939,10 +1251,14 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| {
+                if s.terminal.active != i && let Some(old) = s.terminal.tabs.get(s.terminal.active) {
+                    crate::invariants::lock(&old.screen).clear_announcement();
+                }
                 s.terminal.active = i;
                 s.terminal.selection = None;
             });
         let tab = if on { tab.fill(l.c("bg-selected")) } else { tab };
+        let screen = t.screen.clone();
         let close = row()
             .key(format!("terminal-close-{i}"))
             .padding(8.)
@@ -952,7 +1268,11 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             .help("Close terminal and end its shell")
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut State| close_tab(s, i));
+            .on_press(move |s: &mut State| {
+                if let Some(index) = s.terminal.tabs.iter().position(|tab| std::sync::Arc::ptr_eq(&tab.screen, &screen)) {
+                    close_tab(s, index);
+                }
+            });
         tabs = tabs.child(row().child(tab).child(close));
     }
     let (cell_w, cell_h) = cell_size();
@@ -961,6 +1281,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         format!("{} · {leaf}", tab_shell(s, s.terminal.active))
     });
     // `.lc-terminal__screen`: the rest of the panel, 8 of padding, nothing showing past it.
+    let reporting=mouse_reporting(s);
     let mut body = col()
         .key("terminal-screen")
         .grow(1.)
@@ -970,6 +1291,20 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         .focusable(true)
         .on_key(input)
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, _: &mut Tx| {
+            if mouse_reporting(s){
+                let protocol=s.terminal.tabs.get(s.terminal.active).map(|t|crate::invariants::lock(&t.screen).mouse_mode().protocol);
+                if protocol!=Some(terminal::MouseProtocol::Press) {
+                    let scale=if e.precise&&e.dy.abs()<50.{0.3}else{1.};
+                    let speed=if e.mods.alt||e.mods.ctrl||e.mods.shift{5.}else{1.};
+                    s.terminal.mouse_wheel+=e.dy/cell_h*scale*speed;
+                    if s.terminal.mouse_wheel.abs()>=1. {
+                        s.terminal.mouse_wheel=s.terminal.mouse_wheel.fract();
+                        let point=[s.terminal.origin[0]+e.x-8.,s.terminal.origin[1]+e.y-8.];
+                        mouse_send(s,point,cell_w,cell_h,if e.dy>0.{terminal::MouseAction::WheelUp}else{terminal::MouseAction::WheelDown},0,e.mods);
+                    }
+                    return true
+                }
+            }
             let Some(t) = s.terminal.tabs.get(s.terminal.active) else { return false };
             let rows = (e.dy / cell_h).round() as isize;
             if rows == 0 {
@@ -980,16 +1315,12 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             parser.screen_mut().set_scrollback((offset + rows).max(0) as usize);
             true
         })
-        .on_drag(move |s: &mut State, d: &mut rune::Drag, _: &mut Tx| {
-            let point = d.window_point();
-            let x = ((point[0] - s.terminal.origin[0]) / cell_w).max(0.) as usize;
-            let y = ((point[1] - s.terminal.origin[1]) / cell_h).max(0.) as usize;
-            let pos = y * s.terminal.cols.max(1) + x.min(s.terminal.cols.saturating_sub(1));
-            if d.phase == rune::Phase::Down {
-                s.terminal.selection = None;
-                s.terminal.selection_from = Some(pos);
-            } else if let Some(a) = s.terminal.selection_from {
-                s.terminal.selection = (a != pos || s.terminal.selection.is_some()).then_some((a, pos));
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
+            drag_terminal(s,d,tx,cell_w,cell_h);
+        })
+        .on_pointer_move_local(move |s:&mut State,e:rune::PointerEvent,tx:&mut Tx|{
+            if s.terminal.mouse_capture.is_none()&&s.terminal.selection_from.is_none()&&mouse_reporting(s){
+                mouse_send(s,[e.window_x,e.window_y],cell_w,cell_h,terminal::MouseAction::Move,3,tx.mods());
             }
         })
         .on_layout(move |s: &mut State, [x, y, w, h]| {
@@ -1003,6 +1334,9 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
                 s.terminal.error = Some(e);
             }
         });
+    if reporting {
+        body=body.pointer_buttons([rune::PointerButton::Middle,rune::PointerButton::Secondary]);
+    }
     if let Some(words) = active_words {
         body = body.role("tabpanel").label(words);
     }
@@ -1016,10 +1350,26 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         panel = panel.child(message(error.clone(), true));
     }
     if let Some(t) = s.terminal.tabs.get(s.terminal.active) {
-        body = body.child(grid(&crate::invariants::lock(&t.screen), &l, s.terminal.selection));
+        // TerminalPanel.tsx:161–165: visibility of this tab requests
+        // terminal.focus(), not a new request on each output or resize.
+        // The screen Arc is the tab's stable identity even when an earlier
+        // tab is removed and its list index changes.
+        body = body.focus_on_change(format!("terminal:{:p}", std::sync::Arc::as_ptr(&t.screen)));
+        let screen = t.screen.clone();
+        body = body.on_focus_change(move |_: &mut State, within, _| {
+            if !within { crate::invariants::lock(&screen).clear_announcement(); }
+        });
+        let parser = crate::invariants::lock(&t.screen);
+        let (revision, announcement) = parser.pending_announcement();
+        body = body.child(grid(parser.screen(), &l, s.terminal.selection, reporting))
+            // A semantic-only, zero-paint region: actual terminal cells stay
+            // untouched. User requests polite rather than xterm's assertive.
+            .child(el().absolute(0., 0.).w(1.).h(1.).key("terminal-announcement").role("group")
+                .child(el().w(1.).h(1.).key(format!("terminal-speech-{revision}"))
+                    .role("status").live_region(rune::LiveRegion::Polite).label(announcement)));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
-        panel = panel.child(body.child(grid(parser, &l, None)));
+        panel = panel.child(body.child(grid(parser.screen(), &l, None,false)));
     } else {
         let empty = if opening { "Opening terminal…" } else { "Open a terminal with +. New tabs use the conversation’s folder." };
         panel = panel.child(message(empty.into(), false));
@@ -1028,7 +1378,6 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         panel = panel.child(crate::window_glass::frosted_surface(s, p.dark, shell_menu(&l, &shells)));
     }
     // `.lc-viewer` (shell.css:20883-20903): its width, never flexing, a hairline down its left edge, the chrome ground.
-    let width = panel_width(window);
     // Every box is `box-sizing: border-box` (shell.css:11-14 at 3f8b2e0b2), so the content sits inside the 1-point edge.
     let viewer = panel.key("terminal-panel").w(width).pl(1.).border_sides([1., 0., 0., 0.], l.c("border-hairline"))
         .role("complementary").label("Terminal panel");
@@ -1189,16 +1538,60 @@ pub(super) fn shown_terminal(s: &State) -> Option<TerminalOffer> {
 /// Open in terminal, from the More actions menu: the conversation's session resumed in its runtime's own interface.
 /// Whether it opens, and the reason when it does not, is Electron's `terminalRequestFor`
 /// (`runtime_terminal::terminal_request_for`), over what this window knows of the conversation.
-pub(super) fn open_in_terminal(s: &mut State) {
+pub(super) fn open_in_terminal(s: &mut State, _tx: &mut Tx) {
     let Some(open_id) = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()) else { return };
+    if s.terminal.resume_jobs.iter().any(|job| job.mission == open_id) { return; }
+    s.row_notices.begin_terminal();
     let offer = shown_terminal(s);
     let running = turn_running(s);
     let owner = selected_conversation(s).map(|(t, _)| (t.id.clone(), t.name.clone()));
-    let place = folder(s).map(|f| f.to_string_lossy().into_owned());
+    let context = terminal_context(s);
+    let store = s.data.clone();
+    #[cfg(test)]
+    let answer = s.terminal.test_resume.clone();
+    #[cfg(test)]
+    let stand_in = s.terminal.test_resume_work.clone();
+    let job = s.review_job.sibling();
+    job.request((open_id.clone(), running, owner, context, store), move |(open_id, running, owner, context, store)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(answer) = answer { return answer; }
+            #[cfg(test)]
+            if let Some(resume) = stand_in { return resume(&open_id); }
+            resume_terminal(open_id, running, owner, context, store)
+        })).unwrap_or_else(|_| Err("The terminal could not be opened. The conversation is here, as it was.".into()))
+    });
+    s.terminal.resume_jobs.push(ResumeJob { mission: open_id, offer, job });
+}
+
+pub(super) fn poll_resume(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.terminal.resume_jobs.len() {
+        let Some(answer) = s.terminal.resume_jobs[at].job.take() else { at += 1; continue; };
+        let held = s.terminal.resume_jobs.swap_remove(at);
+        match answer {
+            Ok(()) => s.row_notices.success(held.offer.as_ref().map(|o| o.opened("Terminal")).unwrap_or_else(|| "Opened in Terminal.".into()), tx),
+            Err(e) => s.row_notices.refuse_terminal(e, tx),
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn resume_terminal(open_id: String, running: bool, owner: Option<(String, String)>,
+    context: terminal::TerminalContext, store: Option<locust_core::store::Store>) -> Result<(), String> {
+    // index.ts:5469–5484: the host's active set is the authority,
+    // not just the window's last running picture. The old shown-live
+    // check still refuses a press made while the shown run was active.
+    let newest = native::real_tip(&open_id).ok();
+    let live = locust_core::engine_api::api().running_now()?;
+    let running = running || live.iter().any(|id| id == &open_id || newest.as_ref() == Some(id));
+    let place = if running { None } else { resolve_folder(store, &context).map(|f| f.to_string_lossy().into_owned()) };
     // The conversation's newest run, read from the ledger once, and only when it is asked for.
     let loaded = std::cell::OnceCell::new();
-    let ledger = || loaded.get_or_init(|| native::real_tip(&open_id).and_then(|newest| runtime_terminal::mission(&newest)).ok()).as_ref();
-    let result = (|| {
+    let ledger = || loaded.get_or_init(|| newest.as_ref().and_then(|newest| runtime_terminal::mission(newest).ok())).as_ref();
+    let resume = || {
         let request = runtime_terminal::terminal_request_for(
             &open_id,
             &runtime_terminal::TerminalFacts {
@@ -1239,11 +1632,8 @@ pub(super) fn open_in_terminal(s: &mut State) {
         let dir = store.attachments_dir().map_err(|e| e.to_string())?;
         let script = dir.join(format!("terminal-{}.command", native::uuid_v4().map_err(|e| e.to_string())?));
         runtime_terminal::open_with_env(file, &args, std::path::Path::new(&request.cwd), &script, &store, &env_pairs)
-    })();
-    s.composer_note = Some(match result {
-        Ok(()) => offer.as_ref().map(|o| o.opened("Terminal")).unwrap_or_else(|| "Opened in Terminal.".into()),
-        Err(e) => e,
-    });
+    };
+    resume()
 }
 
 #[cfg(test)]
@@ -1344,3 +1734,11 @@ mod terminal_toggle_port_tests;
 #[cfg(test)]
 #[path = "own_command_port_tests.rs"]
 mod own_command_port_tests;
+
+#[cfg(test)]
+#[path = "terminal_a11y_tests.rs"]
+mod terminal_a11y_tests;
+
+#[cfg(test)]
+#[path = "job241_c3.rs"]
+mod job241_c3;

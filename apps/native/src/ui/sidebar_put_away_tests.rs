@@ -115,3 +115,49 @@ fn the_sidebar_keeps_a_settled_conversation_while_it_is_open() {
     let words = sidebar_words("2026-10-10T05:00:00.000Z", Some(SettledEntry { at: "2026-10-10T06:00:00.000Z".into(), until: None }), Some("m_b"));
     assert!(lists(&words, "Bravo"), "{words:?}");
 }
+
+// Sidebar.tsx:546–552: a snooze's nearest expiry wakes the idle
+// window 500ms after it ends, restoring the same conversation row.
+#[test]
+fn job209_a_snoozed_row_returns_on_its_own_timer_without_input() {
+    let base = chrono::Utc::now().timestamp_millis();
+    let from_ms = |ms| iso(chrono::DateTime::from_timestamp_millis(ms).unwrap());
+    let _clock = struct_clock();
+    LABEL_WALL_BASE.with(|clock| clock.set(Some(base as f64 / 1000.0)));
+    let mut s = State { demo: true, ..State::default() };
+    s.layout_pref = "wide".into();
+    crate::pages::show(&mut s, crate::pages::Page::Board);
+    for (id, title, expiry) in [("early", "Early", 10_000), ("late", "Late", 30_000)] {
+        s.recent.push(ConversationRow {
+            id: id.into(), title: title.into(), teammate: String::new(), started_by: "native".into(),
+            state: "completed".into(), updated: from_ms(base - 2_000),
+        });
+        s.org.settled.insert(id.into(), SettledEntry { at: from_ms(base - 1_000), until: Some(from_ms(base + expiry)) });
+    }
+    let mut rt = rune::Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 1200.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.find("recent-early").is_none() && rt.find("recent-late").is_none());
+    let wake = rt.wake_deadline().expect("the first expiry wakes the idle list");
+    assert!((wake - 10.5).abs() < 0.002, "nearest expiry plus 500ms: {wake}");
+    rt.frame(10.499);
+    assert!(rt.find("recent-early").is_none(), "the redraw has not reached its deadline");
+    rt.frame(0.002);
+    assert!(rt.find("recent-early").is_some(), "the real row is back without a scroll or a press");
+    assert!(rt.find("recent-late").is_none(), "the other snooze remains");
+    let wake = rt.wake_deadline().expect("now the later expiry");
+    assert!((wake - 30.5).abs() < 0.002, "second expiry plus 500ms: {wake}");
+    rt.frame(20.0);
+    assert!(rt.find("recent-late").is_some(), "the other row also returns");
+    assert_eq!(rt.wake_deadline(), None, "all snoozes expired: no timer");
+}
+
+fn struct_clock() -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { LABEL_WALL_BASE.with(|clock| clock.set(None)); }
+    }
+    Reset
+}

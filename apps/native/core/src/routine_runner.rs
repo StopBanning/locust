@@ -100,6 +100,7 @@ pub enum Update {
     MissionStarted { run_id: String, mission_id: String, teammate_id: String, prompt: String, routine_id: String, step: u64 },
     Notice { run_id: String, mission_id: String, message: String, level: Level },
     RecoveryChanged,
+    AskFirst { name: Option<String>, routine: String, step: u64 },
     Blocked { routine_id: String, name: String, message: String, retry_at: String },
 }
 
@@ -195,7 +196,7 @@ pub trait Host: Send + Sync {
         None
     }
     /// A run now waits for the person's OK before `step`.
-    fn asks_first(&self, _name: Option<&str>, _routine: &str, _step: u64) {}
+    fn asks_first(&self, _name: Option<&str>, _routine: &str, _step: u64, _mission: &str) {}
     fn arrivals_ready(&self, _routine: &str, _now: i64) -> Vec<String> {
         Vec::new()
     }
@@ -424,6 +425,23 @@ impl RoutineRunner {
     /// Whether this runner follows a step of any routine (the window then looks for its end more often).
     pub fn following(&self) -> bool {
         !self.lock().active.is_empty()
+    }
+
+    /// Presentation may know the runner is following a step without waiting
+    /// for a start or a folder operation holding its inner lock. Contention
+    /// is unknown, never a declaration that there are no followed steps.
+    pub fn following_now(&self) -> Option<bool> {
+        match self.inner.try_lock() {
+            Ok(inner) => Some(!inner.active.is_empty()),
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(!error.into_inner().active.is_empty()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_inner_for_test(&self, f: impl FnOnce()) {
+        let _inner = self.lock();
+        f();
     }
 
     pub fn reconcile(&self) -> Result<(), String> {
@@ -1066,7 +1084,7 @@ impl Inner {
                 let failed: String = hand_off::head16(&format!("{capital}."), 600).to_owned();
                 let staged = self.complete(&progress.routine_id, &execution, Some(failed))?;
                 let waiting = staged
-                    .map(|s| format!(" {} -- whether work that does not pass is worth keeping is yours to judge.", waiting_words(&s)))
+                    .map(|s| format!(" {} — whether work that does not pass is worth keeping is yours to judge.", waiting_words(&s)))
                     .unwrap_or_default();
                 self.notice(&progress, format!("Routine \"{name}\" stopped: {said}.{waiting}"), Level::Warning);
                 return Ok(());
@@ -1097,7 +1115,7 @@ impl Inner {
             let who = self.name_of(owner);
             self.hold(&stored, &execution, &format!("Step {next} waits for your OK. Read what step {step} did, then go ahead or stop here."), true, true, true)?;
             self.notice(&progress, format!("Routine \"{name}\" is waiting for your OK after step {step} of {of}. Go ahead with step {next} under Routines."), Level::Warning);
-            self.host.asks_first(who.as_deref(), &name, next);
+            self.host.asks_first(who.as_deref(), &name, next, &progress.mission_id);
             return Ok(());
         }
         // HANDED TO A TEAMMATE WHO IS BUSY: held, not queued and not refused.

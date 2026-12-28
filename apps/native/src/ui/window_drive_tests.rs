@@ -69,6 +69,24 @@ fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((PathBuf::from("python3"), vec![format!("{}/scripts/fixtures/{script}", env!("CARGO_MANIFEST_DIR")), scenario.into()]))
 }
 
+/// The last of every record under `root`, for the message of a test whose turn did not do what it should.
+fn records(root: &Path) -> String {
+    let (mut said, mut folders) = (String::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                let lines = std::fs::read_to_string(&path).unwrap_or_default();
+                let tail: Vec<_> = lines.lines().rev().take(6).collect();
+                said.push_str(&format!("\n{}:\n{}", path.display(), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+            }
+        }
+    }
+    said
+}
+
 /// Frames until what moved has landed: a card that slides in is clicked where it rests, not mid-flight.
 fn settle(rt: &mut Runtime<State>) {
     for _ in 0..40 {
@@ -82,6 +100,11 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    if key.starts_with("org-delete-") { crate::sidebar::wait_for_delete_test(rt); }
+    if key.starts_with("own-copy-remove-") || key.starts_with("own-copy-delete-") {
+        rt.frame(0.0);
+        rt.update(|s, _| crate::own_copies::wait_for_remove_test(s));
+    }
     settle(rt);
 }
 
@@ -491,7 +514,7 @@ fn all_of_a_teammates_conversations_opens_the_board_narrowed_to_them() {
 #[test]
 fn the_team_screen_edits_in_a_form_and_asks_before_removing() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     assert!(rt.find("team-card-tm_codec").is_some(), "a card per teammate");
     assert!(rt.find("team-form").is_none(), "no form until asked for");
@@ -528,6 +551,7 @@ fn how_memory_is_kept_is_chosen_on_the_memory_screen() {
     let (_dirs, store, mut rt) = window();
     rt.update(|s, _| {
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.tab = 1;
         s.people_panel.memory_tab = true;
     });
@@ -767,6 +791,9 @@ fn seed_two_turn_ledger_conversation(dirs: &Dirs, store: &Store, rt: &mut Runtim
     secret
 }
 
+// case: writes only where a native save dialog titled "Save the record" says, and uploads and opens nothing
+// case: takes a turn and a tick from the window, and builds the text itself from the ledger
+// case: is an item in a conversation's right-click menu and in the command palette
 #[test]
 fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     let (dirs, store, mut rt) = window();
@@ -781,6 +808,7 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
 
     // Save Markdown only.
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, options) = rt.file_dialog().expect("system save dialog opens");
     assert_eq!(kind, rune::FileDialogKind::Save);
     assert_eq!(options.title, "Save the record");
@@ -795,6 +823,7 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let target = out_dir.join("saved-record.md");
     rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
 
     let written = std::fs::read_to_string(&target).expect("markdown saved on disk");
@@ -828,9 +857,11 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     // Toggle raw JSON on and save beside a second path without overwriting Markdown.
     click(&mut rt, "save-record-include-raw");
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let _ = rt.file_dialog().expect("second save dialog opens");
     let target2 = out_dir.join("with-raw.md");
     rt.resolve_file_dialog(Some(target2.clone())).unwrap();
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
 
     let raw_path = out_dir.join("with-raw.json");
@@ -863,6 +894,7 @@ fn save_the_record_cancel_writes_nothing_and_command_palette_opens_it() {
     assert!(rt.state.save_record.open);
 
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, _) = rt.file_dialog().expect("system save dialog opens");
     assert_eq!(kind, rune::FileDialogKind::Save);
     rt.resolve_file_dialog(None).unwrap();
@@ -1224,7 +1256,7 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
     assert!(msg_texts.contains("docs/report.md"), "{msg_texts}");
     assert!(msg_texts.contains("the rollup you asked for"), "{msg_texts}");
     assert!(
-        msg_texts.contains("Not shown as a file: //server/share/bad.md -- a file is handed over by its path on this computer, and this is not one."),
+        msg_texts.contains("Not shown as a file: //server/share/bad.md — a file is handed over by its path on this computer, and this is not one."),
         "{msg_texts}"
     );
     // Copy and Save a copy sit beside each file (Thread.tsx's handed files). A file not written is said, nothing copied.
@@ -1237,12 +1269,14 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
     assert_eq!(named("handed-file-save-").as_deref(), Some("Save a copy of docs/report.md"));
     let copy_key = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.contains("handed-file-copy-")).expect("a Copy beside the file");
     click(&mut rt, &copy_key);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "That file is not there. The teammate named it but did not write it."), "{:?}", rt.state.handed_file_refusal);
     // Written, it copies.
     let folder = rt.state.teammates[0].folder.clone().unwrap();
     std::fs::create_dir_all(Path::new(&folder).join("docs")).unwrap();
     std::fs::write(Path::new(&folder).join("docs/report.md"), "# Rollup\n").unwrap();
     click(&mut rt, &copy_key);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
     assert_eq!(rt.state.handed_file_refusal, None);
     drop(_g);
 
@@ -1870,7 +1904,7 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
             "missionOwners": {}, "settings": {}}))
         .unwrap();
     // The card's switch says the branch, and saving writes worktree: true.
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
     // The look picker sits above it: scroll to the switch, as a person would. The dialog's body is what scrolls
@@ -1897,6 +1931,8 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("workspace");
     });
+    settle(&mut rt);
+    rt.update(|s, _| crate::own_copies::wait_for_list_test(s));
     settle(&mut rt);
     let row = text_in(&rt, "own-copies").join(" ");
     assert!(row.contains("OWN COPIES") && row.contains("Codec") && row.contains("locust/codec") && row.contains("Removing one keeps its branch"), "{row}");
@@ -2180,6 +2216,7 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     // 1. Back up via the folder dialog.
@@ -2187,6 +2224,9 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
     let (kind, _opts) = rt.file_dialog().expect("backup folder picker");
     assert_eq!(kind, rune::FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(backup_parent.clone())).unwrap();
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
     let done_text = text_in(&rt, "backup-done").join(" ");
     assert!(done_text.contains("Backed up 2 teammates and 1 conversation"), "{done_text}");
@@ -2210,6 +2250,9 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
     let (kind, _opts) = rt.file_dialog().expect("restore folder picker");
     assert_eq!(kind, rune::FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(backup_folder)).unwrap();
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
     let preview_text = text_in(&rt, "backup-preview").join(" ");
     assert!(preview_text.contains("2 teammates and 1 conversation"), "{preview_text}");
@@ -2217,6 +2260,9 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
 
     // 3. Ask for restore; check pending-restore.json is written (and test does not exit/relaunch).
     click_into_view(&mut rt, "backup-restore-confirm");
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
     assert!(store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE).exists());
     assert!(rt.find("backup-restarting").is_some());
@@ -2314,10 +2360,14 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     click(&mut rt, "retention-days-30");
     click(&mut rt, "retention-review");
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
 
     let plan_text = text_in(&rt, "retention-plan").join(" ");
@@ -2325,6 +2375,9 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
     assert!(plan_text.contains("1 turn kept because they are running"), "{plan_text}");
 
     click(&mut rt, "retention-confirm");
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
 
     assert!(!native_ledger.join("mission_old_native.jsonl").exists(), "old native conversation deleted");
@@ -2389,6 +2442,7 @@ fn privacy_page_trash_lists_restores_and_keeps_owner() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     let trash_text = text_in(&rt, "trash-section").join(" ");
@@ -2450,6 +2504,7 @@ fn privacy_page_empties_trash_and_drops_owner_from_teammates_json() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     click(&mut rt, "trash-empty");
@@ -2677,6 +2732,27 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+/// The running window: its own list read asks for the name, and the row and the open conversation's title take it.
+#[test]
+fn a_listed_conversation_takes_a_short_name_while_the_window_runs() {
+    let (_dirs, store, mut rt) = window();
+    let _hook = native::hooks::install(store.clone(), None);
+    rt.state.auto_names.model = Some(|_, _| Some("receipt tax rounding".into()));
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    let first = "The PDF receipt rounds the tax per line instead of once per order, so totals are a cent off. Find it.";
+    write_synthetic_turn(&ledger, "mission_receipt", None, first, "Found it.", None, "2026-12-25T09:00:00.000Z");
+    rt.update(|s, _| {
+        s.layout_pref = "wide".into();
+        refresh_recent(s);
+    });
+    pump(&mut rt, "the short name", |s| crate::sidebar::recent_as_missions(s).iter().any(|m| m.title == "Receipt tax rounding"));
+    click(&mut rt, "recent-mission_receipt");
+    pump(&mut rt, "the conversation opened", |s| s.ledger.as_ref().is_some_and(|p| p.snapshot.tip == "mission_receipt" && !p.loading));
+    assert!(crate::sidebar::recent_as_missions(&rt.state).iter().all(|m| m.title == "Receipt tax rounding"), "open, it keeps the name");
+    on_quit(&mut rt.state, &mut Tx::default());
+}
+
 #[test]
 fn deleting_a_conversation_moves_every_turn_to_the_trash_and_an_electron_one_says_why_not() {
     let (dirs, store, mut rt) = window();
@@ -2822,6 +2898,14 @@ fn a_step_that_waits_for_your_ok_shows_its_card_and_go_ahead_runs_the_next_step(
         "handOffs": [{}, {"askFirst": true}]}));
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "cards-routine"));
     open_routines(&mut rt);
+    let notices=std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String,String)>::new()));
+    let capture=notices.clone();
+    rt.update(|s,_|{
+        s.window_focused=false;
+        crate::attention_watch::capture_desktop_test(s,std::sync::Arc::new(move|title,body,_|{
+            capture.lock().unwrap().push((title.to_owned(),body.to_owned()));
+        }));
+    });
     click(&mut rt, &format!("routine-run-{id}"));
     pump(&mut rt, "the wait for an OK", |s| s.routines.file["routines"][0]["execution"]["waitsForOk"] == true);
     settle(&mut rt);
@@ -2837,6 +2921,9 @@ fn a_step_that_waits_for_your_ok_shows_its_card_and_go_ahead_runs_the_next_step(
     ] {
         assert!(card.contains(said), "{said}\n---\n{card}");
     }
+    let expected="Routine \"Ship the fix\": step 2 waits for your OK. Go ahead under Routines. · the run waits for your answer.";
+    pump(&mut rt,"the routine's actual desktop notification",|_|notices.lock().unwrap().iter().any(|(_,body)|body==expected));
+    assert_eq!(notices.lock().unwrap().iter().filter(|(_,body)|body==expected).count(),1);
     assert_eq!(routine_turns(&store).len(), 1, "step 2 waits");
     click(&mut rt, &format!("routine-go-ahead-{id}"));
     pump(&mut rt, "the run to finish", |s| s.routines.file["routines"][0]["runs"] == 1);
@@ -2902,6 +2989,7 @@ fn creating_a_teammate_runs_the_interview() {
             crate::pages::show(s, crate::pages::Page::Conversation);
         }
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.form_open = true;
         s.people_panel.fields[0].replace_text("Ada");
         s.people_panel.fields[1].replace_text("Research & Briefs");
@@ -3014,6 +3102,7 @@ fn a_teammates_setup_opens_from_its_card() {
         // This fixture replaces the roster; explicitly pick its new teammate.
         s.selected = 0;
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
     });
     settle(&mut rt);
 
@@ -3149,8 +3238,32 @@ fn a_dropped_free_model_is_said_before_the_send() {
     let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap();
     assert_eq!(notice.role, "status", "the real composer announces the dropped model as a status");
     assert_eq!(switch.role, "button", "the single switch is an exposed button");
+    // Composer.tsx:1815–1818 uses `.lc-notice.is-offer .lc-button`;
+    // the late shell.css:8678–8680 override sets 28px, not the base 30.
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(switch.rect[3],28.0);
+    assert_eq!(switch.border_width,1.0);
+    assert_eq!(switch.border,l.c("border-control"));
+    assert_eq!(switch.fill,l.c("bg-control"));
+
     assert!(notice.rect[1] < composer.rect[1], "the offer sits before the box");
     assert!(switch.path.starts_with(&format!("{}/", notice.path)));
+    let mark=elements.iter().find(|e|e.key.as_deref()==Some("model-dropped-mark")).unwrap();
+    let words=elements.iter().find(|e|e.key.as_deref()==Some("model-dropped-words")).unwrap();
+    let near=|a:f32,b:f32| (a-b).abs()<0.2;
+    // shell.css:8640–8651,8662–8681: the plain notice's 12/8 padding,
+    // 1px card edge, 8px gap and bottom margin, 13px icon + prose.
+    assert_eq!((notice.fill,notice.border,notice.border_width,notice.radius),(rune::Color::TRANSPARENT,l.c("border-card"),1.0,8.0));
+    assert_eq!(&mark.rect[2..],&[13.0,13.0]);
+    assert_eq!(mark.text_color,Some(l.c("text-muted")));
+    assert_eq!(words.text_color,Some(l.c("text-muted")));
+    assert_eq!(words.text_style.unwrap().size,13.0);
+    assert!(near(mark.target[0]-notice.target[0],13.0),"left: {:?} {:?}",mark.target,notice.target);
+    assert!(near(words.target[0]-mark.target[0]-mark.target[2],8.0),"icon-to-text gap");
+    assert!(near(switch.target[0]-words.target[0]-words.target[2],8.0),"text-to-button gap");
+    assert!(near(switch.target[1]-notice.target[1],9.0),"top pad and border");
+    assert!(near(notice.target[1]+notice.target[3]-switch.target[1]-switch.target[3],9.0),"bottom pad and border");
+    assert!(near(composer.target[1]-notice.target[1]-notice.target[3],8.0),"notice's bottom margin is in its shared composer stack: {:?} {:?}",notice.target,composer.target);
     let offer = text_in(&rt, "model-dropped-offer").join(" ");
     assert!(
         offer.contains("OpenCode no longer offers Longcat 2.5 Preview Free."),
@@ -3261,6 +3374,7 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     rt.update(|s, _| {
         s.home.folder_path = Some(work.to_string_lossy().into());
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
     });
     settle(&mut rt);
 
@@ -3305,6 +3419,8 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     click_into_view(&mut dst_rt, "home-team-from-image");
     let (_kind, _opts) = dst_rt.file_dialog().expect("team card open dialog");
     dst_rt.resolve_file_dialog(Some(card_path)).unwrap();
+    dst_rt.frame(0.0);
+    dst_rt.update(|s,_|crate::people_panel::wait_for_team_import_test(s));
     settle(&mut dst_rt);
 
     let imported_team = people::team(&dst_store).unwrap();
@@ -3511,6 +3627,7 @@ fn choosing_a_theme_is_kept_after_restart() {
         rt.state.settings_panel.theme,
         crate::workspace_settings::ThemeChoice::Light
     );
+    crate::settings_panel::finish_io_test(&mut rt.state);
     drop(rt);
 
     // Simulate a restart on the same Store: startup loads appearance.json.
@@ -3548,11 +3665,13 @@ fn choosing_paper_mono_is_kept_for_the_next_start_and_geist_comes_back() {
     assert_eq!(crate::workspace_settings::load(&store).unwrap().code_font, "geist");
 
     click(&mut rt, "settings-code-font-paper");
+    crate::settings_panel::finish_io_test(&mut rt.state);
     let kept = crate::workspace_settings::load(&store).unwrap().code_font;
     assert_eq!(kept, "paper");
     assert_eq!(crate::look::families_for(&kept).1, "Paper Mono, Geist Mono");
 
     click(&mut rt, "settings-code-font-geist");
+    crate::settings_panel::finish_io_test(&mut rt.state);
     let back = crate::workspace_settings::load(&store).unwrap().code_font;
     assert_eq!(crate::look::families_for(&back).1, "Geist Mono");
 }
@@ -3563,11 +3682,13 @@ fn quitting_with_a_turn_running_says_so_first() {
     // A real turn, running in the engine: the guard asks the engine, not a teammate's busy mark.
     let _hook = native::hooks::install(store.clone(), fake("m1-app-server.py", "interrupt"));
     rt.update(|s, tx| crate::quit_guard_dialog::request_close(s, tx));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     assert!(!rt.state.quit_guard.open && rt.state.quit_guard.quit_requested, "nothing running: it quits without asking");
     rt.update(|s, _| s.quit_guard = Default::default());
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "the turn running", |s| can_stop(s));
     rt.update(|s, tx| crate::quit_guard_dialog::request_close(s, tx));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
 
     assert!(rt.state.quit_guard.open);
@@ -3584,6 +3705,7 @@ fn quitting_with_a_turn_running_says_so_first() {
     rt.update(|s, tx| {
         crate::quit_guard_dialog::request_close(s, tx);
     });
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
     click(&mut rt, "quit-guard-quit");
     assert!(!rt.state.quit_guard.open);
@@ -3661,11 +3783,87 @@ fn quitting_asks_about_a_turn_started_outside_the_window() {
         }
         crate::quit_guard_dialog::request_close(s, tx);
     });
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    // Which of the two went wrong, when one does: the turn ended by itself (its own record says how), or the window
+    // quit under a turn that ran (25 Dec 2026: once in a whole run in one process, and nothing to read afterwards).
+    let running = locust_core::engine_api::api().running();
+    assert!(running.contains(&started.conversation_id), "the turn ended by itself; running {running:?}; its record: {}", records(&dirs.0));
     settle(&mut rt);
-    assert!(rt.state.quit_guard.open, "quit without asking while a turn ran");
+    assert!(rt.state.quit_guard.open, "quit without asking while a turn ran; its record: {}", records(&dirs.0));
     assert!(!rt.state.quit_guard.quit_requested);
     assert_eq!(rt.state.quit_guard.message, "Codec is still working.");
     on_quit(&mut rt.state, &mut Tx::default());
+}
+
+/// An outside send has reached the real admission road, but its account
+/// setup has not yet registered a run. No window flight represents it.
+#[test]
+fn job224_quit_asks_when_an_outside_admission_has_not_reached_the_running_list(){
+    let (dirs,store,rt)=window_without_browser_bridge("ask");
+    let mut rt=Box::new(rt);
+    let _hook=native::hooks::install(store, fake("m1-app-server.py","interrupt"));
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    *native::hooks::ON_ACCOUNT_START.lock().unwrap()=Some(Box::new(move ||{
+        let _=entered.send(());
+        let _=held.recv_timeout(std::time::Duration::from_secs(30));
+    }));
+    let (registered,registration_seen)=std::sync::mpsc::channel();
+    let (release_registered,held_registered)=std::sync::mpsc::channel();
+    *native::hooks::ON_REGISTERED_START.lock().unwrap()=Some(Box::new(move |id|{
+        let _=registered.send(id.to_owned());
+        let _=held_registered.recv_timeout(std::time::Duration::from_secs(30));
+    }));
+    let tm=teammate(&dirs.0,"ask");
+    let send=std::thread::spawn(move ||locust_core::engine_api::api().send(
+        native::Send{teammate:tm,conversation:None,prompt:"Outside fixture".into(),model:None,effort:None},
+        native::Origin::default()));
+    seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the real admission is held before registration");
+    assert!(locust_core::engine_api::api().running().is_empty());
+    assert!(rt.state.flight.is_none());
+    rt.on_key=Some(crate::on_key);
+    let quit=rune::KeyEvent{key:rune::Key::Command('q'),mods:rune::Mods{cmd:true,..Default::default()}};
+    rt.key(quit.clone());
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    settle(&mut rt);
+    let asked=rt.find("quit-guard-cancel").is_some();
+    let detail=rt.state.quit_guard.detail.clone();
+    let not_quitting=!rt.state.quit_guard.quit_requested;
+    release.send(()).unwrap();
+    let mission=registration_seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the same start registered and its owner was saved");
+    // The synthetic runtime can finish before a new frame on a busy
+    // computer. Hold the real registered admission instead of racing it.
+    // On a red base or fault, release and join even if an assertion fails.
+    let checked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        assert!(asked&&not_quitting,"the window must ask, instead of quitting while the outside admission is unknown");
+        assert!(detail.contains("could not check whether a teammate is still working"),"{detail}");
+        click(&mut rt,"quit-guard-cancel");
+        assert!(!rt.state.quit_guard.open,"Cancel dismissed the first, unknown question");
+        assert!(rt.find("quit-guard-cancel").is_none(),"the first question is out of the live tree");
+        assert!(!rt.state.quit_guard.quit_requested);
+        let named=locust_core::engine_api::api().quit_running_now().expect("the owner now knows the admitted run");
+        assert!(named.contains(&mission),"the same outside run is still registered: {named:?}");
+        rt.key(quit);
+        let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !rt.state.quit_guard.open{
+            rt.frame(0.05);
+            rt.update_if(crate::quit_guard_dialog::poll_close);
+            assert!(std::time::Instant::now()<until,"the second real Cmd+Q did not open its fresh question");
+            std::thread::yield_now();
+        }
+        settle(&mut rt);
+        assert_eq!(rt.state.quit_guard.message,"Codec is still working.");
+        assert!(rt.find("quit-guard-cancel").is_some());
+        assert!(!rt.state.quit_guard.quit_requested);
+    }));
+    release_registered.send(()).unwrap();
+    let started=send.join().unwrap().expect("the same one outside admission completes");
+    assert_eq!(started.conversation_id,mission,"the held registration was the same Started receipt");
+    if let Err(panic)=checked{std::panic::resume_unwind(panic);}
+    // As in the other outside-turn quit witness, the mounted window
+    // tears down its own resources; the native fixture guard drains its
+    // outside turn if it has not already finished.
+    on_quit(&mut rt.state,&mut Tx::default());
 }
 
 /// ConnectorHealth (W8): Settings › Connectors lists what the person's Claude Code reaches, each state in words with
@@ -4361,6 +4559,9 @@ fn tune_combine_edits_shows_combined_instructions_and_saves_only_when_pressed() 
     assert_eq!(saved_codec_instructions(&store), "Original saved instructions.");
 
     click(&mut rt, "tune-use-instructions");
+    pump(&mut rt, "the combined instructions are saved", |_| {
+        saved_codec_instructions(&store) == "Check tests first and quote file paths."
+    });
     settle(&mut rt);
     assert_eq!(
         saved_codec_instructions(&store),
@@ -4443,10 +4644,10 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.state.tune_card.is_none(), "Escape puts the tune card away");
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
-    rt.update(|_, tx| tx.scroll_key_to("team-tune-lessons", 0.0));
+    rt.update(|s, tx| { crate::people_panel::wait_for_lessons_test(s); tx.scroll_key_to("team-tune-lessons", 0.0); });
     settle(&mut rt);
     let listed = text_in(&rt, "team-tune-lessons").join(" ");
     assert!(listed.contains("When editing core modules, check tests before replying."), "{listed}");
@@ -4588,7 +4789,7 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
     let work = accounts.add("codex", "Work").unwrap();
     crate::agent_accounts_card::use_accounts(accounts);
 
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
 
@@ -4779,6 +4980,7 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     click(&mut rt, "own-model-key");
     rt.paste("acme-made-up-key");
     click(&mut rt, "own-model-add");
+    pump(&mut rt, "the model save receipt arrived", |s| s.own_models.models.len() == 1);
     assert_eq!(rt.state.own_models.models.len(), 1, "{:?}", rt.state.own_models.said);
     assert_eq!(sealed.0.lock().unwrap().clone(), vec!["acme-made-up-key".to_owned()]);
     assert!(rt.state.own_models.key.text.is_empty(), "the key field is cleared once added");
@@ -5074,6 +5276,7 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
         through_cli: false,
         checking: false,
     };
+    let still_missing = missing.clone();
     rt.update(move |s, _| {
         crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
@@ -5092,6 +5295,18 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
     pump(&mut rt, "the second install ends", |s| !s.agents_install_job.is_pending() && s.agents_install.outcome.as_ref().is_some_and(|(_, o)| o.is_ok()));
     assert!(rt.state.settings_panel.agents_job.is_pending() || rt.state.settings_panel.agents.is_some(), "looks again");
     assert!(!text_in(&rt, "agents-section").join(" ").contains("could not write"), "the failure is gone");
+    // An install that faults (the stand-in has no answer left) still ends, says so, and can be pressed again.
+    rt.update(move |s, _| {
+        s.settings_panel.agents_job.cancel();
+        s.settings_panel.agents = Some(vec![still_missing]);
+    });
+    settle(&mut rt);
+    click(&mut rt, "agents-install-opencode");
+    pump(&mut rt, "the faulted install ends", |s| !s.agents_install_job.is_pending() && s.agents_install.outcome.as_ref().is_some_and(|(_, o)| o.is_err()));
+    settle(&mut rt);
+    assert!(text_in(&rt, "agents-section").join("\n").contains("OpenCode was not installed."), "the fault is said");
+    let again = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-opencode")).expect("Install is back");
+    assert!(again.focusable && again.label.as_deref() != Some("Installing\u{2026}"), "{again:?}");
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
@@ -5129,7 +5344,7 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     pump(&mut rt, "the key names are read", |s| s.keys.names.contains_key("tm_mira"));
     settle(&mut rt);
     let card = text_in(&rt, "key-card").join(" ");
-    assert!(card.contains("Mira asks for a key: STRIPE_KEY -- To make test charges") && card.contains("Kept encrypted on this computer, for Mira alone"), "{card}");
+    assert!(card.contains("Mira asks for a key: STRIPE_KEY — To make test charges") && card.contains("Kept encrypted on this computer, for Mira alone"), "{card}");
     assert!(card.contains("OPENAI_API_KEY is a name an agent or this computer reads for itself") && rt.find("key-card-value-OPENAI_API_KEY").is_none(), "a reserved name gets no box: {card}");
     click(&mut rt, "key-card-value-STRIPE_KEY");
     rt.update(|s, _| s.keys.drafts.entry(("tm_mira".into(), "STRIPE_KEY".into())).or_default().replace_text("locust-made-up-key-value-0042"));
@@ -5149,6 +5364,7 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     // The edit form lists it by name, with Remove.
     rt.update(|s, _| {
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.form_open = true;
         s.people_panel.editing = Some("tm_mira".into());
         s.people_panel.entry = serde_json::json!({"teammateId": "tm_mira", "name": "Mira"});
@@ -5643,9 +5859,15 @@ fn sending_an_edit_starts_again_from_the_turn_before_says_so_above_it_and_both_v
     // The earlier version stays reachable, from the recent list.
     pump(&mut rt, "the versions found", |s| s.edit.versions.get(&new).is_some_and(|v| v.before.as_deref() == Some(second.as_str())));
     settle(&mut rt);
-    let version_key = format!("version-before-{new}");
-    rt.update(move |_, tx| tx.scroll_key_to(&version_key, 0.5));
+    let note = format!("edit-note-{new}");
+    rt.update({ let note = note.clone(); move |_, tx| tx.scroll_key_to(&note, 0.5) });
     settle(&mut rt);
+    // The words wrap in their column and the button wraps with them: it once ran off the window's edge, out of reach.
+    let ([x, y, w, h], _) = rt.presented(&note).unwrap();
+    let column = rt.presented("thread-column").unwrap().0;
+    assert!(w <= 640.0 && x >= column[0] && x + w <= column[0] + column[2], "{:?} in {column:?}", [x, y, w, h]);
+    let at = rt.find(&format!("version-before-{new}")).expect("the button in the note");
+    assert!(at.0 > x && at.0 < x + w && at.1 > y && at.1 < y + h, "{at:?} in {:?}", [x, y, w, h]);
     click(&mut rt, &format!("version-before-{new}"));
     let want = second.clone();
     pump(&mut rt, "the version before open", move |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == want && p.snapshot.turn_metas.len() == 2));
@@ -6335,10 +6557,14 @@ fn scout_settings_saves_goal_hours_and_loads_log_only_on_press() {
                 == Some(7)
     });
 
+    // The alerts Scout held back live with one owner per program, which another test here may have closed for good.
+    rt.state.scout.host.as_ref().unwrap().deps.set_held_hook(std::sync::Arc::new(|_| Ok(Vec::new())));
     // Now press "Show what Scout saw" to load the look log.
     rt.update(|_, tx| tx.scroll_key_to("scout-saw-open", 0.5));
     settle(&mut rt);
     click(&mut rt, "scout-saw-open");
+    pump(&mut rt, "look log answered after press", |s| !s.scout.log_loading && s.scout.log.is_some());
+    assert!(!matches!(rt.state.scout.log, Some(Err(_))), "the look log was refused: {:?}", rt.state.scout.log.as_ref().and_then(|l| l.as_ref().err()));
     pump(&mut rt, "look log loaded after press", |s| {
         !s.scout.log_loading
             && matches!(
@@ -6584,7 +6810,9 @@ fn scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root() {
         .deps
         .set_fix_root(Some(fix_root.clone()));
 
-    // 1. In Settings: toggle fixes on and select "At most 3 a day".
+    // 1. In Settings: toggle fixes on and select "At most 3 a day". What the page reads lands first: a row that grows
+    // after the scroll moves the switch from under the press.
+    crate::settings_panel::finish_io_test(&mut rt.state);
     rt.update(|_, tx| tx.scroll_key_to("scout-fixes-toggle", 0.5));
     settle(&mut rt);
     click(&mut rt, "scout-fixes-toggle");
@@ -7137,10 +7365,18 @@ fn recent_routes_reach_the_picker_in_history_order_and_choose_their_runtime() {
     let codex=rt.presented("recent-model-codex-synthetic-model").unwrap().0;
     let claude=rt.presented("recent-model-claude-fable").unwrap().0;
     assert!(codex[1]<claude[1],"the newest route is first");
+    let said=|key:&str|rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap().label;
+    // Nobody has picked one yet, so no row is marked: a shortcut says only its name.
+    assert!(said("recent-model-codex-synthetic-model").is_some_and(|l|l.contains("synthetic-model")&&!l.contains("in use")));
+    assert!(said("recent-model-claude-fable").is_some_and(|l|!l.is_empty()&&!l.contains("in use")));
     assert!(text_in(&rt,"model-menu").iter().any(|t|t=="Recent"));
     click(&mut rt,"recent-model-claude-fable");
     assert_eq!(rt.state.picks["tm_codec"].runtime.as_deref(),Some("claude"));
     assert_eq!(rt.state.picks["tm_codec"].model,"fable");
+    if rt.presented("model-menu").is_none(){click(&mut rt,"model-chip");}
+    rt.frame(0.016);
+    let picked=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("recent-model-claude-fable")).unwrap().label;
+    assert!(picked.is_some_and(|l|l.ends_with(", in use")),"a screen reader hears which one was picked");
 }
 
 // main/torn-ledger.test.ts: the records' damage, read with the list, reaches the window and is said under it.
@@ -7219,7 +7455,9 @@ fn the_decision_card_keeps_the_finished_turns_patch_evidence() {
     std::fs::write(&path, records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
     rt.update(|s, _| { leave_ledger(s); s.composer_mode = Some("ask".into()); });
     click(&mut rt, "recent-m_save_2");
-    pump(&mut rt, "reopened decision ledger", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == "m_save_2"));
+    // The parked thread shows at once; what changed on disk lands from the stamp check behind it.
+    pump(&mut rt, "reopened decision ledger", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == "m_save_2"
+        && p.snapshot.items.iter().any(|item| format!("{item:?}").contains("Which file?"))));
     settle(&mut rt);
     let said = text_in(&rt, "decision-card").join("\n");
     assert!(said.contains("stopped here · work already done is kept"), "{said}");
@@ -7353,11 +7591,13 @@ fn command_o_switches_normal_and_verbose_steps_and_remembers_the_choice() {
         assert!(on_key(s, &KeyEvent::from(Key::Command('o')), tx));
     });
     assert!(rt.state.settings_panel.settings.verbose());
+    crate::settings_panel::finish_io_test(&mut rt.state);
     assert_eq!(locust_core::workspace_settings::startup_transcript_view(Some(&store)), "verbose");
     rt.update(|s, tx| {
         assert!(on_key(s, &KeyEvent::from(Key::Command('o')), tx));
     });
     assert!(!rt.state.settings_panel.settings.verbose());
+    crate::settings_panel::finish_io_test(&mut rt.state);
     assert_eq!(locust_core::workspace_settings::startup_transcript_view(Some(&store)), "normal");
 }
 
@@ -7739,3 +7979,298 @@ mod other_app_start_tests;
 #[cfg(unix)]
 #[path = "folder_line_drive_tests.rs"]
 mod folder_line_drive_tests;
+
+/// The real first roster worker has not selected any owner yet. Keep a
+/// synthetic shared answer behind a gate while the actual window keys,
+/// list and stale offered Stop are exercised.
+#[test]
+fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answers() {
+    const CHILD: &str = "LOCUST_JOB225_STARTUP_JOIN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answers", module_path!());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use locust_core::engine_api::{self, EngineApi, PresentationReads, OWNER_UNKNOWN};
+    struct Joined;
+    impl EngineApi for Joined {
+        fn presentation_snapshot(&self) -> Option<Arc<PresentationReads>> {
+            let mut answer=PresentationReads::default();
+            answer.running.push("m_other_owner".into());
+            answer.live_mission_ids=Some(vec!["m_other_owner".into()]);
+            Some(Arc::new(answer))
+        }
+        fn send(&self,_:native::Send,_:native::Origin)->Result<engine::Started,String>{panic!("no automatic repeat of the held draft")}
+        fn stop(&self,_:&str)->Result<String,String>{panic!("no automatic repeat of the pending Stop")}
+        fn owns(&self,id:&str)->bool{id=="m_other_owner"}
+        fn running(&self)->Vec<String>{vec!["m_other_owner".into()]}
+        fn waiting(&self)->Vec<approval::Request>{vec![]}
+        fn decide(&self,_:&str,_:approval::Decision,_:Option<String>)->Result<(),String>{panic!("no decision")}
+        fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{panic!("no answer")}
+        fn save_rule_and_decide(&self,_:&approval::Request,_:locust_core::approval_rules::RuleEffect)->Result<(),String>{panic!("no rule")}
+        fn carry(&self,_:&str,_:&str,_:Option<&str>)->Result<(String,Option<String>,String),String>{panic!("no carry")}
+        fn shut_down(&self){}
+        fn wait_for_shutdown(&self){}
+        fn room_notices(&self)->Vec<locust_core::room_tasks::RoomNotice>{vec![]}
+    }
+    // No production endpoint, runtime or provider: even a broken guard
+    // would only reach the exact local fake inside this isolated process.
+    let (dirs,store,rt)=window_without_browser_bridge("ask");
+    let mut rt=Box::new(rt);
+    // first_records reads a directory, not a missing-directory sentinel.
+    // Here it must exist before the initial, deliberately refused Send.
+    std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+    let _hook=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    crate::prepare_window_engine(false);
+    rt.state.engine=None;
+    rt.state.engine_presentation=None;
+    rt.state.engine_presentation_known=false;
+    rt.state.home.splash_open=false;
+    rt.state.settings_panel.agents=Some(vec![]);
+    rt.state.route_can_run=true;
+    rt.state.selected_ready=true;
+    rt.state.nothing_installed=false;
+    rt.on_key=Some(crate::on_key);
+    let (sent,wakes)=std::sync::mpsc::channel();
+    let waker:Waker=Arc::new(move ||{let _=sent.send(());});
+    engine_api::on_change(waker.clone());
+    rt.state.team.set_waker(waker);
+    let (release,held)=std::sync::mpsc::channel();
+    let (joined, joining_seen)=std::sync::mpsc::channel();
+    let (release_roster,held_roster)=std::sync::mpsc::channel();
+    let team=vec![teammate(&dirs.0,"ask")];
+    let says=|rt:&Runtime<State>, words:&str|rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains(words)));
+
+    rt.update(|s,_|{
+        crate::read_engine_presentation(s);
+        s.draft.replace_text("Words to keep during startup");
+    });
+    settle(&mut rt);
+    assert!(says(&rt,"Running not known yet"));
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("send")).unwrap().1.is_disabled(),"the real Send is unavailable before any roster job");
+    click(&mut rt,"send");
+    assert_eq!(rt.state.draft.text,"Words to keep during startup");
+    // Neither browser nor routine initialisation may bind itself to the
+    // empty local owner while the engine's selection is outstanding.
+    rt.update(|s,tx|{
+        s.browser.initialized=false;
+        crate::browser_panel::attach_in_tests();
+        crate::browser_panel::poll(s,tx);
+        crate::routines_panel::poll(s);
+    });
+    assert!(!rt.state.browser.initialized);
+    assert!(rt.state.routines.engine.is_none());
+    rt.update(|s,_|crate::routines_panel::settle(s,"routine_fixture",locust_core::routine_recovery::Settle::Discard));
+    assert_eq!(rt.state.routines.error,OWNER_UNKNOWN);
+    rt.state.browser.initialized=true;
+    rt.state.team.request(team,move |team|{
+        crate::join_engine_with(true,false,||{
+            held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
+            Ok(Arc::new(Joined) as Arc<dyn EngineApi>)
+        }).unwrap();
+        let _=joined.send(());
+        held_roster.recv_timeout(Duration::from_secs(30)).expect("release the roster after the owner chose");
+        Ok((Kind::Native,team,None))
+    });
+    rt.state.draft.clear();
+    // Enter on the real message box leaves the original words and files
+    // intact and names the unknown owner (rather than reaching a door).
+    type_and_send(&mut rt,"Words to keep during startup");
+    assert_eq!(rt.state.draft.text,"Words to keep during startup");
+    assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
+    assert!(rt.state.flight.is_none()&&!rt.state.sending.is_pending());
+    assert!(first_records(&store).is_empty());
+
+    // Direct starter/card dispatch has the same boundary, including the
+    // box it has already prepared for the worker. Hand back exact files.
+    rt.update(|s,tx|{
+        s.draft.replace_text("Prepared attachment block");
+        crate::send_with_draft(s,tx,Some(composer::BoxDraft{
+            words:"Original words".into(),files:vec!["made-up-note.txt".into()],why:None
+        }));
+    });
+    assert_eq!(rt.state.draft.text,"Original words");
+    assert_eq!(rt.state.attached,["made-up-note.txt"]);
+    rt.update(|s,_|{
+        s.engine=Some(Kind::Native);
+        crate::carry_on_account(s,"m_synthetic".into(),"codex".into(),"synthetic".into(),None);
+        s.engine=None;
+    });
+    assert!(rt.state.flight.is_none()&&!rt.state.sending.is_pending());
+    assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
+
+    // Even a record that says running does not establish who owns it.
+    // Enter would normally queue a follow-up; the stale real Stop and
+    // send button must not silently arm or remove this row.
+    rt.update(|s,_|{
+        s.ledger=crate::messages::tests_live_state().ledger;
+        s.ledger.as_mut().unwrap().snapshot.tip="m_1".into();
+        s.page=pages::Page::Conversation;
+        s.draft.clear();
+        s.attached.clear();
+    });
+    type_and_send(&mut rt,"Follow up while owner unknown");
+    assert_eq!(rt.state.draft.text,"Follow up while owner unknown");
+    assert!(rt.state.queue_rows.is_empty());
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("send")).unwrap().1.is_disabled(),"a queued send is unavailable too");
+    rt.update(|s,_|{
+        s.queue_rows.push(composer::QueuedRow{
+            id:"fixture-queued".into(),key:"m_1".into(),wait_for:None,text:"A saved row".into(),
+            origin:composer::queue::Origin::Person,attachments:vec![],issue:None,restored:false,
+            held:None,retry_at:None,tries:None,cloud_runtime:None,cloud_after:None,
+        });
+    });
+    click(&mut rt,"queued-stop-and-send");
+    assert_eq!(rt.state.queue_rows[0].text,"A saved row");
+    assert!(rt.state.queue_send_now.is_none(),"an unknown Stop did not arm an automatic send");
+    rt.update(|s,_|{s.ledger=None;s.queue_rows.clear();s.draft.clear();});
+
+    // Palette item already offered by a prior frame: it still rechecks the
+    // owner on the actual press rather than pretending no turn runs.
+    rt.update(|s,_|{
+        s.status="Ready".into();
+        s.composer_note=None;
+        s.draft_return_note=None;
+        s.palette_open=true;
+        s.palette_actions=default_palette_actions(&[],true,true);
+        // Like typing the command, filter the held action into the actual
+        // scroll viewport. Finding an unscrolled row by key is not a hit.
+        s.palette_query.replace_text("Stop the running reply");
+        s.palette_index=0;
+    });
+    settle(&mut rt);
+    let (x,y)=rt.find("palette-stop").expect("the stale offered action remains visible");
+    assert!(rt.element_at(x,y).is_some_and(|hit| hit.key()==Some("palette-stop")||hit.path().contains("/palette-stop")),
+        "the pointer must address the Stop row, not the scrim or a clipped row");
+    click(&mut rt,"palette-stop");
+    assert!(!rt.state.palette_open,"the actual row consumed the press");
+    assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
+    assert_eq!(rt.state.status,OWNER_UNKNOWN);
+    assert!(says(&rt,OWNER_UNKNOWN),"the attempted Stop draws the explanation");
+    assert!(!rt.state.stopping.is_pending());
+    assert_eq!(crate::stop_press_ui::stop_by_id(true,"m_other_owner").unwrap_err(),OWNER_UNKNOWN);
+
+    rt.update(|s,_|{
+        s.recent.push(ConversationRow{id:"m_other_owner".into(),teammate:"Codec".into(),
+            title:"Outside turn".into(),started_by:"native".into(),state:"running".into(),
+            updated:"2026-01-01T00:00:00Z".into()});
+        crate::missions_screen::open(s);
+    });
+    settle(&mut rt);
+    assert!(says(&rt,"Running conversations are not known yet."));
+    let tag=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("missions-tag-m_other_owner")).unwrap();
+    assert_eq!(tag.text.as_deref(),Some("Not known yet"));
+    assert!(rt.find("missions-pick-m_other_owner").is_none(),"unknown cannot authorize a delete selection");
+    click(&mut rt,"missions-filter-running");
+    assert!(says(&rt,"Running conversations are not known yet."));
+    assert!(!says(&rt,"No conversations match this filter."));
+
+    let quit=rune::KeyEvent{key:rune::Key::Command('q'),mods:rune::Mods{cmd:true,..Default::default()}};
+    rt.key(quit.clone());
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    settle(&mut rt);
+    assert!(rt.find("quit-guard-cancel").is_some());
+    assert!(says(&rt,OWNER_UNKNOWN));
+    assert!(!rt.state.quit_guard.quit_requested);
+    click(&mut rt,"quit-guard-cancel");
+
+    // A single real selection publishes the correct owner. No input after
+    // release: the owner/roster jobs wake and land as usual.
+    while wakes.try_recv().is_ok(){}
+    release.send(()).unwrap();
+    joining_seen.recv_timeout(Duration::from_secs(30)).expect("the shared answer arrived, before its roster");
+    assert!(engine_api::joined_shared());
+    // Installation alone cannot turn a still-unaddressed Kind into an
+    // Electron-door send. The roster's own selection has not landed yet.
+    assert_eq!(crate::composer_wiring::send_blocked_now(&rt.state),Some(OWNER_UNKNOWN));
+    release_roster.send(()).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update(|s,_|{
+            crate::poll_team(s);
+            crate::missions_screen::refresh_running(s);
+        });
+        settle(&mut rt);
+        if rt.state.engine==Some(Kind::Native)&&says(&rt,"Outside turn"){break}
+        wakes.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the real join/roster answer wakes its window");
+    }
+    assert!(!says(&rt,"Running conversations are not known yet."));
+    assert!(says(&rt,"1 running"));
+    assert!(engine_api::api().running_now().unwrap().contains(&"m_other_owner".to_owned()));
+    rt.key(quit);
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    settle(&mut rt);
+    assert!(rt.find("quit-guard-cancel").is_some());
+    assert!(!says(&rt,OWNER_UNKNOWN));
+    assert!(!rt.state.quit_guard.quit_requested);
+    assert!(first_records(&store).is_empty());
+}
+
+
+#[test]
+fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_window() {
+    const CHILD: &str = "LOCUST_JOB225_FALLBACK_WINDOW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name=format!("{}::job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_window",module_path!());
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",name.split_once("::").unwrap().1,"--nocapture","--test-threads=1"])
+            .env(CHILD,"1").output().unwrap();
+        let stdout=String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success()&&stdout.contains("1 passed"),"{stdout}\n{}",String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use locust_core::engine_api::{self,OWNER_UNKNOWN};
+    let (dirs,store,rt)=window_without_browser_bridge("ask");
+    let mut rt=Box::new(rt);
+    let _hook=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    crate::prepare_window_engine(true);
+    assert!(!engine_api::startup_join_expected());
+    assert!(engine_api::api().presentation_snapshot().is_some());
+    crate::join_engine_with(true,true,||panic!("a headless scene never joins")).unwrap();
+    crate::prepare_window_engine(false);
+    rt.state.engine=None;
+    rt.state.engine_presentation=None;
+    rt.state.engine_presentation_known=false;
+    rt.state.home.splash_open=false;
+    let (wake,woke)=std::sync::mpsc::channel();
+    engine_api::on_change(Arc::new(move ||{let _=wake.send(());}));
+    rt.update(|s,_|{crate::read_engine_presentation(s);});
+    settle(&mut rt);
+    assert!(rt.find("titlebar-running-unknown").is_some());
+    assert_eq!(engine_api::api().running_now().unwrap_err(),OWNER_UNKNOWN);
+    assert_eq!(crate::join_engine_with(true,false,||Err("The synthetic join was refused.".into())).unwrap_err(),"The synthetic join was refused.");
+    woke.recv_timeout(Duration::from_secs(30)).expect("the local owner choice wakes the window");
+    rt.update(|s,_|{
+        s.engine=Some(Kind::Native);
+        crate::read_engine_presentation(s);
+    });
+    settle(&mut rt);
+    assert!(rt.find("titlebar-running-unknown").is_none());
+    assert_eq!(engine_api::api().running_now().unwrap(),Vec::<String>::new());
+    // The ordinary local engine is still usable, not permanently pending.
+    assert!(engine_api::api().presentation_snapshot().is_some());
+    crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback")).unwrap();
+    assert!(dirs.0.is_dir());
+}
+
+#[path = "window_drive_first_hour_232_tests.rs"]
+mod window_drive_first_hour_232_tests;
+
+#[path = "job241_c1_walk_tests.rs"]
+mod job241_c1_walk_tests;
+
+#[path = "job241_c2_tasks.rs"]
+mod job241_c2_tasks;
+
+#[path = "job242_b1_walk_tests.rs"]
+mod job242_b1_walk_tests;
+
+#[path = "job242_b3.rs"]
+mod job242_b3;
+
+#[path = "job244_standalone.rs"]
+mod job244_standalone;

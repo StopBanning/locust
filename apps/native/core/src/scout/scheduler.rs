@@ -118,7 +118,8 @@ impl RealScheduler {
                 }
             }
             for (id, every, mut cb) in repeating {
-                cb();
+                // One panicking tick must not kill the scheduler thread or drop future ticks.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb()));
                 let (lock, _) = &*bg;
                 let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
                 // Put back unless it was cleared while it ran.
@@ -134,7 +135,7 @@ impl RealScheduler {
                 }
             }
             for f in to_run {
-                f();
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
             }
         });
         Arc::new(Self {
@@ -371,4 +372,53 @@ impl ScoutScheduler for FakeScheduler {
     }
 
     fn retry_sleep(&self, _duration: Duration) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn real_scheduler_keeps_firing_after_a_callback_panics() {
+        let scheduler = RealScheduler::new();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let oneshot_ran = Arc::new(AtomicBool::new(false));
+        let ticks_c = ticks.clone();
+        let panicked = Arc::new(AtomicBool::new(false));
+        let panicked_c = panicked.clone();
+        scheduler.schedule(
+            15,
+            Box::new(move || {
+                if !panicked_c.swap(true, Ordering::SeqCst) {
+                    panic!("boom in scheduled interval");
+                }
+                ticks_c.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let oneshot_c = oneshot_ran.clone();
+        scheduler.later(
+            40,
+            Box::new(move || {
+                oneshot_c.store(true, Ordering::SeqCst);
+            }),
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if ticks.load(Ordering::SeqCst) >= 2 && oneshot_ran.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        scheduler.shutdown();
+        assert!(
+            ticks.load(Ordering::SeqCst) >= 2,
+            "repeating interval should keep firing after one tick panics (got {} ticks)",
+            ticks.load(Ordering::SeqCst)
+        );
+        assert!(
+            oneshot_ran.load(Ordering::SeqCst),
+            "other scheduled callbacks should still fire after a panic"
+        );
+    }
 }

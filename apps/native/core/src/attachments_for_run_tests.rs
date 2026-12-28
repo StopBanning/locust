@@ -135,3 +135,114 @@ fn leaves_a_message_without_attachments_exactly_as_typed() {
     let p = project();
     assert_eq!(attachments_for_run("Just words.", &p.root, &p.tree), "Just words.");
 }
+
+// Electron cloud-turns.ts and codex-mission.ts:2866-2874: a turn on the cloud computer is sent the same placed files,
+// and told which of them are Locust's own to carry there.
+#[cfg(unix)]
+#[test]
+fn a_cloud_turn_names_every_file_that_has_to_be_carried() {
+    let p = project();
+    write(&p.root.join("docs/spec.pdf"), "%PDF");
+    let prompt = with_attachments("Read these.", &files(&[".locust/attachments/shot.png", "docs/spec.pdf", "src/app.ts"]));
+    let opened = |folder: &Path, pdf: &str, name: &str| {
+        assert!(folder.join(pdf).is_file());
+        Some(ReadablePdf { pdf: pdf.into(), text: Some(format!("{ATTACHMENT_DIR}/{name}.txt")), pictures: files(&[".locust/attachments/spec.pdf-pages/page-01.png"]), pages: 1 })
+    };
+    write(&p.own.join("src/app.ts"), "own copy");
+    let placed = attachments_placed_for_cloud_with(&prompt, &p.root, &p.own, opened);
+    assert_eq!(placed.files, files(&[".locust/attachments/shot.png", ".locust/attachments/spec.pdf",
+        ".locust/attachments/spec.pdf.txt", ".locust/attachments/spec.pdf-pages/page-01.png"]));
+    assert!(placed.prompt.contains("- .locust/attachments/spec.pdf\n- src/app.ts\n"), "{}", placed.prompt);
+    assert!(placed.prompt.contains(".locust/attachments/spec.pdf.txt") && placed.prompt.ends_with("Read these."));
+    assert_eq!(read(&p.own.join(".locust/attachments/shot.png")), "PNG");
+    assert_eq!(read(&p.own.join(".locust/attachments/spec.pdf")), "%PDF");
+    assert_eq!(read(&p.own.join("src/app.ts")), "own copy");
+    // In the project's own folder nothing moves, and its own files still have to be carried.
+    let same = attachments_placed_for_cloud_with(&with_attachments("Look.", &files(&[".locust/attachments/shot.png", "NOTES.md"])), &p.root, &p.root, |_, _, _| None);
+    assert_eq!(same.files, files(&[".locust/attachments/shot.png"]));
+    assert_eq!(same.prompt, with_attachments("Look.", &files(&[".locust/attachments/shot.png", "NOTES.md"])));
+    assert_eq!(attachments_placed_for_cloud("Just words.", &p.root, &p.own), PlacedForRun { prompt: "Just words.".into(), files: vec![] });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cloud_turn_never_takes_a_file_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let p = project();
+    symlink(p.outer.join("secret.txt"), p.root.join(".locust/attachments/innocent.txt")).unwrap();
+    symlink(p.outer.join("secret.txt"), p.root.join("linked.pdf")).unwrap();
+    symlink(&p.outer, p.root.join("up")).unwrap();
+    let prompt = with_attachments("Read these.", &files(&[".locust/attachments/innocent.txt", "up/secret.txt", "linked.pdf"]));
+    let placed = attachments_placed_for_cloud_with(&prompt, &p.root, &p.own, |_, _, _| panic!("a linked PDF is not opened"));
+    assert_eq!(placed.prompt, prompt);
+    assert!(!p.own.join(".locust/attachments").exists() || std::fs::read_dir(p.own.join(".locust/attachments")).unwrap().next().is_none());
+    // In the project itself as well, where nothing is copied first.
+    attachments_placed_for_cloud_with(&prompt, &p.root, &p.root, |_, _, _| panic!("a linked PDF is not opened"));
+    // Nor is one written through a link out of the run's folder.
+    let aside = p.outer.join("aside");
+    std::fs::create_dir_all(&aside).unwrap();
+    symlink(&aside, p.own.join(".locust")).unwrap();
+    attachments_placed_for_cloud_with(&with_attachments("Read it.", &files(&["NOTES.md"])), &p.root, &p.own, |_, _, _| None);
+    assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 0);
+    std::fs::remove_file(p.own.join(".locust")).unwrap();
+    write(&p.own.join(".locust/attachments/keep"), "");
+    symlink(p.outer.join("secret.txt"), p.own.join(".locust/attachments/NOTES.md")).unwrap();
+    attachments_placed_for_cloud_with(&with_attachments("Read it.", &files(&["NOTES.md"])), &p.root, &p.own, |_, _, _| None);
+    assert_eq!(read(&p.outer.join("secret.txt")), "secret");
+}
+
+#[cfg(unix)]
+#[test]
+fn one_folder_reached_by_two_names_never_empties_its_files() {
+    let p = project();
+    let other_name = p.outer.join("same-project");
+    std::os::unix::fs::symlink(&p.root, &other_name).unwrap();
+    let prompt = with_attachments("Look at this.", &files(&[".locust/attachments/shot.png"]));
+    assert_eq!(attachments_for_run(&prompt, &other_name, &p.root), prompt);
+    assert_eq!(read(&p.root.join(".locust/attachments/shot.png")), "PNG");
+    let placed = attachments_placed_for_cloud(&prompt, &other_name, &p.root);
+    assert_eq!((placed.prompt, placed.files), (prompt, files(&[".locust/attachments/shot.png"])));
+    assert_eq!(read(&p.root.join(".locust/attachments/shot.png")), "PNG");
+}
+
+#[test]
+fn only_a_file_the_person_picked_is_copied_in_and_a_refused_start_leaves_nothing() {
+    let p = project();
+    let secret = p.outer.join("secret.txt").to_string_lossy().into_owned();
+    let inside = p.root.join("NOTES.md").to_string_lossy().into_owned();
+    let odd = p.outer.join("two\nlines.txt").to_string_lossy().into_owned();
+    std::fs::write(&odd, "odd").unwrap();
+    let copy = p.root.join(".locust/attachments/secret.txt");
+    let prompt = with_attachments("Read these.", &[secret.clone(), inside.clone(), "src/app.ts".into()]);
+    // Named by words alone: said so, and never copied.
+    assert!(names_an_unpicked_file(&prompt, &[]));
+    assert!(names_an_unpicked_file(&prompt, std::slice::from_ref(&secret)), "every one has to be the person's");
+    assert!(names_an_unpicked_file(&with_attachments("Read it.", std::slice::from_ref(&odd)), std::slice::from_ref(&secret)));
+    assert_eq!(PickedCopies::place(&prompt, &[], &p.root).unwrap().prompt, prompt);
+    assert!(!copy.exists());
+    // Picked: a copy for the one outside, its own name for the one inside, and the rest as it was.
+    let picked = [secret.clone(), inside, odd.clone()];
+    assert!(!names_an_unpicked_file(&prompt, &picked) && !names_an_unpicked_file("Just words.", &[]));
+    let placed = with_attachments("Read these.", &files(&[".locust/attachments/secret.txt", "NOTES.md", "src/app.ts"]));
+    let copies = PickedCopies::place(&prompt, &picked, &p.root).unwrap();
+    assert_eq!(copies.prompt, placed);
+    assert_eq!(read(&copy), "secret");
+    drop(copies);
+    assert!(!copy.exists(), "a refused start leaves no copy behind");
+    assert_eq!(read(&p.root.join("NOTES.md")), "notes", "a project file is not a copy to take away");
+    PickedCopies::place(&prompt, &picked, &p.root).unwrap().keep();
+    assert_eq!(read(&copy), "secret");
+    // A name the list has to quote is still the person's own file.
+    let quoted = with_attachments("Read it.", std::slice::from_ref(&odd));
+    assert!(!names_an_unpicked_file(&quoted, &picked));
+    let copies = PickedCopies::place(&quoted, &picked, &p.root).unwrap();
+    assert!(!copies.prompt.contains(&*p.outer.to_string_lossy()), "{}", copies.prompt);
+    drop(copies);
+    // One that cannot be copied refuses the whole message, and takes back the one that could.
+    std::fs::remove_file(&copy).unwrap();
+    let gone = p.outer.join("gone.txt").to_string_lossy().into_owned();
+    let both = [secret, gone];
+    assert!(PickedCopies::place(&with_attachments("Read these.", &both), &both, &p.root).is_err());
+    assert!(!copy.exists());
+    assert_eq!(read(&p.outer.join("secret.txt")), "secret");
+}

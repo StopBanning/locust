@@ -76,7 +76,7 @@ fn settings(store: &Store) -> Value {
 
 fn keep(store: &Store, key: &str, value: Value) -> Result<(), String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _write = crate::invariants::lock(&LOCK);
+    let _write = crate::invariants::gate(&LOCK);
     let mut settings = settings(store);
     settings[key] = value;
     store.save_json(FILE, &settings)
@@ -106,6 +106,18 @@ pub fn choose_voice(store: &Store, voice: &str) -> Result<(), String> {
         return Err("Choose one of the nine ChatGPT voices.".into());
     }
     keep(store, "voice", json!(voice))
+}
+
+/// How the keys stand where none are taken (main/index.ts:4969-4975 `refusedHere`): the saved choice, and why a press
+/// does nothing.
+pub fn status_with_no_keys_taken(store: &Store) -> Status {
+    struct Nothing;
+    impl Registration for Nothing {
+        fn register(&mut self, _: &str, _: Box<dyn Fn() + Send + Sync>) -> bool { false }
+        fn unregister(&mut self, _: &str) {}
+    }
+    let why = if cfg!(windows) { "Talk from any app is not in this Locust yet." } else { "Talk from any app is on Windows for now." };
+    Shortcut::new(Nothing, store.clone(), || {}).in_drive(why.into(), None).status()
 }
 
 #[derive(Debug, PartialEq, Eq)]

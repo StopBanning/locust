@@ -76,7 +76,7 @@ impl<S: 'static> Runtime<S> {
     /// the content view fills it (macOS full-size content without drag regions). Empty presses
     /// there take the titlebar double-click action. 0, the default, leaves them alone.
     pub fn set_native_titlebar_band(&mut self, points: f32) {
-        self.titlebar.native_band = points;
+        self.titlebar.native_band = points / self.view_zoom;
     }
 
     /// A window drag or titlebar double-click requested by the press just delivered. The shell
@@ -106,6 +106,16 @@ impl<S: 'static> Runtime<S> {
         self.dirty = true;
     }
 
+    /// Traffic-light rectangles in native window points for the current
+    /// drawn titlebar. The headless --chrome overlay deliberately simulates
+    /// AppKit even on other platforms; use the same mac_chrome road as the
+    /// real window and preserve the frame's own request at capture time.
+    pub fn traffic_light_rects(&self, chrome: crate::Chrome, base:Option<crate::Titlebar>)->Option<[[f32;4];3]> {
+        let set=self.titlebar_set();
+        let bar=base.or(set.titlebar).map(|t|set.over(t));
+        bar.map_or(chrome, |t|t.mac_chrome(chrome)).traffic_light_rects()
+    }
+
     /// What a run without a window reports and draws for `App::titlebar` on this platform, as
     /// its window would at rest: `Cx::titlebar_inset`, `Cx::chrome_insets` and the caption
     /// buttons. Returns the frame the headless traffic-light checks see.
@@ -122,7 +132,7 @@ impl<S: 'static> Runtime<S> {
         let caption = titlebar.filter(|_| cfg!(target_os = "windows")).map(|t| crate::titlebar::Caption::new(t.height()));
         let height = titlebar.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))).map_or(0.0, |t| t.height());
         let leading = if cfg!(target_os = "macos") { inset } else { 0.0 };
-        let trailing = caption.map_or(0.0, |c| c.width(self.env.scale));
+        let trailing = caption.map_or(0.0, |c| c.width(self.device_scale()));
         self.set_chrome_insets(crate::ChromeInsets::new(leading, trailing, height));
         self.set_caption(caption);
         chrome

@@ -112,15 +112,24 @@ pub const NOT_SAVED: &str = "Some folders could not be saved. Open the folder li
 /// The scan the restore card is filled from (index.ts `FOLDER_RESTORE_LIST_CHANNEL`): teammates' own folders are
 /// learned first, so a teammate set to work in a folder from the other computer is looked for too.
 pub fn check(store: &crate::store::Store, home: &Path) -> Vec<RestoredFolderMatch> {
-    if let Ok(team) = crate::native::roster_in(store) {
-        let found: Vec<(String, String)> = team
-            .into_iter()
-            .filter_map(|t| t.folder)
-            .map(|folder| (crate::people::workspace_id(Path::new(&folder)), folder))
-            .collect();
-        let _ = crate::folders::learn(store, &found);
-    }
+    let _ = learn_teammate_folders(store);
     crate::folders::list(store).map(|known| find_restored_folders(&known, home)).unwrap_or_default()
+}
+
+/// Presentation reads need a positive answer before replacing the last
+/// shown list. An unreadable roster or folder index is not an empty list.
+pub fn check_known(store: &crate::store::Store, home: &Path) -> Result<Vec<RestoredFolderMatch>, String> {
+    learn_teammate_folders(store)?;
+    crate::folders::list(store).map(|known| find_restored_folders(&known, home))
+}
+
+fn learn_teammate_folders(store: &crate::store::Store) -> Result<(), String> {
+    let found: Vec<(String, String)> = crate::native::roster_in(store)?
+        .into_iter()
+        .filter_map(|t| t.folder)
+        .map(|folder| (crate::people::workspace_id(Path::new(&folder)), folder))
+        .collect();
+    crate::folders::learn(store, &found)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

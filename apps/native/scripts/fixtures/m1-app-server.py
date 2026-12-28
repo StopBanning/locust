@@ -8,7 +8,12 @@ if os.environ.get("M1_PID_FILE"):
         f.write(str(os.getpid()))
 scenario = sys.argv[1] if len(sys.argv) > 1 else 'success'
 # Compare has genuinely distinct ordinary models; the rest of the fake's callers still require its single original ID.
-synthetic_models = ('synthetic-model', 'synthetic-model-beta') if sys.argv[2:] == ['--compare-models'] else ('synthetic-model',)
+compare_sessions = sys.argv[2:] == ['--compare-models']
+synthetic_models = ('synthetic-model', 'synthetic-model-beta') if compare_sessions or scenario == 'resume-model-effort' else ('synthetic-model',)
+# A new compare column owns its own Codex thread. The original fixed
+# id remains for all ordinary fixtures. A process's new thread is distinct
+# from the other compare children; a resume must read back that earlier id.
+thread_id = f'thread_fake_compare_{os.getpid()}' if compare_sessions else 'thread_fake'
 # M2: `resume` / `resume-interrupt` / `resume-failure` / `resume-refused` run the follow-up path (thread/resume, never
 # thread/start) with the follow-up prompt; the rest are the M1 scenarios.
 # M3b: `approve-allow` / `approve-deny` use Approve-each policy (untrusted + workspace-write).
@@ -24,24 +29,41 @@ is_forked_turn = False
 base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('success' if scenario == 'resume' else scenario)
 # `rewind`: an edited earlier message starts again COLD from the turn before it (thread/start, never thread/resume),
 # told what was said up to there.
-rewinding = scenario == 'rewind'
+rewinding = scenario in ('rewind', 'rewind-edited')
+# `cold`: a follow-up whose session is not on this computer starts again (thread/start), told what was said.
+cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
-no_model = scenario == 'no-model'
-if approving or scenario == 'resume-undone' or rewinding or sealed_mode or no_model or scenario == 'auto':
+no_model = scenario in ('no-model', 'cards-carry-default')
+first_hour = scenario in ('first-hour', 'resume-first-hour')
+if approving or scenario in ('resume-undone', 'resume-model-effort') or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
-SANDBOX = 'workspace-write' if (approving or qa_mode or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached')) else 'read-only'
+SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-point-walk', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
-if scenario == 'auto':
+if scenario in ('auto', 'cards-job242-page'):
     SANDBOX = 'danger-full-access'
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
-APPROVE_DECISION = 'accept' if scenario == 'approve-allow' else ('reject' if scenario == 'approve-deny' else 'decline')
-PROMPT = 'Synthetic follow-up' if (resuming or rewinding) else 'Synthetic prompt'
+APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else ('reject' if scenario == 'approve-deny' else 'decline')
+PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
+if scenario == 'rewind-edited':
+    PROMPT = 'Synthetic edited follow-up'
+# Electron main/index.ts:8128–8135 retries the failed column's own last ask.
+# This scenario deliberately differs from the comparison's opening prompt.
+if scenario == 'compare-retry':
+    PROMPT = 'Explain worktrees'
+# Generated panel requests carry the complete diff. The fixture must
+# validate these exact synthetic words, not accept arbitrary input.
+if scenario == 'panel-large-change':
+    PROMPT = '+ a changed line\n' * 2600
+    base = 'success'
+elif scenario == 'panel-large-record':
+    PROMPT = 'fixture change\n' * 3000
+    base = 'success'
 def send(v):
     print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
 def notify(method, **params):
-    send(dict(method=method, params=dict(threadId='thread_fake', **params)))
+    send(dict(method=method, params=dict(threadId=thread_id, **params)))
 def item(done, **fields):
     notify('item/completed' if done else 'item/started', item=fields)
 def check_config(config, sandbox=SANDBOX, sealed=sealed_mode):
@@ -84,17 +106,21 @@ for line in sys.stdin:
         assert resuming or cards_mode or relay_mode or qa_mode, 'thread/resume outside a resume scenario'
         is_resumed_turn = True
         # codex-app-server-run.ts: reopen by the stored id, without the whole history, under the same policy.
-        assert p['threadId'] == 'thread_fake' and p['excludeTurns'] is True, p
+        if compare_sessions:
+            requested = p['threadId']
+            assert requested.startswith('thread_fake_compare_') and requested.removeprefix('thread_fake_compare_').isdigit(), p
+            thread_id = requested
+        assert p['threadId'] == thread_id and p['excludeTurns'] is True, p
         assert p['sandbox'] == SANDBOX and p['approvalPolicy'] == POLICY
         check_config(p.get('config', {}))
         assert p['model'] in synthetic_models
         if base == 'refused':
-            send(dict(id=msg['id'], error={'code': -32600, 'message': 'no rollout found for thread id thread_fake'}))
+            send(dict(id=msg['id'], error={'code': -32600, 'message': f'no rollout found for thread id {thread_id}'}))
         else:
-            send(dict(id=msg['id'], result={'thread':{'id':'thread_fake'}}))
+            send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'thread/fork':
         is_forked_turn = True
-        send(dict(id=msg['id'], result={'thread':{'id':'thread_fake'}}))
+        send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'thread/start':
         assert not resuming, 'a follow-up must resume, not start a new thread'
         expected_sandbox = p.get('sandbox') if scenario == 'cards-scout-fix' else SANDBOX
@@ -104,8 +130,9 @@ for line in sys.stdin:
         assert p['sandbox'] == expected_sandbox and p['approvalPolicy'] == POLICY, p
         is_sealed = (expected_sandbox == 'read-only') if scenario == 'cards-scout-fix' else sealed_mode
         check_config(p.get('config', {}), expected_sandbox, is_sealed)
-        send(dict(id=msg['id'], result={'thread':{'id':'thread_fake'}}))
+        send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'turn/start':
+        if compare_sessions: assert p['threadId'] == thread_id, p
         assert p['summary'] == 'detailed' and p['approvalPolicy'] == POLICY, p
         # Native briefs folder / instructions / About you / memory before the person's words
         # (Electron workspace-brief + about-you + memory); the ledger still keeps the bare prompt.
@@ -137,7 +164,11 @@ for line in sys.stdin:
             assert 'PR #9 minor lint' in text and text.index('PR #9 minor lint') < text.index(PROMPT), text
         if rewinding:
             assert 'The person went back to an earlier point in this conversation and changed their message there.' in text and 'Asked: "Synthetic prompt"' in text and 'Hello world' in text, text
+        if cold:
+            assert 'Asked: "Synthetic prompt"' in text and 'Hello world' in text and 'went back to an earlier point' not in text, text
         assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
+        if scenario == 'resume-model-effort':
+            assert p['model'] == 'synthetic-model-beta' and p['effort'] == 'high', p
         send(dict(id=msg['id'], result={'turn':{'id':'turn_fake'}}))
         notify('turn/started', turn={'id':'turn_fake'})
         send(dict(method='turn/completed', params={'threadId':'other_thread'}))
@@ -178,7 +209,7 @@ for line in sys.stdin:
                     reply = "Done.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache.\nTell people in What's new :: Add a line to the changelog.\n</locust-next>"
             elif scenario == 'cards-question':
                 # Codex's requestUserInput: a questions array; answered by id, an option by its label.
-                send(dict(id='question', method='item/tool/requestUserInput', params={'threadId':'thread_fake','turnId':'turn_fake','itemId':'q1','questions':[
+                send(dict(id='question', method='item/tool/requestUserInput', params={'threadId':thread_id,'turnId':'turn_fake','itemId':'q1','questions':[
                     {'id':'database','header':'Storage','question':'Which database should the fixture use?','isOther':False,'isSecret':False,
                      'options':[{'label':'SQLite','description':'No server to run'},{'label':'Postgres','description':None}]},
                     {'id':'notes','header':None,'question':'Anything to keep?','isOther':False,'isSecret':False,'options':None}]}))
@@ -195,6 +226,20 @@ for line in sys.stdin:
                     reply = 'Got the note about the port.'
                 else:
                     reply = 'Checked the server.\n\n<locust-share to="Pip">The dev server listens on port 3001, set in vite.config.ts.</locust-share>'
+            elif scenario == 'cards-job242-page':
+                # This test's two isolated compare copies each receive a
+                # different page. Never write a real project even if asked.
+                assert compare_sessions and any(part.startswith('locust-compare-drive-') for part in os.getcwd().split(os.sep)), os.getcwd()
+                assert os.path.basename(os.getcwd()).endswith(('-a', '-b')), os.getcwd()
+                model = p['model']
+                html = '<h1>Made by ' + model + '</h1>\n'
+                assert not os.path.exists('index.html')
+                changes = [{'path':'index.html','kind':{'type':'add'},'diff':'@@ -0,0 +1 @@\n+' + html}]
+                item(False, id='page-write', type='fileChange', changes=changes)
+                with open('index.html', 'x') as f:
+                    f.write(html)
+                item(True, id='page-write', type='fileChange', changes=changes, status='completed')
+                reply = 'I made a sample page in index.html.'
             elif scenario == 'cards-file':
                 reply = 'Here is the rollup.\n\n<locust-file>\ndocs/report.md :: the rollup you asked for\n\\\\server\\share\\bad.md\n</locust-file>'
             elif scenario == 'cards-streaming':
@@ -213,6 +258,29 @@ for line in sys.stdin:
                 with open('sent.txt', 'w') as f:
                     f.write(words)
                 reply = 'Read them.'
+            elif scenario == 'cards-point-walk':
+                if is_resumed_turn:
+                    assert 'About this part of fixture.html:' in words and '<h1>Fixture heading</h1>' in words and 'Keep the heading.' in words, words
+                    reply = 'I kept the heading.'
+                else:
+                    assert words.endswith('Make a fixture page.'), words
+                    os.makedirs('docs', exist_ok=True)
+                    source = '<!doctype html>\n<h1>Fixture heading</h1>\n'
+                    with open('docs/fixture.html','w') as made:
+                        made.write(source)
+                    changes = [{'path':'docs/fixture.html','kind':{'type':'add'},'diff':'@@ -0,0 +1,2 @@\n+<!doctype html>\n+<h1>Fixture heading</h1>\n'}]
+                    item(False,id='point-file',type='fileChange',changes=changes)
+                    item(True,id='point-file',type='fileChange',changes=changes,status='completed')
+                    reply = 'The fixture page is ready.'
+            elif scenario == 'cards-reference-walk':
+                folder = os.path.realpath(os.path.join(os.path.dirname(os.getcwd()), 'reference-notes'))
+                if words.endswith('Read the second folder.'):
+                    assert json.dumps(folder) in text, text
+                    with open(os.path.join(folder, 'notes.txt'), encoding='utf-8') as attached:
+                        reply = attached.read().strip()
+                else:
+                    assert words.endswith('Check the detached reference.') and json.dumps(folder) not in text, text
+                    reply = 'The second folder was not sent.'
             elif scenario == 'cards-text-attachment':
                 # Resolve the reference exactly where this app-server ran. Do not
                 # accept an absolute path or open the original picked file.
@@ -245,6 +313,13 @@ for line in sys.stdin:
                     with open('answer.txt', 'w') as f:
                         f.write('42\n')
                     reply = 'Fixed answer.txt to 42.'
+            elif scenario == 'cards-carry-default':
+                # A carried quota failure's offered other agent may use its own
+                # account default. Assert the real reason and no explicit model
+                # (no_model above); keep the original fixture guards untouched.
+                assert not is_resumed_turn, 'the new agent needs a new session'
+                assert "Claude Code ran out of its plan's usage before it finished." in words, words
+                reply = 'Hello world'
             elif scenario == 'cards-review-notes':
                 if is_resumed_turn:
                     assert 'Notes on your changes (1):' in words, words
@@ -350,7 +425,17 @@ for line in sys.stdin:
             time.sleep(0.3)  # Allow the CLI to record run.started and receive SIGINT.
             while True:  # Never read stdin again, including interrupt/approval replies.
                 notify('item/agentMessage/delta', itemId='answer', delta='x' * 4096)
-        if base == 'interrupt':
+        if base in ('interrupt', 'queue-hold'):
+            continue
+        if scenario in ('approve-edit-allow', 'approve-edit-deny'):
+            # The real file-change approval arrives before any write. This
+            # fake edits only a made-up file in its own fixture cwd, after
+            # the app-server protocol explicitly permits it.
+            changes = [{'path':'walk-edit.txt','kind':{'type':'update'},'diff':'@@ -1 +1 @@\n-before\n+after\n'}]
+            item(False, id='walk-edit', type='fileChange', changes=changes)
+            send(dict(id='approval', method='item/fileChange/requestApproval',
+                      params={'threadId':thread_id,'turnId':'turn_fake','itemId':'walk-edit',
+                              'cwd':os.getcwd(),'changes':changes,'summary':'walk-edit.txt'}))
             continue
         notify('item/agentMessage/delta', itemId='answer', delta='Hello ')
         time.sleep(0.4)  # CLI test must observe this delta before the turn can end.
@@ -371,6 +456,17 @@ for line in sys.stdin:
         notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
     elif msg.get('id') == 'approval':
         assert msg['result']['decision'] == APPROVE_DECISION, msg
+        if scenario in ('approve-edit-allow', 'approve-edit-deny'):
+            if scenario == 'approve-edit-allow':
+                with open('walk-edit.txt', 'w') as f:
+                    f.write('after\n')
+                reply = 'Edited the fixture.'
+                item(True, id='walk-edit', type='fileChange', status='completed')
+            else:
+                reply = 'Left the fixture unchanged.'
+            item(True, id='answer', type='agentMessage', text=reply)
+            notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
+            continue
         notify('warning', message='Synthetic warning')
         notify('thread/tokenUsage/updated', tokenUsage={'total':{'inputTokens':12,'outputTokens':4},'last':{'inputTokens':12,'outputTokens':4}})
         notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
@@ -392,10 +488,18 @@ for line in sys.stdin:
                 'planType': 'plus'}}))
     elif method == 'thread/goal/get':
         # A reopened thread asks after its standing goal; this one holds none.
-        assert p == {'threadId':'thread_fake'}, p
+        assert p == {'threadId':thread_id}, p
         send(dict(id=msg['id'], result={'goal': None}))
+    elif method == 'turn/steer' and scenario == 'queue-hold':
+        # Definitive response, not an ambiguous timeout or a second turn.
+        assert p['threadId'] == thread_id and p['expectedTurnId'] == 'turn_fake'
+        text = p['input'][0]['text']
+        assert text in ('First queued words.', 'Second queued words.'), p
+        with open('queue-steers.txt', 'a') as f:
+            f.write(text + '\n')
+        send(dict(id=msg['id'], error={'code':-32603, 'message':'This fixture cannot take another message while it works.'}))
     elif method == 'turn/interrupt':
-        assert p == {'threadId':'thread_fake','turnId':'turn_fake'}
+        assert p == {'threadId':thread_id,'turnId':'turn_fake'}
         send(dict(id=msg['id'],result={}))
         notify('turn/completed', turn={'id':'turn_fake','status':'interrupted'})
     else:

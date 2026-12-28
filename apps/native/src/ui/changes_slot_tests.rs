@@ -106,7 +106,7 @@ fn changes_yields_to_viewer_beside_and_review_but_precedes_activity() {
     rt.update(|s, _| {
         s.beside = Some(crate::beside::BesideState {
             mission_id: "another".into(), title: "Another conversation".into(), owner_name: None,
-            prompt: "Look here too.".into(), reply_lines: vec![],
+            items: vec![ledger::Item::User("Look here too.".into())], ..Default::default()
         });
         s.file_view = Some((reply_actions::FileTarget { path: "readme.txt".into(), start: 1, end: 1 },
             Ok("A file in the viewer".into())));
@@ -243,7 +243,7 @@ fn capture_job163_changes() {
     let tree = std::path::Path::new(&out).with_extension("json");
     let dark = theme == "dark";
     let poll: Option<fn(&mut State, f64, &mut Tx) -> bool> =
-        if loading { None } else { Some(|s, _, _| changes_panel::poll(s)) };
+        if loading { None } else { Some(|s, _, tx| changes_panel::poll(s, tx)) };
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS,
         families: crate::look::FAMILIES,

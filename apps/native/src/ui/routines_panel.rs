@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 use rune::TextStyle;
+use std::path::PathBuf;
 pub(super) struct InputDraft {
     pub key: TextEdit,
     pub label: TextEdit,
@@ -17,6 +18,8 @@ pub(super) struct RunDialogState {
     pub inputs: Vec<locust_core::routine_inputs::RoutineInput>,
     pub values: Vec<TextEdit>,
     pub error: String,
+    /// Identity of the request that owns this particular open dialog.
+    pending: Option<std::sync::Arc<()>>,
 }
 
 pub(super) struct ImportPreviewState {
@@ -33,6 +36,40 @@ pub(super) struct ExportDialogState {
     pub paths: Vec<String>,
 }
 
+#[derive(Clone, PartialEq)]
+struct ShelfScope {
+    root: PathBuf,
+    electron: PathBuf,
+    recent: Vec<locust_core::engine::ConversationRow>,
+}
+impl ShelfScope {
+    fn current(s: &State) -> Option<Self> {
+        let store = s.data.as_ref()?;
+        let recent = locust_core::routine_draft::savable_conversations(&s.recent, locust_core::routine_draft::SAVABLE_SHOWN)
+            .into_iter().cloned().collect();
+        Some(Self { root: store.root().to_owned(), electron: store.electron().to_owned(), recent })
+    }
+}
+pub(super) struct ShelfRead {
+    scope: ShelfScope,
+    revision: u64,
+    read: TeamRoutineRead,
+    savable: Option<Vec<SavableRow>>,
+}
+#[derive(Clone, PartialEq, Eq)]
+enum WriteTarget {
+    Save(u64),
+    Remove(String),
+}
+enum WriteAction {
+    Save(Value, u64),
+    Remove(String),
+}
+pub(super) struct WriteReceipt {
+    scope: ShelfScope,
+    target: WriteTarget,
+    result: Result<ShelfRead, String>,
+}
 pub(super) struct Panel {
     /// Process open time for closed-miss accounting (Electron `appOpenedAt`).
     pub opened_at: chrono::DateTime<chrono::Local>,
@@ -41,6 +78,21 @@ pub(super) struct Panel {
     recovery_busy: std::collections::HashSet<(String, String)>,
     recovery_error: std::collections::HashMap<(String, String), String>,
     pub file: Value,
+    folder_receipt: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>,
+    pub(super) read_revision: u64,
+    pub(super) shelf_job: Latest<ShelfRead>,
+    pub(super) write_job: Latest<WriteReceipt>,
+    write_pending: Option<(ShelfScope, WriteTarget, u64, u64)>,
+    editor_generation: u64,
+    refresh_after_write: bool,
+    #[cfg(test)]
+    write_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    write_read_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    shelf_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    shelf_offer_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub entry: Value,
     pub choose_runner: bool,
     /// The new shelf draft asks with the same Select as RoutineDialog.tsx:394–412.
@@ -69,6 +121,9 @@ pub(super) struct Panel {
     pub io: locust_core::routine_io::RoutineIO,
     pub input_rows: Vec<InputDraft>,
     pub run_dialog: Option<RunDialogState>,
+    pending_input_runs: usize,
+    #[cfg(test)]
+    run_inputs_stand_in: Option<std::sync::Arc<dyn Fn(&str, &Value) -> Result<(), String> + Send + Sync>>,
     pub import_preview: Option<ImportPreviewState>,
     pub export_dialog: Option<ExportDialogState>,
     pub templates_open: bool,
@@ -121,6 +176,7 @@ impl Default for Cadence {
 enum Answer {
     Said(String),
     Refused(String),
+    RunInputs { request: std::sync::Arc<()>, result: Result<(), String> },
     Recovery { key: (String, String), error: Option<String> },
 }
 pub(super) struct Engine {
@@ -141,6 +197,21 @@ impl Default for Panel {
             recovery_busy: Default::default(),
             recovery_error: Default::default(),
             file: Value::Null,
+            folder_receipt: None,
+            read_revision: 0,
+            shelf_job: Latest::default(),
+            write_job: Latest::default().own_workers(),
+            write_pending: None,
+            editor_generation: 0,
+            refresh_after_write: false,
+            #[cfg(test)]
+            write_gate: None,
+            #[cfg(test)]
+            write_read_gate: None,
+            #[cfg(test)]
+            shelf_gate: None,
+            #[cfg(test)]
+            shelf_offer_gate: None,
             entry: Value::Null,
             choose_runner: false,
             new_runner_prompt: false,
@@ -161,6 +232,9 @@ impl Default for Panel {
             io: locust_core::routine_io::RoutineIO::new(),
             input_rows: Vec::new(),
             run_dialog: None,
+            pending_input_runs: 0,
+            #[cfg(test)]
+            run_inputs_stand_in: None,
             import_preview: None,
             export_dialog: None,
             templates_open: false,
@@ -184,6 +258,11 @@ fn limited_field(t: &str, units: usize) -> TextEdit {
     field(t).html_input_max_length(units)
 }
 
+fn step_field(t: &str) -> TextEdit {
+    let mut e = field(t);
+    e.begin_textarea_resize();
+    e
+}
 fn field(t: &str) -> TextEdit {
     let mut e = TextEdit::default();
     e.replace_text(t);
@@ -194,15 +273,38 @@ pub(super) fn reload_file(s: &mut State) {
     reload(s);
 }
 
-fn reload(s: &mut State) {
-    match s
-        .data
-        .as_ref()
-        .ok_or("No native data folder".into())
-        .and_then(crate::routines::list)
-    {
+// Team mounts only the saved routine cards (Screens.tsx:850–895). Its
+// profile worker uses the same file/read and guarded landing, without
+// consulting every offer in the separate Routines shelf.
+pub(super) struct TeamRoutineRead {
+    file: Result<Value, String>,
+    names: Vec<crate::org::RoutineName>,
+    folders: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>,
+}
+pub(super) fn read_for_team(store: &crate::store::Store) -> TeamRoutineRead {
+    TeamRoutineRead { file: crate::routines::list(store), names: crate::org::routine_names(store),
+        // App.tsx:7460: use the complete remembered list, through the existing shelf/profile worker.
+        folders: locust_core::folders::load(store).ok().map(|rows| (store.root().to_owned(), store.electron().to_owned(), rows)) }
+}
+fn land_folder_receipt(s: &mut State, receipt: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>) {
+    // A failed read does not replace the last known labels; another profile cannot borrow them.
+    if let Some((root, electron, rows)) = receipt {
+        if s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron) {
+            s.routines.folder_receipt = Some((root, electron, rows));
+        }
+    }
+}
+pub(super) fn land_team_read(s: &mut State, revision: u64, read: TeamRoutineRead) {
+    if s.routines.read_revision != revision { return; }
+    land_folder_receipt(s, read.folders);
+    land_file(s, read.file, Some(read.names));
+}
+fn land_file(s: &mut State, result: Result<Value, String>, names: Option<Vec<crate::org::RoutineName>>) {
+    s.routines.read_revision = s.routines.read_revision.wrapping_add(1);
+    match result {
         Ok(v) => {
             s.routines.file = v;
+            if let Some(names) = names { s.org.routines = names; }
             if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.still_waiting(s)) {
                 s.routines.armed_discard = None;
             }
@@ -212,11 +314,210 @@ fn reload(s: &mut State) {
         }
         Err(e) => s.routines.error = e,
     }
-    // The sidebar, the header and the Board name routines from the same file: keep them with it.
-    if let Some(store) = &s.data {
-        s.org.routines = crate::org::routine_names(store);
+}
+fn reload(s: &mut State) {
+    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(crate::routines::list);
+    let known = result.is_ok();
+    land_file(s, result, None);
+    s.routines.shelf_job.cancel();
+    if known {
+        // The sidebar, the header and the Board name routines from the same file: keep them with it.
+        if let Some(store) = &s.data {
+            s.org.routines = crate::org::routine_names(store);
+        }
+        offer_savable(s);
     }
-    offer_savable(s);
+}
+
+/// Routine-run updates already arrive through poll. Read the file and the
+/// bounded set of offer ledgers away from the window, without a new timer.
+fn request_shelf_refresh(s: &mut State) {
+    if s.routines.write_pending.is_some() {
+        s.routines.refresh_after_write = true;
+        return;
+    }
+    let Some(scope) = ShelfScope::current(s) else { return; };
+    let store = s.data.as_ref().unwrap().clone();
+    let panel = &mut s.routines;
+    panel.read_revision = panel.read_revision.wrapping_add(1);
+    let revision = panel.read_revision;
+    let read_saved = panel.read_saved;
+    #[cfg(test)]
+    let gate = panel.shelf_gate.clone();
+    #[cfg(test)]
+    let offer_gate = panel.shelf_offer_gate.clone();
+    panel.shelf_job.request(scope, move |scope| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        read_shelf(&store, scope, revision, read_saved, || {
+            #[cfg(test)]
+            if let Some(gate) = offer_gate { gate(); }
+        })
+    });
+}
+
+fn read_shelf(store: &crate::store::Store, scope: ShelfScope, revision: u64,
+    read_saved: fn(&str) -> Option<locust_core::routine_draft::Saved>,
+    before_offers: impl FnOnce(),
+) -> ShelfRead {
+    let read = read_for_team(store);
+    let savable = read.file.as_ref().ok().map(|file| {
+        if file["routines"].as_array().is_some_and(Vec::is_empty) {
+            before_offers();
+            scope.recent.iter().map(|row| SavableRow { row: row.clone(), saved: read_saved(&row.id) }).collect()
+        } else { Vec::new() }
+    });
+    ShelfRead { scope, revision, read, savable }
+}
+
+fn land_shelf_refresh(s: &mut State) -> bool {
+    let Some(answer) = s.routines.shelf_job.take() else { return false; };
+    land_shelf_answer(s, answer)
+}
+fn land_shelf_answer(s: &mut State, answer: ShelfRead) -> bool {
+    let Some(scope) = ShelfScope::current(s) else { return false; };
+    // A newer explicit edit/read or a changed store owns the page now.
+    if answer.revision != s.routines.read_revision || scope.root != answer.scope.root || scope.electron != answer.scope.electron {
+        return false;
+    }
+    if scope.recent != answer.scope.recent && answer.read.file.as_ref().is_ok_and(|file| file["routines"].as_array().is_some_and(Vec::is_empty)) {
+        request_shelf_refresh(s);
+        return false;
+    }
+    // A shelf read has no authority over an open editor's own Save answer.
+    let editor_error = (!s.routines.fields.is_empty()).then(|| s.routines.error.clone());
+    land_folder_receipt(s, answer.read.folders);
+    land_file(s, answer.read.file, Some(answer.read.names));
+    if let Some(error) = editor_error { s.routines.error = error; }
+    if let Some(savable) = answer.savable { s.routines.savable = savable; }
+    true
+}
+
+/// App.tsx:6973–7000 and 7125–7131 send a write to the host; the
+/// previous cards remain drawn until its response and reload. No new timer
+/// or cancellation of an admitted mutation. The receipt identifies its own
+/// editor and Store, independently of anything opened while it was held.
+fn request_write(s: &mut State, action: WriteAction) {
+    if s.routines.write_pending.is_some() { return; }
+    let Some(scope) = ShelfScope::current(s) else {
+        s.routines.error = "No native data folder".into();
+        return;
+    };
+    let store = s.data.as_ref().unwrap().clone();
+    let target = match &action {
+        WriteAction::Save(_, opening) => WriteTarget::Save(*opening),
+        WriteAction::Remove(id) => WriteTarget::Remove(id.clone()),
+    };
+    let hooks = engine(s).and_then(|engine| (engine.host.store().root() == store.root()).then(|| engine.host.hooks().clone()));
+    let panel = &mut s.routines;
+    panel.error.clear();
+    panel.write_pending = Some((scope.clone(), target.clone(), s.page_visit, panel.editor_generation));
+    panel.refresh_after_write = false;
+    panel.shelf_job.cancel();
+    panel.read_revision = panel.read_revision.wrapping_add(1);
+    let revision = panel.read_revision;
+    let read_saved = panel.read_saved;
+    #[cfg(test)]
+    let gate = panel.write_gate.clone();
+    #[cfg(test)]
+    let read_gate = panel.write_read_gate.clone();
+    panel.write_job.request((scope, action), move |(scope, action)| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            match action {
+                WriteAction::Save(entry, _) => crate::routines::save(&store, entry),
+                WriteAction::Remove(id) => crate::routines::remove(&store, &id),
+            }
+        })).unwrap_or_else(|_| Err("That routine change could not be confirmed. Check the list before trying again.".into()));
+        // The same worker reads the shelf after the write. An unreadable
+        // reload is unknown even if the write itself was acknowledged.
+        let result = result.map(|()| {
+            // Same post-write hook sync as before, addressed to the store
+            // that was actually changed, even if its editor was dismissed.
+            // The write is already acknowledged. Faults in hook sync or
+            // follow-up reads must not turn it into a repeatable Save.
+            if let Some(hooks) = hooks {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.sync_or_note(store.root())));
+            }
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                if let Some(gate) = read_gate { gate(); }
+                read_shelf(&store, scope.clone(), revision, read_saved, || {})
+            })).unwrap_or_else(|_| ShelfRead {
+                scope: scope.clone(), revision,
+                read: TeamRoutineRead { file: Err("The routine list could not be read.".into()), names: Vec::new(), folders: None },
+                savable: None,
+            })
+        });
+        WriteReceipt { scope, target, result }
+    });
+}
+
+fn land_write(s: &mut State) -> bool {
+    let pending_now = s.routines.write_job.is_pending();
+    let receipt = s.routines.write_job.take();
+    if receipt.is_none() && pending_now { return false; }
+    let Some((origin, target, visit, generation)) = s.routines.write_pending.take() else { return false; };
+    let refresh_after_write = std::mem::take(&mut s.routines.refresh_after_write);
+    let Some(scope) = ShelfScope::current(s) else { return true; };
+    if scope.root != origin.root || scope.electron != origin.electron {
+        // A deferred request for the replacement profile belongs to it.
+        if refresh_after_write { request_shelf_refresh(s); }
+        return true;
+    }
+    let same_visit = s.page_visit == visit;
+    let same_editor = matches!(&target, WriteTarget::Save(opening) if *opening == s.routines.editor_generation)
+        && same_visit && !s.routines.fields.is_empty();
+    let may_say = same_editor || (matches!(&target, WriteTarget::Remove(_))
+        && same_visit && s.routines.fields.is_empty() && s.routines.editor_generation == generation);
+    let Some(receipt) = receipt else {
+        // The worker could not confirm its write: do not repeat it and do
+        // not write a refusal into a replacement editor or another page.
+        if may_say {
+            s.routines.error = "That routine change could not be confirmed. Check the list before trying again.".into();
+        }
+        request_shelf_refresh(s);
+        return true;
+    };
+    if receipt.target != target || origin.root != receipt.scope.root || origin.electron != receipt.scope.electron {
+        return true;
+    }
+    match receipt.result {
+        Ok(read) => {
+            if same_editor {
+                close_editor(s);
+                s.routines.hook_state = None;
+            }
+            if may_say { s.routines.error.clear(); }
+            // Apply the latest known shelf irrespective of the editor that
+            // initiated the write. An old visit cannot supply its error.
+            let editor_error = (!may_say).then(|| s.routines.error.clone());
+            let landed = land_shelf_answer(s, read);
+            if refresh_after_write || (!landed && !s.routines.shelf_job.is_pending()) { request_shelf_refresh(s); }
+            if let Some(error) = editor_error { s.routines.error = error; }
+        }
+        Err(why) => {
+            if may_say { s.routines.error = why; }
+            request_shelf_refresh(s);
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+fn wait_for_write_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.routines.write_pending.is_some() {
+        land_write(s);
+        assert!(std::time::Instant::now() < deadline, "routine write did not answer");
+        std::thread::yield_now();
+    }
+    while s.routines.shelf_job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "routine reload did not answer");
+        std::thread::yield_now();
+    }
+    land_shelf_refresh(s);
 }
 
 /// The finished conversations an empty shelf offers (savableConversations.ts), each read back for its turns and
@@ -237,6 +538,11 @@ pub(super) fn open(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Routines);
     let _ = engine(s);
     reload(s);
+    // The shelf's existing synchronous admission supplies immediate cards. For the
+    // remembered-folder labels use its guarded reader; an empty shelf needs none.
+    if s.routines.file["routines"].as_array().is_some_and(|rows| rows.iter().any(|row| row["workspaceId"].is_string())) {
+        request_shelf_refresh(s);
+    }
     // The note under the list says whether Locust starts at login, so read it as Settings does.
     #[cfg(not(test))]
     crate::settings_panel::read_login_item(s);
@@ -279,6 +585,21 @@ pub(super) fn save_conversation(s: &mut State, tip: &str) {
     save_saved(s, saved, &teammate);
 }
 
+/// The route a teammate last worked on, as the editor shows it; None before their first conversation.
+fn own_route(t: &locust_core::engine::Teammate) -> Option<Value> {
+    t.runtime.as_ref().map(|rt| json!({"runtime": rt, "model": t.model.clone().unwrap_or_else(|| "account-default".into()), "mode": t.runs_in}))
+}
+
+/// The route the box shows: the selected teammate's, else the account default on Codex, in the box's mode.
+fn box_route(s: &State) -> Value {
+    let shown = s.teammates.get(s.selected);
+    json!({
+        "runtime": shown.and_then(|t| t.runtime.clone()).unwrap_or_else(|| "codex".into()),
+        "model": shown.and_then(|t| t.model.clone()).unwrap_or_else(|| "account-default".into()),
+        "mode": s.composer_mode.clone().or_else(|| shown.map(|t| t.runs_in.clone())).unwrap_or_else(|| "ask".into()),
+    })
+}
+
 fn save_saved(s: &mut State, saved: locust_core::routine_draft::Saved, row_teammate: &str) {
     let Some(draft) = saved.draft else { return };
     // The conversation's owner, walked back (conversationOwnerOf): a follow-up typed after it was assigned records no
@@ -287,7 +608,9 @@ fn save_saved(s: &mut State, saved: locust_core::routine_draft::Saved, row_teamm
     let owner = saved.chain.iter().find_map(|m| s.mission_owners.get(m).filter(|id| known(id)).cloned())
         .or_else(|| s.teammates.iter().find(|t| t.name == row_teammate).map(|t| t.id.clone()))
         .unwrap_or_default();
-    edit(s, json!({"name": draft.name, "steps": draft.steps, "teammateId": owner, "learnedFrom": draft.learned_from}));
+    // The teammate's own route, else the one this conversation ran on, mode and all: never a guess (App.tsx:6886-6925).
+    let route = s.teammates.iter().find(|t| t.id == owner).and_then(own_route).or(saved.route);
+    edit(s, json!({"name": draft.name, "steps": draft.steps, "teammateId": owner, "learnedFrom": draft.learned_from, "route": route}));
     s.routines.truncated = draft.truncated;
 }
 
@@ -329,12 +652,13 @@ pub(super) fn login_note_on(s: &State, p: &Palette, platform: &str) -> El {
 }
 
 fn edit(s: &mut State, r: Value) {
+    s.routines.editor_generation = s.routines.editor_generation.wrapping_add(1);
     s.routines.truncated = false;
     s.routines.new_runner_prompt = false;
     s.routines.choose_runner = r["teammateId"].as_str().is_none_or(str::is_empty);
     s.routines.steps = r["steps"]
         .as_array()
-        .map(|ss| ss.iter().map(|s| field(s.as_str().unwrap_or(""))).collect())
+        .map(|ss| ss.iter().map(|s| step_field(s.as_str().unwrap_or(""))).collect())
         .unwrap_or_default();
     s.routines.schedule = r["schedule"].clone();
     let parameter = r["schedule"]["at"]
@@ -365,6 +689,12 @@ fn edit(s: &mut State, r: Value) {
     s.routines.check_command = s.data.as_ref().and_then(|store| locust_core::edit_check::check_command_for(store, workspace.as_deref()));
     s.routines.opened_as_chain = r["handOffs"].as_array().is_some_and(|h| h.iter().any(|e| e["check"] == true));
     s.routines.entry = r.clone();
+    // The direct Save as routine/Team editor path need not have opened Routines.
+    // Obtain the remembered labels through the same guarded worker, not a draw-time read.
+    if !s.routines.shelf_job.is_pending()
+        && !s.routines.folder_receipt.as_ref().is_some_and(|(root, electron, _)| s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron)) {
+        request_shelf_refresh(s);
+    }
     s.routines.hook_state = None;
     s.routines.hook_copied = false;
     s.routines.hook_busy = false;
@@ -393,15 +723,6 @@ fn read_hook(s: &mut State, id: &str, replace: bool) {
     });
 }
 
-fn sync_hooks_async(s: &mut State) {
-    let Some(engine) = engine(s) else { return };
-    let hooks = engine.host.hooks().clone();
-    // index.ts's `syncHooks`: a sync that fails is written to locust-errors.log in Electron's words.
-    let log_root = engine.host.store().root().to_path_buf();
-    std::thread::spawn(move || {
-        hooks.sync_or_note(&log_root);
-    });
-}
 fn result(s: &mut State, r: Result<(), String>) {
     match r {
         Ok(()) => {
@@ -467,19 +788,17 @@ fn shown_mode(s: &State) -> Option<&'static str> {
 /// Shown only when the routine's mode is known, as RoutineDialog shows it only with a `modeName`.
 fn may_do_view(s: &State, p: &Palette) -> Option<El> {
     let reads_only = s.routines.reads_only?;
-    let mut choice = row().gap(6.0).key("routine-may").child(text("What a run may do").font(type_::LABEL).color(p.secondary));
+    let l = crate::window_glass::dialog_look(s, p.dark);
+    let mut choice = Vec::new();
     for (only, label, key) in [(true, "Only read", "routine-may-read"), (false, "Change files", "routine-may-change")] {
         let chosen = reads_only == only;
-        choice = choice.child(
-            button(label, p)
-                .key(key)
-                .role("radio")
-                .label(format!("{label}{}", if chosen { ", chosen" } else { "" }))
-                .fill(if chosen { p.selected } else { p.raised })
-                .on_press(move |s: &mut State| s.routines.reads_only = Some(only)),
-        );
+        choice.push(segment(&l, key, label, chosen)
+            .on_press(move |s: &mut State| s.routines.reads_only = Some(only)));
     }
-    Some(col().gap(6.0).child(choice).child(text(change_words(s)).key("routine-may-note").font(type_::LABEL).color(p.muted).wrap()))
+    Some(col().gap(8.0).key("routine-may")
+        .child(field_label(&l, "What a run may do"))
+        .child(segments(&l, "routine-may-track", "What a run may do", choice))
+        .child(form_note(&l, change_words(s)).key("routine-may-note")))
 }
 
 /// The mode a save writes, only when the choice moved (App.tsx): Only read is Ask, Change files is Accept edits.
@@ -502,20 +821,40 @@ fn change_words(s: &State) -> &'static str {
 }
 
 /// The folders Locust knows: the one it has open and each teammate's own, as their paths are on disk.
-fn known_folders(s: &State) -> Vec<std::path::PathBuf> {
-    let mut known: Vec<std::path::PathBuf> = locust_core::native::open_folder().into_iter().collect();
-    known.extend(s.teammates.iter().filter_map(|t| t.folder.as_deref()).map(std::path::PathBuf::from));
-    known.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect()
+fn known_folders(s: &State) -> Vec<locust_core::folders::KnownFolder> {
+    use locust_core::folders::{KnownFolder, folder_labels, folder_name};
+    let mut rows = s.routines.folder_receipt.as_ref()
+        .filter(|(root, electron, _)| s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron))
+        .map(|(_, _, rows)| rows.clone()).unwrap_or_default();
+    // Preserve the original current/team fallback before a first profile read (also used by synthetic screens).
+    let paths = locust_core::native::open_folder().into_iter()
+        .chain(s.teammates.iter().filter_map(|t| t.folder.as_deref()).map(PathBuf::from));
+    for path in paths {
+        let path = path.canonicalize().unwrap_or(path);
+        let id = locust_core::people::workspace_id(&path);
+        let path = path.to_string_lossy().into_owned();
+        if !rows.iter().any(|row| row.id == id || row.path == path) {
+            rows.push(KnownFolder { id, name: folder_name(&path), path, previous_path: None, remote: None, last_used_at: None });
+        }
+    }
+    folder_labels(&rows)
+}
+
+/// Only the label changes: a routine still carries its recorded workspace ID, never the decorated name.
+fn routine_folder_label(routine: &Value, known: &[locust_core::folders::KnownFolder]) -> Option<(String, String)> {
+    let id = routine["workspaceId"].as_str()?;
+    known.iter().find(|folder| folder.id == id).map(|folder| (folder.name.clone(), folder.path.clone()))
 }
 
 /// The folder a schedule runs this routine in (0.512): its own, or, for one not saved yet, the folder open now.
 fn editor_folder(s: &State) -> Option<(String, String)> {
     let known = known_folders(s);
-    crate::routines::routine_folder(&s.routines.entry, &known).or_else(|| {
-        s.routines.entry["workspaceId"].is_null().then(|| locust_core::native::open_folder()).flatten().map(|p| {
-            let whole = p.to_string_lossy().into_owned();
-            (p.file_name().map_or_else(|| whole.clone(), |n| n.to_string_lossy().into_owned()), whole)
-        })
+    routine_folder_label(&s.routines.entry, &known).or_else(|| {
+        if !s.routines.entry["workspaceId"].is_null() { return None; }
+        let path = locust_core::native::open_folder()?;
+        let path = path.canonicalize().unwrap_or(path);
+        let whole = path.to_string_lossy().into_owned();
+        known.iter().find(|row| row.path == whole).map(|row| (row.name.clone(), row.path.clone()))
     })
 }
 
@@ -543,10 +882,13 @@ fn editor_title(entry: &Value) -> &'static str {
 fn open_new_routine(s: &mut State) {
     s.settings_panel.select.close(NEW_RUNNER);
     let owner = s.teammates.get(s.selected)
-        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]))
-        .map(|mate| mate.id.clone());
+        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]));
     let ask = owner.is_none();
-    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": []}));
+    // Their own route, or what the box shows before their first conversation, so "What a run may do" has a mode to
+    // start from.
+    let route = owner.map(|mate| own_route(mate).unwrap_or_else(|| box_route(s)));
+    let owner = owner.map(|mate| mate.id.clone());
+    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": [], "route": route}));
     s.routines.new_runner_prompt = ask;
 }
 
@@ -660,10 +1002,10 @@ fn runner_choice(s: &State, p: &Palette) -> El {
         line.push('.');
         let l = crate::look::controls::Look::of(p);
         return row().gap(l.t.px("space-2")).center_y()
-            .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name,
-                s.looks.get(&teammate.id), 22.0, s.settings_panel.settings.terminal_faces, &l)
+            .child(crate::look::faces::worn_face(s, "routine-runner", &teammate.id, &teammate.name,
+                s.looks.get(&teammate.id), 22.0, &l)
                 .key("routine-runner-face"))
-            .child(text(line).key("routine-runs-it").font(type_::LABEL).color(p.secondary).wrap().shrink());
+            .child(form_note(&crate::window_glass::dialog_look(s, p.dark), line).key("routine-runs-it").shrink());
     }
     let mut choice = col().gap(6.0)
         .child(text("Who runs it").font(type_::LABEL).color(p.secondary))
@@ -703,6 +1045,7 @@ impl RoutineDialogKind {
 }
 
 fn close_editor(s: &mut State) {
+    s.routines.editor_generation = s.routines.editor_generation.wrapping_add(1);
     s.routines.fields.clear();
     s.settings_panel.select.close(NEW_RUNNER);
 }
@@ -782,87 +1125,110 @@ fn dialog_line_input(l: &crate::look::controls::Look, input: El) -> El {
         .fill(l.c("bg-raised")).color(l.c("text-primary"))
 }
 
+// RoutineDialog.tsx and RoutineInputs.tsx use the same form vocabulary as the
+// other dialogs (shell.css:10815–10844,10883–10887,11248–11260).
+fn field_label(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
+    text(words.into()).font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary"))
+}
+fn form_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
+    text(words.into()).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap()
+}
+fn form_area(l: &crate::look::controls::Look, edit: &TextEdit, lines: f32) -> El {
+    text_input(edit, l.ty.control.lh(18.0)).w_full().min_h(lines * 18.0 + 16.0).px(11.0).py(7.0)
+        .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
+        .fill(l.c("bg-raised")).color(l.c("text-primary"))
+}
+fn segment(l: &crate::look::controls::Look, key: &str, words: &str, checked: bool) -> El {
+    crate::settings_panel::components::segmented_choice(l, key, words, checked)
+        .label(format!("{words}{}", if checked { ", chosen" } else { "" }))
+}
+fn segments(l: &crate::look::controls::Look, key: &str, label: &str, choices: impl IntoIterator<Item=El>) -> El {
+    crate::settings_panel::components::segmented(l, key, label, choices)
+        .self_start().max_w_frac(1.0).flex_wrap()
+}
+fn form_checkbox(l: &crate::look::controls::Look, key: &str, words: &str, checked: bool) -> El {
+    crate::look::controls::form_checkbox(l, key, words, checked,
+        text(words.to_owned()).font(type_::BODY).color(l.c("text-secondary")).wrap())
+}
 fn editor_view(s: &State, p: &Palette) -> El {
     let panel = &s.routines;
     let l = crate::window_glass::dialog_look(s, p.dark);
     let refusal = save_refusal(s);
     let mut editor = col().w_full().gap(18.0);
-    if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty() && !(panel.new_runner_prompt && *why == "Choose which teammate runs this routine.")) {
-        editor = editor.child(text(reason.clone()).key("routine-save-refusal").font(type_::LABEL).color(p.secondary).wrap());
-    }
-    if let Some(may) = may_do_view(s, p) {
-        editor = editor.child(may);
-    }
-    if edited_while_running(&panel.entry) {
-        editor = editor.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
-    }
     // RoutineDialog.tsx:237–249; .lc-dialog__fields, .lc-fieldlabel and .lc-input.
-    editor = editor.child(col().w_full().gap(l.t.px("space-4"))
+    editor = editor.child(col().key("routine-editor-name-field").w_full().gap(l.t.px("space-4"))
         .child(text("Name").font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary")))
         .child(dialog_line_input(&l, text_input(&panel.fields[0], l.ty.control))
             .key("routine-editor-name").label("Name").placeholder("Nightly tidy", l.c("text-muted"))
             .on_edit(|s: &mut State| &mut s.routines.fields[0])));
 
-    editor = editor.child(runner_choice(s, p));
-    if s.teammates.len() > 1 {
-        editor = editor.child(text("Each step can go to another teammate; a checker must approve for the run to count as done.").font(type_::LABEL).color(p.secondary).wrap());
+    // RoutineDialog.tsx:253–424. Name, existing owner's route, permission
+    // choices and running note, then the new-owner picker when needed.
+    if !panel.new_runner_prompt && !panel.choose_runner {
+        editor = editor.child(runner_choice(s, p));
+    }
+    if let Some(may) = may_do_view(s, p) {
+        editor = editor.child(may);
+    }
+    editor = editor.child(where_and_goal(s, p));
+    if edited_while_running(&panel.entry) {
+        editor = editor.child(form_note(&l, RUNNING_NOTE).key("routine-running-note"));
+    }
+    if panel.new_runner_prompt || panel.choose_runner {
+        editor = editor.child(runner_choice(s, p));
     }
     let max_steps = locust_core::routine_draft::MAX_ROUTINE_STEPS;
-    editor = editor.child(text(format!("Steps {} of {max_steps}", panel.steps.len()))
-        .key("routine-step-count").font(type_::LABEL).color(p.secondary));
+    let count = format!("Steps {} of {max_steps}", panel.steps.len());
+    let title = field_label(&l, count.clone()).key("routine-step-count")
+        .spans(vec![rune::Span::new("Steps ".len(), count.len()).color(l.c("text-muted"))]);
+    let mut steps = col().key("routine-steps").w_full().gap(8.0).child(title);
+    // RoutineDialog.tsx:454–540; shell.css:17201–17271. The number, field
+    // and Remove share one row; its lower lines start under the text field.
     for (i, step) in panel.steps.iter().enumerate() {
-        editor = editor
-            .child(
-                text(format!("Step {}", i + 1))
-                    .font(type_::LABEL)
-                    .color(p.secondary),
-            )
-            .child(
-                text_input(step, type_::BODY)
-                    .key(format!("routine-step-{i}"))
-                    .label(format!("Step {}", i + 1))
-                    .w_full()
-                    .padding(8.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    .on_edit(move |s: &mut State| &mut s.routines.steps[i]),
-            );
-        editor = editor.child(step_choices(s, i, p));
-        // RoutineDialog.tsx:467–478 deletes the step, its hand-off and its template role together.
+        let number_width = 1.4 * type_::BODY_INHERITED.size;
+        let label = format!("Step {}", i + 1);
+        let warning = locust_core::hand_off::step_too_long_notice(&step.text);
+        let area = form_area(&l, step, 2.0).min_h(3.2 * type_::BODY_INHERITED.size)
+            .key(format!("routine-step-{i}")).label(label).invalid(warning.is_some())
+            .on_edit(move |s: &mut State| &mut s.routines.steps[i]);
+        let area = rune::resize_textarea_vertical(area, step, rune::VerticalTextarea {
+            initial_height: 52.0, min_height: 3.2 * type_::BODY_INHERITED.size,
+            handle_key: format!("routine-step-resize-{i}"),
+        }, move |s: &mut State| s.routines.steps.get_mut(i));
+        let mut field = col().grow(1.0).min_w(0.0).gap(8.0).child(area)
+            .child(step_choices(s, i, p));
+        if let Some(warning) = warning {
+            field = field.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
+                .font(type_::BODY.lh(type_::BODY.size * 1.4)).color(p.amber).wrap());
+        }
         let held = step.text.clone();
-        editor = editor.child(ghost("Remove", p).key(format!("routine-step-remove-{i}"))
-            .label(format!("Remove step {}", i + 1)).on_press(move |s: &mut State| {
+        let remove = crate::look::controls::ghost_button(&l, "Remove").px(0.5 * type_::BODY_INHERITED.size)
+            .key(format!("routine-step-remove-{i}")).label(format!("Remove step {}", i + 1))
+            .on_press(move |s: &mut State| {
                 if s.routines.fields.is_empty() || s.routines.steps.get(i).is_none_or(|step| step.text != held) { return; }
                 s.routines.steps.remove(i);
                 for key in ["handOffs", "stepRoles"] {
                     if let Some(rows) = s.routines.entry[key].as_array_mut() && i < rows.len() { rows.remove(i); }
                 }
-            }));
-        if let Some(warning) = locust_core::hand_off::step_too_long_notice(&step.text) {
-            editor = editor.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
-                .font(type_::LABEL).color(p.amber).wrap());
-        }
+            });
+        steps = steps.child(row().key(format!("routine-step-row-{i}")).w_full().items_start()
+            .gap(0.5 * type_::BODY_INHERITED.size)
+            .child(text((i + 1).to_string()).key(format!("routine-step-number-{i}")).font(type_::BODY.mono())
+                .color(l.c("text-muted")).w(number_width).pt(0.55 * type_::BODY_INHERITED.size).align(rune::Align::End))
+            .child(field).child(remove));
     }
     let mut add_step = ghost("Add a step", p).key("routine-step-add");
     if panel.steps.len() >= max_steps {
         add_step = add_step.disabled(true).focusable(false).help(format!("A routine holds {max_steps} steps at most"));
     } else {
         add_step = add_step.on_press(move |s: &mut State| {
-            if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(field("")); }
+            if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(step_field("")); }
         });
     }
-    editor = editor.child(add_step);
-    editor = editor.child(inputs_editor(s, p));
-    if panel.truncated {
-        editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
-            .key("routine-truncated").font(type_::LABEL).color(p.secondary).wrap());
-    }
-    editor = editor.child(where_and_goal(s, p));
-    editor = editor.child(
-        text("Runs on its own")
-            .font(type_::LABEL)
-            .color(p.secondary),
-    );
+    editor = editor.child(steps.child(add_step));
+    let mut schedule = col().key("routine-schedule").w_full().gap(8.0)
+        .child(field_label(&l, "Runs on its own"));
+    let mut kinds = Vec::new();
     for (kind, label) in [
         ("off", "When I press Run"),
         ("every", "Every few hours"),
@@ -874,7 +1240,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
     ] {
         let selected =
             panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-        editor=editor.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
+        kinds.push(segment(&l, &format!("routine-schedule-kind-{kind}"), label, selected).label(label)
+            .on_press(move|s:&mut State|{
             if s.routines.schedule["kind"]==kind {return;}
             s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
             let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
@@ -885,9 +1252,10 @@ fn editor_view(s: &State, p: &Palette) -> El {
             }
         }));
     }
+    schedule = schedule.child(segments(&l, "routine-schedule-track", "Runs on its own", kinds));
     let kind = panel.schedule["kind"].as_str().unwrap_or("");
     if kind == "hook" {
-        editor = editor.child(hook_link_view(s, p));
+        schedule = schedule.child(hook_link_view(s, p));
     }
     if ["every", "daily", "weekly", "once", "files"].contains(&kind) {
         let label = if kind == "every" {
@@ -899,17 +1267,14 @@ fn editor_view(s: &State, p: &Palette) -> El {
         } else {
             "Time of day"
         };
-        editor = editor
-            .child(text(label).font(type_::LABEL).color(p.secondary))
-            .child(
-                text_input(&panel.fields[1], type_::BODY)
-                    .label(label)
-                    .w_full()
-                    .padding(8.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.routines.fields[1]),
-            );
+        schedule = schedule
+            .child(row().gap(2.0).center_y().flex_wrap()
+                .child(text(match kind { "every" => "every", "files" => "in the folder", "once" => "on", _ => "at" })
+                    .font(type_::BODY.mono()).color(l.c("text-muted")))
+                .child(dialog_line_input(&l, text_input(&panel.fields[1], l.ty.control))
+                    .w(if kind == "files" || kind == "once" { 220.0 } else { 112.0 })
+                    .key(format!("routine-schedule-value-{kind}")).label(label)
+                    .on_edit(|s: &mut State| &mut s.routines.fields[1])));
     }
     if kind == "files" {
         // SAID FROM THE MODE IT HAS (0.530): a file routine's line once promised it changed nothing under a line
@@ -921,10 +1286,10 @@ fn editor_view(s: &State, p: &Palette) -> El {
         } else {
             "It may change files, and what it changes lands in the folder straight away."
         };
-        editor = editor.child(
+        schedule = schedule.child(
             text(format!("A file that lands there starts a run once it stops changing, up to six an hour, and the run is told its name. What is there already starts nothing. {follows}"))
                 .key("routine-files-note")
-                .font(type_::LABEL)
+                .font(type_::BODY.lh(type_::BODY.size * 1.5))
                 .color(p.muted)
                 .wrap(),
         );
@@ -933,18 +1298,18 @@ fn editor_view(s: &State, p: &Palette) -> El {
         let who = s.teammates.iter().find(|t| panel.entry["teammateId"] == t.id.as_str()).map_or("the teammate", |t| t.name.as_str());
         let mut note = row().gap(0.0).flex_wrap().key("routine-schedule-note").child(
             text(format!("Only while Locust is open, and only when {who} is free. A run missed while Locust was closed happens once, the next time it is open."))
-                .font(type_::LABEL)
+                .font(type_::BODY.lh(type_::BODY.size * 1.5))
                 .color(p.muted)
-                .wrap(),
+                .wrap().shrink().max_w_frac(1.0),
         );
         // Where it runs (0.512), the whole path on hover.
         if let Some((name, path)) = editor_folder(s) {
-            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::LABEL).color(p.muted).wrap());
+            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(p.muted).wrap().shrink().max_w_frac(1.0));
         }
-        editor = editor.child(note);
+        schedule = schedule.child(note);
     }
     if kind == "weekly" {
-        let mut days = row().gap(6.0);
+        let mut days = Vec::new();
         for (day, label) in [
             (1, "Mon"),
             (2, "Tue"),
@@ -957,9 +1322,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
             let selected = panel.schedule["days"]
                 .as_array()
                 .is_some_and(|ds| ds.contains(&json!(day)));
-            days = days.child(
-                button(label, p)
-                    .fill(if selected { p.selected } else { p.raised })
+            days.push(
+                segment(&l, &format!("routine-schedule-day-{day}"), label, selected).role("button").label(label)
                     .on_press(move |s: &mut State| {
                         let mut ds = s.routines.schedule["days"]
                             .as_array()
@@ -975,19 +1339,42 @@ fn editor_view(s: &State, p: &Palette) -> El {
                     }),
             );
         }
-        editor = editor.child(days);
+        schedule = schedule.child(segments(&l, "routine-schedule-days", "Days it runs", days).role("group"));
     }
     // RoutineDialog.tsx:750: a write refusal is part of the dialog,
     // not a shelf notice buried behind its scrim.
+    editor = editor.child(schedule);
+    editor = editor.child(inputs_editor(s, p));
+    if panel.truncated {
+        editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
+            .key("routine-truncated").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
+    }
+    let mut note = "Each step runs only after the one before it finishes. A step that fails ends the routine there.".to_owned();
+    if panel.steps.len() > 1 {
+        note.push_str(" A step set to wait for your OK starts when you go ahead on the routine’s card, and your phone and chat apps are told.");
+    }
+    if s.teammates.len() > 1 || (panel.opened_as_chain && !s.teammates.is_empty()) {
+        note.push_str(" A step handed to another teammate is given the answer of the step before it; a checker must approve for the run to count as done.");
+    }
+    editor = editor.child(form_note(&l, note).key("routine-steps-note"));
+    if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty() && !(panel.new_runner_prompt && *why == "Choose which teammate runs this routine.")) {
+        editor = editor.child(form_note(&l, reason.clone()).key("routine-save-refusal"));
+    }
     if !panel.error.is_empty() {
         editor = editor.child(text(panel.error.clone()).key("routine-editor-error")
             .font(type_::BODY).color(l.c("red-text")).wrap());
     }
     let save_words = if editor_title(&panel.entry) == "Edit routine" { "Save changes" } else { "Save routine" };
-    let mut save_button = routine_primary(&l, save_words, refusal.is_some())
-        .key("routine-save").disabled(refusal.is_some());
-    if refusal.is_none() {
-        save_button = save_button.on_press(|s: &mut State| {
+    let saving = s.routines.write_pending.is_some();
+    let disabled = refusal.is_some() || saving;
+    let mut save_button = routine_primary(&l, save_words, disabled)
+        .key("routine-save").disabled(disabled);
+    if saving { save_button = save_button.help("Saving routine").description("Saving routine"); }
+    if !disabled {
+        let opening = panel.editor_generation;
+        let visit = s.page_visit;
+        save_button = save_button.on_press(move |s: &mut State| {
+                if s.routines.write_pending.is_some() || s.page_visit != visit || s.routines.editor_generation != opening || s.routines.fields.is_empty() { return; }
                 if let Some(reason) = save_refusal(s) { s.routines.error = reason; return; }
                 let mut entry = s.routines.entry.clone();
                 entry["name"] = json!(s.routines.fields[0].text);
@@ -1011,6 +1398,14 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
                 if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
                     entry["mode"] = json!(mode);
+                }
+                // A new routine takes the route of the teammate just named: what the editor opened on is only for one who
+                // has none yet (App.tsx:6955 `named ?? dialog.route`).
+                if entry["routineId"].as_str().is_none_or(str::is_empty)
+                    && s.teammates.iter().any(|t| entry["teammateId"] == t.id.as_str() && t.runtime.is_some())
+                    && let Some(new) = entry.as_object_mut()
+                {
+                    new.remove("route");
                 }
                 // Who takes each step, lined up with the steps as they now are.
                 let count = entry["steps"].as_array().map_or(0, Vec::len);
@@ -1036,18 +1431,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
                         obj.insert("inputs".into(), Value::Array(inputs_val));
                     }
                 }
-                let r = s
-                    .data
-                    .as_ref()
-                    .ok_or("No native data folder".into())
-                    .and_then(|store| crate::routines::save(store, entry));
-                let ok = r.is_ok();
-                result(s, r);
-                if ok {
-                    s.routines.fields.clear();
-                    s.routines.hook_state = None;
-                    sync_hooks_async(s);
-                }
+                request_write(s, WriteAction::Save(entry, opening));
             });
     }
     let title = editor_title(&panel.entry);
@@ -1132,9 +1516,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !rs.is_empty() {
             tail = tail.child(list);
         }
-        // The note is a direct child of the screen in Electron, unlike the card with its
-        // space-7 side margins (AutomationsScreen.tsx:481–490, shell.css:11605–11612,17474–17478).
-        body = body.child(tail.child(login_note(s, p).mx(-shelf_inset)));
+        // Electron's screen note has no side margin (shell.css:11605–11612),
+        // unlike the list (17474–17478). Job232 seats it on the same inset
+        // instead of against the sidebar; the vertical gap is unchanged.
+        body = body.child(tail.child(login_note(s, p)));
     }
     col()
         .key("routines-shelf")
@@ -1181,6 +1566,7 @@ fn disarm_remove(s: &mut State, id: &str) -> bool {
 /// The Remove an ArmedButton is (ArmedButton.tsx:58-67): the first press arms it, and only a second press a settle
 /// later removes. Nothing is removed while the routine waits for review.
 pub(super) fn press_remove(s: &mut State, id: &str) {
+    if s.routines.write_pending.is_some() { return; }
     if !can_remove(s, id) {
         disarm_remove(s, id);
         return;
@@ -1191,12 +1577,7 @@ pub(super) fn press_remove(s: &mut State, id: &str) {
                 return;
             }
             s.routines.armed_remove = None;
-            let r = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| crate::routines::remove(store, id));
-            let ok = r.is_ok();
-            result(s, r);
-            if ok {
-                sync_hooks_async(s);
-            }
+            request_write(s, WriteAction::Remove(id.to_owned()));
         }
         _ => s.routines.armed_remove = Some((id.to_owned(), std::time::Instant::now())),
     }
@@ -1224,7 +1605,7 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
 /// shell.css:17502-17605): one line -- the teammate's face, the name over its meta, the schedule chip, Run, then Export,
 /// Pause, Edit and Remove -- with its recovery and kept-changes cards across the row under it.
-fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
+fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder], last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
     let panel = &s.routines;
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let name = r["name"].as_str().unwrap_or("Routine").to_owned();
@@ -1247,7 +1628,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
             .truncate()
             .shrink(),
     );
-    if let Some((folder, path)) = crate::routines::routine_folder(r, known) {
+    if let Some((folder, path)) = routine_folder_label(r, known) {
         meta = meta.child(text(format!(" · in {folder}")).key(format!("routine-folder-{id}")).help(path).font(description.mono()).color(l.c("text-muted")).truncate().shrink());
     }
     let control = font("text-control", 500.0);
@@ -1255,6 +1636,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     let mut name_col = col()
         .key(format!("routine-name-{id}"))
         .gap(2.0)
+        .mt((32.0-control.line_px())/2.0)
         .grow(1.0)
         .min_w(0.0)
         .child(text(name.clone()).key(format!("routine-title-{id}")).help(steps).font(control).color(l.c("text-name")).truncate())
@@ -1281,6 +1663,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     let when = crate::routines::schedule::summary(r, chrono::Local::now()).unwrap_or_else(|| "no schedule".to_owned());
     let chip = row()
         .key(format!("routine-sched-{id}"))
+        .mt((32.0-description.mono().line_px()-6.0)/2.0)
         .center_y()
         .px(l.t.px("space-2"))
         .py(2.0)
@@ -1316,11 +1699,14 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     actions = actions.child(icon_button(l, &crate::look::icons::PENCIL, format!("Edit {name}"), "Edit routine").key(format!("routine-edit-{id}")).on_press(move |s: &mut State| edit(s, entry.clone())));
     // H2: asks first, and not while the routine waits for review (AutomationsScreen.tsx:398-408).
     let waiting = awaits_review(r);
-    let armed = !waiting && panel.armed_remove.as_ref().is_some_and(|(armed, _)| *armed == id);
+    let writing = panel.write_pending.is_some();
+    let armed = !waiting && !writing && panel.armed_remove.as_ref().is_some_and(|(armed, _)| *armed == id);
     let remove_help = if armed {
         REMOVE_ARMED
     } else if waiting {
         "Waiting for your review: check it and abandon it before removing it"
+    } else if writing {
+        "Saving routine"
     } else {
         "Remove routine"
     };
@@ -1341,7 +1727,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
         // and glyph ink as pointer hover, without arming the button.
         .hover(l.c("red-tint"))
         .hover_group_focus()
-        .focusable(!waiting)
+        .focusable(!waiting && !writing)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .role("button")
         .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") })
@@ -1351,8 +1737,8 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     } else {
         remove.child(crate::look::controls::glyph(l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted"))).group_color(l.c("red-text")))
     };
-    remove = if waiting {
-        remove.disabled(true).opacity(0.45)
+    remove = if waiting || writing {
+        remove.disabled(true).opacity(0.45).description(remove_help)
     } else {
         let gone = id.clone();
         let blur = id.clone();
@@ -1370,12 +1756,14 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     actions = actions.child(remove);
     let mut face = el().size(22.0, 22.0).key(format!("routine-face-{id}"));
     if let Some(mate) = owner {
-        face = crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, s.settings_panel.settings.terminal_faces, l)
+        face = crate::look::faces::worn_face(s, &format!("routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, l)
             .key(format!("routine-face-{id}"));
     }
     let mut line = row().key(format!("routine-line-{id}")).w_full().gap(gap).items_start();
     if owner.is_some() {
-        line = line.child(face.mt(1.0));
+        // First line, not the centre of the whole (possibly multi-line)
+        // name column. Centre all the first-line seats against Run's 32.
+        line = line.child(face.mt((32.0-22.0)/2.0));
     }
     line = line.child(name_col).child(chip).child(run_button).child(actions);
     let mut card = col()
@@ -1435,13 +1823,18 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
                 start_run(s, &run_id);
             });
         }
-        let mut detail = col().key(format!("team-routine-detail-{id}")).w_full().min_w(0.0).gap(l.t.px("space-2"))
-            .child(text(name.to_owned()).font(type_::LABEL).color(l.c("text-primary")).help(steps).wrap())
-            .child(text(crate::routines::run_summary(r)).font(type_::LABEL.mono()).color(l.c("text-muted")).wrap());
+        // Screens.tsx:855–865 and shell.css:17344–17349,17850–17853:
+        // the entire name line spans the roster card; inline mono meta is 13px.
+        let mut detail = col().key(format!("team-routine-detail-{id}")).w_full().min_w(0.0)
+            .child(row().key(format!("team-routine-title-line-{id}")).w_full().min_w(0.0)
+                .child(text(name.to_owned()).key(format!("team-routine-title-{id}")).font(type_::BODY_INHERITED)
+                    .color(l.c("text-primary")).help(steps).truncate().shrink())
+                .child(text(format!(" · {}", crate::routines::run_summary(r))).key(format!("team-routine-meta-{id}"))
+                    .font(type_::BODY.mono()).color(l.c("text-muted")).truncate().shrink()));
         detail = recovery_card(s, r, detail, p);
         if let Some(schedule) = crate::routines::schedule::summary(r, chrono::Local::now()) {
             detail = detail.child(text(schedule).key(format!("team-routine-when-{id}"))
-                .font(type_::LABEL.mono()).color(l.c("text-muted")).wrap());
+                .font(type_::BODY.mono()).color(l.c("text-muted")).truncate());
         }
         let (edit_owner, edit_id) = (owner.to_owned(), id.to_owned());
         let edit_button = ghost("Edit", p).role("button").on_press(move |s: &mut State| {
@@ -1449,12 +1842,15 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
             crate::pages::show(s, crate::pages::Page::Routines);
             edit(s, current);
         });
-        let armed = s.routines.armed_remove.as_ref().is_some_and(|(armed, _)| armed == id);
+        let writing = s.routines.write_pending.is_some();
+        let armed = !writing && s.routines.armed_remove.as_ref().is_some_and(|(armed, _)| armed == id);
         let mut remove = ghost(if armed { REMOVE_ARMED } else { "Remove" }, p).role("button")
             .label(if armed { REMOVE_ARMED.to_owned() } else { format!("Remove {name}") });
         if waiting {
             remove = remove.disabled(true).opacity(0.45)
                 .help("Waiting for your review: check it and abandon it before removing it");
+        } else if writing {
+            remove = remove.disabled(true).opacity(0.45).help("Saving routine").description("Saving routine");
         } else {
             let (remove_owner, remove_id, blur, escape) = (owner.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
             remove = remove
@@ -1468,9 +1864,11 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
                     }
                 });
         }
-        out = out.child(row().key(format!("team-routine-{id}")).w_full().min_w(0.0).flex_wrap().items_start().gap(l.t.px("space-2"))
-            .child(detail.grow(1.0)).child(run)
-            .child(row().gap(l.t.px("space-2")).child(edit_button).child(remove)));
+        out = out.child(col().key(format!("team-routine-{id}")).w_full().min_w(0.0).gap(6.4)
+            .child(detail)
+            .child(row().key(format!("team-routine-controls-{id}")).w_full().flex_wrap().items_start().gap(6.4)
+                .child(run)
+                .child(row().gap(l.t.px("space-2")).child(edit_button).child(remove))));
     }
     Some(out)
 }
@@ -1663,7 +2061,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
             // The owner's face at `BOT_SIZE.savableRow` (AutomationsScreen.tsx:240-243, botSizes.ts:51).
             if let Some(mate) = s.teammates.iter().find(|t| t.id == item.row.teammate) {
                 line = line.child(
-                    crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, s.settings_panel.settings.terminal_faces, &l)
+                    crate::look::faces::worn_face(s, &format!("routine-savable-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, &l)
                         .key(format!("routine-savable-face-{id}")),
                 );
             }
@@ -1703,7 +2101,21 @@ pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);
 }
-
+/// The editor over that routine, with a second step a teammate checks.
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn editor_scene(s: &mut State) {
+    scene(s);
+    let mut routine = s.routines.file["routines"][0].clone();
+    routine["steps"] = json!(["Review changes", "Check the review against the tests, and say what is still open"]);
+    routine["handOffs"] = json!([{}, {"check": true}]);
+    s.routines.file["routines"][0] = routine.clone();
+    edit(s, routine);
+}
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn light_editor_scene(s: &mut State) {
+    editor_scene(s);
+    s.appearance = Some(false);
+}
 
 /// The step's entry in who-takes-each-step, the list lined up with the steps first.
 fn hand_off(s: &mut State, i: usize) -> &mut Value {
@@ -1715,17 +2127,14 @@ fn hand_off(s: &mut State, i: usize) -> &mut Value {
     &mut entry["handOffs"][i]
 }
 
-fn tick_box(on: bool, label: &str) -> String {
-    format!("{} {label}", if on { "✓" } else { "□" })
-}
-
 /// Who takes the step and whether it checks (RoutineDialog's step row), and, from step 2 on, Wait for my OK first.
 fn step_choices(s: &State, i: usize, p: &Palette) -> El {
     let panel = &s.routines;
     let entry = &panel.entry["handOffs"][i];
     let owner = panel.entry["teammateId"].as_str().unwrap_or("").to_owned();
     let name_of = |id: &str| s.teammates.iter().find(|t| t.id == id).map(|t| t.name.clone());
-    let mut choices = row().gap(10.0);
+    let l = crate::window_glass::dialog_look(s, p.dark);
+    let mut choices = row().w_full().gap(6.0).center_y().flex_wrap();
     // RoutineDialog: the choices show with two teammates or more, and for one on their own when the routine is a chain
     // with a checker, so every step is theirs and the last still has to approve.
     if s.teammates.len() > 1 || (panel.opened_as_chain && !s.teammates.is_empty()) {
@@ -1735,7 +2144,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
         };
         let ids: Vec<String> = s.teammates.iter().map(|t| t.id.clone()).filter(|id| *id != owner).collect();
         choices = choices
-            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).label(format!("Who takes step {}", i + 1)).on_press(move |s: &mut State| {
+            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).role("button").focusable(true).label(format!("Who takes step {}: {who}", i + 1)).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let now = at["teammateId"].as_str().map(str::to_owned);
                 let next = match now.and_then(|n| ids.iter().position(|id| *id == n)) {
@@ -1748,7 +2157,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
                     _ => {}
                 }
             }))
-            .child(button(&tick_box(entry["check"] == true, "Checker: must approve"), p).key(format!("routine-step-check-{i}")).on_press(move |s: &mut State| {
+            .child(form_checkbox(&l, &format!("routine-step-check-{i}"), "Checker: must approve", entry["check"] == true).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let on = at["check"] == true;
                 if let Some(o) = at.as_object_mut() {
@@ -1756,12 +2165,8 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
                 }
             }));
     }
-    // The role the template proposed this step for, beside who takes it (`initialStepRoles`); nothing without roles.
-    if let Some(role) = panel.entry["stepRoles"][i].as_str() {
-        choices = choices.child(text(format!("Role: {role}")).key(format!("routine-step-role-{i}")).font(type_::LABEL).color(p.muted));
-    }
     if i > 0 {
-        choices = choices.child(button(&tick_box(entry["askFirst"] == true, "Wait for my OK first"), p).key(format!("routine-step-ok-{i}")).on_press(move |s: &mut State| {
+        choices = choices.child(form_checkbox(&l, &format!("routine-step-ok-{i}"), "Wait for my OK first", entry["askFirst"] == true).on_press(move |s: &mut State| {
             let at = hand_off(s, i);
             let on = at["askFirst"] == true;
             if let Some(o) = at.as_object_mut() {
@@ -1769,7 +2174,11 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
             }
         }));
     }
-    choices
+    let mut group = col().w_full().gap(6.0).child(choices);
+    if let Some(role) = panel.entry["stepRoles"][i].as_str() {
+        group = group.child(text(format!("Role: {role}")).key(format!("routine-step-role-{i}")).font(type_::BODY).color(l.c("text-muted")));
+    }
+    group
 }
 
 /// RoutineHookLink (RoutineDialog.tsx): link URL with Copy/New link, or Make link / status message,
@@ -1778,7 +2187,8 @@ fn hook_link_view(s: &State, p: &Palette) -> El {
     use locust_core::routine_hooks::{HOOK_ASK, HOOK_WARNING, LINK_ON_THIS_COMPUTER};
     let panel = &s.routines;
     let routine_id = panel.entry["routineId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-    let mut box_el = col().key("routine-hook-section").w_full().gap(6.0).padding(8.0).fill(p.field).radius(crate::look::shape::ROUTINES_PANEL_HOOK_LINK_ROUTINE_HOOK_SECTION);
+    let l = crate::window_glass::dialog_look(s, p.dark);
+    let mut box_el = col().key("routine-hook-section").w_full().gap(4.0).mt(4.0);
     if panel.remote_browser {
         box_el = box_el.child(
             text(LINK_ON_THIS_COMPUTER)
@@ -1805,7 +2215,7 @@ fn hook_link_view(s: &State, p: &Palette) -> El {
                     .map(|(_, st)| st);
                 match state {
                     None => {
-                        box_el = box_el.child(text("Checking the phone relay…").font(type_::LABEL).color(p.secondary).wrap());
+                        box_el = box_el.child(text("Checking the phone relay…").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
                     }
                     Some(st) => {
                         if let Some(url) = &st.url {
@@ -1816,23 +2226,24 @@ fn hook_link_view(s: &State, p: &Palette) -> El {
                                 row()
                                     .gap(8.0)
                                     .center_y()
-                                    .child(text(url.clone()).key("routine-hook-url").font(type_::LABEL.mono()).color(p.text).wrap_anywhere().grow(1.0))
-                                    .child(button(copy_label, p).key("routine-hook-copy").on_press_tx(move |s: &mut State, tx| {
+                                    .child(dialog_line_input(&l, text_input(&field(url), l.ty.control)).key("routine-hook-url")
+                                        .label("Routine link").read_only(true).grow(1.0).min_w(0.0).shrink())
+                                    .child(crate::look::controls::ghost_button(&l, copy_label).key("routine-hook-copy").on_press_tx(move |s: &mut State, tx| {
                                         tx.copy(copy_url.clone());
                                         s.routines.hook_copied = true;
                                     }))
-                                    .child(button("New link", p).key("routine-hook-new").disabled(panel.hook_busy).on_press(move |s: &mut State| {
+                                    .child(crate::look::controls::ghost_button(&l, "New link").key("routine-hook-new").disabled(panel.hook_busy).on_press(move |s: &mut State| {
                                         read_hook(s, &new_id, true);
                                     })),
                             );
                         }
                         if let Some(msg) = &st.message {
-                            box_el = box_el.child(text(msg.clone()).key("routine-hook-message").font(type_::LABEL).color(p.secondary).wrap());
+                            box_el = box_el.child(text(msg.clone()).key("routine-hook-message").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
                         }
                         if st.url.is_none() && st.can_make {
                             let make_id = id.clone();
                             box_el = box_el.child(
-                                button("Make link", p).key("routine-hook-make").disabled(panel.hook_busy).on_press(move |s: &mut State| {
+                                crate::look::controls::ghost_button(&l, "Make link").key("routine-hook-make").disabled(panel.hook_busy).on_press(move |s: &mut State| {
                                     read_hook(s, &make_id, true);
                                 }),
                             );
@@ -1843,8 +2254,8 @@ fn hook_link_view(s: &State, p: &Palette) -> El {
         }
     }
     box_el
-        .child(text(HOOK_WARNING).font(type_::LABEL).color(p.muted).wrap())
-        .child(text(HOOK_ASK).font(type_::LABEL).color(p.muted).wrap())
+        .child(text(HOOK_WARNING).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap())
+        .child(text(HOOK_ASK).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap())
 }
 
 /// Where it works (0.533) and when its steps are done (0.534), in RoutineDialog's words.
@@ -1852,24 +2263,22 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     let entry = &s.routines.entry;
     let in_copy = entry["inCopy"] == true;
     let tries = entry["untilCheck"]["tries"].as_u64();
-    let mut places = row().gap(6.0).child(text("Where it works").font(type_::LABEL).color(p.secondary));
+    let l = crate::window_glass::dialog_look(s, p.dark);
+    let mut places = Vec::new();
     for (copy, label) in [(false, "In the folder"), (true, "In a copy, you keep")] {
-        places = places.child(button(label, p).role("radio").label(format!("{label}{}", if in_copy == copy { ", chosen" } else { "" })).fill(if in_copy == copy { p.selected } else { p.raised }).key(format!("routine-in-copy-{copy}")).on_press(move |s: &mut State| {
+        places.push(segment(&l, &format!("routine-in-copy-{copy}"), label, in_copy == copy).on_press(move |s: &mut State| {
             s.routines.entry["inCopy"] = json!(copy);
         }));
     }
     let check = s.routines.check_command.clone();
-    let mut goal = row().gap(6.0).child(text("When its steps are done").font(type_::LABEL).color(p.secondary));
-    goal = goal.child(button("Stop", p).role("radio").label(format!("Stop{}", if tries.is_none() { ", chosen" } else { "" })).fill(if tries.is_none() { p.selected } else { p.raised }).on_press(|s: &mut State| {
+    let mut goal = Vec::new();
+    goal.push(segment(&l, "routine-goal-stop", "Stop", tries.is_none()).on_press(|s: &mut State| {
         s.routines.entry["untilCheck"] = Value::Null;
     }));
     // With no check command it cannot be chosen (a goal saved before stays shown, so it can be turned off).
     let can_choose = check.is_some() || tries.is_some();
-    let mut keep_going = button("Keep going until the check passes", p)
-        .role("radio")
-        .label(format!("Keep going until the check passes{}", if tries.is_some() { ", chosen" } else { "" }))
-        .fill(if tries.is_some() { p.selected } else { p.raised })
-        .key("routine-goal");
+    let mut keep_going = segment(&l, "routine-goal", "Keep going until the check passes", tries.is_some())
+        .focusable(can_choose);
     if can_choose {
         keep_going = keep_going.on_press(move |s: &mut State| {
             // at most 1 to 5 fixes, round again; three first, as RoutineDialog starts.
@@ -1879,9 +2288,11 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     } else {
         keep_going = keep_going.disabled(true).opacity(0.45);
     }
-    goal = goal.child(keep_going);
+    goal.push(keep_going);
+    let mut goal = row().gap(4.0).center_y().flex_wrap()
+        .child(segments(&l, "routine-goal-track", "When its steps are done", goal));
     if let Some(n) = tries {
-        goal = goal.child(text(format!("at most {n} {}", if n == 1 { "fix" } else { "fixes" })).font(type_::LABEL).color(p.secondary));
+        goal = goal.child(text(format!("at most {n} {}", if n == 1 { "fix" } else { "fixes" })).font(type_::BODY.mono()).color(l.c("text-muted")));
     }
     let goal_note = match (&check, tries) {
         (None, _) => "This folder has no check command yet. Set one in Settings > Project folder, such as npm test, to keep going until it passes.".to_owned(),
@@ -1890,18 +2301,18 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     };
     // A run that only reads changes nothing, so where it changes things is not asked (RoutineDialog: `!readsOnly`); and
     // where "What a run may do" is shown, it already says what lands in the folder.
-    let mut out = col().gap(6.0);
-    if s.routines.reads_only != Some(true) {
-        out = out.child(places);
-    }
+    let mut out = col().key("routine-goal-and-place").gap(8.0);
     if s.routines.reads_only.is_none() {
-        out = out.child(text(change_words(s)).font(type_::LABEL).color(p.muted).wrap());
+        out = out.child(form_note(&l, change_words(s)));
     }
-    // When its steps are done, and where it works, are asked only of a run that may change files (RoutineDialog).
+    // RoutineDialog.tsx:323–377: goal before location, neither for a read-only run.
     if s.routines.reads_only == Some(true) {
         return out;
     }
-    out.child(goal).child(text(goal_note).key("routine-goal-note").font(type_::LABEL).color(p.muted).wrap())
+    out.child(field_label(&l, "When its steps are done")).child(goal)
+        .child(form_note(&l, goal_note).key("routine-goal-note"))
+        .child(field_label(&l, "Where it works"))
+        .child(segments(&l, "routine-in-copy-track", "Where it works", places))
 }
 
 /// Why Run cannot be pressed now (AutomationsScreen.tsx), or None: its teammate is gone, its last run's changes wait
@@ -1919,13 +2330,18 @@ fn run_refusal(s: &State, r: &Value) -> Option<Option<&'static str>> {
 
 fn run_button(s: &State, r: &Value, label: &str, p: &Palette) -> El {
     let b = ghost(label, p).role("button");
-    match run_refusal(s, r) {
-        None => b,
-        Some(why) => {
-            let b = b.disabled(true).opacity(0.45);
-            match why { Some(w) => b.help(w), None => b }
-        }
+    // AutomationsScreen.tsx:351–358: the current step is the replaying
+    // teammate's, even for another routine they have been taught.
+    let blocked = run_refusal(s, r);
+    if let Some(Some(why)) = blocked {
+        return b.disabled(true).opacity(0.45).help(why);
     }
+    let replaying = r["teammateId"].as_str().and_then(|owner| crate::sidebar::routine_step_of(s, owner));
+    if let Some((name, step, of)) = replaying {
+        let progress = crate::routines::step_label(step as u64, of as u64);
+        return b.disabled(true).opacity(0.45).help(format!("{name} is running: {progress}"));
+    }
+    if blocked.is_some() { b.disabled(true).opacity(0.45) } else { b }
 }
 
 /// When a run started, as `toLocaleString` says it here.
@@ -1978,7 +2394,12 @@ fn recovery_card(s: &State, r: &Value, mut card: El, p: &Palette) -> El {
 
 // A disabled HTML button neither advertises activation nor has a callable press action.
 fn recovery_action(label: &str, key: String, off: bool, p: &Palette, press: impl Fn(&mut State) + 'static) -> El {
-    let control = button(label, p).key(key).role("button").label(label);
+    let l = crate::look::controls::Look::of(p);
+    let control = if key.starts_with("routine-go-ahead-") {
+        routine_primary(&l, label, off)
+    } else {
+        crate::look::controls::ghost_button(&l, label)
+    }.key(key).role("button").label(label);
     if off { control.disabled(true).focusable(false) } else { control.focusable(true).on_press(press) }
 }
 
@@ -1986,33 +2407,37 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let step = e["step"].as_u64().unwrap_or(1);
     let of = e["of"].as_u64().unwrap_or(1);
-    let mut card = col().key(format!("routine-recovery-{id}")).w_full().gap(6.0);
+    let l = crate::look::controls::Look::of(p);
+    // RoutineRecovery.tsx:66,91; shell.css:17771–17785.
+    let mut card = col().key(format!("routine-recovery-{id}")).w_full().min_w(0.0).gap(6.0)
+        .px(12.0).py(8.0).border(1.0, l.c("amber-border")).border_layout()
+        .radius(l.t.px("radius-card")).fill(l.c("amber-tint"));
     let attempt = e["attemptId"].as_str().unwrap_or("").to_owned();
     let key = (id.clone(), attempt.clone());
     let busy = s.routines.recovery_busy.contains(&key);
     let error = || s.routines.recovery_error.get(&key).map(|why|
-        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::LABEL).color(p.red).wrap());
+        text(why.clone()).key(format!("routine-recovery-error-{id}")).role("alert").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.red).wrap());
     let next_run = next_run_words(r);
     let mission = e["missionId"].as_str().map(str::to_owned);
     // WAITING FOR YOUR OK (0.840): a question, not a recovery.
     if e["status"] == "held" && e["waitsForOk"] == true {
         let next = step + 1;
         card = card
-            .child(text(format!("Waiting for your OK · Step {next} of {of} · Run started {}", local_time(&e["startedAt"]))).font(type_::LABEL).color(p.amber).wrap())
-            .child(text(e["reason"].as_str().map_or_else(|| format!("Step {next} waits for your OK."), str::to_owned)).font(type_::LABEL).color(p.text).wrap());
+            .child(text(format!("Waiting for your OK · Step {next} of {of} · Run started {}", local_time(&e["startedAt"]))).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.amber).wrap())
+            .child(text(e["reason"].as_str().map_or_else(|| format!("Step {next} waits for your OK."), str::to_owned)).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.text).wrap());
         if let Some(words) = e["steps"][step as usize].as_str() {
             let shown = if words.chars().count() > 280 { format!("{}…", words.chars().take(279).collect::<String>().trim_end()) } else { words.to_owned() };
-            card = card.child(text(format!("Step {next}: {shown}")).font(type_::LABEL).color(p.secondary).wrap());
+            card = card.child(text(format!("Step {next}: {shown}")).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.secondary).wrap());
         }
         if let Some(m) = mission {
             card = card.child(open_button("Open the conversation", m, p));
         }
         let (go, stop) = ((id.clone(), attempt.clone()), (id.clone(), attempt));
         return card
-            .child(text(format!("Stop here ends this run after step {step}; the routine runs again from step 1 {next_run}.")).font(type_::LABEL).color(p.secondary).wrap())
+            .child(text(format!("Stop here ends this run after step {step}; the routine runs again from step 1 {next_run}.")).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.secondary).wrap())
             .child(
-                row()
-                    .gap(10.0)
+                row().flex_wrap()
+                    .gap(6.0)
                     .child(recovery_action(&format!("Go ahead with step {next}"), format!("routine-go-ahead-{id}"), busy, p,
                         move |s| decide(s, &go.0, &go.1, step, "continue")))
                     .child(recovery_action("Stop here", format!("routine-stop-{id}"), busy, p,
@@ -2035,11 +2460,11 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
                 if abandoned { "Attempt abandoned" } else { "Waiting for your review" },
                 local_time(&e["startedAt"])
             ))
-            .font(type_::LABEL)
+            .font(type_::BODY.lh(type_::BODY.size * 1.45))
             .color(p.amber)
             .wrap(),
         )
-        .child(text(reason).font(type_::LABEL).color(p.text).wrap());
+        .child(text(reason).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.text).wrap());
     if let Some(m) = mission {
         card = card.child(open_button("Open the saved conversation", m, p));
     }
@@ -2059,25 +2484,25 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
             route["model"].as_str().unwrap_or(""), route["mode"].as_str().unwrap_or("")))
             .font(type_::LABEL.mono()).color(p.muted).wrap());
         let steps = e["steps"].as_array().into_iter().flatten().filter_map(Value::as_str).enumerate()
-            .map(|(i, words)| text(format!("{}. {words}", i + 1)).role("listitem").font(type_::LABEL).color(p.secondary).wrap());
+            .map(|(i, words)| text(format!("{}. {words}", i + 1)).role("listitem").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.secondary).wrap());
         disclosure = disclosure.child(col().role("list").label("Saved steps").children(steps));
     }
     card = card.child(disclosure);
     let last = step >= of;
     let can_continue = e["canContinue"] == true;
     if last {
-        card = card.child(text("This was the last step, so there is nothing left to continue.").font(type_::LABEL).color(p.secondary).wrap());
+        card = card.child(text("This was the last step, so there is nothing left to continue.").font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.secondary).wrap());
     } else if !can_continue {
         let why = if e["settledAtDispatch"] == true {
             "Continue would be refused the same way, so it is off until that changes.".to_owned()
         } else {
             format!("Continue waits for step {step} to be confirmed finished. It was not, so step {} would build on work that may not be there.", step + 1)
         };
-        card = card.child(text(why).font(type_::LABEL).color(p.secondary).wrap());
+        card = card.child(text(why).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.secondary).wrap());
     }
     card = card.child(
         text(format!("Keep clears this attempt and leaves the routine as it was; its next run starts from step 1 {next_run}. Abandon also removes the schedule. Neither stops a runtime or undoes work."))
-            .font(type_::LABEL)
+            .font(type_::BODY.lh(type_::BODY.size * 1.45))
             .color(p.secondary)
             .wrap(),
     );
@@ -2085,15 +2510,14 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
     let review = attempt.clone();
     let review_key = key.clone();
     let words = "I reviewed the saved conversation and external work, and whether the remaining work is still wanted.";
-    let ack = button(&tick_box(reviewed, words), p).wrap().key(format!("routine-reviewed-{id}"))
-        .role("checkbox").label(words).checked(reviewed).focusable(!busy).disabled(busy);
+    let ack = form_checkbox(&l, &format!("routine-reviewed-{id}"), words, reviewed).focusable(!busy).disabled(busy);
     card = card.child(if busy { ack } else { ack.on_press(move |s: &mut State| {
         if s.routines.recovery_busy.contains(&review_key) { return; }
         s.routines.reviewed = if s.routines.reviewed.as_deref() == Some(review.as_str()) { None } else { Some(review.clone()) };
     }) });
     let keep_label = if r.get("schedule").is_some_and(|s| !s.is_null()) { "Keep the schedule" } else { "Keep the routine" };
     let off = !reviewed || busy;
-    let mut actions = row().gap(10.0).flex_wrap();
+    let mut actions = row().gap(6.0).flex_wrap();
     if !last {
         let (i, a) = (id.clone(), attempt.clone());
         actions = actions.child(recovery_action("Continue remaining steps", format!("routine-continue-{id}"), off || !can_continue, p,
@@ -2226,41 +2650,36 @@ fn changes_card(s: &State, r: &Value, card: El, p: &Palette) -> El {
 
 /// BoardScreen.tsx's routine wait: a routine whose copy waits for Keep or Discard sits in Needs you, above the
 /// conversations, with its teammate's face, Keep, Discard (asked first) and Open the copy -- the same settle the
-/// Routines screen uses. The rest of the card opens Routines with that routine in view.
+/// Routines screen uses. Its title line opens Routines with that routine in view.
 pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::controls::Look) -> El {
-    use crate::look::controls::{self, Tone};
+    use crate::conversation_board::{wait_card, wait_open};
     let mate = s.org.routines.iter().find(|r| r.id == id).and_then(|r| r.teammate.as_deref())
         .and_then(|tid| s.teammates.iter().find(|t| t.id == tid));
-    let mut meta = row().gap(6.0).center_y();
-    if let Some(mate) = mate {
-        meta = meta.child(text(mate.name.clone()).font(type_::LABEL).color(l.c("text-secondary")));
-    }
-    meta = meta.child(text("Waiting for you").font(type_::LABEL).color(l.c("amber-text")));
+    // `faceOf` (BoardScreen.tsx:129-134): the owner's face at `BOT_SIZE.conversationOwner`, or an empty ring.
+    let face = mate.map(|mate| crate::look::faces::worn_face(s, &format!("board-routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, l));
     let target = s.routines.file["routines"].as_array().into_iter().flatten()
         .find(|r| r["routineId"] == id).and_then(|r| DiscardTarget::from_row(r, true));
     let (keep, copy, open) = (id.to_owned(), id.to_owned(), id.to_owned());
-    let actions = row().w_full().gap(8.0).flex_wrap()
-        .child(controls::button(l, "Keep", Tone::Active, false).role("button").label("Keep").key(format!("board-routine-keep-{id}"))
-            .on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)))
-        .child(discard_button(s, l, name, format!("board-routine-discard-{id}"), target))
-        .child(controls::ghost_button(l, "Open the copy").role("button").label("Open the copy").key(format!("board-routine-copy-{id}"))
-            .on_press(move |s: &mut State| open_copy(s, &copy)));
-    let mut card = row().w_full().gap(12.0).padding(10.0).radius(crate::look::shape::ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE).fill(l.c("amber-tint")).border(1.0, l.c("amber-border"))
-        .key(format!("board-routine-{id}"));
-    if let Some(mate) = mate {
-        card = card.child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 26.0,
-            s.settings_panel.settings.terminal_faces, l));
-    }
-    card.child(col().grow(1.0).shrink().gap(6.0)
-            .child(text(name.to_owned()).font(type_::BODY).color(l.c("text-primary")).wrap().key(format!("board-routine-name-{id}")))
-            .child(meta)
-            .child(actions))
+    let head = wait_open(l, id, face, name, mate.map(|mate| mate.name.as_str()), "Waiting for you")
+        .key(format!("board-routine-open-{id}"))
         .on_press_tx(move |s: &mut State, tx| {
             if crate::pages::is(s, crate::pages::Page::Board) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
             show_routine(s, &open, tx);
-        })
+        });
+    let acts = vec![
+        crate::look::controls::primary_button(l, "Keep", false).key(format!("board-routine-keep-{id}"))
+            .on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)),
+        discard_button(s, l, name, format!("board-routine-discard-{id}"), target),
+        // `.lc-linkbutton` (shell.css:4029-4037), at the card's own size.
+        row().center_y().key(format!("board-routine-copy-{id}")).role("button").label("Open the copy").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(text("Open the copy").font(type_::BODY).color(l.c("lime"))
+                .spans(vec![rune::Span::new(0, "Open the copy".len()).underline(l.c("lime"))]))
+            .on_press(move |s: &mut State| open_copy(s, &copy)),
+    ];
+    wait_card(l, format!("board-routine-{id}"), head, Vec::new(), acts)
 }
 
 /// Open the folder a routine's copy is in (the Routines screen's and the Board's Open the copy).
@@ -2280,11 +2699,16 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
 pub(super) fn show_routine(s: &mut State, id: &str, tx: &mut Tx) {
     open(s);
     s.routines.focus = Some(id.to_owned());
-    tx.scroll_into_view(format!("routine-{id}"));
+    // AutomationsScreen.tsx:106–108: scrollIntoView({ block: 'center' })
+    // uses the default immediate scroll (no smooth scroll in shell.css).
+    tx.scroll_center_in_instant("routines-scroll", format!("routine-{id}"));
 }
 
 /// The runner and its host over this window's data folder, made the first time they are needed.
 fn engine(s: &mut State) -> Option<&mut Engine> {
+    // Recover and start scheduled work only after the owner is known.
+    // An empty local register before the join is not a routine end.
+    if crate::startup_engine_waiting(s) { return None; }
     let store = s.data.clone()?;
     let opened_at = s.routines.opened_at.with_timezone(&chrono::Utc);
     Some(s.routines.engine.get_or_insert_with(|| {
@@ -2308,6 +2732,10 @@ fn engine(s: &mut State) -> Option<&mut Engine> {
 
 /// Work for the runner, off the window's thread: a run, a decision or a settle can start a turn or copy a folder.
 fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker::Send + 'static) {
+    if crate::startup_engine_waiting(s) {
+        s.routines.error = locust_core::engine_api::OWNER_UNKNOWN.into();
+        return;
+    }
     if engine(s).is_none() {
         s.routines.error = "Open a project folder before running routines.".into();
         return;
@@ -2359,6 +2787,7 @@ fn start_run(s: &mut State, id: &str) {
                 inputs,
                 values,
                 error: String::new(),
+                pending: None,
             });
             return;
         }
@@ -2416,7 +2845,7 @@ pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_rec
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = land_write(s) | land_shelf_refresh(s);
     if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.is_shown(s)) {
         s.routines.armed_discard = None;
         changed = true;
@@ -2427,14 +2856,17 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     let cadence = s.routines.cadence;
+    // The runner may hold its own lock throughout a start. Do not ask following()
+    // on the window thread before the held start has answered.
+    let input_run_pending = s.routines.pending_input_runs != 0;
     let Some(engine) = engine(s) else { return changed };
     // The schedule, the watched folders and the ends of the steps it follows: one piece of work at a time.
     let now = std::time::Instant::now();
     let due = |last: Option<std::time::Instant>, every: Duration| last.is_none_or(|l| now.duration_since(l) >= every);
-    if !engine.busy.load(std::sync::atomic::Ordering::SeqCst) {
+    if !input_run_pending && !engine.busy.load(std::sync::atomic::Ordering::SeqCst) {
         let tick = due(engine.last_tick, cadence.tick);
         let watch = due(engine.last_watch, cadence.watch);
-        let ended = engine.runner.following() && due(engine.last_ended, cadence.ended);
+        let ended = due(engine.last_ended, cadence.ended) && engine.runner.following_now() != Some(false);
         if tick || watch || ended {
             if tick {
                 engine.last_tick = Some(now);
@@ -2459,7 +2891,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     // index.ts's `tickRoutines` starts with `syncHooks()`, which notes a sync that fails.
                     host.hooks().sync_or_note(host.store().root());
                 }
-                let result = if tick { runner.tick(locust_core::routine_runner::Host::now(&*host)).map(|_| ()) } else if ended { runner.ended() } else { Ok(()) };
+                let result = if tick { runner.tick(locust_core::routine_runner::Host::now(&*host)).map(|_| ()) } else if ended && runner.following() { runner.ended() } else { Ok(()) };
                 if let Err(e) = result {
                     answers.lock().unwrap_or_else(|e| e.into_inner()).push(Answer::Refused(format!("Routines could not be brought up to date: {e}")));
                 }
@@ -2488,6 +2920,10 @@ pub(super) fn poll(s: &mut State) -> bool {
                     s.status = message;
                 }
             }
+            Update::AskFirst{name,routine,step}=>{
+                let (title,body)=locust_core::attention::routine_question(name.as_deref(),&routine,step);
+                crate::attention_watch::desktop(s,&title,&body);
+            }
             Update::RecoveryChanged => reload_now = true,
             Update::Blocked { name, message, retry_at, .. } => {
                 let at = local_time(&json!(retry_at));
@@ -2501,11 +2937,31 @@ pub(super) fn poll(s: &mut State) -> bool {
             Answer::Said(said) if !said.is_empty() => s.routines.said = said,
             Answer::Said(_) => {}
             Answer::Refused(refused) => s.routines.error = refused,
+            Answer::RunInputs { request, result } => {
+                s.routines.pending_input_runs -= 1;
+                let matches = s.routines.run_dialog.as_ref()
+                    .and_then(|dlg| dlg.pending.as_ref())
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(current, &request));
+                if matches {
+                    match result {
+                        Ok(()) => close_run(s),
+                        Err(why) => {
+                            let dlg = s.routines.run_dialog.as_mut().unwrap();
+                            dlg.pending = None;
+                            dlg.error = why;
+                        }
+                    }
+                } else if let Err(why) = result {
+                    // Cancel only closes the dialog; it does not cancel an admitted start.
+                    // A later refusal must not close or overwrite a different dialog.
+                    s.routines.error = why;
+                }
+            }
             Answer::Recovery { key, error } => complete_recovery(s, key, error),
         }
     }
     if reload_now {
-        reload(s);
+        request_shelf_refresh(s);
     }
     if listed {
         refresh_recent(s);
@@ -2542,10 +2998,11 @@ fn serialize_input_rows(rows: &[InputDraft]) -> Vec<Value> {
 }
 
 fn inputs_editor(s: &State, p: &Palette) -> El {
-    let mut box_el = col().w_full().gap(6.0);
-    box_el = box_el.child(text("Inputs").font(type_::LABEL).color(p.secondary))
+    let l = crate::window_glass::dialog_look(s, p.dark);
+    let mut box_el = col().key("routine-inputs").w_full().gap(8.0);
+    box_el = box_el.child(field_label(&l, "Inputs").key("routine-inputs-label"))
         .child(text("Write {{key}} in a step where an answer belongs. Automatic runs use defaults; required answers without defaults must be entered by hand.")
-            .key("routine-input-instructions").font(type_::LABEL).color(p.secondary).wrap());
+            .key("routine-input-instructions").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
     for (i, row_draft) in s.routines.input_rows.iter().enumerate() {
         let next_kind = match row_draft.kind.as_str() {
             "text" => "long-text",
@@ -2555,35 +3012,27 @@ fn inputs_editor(s: &State, p: &Palette) -> El {
         };
         let mut item = col()
             .w_full()
-            .padding(8.0)
+            .padding(6.0).my(6.0)
             .gap(6.0)
-            .fill(p.raised)
-            .radius(crate::look::shape::ROUTINES_PANEL_INPUTS_EDITOR_ITEM)
+            .border(1.0, l.c("border-hairline")).border_layout()
+            .radius(l.t.px("radius-button"))
             .role("group").label(format!("Input {}", i + 1))
-            .child(text(format!("Input {}", i + 1)).key(format!("routine-input-legend-{i}")).font(type_::LABEL).color(p.secondary))
+            .child(text(format!("Input {}", i + 1)).key(format!("routine-input-legend-{i}")).font(type_::BODY).color(l.c("text-primary")))
             .child(
-                row()
+                col().w_full()
                     .gap(6.0)
                     .child(
-                        col().grow(1.0).child(text("Key").font(type_::LABEL).color(p.secondary)).child(
-                        text_input(&row_draft.key, type_::LABEL).single_line()
+                        col().grow(1.0).child(text("Key").font(type_::BODY).color(l.c("text-primary"))).child(
+                        dialog_line_input(&l, text_input(&row_draft.key, l.ty.control))
                             .key(format!("routine-input-key-{i}"))
                             .label(format!("Input {} key", i + 1))
-                            .grow(1.0)
-                            .padding(6.0)
-                            .fill(p.field)
-                            .color(p.text)
                             .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].key)),
                     )
                     .child(
-                        col().grow(1.0).child(text("Label").font(type_::LABEL).color(p.secondary)).child(
-                        text_input(&row_draft.label, type_::LABEL).single_line()
+                        col().grow(1.0).child(text("Label").font(type_::BODY).color(l.c("text-primary"))).child(
+                        dialog_line_input(&l, text_input(&row_draft.label, l.ty.control))
                             .key(format!("routine-input-label-{i}"))
                             .label(format!("Input {} label", i + 1))
-                            .grow(1.0)
-                            .padding(6.0)
-                            .fill(p.field)
-                            .color(p.text)
                             .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].label)),
                     )
                     .child(
@@ -2599,38 +3048,31 @@ fn inputs_editor(s: &State, p: &Palette) -> El {
                             }),
                     )
                     .child(
-                        button(
-                            &tick_box(row_draft.required, "Required"),
-                            p,
-                        )
-                        .key(format!("routine-input-req-{i}"))
+                        form_checkbox(&l, &format!("routine-input-req-{i}"), "Required", row_draft.required)
                         .on_press(move |s: &mut State| {
                             s.routines.input_rows[i].required = !s.routines.input_rows[i].required;
                         }),
                     ),
             );
         if row_draft.kind == "choice" {
-            item = item.child(text("Choices, one per line").font(type_::LABEL).color(p.secondary)).child(
-                text_input(&row_draft.options, type_::LABEL)
+            item = item.child(text("Choices, one per line").font(type_::BODY).color(l.c("text-primary"))).child(
+                form_area(&l, &row_draft.options, 4.0)
                     .key(format!("routine-input-options-{i}"))
                     .label(format!("Input {} choices", i + 1))
-                    .w_full()
-                    .padding(6.0)
-                    .fill(p.field)
-                    .color(p.text)
                     .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].options),
             );
         }
         if row_draft.kind == "folder" {
             item = item.child(text("Chosen with the folder picker when you run; no default.")
-                .key(format!("routine-input-folder-note-{i}")).font(type_::LABEL).color(p.secondary).wrap());
+                .key(format!("routine-input-folder-note-{i}")).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
         } else {
-            let mut value = text_input(&row_draft.default_val, type_::LABEL)
-                .key(format!("routine-input-default-{i}")).label(format!("Input {} default", i + 1))
-                .w_full().padding(6.0).fill(p.field).color(p.text)
+            let value = if row_draft.kind == "long-text" {
+                form_area(&l, &row_draft.default_val, 3.0)
+            } else {
+                dialog_line_input(&l, text_input(&row_draft.default_val, l.ty.control))
+            }.key(format!("routine-input-default-{i}")).label(format!("Input {} default", i + 1))
                 .on_edit(move |s: &mut State| &mut s.routines.input_rows[i].default_val);
-            if row_draft.kind == "text" { value = value.single_line(); }
-            item = item.child(text("Default").font(type_::LABEL).color(p.secondary)).child(value);
+            item = item.child(text("Default").font(type_::BODY).color(l.c("text-primary"))).child(value);
         }
         // RoutineInputs.tsx:33 puts Remove after the default/folder note, not in the wide field row.
         let remove = format!("Remove input {}", i + 1);
@@ -2744,7 +3186,10 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
                 row()
                     .gap(8.0)
                     .child(text(display.to_owned()).font(type_::LABEL).color(p.text).grow(1.0))
-                    .child(button(&format!("Choose {}", inp.label), p).role("button").key(format!("routine-run-folder-{i}")).on_press_tx(move |_s: &mut State, tx: &mut Tx| {
+                    .child(button(&format!("Choose {}", inp.label), p).role("button").key(format!("routine-run-folder-{i}"))
+                        // RoutineInputs.tsx:56 disables the folder picker while the run request is out.
+                        .disabled(dlg.pending.is_some()).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        if s.routines.run_dialog.as_ref().is_none_or(|dlg| dlg.pending.is_some()) { return; }
                         let options = rune::FileDialogOptions { title: "Choose folder".into(), ..Default::default() };
                         tx.open_folder(options, move |s: &mut State, answer, _tx| {
                             let Ok(Some(path)) = answer else { return };
@@ -2790,14 +3235,17 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
     if let Err(missing) = &settled {
         box_el = box_el.child(text(missing.clone()).key("routine-run-unsettled").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
     }
-    let run = routine_primary(&l, "Run routine", settled.is_err())
-        .key("routine-run-submit").disabled(settled.is_err());
+    // RoutineInputs.tsx:69–72 holds the actual submit until onRun answers.
+    let busy = dlg.pending.is_some();
+    let disabled = busy || settled.is_err();
+    let run = routine_primary(&l, if busy { "Starting…" } else { "Run routine" }, disabled)
+        .key("routine-run-submit").disabled(disabled);
     routine_frame(&l, RoutineDialogKind::Run, &format!("Run {}", dlg.routine_name), "Run routine", box_el, Some(
         dialog_actions()
             .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-run-cancel").on_press(close_run))
             .child(run
                 .on_press(|s: &mut State| {
-                    let Some(dlg) = s.routines.run_dialog.as_ref() else { return };
+                    let Some(dlg) = s.routines.run_dialog.as_ref().filter(|dlg| dlg.pending.is_none()) else { return };
                     let mut given = serde_json::Map::new();
                     for (i, inp) in dlg.inputs.iter().enumerate() {
                         if let Some(v) = dlg.values.get(i) {
@@ -2814,13 +3262,33 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
                     {
                         Ok(_) => {
                             let chosen = s.routines.io.chosen_folders();
-                            close_run(s);
+                            if engine(s).is_none() {
+                                s.routines.run_dialog.as_mut().unwrap().error =
+                                    "Open a project folder before running routines.".into();
+                                return;
+                            }
+                            let request = std::sync::Arc::new(());
+                            let dlg = s.routines.run_dialog.as_mut().unwrap();
+                            dlg.pending = Some(request.clone());
+                            dlg.error.clear();
+                            s.routines.pending_input_runs += 1;
+                            #[cfg(test)]
+                            let stand_in = s.routines.run_inputs_stand_in.clone();
                             background(s, move |e| {
                                 let check = |p: &str| chosen.contains(p);
-                                match e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check)) {
-                                    Ok(Ok(_)) => Answer::Said(String::new()),
-                                    Ok(Err(refused)) | Err(refused) => Answer::Refused(refused),
-                                }
+                                // The schedule waits for this answer (`pending_input_runs`), so a fault answers too.
+                                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    #[cfg(test)]
+                                    if let Some(stand_in) = stand_in {
+                                        return stand_in(&id, &given_val);
+                                    }
+                                    match e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check)) {
+                                        Ok(Ok(_)) => Ok(()),
+                                        Ok(Err(refused)) | Err(refused) => Err(refused),
+                                    }
+                                }))
+                                .unwrap_or_else(|_| Err("The routine could not be started.".into()));
+                                Answer::RunInputs { request, result }
                             });
                         }
                         Err(err) => {
@@ -2882,16 +3350,17 @@ fn template_list(l: &crate::look::controls::Look, templates: &[locust_core::rout
                 row()
                     .w_full()
                     .gap(24.0)
-                    .center_y()
+                    .items_baseline()
                     .child(text(info.name.clone()).font(l.ty.control).color(l.c("text-primary")).truncate().grow(1.0).shrink())
-                    .child(text(meta).key(format!("routine-template-meta-{}", info.id)).font(type_::LABEL).color(l.c("text-muted"))),
+                    .child(text(meta).key(format!("routine-template-meta-{}", info.id)).font(type_::LABEL.features("'tnum' 1")).color(l.c("text-muted"))),
             )
-            .child(text(info.summary.clone()).key(format!("routine-template-what-{}", info.id)).font(l.ty.body).color(l.c("text-muted")).wrap());
+            .child(text(info.summary.clone()).key(format!("routine-template-what-{}", info.id)).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(l.c("text-muted")).wrap());
         if !info.asks.is_empty() {
             entry = entry.help(format!("It asks: {}", info.asks.join(" · ")));
         }
         if at > 0 {
-            entry = entry.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
+            let r = l.t.px("radius-control");
+            entry = entry.corners([0.0, 0.0, r, r]).border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
         }
         list = list.child(entry.on_press(move |s: &mut State| use_template(s, &tid)));
     }
@@ -2919,17 +3388,10 @@ fn open_chain_draft(s: &mut State, preview: &locust_core::routine_io::RoutineImp
         .iter()
         .map(|t| DraftTeammate {
             who: ProposableTeammate { teammate_id: t.id.clone(), role: t.role.clone(), role_title: None, runtime: t.runtime.clone() },
-            route: t.runtime.as_ref().map(|rt| json!({"runtime": rt, "model": t.model.clone().unwrap_or_else(|| "account-default".into()), "mode": t.runs_in})),
+            route: own_route(t),
         })
         .collect();
-    // The route the box shows: the selected teammate's, else the account default on Codex, in the box's mode.
-    let shown = s.teammates.get(s.selected);
-    let fallback = json!({
-        "runtime": shown.and_then(|t| t.runtime.clone()).unwrap_or_else(|| "codex".into()),
-        "model": shown.and_then(|t| t.model.clone()).unwrap_or_else(|| "account-default".into()),
-        "mode": s.composer_mode.clone().or_else(|| shown.map(|t| t.runs_in.clone())).unwrap_or_else(|| "ask".into()),
-    });
-    let draft = chain_draft_from(preview, &team, &fallback);
+    let draft = chain_draft_from(preview, &team, &box_route(s));
     let mut entry = json!({
         "name": draft.name,
         "steps": draft.steps,
@@ -3316,6 +3778,7 @@ mod renderer_unowned_tests {
     fn press_save(rt: &mut rune::Runtime<State>) {
         let (x, y) = rt.find("routine-save").expect("save button");
         rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.05);
+        rt.update(|s, _| wait_for_write_test(s)); rt.frame(0.05);
     }
     #[test]
     fn job200_editor_removing_last_input_saves_the_removal() {
@@ -3723,6 +4186,414 @@ mod automation_audit_tests {
         assert_eq!(rt.state.routines.file["routines"][0]["routineId"], "rt_second");
     }
 
+    // Let the actual modal/card transitions finish before dispatching the
+    // keyed accessibility click, which reaches the same on_press handler.
+    fn job220_settle(rt: &mut Runtime<State>) {
+        for _ in 0..30 { rt.frame(0.04); }
+    }
+    fn job220_press(rt: &mut Runtime<State>, key: &str) {
+        job220_settle(rt);
+        assert!(rt.accessibility_action(key, rune::accesskit::Action::Click, None), "missing clickable {key}");
+        job220_settle(rt);
+    }
+
+    #[test]
+    fn job226_routine_save_with_a_lost_worker_answer_speaks_and_releases_editor() {
+        use std::sync::{Arc, Mutex, mpsc};
+        // A panic while disposing the unused read hook is outside the
+        // write's own catch and makes Latest finish without a receipt.
+        // No production code or worker semantics are altered.
+        struct LostReply;
+        impl Drop for LostReply { fn drop(&mut self) { panic!("fixture lost the routine worker's answer"); } }
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("lost-routine-answer-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"codec","name":"Codec","role":"Code","hue":"lime","createdAt":"2026-09-05T05:00:00Z","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}}]})).unwrap();
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        s.routines.file = crate::routines::list(&store).unwrap();
+        s.data = Some(store.clone());
+        edit(&mut s, json!({"name":"Fixture draft","teammateId":"codec","steps":["Read the fixture"]}));
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        rt.state.routines.write_gate = Some(Arc::new(move || {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let lost = LostReply;
+        rt.state.routines.write_read_gate = Some(Arc::new(move || { let _ = &lost; }));
+        job220_press(&mut rt, "routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_settle(&mut rt);
+        assert!(!element(&rt, "routine-save").focusable);
+        // The writer will refuse, so the post-write read hook is never
+        // called. The last owner is dropped on the worker after that refusal.
+        rt.state.routines.write_read_gate = None;
+        let path = store.root().join("routines.json"); // existing profile file
+        std::fs::write(&path, b"not a routine list").unwrap();
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.routines.write_job.is_pending() {
+            assert!(std::time::Instant::now()<deadline,"the fixture worker never finished");
+            std::thread::yield_now();
+        }
+        rt.update(|s,_|{poll(s);});
+        job220_settle(&mut rt);
+        assert_eq!(element(&rt,"routine-editor-error").text.as_deref(),Some("That routine change could not be confirmed. Check the list before trying again."));
+        assert_eq!(rt.state.routines.fields[0].text,"Fixture draft");
+        assert!(element(&rt,"routine-save").focusable,"the editor is released after the unanswered write");
+        assert_eq!(std::fs::read(&path).unwrap(),b"not a routine list");
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    // RoutineDialog.tsx:221,755–763; App.tsx:6973–7000. A Save waits
+    // only on its worker, disables its own action, and cannot close a later editor.
+    #[test]
+    fn job220_e_routine_save_is_held_once_and_cannot_close_a_later_editor() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-write-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"codec","name":"Codec","role":"Code & Migrations","hue":"lime","createdAt":"2026-09-05T05:00:00Z","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}}]})).unwrap();
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        s.routines.file = crate::routines::list(&store).unwrap();
+        s.data = Some(store.clone());
+        edit(&mut s, json!({"name":"First fixture routine","teammateId":"codec","steps":["Read the fixture"]}));
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        rt.state.routines.write_job.set_waker(Arc::new(move || { let _ = wake_tx.send(()); }));
+        rt.state.routines.write_gate = Some(Arc::new(move || {
+            assert_ne!(caller, std::thread::current().id());
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let (read_entered, read_started) = mpsc::channel();
+        let (read_release, read_held) = mpsc::channel();
+        let read_held = Mutex::new(read_held);
+        rt.state.routines.write_read_gate = Some(Arc::new(move || {
+            assert_ne!(caller, std::thread::current().id());
+            read_entered.send(()).unwrap();
+            read_held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        job220_press(&mut rt, "routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_settle(&mut rt);
+        assert!(!element(&rt, "routine-save").focusable, "Save is off while held");
+        assert!(crate::routines::list(&store).unwrap()["routines"].as_array().unwrap().is_empty());
+        click(&mut rt, "routine-save");
+        assert!(matches!(started.try_recv(), Err(mpsc::TryRecvError::Empty)), "a second press sent no second write");
+        job220_press(&mut rt, "routine-editor-cancel");
+        rt.update(|s, _| {
+            edit(s, json!({"name":"Second fixture routine","teammateId":"codec","steps":["Keep this draft"]}));
+            s.routines.error = "A refusal for the replacement editor.".into();
+        });
+        job220_settle(&mut rt);
+        element(&rt, "routine-editor-name");
+        assert_eq!(rt.state.routines.fields[0].text, "Second fixture routine");
+        release.send(()).unwrap();
+        rt.state.routines.write_gate = None;
+        read_started.recv_timeout(Duration::from_secs(30)).unwrap();
+        let path = store.root().join("routines.json");
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"broken").unwrap();
+        read_release.send(()).unwrap();
+        rt.state.routines.write_read_gate = None;
+        // The worker's answer wakes the same mounted window without any input.
+        wake_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| wait_for_write_test(s));
+        job220_settle(&mut rt);
+        element(&rt, "routine-editor-name");
+        assert_eq!(rt.state.routines.fields[0].text, "Second fixture routine", "the old answer never closes or overwrites the new draft");
+        assert_eq!(element(&rt, "routine-editor-error").text.as_deref(), Some("A refusal for the replacement editor."),
+            "an unreadable reload of the old editor cannot overwrite the new error");
+        std::fs::write(path, bytes).unwrap();
+        let written = crate::routines::list(&store).unwrap();
+        assert_eq!(written["routines"].as_array().unwrap().len(), 1);
+        assert_eq!(written["routines"][0]["name"], "First fixture routine");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // AutomationsScreen.tsx:398–408 and App.tsx:7125–7131.
+    #[test]
+    fn job220_e_confirmed_remove_keeps_the_same_row_drawn_until_its_own_reply() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-remove-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &s.routines.file).unwrap();
+        s.data = Some(store.clone());
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        rt.state.routines.write_job.set_waker(Arc::new(move || { let _ = wake_tx.send(()); }));
+        rt.state.routines.write_gate = Some(Arc::new(move || {
+            assert_ne!(caller, std::thread::current().id());
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        job220_press(&mut rt, "routine-remove-rt_first");
+        assert_eq!(element(&rt, "routine-remove-rt_first").label.as_deref(), Some(REMOVE_ARMED));
+        rt.update(|s, _| {
+            let (_, at) = s.routines.armed_remove.as_mut().unwrap();
+            *at = at.checked_sub(REMOVE_SETTLE + Duration::from_secs(1)).unwrap();
+        });
+        job220_settle(&mut rt);
+        job220_press(&mut rt, "routine-remove-rt_first");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_settle(&mut rt);
+        assert!(!element(&rt, "routine-remove-rt_first").focusable);
+        element(&rt, "routine-remove-rt_second");
+        assert_eq!(crate::routines::list(&store).unwrap()["routines"].as_array().unwrap().len(), 2);
+        click(&mut rt, "routine-remove-rt_first");
+        assert!(matches!(started.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        rt.update(|s, _| {
+            edit(s, json!({"name":"New fixture draft","teammateId":"codec","steps":["Read the fixture"]}));
+            s.routines.error = "A refusal for the new draft.".into();
+        });
+        job220_settle(&mut rt);
+        release.send(()).unwrap();
+        rt.state.routines.write_gate = None;
+        // The worker's answer wakes the same mounted window without any input.
+        wake_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| wait_for_write_test(s));
+        job220_settle(&mut rt);
+        assert_eq!(element(&rt, "routine-editor-error").text.as_deref(), Some("A refusal for the new draft."),
+            "Remove's success cannot clear another editor's error");
+        job220_press(&mut rt, "routine-editor-cancel");
+        job220_settle(&mut rt);
+        assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("routine-remove-rt_first")));
+        element(&rt, "routine-remove-rt_second");
+        let written = crate::routines::list(&store).unwrap();
+        assert_eq!(written["routines"].as_array().unwrap().len(), 1);
+        assert_eq!(written["routines"][0]["routineId"], "rt_second");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // A confirmed mutation and an unreadable follow-up list are two
+    // different answers: the latter cannot clear all the visible routines.
+    #[test]
+    fn job220_e_routine_write_unknown_reload_keeps_the_last_drawn_shelf() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-reload-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &s.routines.file).unwrap();
+        s.data = Some(store.clone());
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        rt.state.routines.write_job.set_waker(Arc::new(move || { let _ = wake_tx.send(()); }));
+        rt.state.routines.write_read_gate = Some(Arc::new(move || {
+            assert_ne!(caller, std::thread::current().id());
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        job220_press(&mut rt, "routine-remove-rt_first");
+        assert_eq!(element(&rt, "routine-remove-rt_first").label.as_deref(), Some(REMOVE_ARMED));
+        rt.update(|s, _| {
+            let (_, at) = s.routines.armed_remove.as_mut().unwrap();
+            *at = at.checked_sub(REMOVE_SETTLE + Duration::from_secs(1)).unwrap();
+        });
+        job220_settle(&mut rt);
+        job220_press(&mut rt, "routine-remove-rt_first");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_settle(&mut rt);
+        element(&rt, "routine-remove-rt_first");
+        element(&rt, "routine-remove-rt_second");
+        let written = crate::routines::list(&store).unwrap();
+        assert_eq!(written["routines"].as_array().unwrap().len(), 1, "the removal was acknowledged before the reload");
+        std::fs::write(store.root().join("routines.json"), b"broken").unwrap();
+        release.send(()).unwrap();
+        rt.state.routines.write_read_gate = None;
+        // The worker's answer wakes the same mounted window without any input.
+        wake_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| wait_for_write_test(s));
+        job220_settle(&mut rt);
+        element(&rt, "routine-remove-rt_first");
+        element(&rt, "routine-remove-rt_second");
+        assert!(!rt.state.routines.error.is_empty(), "the reload could not establish a new list");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job220_e_save_receipt_does_not_touch_the_replacement_profile() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-profile-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let replacement = crate::store::Store::new(root.join("other-native"), root.join("other-electron")).unwrap();
+        let roster = json!({"schemaVersion":1,"teammates":[{"teammateId":"codec","name":"Codec","role":"Code & Migrations","hue":"lime","createdAt":"2026-09-05T05:00:00Z","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}}]});
+        store.save_json("teammates.json", &roster).unwrap();
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        replacement.save_json("routines.json", &s.routines.file).unwrap();
+        s.routines.file = crate::routines::list(&store).unwrap();
+        s.data = Some(store.clone());
+        edit(&mut s, json!({"name":"First profile routine","teammateId":"codec","steps":["Read the fixture"]}));
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        rt.state.routines.write_gate = Some(Arc::new(move || {
+            assert_ne!(caller, std::thread::current().id());
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        job220_press(&mut rt, "routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_press(&mut rt, "routine-editor-cancel");
+        rt.update(|s, _| {
+            s.data = Some(replacement.clone());
+            s.routines.file = crate::routines::list(&replacement).unwrap();
+            edit(s, json!({"name":"Other profile draft","teammateId":"codec","steps":["Read another fixture"]}));
+            s.routines.error = "The replacement profile's refusal.".into();
+        });
+        job220_settle(&mut rt);
+        release.send(()).unwrap();
+        rt.state.routines.write_gate = None;
+        rt.update(|s, _| wait_for_write_test(s));
+        job220_settle(&mut rt);
+        assert_eq!(element(&rt, "routine-editor-error").text.as_deref(), Some("The replacement profile's refusal."));
+        assert_eq!(rt.state.routines.fields[0].text, "Other profile draft");
+        assert_eq!(rt.state.routines.file, crate::routines::list(&replacement).unwrap(), "no old-profile shelf lands");
+        assert_eq!(crate::routines::list(&store).unwrap()["routines"][0]["name"], "First profile routine");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // AutomationsScreen.tsx receives its routine list and finished-conversation
+    // offers from the host. A delayed or unreadable update keeps the shown cards.
+    #[test]
+    fn job217_routine_update_keeps_the_drawn_shelf_while_the_read_is_held_and_unknown() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-shelf-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &s.routines.file).unwrap();
+        s.data = Some(store.clone());
+        let _ = engine(&mut s);
+        let now = std::time::Instant::now();
+        let runner = s.routines.engine.as_mut().unwrap();
+        runner.last_tick = Some(now);
+        runner.last_watch = Some(now);
+        runner.last_ended = Some(now);
+        s.routines.cadence = Cadence { tick: Duration::from_secs(3600), watch: Duration::from_secs(3600), ended: Duration::from_secs(3600) };
+        let mut rt = Box::new(window(s));
+        element(&rt, "routine-remove-rt_first");
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        std::fs::write(store.root().join("routines.json"), b"broken").unwrap();
+        rt.update(|s, _| {
+            s.routines.shelf_gate = Some(Arc::new(move || {
+                assert_ne!(caller, std::thread::current().id());
+                entered.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }));
+            s.routines.engine.as_ref().unwrap().answers.lock().unwrap().push(Answer::Said(String::new()));
+            poll(s);
+        });
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        release.send(()).unwrap();
+        rt.state.routines.shelf_gate = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.shelf_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "routine snapshot did not end");
+            std::thread::yield_now();
+        }
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        assert!(!rt.state.routines.error.is_empty(), "an unknown result did not erase the card");
+        // A known empty file, by contrast, really withdraws it. The offer
+        // ledgers are held too, while the window still draws the old shelf.
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        rt.state.recent = vec![locust_core::engine::ConversationRow {
+            id: "fixture_conversation".into(), title: "A finished fixture".into(), teammate: "codec".into(),
+            started_by: "the person".into(), state: "completed".into(), updated: "2026-12-01T00:00:00Z".into(),
+        }];
+        rt.state.routines.read_saved = |_| None;
+        rt.update(|s, _| {
+            s.routines.shelf_offer_gate = Some(Arc::new(move || {
+                assert_ne!(caller, std::thread::current().id());
+                entered.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }));
+            s.routines.engine.as_ref().unwrap().answers.lock().unwrap().push(Answer::Said(String::new()));
+            poll(s);
+        });
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.shelf_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "offer read did not end");
+            std::thread::yield_now();
+        }
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("routine-remove-rt_first")));
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("A finished fixture")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job217_a_runner_held_by_another_request_does_not_hold_the_shelf_poll() {
+        use std::sync::mpsc;
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-runner-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &s.routines.file).unwrap();
+        s.data = Some(store);
+        let now = std::time::Instant::now();
+        let runner = engine(&mut s).unwrap();
+        runner.last_tick = Some(now);
+        runner.last_watch = Some(now);
+        runner.last_ended = None;
+        let held_runner = runner.runner.clone();
+        s.routines.cadence = Cadence { tick: Duration::from_secs(3600), watch: Duration::from_secs(3600), ended: Duration::ZERO };
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let lock = std::thread::spawn(move || held_runner.hold_inner_for_test(|| {
+            entered.send(()).unwrap();
+            // On a broken build the UI blocks until this ceiling; below we
+            // require that it scheduled work while the lock was still held.
+            let _ = hold.recv_timeout(Duration::from_secs(30));
+        }));
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        assert!(rt.state.routines.engine.as_ref().unwrap().busy.load(std::sync::atomic::Ordering::SeqCst),
+            "a contended runner is unknown, not empty: check its ends on a worker");
+        release.send(()).unwrap();
+        lock.join().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.engine.as_ref().unwrap().busy.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "routine worker did not release");
+            std::thread::yield_now();
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // case: ArmedButton.tsx:42-44; AutomationsScreen.tsx:401-404 — a refresh that disables Remove withdraws its arm.
     #[test]
     fn a_review_arriving_on_refresh_withdraws_the_armed_remove() {
@@ -3896,6 +4767,12 @@ mod startup_miss_tests {
         // Drain updates from the completed tick without triggering another tick.
         s.routines.cadence.tick = Duration::from_secs(3600);
         poll(&mut s);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while s.routines.shelf_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "routine snapshot did not land");
+            std::thread::yield_now();
+        }
+        land_shelf_refresh(&mut s);
 
         let other = locust_core::routines::progress::get(&store, "rt_other").unwrap().unwrap();
         assert!(

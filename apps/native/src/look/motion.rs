@@ -55,9 +55,10 @@ pub const HOME_COVER_BEAT_WAKE_PAD_SECONDS: f64 = 0.03;
 pub const HOME_COVER_BOT_FLOAT_SECONDS: f64 = 3.8;
 pub const HOME_COVER_DOZE_WAKE_PAD_MS: u64 = 20;
 pub const HOME_COVER_LIGHTING_FRAME_FPS: f64 = 30.0;
-pub const HOME_COVER_SLEEP_FRAME_FPS: f64 = 30.0;
 /// shell.css:5084.
 pub const HOME_COVER_SPINNER_TURN_SECONDS: f64 = 4.0;
+/// How often a slow glow or breath is drawn: it takes seconds to change, so a fast screen's full rate shows nothing more.
+pub const SLOW_LOOP_FPS: f32 = 30.0;
 /// shell.css:10309 (.lc-sweep).
 pub const LIVE_WORD_SWEEP_SECONDS: f64 = 2.0;
 /// shell.css:5683.
@@ -76,6 +77,10 @@ pub const ORB_STILL_SAMPLE_SECONDS: f64 = 0.6;
 pub const PET_FACE_MIN_FRAME_SPACING_SECONDS: f64 = 0.016;
 pub const PLAN_DOT_CYCLE_FPS: f32 = 30.0;
 pub const PLAN_DOT_CYCLE_SECONDS: f32 = 1.6;
+/// PlusMenu.tsx:41,124–134 and shell.css:21969,22105–22120.
+pub const PLUS_ANTICIPATION_SECONDS: f64 = 0.7;
+pub const PLUS_ANTICIPATION_PEAK: f32 = 0.30;
+pub const PLUS_ANTICIPATION_EASE: rune::Easing = rune::Easing::cubic(0.22, 1.0, 0.36, 1.0);
 pub const PROMPT_RAIL_HIT_FLASH_MS: u64 = 2400;
 /// tokens.css:586 (--lc-motion-hover).
 pub const PULL_REQUEST_CHIP_HOVER_SECONDS: f32 = 0.14;
@@ -93,8 +98,10 @@ pub const SEND_METAL_FADE_FRAMES: i64 = 4;
 pub const SEND_METAL_FRAME_FPS: f64 = 15.0;
 /// shell.css:5435 (.lc-stopbeam).
 pub const STOP_BEAM_TURN_SECONDS: f64 = 1.96;
-/// shell.css:18923.
+/// shell.css:18814,18835.
 pub const SWITCH_HOVER_SECONDS: f32 = 0.16;
+/// shell.css:18835.
+pub const SWITCH_KNOB_SLIDE_SECONDS: f32 = 0.18;
 pub const THINKING_DOT_CYCLE_FPS: f32 = 30.0;
 /// shell.css:10450 (3f8b2e0b2).
 pub const THINKING_DOT_CYCLE_SECONDS: f32 = 1.2;
@@ -104,7 +111,9 @@ pub const THINKING_FIRST_DOT_DELAY_SECONDS: f32 = 0.0;
 pub const THINKING_SECOND_DOT_DELAY_SECONDS: f32 = 0.2;
 /// shell.css:10453–10458 (3f8b2e0b2).
 pub const THINKING_THIRD_DOT_DELAY_SECONDS: f32 = 0.4;
-pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 30.0;
+// Job248 A2: keep the six-point 1.6s fade; let the existing 20Hz band
+// own its pictures when visible. The capped loop still asks on its own.
+pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 20.0;
 /// shell.css:479.
 pub const TITLEBAR_WORKING_DOT_CYCLE_SECONDS: f32 = 1.6;
 /// A tooltip (`El::help`, look/tooltip.rs) fades in over this, on --lc-ease (tokens.css:588). Electron's one drawn
@@ -177,8 +186,9 @@ pub const SEGMENT_PRESS_SCALE: f32 = 0.98;
 pub const EXCHANGE_STRIP_PULSE_SECONDS: f32 = 1.6;
 /// Headless review and the ordinary 60-frame presentation cadence; CSS names no lower cap.
 pub const EXCHANGE_STRIP_PULSE_FPS: f32 = 60.0;
-/// shell.css:12458: the Chat apps “How it works” marker changes transform over 120ms ease.
-pub const CHAT_APPS_MORE_DISCLOSURE_SECONDS: f32 = 0.12;
+/// shell.css:12458: the Settings “How it works” markers change transform over 120ms ease.
+pub const SETTINGS_MORE_DISCLOSURE_SECONDS: f32 = 0.12;
+pub const CHAT_APPS_MORE_DISCLOSURE_SECONDS: f32 = SETTINGS_MORE_DISCLOSURE_SECONDS;
 
 #[cfg(test)]
 #[path = "motion_tests.rs"]
@@ -232,3 +242,11 @@ pub(crate) fn rises_in(dialog: rune::El, reduced: bool) -> rune::El {
 /// VoicePlay.tsx:32–37 receives an audio completion callback; the Native Playback lease
 /// exposes a completion flag. Only a playing preview asks the window to observe it.
 pub(crate) const VOICE_PREVIEW_COMPLETION_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// shell.css:11898–11914.
+pub const TEAM_ROSTER_ACTIONS_SECONDS: f32 = 0.12;
+
+
+// FirstLaunch.tsx:749,753, shell.css:7627–7635: discovery's muted dot pulses while checking.
+pub const HOME_RUNTIME_CHECK_SECONDS: f32 = 1.0;
+pub const HOME_RUNTIME_CHECK_FPS: f32 = 30.0;

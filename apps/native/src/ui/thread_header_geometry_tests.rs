@@ -211,3 +211,31 @@ fn the_header_name_and_runtime_have_one_baseline() {
         assert!((name - role).abs() < 0.05, "shared name/runtime baseline: {name} vs {role}");
     }
 }
+
+// With each side panel open, the hanging face keeps its gutter and the replies stay in line with the message box:
+// one column (shell.css:721–735,1333–1337).
+#[test]
+fn the_face_and_the_message_box_keep_one_column_beside_each_side_pane(){
+    #[inline(never)]
+    fn measure(seed:fn(&mut State),panel:&str){
+        let mut s=State::default();
+        seed(&mut s);
+        // Preserve each panel and use one real reply in the main pane.
+        crate::scenes::reply_code_scene(&mut s);
+        s.browser.initialized=true;
+        s.layout_pref="wide".into();
+        let mut rt=Box::new(rune::Runtime::new(s,crate::view,(1240.0,860.0),rune::Env::new(true,1.0)));
+        for _ in 0..20{rt.frame(1.0/60.0);}
+        let drawn=rt.elements();
+        let messages=drawn.iter().find(|e|e.key.as_deref()==Some("messages")).unwrap();
+        let face=drawn.iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with("thread-face-")&&!k.starts_with("thread-face-live-"))).expect("a real reply face");
+        assert!(drawn.iter().any(|e|e.key.as_deref()==Some(panel)),"{panel} was not drawn");
+        assert!(face.rect[0]-messages.rect[0]>=7.5, "{panel}: face {:?}, transcript {:?}",face.rect,messages.rect);
+        let box_=drawn.iter().find(|e|e.key.as_deref()==Some("composer-box")).unwrap();
+        assert!((box_.rect[0]-face.rect[0]-16.0).abs()<0.6, "{panel}: hanging face {:?}, composer {:?}",face.rect,box_.rect);
+    }
+    measure(crate::scenes::file_viewer_scene,"file-reader");
+    measure(crate::browser_panel::scene,"browser-panel");
+    measure(crate::terminal_panel::scene,"terminal-panel");
+    measure(crate::scenes::org_beside_scene,"beside-panel");
+}

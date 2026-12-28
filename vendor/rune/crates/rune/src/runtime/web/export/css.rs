@@ -223,7 +223,7 @@ fn mask([l, t, r, b]: [f32; 4], d: &mut Decls) {
 
 fn family(f: crate::tok::Family) -> String {
     match f {
-        crate::tok::Family::Sans => "var(--rune-sans)".into(),
+        crate::tok::Family::Sans | crate::tok::Family::Prose => "var(--rune-sans)".into(),
         crate::tok::Family::Mono | crate::tok::Family::SystemMono => "var(--rune-mono)".into(),
         crate::tok::Family::Named(name) => format!("\"{}\"", escape(name)),
     }

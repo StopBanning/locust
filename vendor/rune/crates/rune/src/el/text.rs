@@ -176,7 +176,7 @@ impl El {
             .map(|(start, end, id)| {
                 let st = inp.pill_style.as_ref().map(|f| f(id)).unwrap_or_default();
                 let icon = st.icon.or_else(|| inp.pill_icon.as_ref().and_then(|f| f(id)));
-                crate::text::PillChip { start, end, icon, bg: st.bg, fg: st.fg, bare: None }
+                crate::text::PillChip { start, end, icon, bg: st.bg, fg: st.fg, bare: None, status: None }
             })
             .collect();
     }
@@ -380,7 +380,8 @@ impl El {
         self
     }
     /// Keep a text field to one line: long text scrolls sideways under the caret instead of
-    /// wrapping. Fields are multi-line by default.
+    /// wrapping. Fields are multi-line by default. In a box taller than the line, the line stands
+    /// in the middle, as a browser's `<input>` holds it.
     pub fn single_line(mut self) -> Self {
         if let Some(i) = &mut self.input {
             i.single_line = true;
@@ -453,6 +454,14 @@ impl El {
             i.placeholder = s.into();
             i.placeholder_color = c;
             i.placeholder_inked = true;
+        }
+        self
+    }
+    /// While this multi-line field is empty, make it as tall as its placeholder wraps, as a browser's
+    /// `field-sizing: content` does. Otherwise a narrow field shows only the placeholder's first line.
+    pub fn fits_placeholder(mut self) -> Self {
+        if let Some(i) = &mut self.input {
+            i.fits_placeholder = true;
         }
         self
     }
@@ -535,6 +544,32 @@ impl El {
         self.handlers.on_selection_change = Some(Rc::new(move |s, change, tx| f(downcast::<S>(s), change, tx)));
         self
     }
+    /// Finds words in the texts drawn inside this element and marks them where they are drawn, over their own
+    /// backgrounds and under a selection, without touching the texts (as CSS's Highlight API does). A control's words,
+    /// a field's, what is hidden from accessibility, folded away, leaving or secret, and what is inside
+    /// [`El::find_skip`] are not looked at. One element at a time: the first in the tree. [`El::on_found`] hears the
+    /// matches and [`Tx::reveal_found`] scrolls to the one the reader is on.
+    pub fn find_text(mut self, find: crate::FindText) -> Self {
+        self.handlers.find = Some(Rc::new(find));
+        self
+    }
+    /// Calls `f` when the matches of this element's [`El::find_text`] change: other words are asked for, or a commit
+    /// changed the texts. It runs in the frame that changed them, before anything is drawn.
+    pub fn on_found<S: 'static>(mut self, f: impl Fn(&mut S, &crate::Found, &mut Tx) + 'static) -> Self {
+        self.handlers.on_found = Some(Rc::new(move |s, found, tx| f(downcast::<S>(s), found, tx)));
+        self
+    }
+    /// Marks every text drawn in here, this element's own included, as [`El::find_text`] marks the match a reader is on:
+    /// `fill` around the letters, the letters in `ink`, nothing laid out again.
+    pub fn mark_text(mut self, fill: Color, ink: Color) -> Self {
+        self.handlers.mark_text = Some((fill, ink));
+        self
+    }
+    /// Keeps the texts in here out of an [`El::find_text`] around it.
+    pub fn find_skip(mut self) -> Self {
+        self.handlers.find_skip = true;
+        self
+    }
     /// Draws and lays out, but the pointer and keyboard pass through this element and
     /// everything inside it, as with HTML's `inert`: a press, hover, scroll, drop or tooltip
     /// goes to whatever is under it (an ancestor or an element drawn below), along with that
@@ -564,6 +599,21 @@ impl El {
     /// Binds the field to a `TextEdit` in app state. `f` may capture (a row index, say); wrap
     /// a closure in [`edit_access`] so its returned borrow is tied to the state.
     pub fn on_edit<S: 'static>(mut self, f: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static) -> Self {
+        if let Some(i) = &mut self.input {
+            i.access = Some(Rc::new(edit_fn(move |s| {
+                // Accessors can initialize or mutate unrelated app state,
+                // including during focus synchronization after a view build.
+                crate::runtime::non_text_edit();
+                f(downcast::<S>(s))
+            })));
+        }
+        self
+    }
+
+    /// As on_edit, but this accessor is strictly a borrow of an already
+    /// present field, with no other writes. Only the borrow is exempt from
+    /// the mutation counter; actual field edits/focus still invalidate.
+    pub fn on_edit_field<S: 'static>(mut self, f: fn(&mut S) -> &mut TextEdit) -> Self {
         if let Some(i) = &mut self.input {
             i.access = Some(Rc::new(edit_fn(move |s| f(downcast::<S>(s)))));
         }

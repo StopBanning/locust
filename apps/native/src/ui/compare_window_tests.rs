@@ -28,7 +28,8 @@ fn teammate(root: &Path) -> Teammate {
     }
 }
 
-fn window() -> (Dirs, Store, Runtime<State>) {
+#[inline(never)]
+fn window_state() -> (Dirs, Store, State) {
     let root = std::env::temp_dir().join(format!(
         "locust-compare-drive-{}-{}",
         std::process::id(),
@@ -67,9 +68,28 @@ fn window() -> (Dirs, Store, Runtime<State>) {
         },
     ];
     apply_team(&mut s, vec![teammate(&root)]);
-    let mut rt = Runtime::new(s, view, (1280.0, 820.0), Env::new(true, 1.0));
+    (Dirs(root), store, s)
+}
+
+fn window() -> (Dirs, Store, Runtime<State>) {
+    let (dirs,store,s)=window_state();
+    let mut rt=Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0));
     rt.frame(0.0);
-    (Dirs(root), store, rt)
+    (dirs,store,rt)
+}
+
+// Construct the large State and Runtime in their own stack frames. Only the
+// boxed Runtime remains in the caller when it draws the first frame.
+#[inline(never)]
+fn boxed_window_unsettled() -> (Dirs,Store,Box<Runtime<State>>){
+    let (dirs,store,s)=window_state();
+    (dirs,store,Box::new(Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0))))
+}
+
+fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
+    let (dirs,store,mut rt)=boxed_window_unsettled();
+    rt.frame(0.0);
+    (dirs,store,rt)
 }
 
 fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
@@ -136,7 +156,7 @@ pub(crate) fn wait_for_compare_file_work(rt: &mut Runtime<State>) {
         rt.update(|s, _| {
             compare_view::poll_file_work(s);
             // As in the main window, a newly kept Tune loads its display inputs before drawing.
-            compare_view::poll_kept_sources(s);
+            compare_view::poll_kept_sources_test(s);
         });
         rt.frame(0.016);
         std::thread::sleep(Duration::from_millis(5));
@@ -286,7 +306,9 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cid.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
     assert!(all_slots_answered(&rt.state), "both columns should read as answered from their ledgers");
@@ -377,7 +399,9 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
 
     rt.update(|s, tx| {
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -458,7 +482,9 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -510,13 +536,15 @@ fn a_column_run_again_answers_again() {
     cmp_store.add_turn(&cmp.compare_id, locust_core::compare::CompareSlotId::A, "m_ok_a").unwrap();
     cmp_store.add_turn(&cmp.compare_id, locust_core::compare::CompareSlotId::B, "m_fail_b").unwrap();
 
-    let _g = native::hooks::install(store, fake("m1-app-server.py", "success"));
+    let _g = native::hooks::install(store, fake("m1-app-server.py", "compare-retry"));
 
     rt.update(|s, tx| {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -528,6 +556,10 @@ fn a_column_run_again_answers_again() {
     assert!(foot_b.contains("Try again"), "expected Try again button on failed column B: {foot_b}");
 
     click(&mut rt, "compare-retry-b");
+    pump(&mut rt, "retried column B admission", |s| {
+        s.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id)
+            .and_then(|c| c.slots.get(1)).is_some_and(|col| col.mission_ids.last().map(String::as_str) != Some("m_fail_b"))
+    });
     let after_click_b = rt.state.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id).unwrap().slots[1].clone();
     assert!(
         after_click_b.mission_ids.last().map(String::as_str) != Some("m_fail_b"),
@@ -621,7 +653,9 @@ fn a_benchmark_of_two_runs_reads_as_one_table() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(origin.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -1210,9 +1244,9 @@ fn compare_view_cursor_route_without_catalog_keeps_its_previous_name() {
     assert!(text_in(&rt, "compare-head-a").contains(&"Gemini 4 Argon Low".to_owned()));
 }
 
-fn whole_compare_window(blind: bool, long_answer: bool) -> (Dirs, Runtime<State>) {
+fn whole_compare_window(blind: bool, long_answer: bool) -> (Dirs, Box<Runtime<State>>) {
     use locust_core::compare::{CompareRoute, CompareSlotId};
-    let (dirs, store, mut rt) = window();
+    let (dirs, store, mut rt) = boxed_window();
     let mut compare = recorded_comparison(&store);
     compare.blind = blind;
     compare.changes = true;
@@ -1368,6 +1402,7 @@ fn compare_view_restores_both_silent_native_columns_as_running() {
     rt.update(|s, _| {
         s.compare.snapshots.clear();
         compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         compare_view::poll(s);
     });
     settle(&mut rt);
@@ -1411,7 +1446,9 @@ fn reopen_recorded_compare(rt: &mut Runtime<State>, id: String) {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
         s.compare.loaded = false;
-        compare_view::poll(s);
+        compare_view::reload_compares(s);
+        compare_view::wait_for_compares(s);
+        compare_view::await_display_ledgers(s);
     });
     settle(rt);
 }
@@ -1516,11 +1553,11 @@ fn compare_view_keeps_tail_updates_wired_after_each_comparison_reload() {
     assert_eq!(compare_column_ids(&rt.state), ["m_a1", "m_b1"]);
     assert!(rt.state.compare.snapshots["m_a1"].running && rt.state.compare.snapshots["m_b1"].running);
     append_compare_event(&b, recorded_completion("m_b1"));
-    rt.update(|s, _| { compare_view::poll(s); });
+    rt.update(|s, _| { compare_view::await_display_ledgers(s); });
     assert!(rt.state.compare.snapshots["m_a1"].running && !rt.state.compare.snapshots["m_b1"].running);
     reopen_recorded_compare(&mut rt, cmp.compare_id);
     append_compare_event(&a, recorded_completion("m_a1"));
-    rt.update(|s, _| { compare_view::poll(s); });
+    rt.update(|s, _| { compare_view::await_display_ledgers(s); });
     assert!(!rt.state.compare.snapshots["m_a1"].running && !rt.state.compare.snapshots["m_b1"].running);
 }
 
@@ -1547,6 +1584,9 @@ fn a_judge_is_asked_on_the_model_its_choices_offer_first() {
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     click(&mut rt, "compare-ask-judge");
+    pump(&mut rt, "the judge admission receipt", |s| {
+        compare_view::on_screen(s).is_some_and(|compare| compare.judge.is_some())
+    });
 
     let cid = rt.state.compare.active_id.clone().unwrap();
     let cmp = locust_core::compare::CompareStore::from_store(&store).unwrap().get(&cid).unwrap().unwrap();
@@ -1719,6 +1759,7 @@ fn compare_two_changed_copies() -> (Dirs, Store, Runtime<State>, String) {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     (dirs, store, rt, cmp.compare_id)
 }
@@ -1857,3 +1898,265 @@ fn compare_background_refusal_preserves_newer_words_and_the_original_owner() {
 
 #[path = "compare_start_controls_tests.rs"]
 mod compare_start_controls_tests;
+
+// App.tsx:5183–5202 at 3f8b2e0b2: Keep awaits each active, named
+// mission in the OTHER columns before it asks the host to keep the answer.
+struct KeepStopSeen {
+    id: String,
+    worker: std::thread::ThreadId,
+    original_words: String,
+    copies_exist: bool,
+    kept_receipt: bool,
+}
+
+struct KeepStopEngine {
+    seen: std::sync::mpsc::Sender<KeepStopSeen>,
+    released: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    refuse: bool,
+    folder: PathBuf,
+    copies: Vec<PathBuf>,
+    store: Store,
+    compare_id: String,
+    read_refuse: Option<(std::sync::mpsc::Sender<std::thread::ThreadId>, std::sync::Mutex<std::sync::mpsc::Receiver<()>>)>,
+}
+
+impl locust_core::engine_api::EngineApi for KeepStopEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> {
+        panic!("Keep never starts a run")
+    }
+    fn running(&self) -> Vec<String> {
+        ["other-conversation", "kept-a", "losing-older", "pending:losing", "kept-b"]
+            .into_iter().map(str::to_owned).collect()
+    }
+    fn running_now(&self) -> Result<Vec<String>, String> {
+        if let Some((seen, release)) = &self.read_refuse {
+            seen.send(std::thread::current().id()).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            return Err("The engine did not answer the live list.".into());
+        }
+        Ok(self.running())
+    }
+    fn running_missions_now(&self)->Result<Vec<String>,String>{ self.running_now() }
+    fn stop_mission(&self,id:&str)->Result<String,String>{self.stop(id)}
+    fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
+    fn stop(&self, id: &str) -> Result<String, String> {
+        let saved = locust_core::compare::CompareStore::from_store(&self.store).unwrap()
+            .get(&self.compare_id).unwrap().unwrap();
+        self.seen.send(KeepStopSeen {
+            id: id.to_owned(),
+            worker: std::thread::current().id(),
+            original_words: std::fs::read_to_string(self.folder.join("notes.txt")).unwrap(),
+            copies_exist: self.copies.iter().all(|copy| copy.is_dir()),
+            kept_receipt: saved.kept.is_some(),
+        }).unwrap();
+        self.released.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        if self.refuse && id == "losing-older" { Err("Stop refused.".into()) } else { Ok("Stop requested".into()) }
+    }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+fn keep_stop_witness(test: &str, refuse: bool) {
+    const CHILD: &str = "LOCUST_KEEP_STOP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The engine is installed once per process; never replace other tests' engines.
+        let name = format!("{}::{test}", module_path!());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+
+    use locust_core::compare::{CompareSlotId, CompareStore};
+    let (dirs, store, mut rt, id) = compare_two_changed_copies();
+    let workspace = dirs.0.join("work");
+    let cmp_store = CompareStore::from_store(&store).unwrap();
+    // More than just the newest mission of the other column is still active.
+    for mission in ["losing-older", "losing-done", "pending:losing", "losing-current"] {
+        cmp_store.add_turn(&id, CompareSlotId::B, mission).unwrap();
+    }
+    rt.update(|s, _| {
+        crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
+    });
+    let copy_root = locust_core::compare_copies::compare_root(&store);
+    let copies = [CompareSlotId::A, CompareSlotId::B].into_iter()
+        .map(|slot| locust_core::compare_copies::make_compare_copy(&workspace, &id, slot, &copy_root, None).unwrap())
+        .collect::<Vec<_>>();
+    // make_compare_copy returns the already prepared copies, with the edits intact.
+    assert_eq!(std::fs::read_to_string(copies[0].join("notes.txt")).unwrap(), "from A\n");
+    let (seen, observe) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let engine = std::sync::Arc::new(KeepStopEngine {
+        seen, released: std::sync::Mutex::new(released), refuse,
+        folder: workspace.clone(), copies: copies.clone(), store: store.clone(), compare_id: id.clone(), read_refuse: None,
+    });
+    locust_core::engine_api::install(engine).unwrap();
+    let window_thread = std::thread::current().id();
+
+    click(&mut rt, "compare-keep-a");
+    let next_stop = |expected: &str| {
+        let got = observe.recv_timeout(Duration::from_secs(30))
+            .expect("Keep must request Stop before bringing any files in");
+        assert_eq!(got.id, expected, "only active, named missions in losing columns stop");
+        assert_ne!(got.worker, window_thread, "Stop waits on Keep's worker, not the window");
+        assert_eq!(got.original_words, "before\n", "the stop precedes bring-in");
+        assert!(got.copies_exist, "the stop precedes copy removal");
+        assert!(!got.kept_receipt, "the stop precedes the Keep receipt");
+        assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "before\n");
+        assert!(copies.iter().all(|copy| copy.is_dir()));
+        assert!(cmp_store.get(&id).unwrap().unwrap().kept.is_none());
+    };
+    next_stop("losing-older");
+    // A real second pointer press while the first Stop answer is held.
+    click(&mut rt, "compare-keep-a");
+    assert!(observe.try_recv().is_err(), "no second Stop is asked until the first answers");
+    release.send(()).unwrap();
+    next_stop("kept-b");
+    release.send(()).unwrap();
+    wait_for_compare_file_work(&mut rt);
+
+    assert!(observe.try_recv().is_err(), "no kept, pending, finished or unrelated mission was stopped, nor any duplicate");
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "from A\n");
+    assert!(copies.iter().all(|copy| !copy.exists()), "copies disappear after the receipts");
+    assert_eq!(cmp_store.get(&id).unwrap().unwrap().kept.unwrap().slot, CompareSlotId::A);
+}
+
+#[test]
+fn job209_keep_awaits_only_the_other_columns_active_named_stops_and_holds_a_second_press() {
+    keep_stop_witness("job209_keep_awaits_only_the_other_columns_active_named_stops_and_holds_a_second_press", false);
+}
+
+#[test]
+fn job209_keep_still_brings_in_and_keeps_when_one_stop_is_refused() {
+    keep_stop_witness("job209_keep_still_brings_in_and_keeps_when_one_stop_is_refused", true);
+}
+
+
+// Keep can accept a refused Stop, but cannot touch copies after a lost live-list
+// answer. App.tsx:5190–5196 queries the other columns' actual live runs.
+#[test]
+fn job211_keep_does_not_touch_the_copies_when_the_live_list_is_unknown() {
+    const CHILD: &str = "LOCUST_KEEP_UNKNOWN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name=format!("{}::job211_keep_does_not_touch_the_copies_when_the_live_list_is_unknown",module_path!());
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",name.split_once("::").unwrap().1,"--nocapture","--test-threads=1"])
+            .env(CHILD,"1").output().unwrap();
+        let stdout=String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"),"{stdout}\n{}",String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use locust_core::compare::{CompareSlotId,CompareStore};
+    let (dirs,store,mut rt,id)=compare_two_changed_copies();
+    let workspace=dirs.0.join("work");
+    let copy_root=locust_core::compare_copies::compare_root(&store);
+    let copies=[CompareSlotId::A,CompareSlotId::B].into_iter().map(|slot|
+        locust_core::compare_copies::make_compare_copy(&workspace,&id,slot,&copy_root,None).unwrap()).collect::<Vec<_>>();
+    let (seen,observe)=std::sync::mpsc::channel();
+    let (_unused,released)=std::sync::mpsc::channel();
+    let (read,reading)=std::sync::mpsc::channel();
+    let (release,hold)=std::sync::mpsc::channel();
+    locust_core::engine_api::install(std::sync::Arc::new(KeepStopEngine {
+        seen,released:std::sync::Mutex::new(released),refuse:false,
+        folder:workspace.clone(),copies:copies.clone(),store:store.clone(),compare_id:id.clone(),
+        read_refuse:Some((read,std::sync::Mutex::new(hold))),
+    })).unwrap();
+    click(&mut rt,"compare-keep-a");
+    assert_ne!(reading.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+    assert!(rt.find("compare-keep-a").is_some());
+    click(&mut rt,"compare-keep-a");
+    assert!(reading.try_recv().is_err());
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),"before\n");
+    release.send(()).unwrap();
+    wait_for_compare_file_work(&mut rt);
+    assert!(observe.try_recv().is_err(),"no Stop based on an unknown list");
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),"before\n");
+    assert!(copies.iter().all(|copy| copy.is_dir()));
+    assert!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.is_none());
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|words| words.contains("The engine did not answer the live list."))));
+}
+
+// A browser holds the same comparison operation while the actual desktop
+// Keep button is pressed. Keep must say why, and cannot touch either copy.
+#[test]
+fn job221_window_keep_cannot_pass_a_browser_held_operation(){
+    let (dirs,store,mut rt,id)=compare_two_changed_copies();
+    let cmp=locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let guard=locust_core::compare::begin_operation(&store,&id).unwrap();
+    let workspace=dirs.0.join("work");
+    let copies=locust_core::compare_copies::compare_root(&store);
+    let before=std::fs::read(workspace.join("notes.txt")).unwrap();
+    let a=copies.join(format!("{id}-a")).join("notes.txt");
+    let before_copy=std::fs::read(&a).unwrap();
+    click(&mut rt,"compare-keep-a");
+    wait_for_compare_file_work(&mut rt);
+    assert_eq!(rt.state.compare.problem.as_deref(),Some(locust_core::compare::OPERATION_BUSY));
+    assert!(cmp.get(&id).unwrap().unwrap().kept.is_none());
+    assert_eq!(std::fs::read(workspace.join("notes.txt")).unwrap(),before);
+    assert_eq!(std::fs::read(a).unwrap(),before_copy);
+    drop(guard);
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+}
+
+#[test]
+fn job223_compare_unknown_reopen_button_does_not_send(){
+    use locust_core::compare::{CompareRoute,CompareStore,CreateCompareInput,UNKNOWN_COMPARISON,ACKNOWLEDGED_UNKNOWN};
+    let (_dirs,store,mut rt)=boxed_window();
+    let compare=CompareStore::from_store(&store).unwrap().create(CreateCompareInput{
+        teammate_id:None,prompt:"Compare".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("claude","b")],
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None
+    }).unwrap();
+    let id=compare.compare_id.clone();
+    drop(locust_core::compare::begin_operation(&store,&id).unwrap());
+    std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+    std::fs::write(store.root().join("compare-operations").join(format!("{id}.lock")),b"begin start-a compare_send_1_2\n").unwrap();
+    assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(e) if e==UNKNOWN_COMPARISON));
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Compare);
+        s.compare.active_id=Some(id.clone());s.compare.compares=vec![compare.clone()];s.compare.loaded=true;
+        s.compare.problem=Some(UNKNOWN_COMPARISON.into());
+    });
+    click(&mut rt,"compare-reopen-unknown");
+    pump(&mut rt,"unknown acknowledged",|s|s.compare.problem.as_deref()==Some(ACKNOWLEDGED_UNKNOWN));
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+    assert!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().next().is_none(),"acknowledgement never launches an agent");
+    assert!(rt.find("compare-reopen-unknown").is_none());
+}
+
+// CompareView.tsx:506–509. A real comparison's known empty terminal judge
+// says so; an absent ledger is not an empty answer, and a running one starts.
+#[test]
+fn job232_empty_finished_judge_has_its_quiet_sentence_not_before(){
+    let (_dirs,store,mut s)=window_state();
+    let cs=locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let c=cs.create(locust_core::compare::CreateCompareInput{
+        teammate_id:Some("tm_codec".into()),prompt:"Fixture".into(),routes:(0..2).map(|i|locust_core::compare::CompareRoute::new("codex",&format!("fixture-{i}"))).collect(),
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None
+    }).unwrap();
+    let c=cs.judge(&c.compare_id,locust_core::compare::CompareRoute::new("codex","fixture-judge"),"fixture-empty-judge",None,vec![]).unwrap();
+    s.compare.active_id=Some(c.compare_id.clone());s.compare.compares=vec![c];
+    let mut rt=Box::new(Runtime::new(s,|s,_|crate::compare_view::view(s,&Palette::new(true)),(1280.,900.),Env::new(true,1.)));
+    rt.frame(0.);
+    let quiet=|rt:&Runtime<State>|rt.elements().iter().any(|e|e.text.as_deref()==Some("No answer was recorded.")&&e.path.contains("compare-judge-view"));
+    assert!(!quiet(&rt),"not yet read is not no answer");
+    rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot{running:true,..Default::default()});});rt.frame(0.05);
+    assert!(!quiet(&rt));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Starting the judge…")));
+    rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot::default());});rt.frame(0.05);
+    assert!(quiet(&rt));
+}
+
+#[path="job241_c2_compare.rs"]
+mod job241_c2_compare;

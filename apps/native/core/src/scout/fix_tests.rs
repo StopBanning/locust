@@ -122,6 +122,7 @@ struct TestFixDeps {
     stopped: Mutex<Vec<String>>,
     ends: Mutex<HashMap<String, FixTurnEnd>>,
     durable_ends: std::sync::atomic::AtomicBool,
+    root_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
 }
 
 impl TestFixDeps {
@@ -135,12 +136,14 @@ impl TestFixDeps {
             stopped: Mutex::new(Vec::new()),
             ends: Mutex::new(HashMap::new()),
             durable_ends: std::sync::atomic::AtomicBool::new(false),
+            root_hook: Mutex::new(None),
         })
     }
 }
 
 impl ScoutFixDeps for TestFixDeps {
     fn root(&self) -> PathBuf {
+        let hook=self.root_hook.lock().unwrap().take();if let Some(hook)=hook{hook();}
         self.root.clone()
     }
 
@@ -495,6 +498,7 @@ struct PendingFixOutcome {
     stops: Mutex<Vec<String>>,
     discarded: Mutex<Vec<String>>,
     apply_result: Mutex<FixApplyResult>,
+    apply_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
     outcome: Mutex<Option<ScoutFixOutcome>>,
     cv: Condvar,
 }
@@ -505,6 +509,7 @@ impl PendingFixOutcome {
             prepared: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),
             discarded: Mutex::new(Vec::new()),
+            apply_hook: Mutex::new(None),
             apply_result: Mutex::new(FixApplyResult::Brought(vec!["answer.txt".into()])),
             outcome: Mutex::new(None),
             cv: Condvar::new(),
@@ -610,6 +615,11 @@ impl ScoutDeps for CardHarnessDeps {
     }
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         self.fix_ctrl.apply_result.lock().unwrap().clone()
+    }
+    fn fix_apply_in(&self,id:&str,_folder:&Path)->Result<FixApplyResult,String>{
+        let hook=self.fix_ctrl.apply_hook.lock().unwrap().take();
+        if let Some(hook)=hook{hook();}
+        Ok(self.fix_apply(id))
     }
     fn fix_discard(&self, fix_id: &str) {
         self.fix_ctrl.discarded.lock().unwrap().push(fix_id.to_owned());
@@ -1023,4 +1033,200 @@ fn a_scout_fix_waiting_during_a_dropped_feed_rejoins_from_its_record() {
     scheduler.advance_ms(SCOUT_FIX_MS);
     assert!(matches!(handle.join().unwrap(), ScoutFixOutcome::Ready { mission_id, .. } if mission_id == "mission_1"));
     assert!(deps.stopped.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_panicking_fix_prepare_clears_busy_slot_and_marks_the_card_unfixed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct PanickingFirstPrepare {
+        inner: Arc<CardHarnessDeps>,
+        panicked: AtomicBool,
+    }
+
+    impl ScoutDeps for PanickingFirstPrepare {
+        fn files(&self) -> ScoutFiles { self.inner.files() }
+        fn now(&self) -> DateTime<FixedOffset> { self.inner.now() }
+        fn github(&self) -> Result<Option<ScoutGithub>, ScoutGithubUnread> { self.inner.github() }
+        fn waiting(&self) -> Result<Vec<WaitingCard>, String> { self.inner.waiting() }
+        fn failed_turn(&self, id: &str) -> Result<Option<FailedTurn>, String> { self.inner.failed_turn(id) }
+        fn team(&self) -> Result<Vec<ScoutTeammate>, String> { self.inner.team() }
+        fn ask(&self, a: &str, b: &str, c: Option<&str>) -> AskResult { self.inner.ask(a, b, c) }
+        fn stop(&self, id: &str) { self.inner.stop(id); }
+        fn next_free_model(&self, a: &str, b: &[String]) -> Option<String> { self.inner.next_free_model(a, b) }
+        fn answer_of(&self, id: &str) -> AnswerResult { self.inner.answer_of(id) }
+        fn make_teammate(&self, r: &ScoutRoute) -> Result<String, String> { self.inner.make_teammate(r) }
+        fn teammate_exists(&self, id: &str) -> Result<bool, String> { self.inner.teammate_exists(id) }
+        fn folder_mark(&self) -> Option<String> { self.inner.folder_mark() }
+        fn run_check(&self) -> Option<FolderCheckResult> { self.inner.run_check() }
+        fn has_check_support(&self) -> bool { self.inner.has_check_support() }
+        fn has_fixes(&self) -> bool { self.inner.has_fixes() }
+        fn fix_prepare(&self, req: &FixPrepareReq) -> ScoutFixOutcome {
+            if !self.panicked.swap(true, Ordering::SeqCst) {
+                self.inner.fix_ctrl.prepared.lock().unwrap().push(req.fix_id.clone());
+                panic!("boom while preparing scout fix");
+            }
+            self.inner.fix_prepare(req)
+        }
+        fn fix_apply(&self, fix_id: &str) -> FixApplyResult { self.inner.fix_apply(fix_id) }
+        fn fix_discard(&self, fix_id: &str) { self.inner.fix_discard(fix_id); }
+        fn fix_stop(&self, why: &str) { self.inner.fix_stop(why); }
+    }
+
+    let top = TempDir::new();
+    let offset = FixedOffset::east_opt(0).unwrap();
+    let inner = Arc::new(CardHarnessDeps {
+        file: top.path().join("scout.json"),
+        now: offset.with_ymd_and_hms(2026, 10, 23, 11, 0, 0).unwrap(),
+        check_passes: Mutex::new(false),
+        mark: Mutex::new(1),
+        teammates: Mutex::new(HashSet::new()),
+        fix_ctrl: Arc::new(PendingFixOutcome::new()),
+    });
+    let deps = Arc::new(PanickingFirstPrepare {
+        inner: inner.clone(),
+        panicked: AtomicBool::new(false),
+    });
+    let scout = Scout::with_scheduler(deps, FakeScheduler::new(1_000_000));
+    scout.turn_on(Some(&route()));
+    scout.set(&ScoutChange {
+        watches: Some(ScoutWatchesPatch {
+            check: Some(true),
+            ..Default::default()
+        }),
+        fixes: Some(ScoutFixSettingsPatch {
+            on: Some(true),
+            teammate_id: Some(Some("tm_wren".into())),
+            per_day: Some(2),
+        }),
+        ..Default::default()
+    });
+    scout.look();
+
+    wait_until(|| matches!(check_card(&scout).and_then(|c| c.fix), Some(ScoutFix::Unfixed { .. })));
+    let card = check_card(&scout).unwrap();
+    assert!(
+        matches!(&card.fix, Some(ScoutFix::Unfixed { why, .. }) if why.contains("stopped unexpectedly")),
+        "expected Unfixed card after panicking prepare, got {:?}",
+        card.fix
+    );
+    assert_eq!(inner.fix_ctrl.prepared.lock().unwrap().len(), 1, "panicking prepare must never retry on its own");
+    assert_eq!(inner.fix_ctrl.discarded.lock().unwrap().len(), 1);
+
+    // Pressing Prepare again must not be blocked by a stale fixing_fix_id.
+    scout.fix_again(&card.card_id);
+    wait_until(|| inner.fix_ctrl.prepared.lock().unwrap().len() == 2);
+    inner.fix_ctrl.finish(ScoutFixOutcome::Ready {
+        files: vec!["answer.txt".into()],
+        added: Some(1),
+        removed: Some(0),
+        mission_id: "mission_fix_2".into(),
+    });
+    wait_until(|| matches!(check_card(&scout).and_then(|c| c.fix), Some(ScoutFix::Ready { .. })));
+}
+
+#[test]
+fn job223_checked_scout_fix_keeps_only_the_recorded_canonical_folder(){
+    let top=TempDir::new();
+    let first=top.path().join("first");let second=top.path().join("second");
+    fs::create_dir(&first).unwrap();fs::create_dir(&second).unwrap();
+    fs::write(first.join("answer.txt"),"old").unwrap();fs::write(second.join("answer.txt"),"old").unwrap();
+    let copies=crate::routine_copy::RoutineCopies::new(top.path().join("copies"));
+    let id=new_fix_id();
+    let copy=copies.make(&id,&first).unwrap();fs::write(copy.join("answer.txt"),"new").unwrap();
+    assert!(copies.keep_in(&id,&second).is_err());
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"old");
+    assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
+    #[cfg(unix)]{
+        fs::remove_file(first.join("answer.txt")).unwrap();std::os::unix::fs::symlink(second.join("answer.txt"),first.join("answer.txt")).unwrap();
+        assert!(copies.keep_in(&id,&first).is_err());
+        assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
+        fs::remove_file(first.join("answer.txt")).unwrap();fs::write(first.join("answer.txt"),"old").unwrap();
+    }
+    assert_eq!(copies.keep_in(&id,&first).unwrap(),crate::routine_copy::BringIn::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"new");
+}
+
+#[test]
+fn job223_checked_scout_apply_keeps_its_card_while_another_control_is_pressed(){
+    let(top,deps,scout)=scout_harness();
+    let seed=serde_json::json!({"settings":{"on":false},"cards":[{"cardId":"card-ready","at":"2026-10-23T11:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture","fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"}}]});
+    fs::write(&deps.file,seed.to_string()).unwrap();
+    let second=Arc::downgrade(&scout);
+    *deps.fix_ctrl.apply_hook.lock().unwrap()=Some(Box::new(move||{
+        let host=second.upgrade().unwrap();
+        assert!(host.skip_fix_checked("card-ready").is_err());
+        assert!(host.dismiss_checked("card-ready",None).is_err());
+        assert!(matches!(host.state_checked().unwrap().cards[0].fix,Some(ScoutFix::Ready{..})));
+    }));
+    let applied=scout.apply_fix_checked("card-ready",top.path()).unwrap();
+    assert!(matches!(applied.cards[0].fix,Some(ScoutFix::Applied{..})));
+    assert!(deps.fix_ctrl.discarded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn job223_checked_scout_copy_refuses_a_second_apply_before_the_first_write(){
+    let top=TempDir::new();let project=top.path().join("project");fs::create_dir(&project).unwrap();
+    fs::write(project.join("answer.txt"),"old").unwrap();
+    let root=top.path().join("copies");
+    let copies=crate::routine_copy::RoutineCopies::new(&root);
+    let id=new_fix_id();let copy=copies.make(&id,&project).unwrap();fs::write(copy.join("answer.txt"),"new").unwrap();
+    let deps=TestFixDeps::new(root,FakeScheduler::new(0),Arc::new(|_,_|panic!("no agent should start")));
+    let fixes=ScoutFixes::new(deps.clone());let second=Arc::downgrade(&fixes);let second_id=id.clone();let folder=project.clone();
+    *deps.root_hook.lock().unwrap()=Some(Box::new(move||{
+        let result=second.upgrade().unwrap().apply_in(&second_id,&folder);
+        assert!(result.is_err(),"a second apply must not touch the first copy");
+        assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"old");
+    }));
+    assert_eq!(fixes.apply_in(&id,&project).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(project.join("answer.txt")).unwrap(),"new");
+}
+
+// The exact checked browser Apply road is called with a ready copy. A
+// worker unwind must not turn the per-window action gate into "busy" for
+// every other card until restart. No automatic retry or discard of A.
+#[test]
+fn job224_a_a_panicked_checked_apply_does_not_lease_every_other_scout_card() {
+    let(top,deps,scout)=scout_harness();
+    let first=new_fix_id();let second=new_fix_id();
+    let seed=serde_json::json!({"settings":{"on":false},"cards":[
+        {"cardId":"card-a","at":"2026-10-23T11:00:00Z","key":"check:fixture:a","urgency":"now","said":"A","fix":{"state":"ready","fixId":first,"name":"Fixture","files":["a.txt"],"missionId":"m_a"}},
+        {"cardId":"card-b","at":"2026-10-23T11:00:00Z","key":"check:fixture:b","urgency":"now","said":"B","fix":{"state":"ready","fixId":second,"name":"Fixture","files":["b.txt"],"missionId":"m_b"}}
+    ]});
+    fs::write(&deps.file,seed.to_string()).unwrap();
+    *deps.fix_ctrl.apply_hook.lock().unwrap()=Some(Box::new(||panic!("fixture apply answer lost")));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||scout.apply_fix_checked("card-a",top.path()))).is_err());
+    let state=scout.state_checked().unwrap();
+    assert!(matches!(state.cards.iter().find(|c|c.card_id=="card-a").unwrap().fix,Some(ScoutFix::Ready{..})));
+    assert!(deps.fix_ctrl.discarded.lock().unwrap().is_empty());
+    let skipped=scout.skip_fix_checked("card-b").expect("an unrelated card must not stay busy after the unwind");
+    assert!(skipped.cards.iter().find(|c|c.card_id=="card-b").unwrap().fix.is_none());
+    assert!(matches!(skipped.cards.iter().find(|c|c.card_id=="card-a").unwrap().fix,Some(ScoutFix::Ready{..})));
+    assert_eq!(*deps.fix_ctrl.discarded.lock().unwrap(),[second]);
+}
+
+// The actual checked copy manager also has its own gate. A panic before
+// touching one copy cannot permanently lock another ready copy.
+#[test]
+fn job224_a_a_panicked_copy_worker_releases_the_checked_copy_gate() {
+    let top=TempDir::new();let folder=top.path().join("work");fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("answer.txt"),"old").unwrap();
+    let root=top.path().join("copies");
+    let copies=crate::routine_copy::RoutineCopies::new(&root);
+    let first=new_fix_id();let first_copy=copies.make(&first,&folder).unwrap();
+    let second=new_fix_id();let second_copy=copies.make(&second,&folder).unwrap();
+    fs::write(first_copy.join("answer.txt"),"first").unwrap();
+    fs::write(second_copy.join("answer.txt"),"second").unwrap();
+    let deps=TestFixDeps::new(root,FakeScheduler::new(0),Arc::new(|_,_|panic!("no agent starts")));
+    let fixes=ScoutFixes::new(deps.clone());
+    *deps.root_hook.lock().unwrap()=Some(Box::new(||panic!("fixture copy preparation failed")));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||fixes.apply_in(&first,&folder))).is_err());
+    assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"old");
+    assert!(first_copy.is_dir());
+    assert_eq!(fixes.apply_in(&second,&folder).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"second");
+    assert!(first_copy.is_dir(),"the unknown first copy was neither retried nor discarded");
+    // Even an explicit retry must go through the existing content check.
+    assert_eq!(fixes.apply_in(&first,&folder).unwrap(),FixApplyResult::YourChanges(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"second");
 }

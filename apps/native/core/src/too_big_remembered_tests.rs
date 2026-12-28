@@ -63,3 +63,35 @@ fn a_folder_listed_by_git_is_believed_too() {
     fs::remove_dir_all(w.join("many")).unwrap();
     assert_eq!(take_with_git_at(&s, &w, true, now).unwrap_err().to_string(), first);
 }
+
+#[test]
+fn job225_refusal_cache_drops_old_folders_on_a_real_snapshot_read() {
+    let (_t, s, w) = setup();
+    let prefix = base(&s, &w).unwrap().join("expired-fixture");
+    let expired = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for index in 0..10 {
+        TOO_BIG.get_or_init(Mutex::default).lock().unwrap()
+            .insert(prefix.join(index.to_string()), (expired, TOO_MANY_FILES.into()));
+    }
+    assert!(take_with_git_at(&s, &w, false, std::time::Instant::now()).is_ok());
+    assert!(!TOO_BIG.get_or_init(Mutex::default).lock().unwrap().keys().any(|p| p.starts_with(&prefix)));
+}
+
+#[test]
+fn job225_many_refusals_keep_recent_ones_and_forget_only_cache_entries() {
+    let (_t, s, w) = setup();
+    let dir = base(&s, &w).unwrap();
+    let mut cache = Refusals::new();
+    let now = std::time::Instant::now();
+    let expired = dir.join("expired");
+    cache.insert(expired.clone(), (now, TOO_MANY_BYTES.into()));
+    for index in 0..=MAX_REMEMBERED_REFUSALS {
+        remember_refusal(&mut cache, &dir.join(index.to_string()), TOO_MANY_FILES.into(), now + TOO_BIG_REMEMBERED + std::time::Duration::from_secs(index as u64), now);
+        assert!(!cache.contains_key(&expired));
+    }
+    assert_eq!(cache.len(), MAX_REMEMBERED_REFUSALS);
+    assert!(!cache.contains_key(&expired));
+    assert!(!cache.contains_key(&dir.join("0")));
+    assert_eq!(cache.get(&dir.join(MAX_REMEMBERED_REFUSALS.to_string())).unwrap().1, TOO_MANY_FILES);
+    assert_eq!(cache.get(&dir.join("1")).unwrap().1, TOO_MANY_FILES);
+}

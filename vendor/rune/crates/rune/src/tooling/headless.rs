@@ -120,7 +120,7 @@ fn render_headless<S: 'static>(
     let state_ms = launched.elapsed().as_secs_f64() * 1000.0;
     let mut rt = runtime_for(&spec, state, size, Env::new(dark, scale), std::sync::Arc::new(|| {}));
     crate::playground::attach(&mut rt, playground, &spec, args.playground.clone(), args.variant.clone(), false);
-    let chrome = rt.headless_chrome(chrome, titlebar, app_options.borderless);
+    rt.headless_chrome(chrome, titlebar, app_options.borderless);
     rt.on_focus = on_focus;
     rt.on_mods = on_mods;
     rt.app_ime.hook = on_ime;
@@ -204,9 +204,7 @@ fn render_headless<S: 'static>(
     let snap_crop = std::cell::Cell::new(None::<[u32; 4]>);
     // Finished readbacks, in frame order.
     let mut deliver = |shot: Shot, mut px: Vec<u8>| {
-        if args.chrome_overlay
-            && let Some(lights) = chrome.traffic_light_rects()
-        {
+        if let Some(lights) = shot.traffic_lights {
             paint_traffic_lights(&mut px, wp, hp, scale, &lights);
         }
         if shot.dump {
@@ -230,7 +228,7 @@ fn render_headless<S: 'static>(
     let mut early_place = None;
     // `Tx::resize_window` moves the viewport on the virtual clock; the canvas keeps its size.
     let mut frame_anim = None;
-    let mut resize_from = rt.viewport;
+    let mut resize_from = rt.window_viewport();
     // As on macOS, a frame change asked for while nothing moves waits a frame to start.
     let mut idle = true;
     if script.iter().find(|e| !matches!(e.kind, Kind::Mark(_))).is_some_and(|e| e.t <= 1e-9) {
@@ -386,6 +384,7 @@ fn render_headless<S: 'static>(
             dump: in_range && (args.out.is_some() || args.strip.is_some()) && (k - start_frame).is_multiple_of(args.every),
             video: in_range && has_video,
             snap: at_capture && args.snap.is_some(),
+            traffic_lights: args.chrome_overlay.then(|| rt.traffic_light_rects(chrome,titlebar)).flatten(),
         };
         if shot.snap { snap_crop.set(crop::snap_rect(&rt, &args, scale, (wp, hp))); }
         let first_pixels = args.first_pixels && k == 0;
@@ -434,8 +433,7 @@ fn render_headless<S: 'static>(
             for (shot, px) in readback.ready(&gpu.device) { deliver(shot, px); }
         }
         if at_capture
-            && args.chrome_overlay
-            && let Some(lights) = chrome.traffic_light_rects()
+            && let Some(lights) = shot.traffic_lights
         {
             report_traffic_light_overlaps(&rt, &lights);
         }
@@ -515,7 +513,8 @@ fn take_window_frame<S>(rt: &mut Runtime<S>, anim: &mut Option<crate::window::fr
     let Some(request) = rt.window_frame.take() else { return };
     let Some(size) = request.size else { return };
     let (w, h) = clamp_size(size, min, max);
-    let from = [0.0, 0.0, rt.viewport.0, rt.viewport.1];
+    let vp=rt.window_viewport();
+    let from = [0.0, 0.0, vp.0, vp.1];
     *anim = Some(FrameAnim::retarget(anim.as_ref(), request.spring, start, from, [0.0, 0.0, w, h]));
 }
 
@@ -596,6 +595,8 @@ pub(crate) struct Shot {
     pub dump: bool,
     pub video: bool,
     pub snap: bool,
+    /// Captured with the frame, not the placement at a later async readback.
+    pub traffic_lights: Option<[[f32;4];3]>,
 }
 
 /// Antialiased discs where macOS draws close, minimise and zoom, plus a hairline box 4 pt
@@ -635,16 +636,16 @@ fn paint_traffic_lights(px: &mut [u8], w: u32, h: u32, scale: f32, lights: &[[f3
 }
 
 /// Lists visible text, icons and controls whose drawn rect comes within 4 pt of a traffic light.
-fn report_traffic_light_overlaps<S>(rt: &Runtime<S>, lights: &[[f32; 4]; 3]) {
+fn report_traffic_light_overlaps<S: 'static>(rt: &Runtime<S>, lights: &[[f32; 4]; 3]) {
     let m = 4.0;
     let zone = [lights[0][0] - m, lights[0][1] - m, lights[2][0] + lights[2][2] + m, lights[2][1] + lights[2][3] + m];
     let mut n = 0;
     for e in rt.elements() {
         let drawn = e.text.is_some() || matches!(e.role, "icon" | "button" | "textbox");
-        let v = e.visible;
+        let v = rt.logical_to_window(e.visible);
         let (x1, y1) = (v[0] + v[2], v[1] + v[3]);
         if drawn && e.opacity > 0.01 && v[2] > 0.0 && v[3] > 0.0 && v[0] < zone[2] && x1 > zone[0] && v[1] < zone[3] && y1 > zone[1] {
-            eprintln!("rune: chrome: {} overlaps the traffic lights at {:?}", e.path, e.visible.map(r2));
+            eprintln!("rune: chrome: {} overlaps the traffic lights at {:?}", e.path, v.map(r2));
             n += 1;
         }
     }

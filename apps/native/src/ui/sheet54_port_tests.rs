@@ -15,9 +15,8 @@ fn sample(rows: usize) -> Workbook {
 }
 
 fn window(dir: &Temp, book: Workbook, size: (f32, f32)) -> rune::Runtime<State> {
-    keep(&dir.0, "measured.xlsx", book);
     let mut s = conversation_in(&dir.0);
-    s.file_view = Some((crate::reply_actions::FileTarget { path: "measured.xlsx".into(), start: 1, end: 1 }, Ok("words".into())));
+    install_sheet(&mut s, &dir.0, "measured.xlsx", book, "words", 1);
     let mut rt = rune::Runtime::with_text(
         s,
         |s, _| row().w_full().h_full().children(crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[])),
@@ -186,17 +185,12 @@ fn a_tab_from_the_closed_viewer_cannot_select_a_sheet() {
     let dir = temp("stale-tab");
     let mut rt = window(&dir, sample(2), (1100.0, 720.0));
     let (x, y) = rt.find("sheet/tab/1").unwrap();
-    rt.update(|s, _| s.file_view = None);
+    rt.update(|s, _| { s.file_view = None; crate::reply_actions::release_document(s); });
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
-    let key = (dir.0.clone(), "measured.xlsx".into());
-    assert!(SHOWN.lock().unwrap_or_else(|err| err.into_inner()).get(&key).is_none());
-    rt.update(|s, _| {
-        s.file_view = Some((crate::reply_actions::FileTarget {
-            path: "measured.xlsx".into(), start: 1, end: 1,
-        }, Ok("words".into())));
-    });
+    assert!(rt.state.file_document.is_none(), "a closed viewer owns no tab selection or workbook");
+    rt.update(|s, _| { install_sheet(s, &dir.0, "measured.xlsx", sample(2), "words", 1); });
     rt.frame(0.032);
     assert!(selected(&rt, "sheet/tab/0"));
 }
@@ -224,8 +218,7 @@ fn measured(s: &State, cx: &mut rune::Cx<State>) -> El {
 fn full_sheet_uses_electrons_viewport_height_cap_in_the_main_window() {
     let dir = temp("viewer-cap");
     let mut s = conversation_in(&dir.0);
-    keep(&dir.0, "tall.xlsx", sample(40));
-    s.file_view = Some((crate::reply_actions::FileTarget { path: "tall.xlsx".into(), start: 0, end: 0 }, Ok("words".into())));
+    install_sheet(&mut s, &dir.0, "tall.xlsx", sample(40), "words", 0);
     // FileViewer is mounted only in the workroom (App.tsx:11180).
     crate::pages::show(&mut s, crate::pages::Page::Conversation);
     let clearance: f32 = css_rule(".lc-sheet__scroll").split_once("max-height: calc(100vh - ").unwrap()
@@ -453,8 +446,7 @@ fn render_job156_sheet_on_its_own_ground() {
                 book.sheets.push(SheetTable { name: name.into(), rows: vec![], more_rows: 0, more_columns: 0 });
             }
         }
-        keep(&folder, "budget.xlsx", book);
-        s.file_view = Some((crate::reply_actions::FileTarget { path: "budget.xlsx".into(), start: 0, end: 0 }, Ok("sheet-ref".into())));
+        install_sheet(&mut s, &folder, "budget.xlsx", book, "sheet-ref", 0);
         s
     }).tab_visits_controls(true).srgb_blend(true).font_smoothing(crate::look::type_::SMOOTHING);
     let mut args = vec!["--snap", &out, "--at", "0.5", "--scale", "1", "--theme", &theme];

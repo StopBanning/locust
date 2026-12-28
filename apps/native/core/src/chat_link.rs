@@ -13,17 +13,19 @@ use crate::protocol_tags::unwrap_protocol_tags;
 use crate::secrets::scrub_secrets;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The longest answer Locust reads for the chat; each app's own limits cut it further.
 pub const MAX_ANSWER: usize = 15_000;
 pub const MAX_ANSWERS_KEPT: usize = 200;
 pub const MAX_CARDS_KEPT: usize = 50;
+const MAX_CARD_POSTS_KEPT: usize = 200;
 /// Room kept on a card for the line its answer adds later (`settle`): 'Answered: ' and an option of up to 60.
 const SETTLED_ROOM: usize = 120;
 pub const MAX_TURNS_KEPT: usize = 20;
@@ -309,7 +311,7 @@ struct Saved {
     cards: Vec<SavedCard>,
     // Claim the card before its transport call. No retry if its message id was
     // lost; the remote service may already have accepted the post.
-    card_posts: BTreeSet<String>,
+    card_posts: Vec<String>,
     answered: Vec<SavedAnswered>,
     alerts: bool,
 }
@@ -351,9 +353,70 @@ struct State {
     posting: HashMap<String, PostingCard>,
     wrong_code_at: HashMap<String, u64>,
     seen: Vec<String>,
-    ticker_stop: Option<Arc<AtomicBool>>,
-    typing_stop: Option<Arc<AtomicBool>>,
+    ticker_stop: Option<Arc<StopSignal>>,
+    typing_stop: Option<Arc<StopSignal>>,
     disposed: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a link started by this test's thread looks at the refusal and its commands.
+    static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
+}
+
+fn ticker_period() -> Duration {
+    #[cfg(test)]
+    return TICKER.get();
+    #[cfg(not(test))]
+    Duration::from_secs(60)
+}
+
+#[derive(Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl StopSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn stop(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        self.wake.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sleep for `delay`, returning `false` as soon as `stop()` is called.
+    fn wait(&self, delay: Duration) -> bool {
+        let deadline = std::time::Instant::now() + delay;
+        let mut stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+            if *stopped {
+                return false;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return true;
+            };
+            if left.is_zero() {
+                return true;
+            }
+            stopped = self
+                .wake
+                .wait_timeout(stopped, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
 }
 
 pub struct ChatLink {
@@ -420,8 +483,8 @@ impl ChatEvents for EventsAdapter {
                 s.connected = false;
                 s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 if stop {
-                    if let Some(flag) = s.ticker_stop.take() {
-                        flag.store(true, Ordering::SeqCst);
+                    if let Some(signal) = s.ticker_stop.take() {
+                        signal.stop();
                     }
                     s.transport.take()
                 } else {
@@ -752,14 +815,24 @@ fn migrated(raw: &Value) -> Option<Saved> {
         })
         .unwrap_or_default();
 
-    let mut card_posts: BTreeSet<String> = raw["cardPosts"]
+    let mut card_posts: Vec<String> = Vec::new();
+    let mut seen_posts: HashSet<String> = HashSet::new();
+    for id in raw["cardPosts"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|id| id.as_str().map(str::to_owned))
-        .collect();
+        .filter_map(|id| id.as_str())
+    {
+        if seen_posts.insert(id.to_owned()) {
+            card_posts.push(id.to_owned());
+        }
+    }
     // Existing saved cards already have a known message receipt.
-    card_posts.extend(cards.iter().map(|card| card.approval_id.clone()));
+    for card in &cards {
+        if seen_posts.insert(card.approval_id.clone()) {
+            card_posts.push(card.approval_id.clone());
+        }
+    }
 
     let answered = raw["answered"]
         .as_array()
@@ -990,7 +1063,7 @@ impl ChatLink {
     }
 
     fn persist_snapshot(&self, _snapshot: Option<Saved>) -> std::io::Result<()> {
-        let _guard = crate::invariants::lock(&self.persist_lock);
+        let _guard = crate::invariants::gate(&self.persist_lock);
         // Serialize the current receipt, not a caller's earlier clone: an end may
         // consume its turn while another thread is waiting to publish its snapshot.
         let snapshot = crate::invariants::lock(&self.state).saved.clone();
@@ -1122,7 +1195,7 @@ impl ChatLink {
                 answers: Vec::new(),
                 turns: Vec::new(),
                 cards: Vec::new(),
-                card_posts: BTreeSet::new(),
+                card_posts: Vec::new(),
                 answered: Vec::new(),
                 alerts: false,
             });
@@ -1175,8 +1248,8 @@ impl ChatLink {
         self.stop_transport();
         let (kept_saved, kept_secret, settings) = {
             let mut s = crate::invariants::lock(&self.state);
-            if let Some(flag) = s.typing_stop.take() {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(signal) = s.typing_stop.take() {
+                signal.stop();
             }
             let ks = s.saved.take();
             let ksec = s.secret.take();
@@ -1233,7 +1306,7 @@ impl ChatLink {
         if (self.options.refusal)().is_some() {
             return;
         }
-        let _guard = crate::invariants::lock(&self.turn_lock);
+        let _guard = crate::invariants::gate(&self.turn_lock);
         for (req, name) in &said.cards {
             self.post_card(req, name.as_deref(), false);
         }
@@ -1283,12 +1356,17 @@ impl ChatLink {
         self.run_ended(mission_id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn wrong_code_at_len(&self) -> usize {
+        crate::invariants::lock(&self.state).wrong_code_at.len()
+    }
+
     pub fn dispose(&self) {
         {
             let mut s = crate::invariants::lock(&self.state);
             s.disposed = true;
-            if let Some(flag) = s.typing_stop.take() {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(signal) = s.typing_stop.take() {
+                signal.stop();
             }
         }
         self.stop_transport();
@@ -1297,8 +1375,8 @@ impl ChatLink {
     fn stop_transport(&self) {
         let transport = {
             let mut s = crate::invariants::lock(&self.state);
-            if let Some(flag) = s.ticker_stop.take() {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(signal) = s.ticker_stop.take() {
+                signal.stop();
             }
             s.connected = false;
             s.transport.take()
@@ -1309,7 +1387,7 @@ impl ChatLink {
     }
 
     fn start_transport(self: &Arc<Self>) {
-        let (secret, bot, stop_flag) = {
+        let (secret, bot, stop_signal) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.disposed || s.transport.is_some() {
                 return;
@@ -1319,9 +1397,9 @@ impl ChatLink {
             };
             let sec = sec.clone();
             let bot = sv.bot.clone();
-            let flag = Arc::new(AtomicBool::new(false));
-            s.ticker_stop = Some(flag.clone());
-            (sec, bot, flag)
+            let signal = StopSignal::new();
+            s.ticker_stop = Some(signal.clone());
+            (sec, bot, signal)
         };
         let events: Arc<dyn ChatEvents> = Arc::new(EventsAdapter { link: Arc::downgrade(self) });
         let t = self.app.connect(&secret, &bot, events);
@@ -1336,26 +1414,28 @@ impl ChatLink {
         }
         let _ = (secret, bot);
         let weak = Arc::downgrade(self);
+        let every = ticker_period();
         std::thread::spawn(move || {
-            while !stop_flag.load(Ordering::SeqCst) {
-                for _ in 0..600 {
-                    if stop_flag.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+            while stop_signal.wait(every) {
                 let Some(link) = weak.upgrade() else { return };
-                if let Some(refused) = (link.options.refusal)() {
-                    {
-                        let mut s = crate::invariants::lock(&link.state);
-                        s.message = Some(refused);
+                let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some(refused) = (link.options.refusal)() {
+                        {
+                            let mut s = crate::invariants::lock(&link.state);
+                            s.message = Some(refused);
+                        }
+                        link.stop_transport();
+                        let settings = link.settings();
+                        link.emit_changed(settings);
+                        return true;
                     }
-                    link.stop_transport();
-                    let settings = link.settings();
-                    link.emit_changed(settings);
+                    link.refresh_commands(false);
+                    false
+                }))
+                .unwrap_or(false);
+                if stop {
                     return;
                 }
-                link.refresh_commands(false);
             }
         });
     }
@@ -1506,7 +1586,7 @@ impl ChatLink {
                     answers: Vec::new(),
                     turns: Vec::new(),
                     cards: Vec::new(),
-                    card_posts: BTreeSet::new(),
+                    card_posts: Vec::new(),
                     answered: Vec::new(),
                     alerts: sv.alerts,
                 };
@@ -1542,6 +1622,7 @@ impl ChatLink {
                 s.message = Some("Too many wrong codes were sent to the bot, so Locust made a new one.".into());
                 rotated = Some(self.settings_from(&s));
             }
+            s.wrong_code_at.retain(|_, at| now.saturating_sub(*at) < 60_000);
             let last = s.wrong_code_at.get(&incoming.place).copied();
             let can_send = !last.is_some_and(|l| now.saturating_sub(l) < 60_000);
             if can_send {
@@ -1564,7 +1645,7 @@ impl ChatLink {
     }
 
     fn typing_on(self: &Arc<Self>) {
-        let (stop_flag, interval_ms) = {
+        let (stop_signal, interval_ms) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.typing_stop.is_some() {
                 return;
@@ -1574,50 +1655,85 @@ impl ChatLink {
                 return;
             }
             let ms = self.options.typing_ms.or_else(|| t.typing_ms()).unwrap_or(4_500);
-            let flag = Arc::new(AtomicBool::new(false));
-            s.typing_stop = Some(flag.clone());
-            (flag, ms)
+            let signal = StopSignal::new();
+            s.typing_stop = Some(signal.clone());
+            (signal, ms)
         };
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || {
+            struct ClearTyping {
+                weak: std::sync::Weak<ChatLink>,
+                signal: Arc<StopSignal>,
+            }
+            impl Drop for ClearTyping {
+                fn drop(&mut self) {
+                    if let Some(link) = self.weak.upgrade() {
+                        let mut s = crate::invariants::lock(&link.state);
+                        if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.signal)) {
+                            s.typing_stop = None;
+                        }
+                    }
+                }
+            }
+            let _guard = ClearTyping { weak: weak.clone(), signal: stop_signal.clone() };
+            let interval = Duration::from_millis(interval_ms);
             loop {
                 let Some(link) = weak.upgrade() else { return };
-                if stop_flag.load(Ordering::SeqCst) {
+                if stop_signal.is_stopped() {
                     return;
                 }
-                let now = link.now();
-                let waiting_on: HashSet<String> = (link.options.waiting)()
-                    .into_iter()
-                    .map(|(req, _)| req.mission_id)
-                    .collect();
-                let (place, transport, done) = {
-                    let mut s = crate::invariants::lock(&link.state);
-                    let mut working_any = false;
-                    let mut empty = true;
-                    if let Some(sv) = s.saved.as_mut() {
-                        sv.turns.retain(|t| now.saturating_sub(t.at) <= 12 * 60 * 60_000 || (link.options.live)(&t.mission_id));
-                        empty = sv.turns.is_empty();
-                        working_any = sv.turns.iter().any(|t| (link.options.live)(&t.mission_id) && !waiting_on.contains(&t.mission_id));
-                    }
-                    if empty {
-                        s.typing_stop = None;
-                        (None, None, true)
-                    } else {
-                        let place = if working_any {
-                            s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone())
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let now = link.now();
+                    let waiting_on: HashSet<String> = (link.options.waiting)()
+                        .into_iter()
+                        .map(|(req, _)| req.mission_id)
+                        .collect();
+                    let turn_ids: Vec<String> = {
+                        let s = crate::invariants::lock(&link.state);
+                        s.saved
+                            .as_ref()
+                            .map(|sv| sv.turns.iter().map(|t| t.mission_id.clone()).collect())
+                            .unwrap_or_default()
+                    };
+                    let live_ids: HashSet<String> = turn_ids
+                        .into_iter()
+                        .filter(|id| (link.options.live)(id))
+                        .collect();
+                    let (place, transport, done) = {
+                        let mut s = crate::invariants::lock(&link.state);
+                        let mut working_any = false;
+                        let mut empty = true;
+                        if let Some(sv) = s.saved.as_mut() {
+                            sv.turns.retain(|t| now.saturating_sub(t.at) <= 12 * 60 * 60_000 || live_ids.contains(&t.mission_id));
+                            empty = sv.turns.is_empty();
+                            working_any = sv.turns.iter().any(|t| live_ids.contains(&t.mission_id) && !waiting_on.contains(&t.mission_id));
+                        }
+                        if empty {
+                            if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &stop_signal)) {
+                                s.typing_stop = None;
+                            }
+                            (None, None, true)
                         } else {
-                            None
-                        };
-                        (place, s.transport.clone(), false)
+                            let place = if working_any {
+                                s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone())
+                            } else {
+                                None
+                            };
+                            (place, s.transport.clone(), false)
+                        }
+                    };
+                    if done {
+                        return true;
                     }
-                };
-                if done {
+                    if let (Some(p), Some(t)) = (place, transport) {
+                        t.typing(&p);
+                    }
+                    false
+                }))
+                .unwrap_or(false);
+                if done || !stop_signal.wait(interval) {
                     return;
                 }
-                if let (Some(p), Some(t)) = (place, transport) {
-                    t.typing(&p);
-                }
-                std::thread::sleep(Duration::from_millis(interval_ms));
             }
         });
     }
@@ -1725,7 +1841,18 @@ impl ChatLink {
     /// `asked`: the person asked to see what waits (chat-link.ts:707). A post nobody heard back from is never repeated
     /// by itself, but a card they ask for is shown, unless one with its buttons is known to be there already.
     fn post_card(&self, request: &Request, name: Option<&str>, asked: bool) {
-        let (place, transport, snapshot) = {
+        let should_prune = {
+            let s = crate::invariants::lock(&self.state);
+            s.saved.as_ref().is_some_and(|sv| sv.card_posts.len() >= MAX_CARD_POSTS_KEPT)
+        };
+        // Query waiting approvals outside `self.state` so pruning never drops a live waiting approval.
+        let waiting_ids: Option<HashSet<String>> = should_prune.then(|| {
+            (self.options.waiting)()
+                .into_iter()
+                .map(|(req, _)| req.approval_id)
+                .collect()
+        });
+        let (place, transport, snapshot, added_claim) = {
             let mut s = crate::invariants::lock(&self.state);
             // A turn ending and a post starting share this lock; neither waits
             // for the other to return from the transport.
@@ -1733,25 +1860,45 @@ impl ChatLink {
                 return;
             }
             let Some(transport) = s.transport.clone() else { return };
-            let Some(sv) = s.saved.as_mut() else { return };
+            let State { saved, posting, .. } = &mut *s;
+            let Some(sv) = saved.as_mut() else { return };
             let Some(place) = sv.chat.as_ref().map(|c| c.place.clone()) else { return };
             let there = sv.cards.iter().any(|c| c.approval_id == request.approval_id);
-            let claimed = !sv.card_posts.insert(request.approval_id.clone());
+            let claimed = sv.card_posts.iter().any(|id| id == &request.approval_id);
             if there || (claimed && !asked) {
                 return;
             }
-            s.posting.insert(request.approval_id.clone(), PostingCard {
+            if !claimed {
+                sv.card_posts.push(request.approval_id.clone());
+            }
+            // Drop only oldest entries beyond MAX_CARD_POSTS_KEPT that have no open card, no in-flight post, and no waiting approval.
+            if let Some(waiting_ids) = &waiting_ids {
+                let mut i = 0;
+                while sv.card_posts.len() > MAX_CARD_POSTS_KEPT && i < sv.card_posts.len() {
+                    let id = &sv.card_posts[i];
+                    let keep = id == &request.approval_id
+                        || sv.cards.iter().any(|c| c.approval_id == *id)
+                        || posting.contains_key(id)
+                        || waiting_ids.contains(id);
+                    if keep {
+                        i += 1;
+                    } else {
+                        sv.card_posts.remove(i);
+                    }
+                }
+            }
+            posting.insert(request.approval_id.clone(), PostingCard {
                 mission_id: request.mission_id.clone(), settled: None,
             });
-            (place, transport, s.saved.clone())
+            (place, transport, saved.clone(), !claimed)
         };
         // A lost receipt is not a failed post. Record the attempt before the
         // operation. If that write fails, nothing is sent and the claim can go.
         if self.persist_snapshot(snapshot).is_err() {
             let mut s = crate::invariants::lock(&self.state);
             s.posting.remove(&request.approval_id);
-            if let Some(sv) = s.saved.as_mut() {
-                sv.card_posts.remove(&request.approval_id);
+            if added_claim && let Some(sv) = s.saved.as_mut() {
+                sv.card_posts.retain(|id| id != &request.approval_id);
             }
             return;
         }
@@ -1846,7 +1993,7 @@ impl ChatLink {
             let settled = s.posting.remove(&request.approval_id).and_then(|post| post.settled);
             if let Some(sv) = s.saved.as_mut()
                 && sv.chat.as_ref().is_some_and(|chat| chat.place == place)
-                && sv.card_posts.contains(&request.approval_id)
+                && sv.card_posts.iter().any(|id| id == &request.approval_id)
                 && settled.is_none()
             {
                 sv.cards.push(SavedCard {
@@ -2076,7 +2223,7 @@ impl ChatLink {
     }
 
     pub fn handle_message(self: &Arc<Self>, incoming: ChatIncoming) {
-        let _guard = crate::invariants::lock(&self.turn_lock);
+        let _guard = crate::invariants::gate(&self.turn_lock);
         if !incoming.direct || incoming.bot || incoming.from.is_empty() {
             return;
         }
@@ -2357,7 +2504,7 @@ impl ChatLink {
     }
 
     pub fn handle_press(self: &Arc<Self>, press: ChatPress) {
-        let _guard = crate::invariants::lock(&self.turn_lock);
+        let _guard = crate::invariants::gate(&self.turn_lock);
         if crate::invariants::lock(&self.state).disposed || !self.paired_from(&press.from, &press.place) {
             (press.answer)(None);
             return;
@@ -2479,4 +2626,284 @@ fn parse_card_press(data: &str) -> Option<(char, String, Option<usize>)> {
         Some(_) => return None,
     };
     Some((kind, key.to_owned(), opt_idx))
+}
+
+#[cfg(test)]
+mod typing_loop_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct PlainSecretBox;
+    impl SecretBox for PlainSecretBox {
+        fn available(&self) -> bool { true }
+        fn seal(&self, text: &str) -> Result<String, String> { Ok(format!("s:{text}")) }
+        fn open(&self, sealed: &str) -> Result<String, String> {
+            sealed.strip_prefix("s:").map(str::to_owned).ok_or_else(|| "bad".into())
+        }
+    }
+
+    struct PanickingTypingTransport {
+        typing_calls: Arc<AtomicUsize>,
+    }
+
+    impl ChatTransport for PanickingTypingTransport {
+        fn stop(&self) {}
+        fn send(&self, _place: &str, _text: &str, _extra: &ChatSendExtra) -> Option<String> {
+            Some("msg_1".into())
+        }
+        fn edit(&self, _place: &str, _message: &str, _text: &str) {}
+        fn has_typing(&self) -> bool { true }
+        fn typing_ms(&self) -> Option<u64> { Some(20) }
+        fn typing(&self, _place: &str) {
+            if self.typing_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom in typing tick");
+            }
+        }
+    }
+
+    struct TypingTestApp {
+        words: ChatWords,
+        transport: Arc<PanickingTypingTransport>,
+    }
+
+    impl ChatApp for TypingTestApp {
+        fn id(&self) -> ChatAppId { ChatAppId::Discord }
+        fn file(&self) -> &'static str { "typing-test.json" }
+        fn escape(&self, text: &str) -> String { text.to_owned() }
+        fn bold(&self, text: &str) -> String { format!("**{text}**") }
+        fn italic(&self, text: &str) -> String { format!("*{text}*") }
+        fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> { vec![format!("{name}: {markdown}")] }
+        fn whole(&self, text: &str, _room: usize) -> String { text.to_owned() }
+        fn card_max(&self) -> usize { 2_000 }
+        fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
+            let rest = text.trim().strip_prefix('/')?;
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            Some(ParsedCommand {
+                command: parts.next()?.to_lowercase(),
+                rest: parts.next().unwrap_or("").trim().to_owned(),
+            })
+        }
+        fn code_in(&self, text: &str, _bot: &ChatBot) -> Option<String> {
+            (text.trim() == "12345678").then(|| "12345678".to_owned())
+        }
+        fn fresh_code(&self) -> String { "12345678".into() }
+        fn pairing(&self, _bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
+            (None, Some(ChatAppCode { code: code.to_owned(), until: until.to_owned() }))
+        }
+        fn shown(&self, bot: &ChatBot) -> ChatAppBot {
+            ChatAppBot { username: bot.username.clone(), name: bot.name.clone(), invite: None, team: None, open: None }
+        }
+        fn shape(&self, given: &TokenInput) -> Result<String, String> {
+            match given {
+                TokenInput::Single(s) => Ok(s.clone()),
+                _ => Err("bad".into()),
+            }
+        }
+        fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+            Ok(ChatBot { id: "bot_1".into(), username: "bot".into(), name: "Bot".into(), extra: BTreeMap::new() })
+        }
+        fn keeps(&self, _secret: &str) -> bool { true }
+        fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+            events.connected();
+            self.transport.clone()
+        }
+        fn words(&self) -> &ChatWords { &self.words }
+    }
+
+    // chat-link.ts: once a minute a connected link asks whether chat is still allowed, and lets go when it is not.
+    #[test]
+    fn a_connected_link_lets_go_at_its_next_tick_once_chat_is_refused() {
+        TICKER.set(Duration::from_millis(20));
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dir = std::env::temp_dir().join(format!("locust-chat-ticker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let typing_calls = Arc::new(AtomicUsize::new(0));
+        let transport = Arc::new(PanickingTypingTransport { typing_calls: typing_calls.clone() });
+        let app = Arc::new(TypingTestApp {
+            words: ChatWords {
+                address: |cmd, _| format!("/{cmd}"),
+                own: |cmd| format!("/{cmd}"),
+                who_line: |cmd, name, role| format!("/{cmd} {name}, {role}"),
+                carry_on: "Reply to carry on.",
+                reply_to_card_or_own: "Reply.",
+                reply_to_card_only: "Reply.",
+                wrong_code: "Wrong code.",
+                help_more: None,
+                no_token: "No token.",
+                unreadable: "Unreadable.",
+            },
+            transport,
+        });
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let link = create_chat_link(
+            app,
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(PlainSecretBox),
+                refusal: { let refused = refused.clone(); Arc::new(move || refused.load(Ordering::SeqCst).then(|| "Turned off here.".to_owned())) },
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: Arc::new(|_, _, _| ChatStart::Ok { mission_id: "mission_1".into() }),
+                read: Arc::new(|_| None),
+                live: Arc::new(|id| id == "mission_1"),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: Some(Arc::new(move || now_ms)),
+                typing_ms: Some(20),
+            },
+        );
+        link.set_token(TokenInput::Single("tok".into()));
+        let connected = || crate::invariants::lock(&link.state).transport.is_some();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(connected(), "an allowed link stays connected over its ticks");
+        refused.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while connected() {
+            assert!(std::time::Instant::now() < deadline, "the link never looked again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(crate::invariants::lock(&link.state).message.as_deref(), Some("Turned off here."));
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typing_loop_keeps_sending_typing_after_a_panicking_tick_and_stops_on_dispose() {
+        let dir = std::env::temp_dir().join(format!("locust-chat-typing-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let typing_calls = Arc::new(AtomicUsize::new(0));
+        let transport = Arc::new(PanickingTypingTransport { typing_calls: typing_calls.clone() });
+        let app = Arc::new(TypingTestApp {
+            words: ChatWords {
+                address: |cmd, _| format!("/{cmd}"),
+                own: |cmd| format!("/{cmd}"),
+                who_line: |cmd, name, role| format!("/{cmd} {name}, {role}"),
+                carry_on: "Reply to carry on.",
+                reply_to_card_or_own: "Reply.",
+                reply_to_card_only: "Reply.",
+                wrong_code: "Wrong code.",
+                help_more: None,
+                no_token: "No token.",
+                unreadable: "Unreadable.",
+            },
+            transport,
+        });
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let link = create_chat_link(
+            app,
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(PlainSecretBox),
+                refusal: Arc::new(|| None),
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: Arc::new(|_, _, _| ChatStart::Ok { mission_id: "mission_1".into() }),
+                read: Arc::new(|_| None),
+                live: Arc::new(|id| id == "mission_1"),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: Some(Arc::new(move || now_ms)),
+                typing_ms: Some(20),
+            },
+        );
+        let settings = link.set_token(TokenInput::Single("tok".into()));
+        let code = settings.code.unwrap().code;
+        link.handle_message(ChatIncoming {
+            from: "u_1".into(),
+            bot: false,
+            place: "dm_1".into(),
+            direct: true,
+            id: "1".into(),
+            text: Some(code),
+            sent_at: now_ms,
+            reply_to: None,
+            answer_to: Some("1".into()),
+            name: Some("Sam".into()),
+            username: Some("sam".into()),
+            command: None,
+            respond: None,
+        });
+        link.handle_message(ChatIncoming {
+            from: "u_1".into(),
+            bot: false,
+            place: "dm_1".into(),
+            direct: true,
+            id: "2".into(),
+            text: Some("/ada hello".into()),
+            sent_at: now_ms,
+            reply_to: None,
+            answer_to: Some("2".into()),
+            name: Some("Sam".into()),
+            username: Some("sam".into()),
+            command: None,
+            respond: None,
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        while typing_calls.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            typing_calls.load(Ordering::SeqCst) >= 3,
+            "typing loop should survive first panicking tick (got {} calls)",
+            typing_calls.load(Ordering::SeqCst)
+        );
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_link_ticker_and_typing_waits_do_not_poll_and_stop_immediately() {
+        use std::sync::mpsc;
+
+        // 1. 60 s refusal/refresh ticker wait (line 1345): enters, stays asleep across 350 ms, wakes at once on stop().
+        let ticker = StopSignal::new();
+        let (done_tx, done_rx) = mpsc::channel();
+        let ticker_bg = ticker.clone();
+        let h = std::thread::spawn(move || {
+            let cont = ticker_bg.wait(Duration::from_secs(60));
+            let _ = done_tx.send(cont);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(350)).is_err(), "ticker wait must not expire early");
+        let wakes = ticker.wakes.load(Ordering::Relaxed);
+        assert!(wakes >= 1, "ticker wait must have begun before checking wake-ups");
+        assert!(wakes <= 2, "chat_link ticker wait woke {wakes} times in 350 ms instead of sleeping");
+        ticker.stop();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "stop() must end a 60 s chat_link ticker wait immediately"
+        );
+        h.join().unwrap();
+
+        // 2. 4.5 s typing beat wait (line 1663, chat-link.ts:511): stays asleep across 350 ms, wakes at once on stop().
+        let typing = StopSignal::new();
+        let (done_tx2, done_rx2) = mpsc::channel();
+        let typing_bg = typing.clone();
+        let h2 = std::thread::spawn(move || {
+            let cont = typing_bg.wait(Duration::from_millis(4_500));
+            let _ = done_tx2.send(cont);
+        });
+        assert!(done_rx2.recv_timeout(Duration::from_millis(350)).is_err(), "typing wait must not expire early");
+        let wakes2 = typing.wakes.load(Ordering::Relaxed);
+        assert!(wakes2 >= 1, "typing wait must have begun before checking wake-ups");
+        assert!(wakes2 <= 2, "chat_link typing wait woke {wakes2} times in 350 ms instead of sleeping");
+        typing.stop();
+        assert_eq!(
+            done_rx2.recv_timeout(Duration::from_secs(1)),
+            Ok(false),
+            "stop() must end a 4.5 s chat_link typing wait immediately"
+        );
+        h2.join().unwrap();
+    }
 }

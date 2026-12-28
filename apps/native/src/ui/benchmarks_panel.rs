@@ -66,7 +66,7 @@ fn draw(s: &State, p: &Palette, entries: &[BenchmarkEntry], now_ms: i64) -> El {
 }
 
 fn ch(font: rune::TextStyle, n: f32) -> f32 {
-    rune::text::measure("0", &[], font, None).0 * n
+    crate::look::controls::ch_width(font,n)
 }
 
 // .lc-settingcard (3f8b2e0b2 shell.css:12472–12479) under .lc-benchmarks (:17509 and :17514).
@@ -222,7 +222,7 @@ fn render_row(s: &State, entry: &BenchmarkEntry, now_ms: i64, first: bool, l: &c
     let owner = entry.teammate_id.as_ref().and_then(|id| s.teammates.iter().find(|t| &t.id == id));
     let face = owner.map_or_else(
         || glyph(l, &TARGET, 14.0, Some(ink_muted)).key("benchmark-target"),
-        |t| crate::look::faces::face(None, &t.id, &t.name, s.looks.get(&t.id), 22.0, false, l),
+        |t| crate::look::faces::worn_face(s, &format!("benchmark-{}", entry.compare_id), &t.id, &t.name, s.looks.get(&t.id), 22.0, l),
     );
     let ago = crate::rail::short_ago(Some(&entry.last_at), now_ms).unwrap_or_default();
     let question = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_HEAD }.lh(14.0 * type_::LEADING);
@@ -262,6 +262,8 @@ fn open_comparison(s: &mut State, cid: &str, tx: &mut Tx) {
         crate::open_recent(s, item, tx);
     }
     crate::sidebar::open_comparison(s, cid);
+    // App.tsx:5468–5469 and CompareBenchmark.tsx:61–66: reveal this section once.
+    tx.scroll_key_to("compare-benchmark", 0.0);
 }
 
 #[cfg(test)]

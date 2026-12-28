@@ -1,0 +1,30 @@
+<?php
+declare(strict_types=1);
+
+final class Task {
+    public function __construct(
+        public int $id,
+        public string $name,
+        public bool $done = false
+    ) {}
+    public function label(): string {
+        return "$this->id: $this->name";
+    }
+}
+
+// Save unfinished rows.
+function save(array $rows, string $path): void {
+    $lines = array_map(
+        fn(Task $row) => $row->label(),
+        array_filter($rows, fn(Task $row) => !$row->done)
+    );
+    if (file_put_contents($path, implode("\n", $lines)) === false) {
+        throw new RuntimeException("Save failed");
+    }
+}
+$rows = [
+    new Task(7, "Café"),
+    new Task(8, 'Review', true)
+];
+save($rows, './report.txt');
+echo "Saved " . count($rows) . " rows";

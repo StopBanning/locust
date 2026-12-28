@@ -100,3 +100,66 @@ fn is_one_short_section_the_group_named_then_its_words() {
     assert!(section.ends_with("Quote sizes in shares."));
     assert!(section.encode_utf16().count() - "Quote sizes in shares.".len() < 140, "{section}");
 }
+
+#[test]
+fn parents_cache_stops_growing_and_keeps_newest_and_active_chain() {
+    with_isolated_parents_cache(|| {
+        let mut names: Vec<(String, Option<String>)> = vec![
+            ("active_root".into(), None),
+            ("active_tip".into(), Some("active_root".into())),
+        ];
+        for i in 0..2_030 {
+            names.push((format!("turn_{i}"), None));
+        }
+        let pairs: Vec<(&str, Option<&str>)> = names.iter().map(|(a, b)| (a.as_str(), b.as_deref())).collect();
+        let t = ledger(&pairs);
+
+        assert_eq!(keys_before(&t.1, Some("active_tip")), ids(&["active_tip", "active_root"]));
+        for i in 0..2_030 {
+            if i == 1_900 {
+                // Touch the active conversation so it stays hot while older idle turns fall out.
+                assert_eq!(keys_before(&t.1, Some("active_tip")), ids(&["active_tip", "active_root"]));
+            }
+            assert_eq!(keys_before(&t.1, Some(&format!("turn_{i}"))), vec![format!("turn_{i}")]);
+        }
+
+        assert_eq!(parents_cache_len(), 2_000, "parents_read must stop growing past 2,000 entries");
+        // Remove files from disk: newest and active entries must still resolve from cache.
+        let _ = std::fs::remove_dir_all(t.1.ledger_dir().unwrap());
+        assert_eq!(keys_before(&t.1, Some("active_tip")), ids(&["active_tip", "active_root"]));
+        assert_eq!(keys_before(&t.1, Some("turn_2029")), ids(&["turn_2029"]));
+    });
+}
+
+#[test]
+fn a_recently_walked_conversation_chain_is_not_evicted_early() {
+    with_isolated_parents_cache(|| {
+        let mut names: Vec<(String, Option<String>)> = vec![
+            ("live_1".into(), None),
+            ("live_2".into(), Some("live_1".into())),
+            ("live_3".into(), Some("live_2".into())),
+        ];
+        for i in 0..2_010 {
+            names.push((format!("other_{i}"), None));
+        }
+        let pairs: Vec<(&str, Option<&str>)> = names.iter().map(|(a, b)| (a.as_str(), b.as_deref())).collect();
+        let t = ledger(&pairs);
+
+        assert_eq!(keys_before(&t.1, Some("live_3")), ids(&["live_3", "live_2", "live_1"]));
+        for i in 0..1_995 {
+            assert_eq!(keys_before(&t.1, Some(&format!("other_{i}"))), vec![format!("other_{i}")]);
+        }
+        // Re-walk the active chain before the cache fills past 2,000.
+        assert_eq!(keys_before(&t.1, Some("live_3")), ids(&["live_3", "live_2", "live_1"]));
+        for i in 1_995..2_010 {
+            assert_eq!(keys_before(&t.1, Some(&format!("other_{i}"))), vec![format!("other_{i}")]);
+        }
+
+        let _ = std::fs::remove_dir_all(t.1.ledger_dir().unwrap());
+        assert_eq!(
+            keys_before(&t.1, Some("live_3")),
+            ids(&["live_3", "live_2", "live_1"]),
+            "recently walked chain must stay cached while older unused turns are evicted"
+        );
+    });
+}

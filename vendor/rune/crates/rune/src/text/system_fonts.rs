@@ -151,6 +151,7 @@ pub(super) fn installed_family_files(name: &str) -> Vec<std::path::PathBuf> {
     thread_local! {
         static SYSTEM: std::cell::RefCell<Option<Collection>> = const { std::cell::RefCell::new(None) };
     }
+    LOOKUPS.set(LOOKUPS.get() + 1);
     SYSTEM.with_borrow_mut(|system| {
         let system = system.get_or_insert_with(|| Collection::new(CollectionOptions { shared: false, system_fonts: true }));
         let Some(family) = system.family_by_name(name) else { return Vec::new() };
@@ -168,6 +169,37 @@ pub(super) fn installed_family_files(name: &str) -> Vec<std::path::PathBuf> {
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn installed_family_files(_: &str) -> Vec<std::path::PathBuf> { Vec::new() }
+
+thread_local! {
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread has looked for a family among all the computer's fonts. The first look reads
+/// every one of them, so a view that names a family the app did not load makes its first frame wait.
+#[doc(hidden)]
+pub fn installed_font_lookups() -> usize {
+    LOOKUPS.get()
+}
+
+/// The OS's actual system-ui family list, as the platform font collection
+/// names it, looked up only when the app asks to use/preview System.
+pub fn system_ui_family() -> &'static str {
+    static UI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UI.get_or_init(|| {
+        let mut system = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        let ids: Vec<_> = system.generic_families(parley::GenericFamily::SystemUi).take(4).collect();
+        let names: Vec<String> = ids.into_iter().filter_map(|id| system.family_name(id).map(str::to_owned)).collect();
+        if !names.is_empty() {
+            names.join(", ")
+        } else if cfg!(target_vendor = "apple") {
+            "System Font, .SF NS".into()
+        } else if cfg!(windows) {
+            "Segoe UI".into()
+        } else {
+            "DejaVu Sans, Liberation Sans".into()
+        }
+    })
+}
 
 /// Loads the installed families the CSS family list `list` names that the collection lacks,
 /// each looked up once (`tried`).

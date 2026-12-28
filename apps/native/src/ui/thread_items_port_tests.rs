@@ -269,7 +269,7 @@ fn a_plan_answers_steps_are_mono_at_the_bodys_size_in_primary_and_its_numbers_th
 // marker is the orb's 20 box with its ring made transparent, whether the orb is in it or not; its dot keeps the
 // running step's `--lc-lime-text` (:10036-10039 at 3f8b2e0b2). Done and pending steps keep the 16 ring (:10012-10022).
 #[test]
-fn a_running_step_without_its_orb_keeps_the_20_box_and_no_ring() {
+fn a_running_step_without_its_orb_keeps_the_common_column_and_no_ring() {
     let big = length(&css(".lc-plan__step.is-running .lc-plan__marker", "width"));
     assert_eq!(length(&css(".lc-plan__step.is-running .lc-plan__marker", "height")), big);
     assert_eq!(css(".lc-plan__step.is-running .lc-plan__marker", "border-color"), "transparent");
@@ -286,7 +286,7 @@ fn a_running_step_without_its_orb_keeps_the_20_box_and_no_ring() {
     let within = |outer: [f32; 4], e: &ElementInfo| e.rect[0] >= outer[0] - 0.01 && e.rect[1] >= outer[1] - 0.01 && e.rect[0] + e.rect[2] <= outer[0] + outer[2] + 0.01 && e.rect[1] + e.rect[3] <= outer[1] + outer[3] + 0.01;
     let rings_in = |outer: [f32; 4]| rt.elements().into_iter().filter(|e| within(outer, e) && (e.rect[2] - ring).abs() < 0.01 && e.border_width > 0.0 && e.border.a > 0.0).count();
     let running = marker(1);
-    assert_eq!((running.rect[2], running.rect[3]), (big, big), "the running step's 20 box");
+    assert_eq!((running.rect[2], running.rect[3]), (ring, big), "the running step uses the same column");
     assert_eq!(rings_in(running.rect), 0, "no ring around the running step's dot");
     let dot = rt.elements().into_iter().find(|e| within(running.rect, e) && e.rect[2] < 8.0 && e.fill.a > 0.0).expect("the running step's dot");
     assert_eq!(dot.fill, lime, "the dot in the running step's lime");
@@ -329,4 +329,43 @@ fn a_notice_is_13_point_words_in_its_tone_beside_the_card_rule_at_every_level() 
         near(shield.rect[0] - row.rect[0], rule_width + inset, "the shield inside the rule and --lc-space-4");
         near(line.rect[0] - (shield.rect[0] + shield.rect[2]), gap, "the words --lc-space-4 after the shield");
     }
+}
+
+// `.lc-diagnostic__body` and `.lc-diagnostic__action` (shell.css:10621-10642, ThreadItems.tsx:1466-1480): a busy
+// provider's note holds its press under its own words, and only the newest one does (Thread.tsx:296).
+#[test]
+fn a_busy_providers_newest_note_holds_the_switch_under_its_words() {
+    const BUSY: &str = "The model's provider answered: unavailable. OpenCode is trying again on its own.";
+    let note = || ledger::Item::Note { level: "warning".into(), text: BUSY.into() };
+    let mut rt = thread(vec![ledger::Item::User("Go.".into()), note(), note()], rune::FontSmoothing::default());
+    assert!(rt.find("busy-free-offer").is_none(), "nothing to press until the record says the provider is busy");
+    rt.update(|s, _| {
+        let model = |id: &str, name: &str| engine::Model { id: id.into(), name: name.into(), efforts: vec![] };
+        s.models.insert("tm".into(), vec![engine::Models { runtime: "opencode".into(), model: None, effort: None, teammate: None,
+            models: vec![model("opencode/glm-5.3-flash-free", "GLM 5.3 Flash Free"), model("opencode/beam-free", "Beam Free")] }]);
+        let snapshot = &mut s.ledger.as_mut().unwrap().snapshot;
+        snapshot.running = true;
+        snapshot.busy_note = Some(BUSY.into());
+        let turn = snapshot.turn_metas.last_mut().unwrap();
+        (turn.runtime, turn.model) = ("opencode".into(), "opencode/glm-5.3-flash-free".into());
+    });
+    for _ in 0..20 { rt.frame(1.0 / 60.0); }
+    let presses: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("busy-free-offer")).collect();
+    let [press] = presses.as_slice() else { panic!("one press, not {}", presses.len()) };
+    let words = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(BUSY)).max_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).unwrap();
+    near(press.rect[0], words.rect[0], "the press starts where the words do");
+    let elements = rt.elements();
+    let body = &elements[words.parent.unwrap()];
+    let shield = elements.iter().find(|e| e.parent == body.parent && (e.rect[2]-12.0).abs()<0.02 && (e.rect[3]-12.0).abs()<0.02).expect("shield beside the note");
+    assert!(shield.rect[0] + shield.rect[2] <= words.rect[0]);
+    assert!((shield.rect[1] - words.rect[1]).abs() < 1.0, "shield and words share the top edge");
+
+    near(press.rect[1] - (words.rect[1] + words.rect[3]), length(&css(".lc-diagnostic__body", "gap")), "the gap under the words");
+    near(press.rect[3], length(&css(".lc-diagnostic__action", "height")), "its height");
+    let label = said(&rt, "Stop and switch to Beam Free");
+    near(label.rect[0] - press.rect[0], 1.0 + length(css(".lc-diagnostic__action", "padding").strip_prefix("0 ").unwrap()), "its inside");
+    assert_eq!(label.text_style.unwrap().size, length(&css(".lc-diagnostic", "font-size")), "`font: inherit`");
+    assert_eq!(label.text_color, Some(colour(&css(".lc-diagnostic__action", "color"))));
+    assert_eq!(press.fill, colour(&css(".lc-diagnostic__action", "background")));
+    assert_eq!(press.border, colour(css(".lc-diagnostic__action", "border").strip_prefix("1px solid ").unwrap()));
 }

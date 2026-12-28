@@ -30,6 +30,7 @@ const SESSION: &str = "ses_f27b5f958ffea6iVnmfRjD2imJ";
 const SERVER: &str = r#"#!/usr/bin/env python3
 import base64, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 HERE = os.path.dirname(os.path.abspath(__file__))
 S = json.load(open(os.path.join(HERE, 'script.json')))
 SESSION = 'ses_f27b5f958ffea6iVnmfRjD2imJ'

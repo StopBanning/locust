@@ -29,6 +29,7 @@ impl Default for ElementInfo {
             border: Color::TRANSPARENT,
             border_width: 0.0,
             text_color: None,
+            text_style: None,
             hover: 0.0,
             press: 0.0,
             moving: false,

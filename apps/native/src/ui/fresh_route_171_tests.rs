@@ -4,6 +4,9 @@ use std::{sync::{Arc, mpsc}, time::Duration};
 
 struct Capture(mpsc::Sender<(native::Send, native::Origin)>);
 impl EngineApi for Capture {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, send: native::Send, origin: native::Origin) -> Result<engine::Started, String> {
         self.0.send((send, origin)).unwrap();
         Err("The test stops here, at the app-to-engine boundary.".into())
@@ -68,16 +71,17 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         }
         if explicit {
             pick_composer_mode(&mut s, "ask".into());
-            pick_composer_model(&mut s, "codec", TurnPick {
+            pick_composer_model(&mut s, LEDGER_TARGET, TurnPick {
                 runtime: Some("codex".into()), model: "gpt-6.1-sol".into(), effort: None, account: None,
             });
         }
         if acp {
             // On this fallback destination the model ID is the configured agent ID.
             // There is no provider default that can identify that agent (runtime/acp.rs:81–88).
-            s.teammates[0].runtime = Some("acp".into());
-            s.teammates[0].model = Some("acp_fixture".into());
-            s.teammates[0].runs_in = "approve-each".into();
+            pick_composer_mode(&mut s, "approve-each".into());
+            pick_composer_model(&mut s, LEDGER_TARGET, TurnPick {
+                runtime: Some("acp".into()), model: "acp_fixture".into(), effort: None, account: None,
+            });
         }
         s.draft.replace_text("Say hello.");
         let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
@@ -104,7 +108,7 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         let (sent, origin) = receiver.recv_timeout(Duration::from_secs(3)).expect("the real Send reached the engine boundary");
         assert!(sent.conversation.is_none());
         assert_eq!(sent.prompt, "Say hello.");
-        assert_eq!(sent.model.as_deref(), (!acp).then_some(expected_model));
+        assert_eq!(sent.model.as_deref(), Some(expected_model), "an added agent is picked for the turn like any other");
         if saved && !explicit {
             assert_eq!(sent.effort.as_deref(), Some("high"));
             assert_eq!(origin.account, Some(None), "an unaddressed saved route reads its own account");
@@ -135,4 +139,58 @@ fn the_named_home_scene_draws_the_saved_new_chat_model() {
     assert_eq!(model, "GPT-6.1 Sol");
     assert_eq!(crate::group_settings_dialog::current_composer_route(&rt.state)
         .expect("the visible route is usable").model, "gpt-6.1-sol");
+}
+
+#[test]
+fn the_models_list_starts_with_a_teammates_own_agent_only_when_it_has_one() {
+    let mut s = State::default();
+    let mate = |id: &str, runtime: Option<&str>| Teammate {
+        id: id.into(), name: "Wren".into(), role: "Custom".into(), runtime: runtime.map(str::to_owned), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None,
+    };
+    s.teammates = vec![mate("tm_new", None), mate("tm_wren", Some("codex"))];
+    assert_eq!(models_start_with(&s, "tm_wren").as_deref(), Some("tm_wren"));
+    assert_eq!(models_start_with(&s, "tm_new"), None, "it has no agent of its own to ask first");
+    assert_eq!(models_start_with(&s, LEDGER_TARGET), None);
+    assert_eq!(models_start_with(&s, CARRY_TARGET), None);
+}
+
+// App.tsx:4916, RoutePicker.tsx: a chat not started yet may start on any agent; a started one goes on with its own.
+#[test]
+fn the_models_list_on_home_has_every_agents_models() {
+    let mut s = home(true);
+    let agent = |runtime: &str, id: &str, name: &str| engine::Models {
+        teammate: None, runtime: runtime.into(), model: None, effort: None,
+        models: vec![engine::Model { id: id.into(), name: name.into(), efforts: vec![] }],
+    };
+    s.models.insert(LEDGER_TARGET.into(), vec![agent("codex", "gpt-6.1-sol", "GPT-6.1 Sol"), agent("claude", "sonnet", "Sonnet")]);
+    s.model_menu = Some(LEDGER_TARGET.into());
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
+    for t in [0.0, 0.16, 0.35] { rt.frame(t); }
+    for key in ["model-codex-gpt-6.1-sol", "model-claude-sonnet"] {
+        assert!(rt.find(key).is_some(), "{key} is not on Home's list");
+    }
+}
+
+// App.tsx:10018–10078: with nobody picked, New conversation goes to Home. Each box keeps its own words on the way: the
+// boxes are swapped once, or Home's words end up under the conversation just left.
+#[test]
+fn a_new_conversation_with_nobody_picked_keeps_the_words_of_both_boxes() {
+    let mut s = State::default();
+    crate::ledger_live_scene(&mut s);
+    s.demo = false;
+    s.teammates.clear();
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Home);
+    let home_key = conversation_draft_key(&s);
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    let left_key = conversation_draft_key(&s);
+    assert!(home_key.is_some() && left_key.is_some() && home_key != left_key, "{home_key:?} {left_key:?}");
+    s.draft.replace_text("For Home.");
+    crate::composer_wiring::switch_draft_box(&mut s, home_key.clone(), left_key.clone());
+    s.draft.replace_text("For this conversation.");
+
+    fresh_conversation(&mut s);
+    assert!(crate::pages::is(&s, crate::pages::Page::Home));
+    assert_eq!(s.draft.text, "For Home.");
+    crate::composer_wiring::switch_draft_box(&mut s, home_key, left_key);
+    assert_eq!(s.draft.text, "For this conversation.");
 }

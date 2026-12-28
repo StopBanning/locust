@@ -1,7 +1,7 @@
 //! Mermaid diagrams in replies — port of `shared/diagram.ts` and the ReplyDiagram chrome words.
 //!
 //! Drawing uses Rune's `rune-mermaid` via `rune-kit`'s `mermaid` feature (no WebView, no network).
-//! Types `rune-mermaid` does not know (kanban, packet, architecture, radar, treemap, …), empty
+//! Types `rune-mermaid` does not know (architecture, radar, treemap, …), empty
 //! sources, or sources past its size bounds fall back to the source fence; this module adds
 //! the failure caption when that happens, with Rune's own reason for known diagrams.
 
@@ -57,7 +57,7 @@ pub fn diagram_kind_words(kind: Option<&str>) -> &'static str {
         Some("sankey" | "sankey-beta") => "Sankey diagram",
         Some("block" | "block-beta") => "Block diagram",
         Some("architecture") => "Architecture",
-        Some("packet") => "Packet diagram",
+        Some("packet" | "packet-beta") => "Packet diagram",
         Some("kanban") => "Kanban board",
         Some("radar") => "Radar chart",
         Some("treemap") => "Treemap",
@@ -185,7 +185,7 @@ pub fn take_undrawn_markers(body: &str) -> (String, HashMap<usize, String>) {
 // Rune numbers Code and Mermaid frames together. A Diff block is drawn by a
 // different renderer and never takes a frame index. Reuse the real Markdown
 // parser so indented code, tilde fences and nested code also count correctly.
-fn count_framed_blocks(text: &str) -> usize {
+pub(super) fn count_framed_blocks(text: &str) -> usize {
     use rune_kit::markdown::Block;
     fn count(blocks: &[Block]) -> usize {
         blocks.iter().map(|block| match block {
@@ -196,6 +196,29 @@ fn count_framed_blocks(text: &str) -> usize {
         }).sum()
     }
     count(&rune_kit::markdown::parse_cached(text))
+}
+
+/// The code blocks of `text` that are `wanted`, each with its place among the framed ones as `count_framed_blocks`
+/// counts them. Only those are copied: this runs on every build of a reply.
+pub(super) fn framed_code(text: &str, wanted: impl Fn(&str) -> bool) -> Vec<(usize, std::sync::Arc<str>)> {
+    use rune_kit::markdown::Block;
+    fn walk(blocks: &[Block], next: &mut usize, wanted: &dyn Fn(&str) -> bool, out: &mut Vec<(usize, std::sync::Arc<str>)>) {
+        for block in blocks {
+            match block {
+                Block::Code(code) => {
+                    if wanted(code) { out.push((*next, (**code).into())); }
+                    *next += 1;
+                }
+                Block::Mermaid(_) => *next += 1,
+                Block::Quote(children) => walk(children, next, wanted, out),
+                Block::List { items, .. } => for item in items.iter() { walk(item, next, wanted, out); },
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rune_kit::markdown::parse_cached(text), &mut 0, &wanted, &mut out);
+    out
 }
 
 struct FenceOpen {
@@ -343,7 +366,7 @@ mod tests {
         assert!(prepared.contains("```mermaid\n"));
         assert!(can_draw("graph LR\n  A --> B\n"));
 
-        let bad = "```mermaid\nkanban\n  Todo\n```\n";
+        let bad = "```mermaid\narchitecture-beta\n  service todo(server)[Todo]\n```\n";
         let prepared = prepare_reply_markdown(bad);
         assert!(prepared.contains("<!--locust-diagram-undrawn:"));
         let (clean, markers) = take_undrawn_markers(&prepared);
@@ -369,7 +392,7 @@ mod tests {
     #[test]
     fn flowchart_is_supported_by_rune_mermaid() {
         assert!(can_draw("graph LR\n  A[Push] --> B[Tests]\n"));
-        assert!(!can_draw("kanban\n  Todo\n"));
+        assert!(!can_draw("architecture-beta\n  service todo(server)[Todo]\n"));
     }
 
     #[test]
@@ -386,10 +409,10 @@ mod tests {
 mod caption_index_tests {
     #[test]
     fn an_undrawable_diagram_after_a_drawn_one_keeps_its_caption_on_its_own_fence() {
-        let body = "Here is how a deploy runs:\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests]\n```\n\nStaging goes first.\n\n```mermaid\nkanban\n  Todo\n```\n";
+        let body = "Here is how a deploy runs:\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests]\n```\n\nStaging goes first.\n\n```mermaid\narchitecture-beta\n  service todo(server)[Todo]\n```\n";
         let prepared = super::prepare_reply_markdown(body);
         let (clean, markers) = super::take_undrawn_markers(&prepared);
-        assert!(!clean.contains("```Mermaid") && !clean.contains("```mermaid\nkanban"), "{clean}");
+        assert!(!clean.contains("```Mermaid") && !clean.contains("```mermaid\narchitecture-beta"), "{clean}");
         assert_eq!(markers.keys().copied().collect::<Vec<_>>(), vec![1], "{markers:?}");
     }
 }
@@ -405,3 +428,71 @@ mod diagram_shown_tests;
 #[cfg(test)]
 #[path = "diagram_fallback_window_tests.rs"]
 mod diagram_fallback_window_tests;
+
+/// The same DiagramPaint that MarkdownStyle::neutral builds
+/// (rune-kit markdown/style.rs:308–323), with reply_style's sole diagram
+/// override (reply_actions.rs:1601). Kept here because Rune Kit's private
+/// DiagramPaint cannot be accessed by the app. A painted comparison test
+/// checks the two roads in both themes.
+fn browser_diagram_paint(dark:bool)->rune_mermaid::DiagramStyle{
+    let k=rune_kit::Kit::neutral(dark);
+    let c=&k.c;
+    let p=crate::Palette::new(dark);
+    let t=crate::look::tokens(dark);
+    let mut s=rune_mermaid::DiagramStyle::neutral(dark).min_scale(0.6);
+    s.text=c.text_base;
+    s.muted=c.text_muted;
+    s.node_fill=c.layer_01;
+    s.node_border=k.alpha(c.text_base,0.2);
+    s.line=k.alpha(c.text_base,0.42);
+    s.surface=t.color("bg-raised");
+    s.surface_border=t.color("border-card");
+    s.cluster_fill=p.text.alpha(if dark{0.04}else{0.025});
+    s.note_fill=c.warning.bg;
+    s.note_border=c.warning.border;
+    s.font=rune::TextStyle{size:crate::look::type_::REPLY_DIAGRAM.size,line_height:crate::look::type_::REPLY_DIAGRAM.line_height,..k.ty.body};
+    s.max_width=680.0;
+    s
+}
+
+/// Electron main/index.ts:6973–6976, main/diagrams.ts:15–34,
+/// shared/diagram.ts:23–71. The browser supplies source only; the real
+/// settled reply scene and the window's last actual theme supply the rest.
+pub(super) fn browser_picture(args:&[locust_core::desk_host::DeskValue],dark:Option<bool>)->locust_core::desk_host::DeskValue{
+    use locust_core::desk_host::DeskValue;
+    use serde_json::json;
+    let fail=|message:&str|DeskValue::Json(json!({"ok":false,"message":message}));
+    let [DeskValue::Json(serde_json::Value::String(source))]=args else{return fail("there was no diagram to draw");};
+    if source.trim().is_empty()||source.len()>MAX_DIAGRAM_CHARS{
+        return fail("it is not a diagram Locust draws");
+    }
+    let Some(dark)=dark else{return DeskValue::Json(json!({"ok":false,"message":DIAGRAM_UNDRAWN,"again":true}));};
+    let paint=browser_diagram_paint(dark);
+    let Some(picture)=rune_mermaid::picture(source,&paint) else {
+        return fail(&reason_of(rune_kit::mermaid::unreadable_reason(source).as_deref().unwrap_or(DIAGRAM_UNDRAWN)));
+    };
+    let mut response=json!({"ok":true,"svg":picture.svg,"width":picture.width,"height":picture.height,"kind":picture.kind});
+    if let Some(title)=picture.title.filter(|s|!s.is_empty()){response["title"]=json!(title);}
+    DeskValue::Json(response)
+}
+
+
+#[cfg(test)]
+#[test]
+fn job224_c_export_and_card_use_the_same_mounted_theme() {
+    for dark in [false,true] {
+        let scene = "flowchart TD\n subgraph Group\n A[Begin] -->|Pass| B[Finish]\n end";
+        let mut native=rune::Runtime::new((scene,dark), |(scene,dark),_| {
+            rune_kit::mermaid::render(scene,&crate::reply_actions::reply_style(&crate::Palette::new(*dark),"normal")).unwrap()
+        },(800.0,600.0),rune::Env::new(dark,1.0));
+        let mut export=rune::Runtime::new((scene,dark), |(scene,dark),_| {
+            rune_mermaid::render(scene,&browser_diagram_paint(*dark)).unwrap()
+        },(800.0,600.0),rune::Env::new(dark,1.0));
+        native.frame(0.0);export.frame(0.0);
+        let paint=|e:rune::ElementInfo|(e.key,e.rect,e.text,e.fill,e.border,e.border_width,e.text_color);
+        let native=native.elements().into_iter().map(paint).collect::<Vec<_>>();
+        let export=export.elements().into_iter().map(paint).collect::<Vec<_>>();
+        assert!(native.iter().any(|e|e.2.as_deref()==Some("Begin")));
+        assert_eq!(export,native);
+    }
+}

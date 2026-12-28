@@ -83,6 +83,14 @@ fn the_mounted_models_table_has_electrons_rules_and_share_track() {
         near(table.rect[2], section.rect[2], "Models uses the entire width like the Electron table");
         let rows = elements.iter().filter(|node| node.role == "row" && node.path.starts_with(&table.path)).collect::<Vec<_>>();
         assert_eq!(rows.len(), 3, "one header, and each model is its own row");
+        assert!(COMPONENT.contains("<tr key={`${model.runtime}:${model.model}`}>"));
+        assert_eq!(rows[1].key.as_deref(), Some("usage-model-claude:claude-opus-fixture"));
+        assert_eq!(rows[2].key.as_deref(), Some("usage-model-codex:gpt-5.6-sol"));
+        for key in ["usage-model-share-track", "usage-model-share-fill"] {
+            let paths: std::collections::HashSet<_> = elements.iter()
+                .filter(|el| el.key.as_deref() == Some(key)).map(|el| &el.path).collect();
+            assert_eq!(paths.len(), 2, "both models have a distinct {key} path");
+        }
         let header = rule(".lc-usage__models th");
         let body = rule(".lc-usage__models td");
         let hairline = value(header, "border-bottom").split_once(" solid ").unwrap();
@@ -135,6 +143,14 @@ fn the_mounted_models_table_has_electrons_rules_and_share_track() {
         assert_eq!(track.fill, color(&l, value(track_css, "background")));
         assert_eq!(fill.fill, color(&l, value(rule(".lc-usage__sharefill"), "background")));
         near(fill.rect[2], track.rect[2] / 2.0, "1,234 out of 2,468 paints half the track");
+        assert_eq!(value(track_css, "overflow"), "hidden");
+        let radius = px(value(track_css, "border-radius")).min(track.rect[3] / 2.0);
+        let ink = [fill.fill.r, fill.fill.g, fill.fill.b, fill.fill.a];
+        assert!(rt.instances.iter().any(|instance| {
+            instance.fill == ink
+                && instance.rect.iter().zip(fill.rect).all(|(drawn, measured)| (drawn - measured).abs() <= 1.0)
+                && rune::render::unpack_clip_radii(instance.fade[3]) == [radius; 4]
+        }), "share fill paints inside the track's rounded clip");
         let percent = elements.iter().find(|el| el.text.as_deref() == Some("50%")).unwrap();
         near(percent.rect[0] - right(track), px(value(rule(".lc-usage__share"), "gap")), "bar to figure gap");
         near(percent.rect[2], px(value(rule(".lc-usage__sharetext"), "min-width")), "figure has its minimum width");

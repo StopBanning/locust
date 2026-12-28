@@ -346,3 +346,67 @@ fn a_launch_that_cannot_be_made_again_lets_go_of_what_was_made_and_runs_nothing(
         Some("The Claude session is unavailable.")
     );
 }
+
+#[test]
+fn deadline_watcher_sleeps_until_stopped_or_finished_without_polling() {
+    let stop = Arc::new(Stop::default());
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let watch = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            stop.wait_until_deadline(Instant::now() + Duration::from_secs(10));
+            let _ = done_tx.send(());
+        })
+    };
+
+    // Wait until the watcher has entered its wait so zero wake-ups cannot pass.
+    let wait_start = Instant::now();
+    while stop.wakes.load(Ordering::SeqCst) == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let entered = stop.wakes.load(Ordering::SeqCst);
+    assert!(entered >= 1, "expected watcher to enter its wait, got {entered} wakes");
+
+    std::thread::sleep(Duration::from_millis(120));
+    let before_stop = stop.wakes.load(Ordering::SeqCst);
+    assert!(
+        before_stop <= 2,
+        "expected deadline watcher to sleep instead of polling every 5 ms, got {before_stop} wakes"
+    );
+
+    stop.stop();
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stopping must wake the deadline watcher at once");
+    watch.join().unwrap();
+    assert!(stop.is_stopped() && !stop.timed_out());
+
+    // Finishing normally also wakes the watcher at once without marking a timeout.
+    let stop2 = Arc::new(Stop::default());
+    let (done_tx2, done_rx2) = std::sync::mpsc::channel();
+    let watch2 = {
+        let stop = stop2.clone();
+        std::thread::spawn(move || {
+            stop.wait_until_deadline(Instant::now() + Duration::from_secs(10));
+            let _ = done_tx2.send(());
+        })
+    };
+    let wait_start2 = Instant::now();
+    while stop2.wakes.load(Ordering::SeqCst) == 0 && wait_start2.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(stop2.wakes.load(Ordering::SeqCst) >= 1);
+    stop2.finish();
+    done_rx2
+        .recv_timeout(Duration::from_secs(2))
+        .expect("finishing must wake the deadline watcher at once");
+    watch2.join().unwrap();
+    assert!(!stop2.is_stopped() && !stop2.timed_out());
+
+    // Reaching the deadline marks the run as timed out in one wake.
+    let stop3 = Stop::default();
+    stop3.wait_until_deadline(Instant::now() + Duration::from_millis(25));
+    assert!(stop3.is_stopped() && stop3.timed_out());
+    let wakes3 = stop3.wakes.load(Ordering::SeqCst);
+    assert!((1..=2).contains(&wakes3), "expected 1..=2 wakes for deadline expiry, got {wakes3}");
+}

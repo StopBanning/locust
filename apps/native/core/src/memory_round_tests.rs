@@ -412,7 +412,7 @@ fn refuses_what_it_cannot_stand_behind_and_says_why() {
         [
             "A suggestion to forget a memory named one this folder does not keep.",
             "A suggestion to change a memory named one this folder does not keep.",
-            "A suggested merge joined memories kept in different places -- this folder and everywhere.",
+            "A suggested merge joined memories kept in different places — this folder and everywhere.",
         ]
     );
 }

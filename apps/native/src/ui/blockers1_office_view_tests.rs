@@ -14,6 +14,7 @@ fn word_and_powerpoint_open_with_structured_headings_and_tables_in_the_real_view
     crate::scenes::composer_base_scene(&mut s, false);
     s.teammates[s.selected].folder = Some(dir.0.to_string_lossy().into_owned());
     open_file(&mut s, FileTarget { path: "report.docx".into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(
         s, |s, _| viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap(),
         (1200.0, 1800.0), rune::Env::new(false, 1.0),
@@ -24,7 +25,10 @@ fn word_and_powerpoint_open_with_structured_headings_and_tables_in_the_real_view
     });
     assert!(looks(&rt, "heading", "Quarterly Report"));
     assert!(rt.find("file-reader/code").is_none());
-    rt.update(|s, _| open_file(s, FileTarget { path: "deck.pptx".into(), start: 0, end: 0 }));
+    rt.update(|s, _| {
+        open_file(s, FileTarget { path: "deck.pptx".into(), start: 0, end: 0 });
+        crate::reply_actions::wait_for_file_open_test(s);
+    });
     rt.frame(0.05);
     // Electron DocumentView.tsx:35–38: number and title are two visible spans, with no colon.
     let els = rt.elements();

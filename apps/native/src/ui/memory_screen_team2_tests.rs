@@ -349,10 +349,10 @@ fn about_you_stops_at_its_limit_and_counts_as_length_does() {
     // `maxLength={MAX_ABOUT_YOU}` (MemoryScreen.tsx:629) and `MAX_ABOUT_YOU - text.length` (608): a crab is two units.
     let mut rt = window(state(vec![]), 3000.0);
     focus(&mut rt, "about-you");
-    rt.paste("🦀".repeat(950));
+    rt.paste("🦀".repeat(700));
     settle(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "100 characters left"), "{:?}", texts(&rt));
     rt.paste("c".repeat(200));
     settle(&mut rt);
-    assert_eq!(rt.state.people_panel.note.text.encode_utf16().count(), 2000);
+    assert_eq!(rt.state.people_panel.note.text.encode_utf16().count(), 1500);
 }

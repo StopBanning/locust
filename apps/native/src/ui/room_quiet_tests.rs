@@ -16,6 +16,7 @@ fn room(started_at: &str) -> Runtime<State> {
             at: START.into(),
             missions: BTreeMap::from([("tm_wren".into(), "m1".into())]),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }],
@@ -101,4 +102,16 @@ fn a_late_reply_still_running_removes_the_room_silence_notice() {
     assert_eq!(answered.text.as_deref(), Some("running · 21s"));
     assert_eq!(answered.text_color, Some(Palette::new(true).muted));
     assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("A peach.")));
+}
+
+#[test]
+fn job231_room_answer_phase_is_the_mono_caption_not_the_label() {
+    let mut rt = room(START);
+    for ms in [0, 20_000] {
+        let element = tick(&mut rt, ms);
+        let font = element.text_style.unwrap();
+        let expected = crate::look::controls::Look::of(&Palette::new(true)).ty.mono;
+        assert_eq!((font.size, font.weight, font.family, font.tracking),
+                   (11.5, 400.0, expected.family, 0.0));
+    }
 }

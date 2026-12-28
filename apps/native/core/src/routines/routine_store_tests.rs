@@ -560,3 +560,76 @@ fn an_explicit_invalid_execution_is_a_visible_hold_not_an_empty_routine() {
     assert!(remove(&t.store, "rt_uncertain").unwrap_err().contains("waiting for your review"));
     assert_eq!(fs::read(t.routines_path()).unwrap(), before);
 }
+
+#[test]
+fn a_routine_saved_with_no_route_takes_its_owners_and_codex_reading_only_when_they_have_none() {
+    let t = Temp::new();
+    save(&t.store, fresh(json!({"route": null}))).unwrap();
+    assert_eq!(latest(&t.store)["route"], route(), "Wren's own");
+    let path = t.store.root().join("teammates.json");
+    let mut file: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["teammates"][1]["teammateId"], "tm_booty");
+    file["teammates"][1]["route"] = Value::Null;
+    fs::write(&path, file.to_string()).unwrap();
+    save(&t.store, fresh(json!({"name": "Second", "teammateId": "tm_booty", "route": null}))).unwrap();
+    let routines = progress::all(&t.store).unwrap();
+    let second = routines.iter().find(|r| r["name"] == "Second").unwrap();
+    assert_eq!(second["route"], json!({"runtime": "codex", "model": "account-default", "mode": "ask"}));
+}
+
+#[test]
+fn job243_the_last_step_is_a_receipt_not_an_editor_field_or_an_unknown_start() {
+    let t = Temp::new();
+    let routine = save_with_receipt(&t.store, fresh(json!({"lastStepMissionId":"invented"}))).unwrap();
+    let id = routine["routineId"].as_str().unwrap();
+    assert!(routine.get("lastStepMissionId").is_none(), "editor cannot invent admission");
+    assert_eq!(progress::last_step(&t.store,id), Ok(None), "legacy or never started");
+    let at = "2026-09-05T00:00:00.000Z";
+    let progress = |attempt:&str, status:&str, step:u64| json!({
+        "attemptId":attempt,"status":status,"step":step,"of":2,
+        "steps":routine["steps"],"route":routine["route"],
+        "workspaceId":"ws_fixture","startedAt":at,"updatedAt":at
+    });
+    let first = progress("attempt_a","dispatching",1);
+    progress::save_progress(&t.store,id,&first,None).unwrap();
+    assert_eq!(progress::last_step(&t.store,id),Ok(None),"dispatch not confirmed");
+    let mut admitted = first.clone();
+    admitted["status"]=json!("running");admitted["missionId"]=json!("mission_a");admitted["runId"]=json!("run_a");
+    progress::save_progress(&t.store,id,&admitted,Some("attempt_a")).unwrap();
+    assert_eq!(progress::last_step(&t.store,id),Ok(Some("mission_a".into())));
+    // An uncertain next step (including a crash after dispatch) leaves the
+    // last confirmed step intact and its separate dispatch intent visible.
+    let mut next = progress("attempt_a","dispatching",2);
+    next["followUpOf"]=json!("mission_a");
+    progress::save_progress(&t.store,id,&next,Some("attempt_a")).unwrap();
+    let fresh_store=Store::new(t.store.root().to_path_buf(),t.store.electron().to_path_buf()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_a".into())));
+    assert_eq!(progress::get(&fresh_store,id).unwrap().unwrap()["execution"]["status"],"dispatching");
+    let mut new = next.clone();
+    new["status"]=json!("running");new["missionId"]=json!("mission_b");new["runId"]=json!("run_b");
+    assert!(progress::save_progress(&fresh_store,id,&new,Some("wrong")).is_err());
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_a".into())));
+    progress::save_progress(&fresh_store,id,&new,Some("attempt_a")).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())));
+    // An upgraded profile may have the old active execution but no extra
+    // top-level receipt. Completion must retain its confirmed mission.
+    let mut legacy:Value=serde_json::from_slice(&fs::read(t.routines_path()).unwrap()).unwrap();
+    legacy["routines"][0].as_object_mut().unwrap().remove("lastStepMissionId");
+    fs::write(t.routines_path(),legacy.to_string()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())), "legacy active exact mission reads before completion");
+    let mut held=legacy.clone();
+    held["routines"][0]["execution"]["status"]=json!("held");
+    fs::write(t.routines_path(),held.to_string()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())), "legacy held exact mission reads");
+    held["routines"][0]["execution"]["status"]=json!("dispatching");
+    fs::write(t.routines_path(),held.to_string()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(None),"dispatching legacy never claims an admitted mission");
+    fs::write(t.routines_path(),legacy.to_string()).unwrap();
+    progress::record_run(&fresh_store,id,"attempt_a",None,None).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())));
+    let updated = save_with_receipt(&fresh_store,fresh(json!({"routineId":id,"name":"Edited","lastStepMissionId":"invented"}))).unwrap();
+    assert_eq!(updated["lastStepMissionId"],"mission_b");
+    // An unreadable file is not "none"; the normal routine reader refuses it.
+    fs::write(t.routines_path(),b"{damaged").unwrap();
+    assert!(progress::last_step(&fresh_store,id).is_err());
+}

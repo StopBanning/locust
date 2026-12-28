@@ -218,3 +218,41 @@ fn the_file_card_uses_only_this_turns_saved_cloud_outcome_for_disk_actions() {
         assert_eq!(disk_icon_counts(&rows), [if here { 1 } else { 0 }; 3], "disk action outcome {state:?} {outcome:?}");
     }
 }
+
+/// A file that is on the cloud computer never gets this folder's root: the menu may copy its name, and it opens nothing.
+#[test]
+fn the_menu_on_a_cloud_turns_file_carries_no_folder_of_this_computer() {
+    let target = |state: Option<&str>| {
+        let (mut rt, remove) = file_thread(state, None, true);
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+        rt.frame(0.02);
+        let row = file_card(&rt).into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some("greeting.txt")).expect("the file's row");
+        let [x, y, w, h] = row.rect;
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.04);
+        let menu = rt.state.row_menu.as_ref().expect("the file's menu");
+        assert_eq!(menu.title, "greeting.txt");
+        (menu.target.contains(remove.0.to_str().unwrap()), menu.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>())
+    };
+    let (rooted, here) = target(None);
+    assert!(rooted, "a file made here is this folder's: {here:?}");
+    let (rooted, there) = target(Some("there"));
+    assert!(!rooted, "a file made there is not: {there:?}");
+}
+
+/// A right-click lands on the row that was drawn: when the conversation's folder changed since, it opens no menu.
+#[test]
+fn a_file_row_drawn_for_another_folder_opens_no_menu() {
+    for stale in [true, false] {
+        let (mut rt, _remove) = file_thread(None, None, true);
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+        rt.frame(0.02);
+        let [x, y, w, h] = file_card(&rt).into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some("greeting.txt")).expect("the file's row").rect;
+        if stale { rt.state.ledger.as_mut().unwrap().header.folder = Some(std::env::temp_dir().to_string_lossy().into_owned()); }
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.04);
+        assert_eq!(rt.state.row_menu.is_none(), stale);
+    }
+}

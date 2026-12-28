@@ -873,3 +873,74 @@ fn electron_telegram_pairing_and_encrypted_token_carry_over_to_rust() {
     h.end("mission_1", "Yes, still here.", "completed");
     assert!(h.tg.sent_list().last().unwrap()["text"].as_str().unwrap().contains("Yes, still here."));
 }
+
+#[test]
+fn telegram_poll_loop_keeps_answering_after_one_message_panics() {
+    let dir = std::env::temp_dir().join(format!(
+        "locust-tg-panic-{}-{}",
+        std::process::id(),
+        crate::invariants::unique_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tg = FakeTelegram::new(None);
+    let started: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let panic_once = Arc::new(AtomicBool::new(true));
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let link = create_telegram_link(
+        TelegramOptions { http: tg.clone(), api: Some(Arc::new(|| "http://127.0.0.1:1".into())), poll_seconds: Some(1) },
+        ChatLinkOptions {
+            directory: dir.clone(),
+            secrets: ElectronSecretBox::new(),
+            refusal: Arc::new(|| None),
+            computer: Arc::new(|| "DESK-PC".into()),
+            team: Arc::new(|| vec![ada()]),
+            start: {
+                let st = started.clone();
+                let flag = panic_once.clone();
+                Arc::new(move |_tid, text, _follow| {
+                    st.lock().unwrap().push(text.to_owned());
+                    if flag.swap(false, Ordering::SeqCst) {
+                        panic!("boom handling first telegram message");
+                    }
+                    ChatStart::Ok { mission_id: "mission_after_panic".into() }
+                })
+            },
+            read: Arc::new(|_| None),
+            live: Arc::new(|_| false),
+            carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new),
+            decide: Arc::new(|_| false),
+            changed: None,
+            note: None,
+            now: Some(Arc::new(move || now_ms)),
+            typing_ms: Some(30),
+        },
+    );
+    let s = link.set_token(TokenInput::Single(tg.token.clone()));
+    let code = s.link.unwrap().url.split("start=").nth(1).unwrap().to_owned();
+    tg.say(&format!("/start {code}"), 77, 77, "private", None, now_ms / 1000);
+    wait_until(
+        || tg.sent_list().iter().any(|m| m["text"].as_str().unwrap_or("").starts_with("Paired with Locust")),
+        "pairing message",
+    );
+
+    tg.say("/ada crash once", 77, 77, "private", None, now_ms / 1000);
+    wait_until(|| !panic_once.load(Ordering::SeqCst), "first message reached start and panicked");
+    tg.say("/ada still alive", 77, 77, "private", None, now_ms / 1000);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while std::time::Instant::now() < deadline {
+        if started.lock().unwrap().iter().any(|t| t == "still alive") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let got = started.lock().unwrap().clone();
+    link.dispose();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        got,
+        vec!["crash once".to_owned(), "still alive".to_owned()],
+        "telegram poll loop should recover after one message panics without replaying it"
+    );
+}

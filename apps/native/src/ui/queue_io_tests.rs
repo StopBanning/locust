@@ -56,6 +56,12 @@ fn busy_elsewhere(s: &mut State) {
     s.seen_live = vec!["run_other".into()];
 }
 
+/// The conversation on screen has a turn running, so what is typed waits for it.
+fn busy_here(s: &mut State) {
+    s.mission_owners.insert("run_one".into(), "tm_wren".into());
+    s.seen_live = vec!["run_one".into()];
+}
+
 fn type_and_queue(rt: &mut Runtime<State>) {
     let (x, y) = rt.find("composer").unwrap();
     rt.pointer_down(x, y);
@@ -84,7 +90,7 @@ fn pairs(rows: &[composer::QueuedRow]) -> Vec<(&str, &str)> {
 fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     let disk = Disk::new(json!([{"id":"saved","key":"someone_else","text":"Already saved."}]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let (release, wait) = mpsc::channel();
     let wait = Mutex::new(wait);
     s.queue_io.read_hook = Some(Arc::new(move |store| {
@@ -100,8 +106,7 @@ fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     land(&mut rt, &ready);
     land(&mut rt, &ready);
     assert_eq!(pairs(&disk.rows()), [("someone_else", "Already saved."), ("run_one", "New words.")]);
-    assert_eq!(rt.state.queue_rows[1].wait_for.as_deref(), Some("run_other"));
-    assert_eq!(disk.rows()[1].wait_for.as_deref(), Some("run_other"));
+    assert_eq!((&rt.state.queue_rows[1].wait_for, &disk.rows()[1].wait_for), (&None, &None), "it is in the conversation it waits for");
     assert!(rt.state.draft.text.is_empty());
 }
 
@@ -123,7 +128,7 @@ fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
 fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let (release, writing) = pause_write(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
@@ -209,44 +214,63 @@ fn refusal_of_a_dispatched_fold_puts_back_each_original_saved_row() {
     assert!(rt.state.flight.is_none());
 }
 
-// case: waits in the conversation it was typed in, for the busy run
-// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:135 — separately persist the shown destination and partner run.
+/// Every message `send` is handed, with the conversation it is for.
+fn heard(s: &mut State) -> mpsc::Receiver<(Option<String>, String)> {
+    let (tell, told) = mpsc::channel();
+    s.test_send = Some(Arc::new(move |conversation, words| {
+        let _ = tell.send((conversation, words));
+        Ok(Started { conversation_id: "run_new".into(), mode: "ask".into(), turn: None })
+    }));
+    told
+}
+
+// Electron App.tsx:7355-7362 (0.551): a message waits behind the live run on screen and no other, so several
+// conversations with one teammate go at once. queueHome's own answers, with a run elsewhere, are in composer/queue.rs.
 #[test]
-fn a_message_queued_from_its_own_finished_conversation_waits_for_the_other_run() {
+fn a_finished_conversation_takes_a_message_while_its_teammate_works_in_another() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
     busy_elsewhere(&mut s);
+    let told = heard(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
     type_and_queue(&mut rt);
-    land(&mut rt, &ready);
-    let saved = disk.rows();
-    assert_eq!(saved[0].key, "run_one");
-    assert_eq!(saved[0].wait_for.as_deref(), Some("run_other"));
-    assert!(rt.find("queued").is_some());
-    assert!(rt.state.flight.is_none());
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (Some("run_one".into()), "New words.".into()));
+    assert!(disk.rows().is_empty() && rt.state.queue_rows.is_empty());
+    assert_eq!(rt.state.flight.as_ref().unwrap().conversation_id.as_deref(), Some("run_one"));
 }
 
-// case: goes to their busy run when the thread on screen is not theirs, or there is none
-// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:139 — no owned conversation falls back to its busy run.
 #[test]
-fn a_queued_message_without_a_shown_conversation_goes_to_the_teammates_busy_run() {
+fn a_new_conversation_starts_while_its_teammate_works_in_another() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    s.conversations.insert("tm_wren".into(), Conversation::default());
+    let told = heard(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (None, "New words.".into()));
+    assert!(disk.rows().is_empty());
+}
+
+#[test]
+fn a_message_from_home_starts_a_conversation_of_its_own_whoever_is_working() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
     busy_elsewhere(&mut s);
     crate::pages::show(&mut s, crate::pages::Page::Home);
+    let told = heard(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
     rt.update(|s, tx| {
         s.draft.replace_text("Home words.");
         submit_composer(s, tx, false);
     });
-    land(&mut rt, &ready);
-    let saved = disk.rows();
-    assert_eq!(saved[0].key, "run_other");
-    assert_eq!(saved[0].wait_for, None);
-    assert_eq!(composer::queue::queue_home(None, Some("run_other"), Some("foreign"), false),
-        (Some("run_other"), None));
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (None, "Home words.".into()));
+    assert!(disk.rows().is_empty());
+    let flight = rt.state.flight.as_ref().unwrap();
+    assert_eq!((flight.teammate_id.as_str(), flight.conversation_id.as_deref()), (LEDGER_TARGET, None), "nobody's, not Wren's");
 }
 
 fn fresh_waiting(s: &mut State) {
@@ -254,7 +278,7 @@ fn fresh_waiting(s: &mut State) {
     s.queue_rows = vec![composer::QueuedRow {
         id: "queued".into(), key: "run_one".into(), text: "Now add tests.".into(),
         origin: composer::Origin::Person, attachments: vec![], issue: None,
-        restored: false, held: None, retry_at: None, tries: None, wait_for: Some("run_other".into()),
+        restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None, wait_for: Some("run_other".into()),
     }];
     composer::write_queue(s.data.as_ref().unwrap(), &s.queue_rows).unwrap();
 }
@@ -272,15 +296,31 @@ fn blocker_ended(s: &mut State, result: ledger::RunEnd) {
 fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_owner() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
+    busy_here(&mut s);
     let dispatch = refuse(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
-    rt.update(|s, tx| {
-        fresh_waiting(s);
-        drain_queue_after_turn(s, tx);
-    });
+    // Use the actual queue press and wait for its durable acknowledgement.
+    // Writing a raw fixture row behind QueueIo's back bypasses the observed
+    // baseline, making it indistinguishable from a second window's addition.
+    let (x,y)=rt.find("composer").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    rt.paste("Now add tests.");
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    land(&mut rt,&ready);
+    // Words kept by a window that still made them wait for a run elsewhere: they go on waiting for that one.
+    busy_elsewhere(&mut rt.state);
+    rt.state.queue_rows[0].wait_for = Some("run_other".into());
+    rt.state.queue_io.observed = rt.state.queue_rows.clone();
+    composer::write_queue(&disk.1, &rt.state.queue_rows).unwrap();
+    rt.update(|s,tx|drain_queue_after_turn(s,tx));
     assert!(!rt.state.queue_io.writing());
     assert_eq!(pairs(&disk.rows()), [("run_one", "Now add tests.")]);
+    assert_eq!(disk.rows()[0].wait_for.as_deref(),Some("run_other"));
+    assert!(!rt.state.queue_rows[0].restored);
+    assert!(dispatch.try_recv().is_err(),"the busy run has not released this queue");
     rt.update(|s, tx| {
         blocker_ended(s, ledger::RunEnd::Completed);
         drain_queue_after_turn(s, tx);
@@ -372,12 +412,73 @@ fn a_late_edit_removal_leaves_the_replacement_draft_or_route_alone() {
         release.send(()).unwrap();
         land(&mut rt, &ready);
         assert_eq!(pairs(&disk.rows()), [("run_other", "Keep these.")]);
-        assert_eq!(pairs(&rt.state.queue_rows), [("run_other", "Keep these.")]);
+        // The words went to no box, so they go back where they were queued: held, never lost and never sent alone.
+        writing.recv_timeout(WAIT).expect("the words are put back");
+        release.send(()).unwrap();
+        land(&mut rt, &ready);
+        let both = [("run_one", "Old queued words."), ("run_other", "Keep these.")];
+        assert_eq!(pairs(&disk.rows()), both);
+        assert_eq!(pairs(&rt.state.queue_rows), both);
+        assert_eq!(rt.state.queue_rows[0].attachments, ["old.txt"]);
+        assert_eq!(rt.state.queue_rows[0].held.as_deref(), Some(QUEUED_SEND_NOT_ACKNOWLEDGED));
+        assert!(rt.state.queue_rows[1].held.is_none());
         let (words, attachment) = if change_route { ("Working draft.", "working.txt") } else { ("My newer draft.", "new.txt") };
         assert_eq!(rt.state.draft.text, words, "late Edit must not replace a newer draft or route");
         assert_eq!(rt.state.attached, [attachment]);
         assert!(!rt.state.off_the_queue, "the replacement draft was never taken off the queue");
     }
+}
+
+fn press_edit(rt: &mut Runtime<State>) {
+    let [x, y, w, h] = rt.elements().iter().find(|e| !e.exiting
+        && e.text.as_deref() == Some(composer::EDIT_LABEL) && e.path.contains("/queued"))
+        .expect("the rendered queue's Edit").rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.016);
+}
+
+/// The put-back is a second write. When it fails, the window still holds every row, so the next one saves them all.
+#[test]
+fn words_put_back_by_a_failed_write_are_still_there_for_the_next_one() {
+    let disk = Disk::new(json!([
+        {"id":"one","key":"run_one","text":"Old queued words."},
+        {"id":"other","key":"run_other","text":"Keep these."}
+    ]));
+    let mut s = disk.state();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let count = writes.clone();
+    s.queue_io.write_hook = Some(Arc::new(move |store, rows| {
+        if count.fetch_add(1, Ordering::SeqCst) == 1 { return Err("Fixture disk is full".into()); }
+        composer::write_queue(store, rows).map(|_| ())
+    }));
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_edit(&mut rt);
+    rt.update(|s, _| { s.draft.replace_text("My newer draft."); });
+    land(&mut rt, &ready);
+    land(&mut rt, &ready);
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+    let both = [("run_one", "Old queued words."), ("run_other", "Keep these.")];
+    assert_eq!(pairs(&rt.state.queue_rows), both);
+    assert!(rt.state.queue_error.as_deref().is_some_and(|e| e.contains("still here")));
+    assert_eq!(pairs(&disk.rows()), [("run_other", "Keep these.")]);
+    rt.update(|s, _| { assert!(add(s, "One more.".into(), vec![])); });
+    land(&mut rt, &ready);
+    let mut saved = pairs(&disk.rows()).into_iter().map(|(k, t)| (k.to_owned(), t.to_owned())).collect::<Vec<_>>();
+    assert_eq!(saved.pop().unwrap().1, "One more.");
+    assert_eq!(saved, both.map(|(k, t)| (k.to_owned(), t.to_owned())));
+}
+
+/// Quitting while Edit's removal is being saved: the box is closing, so the words stay in the saved queue.
+#[test]
+fn quitting_during_an_edit_keeps_the_words_in_the_saved_queue() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"Old queued words."}]));
+    let (mut rt, ready) = window(disk.state());
+    land(&mut rt, &ready);
+    press_edit(&mut rt);
+    rt.update(|s, tx| assert!(flush_queue_for_quit(s, tx).is_ok()));
+    assert_eq!(pairs(&disk.rows()), [("run_one", "Old queued words.")]);
 }
 
 // case: a-restored-queue-waits-for-send.test.ts:82–87; conversationQueue.ts:20–34 — an unreadable
@@ -428,7 +529,7 @@ fn job189_unacknowledged_pending_queue_reopens_held_at_its_origin() {
 fn job189_receipt_rekeys_a_queued_disk_write_that_lands_later() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let (release, writing) = pause_write(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
@@ -443,4 +544,215 @@ fn job189_receipt_rekeys_a_queued_disk_write_that_lands_later() {
     release.send(()).unwrap();
     land(&mut rt, &ready);
     assert_eq!(pairs(&disk.rows()), [("named_run", "New words.")]);
+}
+
+fn job222_window(mut s: State) -> (Box<Runtime<State>>, mpsc::Receiver<()>) {
+    let (wake,ready)=mpsc::channel();
+    s.queue_io.set_waker(Arc::new(move || {let _=wake.send(());}));
+    let store=s.data.clone().unwrap();
+    begin(&mut s,store);
+    let mut rt=Box::new(Runtime::new(s, |s,_| crate::thread_view(s,&Palette::new(true)),(1000.,900.),Env::new(true,1.)));
+    rt.frame(0.);
+    (rt,ready)
+}
+
+fn job222_land(rt:&mut Runtime<State>,ready:&mpsc::Receiver<()>) {
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        let mut changed=false;
+        rt.update(|s,tx|changed=poll_queue_io(s,tx));
+        rt.frame(0.016);
+        if changed || !rt.state.queue_io.blocked() { return; }
+        ready.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("queue worker did not answer");
+    }
+}
+
+// Two separately opened copies of the same window each saw the initial
+// saved row. Pressing the real composer Queue in the second must retain
+// what the first already saved, even though the second has not drawn it.
+#[test]
+fn job222_b_two_stale_windows_keep_each_others_new_words() {
+    let disk = Disk::new(json!([{"id":"saved","key":"some_else","text":"Already saved."}]));
+    let mut first = disk.state();
+    busy_here(&mut first);
+    let (mut first, ready1) = job222_window(first);
+    job222_land(&mut first, &ready1);
+    let mut second = disk.state();
+    busy_here(&mut second);
+    let (mut second, ready2) = job222_window(second);
+    job222_land(&mut second, &ready2);
+    type_and_queue(&mut first);
+    job222_land(&mut first, &ready1);
+    assert_eq!(disk.rows().len(),2);
+    let mut ids = disk.rows().iter().map(|r|r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(second.state.queue_rows.len(),1);
+    type_and_queue(&mut second);
+    job222_land(&mut second, &ready2);
+    let rows = disk.rows();
+    assert_eq!(rows.len(),3);
+    assert!(ids.drain(..).all(|id|rows.iter().any(|r|r.id==id)));
+    assert_eq!(rows.iter().filter(|r| r.text=="New words.").count(),2);
+    assert_eq!(second.state.queue_rows.len(),3);
+}
+
+// The first window actually commits a Send's durable removal while the
+// second still draws the same old Send now. The second press cannot claim
+// that same packet. Nothing new reaches the fake host, and its receipt is
+// still present for reopening.
+#[test]
+fn job222_b_a_second_windows_stale_send_cannot_claim_the_reserved_words() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let (mut first, ready1) = job222_window(disk.state());
+    job222_land(&mut first,&ready1);
+    let (mut second, ready2) = job222_window(disk.state());
+    job222_land(&mut second,&ready2);
+    let (started, answered)=mpsc::channel();
+    second.state.queue_io.dispatch_hook=Some(Arc::new(move |_,_| {
+        let _=started.send(());
+        "Unexpected duplicate send".into()
+    }));
+    press_send(&mut first);
+    // Hold the first answer outside its window, before the host starts.
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while !disk.rows().is_empty() {
+        ready1.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("first durable removal");
+    }
+    let (mut opened, ready_opened) = job222_window(disk.state());
+    job222_land(&mut opened,&ready_opened);
+    assert!(opened.state.queue_rows.is_empty(),"a newly opened window must not recover live words");
+    drop(opened);
+    press_send(&mut second);
+    job222_land(&mut second,&ready2);
+    assert!(second.state.queue_error.is_some(),"stale Send must refuse");
+    assert!(answered.try_recv().is_err());
+    assert!(second.state.flight.is_none());
+    assert!(composer::queue_store::read_for_desk(&disk.1).is_err());
+    assert!(disk.rows().is_empty());
+    drop(first);
+    drop(second);
+    let (mut reopened, ready)=job222_window(disk.state());
+    job222_land(&mut reopened,&ready);
+    assert_eq!(reopened.state.queue_rows[0].text,"First words.");
+    assert_eq!(reopened.state.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+}
+
+#[test]
+fn job224_queue_edit_killed_before_its_handback_keeps_the_original_words_held(){
+    let disk=Disk::new(json!([
+        {"id":"one","key":"run_one","text":"First words.","attachments":["note.txt"]},
+        {"id":"two","key":"run_one","text":"Second words."},
+        {"id":"other","key":"run_other","text":"Other words."}
+    ]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);
+    land(&mut rt,&ready);
+    press_edit(&mut rt);
+    ready.recv_timeout(Duration::from_secs(30)).expect("Edit removal saved");
+    assert_eq!(disk.rows().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
+    assert!(rt.state.draft.text.is_empty(),"the handback answer has not yet landed");
+    // A second window cannot recover the old row while its owner holds
+    // the handback lease, even though it sees the newly written file.
+    assert_eq!(composer::queue_store::recover_queue(&disk.1).unwrap().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
+    // Drop the real window before its write acknowledgment. This is the
+    // same durable boundary as a process killed after replacing the file.
+    drop(rt);
+    let reopened=composer::queue_store::recover_queue(&disk.1).unwrap();
+    assert_eq!(reopened.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two","other"]);
+    assert_eq!(reopened[0].text,"First words.");assert_eq!(reopened[0].attachments,["note.txt"]);
+    assert_eq!(reopened[1].text,"Second words.");
+    assert!(reopened[..2].iter().all(|r|r.restored&&r.held.as_deref()==Some(composer::queue::QUEUE_EDIT_RECOVERY_NOTE)));
+}
+
+#[test]
+fn job224_queue_edit_hands_back_once_and_releases_its_receipt(){
+    let disk=Disk::new(json!([
+        {"id":"one","key":"run_one","text":"First words.","attachments":["note.txt"]},
+        {"id":"other","key":"run_other","text":"Other words."}
+    ]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
+    press_edit(&mut rt);
+    ready.recv_timeout(Duration::from_secs(30)).expect("Edit removal saved");
+    rt.update(|s,tx|assert!(poll_queue_io(s,tx)));
+    assert_eq!(rt.state.draft.text,"First words.");assert_eq!(rt.state.attached,["note.txt"]);
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.queue_io.writing(){
+        assert!(std::time::Instant::now()<deadline,"Edit receipt did not settle");
+        rt.update(|s,tx|{poll_queue_io(s,tx);});
+        if rt.state.queue_io.writing(){let _=ready.recv_timeout(Duration::from_millis(20));}
+    }
+    drop(rt);
+    assert_eq!(composer::queue_store::recover_queue(&disk.1).unwrap().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
+}
+
+#[test]
+fn job224_stop_and_send_cannot_consume_the_next_windows_replacement_row(){
+    let disk=Disk::new(json!([{"id":"old","key":"run_one","text":"Old words."}]));
+    let mut s=disk.state();s.seen_live.push("run_one".into());
+    let (rt,ready)=window(s);let mut rt=Box::new(rt);land(&mut rt,&ready);
+    // The real button arms a stop for the displayed row. This fixture's
+    // running story has no local owned process to stop, so no real host runs.
+    let (x,y)=rt.find("queued-stop-and-send").expect("Stop and send now");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.state.queue_send_now.is_some());
+    let before=disk.rows();let mut next=before[0].clone();next.id="new".into();next.text="New held words.".into();
+    let mut added=before.clone();added.push(next);
+    composer::queue_store::write_observed(&disk.1,&before,&added,None,&[],true).unwrap();
+    // This window still sees only old: a second window has put its words
+    // behind it. Discard uses exactly the old displayed row.
+    let (x,y)=rt.find("queued-discard").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    land(&mut rt,&ready);
+    assert_eq!(rt.state.queue_rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["new"]);
+    assert!(rt.state.queue_send_now.is_none(),"the discarded row's Stop and send intent is not transferable");
+    rt.update(|s,tx|{s.seen_live.clear();drain_queue_after_turn(s,tx);});
+    assert!(!rt.state.queue_io.writing(),"no removal or dispatch on behalf of the discarded row");
+    assert_eq!(disk.rows()[0].text,"New held words.");
+}
+
+#[test]
+fn job224_ctrl_enter_never_arms_an_unseen_earlier_row_from_another_window(){
+    let disk=Disk::new(json!([]));let mut s=disk.state();s.seen_live.push("run_one".into());
+    let (rt,ready)=window(s);let mut rt=Box::new(rt);land(&mut rt,&ready);
+    // Window B wrote after window A's first read. Window A cannot treat
+    // that earlier row as the new Ctrl+Enter packet it is about to save.
+    let earlier=composer::queue_store::saved_queued_messages(&json!([{"id":"earlier","key":"run_one","text":"Earlier held words."}])).unwrap();
+    composer::queue_store::write_observed(&disk.1,&[],&earlier,None,&[],true).unwrap();
+    let (x,y)=rt.find("composer").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.paste("New words.");rt.frame(0.016);
+    rt.key(rune::KeyEvent{key:Key::Enter,mods:rune::Mods{ctrl:true,..Default::default()}});
+    rt.frame(0.016);land(&mut rt,&ready);
+    assert_eq!(pairs(&disk.rows()),[("run_one","Earlier held words."),("run_one","New words.")]);
+    assert!(rt.state.queue_send_now.is_none(),"the later press cannot force the other window's earlier row");
+    assert!(!rt.state.queue_io.writing());
+    assert!(rt.state.draft.text.is_empty());
+}
+
+#[test]
+fn job224_armed_send_looks_at_row_identity_before_removing_any_words(){
+    let disk=Disk::new(json!([{"id":"replacement","key":"run_one","text":"Held replacement."}]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
+    // The Stop-and-send request was admitted for a different row before
+    // this latest observed list landed. Preserve that exact address.
+    rt.update(|s,tx|{
+        s.queue_send_now=Some(("run_one".into(),"old".into()));
+        drain_queue_after_turn(s,tx);
+    });
+    assert!(!rt.state.queue_io.writing());assert!(rt.state.queue_send_now.is_none());
+    assert_eq!(disk.rows()[0].id,"replacement");
+}
+
+#[test]
+fn job224_old_edit_button_cannot_remove_the_row_that_replaced_it(){
+    let disk=Disk::new(json!([{"id":"old","key":"run_one","text":"Old words."}]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
+    let [x,y,w,h]=rt.elements().iter().find(|e|!e.exiting&&e.text.as_deref()==Some(composer::EDIT_LABEL)&&e.path.contains("/queued")).unwrap().rect;
+    rt.pointer_down(x+w/2.,y+h/2.);
+    // A fresh owner answer replaced the row, before the coalesced paint
+    // that would replace the old button's closure.
+    let old=disk.rows();let mut replacement=old[0].clone();replacement.id="new".into();replacement.text="New words.".into();
+    let replacement=composer::queue_store::write_observed(&disk.1,&old,&[replacement],None,&[],true).unwrap();
+    rt.update(|s,_|{s.queue_io.observed=replacement.clone();s.queue_rows=replacement;});
+    rt.pointer_up(x+w/2.,y+h/2.);
+    rt.frame(0.016); // queued Press runs before the replacement tree commits
+    assert!(!rt.state.queue_io.writing());
+    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(disk.rows()[0].id,"new");
 }

@@ -74,6 +74,7 @@ fn opening(s: &mut State) -> mpsc::Sender<Result<CaptureOpening, String>> {
     s.voice.capture = Some(Capture {
         cancel: Arc::default(),
         target: conversation_draft_key(s),
+        generation: 0,
         state: CaptureState::Opening(receive),
     });
     send
@@ -107,6 +108,7 @@ fn the_microphone_keeps_its_name_but_can_not_be_pressed_while_it_opens_or_types(
     s.voice.capture = Some(Capture {
         cancel: Arc::default(),
         target: conversation_draft_key(&s),
+        generation: 0,
         state: CaptureState::Transcribing(receive),
     });
     let rt = thread(s);
@@ -125,7 +127,7 @@ fn only_the_current_conversations_waiting_reply_disables_an_idle_microphone() {
     s.queue_rows.push(composer::QueuedRow {
         id: "queued_voice".into(), key, text: "Send after this".into(),
         origin: composer::Origin::Person, attachments: vec![], issue: None,
-        restored: false, held: None, retry_at: None, wait_for: None, tries: None,
+        restored: false, held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     });
     let mut rt = thread(s);
     assert!(!item(&rt, "voice-typing").focusable);
@@ -323,7 +325,7 @@ fn the_disabled_microphone_stays_muted_when_the_pointer_enters() {
             let (_sender, receive) = mpsc::channel();
             _transcribing = _sender;
             s.voice.capture = Some(Capture {
-                cancel: Arc::default(), target: conversation_draft_key(&s), state: CaptureState::Transcribing(receive),
+                cancel: Arc::default(), target: conversation_draft_key(&s), generation: 0, state: CaptureState::Transcribing(receive),
             });
             "Typing…"
         };

@@ -14,7 +14,7 @@ use crate::scout::scheduler::ScoutScheduler;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 #[path = "chat_host_wire.rs"]
 pub(crate) mod wire;
@@ -41,20 +41,64 @@ impl WsClient for NoopHttp {
     }
 }
 
+/// Stop signal for `watch_loop` so stopping ends the wait without sleeping the whole interval.
+#[derive(Default)]
+struct WatchStop {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl WatchStop {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn stop(&self) {
+        *crate::invariants::lock(&self.stopped) = true;
+        self.wake.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        *crate::invariants::lock(&self.stopped)
+    }
+
+    fn wait(&self, interval: std::time::Duration) {
+        let deadline = std::time::Instant::now() + interval;
+        let mut stopped = crate::invariants::lock(&self.stopped);
+        while !*stopped {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return;
+            };
+            if rem.is_zero() {
+                return;
+            }
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            let (guard, _) = self.wake.wait_timeout(stopped, rem).unwrap_or_else(|e| e.into_inner());
+            stopped = guard;
+        }
+    }
+}
+
 pub struct ChatHost {
     pub discord: Arc<ChatLink>,
     pub slack: Arc<ChatLink>,
     pub telegram: Arc<ChatLink>,
-    stop_watch: Arc<AtomicBool>,
+    stop_watch: Arc<WatchStop>,
+    alerts: Mutex<Option<Arc<PhoneAlerts>>>,
+    alert_inputs: Arc<crate::phone_alert_owner::AlertInputs>,
     watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
     // An in-process fallback also holds this lease. A second process cannot create
     // chat transports even when it could not reach the existing owner's socket.
-    _lease: Option<std::fs::File>,
+    _lease: Option<crate::shared_write::Locked>,
 }
 
 impl ChatHost {
     fn dispose(&self) {
-        self.stop_watch.store(true, Ordering::SeqCst);
+        self.stop_watch.stop();
+        if let Some(alerts)=crate::invariants::lock(&self.alerts).as_ref() {alerts.dispose();}
         for app in crate::chat_apps::CHAT_APPS { self.for_app(app).dispose(); }
         if let Some(watcher) = crate::invariants::lock(&self.watcher).take() {
             let _ = watcher.join();
@@ -108,7 +152,7 @@ fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
         start: Arc::new(start_turn),
         read: Arc::new(read_mission),
         live: Arc::new(is_mission_live),
-        carried: Arc::new(|_| false),
+        carried: Arc::new(|id| native::may_tell_of_end(id) == Some(false)),
         waiting: Arc::new(|| {
             native::waiting_approvals()
                 .into_iter()
@@ -248,8 +292,8 @@ fn is_mission_live(mission_id: &str) -> bool {
         .is_some_and(|snap| snap.running)
 }
 
-/// The one owner of a data folder's chat apps: held while the returned file is open, refused to everyone else until then.
-fn owner_lease(dir: &Path) -> Option<std::fs::File> {
+/// The one owner of a data folder's chat apps: held while the returned lock is kept, refused to everyone else until then.
+fn owner_lease(dir: &Path) -> Option<crate::shared_write::Locked> {
     std::fs::create_dir_all(dir).ok()?;
     let mut open = std::fs::OpenOptions::new();
     open.create(true).truncate(false).write(true);
@@ -260,7 +304,7 @@ fn owner_lease(dir: &Path) -> Option<std::fs::File> {
     }
     let lease = open.open(dir.join("chat-host.lock")).ok()?;
     lease.try_lock().ok()?;
-    Some(lease)
+    Some(crate::shared_write::Locked::new(lease))
 }
 
 fn host() -> Option<Arc<ChatHost>> {
@@ -302,12 +346,15 @@ fn host() -> Option<Arc<ChatHost>> {
     );
     let telegram = create_telegram_link(
         TelegramOptions { http, api: None, poll_seconds: None },
-        build_options(dir),
+        build_options(dir.clone()),
     );
     discord.load();
     slack.load();
     telegram.load();
-    let h = Arc::new(ChatHost { discord, slack, telegram, stop_watch: Arc::new(AtomicBool::new(false)),
+    let inputs=Arc::new(crate::phone_alert_owner::AlertInputs::new(dir));
+    if let Some(store)=native::store(){inputs.bootstrap(store.electron());}
+    let h = Arc::new(ChatHost { discord, slack, telegram, stop_watch: WatchStop::new(),
+        alerts:Mutex::new(None), alert_inputs:inputs,
         watcher: Mutex::new(None), _lease: Some(lease) });
     *guard = Some(h.clone());
     owner_started();
@@ -376,10 +423,14 @@ impl CardHook {
         for card in raised {
             let name = name_of(&card.mission_id);
             for link in &self.links {
-                link.card_raised(&card, name.as_deref());
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    link.card_raised(&card, name.as_deref());
+                }));
             }
             let kind = if card.kind == Kind::Question { AskKind::Question } else { AskKind::Approval };
-            self.alerts.approval(name.as_deref(), kind, Some(&card.approval_id));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.alerts.approval(name.as_deref(), kind, Some(&card.approval_id));
+            }));
         }
         let mut settled: Vec<(String, SettledHow)> = Vec::new();
         self.leaving.retain(|id, (card, looks)| {
@@ -400,7 +451,9 @@ impl CardHook {
         });
         for (id, how) in settled {
             for link in &self.links {
-                link.card_settled(&id, how);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    link.card_settled(&id, how);
+                }));
             }
         }
     }
@@ -461,48 +514,93 @@ fn chat_alert_of(parts: &[PhoneAlert], waiting: &[Request]) -> Option<ChatAlert>
 type Waiting = Arc<dyn Fn() -> Vec<Request> + std::marker::Send + Sync>;
 type Away = Arc<dyn Fn() -> bool + std::marker::Send + Sync>;
 
-/// The alert rules (phone_alerts.rs) sending to the chat links. Quiet hours are not read here yet: Scout's are not
-/// kept anywhere this host can read.
-fn chat_alerts(
+/// The rules engine sends one merged alert to the one phone recipient,
+/// and its parts to the participating chat links (index.ts:3138–3155).
+#[cfg(test)]
+fn chat_alerts(links:Vec<Arc<ChatLink>>, waiting:Waiting, away:Away,
+    now_ms:Arc<dyn Fn()->i64+std::marker::Send+Sync>, scheduler:Arc<dyn ScoutScheduler>)->Arc<PhoneAlerts> {
+    chat_alerts_owned(links,waiting,away,now_ms,scheduler,
+        Arc::new(crate::phone_alert_owner::AlertInputs::new(std::path::PathBuf::new())))
+}
+
+fn chat_alerts_owned(
     links: Vec<Arc<ChatLink>>,
     waiting: Waiting,
     away: Away,
     now_ms: Arc<dyn Fn() -> i64 + std::marker::Send + Sync>,
     scheduler: Arc<dyn ScoutScheduler>,
+    inputs:Arc<crate::phone_alert_owner::AlertInputs>,
 ) -> Arc<PhoneAlerts> {
+    let phone=inputs.clone();
+    let quiet=inputs.clone();
+    let night=inputs.clone();
     PhoneAlerts::new(PhoneAlertsOptions {
-        send: Arc::new(move |_merged: &PhoneAlert, parts: &[PhoneAlert]| {
+        send: Arc::new(move |merged: &PhoneAlert, parts: &[PhoneAlert]| {
+            if phone.queue(merged) && OWNER_EPOCH.get().is_some() {
+                CHANGES.fetch_add(1, Ordering::Relaxed);
+                crate::engine_api::changed();
+            }
             if let Some(said) = chat_alert_of(parts, &waiting()) {
                 for link in &links {
-                    link.alert(said.clone());
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        link.alert(said.clone());
+                    }));
                 }
             }
         }),
         away,
-        quiet: Arc::new(|_| false),
-        approvals_at_night: None,
-        card_open: None,
+        quiet: Arc::new(move |at| quiet.quiet(at)),
+        approvals_at_night: Some(Arc::new(move||night.night())),
+        card_open: Some(Arc::new(move|id|inputs.card_open(id))),
         now_ms,
         scheduler,
     })
 }
 
+fn watch_loop(
+    mut hook: CardHook,
+    channel: &dyn Fn() -> Arc<Channel>,
+    ledger_dir: Option<&Path>,
+    team: &dyn Fn() -> Vec<ChatTeammate>,
+    live: &dyn Fn(&str) -> bool,
+    stop: &WatchStop,
+    interval: std::time::Duration,
+) {
+    while !stop.is_stopped() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ch = channel();
+            watch_once(&mut hook, &ch, ledger_dir, team, live);
+        }));
+        if stop.is_stopped() {
+            return;
+        }
+        stop.wait(interval);
+    }
+}
+
 fn watch_cards(h: &Arc<ChatHost>, ledger_dir: Option<std::path::PathBuf>) {
     let links = vec![h.discord.clone(), h.slack.clone(), h.telegram.clone()];
-    let alerts = chat_alerts(
+    let alerts = chat_alerts_owned(
         links.clone(),
         Arc::new(native::waiting_approvals),
         Arc::new(|| WINDOW_AWAY.load(Ordering::SeqCst)),
         Arc::new(|| chrono::Utc::now().timestamp_millis()),
         crate::scout::scheduler::RealScheduler::new(),
+        h.alert_inputs.clone(),
     );
-    let mut hook = CardHook::new(links, alerts);
+    *crate::invariants::lock(&h.alerts)=Some(alerts.clone());
+    let hook = CardHook::new(links, alerts);
     let stop = h.stop_watch.clone();
     let watcher = std::thread::Builder::new().name("chat-cards".into()).spawn(move || {
-        while !stop.load(Ordering::SeqCst) {
-            watch_once(&mut hook, &native::approvals_channel(), ledger_dir.as_deref(), &read_team, &is_mission_live);
-            std::thread::sleep(std::time::Duration::from_millis(WATCH_MS));
-        }
+        watch_loop(
+            hook,
+            &native::approvals_channel,
+            ledger_dir.as_deref(),
+            &read_team,
+            &is_mission_live,
+            &stop,
+            std::time::Duration::from_millis(WATCH_MS),
+        );
     }).ok();
     *crate::invariants::lock(&h.watcher) = watcher;
 }
@@ -511,12 +609,62 @@ fn watch_cards(h: &Arc<ChatHost>, ledger_dir: Option<std::path::PathBuf>) {
 /// The caller runs this outside the UI and socket accept loops.
 pub(crate) fn start_local() { let _ = host(); }
 
+/// Requests designated for this engine, from the routine/Scout owners.
+pub(crate) fn alert_event(event: crate::phone_alert_owner::Event) -> Result<(),String> {
+    let h=host().ok_or("This Locust does not have its alert owner.")?;
+    let alerts=crate::invariants::lock(&h.alerts).clone().ok_or("This Locust does not have its alert rules.")?;
+    apply_alert_event(&h.alert_inputs,&alerts,event)
+}
+
+fn apply_alert_event(inputs:&crate::phone_alert_owner::AlertInputs,alerts:&PhoneAlerts,event:crate::phone_alert_owner::Event)->Result<(),String>{
+    use crate::phone_alert_owner::Event;
+    match event {
+        Event::RoutineOk{mission,step,name}=>{
+            if !crate::ledger::safe_id(&mission)||step==0||name.as_ref().is_some_and(|n|n.chars().count()>200){return Err("Unreadable routine alert.".into());}
+            if inputs.first(format!("routine:{mission}:{step}")) {alerts.routine_ok(name.as_deref());}
+        }
+        Event::ScoutRaised{cards}=>{
+            if cards.len()>256||cards.iter().any(|c|!crate::ledger::safe_id(&c.card_id)||c.key.chars().count()>1024){return Err("Unreadable Scout alerts.".into());}
+            let cards:Vec<_>=cards.into_iter().filter(|c|inputs.first(format!("scout:{}",c.card_id))).collect();
+            alerts.scout_cards(&cards);
+        }
+        Event::ScoutState{quiet,cards}=>{
+            if cards.len()>1024||cards.iter().any(|id|!crate::ledger::safe_id(id))||quiet.is_some_and(|q|q[0]>=24||q[1]>=24){return Err("Unreadable Scout alert settings.".into());}
+            inputs.state(quiet,cards);
+        },
+    }
+    Ok(())
+}
+
+pub(crate) fn held_alerts(since:i64)->Vec<crate::scout::log::ScoutHeldAlert> {
+    host().and_then(|h|crate::invariants::lock(&h.alerts).clone()).map_or_else(Vec::new,|alerts|alerts.held_since(since))
+}
+
+/// This checked read must never start another owner or promise an
+/// empty list when the single owner's alerts are not loaded yet.
+pub(crate) fn held_alerts_checked(since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+    let owner=HOST.get().and_then(|held|crate::invariants::lock(held).clone())
+        .ok_or("Scout's held alerts could not be read.")?;
+    let alerts=crate::invariants::lock(&owner.alerts).clone().ok_or("Scout's held alerts could not be read.")?;
+    Ok(alerts.held_since(since))
+}
+
+/// Only a scoped phone recipient explicitly opts into this consuming road.
+pub(crate) fn phone_receipt(token:&str,night:bool)->Vec<crate::phone_alert_owner::Delivery> {
+    host().map_or_else(Vec::new,|h|h.alert_inputs.read_phone(token,night))
+}
+pub(crate) fn phone_retire(token:&str){
+    if let Some(h)=host(){h.alert_inputs.retire(token);}
+}
+
+
+
 /// Quit joins any initializing host before it leaves its lease. Nothing can
 /// initialize after CLOSING, and a new engine never connects beside the old one.
 pub(crate) fn stop_local() {
     if cfg!(test) && std::env::var_os("LOCUST_TEST_CHAT_OWNER_ROOT").is_none() && HOST.get().is_none_or(|h| crate::invariants::lock(h).is_none()) { return; }
     CLOSING.store(true, Ordering::SeqCst);
-    let _mutating = crate::invariants::lock(&MUTATION);
+    let _mutating = crate::invariants::gate(&MUTATION);
     let h = HOST.get().and_then(|h| crate::invariants::lock(h).take());
     if let Some(h) = h { h.dispose(); }
 }
@@ -531,7 +679,7 @@ pub(crate) fn local_request(app: ChatAppId, change: ChatChange) -> Result<ChatAp
     if matches!(change, ChatChange::Read) {
         return host().map(|h| h.for_app(app).settings()).ok_or_else(|| "Chat apps are unavailable.".into());
     }
-    let _mutating = crate::invariants::lock(&MUTATION);
+    let _mutating = crate::invariants::gate(&MUTATION);
     let h = host().ok_or("Chat apps are unavailable.")?;
     // Re-check policy after admission; the window may show an older Settings row.
     if let Some(why) = managed_refusal() {
@@ -558,8 +706,44 @@ pub fn managed_refusal() -> Option<String> {
     crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "chatApps")
 }
 
+#[cfg(test)]
+pub(crate) fn test_carried_in_link(id: &str) -> bool {
+    let Some(store)=native::store() else { return false };
+    (build_options(store.root().to_path_buf()).carried)(id)
+}
+
+#[cfg(test)]
+pub(crate) static TEST_END_OBSERVER: Mutex<Option<(std::path::PathBuf, std::sync::mpsc::Sender<(String, Option<bool>)>)>> = Mutex::new(None);
+
 pub fn on_run_ended(mission_id: &str) {
+    #[cfg(test)]
+    if let Some((root, sender)) = crate::invariants::lock(&TEST_END_OBSERVER).as_ref() {
+        if native::store().is_some_and(|store| store.root() == root) {
+            let _=sender.send((mission_id.to_owned(), native::may_tell_of_end(mission_id)));
+        }
+    }
     if let Some(h) = host() {
+        if native::may_tell_of_end(mission_id)==Some(true)
+            && h.alert_inputs.first(format!("end:{mission_id}"))
+            && let Some(turn)=native::turn_records(mission_id)
+            && let Some(alerts)=crate::invariants::lock(&h.alerts).clone()
+        {
+            let owner=native::store().and_then(|store|crate::people::owner_of(&store,mission_id));
+            let roster=read_team();
+            let name=owner.as_deref().and_then(|id|roster.iter().find(|mate|mate.teammate_id==id)).map(|mate|mate.name.as_str());
+            let ended=turn.events.iter().rev().find(|e|matches!(e["type"].as_str(),Some("run.completed"|"run.failed"|"run.cancelled")));
+            let completed=ended.is_some_and(|e|e["type"]=="run.completed");
+            match crate::attention::run_ended(&turn.events,completed) {
+                Some(crate::attention::RunEnded::Decision{..})=>alerts.approval(name,AskKind::Question,None),
+                Some(crate::attention::RunEnded::Limit{runtime,..})=>{
+                    let runtime=if runtime.is_empty(){turn.metadata["runtime"].as_str().unwrap_or("")}else{&runtime};
+                    alerts.limit(name,crate::carry_on::display_name(runtime));
+                }
+                None if ended.is_some_and(|e|e["type"]=="run.failed"&&e["payload"]["kind"]=="quota-exhausted")=>
+                    alerts.limit(name,crate::carry_on::display_name(turn.metadata["runtime"].as_str().unwrap_or(""))),
+                _=>{}
+            }
+        }
         h.discord.on_run_ended(mission_id);
         h.slack.on_run_ended(mission_id);
         h.telegram.on_run_ended(mission_id);

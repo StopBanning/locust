@@ -83,10 +83,66 @@ fn a_reopened_thread_next_turn_puts_details_below_the_tasks_at_the_replys_edge()
 }
 
 #[test]
+fn the_tasks_have_a_row_of_their_own_under_a_reply_as_tall_as_its_face() {
+    // Thread.tsx:436-450: the card is an `.lc-agentline` of its own, the column's gap under the reply's. A one-line reply
+    // is shorter than the face beside it, so its row is the face's 24 (`.lc-agentline__gutter` is as wide).
+    assert!(rule(".lc-nextsteps").contains("margin-top: 10px;"));
+    let face: f32 = rule(".lc-agentline__gutter").split_once("width: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    for_each_window(true, |rt| {
+        let els = rt.elements();
+        let reply = els.iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with("Done: the update images"))).expect("the reply");
+        let tasks = keyed(&els, "next-steps-synthetic-ledger-1-reply-next").expect("the suggestions card");
+        assert!(reply.rect[3] < face, "one line, shorter than the face: {}", reply.rect[3]);
+        let down = tasks.rect[1] - reply.rect[1];
+        assert!((down - (face + px("space-5") + 10.0)).abs() <= 0.6, "the card is {down}px under the reply's top");
+    });
+}
+
+#[test]
 fn the_same_suggestions_finished_live_still_do_not_show_a_receipt() {
     for_each_window(false, |rt| {
         let els = rt.elements();
         assert!(keyed(&els, "next-steps-synthetic-ledger-1-reply-next").is_some());
         assert!(keyed(&els, "receipt-details").is_none() && keyed(&els, "durable-receipt").is_none());
     });
+}
+
+#[test]
+fn a_handed_file_has_a_row_of_its_own_at_the_replys_edge() {
+    // Thread.tsx:436-440: the pills are an `.lc-agentline` too, so they start under the reply's words, not under its face.
+    let mut s = State::default();
+    thread_next_scene(&mut s);
+    s.appearance = Some(true);
+    s.browser.initialized = true;
+    let items = vec![ledger::Item::Assistant { item_id: "reply-file".into(), r#final: true,
+        text: "Here is the rollup.\n\n<locust-file>\ndocs/report.md :: the rollup\n</locust-file>".into() }];
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = items.clone();
+    pane.snapshot.items = items;
+    let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..25 { rt.frame(1.0 / 60.0); }
+    let els = rt.elements();
+    let reply = els.iter().find(|e| !e.exiting && e.text.as_deref() == Some("Here is the rollup.")).expect("the reply");
+    let pill = els.iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("handed-group-"))).expect("the file");
+    assert!((pill.rect[0] - reply.rect[0]).abs() <= 0.6, "the file starts at {}, the reply at {}", pill.rect[0], reply.rect[0]);
+}
+
+#[test]
+fn a_suggested_task_starts_under_the_replys_words_not_under_its_face() {
+    // Thread.tsx:441-467: the suggested tasks are an `.lc-agentline` of their own, like the files above them.
+    let mut s = State::default();
+    thread_next_scene(&mut s);
+    s.appearance = Some(true);
+    s.browser.initialized = true;
+    let items = vec![ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true,
+        text: "The rollup is done.\n\n<locust-next>\nCheck the totals :: Add up the three months again.\n</locust-next>".into() }];
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = items.clone();
+    pane.snapshot.items = items;
+    let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..25 { rt.frame(1.0 / 60.0); }
+    let els = rt.elements();
+    let reply = els.iter().find(|e| !e.exiting && e.text.as_deref() == Some("The rollup is done.")).expect("the reply");
+    let card = els.iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("next-steps-") && k != "next-steps-start-all")).expect("the suggested task");
+    assert!((card.rect[0] - reply.rect[0]).abs() <= 0.6, "the task starts at {}, the reply at {}", card.rect[0], reply.rect[0]);
 }

@@ -12,6 +12,7 @@ fn draw(s: &State, _: &mut Cx<State>) -> El {
 
 fn window(smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
+    s.demo=true;
     s.appearance = Some(true);
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
@@ -188,4 +189,94 @@ fn open_memory_in_settings_opens_the_memory_page_not_team() {
     press(&mut rt, "open-memory-from-settings");
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Team), "the people page opens");
     assert!(rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1, "on Memory, not Team");
+}
+
+#[test]
+fn the_appearance_disclosures_turn_on_the_css_duration_at_both_widths() {
+    let transition = css(".lc-settings__more > summary::before {", "transition");
+    let duration = transition.strip_prefix("transform ").unwrap()
+        .strip_suffix("ms ease").unwrap().parse::<f64>().unwrap() / 1000.0;
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for width in [947.0, 620.0] {
+        let mut rt = window(rune::FontSmoothing::Off);
+        rt.set_viewport((width, 3500.0), 1.0);
+        for _ in 0..16 { rt.frame(0.05); }
+        for (id, parent, inset) in [
+            ("reply-size", "settings-line-reply-size", 0.0),
+            ("send-button", "settings-send-button", 16.0),
+            ("boot-screen", "settings-line-boot-screen", 16.0),
+        ] {
+            let summary = format!("how-it-works-{id}");
+            let marker = format!("settings-{id}-more-marker");
+            near(elem(&rt, &summary).rect[0] - elem(&rt, parent).rect[0], inset);
+            let angle = |rt: &Runtime<State>| rt.presented_pose(&marker).unwrap().rotation();
+            near(angle(&rt), 0.0);
+            let (x, y) = rt.find(&summary).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            rt.frame(duration / 2.0);
+            assert!(angle(&rt) > 0.0 && angle(&rt) < quarter, "{id} should still be turning");
+            for _ in 0..3 { rt.frame(duration / 2.0); }
+            near(angle(&rt), quarter);
+        }
+    }
+}
+
+#[test]
+fn boot_screen_is_a_standalone_box_at_wide_and_narrow_widths() {
+    let selector = ".lc-settings__pane .lc-settings__section--line {\n  max-width";
+    let radius = px(selector, "border-radius");
+    let inset = px(".lc-settings__pane {\n  --lc-settings-box:", "--lc-settings-box-pad");
+    for width in [947.0, 620.0] {
+        let mut rt = window(rune::FontSmoothing::Off);
+        rt.set_viewport((width, 2500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let card = elem(&rt, "settings-line-boot-screen");
+        let row = elem(&rt, "settings-line-boot-screen-row");
+        near(card.radius, radius);
+        near(row.rect[0] - card.rect[0], inset);
+        near(row.rect[1] - card.rect[1], 14.0);
+        near(card.rect[2] - row.rect[2], 2.0 * inset);
+        assert!(rt.find("settings-line-boot-screen-hairline").is_none());
+    }
+}
+
+// shell.css:25606–25610,25635–25640: the joined settings inset is
+// primary ink at 8%, not the app's hairline. Inspect all actual dividers.
+#[test]
+fn job235_appearance_uses_the_shared_joined_rule_in_both_palettes() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true,false] {
+        let mut rt=Box::new(window(rune::FontSmoothing::Off));
+        rt.set_viewport((1250.0,2200.0),1.0);
+        rt.update(|s,_| {
+            s.appearance=Some(dark);
+            s.settings_panel.theme=if dark {ThemeChoice::Dark} else {ThemeChoice::Light};
+            s.settings_panel.liquid_offered=true;
+        });
+        for _ in 0..24 {rt.frame(0.016);}
+        rt.settle_all();rt.frame(0.016);
+        let frame=elem(&rt,"settings-theme");
+        let theme=elem(&rt,"settings-theme-row");
+        // :13150–13152 has higher specificity than :25618. The heading
+        // is the preceding sibling, not the first themed switch section.
+        near(theme.rect[1]-frame.rect[1],4.0);
+        let ink=crate::look::tokens(dark).color("text-primary").alpha(0.08);
+        for name in ["settings-line-look","settings-line-reply-size","settings-line-reply-font","settings-line-code-font",
+            "settings-line-terminal-faces","settings-face-legend-row","settings-line-plush","settings-line-sidebar"] {
+            let rule=elem(&rt,&format!("{name}-hairline"));
+            assert!(rule.visible[2]>0.0 && rule.visible[3]>0.0,"{name} rule is not visible");
+            assert_eq!(rule.fill,ink,"{name}");
+            near(rule.rect[0],frame.rect[0]+16.0);
+            near(rule.rect[2],frame.rect[2]-32.0);
+            near(rule.rect[3],1.0);
+            let [x,y,w,h]=rule.rect;
+            let snapped=[x.round(),y.round(),(x+w).round()-x.round(),(y+h).round()-y.round()];
+            assert!(rt.instances.iter().any(|i| i.params[1]==rune::render::KIND_RECT
+                && i.rect.into_iter().zip(snapped).all(|(a,b)|(a-b).abs()<0.1)
+                && [ink.premul(1.0),ink.premul_srgb(1.0)].into_iter().any(|rgba|
+                       i.fill.into_iter().zip(rgba).all(|(a,b)|(a-b).abs()<0.001))),"{name} has no painted inset rule");
+        }
+    }
 }

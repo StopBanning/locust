@@ -266,3 +266,59 @@ fn a_connected_row_checked_a_moment_ago_has_nothing_to_add() {
     assert_eq!(detail(&fresh, NOW), None);
     assert_eq!(detail(&shown()[1], NOW).as_deref(), Some("Run /mcp in Claude Code and sign in to beta. Not seen connected since Locust started."));
 }
+
+#[test]
+fn job221_desk_connectors_do_not_confuse_unknown_empty_and_keep_only_public_receipts() {
+    let read=|sample:&'static str|Reader::new(Box::new(move|_|Some(Read::Text(sample.into()))),Box::new(||1000));
+    let cold=Reader::new(Box::new(|_|None),Box::new(||1000));
+    assert_eq!(cold.desk_list()["ok"],false);
+    let timed_out=Reader::new(Box::new(|_|Some(Read::TimedOut)),Box::new(||1000));
+    assert_eq!(timed_out.desk_list()["ok"],false);
+    assert_eq!(read("Checking MCP server health…").desk_list()["ok"],false);
+    assert_eq!(read("No MCP servers configured. Use Claude's settings.").desk_list(),serde_json::json!({"ok":true,"data":{"connectors":[]}}));
+    let known=read("Fixture: https://example.invalid/mcp - Connected");
+    assert_eq!(known.desk_list(),serde_json::json!({"ok":true,"data":{"connectors":[{"name":"Fixture",
+        "location":"https://example.invalid/mcp","status":"connected","checkedInMs":0,"lastConnectedAt":"1970-01-01T00:00:01.000Z"}]}}));
+}
+
+// One connector that runs as a program here, or whose address carries a sign-in, must not take the whole list away.
+#[test]
+fn a_browser_reads_every_connector_and_never_a_command_a_sign_in_or_a_key() {
+    const PROGRAM: &str = "a program on this computer";
+    for (line, location, private) in [
+        ("Fixture: node fixture --secret invented - Connected", PROGRAM, "invented"),
+        ("Fixture: ftp://example.invalid/hidden - Connected", PROGRAM, "hidden"),
+        ("Fixture: https://person@example.invalid/mcp - Connected", "example.invalid", "person"),
+        ("Fixture: https://:hidden@example.invalid/mcp - Connected", "example.invalid", "hidden"),
+        ("Fixture: https://example.invalid/mcp?token=opaque - Connected", "example.invalid", "opaque"),
+        ("Fixture: https://example.invalid/mcp#opaque - Connected", "example.invalid", "opaque"),
+        ("Fixture: https://example.invalid/sk-fixtureabcdefghijklmnop - Connected", "example.invalid", "sk-fixture"), // made up; public-guard: allow
+        ("sk-fixtureabcdefghijklmnop: https://example.invalid/mcp - Connected", "https://example.invalid/mcp", "sk-fixture"), // made up; public-guard: allow
+        ("Fixture: https://example.invalid/mcp - sk-fixtureabcdefghijklmnop", "https://example.invalid/mcp", "sk-fixture"), // made up; public-guard: allow
+    ] {
+        let text = format!("{line}\nOther: https://example.invalid/other - Connected");
+        let answer = Reader::new(Box::new(move |_| Some(Read::Text(text.clone()))), Box::new(|| 1000)).desk_list();
+        let rows = answer["data"]["connectors"].as_array().unwrap_or_else(|| panic!("{line}: {answer}"));
+        assert_eq!(rows.len(), 2, "{line}");
+        assert_eq!(rows[0]["location"], location, "{line}");
+        assert_eq!(rows[1]["location"], "https://example.invalid/other", "{line}");
+        assert!(!answer.to_string().contains(private), "{answer}");
+    }
+}
+
+#[test]
+fn job221_connector_cli_nonzero_is_not_an_empty_receipt() {
+    use crate::github_account::{Exit,GhAnswer};
+    assert_eq!(read_answer(GhAnswer{exit:Exit::Code(1),stdout:String::new(),stderr:"fixture failure".into()}),None);
+    assert_eq!(read_answer(GhAnswer{exit:Exit::Code(0),stdout:"fixture".into(),stderr:String::new()}),Some(Read::Text("fixture".into())));
+}
+
+#[test]
+fn job223_browser_connector_never_uses_a_malformed_address_as_a_public_host() {
+    let listing="Fixture: https://private%40opaque.invalid/mcp - Connected\nOther: https://example.invalid/mcp - Connected";
+    let reader=Reader::new(Box::new(move |_|Some(Read::Text(listing.into()))),Box::new(||1000));
+    let answer=reader.desk_list();
+    assert_eq!(answer["data"]["connectors"][0]["location"],"a program on this computer");
+    assert_eq!(answer["data"]["connectors"][1]["location"],"https://example.invalid/mcp");
+    assert!(!answer.to_string().contains("private%40opaque"));
+}

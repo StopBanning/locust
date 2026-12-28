@@ -300,3 +300,48 @@ fn a_ledger_written_beside_its_writer_is_read_whole_after_it() {
     assert_eq!(observed(&path, "host.after").unwrap_err().to_string(), "Mission ledger is unavailable");
     assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
 }
+
+/// Screens.tsx:592-594 `mission.checkpoints.length`: the list's count of a turn's checkpoints, the same from the light
+/// listing and from the history cache, and none for a turn that made none.
+#[test]
+fn both_history_lists_count_a_turns_checkpoints() {
+    for count in [0, 1, 2] {
+        let (_t, path) = ledger(&format!("checkpoints-{count}"), 3);
+        for epoch in 1..=count {
+            let read = records(&path);
+            let events: Vec<Value> = read.iter().filter_map(|r| r.get("event").cloned()).collect();
+            let checkpoint = crate::carry_on::reconcile(&read[0]["metadata"], &events, false, "manual", epoch, &now());
+            raw_append(&path, &line(json!({"schemaVersion": read[0]["schemaVersion"], "recordType": "mission.checkpoint",
+                "ledgerSequence": read.len() + 1, "occurredAt": checkpoint["createdAt"], "checkpoint": checkpoint})));
+        }
+        assert!(crate::ledger::read_ledger(&path).unwrap().issues.is_empty(), "{count}: the reader keeps them all");
+        let folder = path.parent().unwrap();
+        let light = crate::ledger::try_list_recent(folder, 10).unwrap();
+        let cached = crate::history_cache::HistoryCache::new().list_recent_summaries(folder, 10).unwrap();
+        assert_eq!((light.len(), cached.len()), (1, 1));
+        assert_eq!((light[0].checkpoints, cached[0].checkpoints), (count as usize, count as usize));
+    }
+}
+
+#[test]
+fn job242_a_ledgers_live_tail_is_not_forgotten_when_other_tails_arrive() {
+    let (warm, hot) = ledger("hot-242", 2000);
+    observed(&hot, "host.observed").unwrap();
+    let before = counts::whole_reads(&hot);
+    let store = Store::new(warm.0.join("native"), warm.0.join("electron")).unwrap();
+    for index in 0..KNOWN_LEDGERS+2 {
+        let mut w = LedgerWriter::create_runtime(&store, &format!("mission_242_cold_{index}"), "Other conversation.",
+            "fixture", "codex", "codex", &[], None).unwrap();
+        w.append("run.started", json!({}), None).unwrap();
+        let path = w.path.clone();
+        drop(w);
+        observed(&path, "host.observed").unwrap();
+        // A read of an unchanged tail must itself count as use; there is no
+        // write refreshing the active cache key until the final append.
+        assert!(known_tail(&hot).unwrap().is_some());
+        assert_eq!(counts::whole_reads(&hot), before, "whole hot ledger read at cold tail {index}");
+    }
+    observed(&hot, "host.start-timing").unwrap();
+    assert_eq!(counts::whole_reads(&hot), before);
+    assert_whole(&hot);
+}

@@ -385,8 +385,9 @@ fn unreadable_settings_show_the_reason_and_offer_no_press() {
 #[test]
 fn the_busy_buttons_and_managed_update_cannot_write_and_add_needs_a_listening_door() {
     let f = Scratch::new(Some(ORIGINAL), Some(false));
-    let (mut rt, _) = panel();
+    let (mut rt, wake) = panel();
     clicked(&mut rt, "claude-app-add");
+    finish(&mut rt, &wake);
     assert_eq!(f.door_calls.load(Ordering::SeqCst), 1);
     assert_eq!(words(&rt, "claude-app-said"), "The local server could not be turned on, so the Claude app was not changed.");
     assert!(!rt.state.claude_app.busy);
@@ -455,4 +456,44 @@ fn draw_claude_app_reference_fixture() {
         "--crop".into(), "claude-app-card".into(),
     ]);
     rune::tooling::headless(rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING), args);
+}
+
+// LocustMcpSettings.tsx:36–48,59,116–119: enabling the listener is part of the one awaited Add action.
+// The listener may take time; it must not hold the thread that owns the Settings controls.
+#[test]
+fn job211_adding_to_the_claude_app_waits_for_the_listener_only_on_its_worker() {
+    let fixture = Scratch::new(Some(ORIGINAL), Some(true));
+    let connector = TEST_HOST.with_borrow(|held| held.as_ref().unwrap().0.clone());
+    let (asked, heard) = mpsc::channel();
+    let (allow, allowed) = mpsc::channel();
+    let allowed = std::sync::Mutex::new(allowed);
+    let window_thread = std::thread::current().id();
+    let count = fixture.door_calls.clone();
+    TEST_HOST.with_borrow_mut(|held| *held = Some((connector, Arc::new(move || {
+        assert_ne!(std::thread::current().id(), window_thread, "enabling the listener cannot hold the window");
+        count.fetch_add(1, Ordering::SeqCst);
+        asked.send(()).unwrap();
+        allowed.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Some(locust_core::door::State {
+            settings: locust_core::door::Settings { enabled: true, ..Default::default() },
+            ..Default::default()
+        })
+    }))));
+    let (mut rt, wake) = panel();
+    rt.state.browser.initialized = true;
+    rt.poll = Some(crate::poll);
+    clicked(&mut rt, "claude-app-add");
+    heard.recv_timeout(Duration::from_secs(30)).expect("Add reached the held listener");
+    assert!(!node(&rt, "claude-app-add").focusable);
+    assert!(rt.elements().iter().any(|n| n.role == "switch" && n.label.as_deref() == Some("Let your other AI apps use Locust") && !n.focusable));
+    clicked(&mut rt, "claude-app-add");
+    assert_eq!(fixture.door_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read_to_string(&fixture.file).unwrap(), ORIGINAL, "the entry waits for the real listener");
+    allow.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(30)).expect("the completed combined action wakes the window");
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert!(rt.find("claude-app-remove").is_some());
+    assert_eq!(fixture.config()["mcpServers"]["locust"], fixture.as_entry());
+    assert!(rt.state.settings_panel.door.as_ref().is_some_and(|d| d.settings.enabled));
 }

@@ -194,8 +194,7 @@ fn an_open_lone_thought_draws_just_its_body_inside_the_hairline_and_inset() {
         near(text.rect[0] - list.rect[0], hairline + pad[3], "quote margin from the border");
         near(text.rect[1] - list.rect[1], pad[0], "quote's inset on top");
         assert_eq!(text.text_color, Some(ink_for(dark, "text-muted")));
-        let leading: f32 = declaration(rule(CSS, ".lc-agentline p {"), "line-height").parse().unwrap();
-        near(text.rect[3], token_px("text-control") * leading, "control-size prose");
+        near(text.rect[3], token_px("text-control") * crate::look::reading_size::LEADING, "control-size prose");
     }
 }
 

@@ -215,15 +215,36 @@ fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key:
         let mut stop = button(&l, &label, Tone::Danger, s.exchange_stopping).key("exchange-stop")
             .help("Stop every run in this exchange. Nothing is deleted; the records stay.");
         if !s.exchange_stopping {
-            stop = stop.on_press(move |s: &mut State| {
-                s.exchange_stopping = true;
-                for run_id in &run_ids { let _ = locust_core::engine_api::api().stop(run_id); }
-                s.exchange_stopping = false;
-            });
+            stop = stop.on_press(move |s: &mut State| stop_exchange(s, run_ids.clone()));
         }
         strip = strip.child(stop);
     }
     strip
+}
+
+/// App.tsx:4810–4821 at 3f8b2e0b2: Promise.all of the live ids captured by the
+/// press. A refusal is one answer, not a reason to skip other runs. The
+/// global busy state survives switching conversations while it waits.
+fn stop_exchange(s: &mut State, run_ids: Vec<String>) {
+    if s.exchange_stopping || run_ids.is_empty() { return; }
+    s.exchange_stopping = true;
+    s.exchange_stop_job.request(run_ids, |ids| {
+        // Same engine road as before, but neither the UI nor one slow
+        // participant may hold up dispatch to the others.
+        let _ = std::panic::catch_unwind(|| std::thread::scope(|scope| {
+            for id in ids {
+                scope.spawn(move || { let _ = locust_core::engine_api::api().stop(&id); });
+            }
+        }));
+        // Latest must land an answer even when one provider refuses/panics.
+        // The window owns no result except the end of this batch.
+    });
+}
+
+pub(super) fn poll(s: &mut State) -> bool {
+    if s.exchange_stop_job.take().is_none() { return false; }
+    s.exchange_stopping = false;
+    true
 }
 
 #[cfg(test)]
@@ -454,5 +475,142 @@ mod parity_tests {
         assert!(!rt.animating && rt.wake_deadline().is_none(),
             "a finished strip has no frame or motion wake: animating={}, wake={:?}",
             rt.animating, rt.wake_deadline());
+    }
+}
+
+// The real strip presses the engine road; this fixture makes the engine's answer wait without
+// making a real run, a network call, or a test-wide engine install in the parent harness.
+#[cfg(test)]
+mod job210_exchange_stop_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread::ThreadId;
+    use std::time::Duration;
+    use locust_core::engine_api::EngineApi;
+
+    struct HeldStop {
+        window: ThreadId,
+        observed: mpsc::Sender<(String, ThreadId)>,
+        releases: HashMap<String, Mutex<mpsc::Receiver<()>>>,
+        finished: mpsc::Sender<String>,
+    }
+
+    impl EngineApi for HeldStop {
+        fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
+        fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> {
+            panic!("Stop must not send another turn")
+        }
+        fn stop(&self, id: &str) -> Result<String, String> {
+            let here = std::thread::current().id();
+            self.observed.send((id.to_owned(), here)).unwrap();
+            if here == self.window {
+                // The old synchronous call fails the test immediately, not by freezing its own test harness.
+                return Err("The window must not wait for this host.".into());
+            }
+            self.releases.get(id).expect("Stop is for a live member of this exchange only")
+                .lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("test releases each Stop");
+            self.finished.send(id.to_owned()).unwrap();
+            if id == "m_a" { Err("The run already ended.".into()) } else { Ok("Stop requested".into()) }
+        }
+        fn running(&self) -> Vec<String> { ["m_a", "m_b", "unrelated"].into_iter().map(str::to_owned).collect() }
+        fn owns(&self, id: &str) -> bool { self.running().iter().any(|seen| seen == id) }
+        fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+        fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+        fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+        fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+        fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("the strip does not draw {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+    }
+    fn stop_row(rt: &rune::Runtime<State>) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("exchange-stop")).unwrap()
+    }
+
+    // case: App.tsx:4810–4821, ExchangeStrip.tsx:121–130: the two cancel requests go together,
+    // Stop stays off until BOTH answer (even a refusal), and the window never waits on them.
+    #[test]
+    fn job210_exchange_stop_keeps_the_window_alive_until_every_answer() {
+        const CHILD: &str = "LOCUST_EXCHANGE_STOP_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = format!("{}::job210_exchange_stop_keeps_the_window_alive_until_every_answer", module_path!());
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+            return;
+        }
+        let here = std::thread::current().id();
+        let (seen, observed) = mpsc::channel();
+        let (allow_a, held_a) = mpsc::channel();
+        let (allow_b, held_b) = mpsc::channel();
+        let (finish, finished) = mpsc::channel();
+        let engine = Arc::new(HeldStop {
+            window: here, observed: seen,
+            releases: HashMap::from([("m_a".into(), Mutex::new(held_a)), ("m_b".into(), Mutex::new(held_b))]),
+            finished: finish,
+        });
+        locust_core::engine_api::install(engine).unwrap();
+        let (wake, woke) = mpsc::channel();
+        let mut s = parity_tests::fixture(true);
+        s.ledger_summaries.get_mut("m_a").unwrap().running = true;
+        s.reduced_motion.set(true);
+        // No other data jobs are needed for this mounted strip test. Use the real setup and poll
+        // so the mutation that detaches the job from its window is observable.
+        s.demo = true;
+        s.browser.initialized = true;
+        crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+        let mut rt = rune::Runtime::new(s, |s, _| {
+            col().w_full().children(view(s, &Palette::new(true)))
+                .child(rune::text_input(&s.draft, type_::BODY).key("held-exchange-draft").w(320.0)
+                    .on_edit(|s: &mut State| &mut s.draft))
+        }, (1050.0, 360.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(stop_row(&rt).label.as_deref(), Some("Stop 2 runs"));
+        // Discard any setup wake before the action is asked.
+        while woke.try_recv().is_ok() {}
+        press(&mut rt, "exchange-stop");
+        let first = observed.recv_timeout(Duration::from_secs(30)).expect("the first Stop must be requested");
+        assert_ne!(first.1, here, "the Stop press may not wait on the window thread");
+        let second = observed.recv_timeout(Duration::from_secs(30)).expect("the second Stop starts before the first answers");
+        assert_ne!(second.1, here, "every Stop waits away from the window");
+        let mut ids = [first.0, second.0];
+        ids.sort();
+        assert_eq!(ids, ["m_a", "m_b"], "only the two exact live mission ids stop");
+        assert_eq!(stop_row(&rt).label.as_deref(), Some("Stopping…"));
+        assert!(!stop_row(&rt).focusable);
+        press(&mut rt, "exchange-stop");
+        assert!(observed.try_recv().is_err(), "a second press sends nothing");
+        // Real text entry while both stop answers are held, not just a flag.
+        press(&mut rt, "held-exchange-draft");
+        rt.key(rune::Key::Text("still typing".into()).into());
+        rt.frame(0.02);
+        assert_eq!(rt.state.draft.text, "still typing");
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("still typing")));
+        allow_a.send(()).unwrap();
+        assert_eq!(finished.recv_timeout(Duration::from_secs(30)).unwrap(), "m_a");
+        rt.update_if(|s, tx| crate::poll_data(s, 0.2, tx));
+        rt.frame(0.02);
+        assert_eq!(stop_row(&rt).label.as_deref(), Some("Stopping…"), "the first answer is not the end of the batch");
+        while woke.try_recv().is_ok() {}
+        allow_b.send(()).unwrap();
+        assert_eq!(finished.recv_timeout(Duration::from_secs(30)).unwrap(), "m_b");
+        // The result itself must wake the window. No key or periodic poll is needed.
+        woke.recv_timeout(Duration::from_secs(30)).expect("the final answer must wake this window");
+        rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+        rt.frame(0.02);
+        assert_eq!(stop_row(&rt).label.as_deref(), Some("Stop 2 runs"));
+        assert!(stop_row(&rt).focusable, "a refused Stop does not hold the control forever");
+        assert!(observed.try_recv().is_err(), "nothing was stopped twice");
     }
 }

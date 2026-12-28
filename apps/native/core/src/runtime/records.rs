@@ -295,6 +295,7 @@ pub struct BoundedStderr {
     drained: bool,
 }
 impl BoundedStderr {
+    pub(crate) fn ignored() -> Self { Self { drained: true, ..Default::default() } }
     pub fn new(limit: usize) -> Self {
         Self { kept: Vec::new(), total: 0, limit, drained: false }
     }

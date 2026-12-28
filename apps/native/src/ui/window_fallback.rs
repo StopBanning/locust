@@ -66,6 +66,7 @@ fn reload(s: &mut State) {
     // The shell and own-command host is also window-owned here; Reload must not kill its processes.
     let mut fresh = State::default();
     fresh.engine = s.engine;
+    fresh.native_appearance = s.native_appearance;
     if fresh.engine.is_none() {
         // A first engine choice already under way must not be started twice.
         fresh.team = std::mem::take(&mut s.team);
@@ -79,8 +80,7 @@ fn reload(s: &mut State) {
     crate::invariants::lock(&fresh.browser.host).open = false;
     fresh.phone_anywhere = s.phone_anywhere.take();
     fresh.phone_anywhere_link = std::mem::take(&mut s.phone_anywhere_link);
-    fresh.terminal.tabs = std::mem::take(&mut s.terminal.tabs);
-    fresh.terminal.commands = std::mem::take(&mut s.terminal.commands);
+    crate::terminal_panel::keep_workers(&mut s.terminal, &mut fresh.terminal);
     crate::settings_panel::keep_update_service(s, &mut fresh);
     *s = fresh;
     // Normal startup reloads the profile from disk, restarts presentation jobs, and wires their wakeups.
@@ -91,7 +91,7 @@ fn failed(dark: bool) -> El {
     let l = crate::look::controls::Look::new(dark);
     let (heading_font, body_font, button_font) = l.window_fallback_type();
     // CSS ch is the advance of "0" in this face, not a fraction of the font size.
-    let measure = 44.0 * rune::text::measure("0", &[], body_font, None).0;
+    let measure = crate::look::controls::ch_width(body_font,44.0);
     const RELOAD: &str = "Reload the window";
     // shell.css:23048–23049. Rune paints the ring inside the box; CSS lays out the border in addition to the padding.
     const RELOAD_BORDER: f32 = 1.0;

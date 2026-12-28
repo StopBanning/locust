@@ -25,7 +25,7 @@ pub fn version() -> &'static str {
 }
 
 /// This computer's host name (Electron's os.hostname()), when it has one.
-pub(crate) fn host_name() -> Option<String> {
+pub fn host_name() -> Option<String> {
     #[cfg(unix)]
     let computer = {
         let mut bytes = [0u8; 256];

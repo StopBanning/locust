@@ -5,31 +5,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-static WRITES: Mutex<()> = Mutex::new(());
-#[cfg(test)]
-pub(crate) fn legacy_gate_is_available_for_test() -> bool { WRITES.try_lock().is_ok() }
-
-/// This process's half of `hold_writes_for`. Not re-entrant.
-fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
-    use std::sync::TryLockError;
-    use std::time::{Duration, Instant};
-    let until = Instant::now() + Duration::from_secs(2);
-    loop {
-        match WRITES.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
-            Err(TryLockError::Poisoned(e)) => return Err(e.to_string()),
-        }
-    }
-}
 /// Every writer of teammates.json takes this, the window's project-folder settings included, so the window and the
 /// engine never write over each other. Not re-entrant: a holder calls none of this file's writers.
-pub fn hold_writes_for(store: &Store) -> Result<(std::sync::MutexGuard<'static, ()>, std::fs::File), String> {
-    // An unrelated store must not wait for this store's cross-process contention.
-    let shared = crate::shared_write::lock(store, "teammates.json")?;
-    let local = hold_writes()?;
-    Ok((local, shared))
+pub fn hold_writes_for(store: &Store) -> Result<crate::shared_write::Locked, String> {
+    crate::shared_write::lock(store, "teammates.json")
 }
 
 pub const MEMORY_UNREADABLE: &str =
@@ -286,9 +265,6 @@ fn actor_reads(actor: &Value) -> bool {
 }
 fn secret_kind(text: &str) -> Option<&'static str> {
     crate::secrets::secret_in(text)
-}
-fn secret(text: &str) -> bool {
-    secret_kind(text).is_some()
 }
 fn about_you_secret_refusal(kind: &str) -> String {
     crate::secrets::about_you_secret_refusal(kind, None)
@@ -978,6 +954,12 @@ fn remember_route_inner(store: &Store, teammate_id: &str, route: &Value, only_if
         return Ok(());
     }
     let _lock = hold_writes_for(store)?;
+    remember_route_locked(store, teammate_id, route, only_if_missing)
+}
+
+/// Called only with the file's process-shared gate held.
+fn remember_route_locked(store: &Store, teammate_id: &str, route: &Value, only_if_missing: bool) -> Result<(), String> {
+    let valid = || crate::native::safe_id(&json!(teammate_id)).is_some() && is_teammate_route(route);
     let mut file = team_locked(store)?;
     if only_if_missing && !file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row|
         row["teammateId"] == teammate_id && row.get("route").is_none_or(Value::is_null))) {
@@ -1026,6 +1008,157 @@ pub fn record_owner(store: &Store, mission: &str, who: &str) -> Result<(), Strin
     }
     file["missionOwners"][mission] = json!(who);
     store.save_json("teammates.json", &file)
+}
+
+/// A newly admitted turn can wait for its *ownership receipt*, never the other way round. The
+/// same checked writer is used by the relay after it receives Started. An explicit owner
+/// written while it waits is the answer, not a conflict to overwrite.
+const OWNER_REPAIR_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_OWNER_REPAIRS: usize = 64;
+static OWNER_REPAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct OwnerRepair;
+impl OwnerRepair {
+    fn begin() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        OWNER_REPAIRS.try_update(Ordering::AcqRel, Ordering::Acquire, |n|
+            (n < MAX_OWNER_REPAIRS).then_some(n + 1)).ok()?;
+        Some(Self)
+    }
+}
+impl Drop for OwnerRepair {
+    fn drop(&mut self) {
+        OWNER_REPAIRS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// One bounded revision covers owner entries erased by teammate removal. A
+/// pending start cannot distinguish "never assigned" from "assigned, then
+/// removed" in the map alone. The old file shape means revision zero.
+pub(crate) fn owner_removal_epoch(file: &Value) -> Option<u64> {
+    file.get("ownerRemovalEpoch").map_or(Some(0), Value::as_u64)
+}
+
+/// A durable assignment is conditional on the exact mission still being there and the
+/// original roster member not having been removed. Keep even an unfamiliar present value:
+/// absence and an unreadable/explicitly changed assignment are not the same thing.
+fn started_owner_locked(
+    store: &Store, mission: &str, who: &str, was_rostered: bool, epoch: Option<u64>, route: Option<&Value>,
+) -> Result<(), String> {
+    let mut file = team_locked(store)?;
+    let path = store.write_path(mission).map_err(|e| e.to_string())?;
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err("The conversation's record could not be read.".into()),
+    }
+    if was_rostered && !file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == who)) {
+        return Ok(());
+    }
+    if file.get("missionOwners").is_none() {
+        file["missionOwners"] = json!({});
+    }
+    let current_epoch = owner_removal_epoch(&file);
+    let owners = file["missionOwners"].as_object_mut().ok_or("The teammates file could not be read, so nothing was changed.")?;
+    if !owners.contains_key(mission) {
+        if epoch.is_none() || epoch != current_epoch {
+            return Err("A teammate's ownership changed while this assignment waited.".into());
+        }
+        owners.insert(mission.to_owned(), json!(who));
+        store.save_json("teammates.json", &file)?;
+    }
+    if let Some(route) = route {
+        // The route is itself conditional on having none; neither a delayed
+        // assignment nor its earlier route may overwrite a later deliberate pick.
+        if let Err(error) = remember_route_locked(store, who, route, true) {
+            eprintln!("The route this turn started on was not remembered: {error}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+type OwnerRepairHook = Box<dyn FnOnce() + std::marker::Send>;
+#[cfg(test)]
+thread_local! {
+    static OWNER_REPAIR_HOOKS: std::cell::RefCell<Option<(OwnerRepairHook, OwnerRepairHook)>> =
+        const { std::cell::RefCell::new(None) };
+    static OWNER_REPAIR_BUSY_HOOK: std::cell::RefCell<Option<(OwnerRepairHook, std::time::Duration)>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn on_owner_repair_for_test(before: impl FnOnce() + std::marker::Send + 'static, after: impl FnOnce() + std::marker::Send + 'static) {
+    OWNER_REPAIR_HOOKS.with(|h| *h.borrow_mut() = Some((Box::new(before), Box::new(after))));
+}
+#[cfg(test)]
+pub(crate) fn on_owner_repair_busy_for_test(busy: impl FnOnce() + std::marker::Send + 'static, budget: std::time::Duration) {
+    OWNER_REPAIR_BUSY_HOOK.with(|h| *h.borrow_mut() = Some((Box::new(busy), budget)));
+}
+
+/// Save at once when the gate is free. When a different process is writing, hand
+/// the exact receipt to a bounded worker and return without waiting. A repair
+/// never creates a second mission/turn and never replaces a present owner.
+pub(crate) fn record_started_owner(
+    store: &Store, mission: &str, who: &str, was_rostered: bool, epoch: Option<u64>, route: Option<&Value>,
+    on_failure: impl FnOnce() + std::marker::Send + 'static,
+) {
+    use std::fs::TryLockError;
+    let lock = || crate::shared_write::open(store, "teammates.json");
+    let Ok(file) = lock() else { on_failure(); return; };
+    match file.try_lock() {
+        Ok(()) => {
+            let _gate = crate::shared_write::Locked::new(file);
+            if started_owner_locked(store, mission, who, was_rostered, epoch, route).is_err() { on_failure(); }
+        }
+        Err(TryLockError::WouldBlock) => {
+            let Some(repair) = OwnerRepair::begin() else { on_failure(); return; };
+            let (store, mission, who, route) = (store.clone(), mission.to_owned(), who.to_owned(), route.cloned());
+            // Keep the callback outside the moved closure as well: even a
+            // failure to spawn the worker must be visible to the person.
+            let failed = Arc::new(Mutex::new(Some(on_failure)));
+            let worker_failed = failed.clone();
+            #[cfg(test)]
+            let hooks = OWNER_REPAIR_HOOKS.with(|h| h.borrow_mut().take());
+            #[cfg(test)]
+            let busy = OWNER_REPAIR_BUSY_HOOK.with(|h| h.borrow_mut().take());
+            let worker = std::thread::Builder::new().name("native-owner-repair".into()).spawn(move || {
+                let _repair = repair;
+                #[cfg(test)]
+                let after = hooks.map(|(before, after)| { before(); after });
+                let budget = OWNER_REPAIR_BUDGET;
+                #[cfg(test)]
+                let (mut busy, budget) = busy.map_or((None,budget), |(hook,budget)|(Some(hook),budget));
+                let deadline = std::time::Instant::now() + budget;
+                let result = loop {
+                    match file.try_lock() {
+                        Ok(()) => {
+                            let _gate = crate::shared_write::Locked::new(file);
+                            break started_owner_locked(&store, &mission, &who, was_rostered, epoch, route.as_ref());
+                        }
+                        Err(TryLockError::WouldBlock) => {
+                            #[cfg(test)]
+                            if let Some(hook) = busy.take() { hook(); }
+                            if std::time::Instant::now() >= deadline {
+                                break Err("The conversation's teammate could not be recorded.".into());
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => break Err("The conversation's teammate could not be recorded.".into()),
+                    }
+                };
+                if result.is_err() {
+                    if let Some(notice) = crate::invariants::lock(&worker_failed).take() { notice(); }
+                }
+                drop(_repair);
+                #[cfg(test)]
+                if let Some(done) = after { done(); }
+            });
+            if worker.is_err() {
+                if let Some(notice) = crate::invariants::lock(&failed).take() { notice(); }
+            }
+        }
+        Err(_) => on_failure(),
+    }
 }
 
 /// Set a conversation title in `missionTitles` (used by relay `remember_hub`: "<Name>'s replies").
@@ -1183,8 +1316,12 @@ thread_local! {
 /// Team card ownership: read Electron without writing it and prefer the native assignment when both files name a turn.
 pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap<String, String> {
     let electron = kept_json(&store.electron().join("teammates.json"));
-    let mut owners = std::collections::HashMap::new();
-    for file in electron.iter().map(|v| v.as_ref()).chain(std::iter::once(native)) {
+    owners_from_profiles(electron.as_deref(), native)
+}
+
+fn owners_from_profiles(electron: Option<&Value>, native: &Value) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for file in electron.into_iter().chain(std::iter::once(native)) {
         for (mission, value) in file["missionOwners"].as_object().into_iter().flatten() {
             if let Some(who) = value.as_str() && crate::ledger::safe_id(mission) {
                 owners.insert(mission.clone(), who.to_owned());
@@ -1192,6 +1329,45 @@ pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap
         }
     }
     owners
+}
+
+/// The history reader and a fresh own-copy decision use one pair of
+/// read-only profile reads for owner IDs and names. Electron's teammate-store.ts:
+/// 469–475,695–708 treats only a missing file as empty. Do not repair a
+/// zero-byte file or use the metadata cache when deciding which turn is live.
+pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    use std::io::Read;
+    const UNREADABLE: &str = "The teammates file could not be read.";
+    fn read(path: &Path) -> Result<Option<Value>, String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(UNREADABLE.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+        if bytes.len() > 2 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        if value["schemaVersion"] != 1 || !value["teammates"].is_array()
+            || value.get("missionOwners").is_some_and(|m| !m.is_object())
+        { return Err(UNREADABLE.into()); }
+        Ok(Some(value))
+    }
+    let native = read(&store.teammates_json_path().map_err(|_| UNREADABLE)?)?
+        .unwrap_or_else(|| json!({"schemaVersion":1,"teammates":[]}));
+    let electron = read(&store.electron().join("teammates.json"))?;
+    let ids = owners_from_profiles(electron.as_ref(), &native);
+    let mut names = HashMap::new();
+    for file in electron.as_ref().into_iter().chain(std::iter::once(&native)) {
+        for row in file["teammates"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (row["teammateId"].as_str(), row["name"].as_str()) {
+                names.insert(id, name);
+            }
+        }
+    }
+    let by_mission = ids.iter().filter_map(|(mission, id)|
+        names.get(id.as_str()).map(|name| (mission.clone(), (*name).to_owned()))).collect();
+    Ok((ids, by_mission))
 }
 
 /// Every conversation turn's owner by name, read once: the native file's owners over Electron's (read only), and each
@@ -1235,7 +1411,21 @@ pub fn unassign_missions(store: &Store, missions: &[String]) -> Result<(), Strin
     store.save_json("teammates.json", &file)
 }
 
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum TeammateCleanup { Routines,Rooms,Lessons,Skills,Keys }
+
 pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
+    remove_teammate_with_cleanup(store,who,|part| match part {
+        TeammateCleanup::Routines=>{let _=crate::routines::remove_for_teammate(store,who);}
+        TeammateCleanup::Rooms=>{let _=crate::room_store::remove_teammate(store,who);}
+        TeammateCleanup::Lessons=>{let _=crate::tune_lesson_store::remove_for_teammate(store,who);}
+        TeammateCleanup::Skills=>{let _=crate::teammate_skills::remove_for_teammate(store,who);}
+        TeammateCleanup::Keys=>crate::teammate_keys::for_store(store).forget(who),
+    })
+}
+
+fn remove_teammate_with_cleanup(store:&Store,who:&str,mut cleanup:impl FnMut(TeammateCleanup))->Result<(),String>{
+
     if crate::native::safe_id(&json!(who)).is_none() {
         return Err("Teammate id is invalid".into());
     }
@@ -1245,17 +1435,25 @@ pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
         if let Some(rows) = file["teammates"].as_array_mut() {
             rows.retain(|r| r["teammateId"] != who);
         }
+        let mut removed_owner = false;
         if let Some(owners) = file["missionOwners"].as_object_mut() {
+            let before = owners.len();
             owners.retain(|_, v| v != who);
+            removed_owner = owners.len() != before;
+        }
+        if removed_owner {
+            let next = owner_removal_epoch(&file).and_then(|n| n.checked_add(1))
+                .ok_or("The teammate ownership revision could not be read.")?;
+            file["ownerRemovalEpoch"] = json!(next);
         }
         store.save_json("teammates.json", &file)?;
     }
-    let _ = crate::tune_lesson_store::remove_for_teammate(store, who);
-    let _ = crate::teammate_skills::remove_for_teammate(store, who);
-    // Its keys go with it (teammate-keys.ts forget). None kept: no keychain is asked.
-    crate::teammate_keys::for_store(store).forget(who);
-    let _ = crate::room_store::remove_teammate(store, who);
-    let _ = crate::routines::remove_for_teammate(store, who);
+    // main/index.ts:7438–7445: after the roster, routines, rooms,
+    // lessons, skills and keys, in that order. Each is best effort.
+    for part in [TeammateCleanup::Routines,TeammateCleanup::Rooms,TeammateCleanup::Lessons,
+        TeammateCleanup::Skills,TeammateCleanup::Keys] {
+        cleanup(part);
+    }
     Ok(())
 }
 pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> Result<(), String> {
@@ -1267,9 +1465,16 @@ pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> R
     if !file["settings"].is_object() {
         file["settings"] = json!({});
     }
-    file["settings"]["aboutYou"] = json!(bounded(note, 1500));
+    // teammate-store.ts:1156-1162: an empty note, or no line waiting, leaves no key behind.
+    let mut put = |key: &str, value: Option<Value>| match (value, file["settings"].as_object_mut()) {
+        (Some(value), Some(settings)) => drop(settings.insert(key.to_owned(), value)),
+        (None, Some(settings)) => drop(settings.remove(key)),
+        (_, None) => {}
+    };
+    put("aboutYou", crate::about_you::note(&json!(note)).map(Value::String));
     if let Some(list) = suggestions {
-        file["settings"]["aboutYouSuggestions"] = json!(list);
+        let list = crate::about_you::suggestions(&json!(list));
+        put("aboutYouSuggestions", (!list.is_empty()).then(|| json!(list)));
     }
     store.save_json("teammates.json", &file)
 }
@@ -1482,6 +1687,22 @@ pub fn change_memory(
     action: &str,
     text: Option<&str>,
 ) -> Result<(), String> {
+    change_memory_value(store, who, action, text, None)
+}
+
+/// A browser sends a desired enabled value, not a second toggle of the
+/// desktop's possibly older picture. The same checked writer owns both.
+pub(crate) fn set_memory_enabled(store: &Store, who: &str, enabled: bool) -> Result<(), String> {
+    change_memory_value(store, who, "toggle", None, Some(enabled))
+}
+
+fn change_memory_value(
+    store: &Store,
+    who: &str,
+    action: &str,
+    text: Option<&str>,
+    enabled: Option<bool>,
+) -> Result<(), String> {
     let _lock = crate::shared_write::lock(store, "memories.json")?;
     let mut file = memories_locked(store)?;
     if action == "restore" {
@@ -1496,7 +1717,7 @@ pub fn change_memory(
             .ok_or("That memory no longer exists.")?;
         match action {
             "toggle" => {
-                rows[at]["enabled"] = json!(!rows[at]["enabled"].as_bool().unwrap_or(false))
+                rows[at]["enabled"] = json!(enabled.unwrap_or_else(|| !rows[at]["enabled"].as_bool().unwrap_or(false)))
             }
             "keep" => {
                 let proposal = rows.remove(at);
@@ -1992,6 +2213,7 @@ pub fn brief_with_instructions(
         Some(prompt),
         None,
         None,
+        false,
     )?;
     sections.push(prompt.to_owned());
     Ok(sections.join("\n\n"))
@@ -2141,6 +2363,51 @@ pub fn turn_brief_held_in(
     asked: &str,
     recalled: Option<&Recalled>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
+    turn_brief_placed(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, mode, asked, recalled, false)
+}
+
+/// The same brief, but the own folder belongs to a remote computer. Only
+/// the source's instructions and remembered text are read on this one.
+/// Electron codex-mission.ts:2870–2874 and :2875–2880 (`ownFolder = cloudDir`).
+#[cfg(any(unix,test))]
+pub(crate) fn cloud_turn_brief_held_in(
+    store: &Store,
+    who: &str,
+    folder: &Path,
+    prompt: &str,
+    instructions_override: Option<&str>,
+    group: Option<(&str, &str)>,
+    runtime: Option<&str>,
+    inbound: &[crate::workroom::Message],
+    remaining: usize,
+    room_history: Option<&crate::room_history::RoomHistory>,
+    own_folder: Option<&Path>,
+    already_given: Option<&std::collections::HashSet<String>>,
+    mode: Option<crate::approval::Mode>,
+    asked: &str,
+    recalled: Option<&Recalled>,
+) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
+    turn_brief_placed(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, mode, asked, recalled, true)
+}
+
+fn turn_brief_placed(
+    store: &Store,
+    who: &str,
+    folder: &Path,
+    prompt: &str,
+    instructions_override: Option<&str>,
+    group: Option<(&str, &str)>,
+    runtime: Option<&str>,
+    inbound: &[crate::workroom::Message],
+    remaining: usize,
+    room_history: Option<&crate::room_history::RoomHistory>,
+    own_folder: Option<&Path>,
+    already_given: Option<&std::collections::HashSet<String>>,
+    mode: Option<crate::approval::Mode>,
+    asked: &str,
+    recalled: Option<&Recalled>,
+    cloud: bool,
+) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
     let file = team(store)?;
     let roster: Vec<crate::briefing::PeerEntry> = file["teammates"].as_array().into_iter().flatten().filter_map(peer_entry).collect();
     let mut standing = Vec::new();
@@ -2166,6 +2433,7 @@ pub fn turn_brief_held_in(
         Some(asked),
         own_folder,
         recalled,
+        cloud,
     )?);
     // Which connectors it can call, by NAME (teammate-knows-its-connectors): Cursor only, standing beside memory, so it
     // sits in the cached prefix rather than ahead of the ask.
@@ -2177,6 +2445,7 @@ pub fn turn_brief_held_in(
     standing.extend(crate::briefing::standing_formats_in(runtime, mode, todos));
     let me = roster.iter().find(|e| e.teammate_id == who);
     let others: Vec<crate::briefing::PeerEntry> = roster.iter().filter(|e| e.teammate_id != who).cloned().collect();
+    let overlap = (!cloud).then(|| crate::recent_edits::overlap_for(&folder.to_string_lossy(), who)).flatten();
     let (composed, kept, given) = crate::briefing::assemble_held(
         &standing,
         inbound,
@@ -2187,7 +2456,7 @@ pub fn turn_brief_held_in(
         room_history.map(|h| (h, who)),
         already_given,
         me.map(|me| (me, others.as_slice())),
-        crate::recent_edits::overlap_for(&folder.to_string_lossy(), who).as_deref(),
+        overlap.as_deref(),
     );
     Ok((composed, inbound[..kept].to_vec(), given))
 }
@@ -2246,6 +2515,9 @@ fn stands_in_brief(memory: &Value, here: &str) -> bool {
 /// the files it names that changed since it was written, checked where the run stands. `None` when the memory file
 /// cannot be read.
 pub(crate) fn briefed_rows(store: &Store, folder: &Path, stands_in: Option<&Path>) -> Option<Vec<Value>> {
+    briefed_rows_placed(store, folder, stands_in, false)
+}
+fn briefed_rows_placed(store: &Store, folder: &Path, stands_in: Option<&Path>, cloud: bool) -> Option<Vec<Value>> {
     let held = memories(store).ok()?;
     let here = workspace_id(folder);
     let looked_in = stands_in.unwrap_or(folder);
@@ -2259,11 +2531,11 @@ pub(crate) fn briefed_rows(store: &Store, folder: &Path, stands_in: Option<&Path
             .filter(|m| stands_in_brief(m, &here))
             .map(|m| {
                 let mut row = m.clone();
-                let changed = crate::memory_file::changed_since(
+                let changed = if cloud { Vec::new() } else { crate::memory_file::changed_since(
                     looked_in,
                     m["text"].as_str().unwrap_or(""),
                     crate::memory_file::last_written(m).unwrap_or(""),
-                );
+                ) };
                 if !changed.is_empty() {
                     row["changedSince"] = json!(changed);
                 }
@@ -2441,6 +2713,7 @@ fn workspace_sections(
     query: Option<&str>,
     stands_in: Option<&Path>,
     recalled: Option<&Recalled>,
+    cloud: bool,
 ) -> Result<Vec<String>, String> {
     let stands_apart = stands_in.is_some();
     let file = team(store)?;
@@ -2472,7 +2745,7 @@ fn workspace_sections(
         }
     }
     // Its keys by name, never by value, and how to ask for one it needs (teammate_keys, 0.833).
-    if teammate.is_some() {
+    if teammate.is_some() && !cloud {
         let keys = crate::teammate_keys::keys_section(&crate::teammate_keys::for_store(store).names(who), runtime.is_some_and(crate::teammate_keys::reaches));
         if !keys.is_empty() {
             sections.push(keys);
@@ -2483,16 +2756,13 @@ fn workspace_sections(
     }
     if memory_off {
         // A1.7: a file written while memory was on no longer lists what is remembered.
-        crate::memory_file::retire_memory_file(stands_in.unwrap_or(folder));
-    } else if let Some(applicable) = briefed_rows(store, folder, stands_in) {
+        if !cloud { crate::memory_file::retire_memory_file(stands_in.unwrap_or(folder)); }
+    } else if let Some(applicable) = briefed_rows_placed(store, folder, stands_in, cloud) {
         let file_text = crate::memory_file::memory_file_text(&applicable, chrono::Utc::now());
         // The brief names the file only when it is there and says what the store says (write_brief_memory_file).
-        let named_file = crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text)
+        let named_file = (!cloud && crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text))
             .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
-        let workspace_name = folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned);
+        let workspace_name = (!cloud).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
         let ask_first = file["settings"]["memoryMode"] == "ask";
         let similarity = recalled.and_then(|r| r.for_rows(&applicable));
         sections.push(memory_section_by(
@@ -2510,7 +2780,7 @@ fn workspace_sections(
         // A memory file that cannot be read is never a refusal to run, and never passes for empty.
         sections.push(MEMORY_NOT_READ.to_owned());
     }
-    if let Some(office) = crate::office::office_words_section(folder) {
+    if !cloud && let Some(office) = crate::office::office_words_section(folder) {
         sections.push(office);
     }
     Ok(sections)
@@ -2705,24 +2975,26 @@ pub fn record_reply_changes(
     let mut refused: Vec<String> = Vec::new();
     for (verb, name, text) in memory_ops(reply) {
         if verb == "about you" {
+            // A key is refused before it can wait for the person, and the notice says why (memory-reader.ts:158-164).
+            if let Some(kind) = secret_kind(&text) {
+                push_once(&mut refused, &crate::secrets::about_you_secret_refusal(kind, by["name"].as_str()));
+                continue;
+            }
             let _lock = hold_writes_for(store)?;
             let mut current = team_locked(store)?;
-            let mut suggestions = current["settings"]["aboutYouSuggestions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut suggestions = crate::about_you::suggestions(&current["settings"]["aboutYouSuggestions"]);
             // Electron's suggestAboutYou (index.ts:4573): once while waiting (trimmed, any case), and never when
             // the note already says it.
             let said = |line: &str| line.trim().to_lowercase();
             let noted = current["settings"]["aboutYou"].as_str().unwrap_or("").to_lowercase().contains(&said(&text));
             let waiting = suggestions.iter().any(|s| s["text"].as_str().is_some_and(|t| said(t) == said(&text)));
-            if !secret(&text) && !noted && !waiting {
-                suggestions.push(json!({"id":id("ays")?,"text":text,"by":by["name"],"at":now()}));
-                push_once(&mut changed.about_you_suggested, &text);
+            if noted || waiting {
+                continue;
             }
-            if suggestions.len() > 10 {
-                suggestions.remove(0);
-            }
+            suggestions.push(json!({"id":id("ays")?,"text":text,"by":by["name"],"at":now()}));
+            push_once(&mut changed.about_you_suggested, &text);
+            let extra = suggestions.len().saturating_sub(crate::about_you::MAX_SUGGESTIONS);
+            suggestions.drain(..extra);
             if !current["settings"].is_object() {
                 current["settings"] = json!({});
             }
@@ -2957,7 +3229,7 @@ pub fn propose_tidy_from(
                 }
                 let sources: Vec<Value> = found.into_iter().flatten().collect();
                 if sources.iter().map(place).collect::<std::collections::HashSet<_>>().len() > 1 {
-                    refused.push("A suggested merge joined memories kept in different places -- this folder and everywhere.".into());
+                    refused.push("A suggested merge joined memories kept in different places — this folder and everywhere.".into());
                     continue;
                 }
                 let same: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -3076,6 +3348,49 @@ mod tests {
         std::fs::create_dir_all(path.join("electron")).unwrap();
         let store = Store::new(path.join("native"), path.join("electron")).unwrap();
         (Temp(path), store)
+    }
+    #[test]
+    fn a_cloud_brief_never_opens_or_retires_a_local_file_at_the_remote_path() {
+        let (temp, store) = fixture();
+        let source = temp.0.join("source");
+        let remote = temp.0.join("remote");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(remote.join(".locust")).unwrap();
+        let marker = remote.join(crate::memory_file::MEMORY_FILE_IN_FOLDER);
+        std::fs::write(&marker, "untouched fixture").unwrap();
+        let mut file = team(&store).unwrap();
+        file["settings"]["memoryMode"] = json!("off");
+        store.save_json("teammates.json", &file).unwrap();
+        // codex-mission.ts:2870–2880: ownFolder is a remote copy, not this
+        // machine's filesystem. A coincidentally matching path grants no authority.
+        let (brief, _, _) = cloud_turn_brief_held_in(&store, "", &source, "fixture prompt", None, None,
+            Some("codex"), &[], 0, None, Some(&remote), None, Some(crate::approval::Mode::Ask), "fixture prompt", None).unwrap();
+        assert!(brief.contains(worktree_section()));
+        assert!(!brief.contains(source.to_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "untouched fixture");
+    }
+
+    #[test]
+    fn job241_owner_repair_reservations_are_bounded_and_returned() {
+        // The real admission reservations use the same atomic counter. The
+        // native fixture lock excludes other fake turns while this owns it.
+        let _fixture = crate::invariants::gate(&crate::native::hooks::LOCK);
+        let held = (0..MAX_OWNER_REPAIRS).map(|_| OwnerRepair::begin().expect("within capacity")).collect::<Vec<_>>();
+        assert!(OwnerRepair::begin().is_none(), "the next pending write must be refused");
+        drop(held);
+        assert!(OwnerRepair::begin().is_some(), "capacity returned after work");
+    }
+    #[test]
+    fn job241_removal_refuses_an_unreadable_or_exhausted_ownership_epoch_without_removing_the_peer() {
+        for revision in [json!("unreadable"), json!(u64::MAX)] {
+            let (_dir, store) = fixture();
+            let original = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_peer","name":"Peer"}],
+                "missionOwners":{"m_peer":"tm_peer"},"ownerRemovalEpoch":revision,"settings":{}});
+            store.save_json("teammates.json",&original).unwrap();
+            let refused = remove_teammate_with_cleanup(&store,"tm_peer",|_| panic!("no cleanup before the profile changed"));
+            assert!(refused.is_err());
+            assert_eq!(team(&store).unwrap(),original);
+        }
     }
     #[test]
     fn each_conversation_is_named_for_its_teammate_from_either_app() {
@@ -3246,6 +3561,21 @@ mod tests {
         );
         assert!(save_teammate(&store, person(&"😀".repeat(21))).is_err());
         assert!(save_teammate(&store, person("bad\nname")).is_err());
+    }
+    // main/index.ts:7435–7445. The real profile writer answers first;
+    // stand in for the five cleanup owners, including the keychain.
+    #[test]
+    fn job221_d_profile_removal_precedes_the_ordered_cleanup_including_keys() {
+        let (_dir, store)=fixture();
+        let id=save_teammate_id(&store,person("Fixture")).unwrap();
+        let mut called=Vec::new();
+        remove_teammate_with_cleanup(&store,&id,|part|{
+            let file=team(&store).unwrap();
+            assert!(!file["teammates"].as_array().unwrap().iter().any(|row|row["teammateId"]==id));
+            called.push(part);
+        }).unwrap();
+        assert_eq!(called,[TeammateCleanup::Routines,TeammateCleanup::Rooms,TeammateCleanup::Lessons,
+            TeammateCleanup::Skills,TeammateCleanup::Keys]);
     }
     #[test]
     fn edit_preserves_identity_route_folder_and_ownership_then_remove_clears_owner() {
@@ -4099,6 +4429,10 @@ mod memory_block_and_brief_case_tests;
 #[cfg(test)]
 #[path = "a_teammate_name_is_its_own_tests.rs"]
 mod a_teammate_name_is_its_own_tests;
+
+#[cfg(test)]
+#[path = "people_standing_words_tests.rs"]
+mod people_standing_words_tests;
 
 #[cfg(test)]
 #[path = "people_about_you_persistence_tests.rs"]

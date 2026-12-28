@@ -73,13 +73,28 @@ fn code_with_a_language_scrolls_far_enough_to_clear_its_badge() {
     let line = "one very long command ".repeat(70);
     let scrolled = |lang| {
         let mut rt = window(&format!("```{lang}\n{}\n```", line.trim_end()));
-        let card = role(&rt, "code").rect;
-        rt.wheel_xy(card[0] + card[2] / 2.0, card[1] + card[3] / 2.0, -100_000.0, 0.0);
+        let code = role(&rt, "code");
+        let scroll = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("scroll")
+            && e.path.starts_with(&(code.path.clone()+"/"))).expect("the code's own viewport");
+        let controls = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reply-code-actions-0")).unwrap();
+        assert!(scroll.rect[0] + scroll.rect[2] <= controls.rect[0] + 0.5,
+            "the drawn horizontal viewport ends before the new corner actions");
+        rt.wheel_xy(scroll.rect[0] + scroll.rect[2] / 2.0, scroll.rect[1] + scroll.rect[3] / 2.0, -100_000.0, 0.0);
         rt.frame(0.032);
         rt.frame(0.2);
-        words(&rt, line.trim_end()).scrolled[0]
+        let words = words(&rt, line.trim_end());
+        assert!(words.rect[0]+words.rect[2] <= scroll.rect[0]+scroll.rect[2]+0.5,
+            "the last code word can actually be read at maximum scroll");
+        (words.scrolled[0], scroll.rect[2])
     };
-    near(scrolled("text") - scrolled(""), reserve, "room after the last code word");
+    // shell.css:16306–16308 still requires exactly 96px after a
+    // labelled code line. The new corner controls are outside the
+    // measured scroll viewport, so its width difference contributes
+    // independently to maximum scroll. Subtract it instead of claiming
+    // the code viewport's width was unchanged.
+    let (labelled, labelled_width) = scrolled("text");
+    let (bare, bare_width) = scrolled("");
+    near(labelled - bare - (bare_width - labelled_width), reserve, "room after the last code word");
 }
 
 // case: reads a fence with no language

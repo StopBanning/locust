@@ -1,6 +1,6 @@
 //! Electron's `a-conversation-opens-beside-another.test.tsx` through the window: the conversation beside as the whole
 //! window draws it (`crate::view`, whose panes are the file viewer, the conversation beside, Review changes and the
-//! inspector), its lines from a turn's items (`beside_lines`, what the sidebar's Open beside reads), and the right-click
+//! inspector), its thread from a turn's items (what `beside::poll` reads), and the right-click
 //! menu that offers it (`context_menu::conversation_menu`). Events and words are Electron's, written out.
 use super::*;
 use serde_json::json;
@@ -31,8 +31,8 @@ fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runt
         mission_id: "mission_sable".into(),
         title: "Count from 1 to 150.".into(),
         owner_name: Some("Sable".into()),
-        prompt: String::new(),
-        reply_lines: beside_lines(&sables_turn()),
+        items: sables_turn(),
+        ..Default::default()
     });
     prep(&mut s);
     let mut rt = rune::Runtime::new(s, crate::view, (1800.0, 1000.0), rune::Env::new(true, 1.0));
@@ -70,6 +70,18 @@ fn the_panel_beside_draws_what_was_asked_and_what_came_back() {
     let words: Vec<String> = in_panel(&rt).into_iter().filter_map(|e| e.text).collect();
     assert!(words.iter().any(|w| w == "Count from 1 to 150."), "{words:?}");
     assert!(words.iter().any(|w| regex::Regex::new(r"^1\s*2\s*3$").unwrap().is_match(w)), "{words:?}");
+}
+
+#[test]
+fn what_was_asked_beside_is_written_at_the_reading_size_the_person_chose() {
+    let wide = |size: &'static str| {
+        let rt = window_with_beside("mission_wren", |s| s.settings_panel.settings.reply_size = size.into());
+        let asked = in_panel(&rt).into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("beside-asked-"))).expect("what was asked");
+        asked.rect[2] - 32.0
+    };
+    let (standard, largest) = (wide("standard"), wide("largest"));
+    let grown = crate::look::reading_size::px("largest") / crate::look::reading_size::px("standard");
+    assert!((largest / standard - grown).abs() < 0.03, "{standard} points wide at the standard size, {largest} at the largest");
 }
 
 // case: has no chat box of its own: a message goes to the conversation in the middle
@@ -154,4 +166,38 @@ fn a_removed_owner_leaves_the_beside_thread_under_conversation_without_a_face() 
     assert_eq!(name.text.as_deref(), Some("Conversation"), "a stale owner label is not a current teammate");
     assert!(inside.iter().any(|e| e.key.as_deref() == Some("beside-title") && e.text.as_deref() == Some("Count from 1 to 150.")));
     assert!(!inside.iter().any(|e| e.key.as_deref() == Some("beside-face")), "a removed owner has no face");
+}
+
+/// Two actual threads are longer than their viewports. Moving either
+/// scroller cannot displace a drawn line of the other conversation.
+#[test]
+fn beside_and_middle_keep_independent_scroll_positions(){
+    let own_turn=|who:&str|vec![ledger::Item::User(format!("{who} question.")),
+        ledger::Item::Assistant{item_id:format!("{who}_answer"),text:(0..70).map(|n|format!("{who} paragraph {n}.\n\n")).collect::<String>(),r#final:true}];
+    let mut rt=window_with_beside("mission_wren",|s|{
+        let items=own_turn("Middle");
+        let owner=s.teammates[0].clone();
+        s.ledger=Some(LedgerPane{header:owner,conversation:Conversation{conversation_id:Some("mission_wren".into()),turns:vec![]},
+            items:items.clone(),dir:Default::default(),worker:None,snapshot:ledger::Snapshot{tip:"mission_wren".into(),items,..Default::default()},
+            cold_tip:None,due:0.,loading:false,after_tip:None,after_tip_deadline:None,backoff:0.});
+        s.beside.as_mut().unwrap().items=own_turn("Beside");
+    });
+    rt.settle_all();rt.frame(0.016);
+    fn y(rt:&rune::Runtime<State>,words:&str)->f32{
+        rt.elements().iter().find(|e|!e.exiting&&e.text.as_deref()==Some(words))
+            .unwrap_or_else(||panic!("missing drawn line {words}")).rect[1]
+    }
+    let middle_before=y(&rt,"Middle paragraph 69.");
+    let side_before=y(&rt,"Beside paragraph 69.");
+    let (x,y0)=rt.find("beside-scroll/mission_sable").expect("beside scroller");
+    // A settle_all would deliberately repin every stick-bottom viewport (Rune commit/apply.rs:683).
+    rt.wheel(x,y0,350.);rt.frame(0.016);
+    let side_after=y(&rt,"Beside paragraph 69.");
+    assert!(side_after>side_before+50.,"the side reader moved upward in its own transcript");
+    assert!((y(&rt,"Middle paragraph 69.")-middle_before).abs()<1.);
+    let (x,y0)=rt.find("messages").expect("middle scroller");
+    // A settle_all would deliberately repin every stick-bottom viewport (Rune commit/apply.rs:683).
+    rt.wheel(x,y0,350.);rt.frame(0.016);
+    assert!(y(&rt,"Middle paragraph 69.")>middle_before+50.);
+    assert!((y(&rt,"Beside paragraph 69.")-side_after).abs()<1.);
 }

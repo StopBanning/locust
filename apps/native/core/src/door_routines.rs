@@ -5,6 +5,7 @@
 
 use crate::{routine_runner::RoutineRunner, store::Store};
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::collections::HashMap;
 #[cfg(any(unix, test))]
 use std::io::{BufRead, BufReader, Read, Write};
@@ -37,7 +38,6 @@ struct Offered {
     runner: Arc<RoutineRunner>,
 }
 static RUNNER: Mutex<Option<Offered>> = Mutex::new(None);
-static LAST_STEP: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 
 fn root_of(store: &Store) -> PathBuf {
@@ -63,9 +63,6 @@ fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(
     }
     {
         let mut held = crate::invariants::lock(&RUNNER);
-        if held.as_ref().is_some_and(|o| o.root != root) {
-            *crate::invariants::lock(&LAST_STEP) = None;
-        }
         *held = Some(Offered { root, runner });
     }
     if shared && server.is_none() {
@@ -77,22 +74,6 @@ fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(
 fn runner_for(store: &Store) -> Option<Arc<RoutineRunner>> {
     let root = root_of(store);
     crate::invariants::lock(&RUNNER).as_ref().filter(|o| o.root == root).map(|o| o.runner.clone())
-}
-
-/// A routine's step started as `mission` (index.ts, on `mission-started` from a routine).
-pub fn step_started(routine_id: &str, mission: &str) {
-    let mut held = crate::invariants::lock(&LAST_STEP);
-    let map = held.get_or_insert_with(HashMap::new);
-    // A few hundred routines at most; never unbounded.
-    if map.len() >= 500 && !map.contains_key(routine_id) {
-        map.clear();
-    }
-    map.insert(routine_id.to_owned(), mission.to_owned());
-}
-
-/// The newest step `routine_id` started since Locust opened.
-pub fn last_step(routine_id: &str) -> Option<String> {
-    crate::invariants::lock(&LAST_STEP).as_ref()?.get(routine_id).cloned()
 }
 
 fn dispatch(store: &Store, runner: &RoutineRunner, request: &Value) -> Result<Value, String> {
@@ -109,7 +90,7 @@ fn dispatch(store: &Store, runner: &RoutineRunner, request: &Value) -> Result<Va
             runner.run_with_inputs(id()?, None, (!values.is_null()).then_some(values), None)?.map(|begun| Value::String(begun.mission_id))
         }
         Some("steps") => Ok(json!(runner.running().into_iter().map(|p| (p.routine_id, p.step, p.of, p.mission_id)).collect::<Steps>())),
-        Some("last") => Ok(json!(last_step(id()?))),
+        Some("last") => Ok(json!(crate::routines::progress::last_step(store, id()?)?)),
         _ => Err("Locust's routine runner does not know that request.".into()),
     }
 }
@@ -160,8 +141,10 @@ pub(crate) fn run(store: &Store, routine: &str, values: Option<&Value>) -> Resul
 pub(crate) fn steps(store: &Store) -> Steps {
     ask(store, json!({"op":"steps"})).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
-pub(crate) fn last(store: &Store, routine: &str) -> Option<String> {
-    ask(store, json!({"op":"last", "routine":routine})).ok()?.as_str().map(str::to_owned)
+pub(crate) fn last(store: &Store, routine: &str) -> Result<Option<String>, String> {
+    // The door already checked that an owner offers this routine. The shared
+    // store is the sole receipt; no remote process-local map or second request.
+    crate::routines::progress::last_step(store, routine)
 }
 
 #[cfg(any(unix, test))]
@@ -188,16 +171,48 @@ fn exchange(stream: &mut (impl Read + Write), request: &Value) -> Result<Value, 
 
 #[cfg(any(unix, test))]
 fn serve_one(store: &Store, stream: &mut (impl Read + Write)) {
-    let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
-    let result = runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
-        if request["op"] == "run" {
-            crate::door::run_on_routine_owner(store, &request)
-        } else {
-            dispatch(store, &runner, &request)
-        }
+    serve_one_with(stream, |request| {
+        runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
+            if request["op"] == "run" {
+                crate::door::run_on_routine_owner(store, request)
+            } else {
+                dispatch(store, &runner, request)
+            }
+        })
     });
+}
+
+#[cfg(any(unix, test))]
+fn serve_one_with(
+    stream: &mut (impl Read + Write),
+    handle: impl FnOnce(&Value) -> Result<Value, String>,
+) {
+    let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
+    // Fail closed: a panicking request is answered as an error, never as allowed.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&request)))
+        .unwrap_or_else(|_| Err(UNKNOWN.to_owned()));
     let reply = match result { Ok(v) => json!({"ok":v}), Err(why) => json!({"error":why}) };
     let _ = writeln!(stream, "{reply}");
+}
+
+#[cfg(unix)]
+fn accept_loop(
+    listener: UnixListener,
+    stopping: Arc<AtomicBool>,
+    clear: PathBuf,
+    handle: impl Fn(&mut UnixStream),
+) {
+    for stream in listener.incoming() {
+        if stopping.load(Ordering::Acquire) { break; }
+        let Ok(mut stream) = stream else { continue };
+        let _ = stream.set_read_timeout(Some(WAIT));
+        let _ = stream.set_write_timeout(Some(WAIT));
+        // No shared listener/registry lock is held across the runner's engine request.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle(&mut stream);
+        }));
+    }
+    let _ = std::fs::remove_file(clear);
 }
 
 #[cfg(unix)]
@@ -217,6 +232,7 @@ impl Server {
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600)
             .open(root.join(LOCK)).map_err(|_| "The routine runner's lock could not be opened.".to_owned())?;
         lock.try_lock().map_err(|_| "Another Locust already offers this folder's routine runner.".to_owned())?;
+        let lock = crate::shared_write::Locked::new(lock);
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(|_| "The routine runner could not listen on its private socket.".to_owned())?;
         if std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).is_err() {
@@ -228,15 +244,7 @@ impl Server {
         let clear = socket.clone();
         let thread = std::thread::Builder::new().name("locust-routine-door".into()).spawn(move || {
             let _lock = lock;
-            for stream in listener.incoming() {
-                if stopping.load(Ordering::Acquire) { break; }
-                let Ok(mut stream) = stream else { continue };
-                let _ = stream.set_read_timeout(Some(WAIT));
-                let _ = stream.set_write_timeout(Some(WAIT));
-                // No shared listener/registry lock is held across the runner's engine request.
-                serve_one(&store, &mut stream);
-            }
-            let _ = std::fs::remove_file(clear);
+            accept_loop(listener, stopping, clear, |stream| serve_one(&store, stream));
         }).map_err(|_| {
             let _ = std::fs::remove_file(socket);
             "The routine runner's listener could not be started.".to_owned()
@@ -363,4 +371,92 @@ mod tests {
         assert!(!socket.exists());
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_panicking_request_fails_closed_and_keeps_the_routine_door_serving() {
+        use std::sync::atomic::AtomicUsize;
+
+        let root = crate::invariants::socket_dir("rt-panic").unwrap();
+        let socket = root.join(SOCKET);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let clear = socket.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let worker = std::thread::spawn(move || {
+            accept_loop(listener, stopping, clear, move |stream| {
+                if calls_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                    panic!("boom directly in accept handler");
+                }
+                serve_one_with(stream, |request| {
+                    if request["op"] == "boom" {
+                        panic!("boom in routine door request");
+                    }
+                    Ok(json!(["still-up"]))
+                });
+            });
+        });
+
+        let mut first = UnixStream::connect(&socket).unwrap();
+        first.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let first_reply = exchange(&mut first, &json!({"op": "boom"}));
+        assert_eq!(first_reply, Err(UNKNOWN.to_owned()), "panicking request must fail closed");
+
+        let mut second = UnixStream::connect(&socket).unwrap();
+        second.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let second_reply = exchange(&mut second, &json!({"op": "list"}));
+        assert_eq!(second_reply, Err(UNKNOWN.to_owned()), "dropped panicking handler must fail closed");
+
+        let mut third = UnixStream::connect(&socket).unwrap();
+        third.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let third_reply = exchange(&mut third, &json!({"op": "list"}));
+        assert_eq!(third_reply, Ok(json!(["still-up"])), "routine door must keep serving after panics");
+
+        stop.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&socket);
+        worker.join().unwrap();
+        assert!(!socket.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn serve_one_with_writes_error_reply_on_panic_and_serves_next_request() {
+        struct Duplex {
+            input: std::io::Cursor<Vec<u8>>,
+            output: Vec<u8>,
+        }
+        impl Read for Duplex {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.input.read(buf)
+            }
+        }
+        impl Write for Duplex {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.output.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.output.flush()
+            }
+        }
+
+        let mut first = Duplex {
+            input: std::io::Cursor::new(b"{\"op\":\"boom\"}\n".to_vec()),
+            output: Vec::new(),
+        };
+        serve_one_with(&mut first, |_| panic!("boom directly in serve_one_with"));
+        let first_reply: Value = serde_json::from_slice(&first.output)
+            .expect("serve_one_with must write a JSON error reply on panic");
+        assert_eq!(first_reply, json!({"error": UNKNOWN}));
+
+        let mut second = Duplex {
+            input: std::io::Cursor::new(b"{\"op\":\"list\"}\n".to_vec()),
+            output: Vec::new(),
+        };
+        serve_one_with(&mut second, |_| Ok(json!(["still-serving"])));
+        let second_reply: Value = serde_json::from_slice(&second.output).unwrap();
+        assert_eq!(second_reply, json!({"ok": ["still-serving"]}));
+    }
 }
+

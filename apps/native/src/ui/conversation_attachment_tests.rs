@@ -7,7 +7,8 @@ const B: &str = "scout";
 const CA: &str = "draft-a";
 const CB: &str = "draft-b";
 
-fn window(first_id: Option<&str>, words: &str, files: &[&str]) -> rune::Runtime<State> {
+#[inline(never)]
+fn attachment_state(first_id: Option<&str>, words: &str, files: &[&str]) -> State {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
     crate::scenes::seed_picture_agents(&mut s);
@@ -20,6 +21,11 @@ fn window(first_id: Option<&str>, words: &str, files: &[&str]) -> rune::Runtime<
     sync_draft_key(&mut s);
     s.draft.replace_text(words);
     s.attached = files.iter().map(|f| (*f).to_owned()).collect();
+    s
+}
+
+fn window(first_id: Option<&str>, words: &str, files: &[&str]) -> rune::Runtime<State> {
+    let s = attachment_state(first_id, words, files);
     let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.15);
     rt
@@ -278,4 +284,279 @@ fn accepting_the_first_send_does_not_revive_a_saved_starting_draft() {
     assert_eq!(rt.state.draft.text, "", "New must not revive a saved copy under the old starting key");
     shows(&rt, "", &[]);
     assert_eq!(rt.state.drafts.get(CA), Some("typed while it started"), "newer words belong to the accepted conversation");
+}
+
+struct AttachmentTestRoot(std::path::PathBuf);
+impl AttachmentTestRoot {
+    fn new() -> Self {
+        let path=std::env::temp_dir().join(format!("locust-attachment-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path { &self.0 }
+}
+impl Drop for AttachmentTestRoot {
+    fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn job233_attachment_opens_checked_file_then_only_remove_discards_it() {
+    let temp=AttachmentTestRoot::new();
+    let project=std::fs::canonicalize(temp.path()).unwrap();
+    std::fs::write(project.join("picked.txt"), "made up draft file contents").unwrap();
+    let mut rt=Box::new(window(Some(CA),"keep what I typed",&["picked.txt","other.txt"]));
+    rt.update(|s,_|s.home.folder_path=Some(project.to_string_lossy().into_owned()));
+    rt.frame(0.1);
+    let (x,y)=rt.find("open-attachment-picked.txt").expect("actual Open tile");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.1);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    rt.frame(0.1);
+    assert_eq!(rt.state.file_view.as_ref().map(|(f,read)| (f.path.as_str(),read.as_ref().map(String::as_str))),Some(("picked.txt",Ok("made up draft file contents"))));
+    assert_eq!(rt.state.attached,vec!["picked.txt","other.txt"]);
+    assert_eq!(rt.state.draft.text,"keep what I typed");
+    let (x,y)=rt.find("remove-attachment-picked.txt").expect("separate Remove button");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.1);
+    assert_eq!(rt.state.attached,vec!["other.txt"]);
+    assert_eq!(rt.state.draft.text,"keep what I typed");
+}
+
+#[test]
+fn job233_attachment_open_refuses_a_file_outside_the_checked_project() {
+    let temp=AttachmentTestRoot::new();
+    let path=temp.path().join("project");
+    std::fs::create_dir_all(&path).unwrap();
+    let project=std::fs::canonicalize(path).unwrap();
+    let outside=temp.path().join("outside.txt");
+    std::fs::write(&outside,"not in the project").unwrap();
+    let name=outside.to_string_lossy().into_owned();
+    let mut rt=Box::new(window(Some(CA),"still here",&[&name]));
+    rt.update(|s,_|s.home.folder_path=Some(project.to_string_lossy().into_owned()));
+    rt.frame(0.1);
+    let (x,y)=rt.find(&format!("open-attachment-{name}")).expect("actual Open tile");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.1);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    rt.frame(0.1);
+    assert!(rt.state.file_view.as_ref().is_some_and(|(_,read)|read.is_err()));
+    assert_eq!(rt.state.attached,vec![name]);
+}
+
+fn node(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} not drawn"))
+}
+
+fn at(rt: &mut rune::Runtime<State>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..3 { rt.frame(0.1); }
+}
+
+// Big Brother, 26 Dec: a press on the file opens it; the x's press runs to the tile's edge and is as tall as the tile.
+#[test]
+fn the_tiles_last_24_points_take_the_file_off_and_open_nothing() {
+    for file in ["notes.md", "a-name-as-long-as-this-one-is-sixty-letters-before-its-ending.pdf"] {
+        let mut rt = window(Some(CA), "look at this", &[file, "second.md"]);
+        let (tile, x, open) = (node(&rt, &format!("attachment-tile-{file}")), node(&rt, &format!("remove-attachment-{file}")),
+            node(&rt, &format!("open-attachment-{file}")));
+        let (right, foot) = (tile.rect[0] + tile.rect[2], tile.rect[1] + tile.rect[3]);
+        assert!(tile.rect[2] <= 260.01, "{:?}", tile.rect);
+        assert_eq!(x.rect[2], 24.0);
+        assert!((right - 1.0 - x.rect[0] - x.rect[2]).abs() < 0.1, "the x reaches the tile's edge: {:?} in {:?}", x.rect, tile.rect);
+        assert!((x.rect[3] - tile.rect[3] + 2.0).abs() < 0.1, "as tall as the tile: {:?} in {:?}", x.rect, tile.rect);
+        assert!(open.rect[0] + open.rect[2] <= x.rect[0], "the name stops before the x");
+        for word in rt.elements().iter().filter(|e| e.path.starts_with(&format!("{}/", open.path)) && e.text.is_some()) {
+            assert!(word.rect[0] + word.rect[2] <= x.rect[0] + 0.1, "{:?} runs under the x", word.text);
+        }
+        at(&mut rt, right - 2.0, foot - 3.0);
+        shows(&rt, "look at this", &["second.md"]);
+        assert!(rt.state.file_view.is_none(), "nothing was opened");
+    }
+}
+
+// Under the pointer the x lights up alone: a bright name would say "open".
+#[test]
+fn only_the_part_under_the_pointer_lights_up() {
+    // A group's colour is put on as its words are painted: the glyphs carry it, the element keeps its resting one.
+    let inks = |rt: &rune::Runtime<State>, key: &str| {
+        let [x, y, w, h] = node(rt, key).rect;
+        rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+            .filter(|i| {
+                let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+                (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+            })
+            .map(|i| i.fill).collect::<Vec<_>>()
+    };
+    // Do not mount a first window just to move its large State into a
+    // second Runtime: two temporaries overflow the small test stack.
+    #[inline(never)]
+    fn hover_window(dark: bool) -> Box<rune::Runtime<State>> {
+        let mut s = attachment_state(Some(CA), "", &["notes.md"]);
+        s.appearance = Some(dark);
+        Box::new(rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0)))
+    }
+    for dark in [true, false] {
+        let mut rt = hover_window(dark);
+        for _ in 0..3 { rt.frame(0.2); }
+        let bright = crate::look::tokens(dark).color("text-primary");
+        let lit = |fills: &[[f32; 4]]| fills.iter().any(|fill| [bright.premul(1.0), bright.premul_srgb(1.0)].iter()
+            .any(|b| (0..4).all(|k| (fill[k] - b[k]).abs() < 0.01)));
+        let (x, open) = ("remove-attachment-notes.md", "open-attachment-notes.md");
+        for (over, quiet) in [(x, open), (open, x)] {
+            let (px, py) = rt.find(over).unwrap();
+            rt.pointer_move(px, py);
+            for _ in 0..60 { rt.frame(1.0 / 60.0); }
+            let seen = [over, quiet].map(|key| (key, node(&rt, key).hover, inks(&rt, key)));
+            assert!(lit(&seen[0].2), "{over} lights under the pointer, dark={dark}, {:?}: {seen:?}", bright.premul(1.0));
+            assert!(!lit(&seen[1].2), "{quiet} stays quiet beside it, dark={dark}: {seen:?}");
+        }
+    }
+}
+
+// shell.css:13789-13821: the tagged row has no margin and the files' row has space-2 under it, before the box.
+#[test]
+fn files_and_tags_sit_as_close_to_the_box_as_electrons() {
+    let mut rt = window(Some(CA), "", &["notes.md"]);
+    rt.update(|s, _| { s.tagged = vec![B.into()]; });
+    for _ in 0..4 { rt.frame(0.2); }
+    let (tag, files, tile, shell) = (node(&rt, &format!("untag-{B}")).rect, node(&rt, "composer-attachments").rect,
+        node(&rt, "attachment-tile-notes.md").rect, node(&rt, "composer-box").rect);
+    assert!((shell[1] - files[1] - files[3] - 4.0).abs() < 0.6, "files {files:?}, box {shell:?}");
+    assert!((shell[1] - tile[1] - tile[3] - 4.0).abs() < 0.6, "tile {tile:?}, box {shell:?}");
+    assert!(files[1] >= tag[1] + tag[3] - 0.6 && files[1] - tag[1] - tag[3] < 4.0, "tag {tag:?}, files {files:?}");
+}
+
+// Taking a file off with the keyboard leaves it on the next file, on the one before when it was the last in the row,
+// and in the words when none is left.
+#[test]
+fn enter_on_the_x_moves_on_to_the_next_file_then_the_words() {
+    let mut rt = window(Some(CA), "", &["one.md", "two.md", "three.md"]);
+    rt.update(|_, tx| tx.focus_key("remove-attachment-two.md"));
+    rt.frame(0.1);
+    for (left, focus) in [(&["one.md", "three.md"][..], "remove-attachment-three.md"), (&["one.md"], "remove-attachment-one.md"), (&[], "composer")] {
+        rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        for _ in 0..3 { rt.frame(0.1); }
+        shows(&rt, "", left);
+        let focused = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("the keyboard is somewhere");
+        assert_eq!(focused.key.as_deref(), Some(focus));
+    }
+}
+
+// Composer.tsx:2142–2224; shell.css:13789–13842,24910.
+// A real draft with every kind of thing carried: reference, tag, point,
+// one notes tile and the file tiles. The note and first file share the same
+// wrap row, and the trays' margins, not the outer composer's gap, separate it.
+#[test]
+fn job237_b_every_carried_kind_is_in_order_and_notes_share_the_file_row() {
+    let mut rt = Box::new(window(Some(CA), "Keep my draft", &["one.md", "two.md"]));
+    let point = locust_core::browser_point::read_browser_point(&serde_json::json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("a made-up picker answer").point;
+    let notes = locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "See this.".into()
+    };
+    rt.update(|s, _| {
+        s.tagged = vec![B.into()];
+        s.reference_items = vec![locust_core::references::Item {
+            id: "r1".into(), name: "docs".into(), path: "/fixture/docs".into(), ..Default::default()
+        }];
+        s.page_points.chips = vec![locust_core::browser_point::PagePointChip { id: "point-1".into(), note: String::new(), attachment: None, point }];
+        s.diff_notes.waiting = vec![notes];
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    let rect = |key| node(&rt, key).rect;
+    let (reference, tag, page, files, note, first, shell) = (rect("conversation-reference-panel"),
+        rect("composer-tagged"), rect("page-points"), rect("composer-attachments"), rect("diff-notes-tile"),
+        rect("attachment-tile-one.md"), rect("composer-box"));
+    let bottom = |r: [f32; 4]| r[1] + r[3];
+    let right = |r: [f32; 4]| r[0] + r[2];
+    let near = |a: f32, b: f32, what: &str| assert!((a-b).abs() < 0.7, "{what}: {a} != {b}");
+    near(tag[1] - bottom(reference), 0.0, "reference has no outer margin");
+    near(page[1] - bottom(tag), 0.0, "tag row has no bottom margin");
+    near(files[1] - bottom(page), 4.0, "point tray's four point bottom margin");
+    near(shell[1] - bottom(files), 4.0, "attached row's four point bottom margin");
+    near(note[0] - files[0], 4.0, "left inset");
+    near(first[0] - right(note), 4.0, "notes precede files on one row");
+    // Files have the approved separate taller remove control, so the
+    // note/file top, not the heights of their action areas, is compared.
+    near(first[1], note[1], "notes and first file share the wrapping line");
+    let tile = node(&rt, "diff-notes-tile");
+    let look = crate::look::controls::Look::new(true);
+    assert_eq!(tile.border_width, 1.0);
+    assert_eq!(tile.border, look.c("border-control"));
+    assert_eq!(tile.radius, look.t.px("radius-control"));
+    assert_eq!(tile.fill, look.c("bg-raised-2"));
+    assert_eq!(tile.label.as_deref(), Some("Remove 1 note on the changes"));
+    let mark = node(&rt, "diff-notes-mark");
+    let close = node(&rt, "diff-notes-clear");
+    assert_eq!(&mark.rect[2..], &[13.0, 13.0]);
+    assert_eq!(&close.rect[2..], &[11.0, 11.0]);
+    near(mark.rect[0] - note[0], 9.0, "8pt padding + 1pt edge");
+    near(right(note) - right(close.rect), 9.0, "8pt padding + 1pt edge");
+    assert!(!close.focusable);
+    let written = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("1 note on the changes")).unwrap();
+    assert_eq!(written.text_style, Some(type_::SIDEBAR_MONO_CAPTION));
+    near(written.rect[0] - right(mark.rect), 4.0, "message icon gap");
+    near(close.rect[0] - right(written.rect), 4.0, "close icon gap");
+    // Press inside the message icon, not the x. The *whole* notes tile
+    // removes notes without changing the files, points, tag or typed words.
+    let (x,y) = rt.find("diff-notes-mark").unwrap();
+    at(&mut rt, x, y);
+    assert!(rt.state.diff_notes.waiting.is_empty());
+    assert!(rt.find("diff-notes-tile").is_none());
+    assert!(rt.find("open-attachment-one.md").is_some() && rt.find("remove-attachment-one.md").is_some());
+    assert_eq!(rt.state.attached, ["one.md", "two.md"]);
+    assert_eq!(rt.state.draft.text, "Keep my draft");
+    assert_eq!(rt.state.tagged, [B]);
+    assert!(rt.find("point-1/note").is_some());
+}
+
+// The wrap line shares the same 4pt row gap and side inset for notes and
+// files. A notes-only draft has the same attached tray, not an isolated pill.
+#[test]
+fn job237_b_notes_only_and_many_files_share_one_wrapping_tray() {
+    let long = (0..5).map(|i| format!("long-file-number-{i}-{}-ending.md", "a".repeat(48))).collect::<Vec<_>>();
+    let names = long.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut rt = Box::new(window(Some(CA), "", &names));
+    rt.update(|s, _| s.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "A note.".into()
+    }]);
+    rt.settle_all();
+    rt.frame(0.0);
+    let tray = node(&rt, "composer-attachments").rect;
+    let notes = node(&rt, "diff-notes-tile").rect;
+    let left = tray[0] + 4.0;
+    let right = tray[0] + tray[2] - 4.0;
+    let mut lines = vec![(notes[1], notes[1] + notes[3])];
+    for name in &long {
+        let r = node(&rt, &format!("attachment-tile-{name}")).rect;
+        assert!(r[0] >= left - 0.7 && r[0] + r[2] <= right + 0.7, "wrapped inside the row: {r:?}, {tray:?}");
+        if let Some(line) = lines.iter_mut().find(|line| (line.0-r[1]).abs() < 0.7) {
+            line.1 = line.1.max(r[1]+r[3]);
+        } else {
+            lines.push((r[1], r[1]+r[3]));
+        }
+    }
+    assert!(lines.len() >= 2, "long file tiles wrap into another line");
+    for w in lines.windows(2) {
+        assert!((w[1].0-w[0].1-4.0).abs() < 0.7, "each wrap line is four points apart: {lines:?}");
+    }
+    rt.update(|s, _| s.attached.clear());
+    rt.settle_all();
+    rt.frame(0.0);
+    let tray = node(&rt, "composer-attachments").rect;
+    let tile = node(&rt, "diff-notes-tile").rect;
+    let shell = node(&rt, "composer-box").rect;
+    assert!((tile[1]+tile[3]-tray[1]-tray[3]).abs() < 0.7);
+    assert!((shell[1]-tray[1]-tray[3]-4.0).abs() < 0.7);
+    assert!((tile[0]-tray[0]-4.0).abs() < 0.7);
 }

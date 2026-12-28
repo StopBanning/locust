@@ -287,3 +287,32 @@ fn a_successful_project_pick_reads_the_new_folders_history() {
     assert!(rt.state.recents.is_pending() || rt.state.recents.take().is_some(),
         "the new folder's history was not read");
 }
+
+#[test]
+fn job233_real_picker_failure_keeps_workspace_and_its_contextual_retry() {
+    let (profile,mut s)=Profile::create();
+    show_old_turn(&mut s);
+    s.home.folder_path=None;
+    let original=s.draft.text.clone();
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1219.0,800.0),Env::new(true,1.0)));
+    rt.frame(0.016);
+    rt.frame(0.016);
+    press(&mut rt,"plus");
+    for _ in 0..30 {rt.frame(0.016);}
+    press(&mut rt,"plus-folder");
+    assert_eq!(rt.file_dialog().unwrap().0,rune::FileDialogKind::Folder);
+    rt.resolve_file_dialog_failure("made-up picker failure").unwrap();
+    rt.frame(0.016);
+    let notice=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("workspace-picker-notice")).expect("the chooser answer is visible");
+    assert_eq!(notice.role,"alert");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("The folder could not be chosen. The workspace is unchanged.")));
+    assert_eq!(rt.state.home.folder_path,None);
+    assert_eq!(rt.state.draft.text,original);
+    for _ in 0..30 {rt.frame(0.016);}
+    press(&mut rt,"workspace-picker-retry");
+    assert_eq!(rt.file_dialog().unwrap().0,rune::FileDialogKind::Folder);
+    rt.resolve_file_dialog(Some(profile.after())).unwrap();
+    rt.frame(0.016);
+    assert!(rt.state.workspace_notice.is_none());
+    assert!(rt.find("workspace-picker-notice").is_none());
+}

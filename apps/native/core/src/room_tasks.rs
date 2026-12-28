@@ -141,7 +141,8 @@ pub fn still_queued(rooms: &[PublicRoom], room_id: &str, post_id: &str, teammate
         .iter()
         .find(|room| room.room_id == room_id)
         .and_then(|room| room.posts.iter().find(|post| post.post_id == post_id))
-        .is_some_and(|post| post.queued.iter().any(|id| id == teammate_id))
+        .is_some_and(|post| post.queued.iter().any(|id| id == teammate_id)
+            && !post.starting.iter().any(|id|id==teammate_id))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +175,8 @@ pub enum StartMemberOutcome {
     Started { mission_id: String },
     NoSlot,
     Busy,
+    /// The call might have started a member. Its durable reservation stays.
+    Unknown,
     Refused { message: String },
 }
 
@@ -306,6 +309,9 @@ fn drain_queued<H: RoomTasksHost>(host: &H, rooms: &[PublicRoom]) {
                         let outcome = host.start_queued_member(room, teammate_id, post);
                         match &outcome {
                             StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
+                            StartMemberOutcome::Unknown => {
+                                host.notify(RoomNotice { room_id: room.room_id.clone(), room_name: room.name.clone(), message: String::new() });
+                            }
                             StartMemberOutcome::Refused { message } => {
                                 let _ = host.mark_refuse_queued(
                                     &room.room_id,
@@ -677,6 +683,7 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
             queued: queued.iter().map(|s| (*s).to_owned()).collect(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }

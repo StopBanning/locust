@@ -249,7 +249,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     }
     let kept = s.keys.names.get(&teammate.id);
     for request in requests {
-        let why = if request.why.is_empty() { String::new() } else { format!(" -- {}", request.why) };
+        let why = if request.why.is_empty() { String::new() } else { format!(" — {}", request.why) };
         // .lc-keycard__row is a column even in the kept state (the icon precedes its anonymous text item).
         let line = col().w_full().items_start().gap(l.t.px("space-3")).key(format!("key-card-row-{}", request.name));
         if let Some(refused) = key_name_refusal(&request.name) {
@@ -545,7 +545,7 @@ mod tests {
             let words = part(&rt, "key-card-ask-STRIPE_KEY");
             let entry = part(&rt, "key-card-entry-STRIPE_KEY");
             let input = part(&rt, "key-card-value-STRIPE_KEY");
-            assert_eq!(words.text.as_deref(), Some("Mira asks for a key: STRIPE_KEY -- To make test charges"));
+            assert_eq!(words.text.as_deref(), Some("Mira asks for a key: STRIPE_KEY — To make test charges"));
             assert_eq!(words.text_color, Some(l.c("text-muted")));
             exact(words.rect[3], 13.0 * 1.55);
             assert_eq!(input.label.as_deref(), Some("The key STRIPE_KEY for Mira"));

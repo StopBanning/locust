@@ -118,7 +118,8 @@ fn a_face_at_rest_asks_for_nothing_and_a_new_activity_still_rebuilds() {
 #[test]
 fn a_moving_face_frames_the_window_once_a_step_however_often_something_else_draws() {
     // The window's host: a frame at each wake the window asks for, and every quarter second one more frame between
-    // them, as a hover or a landing reply draws one. Two seconds of a face stepping 30 times a second.
+    // them, as a hover or a landing reply draws one. Two seconds of a face beside a name, which is drawn on half the
+    // window's beat, 15 times a second (frameBeat.ts:43-51, TeammateBot.tsx:498-499).
     let _engine = locust_core::native::hooks::no_saved_rules();
     let mut rt = window(true);
     let mut clock = 0.0;
@@ -126,7 +127,7 @@ fn a_moving_face_frames_the_window_once_a_step_however_often_something_else_draw
         rt.frame(1.0 / 60.0);
         clock += 1.0 / 60.0;
     }
-    let (start, mut frames) = (clock, 0u32);
+    let (start, mut frames, mut poses, mut last) = (clock, 0u32, 0u32, drawn());
     let mut next_extra = start + 0.25;
     while clock < start + 2.0 {
         let wake = rt.wake_deadline().expect("a moving face asks for its next step");
@@ -135,10 +136,16 @@ fn a_moving_face_frames_the_window_once_a_step_however_often_something_else_draw
         clock += dt;
         rt.frame(dt);
         frames += 1;
+        let pose = drawn();
+        if pose != last {
+            poses += 1;
+            last = pose;
+        }
     }
-    // 60 steps and 8 extra frames, with room; a wake asked from every poll kept each extra frame's chain going.
-    assert!(frames <= 80, "{frames} frames in two seconds");
-    assert!(frames >= 50, "the face still steps: {frames} frames");
+    // 30 steps and 8 extra frames, with room for one of each; a wake asked from every poll kept each extra frame's
+    // chain going, and drew the same pose again.
+    assert!(frames <= 40, "{frames} frames in two seconds");
+    assert!(poses >= 28, "the face still steps: {poses} new poses in {frames} frames");
 }
 
 /// A measure, run by hand (speed-2 notes): the real window, focused, one face moving, framed only when it asks (as a
@@ -188,4 +195,92 @@ fn measure_a_focused_window_with_one_moving_face() {
         (rt.stats.commits - commits0) as f64 / wall,
         frames as f64 / wall
     );
+}
+
+// The same public Rune road the changing face and body use. A value set
+// during the poll is already latched in this frame, not a reason to request a
+// second display frame. A subsequent publication still wakes the window.
+struct Job238Draw {
+    opacity: rune::Live<f32>,
+    text: rune::LiveText,
+    pixels: rune::Pixels,
+    armed: bool,
+}
+fn job238_draw_state() -> Job238Draw {
+    let pixels = rune::Pixels::new();
+    pixels.set(2,1,vec![255;8]);
+    Job238Draw { opacity: rune::Live::new(1.0), text: rune::LiveText::new("Before"), pixels, armed: false }
+}
+fn job238_draw_view(s: &Job238Draw, _: &mut rune::Cx<Job238Draw>) -> rune::El {
+    rune::col().child(rune::el().key("paint-238").size(20.0,20.0).fill(rune::Color::WHITE).live_opacity(&s.opacity))
+        .child(rune::el().key("pixels-238").size(20.0,10.0).pixels(&s.pixels))
+        .child(rune::text("Before").key("text-238").w(80.0).live_text(&s.text))
+}
+fn job238_draw_poll(s: &mut Job238Draw, _: f64, _: &mut rune::Tx) -> bool {
+    if std::mem::take(&mut s.armed) {
+        s.opacity.snap(0.5);
+        s.text.set("After");
+        s.pixels.set(2,1,vec![128;8]);
+    }
+    false
+}
+#[test]
+fn job238_drawn_face_property_and_body_picture_in_the_same_frame_need_no_followup() {
+    let make = || Runtime::new(job238_draw_state(), job238_draw_view, (100.0,100.0), Env::new(true,1.0));
+    let mut poll = make();
+    let mut external = make();
+    poll.poll = Some(job238_draw_poll);
+    poll.frame(0.0);
+    external.frame(0.0);
+    poll.state.armed = true;
+    external.state.opacity.snap(0.5);
+    external.state.text.set("After");
+    external.state.pixels.set(2,1,vec![128;8]);
+    poll.frame(0.05);
+    external.frame(0.05);
+    assert_eq!(poll.presented("paint-238"), external.presented("paint-238"));
+    assert_eq!(poll.presented("paint-238").unwrap().1, 0.5);
+    let words = poll.elements().into_iter().find(|e| e.key.as_deref() == Some("text-238")).unwrap();
+    assert_eq!(words.text.as_deref(), Some("After"));
+    assert_eq!(poll.instances.iter().map(|i|(i.rect,i.fill,i.params)).collect::<Vec<_>>(),
+        external.instances.iter().map(|i|(i.rect,i.fill,i.params)).collect::<Vec<_>>());
+    assert!(!poll.live_pending(), "fixed-box values and same-size picture already drawn");
+    assert!(!external.live_pending());
+    poll.state.opacity.snap(0.25);
+    assert!(poll.live_pending(), "the next publication still wakes");
+    poll.frame(0.05);
+    assert_eq!(poll.presented("paint-238").unwrap().1, 0.25);
+    assert!(!poll.live_pending());
+}
+
+#[test]
+fn job238_an_identical_body_picture_does_not_wake_but_a_new_picture_does() {
+    let mut rt = Runtime::new(job238_draw_state(), job238_draw_view, (100.0,100.0), Env::new(true,1.0));
+    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = wakes.clone();
+    rt.set_live_waker(std::sync::Arc::new(move || { counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }));
+    rt.frame(0.0);
+    rt.state.pixels.set(2,1,vec![255;8]);
+    assert!(!rt.live_pending(), "equal actual RGBA is not a new body");
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 0);
+    rt.state.pixels.set(2,1,vec![128;8]);
+    assert!(rt.live_pending());
+    rt.frame(0.05);
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(!rt.live_pending());
+}
+
+#[test]
+fn job238_hidden_window_keeps_a_later_paint_for_show() {
+    let mut rt = Runtime::new(job238_draw_state(), job238_draw_view, (100.0,100.0), Env::new(true,1.0));
+    rt.frame(0.0);
+    rt.set_live_visible(false);
+    rt.state.opacity.snap(0.5);
+    rt.frame(0.05); // hidden poll is not a paint sample
+    assert!(!rt.live_pending(), "a hidden window does not request a display frame");
+    rt.set_live_visible(true);
+    assert!(rt.live_pending(), "the retained source has not been spent in a hidden poll");
+    rt.frame(0.05);
+    assert_eq!(rt.presented("paint-238").unwrap().1, 0.5);
+    assert!(!rt.live_pending());
 }

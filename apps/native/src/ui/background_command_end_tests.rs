@@ -122,6 +122,9 @@ fn stopped_with_the_run_is_amber_and_says_why() {
     let l = crate::look::controls::Look::new(true);
     let badge = els.iter().find(|e| e.key.as_deref() == Some("conv/c1/badge")).map(|e| e.fill);
     assert_eq!(badge, Some(l.c("amber-tint")), "is-stalled");
+    // ActivityCard.tsx:1321: the stopped background tooltip explains recovery.
+    assert_eq!(els.iter().find(|e| e.key.as_deref() == Some("conv/c1/badge")).unwrap().help.as_deref(),
+        Some("The teammate's run ended while this was still running in the background, and the work stopped with it. Ask for it again and it can run in the foreground."));
     // Not the green `done` that read as finished work.
     assert!(!words.iter().any(|w| w == "done"), "{words:?}");
 }
@@ -162,4 +165,23 @@ fn a_described_row_keeps_its_command_one_press_away() {
     assert!(plain.iter().any(|w| w == COMMAND), "{plain:?}");
     let row = els.iter().find(|e| e.key.as_deref() == Some("conv/c1")).expect("the row");
     assert_ne!(row.role, "button", "nothing to open");
+}
+
+#[test]
+fn job231_background_is_a_separate_muted_caption_badge_for_both_endings(){
+    let l=crate::look::controls::Look::new(true);
+    for (end,said) in [("","in the background"),("stopped-with-run","when the run ended")]{
+        let (_,nodes)=drawn_row(SAID,true,end,end!="");
+        let b=nodes.iter().find(|e|e.key.as_deref()==Some("conv/c1/background")).expect("the separate real badge");
+        assert_eq!(b.fill,Color::TRANSPARENT);
+        assert_eq!(b.radius,l.t.px("radius-control"));
+        let t=nodes.iter().find(|e|e.path.starts_with(&format!("{}/",b.path))&&e.text.as_deref()==Some(said)).unwrap();
+        assert_eq!(t.text_color,Some(l.c("text-muted")));
+        assert_eq!(t.text_style.unwrap().size,type_::COMMAND_NOTE.size);
+        assert!((b.rect[3]-t.rect[3]-2.0).abs()<0.6);
+        assert!((b.rect[2]-t.rect[2]-8.0).abs()<0.6);
+        assert_eq!(nodes.iter().filter(|n|n.text.as_deref()==Some(said)).count(),1);
+    }
+    let (_,nodes)=drawn_row(SAID,false,"",true);
+    assert!(nodes.iter().all(|e|e.key.as_deref()!=Some("conv/c1/background")));
 }

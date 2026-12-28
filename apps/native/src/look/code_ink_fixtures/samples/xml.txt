@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<report xmlns="urn:example:report" version="2">
+  <!-- Local inventory, no credentials. -->
+  <title>Weekly report</title>
+  <items>
+    <task id="7" done="false">
+      <name>Café</name>
+      <tags>
+        <tag>review</tag>
+        <tag>local</tag>
+      </tags>
+    </task>
+    <task id="8" done="true">
+      <name>Review &amp; publish</name>
+      <tags />
+    </task>
+  </items>
+  <summary total="2" pending="1" />
+  <notes>
+    <![CDATA[
+      Save the <report> as text.
+      Do not replace the original.
+    ]]>
+  </notes>
+  <paths>
+    <input href="./notes.txt" />
+    <output href="./report.xml" />
+  </paths>
+  <footer>End</footer>
+</report>

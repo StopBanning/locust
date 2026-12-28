@@ -522,3 +522,74 @@ fn job104_reloading_a_settled_routine_forgets_its_armed_discard_before_poll() {
     assert!(rt.state.routines.file["routines"][0].get("staged").is_none(), "the disk snapshot no longer offers changes");
     assert!(rt.state.routines.armed_discard.is_none(), "reload must disarm the vanished target itself");
 }
+
+// RoutineDialog.tsx:218–249: validation does not replace the name editor.
+#[test]
+fn typing_a_routine_name_keeps_its_input_mounted_as_validation_comes_and_goes() {
+    let mut rt = editor(vec!["Read {{missing}}".into()], json!([]));
+    rt.frame(0.0);
+    assert!(!present(&rt, "routine-save-refusal"));
+    click(&mut rt, "routine-editor-name");
+    let before = element(&rt, "routine-editor-name").path;
+    let check = |rt: &Runtime<State>, words: &str, caret: usize| {
+        let field = element(rt, "routine-editor-name");
+        assert_eq!(field.path, before, "the name input retains its mounted identity across validation");
+        assert!(field.focused);
+        let name = &rt.state.routines.fields[0];
+        assert_eq!((name.text.as_str(), name.focus), (words, caret));
+    };
+    rt.paste("ab");
+    rt.frame(0.016);
+    assert!(present(&rt, "routine-save-refusal"));
+    check(&rt, "ab", 2);
+    rt.key(Key::Left.into());
+    rt.frame(0.016);
+    rt.paste("!");
+    rt.frame(0.016);
+    check(&rt, "a!b", 2);
+    // Delete all three characters with the actual input keyboard, making the
+    // Name empty and removing its missing-input validation row.
+    rt.key(Key::Backspace.into()); rt.frame(0.016);
+    rt.key(Key::Backspace.into()); rt.frame(0.016);
+    rt.key(Key::Delete.into()); rt.frame(0.016);
+    assert!(!present(&rt, "routine-save-refusal"));
+    check(&rt, "", 0);
+}
+
+// RoutineDialog.tsx:237–249 and 335–380 keep schedule fields for the same kind.
+#[test]
+fn a_schedule_draft_keeps_its_mid_field_caret_across_a_roster_refusal() {
+    let mut s = fixture();
+    let team = s.teammates.clone();
+    edit(&mut s, json!({"name":"Daily fixture", "teammateId":"codec", "steps":["Read"], "schedule":{"kind":"daily", "at":"09:00"}}));
+    s.reduced_motion.set(true);
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let get = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.label.as_deref() == Some("Time of day") && e.focusable).expect("schedule field");
+    let [x,y,w,h] = get(&rt).rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);
+    rt.pointer_up(x+w/2.0,y+h/2.0);
+    rt.frame(0.016);
+    let before = get(&rt).path;
+    // Make the caret deterministic by going to the end, then one left.
+    rt.key(Key::End.into()); rt.frame(0.016);
+    rt.key(Key::Left.into()); rt.frame(0.016);
+    let caret = rt.state.routines.fields[1].focus;
+    assert!(caret > 0 && caret < 5);
+    rt.update(|s, _| s.teammates.retain(|t| t.id != "codec"));
+    rt.frame(0.016);
+    assert!(present(&rt, "routine-save-refusal"));
+    assert_eq!(get(&rt).path, before, "a roster read must not replace the schedule field");
+    assert!(get(&rt).focused);
+    assert_eq!(rt.state.routines.fields[1].focus, caret);
+    rt.update(|s, _| s.teammates = team);
+    rt.frame(0.016);
+    assert!(!present(&rt, "routine-save-refusal"));
+    assert_eq!(get(&rt).path, before);
+    assert!(get(&rt).focused);
+    assert_eq!(rt.state.routines.fields[1].focus, caret);
+    rt.paste("5"); rt.frame(0.016);
+    let mut expected = "09:00".to_owned(); expected.insert(caret, '5');
+    assert_eq!(rt.state.routines.fields[1].text, expected);
+    assert_eq!(rt.state.routines.fields[1].focus, caret+1);
+}

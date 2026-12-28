@@ -5,6 +5,8 @@
 mod lines;
 mod reconcile;
 #[cfg(unix)]
+pub mod transport;
+#[cfg(unix)]
 pub mod runner;
 
 pub use lines::{
@@ -26,7 +28,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAX_BUNDLE_BYTES: usize = 100 * 1024 * 1024;
-const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
+pub(crate) const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
 pub(crate) const MISSING_PERMISSION: &str = "GitHub has not let Locust make codespaces yet. Allow it once in your browser, then send again.";
 
 pub struct GhRequest<'a> {
@@ -128,7 +130,7 @@ impl<'a> CloudComputerHost<'a> {
         Ok(())
     }
 
-    fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
+    pub(crate) fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
         if valid_name(name)
             && self
                 .receipts
@@ -485,6 +487,7 @@ impl<'a> CloudComputerHost<'a> {
             .map_err(|_| error.to_owned())?;
         lock.try_lock()
             .map_err(|_| "Another cloud send is preparing this repository.".to_owned())?;
+        let _lock = crate::shared_write::Locked::new(lock);
         const CLAIM: &str = "Locust cloud bundle: temporary ref";
         let found = self.git(
             folder,
@@ -1318,9 +1321,7 @@ fn dictionary_prose(word: &str) -> bool {
 }
 
 fn error_text(error: CloudComputerError) -> String {
-    match error {
-        CloudComputerError::Permission(s) | CloudComputerError::Other(s) => s,
-    }
+    error.words()
 }
 
 fn checked(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {

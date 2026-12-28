@@ -38,8 +38,8 @@ until it is listed here.
 | Skills from GitHub | `api.github.com` and `raw.githubusercontent.com`, for the public repository you name | When you press Look, Look for changes, or Keep in Settings > Teammates |
 | Voice typing's one-time files | `github.com/ggml-org/whisper.cpp`, `huggingface.co/ggerganov/whisper.cpp`, and their download CDNs | On Windows x64, only when you press Download in the microphone's first-use prompt |
 | OpenAI voice typing | `https://api.openai.com/v1/audio/transcriptions` | Only after choosing Your OpenAI account, saving your API key, allowing audio upload, and recording with the microphone |
-| A web page a teammate made, open in the preview | Electron: eight public hosts, for libraries and fonts only; Rust: none | While the page is open |
-| A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows, only while a call you started is on |
+| A web page a teammate made, open in the preview | eight public hosts, for libraries and fonts only | While the page is open |
+| A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows and a Mac (not in the Rust preview yet), only while a call you started is on |
 | Scout's looks (a teammate that keeps watch) | GitHub, through your own GitHub CLI; then Scout's own model, through its agent (free: OpenCode's) | Only after you turn Scout on, every 10, 30 or 60 minutes while Locust runs, and its model only when something is new |
 | Pictures on a GitHub issue | `github.com/user-attachments` and `githubusercontent.com` only | When you choose an issue, so its pictures can sit in the chat box |
 | Your phone, from anywhere | Locust's relay at `app.locust.lol` (on Cloudflare): one WebSocket this computer opens to it | Only after you turn on Your phone with From anywhere, for as long as it stays on |
@@ -47,7 +47,7 @@ until it is listed here.
 | Locust in a browser | Nothing new from this computer: the relay link Your phone already keeps; the browser loads the window from Locust's relay | Only for a paired device you let open the full window |
 | Other AI apps from anywhere | Nothing new from this computer: the relay link Your phone already keeps; an app such as Claude on the web calls Locust's relay at `app.locust.lol` | Only after you turn on Use from anywhere, under Let your other AI apps use Locust, and allow an app on its card |
 | Signing in with GitHub, for Locust in a browser | `api.github.com/user`, once for each browser that signs in, to ask GitHub whose account it is; GitHub's sign-in opens in your browser, through Locust's relay | Only after you choose Sign in with GitHub in Settings > General > Your phone, and then only when a browser signs in |
-| Your account: a copy on Locust's relay | Locust's relay at `app.locust.lol` (on Cloudflare): sealed files, sent over HTTPS, kept in the account's storage there | Only after you sign in with GitHub and turn on Keep a copy, in Settings > General > Your account; a quiet minute after a change, never during a run |
+| Your account: a copy on Locust's relay | Locust's relay at `app.locust.lol` (on Cloudflare): sealed files, sent over HTTPS, kept in the account's storage there | The signed-in Your account card checks the account’s copy list while open (at most once per 10 seconds). Sealed profile files are sent only after Keep a copy or Sync now; automatic sync waits a quiet minute and does not start during a run. Deleting or approving a copy requires that person’s own press. |
 | Your teammates in Discord | `discord.com` (Discord's API), over HTTPS, and one WebSocket to its gateway at `gateway.discord.gg`, for your own bot only | Only after you paste your bot's token in Settings > General > Chat apps, and then for as long as Locust is open |
 | Your teammates in Slack | `slack.com` (Slack's Web API), over HTTPS, and one Socket Mode WebSocket to a `*.slack.com` address Slack gives, for your own app only | Only after you paste your app's two tokens in Settings > General > Chat apps, and then for as long as Locust is open |
 | Your teammates in Telegram | `api.telegram.org` (Telegram's Bot API), over HTTPS, for your own bot only | Only after you paste your bot's token in Settings > General > Chat apps, and then for as long as Locust is open |
@@ -73,6 +73,11 @@ whatever "Update Codex CLI and Copilot CLI on their own" (Settings > AI agents)
 says; the switch decides only whether a version 12 hours old is installed on
 its own. Claude Code, OpenCode and Cursor Agent keep themselves current, with
 their own connections.
+The Rust preview carries no npm. On a Mac or Linux computer without one, Install
+runs the maker's own installer instead, and the button shows its line first:
+`https://claude.ai/install.sh`, `https://chatgpt.com/codex/install.sh` or
+`https://opencode.ai/v2/install`. Each downloads its agent from its maker's own
+release addresses (OpenCode's, from the npm registry).
 
 **The pet gallery.** The catalog of pets and the files of a pet you take, over
 https, from `openpets.dev` under `/pets/` and nowhere else, with no redirects
@@ -191,7 +196,9 @@ itself -- never the agent -- commits just that change on a new branch with the
 codespace's own GitHub sign-in, pushes it to the repository, and opens the pull
 request with your GitHub CLI here (`gh pr create`).
 
-**Native cloud computer (experimental core only).** Native does not mount this service in the window. Its core owner is off unless `LOCUST_NATIVE_CLOUD=1`: off makes no file, process, or GitHub CLI lookup. If explicitly enabled by a future caller, the same GitHub CLI and loopback probes described above are used; creating a computer additionally requires a separate confirmed Set up request. A refresh or turn retry cannot create one. No browser or agent runtime is attached by the core owner itself. If an owned computer disappears from the listing, Native may ask `github.com` through the same GitHub CLI for the signed-in account, the exact named codespace and the repository’s own codespaces. Only account-bound, permitted and complete evidence of absence clears a receipt; a new computer still requires a separate confirmed Set up. The provider account ID and per-repository outstanding create markers stay in the local receipt file. No token is stored in that file and the agent is not given these credentials.
+**Native cloud computer (experimental, off by default).** Native’s setup window, Settings and change cards use the engine’s one guarded owner over its private local socket, and the same GitHub CLI, only when `LOCUST_NATIVE_CLOUD=1`: off makes no cloud file, process, or GitHub CLI lookup. Creating a computer additionally requires a separate confirmed Set up request. A refresh or turn retry cannot create one. If an owned computer disappears from the listing, Native may ask `github.com` through the same GitHub CLI for the signed-in account, the exact named codespace and the repository’s own codespaces. Only account-bound, permitted and complete evidence of absence clears a receipt; a new computer still requires a separate confirmed Set up. The provider account ID and per-repository outstanding create markers stay in the local receipt file. No token is stored in that file and the agent is not given these credentials.
+
+On a Mac, **Allow it in GitHub** opens your own Terminal with `gh auth refresh -h github.com -s codespace` only when you press it; the permission code and GitHub sign-in never pass through Locust. **Open a terminal there** opens your own Terminal with `gh codespace ssh` for the computer named by Locust’s creation receipt. It is your interactive shell, not the teammate’s guarded agent process: you can use your GitHub sign-in there yourself. These terminal actions do not create a computer or send a teammate’s turn.
 
 **Claude Code and Codex on your cloud computer (0.768).** Off until you pick
 Cloud computer for a Claude Code or Codex teammate. Locust installs that agent
@@ -340,7 +347,9 @@ names the preview it came from (a random name, not your folder's).
   into the room, good for ten minutes, and brings GitHub's token, sealed, to
   this computer, which asks `api.github.com/user` once whose account it is and
   lets the browser in only for yours. The token is used for that one question
-  and kept nowhere. Sign out of GitHub in Settings and the relay forgets the
+  and kept nowhere. Native uses one ten-second HTTPS request with no redirects,
+  accepts at most 1 MiB of the answer, and accepts a literal loopback stand-in only
+  when explicitly named by LOCUST_GITHUB_API. Sign out of GitHub in Settings and the relay forgets the
   account; browsers already in stay paired until you remove them.
 - **Your account** (Settings > General > Your account: Keep a copy on
   Locust's relay) sends this computer's backup set -- teammates, routines,
@@ -449,7 +458,9 @@ names the preview it came from (a random name, not your folder's).
   in your browser, open your mail app with the report addressed to Locust's
   makers, or save it as a file.
 - **Links** (the Locust website, an agent's install page) open in your
-  browser, when you click them. A link inside a previewed page asks you first,
+  browser, when you click them. The link in a successful Commit receipt opens
+  the pull request there too, using the same checked web-link path; Locust does
+  not fetch its address. A link inside a previewed page asks you first,
   since an address can carry what the page read.
 - **Open in the default app** on a FileViewer filename's right-click menu hands
   the selected local file to your operating system, through the same checked
@@ -503,10 +514,9 @@ accepts local reports about the CLI it watches. No listening address for those
 bridges is on the public internet. The Rust app can also ask **OpenCode's local server** for its commands or keep a turn's event stream from it; the separate
 agent, not the bridge, talks to its model.
 
-The Rust preview on the Mac currently blocks **all network subresources**
-from a locally previewed page. Electron's eight-library exception is not an
-exception in the Rust app. The preview still serves its own local assets
-through `locust-page` without giving the page an address for your files.
+The Rust preview on the Mac loads scripts, stylesheets and fonts from the same eight hosts, and nothing else from
+the web: a page there cannot fetch data or show a picture from them. It serves its own local assets through
+`locust-page` without giving the page an address for your files.
 
 Those rules do not see everything WebKit can send, so a preview is also made
 with WebKit's own switches for the rest turned off: WebRTC, WebTransport, and

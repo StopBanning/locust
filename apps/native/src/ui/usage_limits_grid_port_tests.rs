@@ -217,3 +217,56 @@ fn usage_limits_keep_a_real_antigravity_readings_model_groups_and_reset_times() 
     let read = keyed(&els, "usage-limit-antigravity-read");
     assert!(read.text.as_deref().unwrap().starts_with("Read from your account at "));
 }
+
+// case: UsageDialog.tsx:144–168 and shell.css:24084–24121 — long account and window names shrink and wrap inside a
+// 226px limit card instead of overflowing past its padding or pushing the percent figure out.
+#[test]
+fn usage_limit_card_long_account_and_window_names_wrap_inside_card() {
+    let mut s = fixture();
+    s.agent_accounts.accounts.push(locust_core::agent_accounts::Account {
+        id: "work".into(),
+        agent: locust_core::agent_accounts::Agent::Claude,
+        name: "Work engineering workspace account".into(),
+        state: locust_core::agent_accounts::AccountState::Ready,
+    });
+    s.usage_panel.readings = vec![(
+        "claude:work".into(),
+        "Claude and GPT: weekly window 20% left".into(),
+    )];
+    let mut rt = Runtime::with_text(
+        s,
+        |s, cx| view_at(s, &Palette::new(cx.system_dark()), chrono::DateTime::parse_from_rfc3339("2026-09-27T23:10:00Z").unwrap().into()),
+        (276.0, 900.0),
+        Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+    );
+    for _ in 0..32 { rt.frame(0.05); }
+    let els = rt.elements();
+    let card = keyed(&els, "usage-limit-claude:work");
+    let inner_right = card.rect[0] + card.rect[2] - 16.0;
+    let account_label = words(&els, "Claude Code · Work engineering workspace account");
+    assert!(account_label.rect[0] + account_label.rect[2] <= inner_right + 0.5, "account label stays inside card: {account_label:?} in {card:?}");
+    assert!(account_label.rect[3] > type_::BODY.line_height * 1.5, "account label wraps onto multiple lines: {account_label:?}");
+    let window_label = words(&els, "Claude and GPT: weekly window");
+    let figure = words(&els, "20% left");
+    assert!(window_label.rect[0] + window_label.rect[2] <= figure.rect[0] + 0.5, "window name yields before figure: {window_label:?} vs {figure:?}");
+    assert!(window_label.rect[3] > type_::BODY.line_height * 1.5, "window name wraps onto multiple lines: {window_label:?}");
+    assert!(figure.rect[0] + figure.rect[2] <= inner_right + 0.5, "percent figure stays inside card: {figure:?} in {card:?}");
+}
+
+/// A window's long name wraps in its card, and what is left stays inside the card's edge.
+#[test]
+fn a_long_window_name_wraps_beside_what_is_left() {
+    let mut rt = Runtime::with_text(State::default(), |_: &State, _| {
+        let l = crate::look::controls::Look::new(true);
+        let long = "weekly window shared by every model on this account".to_owned();
+        col().w_full().h_full().child(col().key("narrow").w(200.0).child(plan_meter(&l, "acc", UsageWindow { name: long, percent: 20, remaining: None, resets: None, expired: false })))
+    }, (400.0, 300.0), Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let card = keyed(&els, "narrow").rect;
+    let name = els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Weekly window"))).expect("the name").rect;
+    let left = words(&els, &format!("80{USAGE_PERCENT_LEFT}")).rect;
+    assert!(name[3] > 24.0, "the name takes more than one line: {name:?}");
+    assert!(name[0] + name[2] <= left[0] + 0.5 && left[0] + left[2] <= card[0] + card[2] + 0.5, "{name:?} {left:?} in {card:?}");
+}

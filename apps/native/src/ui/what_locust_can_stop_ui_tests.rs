@@ -384,3 +384,16 @@ fn render_job156_what_locust_can_stop() {
     if let Some(script) = &script { args.extend(["--script", script]); }
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
 }
+
+#[test]
+fn job231_d_stop_reach_uses_the_late_twelve_point_tag() {
+    for dark in [true,false] {
+        let rt=page_appearance(dark);
+        let words=item(&rt,"stops-codex-reach");
+        let style=words.text_style.unwrap();
+        assert_eq!(style.size,12.0);
+        assert_eq!(style.weight,500.0);
+        let dot=item(&rt,"stops/codex/dot");
+        assert!((words.target[0]-dot.target[0]-12.0).abs()<0.25);
+    }
+}

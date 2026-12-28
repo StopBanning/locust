@@ -194,7 +194,7 @@ impl<S: 'static> Host<S> {
             let hz = l.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |hz| hz as f64 / 1000.0);
             #[cfg(target_os = "macos")]
             let hz = l.native.pacing.as_ref().map_or(hz, |pacing| pacing.refresh_hz());
-            let mut trace = crate::tooling::Trace::open_clock(path, self.rt.viewport, hz, l.window.scale_factor() as f32, "wall");
+            let mut trace = crate::tooling::Trace::open_clock(path, self.rt.window_viewport(), hz, l.window.scale_factor() as f32, "wall");
             trace.all = self.args.trace_all;
             #[cfg(target_os = "macos")]
             if let Some(log) = self.present_log.clone() && l.native.present.is_some() { trace.record_presents(log, now); }
@@ -285,7 +285,7 @@ impl<S: 'static> Host<S> {
         let encoded = self.frame_reports.stamp();
         l.window.pre_present_notify();
         #[cfg(target_os = "macos")]
-        l.native.materials.present(&rt.materials, rt.env.scale, || gpu.queue.present(frame));
+        l.native.materials.present(&rt.materials, rt.device_scale(), || gpu.queue.present(frame));
         #[cfg(not(target_os = "macos"))]
         gpu.queue.present(frame);
         crate::render::gpu_events::presented();

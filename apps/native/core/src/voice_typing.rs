@@ -1,6 +1,6 @@
 //! Voice typing's profile state and consent-checked transcription boundary.
 
-use crate::{invariants::lock, own_models::SecretBox, store::Store};
+use crate::{invariants::gate, own_models::SecretBox, store::Store};
 use serde_json::{Value, json};
 use std::sync::{
     Mutex,
@@ -134,7 +134,7 @@ impl<'a> VoiceSettings<'a> {
             })
             .transpose()?;
 
-        let _write = lock(&SETTINGS_WRITES);
+        let _write = gate(&SETTINGS_WRITES);
         guard()?;
         let mut stored = self.read();
         let previous = stored.sealed.clone();
@@ -168,7 +168,7 @@ impl<'a> VoiceSettings<'a> {
     }
 
     pub fn consent(&self) -> Result<Settings, String> {
-        let _write = lock(&SETTINGS_WRITES);
+        let _write = gate(&SETTINGS_WRITES);
         let mut stored = self.read();
         let settings = stored.public(self.platform);
         if settings.mode != Mode::OpenAi || !settings.has_key {
@@ -206,7 +206,7 @@ impl<'a> VoiceSettings<'a> {
     }
 
     pub(crate) fn ready_selected(&self, mode: Option<Mode>) -> bool {
-        let _read = lock(&SETTINGS_WRITES);
+        let _read = gate(&SETTINGS_WRITES);
         let stored = self.read();
         let settings = stored.public(self.platform);
         settings.mode == Mode::OpenAi
@@ -264,7 +264,7 @@ impl<'a> VoiceSettings<'a> {
             return Err(local_only(self.platform));
         }
         let key = {
-            let _read = lock(&SETTINGS_WRITES);
+            let _read = gate(&SETTINGS_WRITES);
             // Window save marks the old capture before it queues a write. A
             // cancelled capture that had not yet snapshotted its settings
             // must not read the replacement key, even if the mode is unchanged.

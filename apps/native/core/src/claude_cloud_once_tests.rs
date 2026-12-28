@@ -82,3 +82,49 @@ fn overlapping_reads_share_one_teleport_and_the_session_lock_is_released_afterwa
     cloud(&root.0, &reads, calls.clone(), None).check("cc_abcdef");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn job224_b_held_claude_read_never_joins_a_different_store_or_changed_session() {
+    use super::ClaudeCloudReading;
+    static SEQ:AtomicU64=AtomicU64::new(0);
+    let root=Root(std::env::temp_dir().join(format!("locust-maker-owner-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed))));
+    let other=root.0.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let folder=root.0.canonicalize().unwrap();
+    let sessions=|prompt:&str|serde_json::json!({"sessions":[{"id":"cc_abcdef","folder":folder,"prompt":prompt,
+        "startedAt":"2026-01-01T00:00:00Z","sessionId":"session_0123456789"}]});
+    for changed in [false,true] {
+        std::fs::write(root.0.join("sessions.json"),sessions("First").to_string()).unwrap();
+        std::fs::write(other.join("sessions.json"),sessions("First").to_string()).unwrap();
+        let reads=Arc::new(CloudReads::default());let calls=Arc::new(AtomicUsize::new(0));
+        let (release,wait)=mpsc::channel();
+        let first=std::thread::spawn({
+            let (root,reads,calls)=(root.0.clone(),reads.clone(),calls.clone());
+            move||cloud(&root,&reads,calls,Some(Arc::new(Mutex::new(wait)))).check("cc_abcdef")
+        });
+        until(||calls.load(Ordering::SeqCst)==1);
+        let second_path=if changed{
+            std::fs::write(root.0.join("sessions.json"),sessions("Second").to_string()).unwrap();root.0.clone()
+        }else{other.clone()};
+        let(tx,rx)=mpsc::channel();
+        let second=std::thread::spawn({
+            let (reads,calls,folder)=(reads.clone(),calls.clone(),folder.clone());
+            move||{let answer=cloud(&second_path,&reads,calls,None).desk_check(&folder,"cc_abcdef");tx.send(answer).unwrap();}
+        });
+        let mut answer=None;
+        // Wait for either the real refusal or a broken guard's actual join.
+        // In both cases release the first terminal before doing assertions.
+        let deadline=Instant::now()+Duration::from_secs(30);
+        loop{
+            if let Ok(landed)=rx.try_recv(){answer=Some(landed);break;}
+            if waiting_on(&reads,"cc_abcdef")==1{break;}
+            assert!(Instant::now()<deadline,"second maker check neither answered nor joined");
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();let _=first.join().unwrap();
+        let answer=answer.unwrap_or_else(||rx.recv_timeout(Duration::from_secs(30)).unwrap());
+        second.join().unwrap();
+        assert!(matches!(answer,Ok(ClaudeCloudReading::Err{message}) if message=="That cloud session changed while it was being read."));
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+    }
+}

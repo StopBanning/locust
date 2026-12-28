@@ -340,3 +340,15 @@ fn a_settings_folder_pick_goes_through_the_one_folder_switch() {
     assert!(!rt.state.mode_menu, "the old composer's mode menu stayed open after the switch");
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings), "the switch left Settings");
 }
+
+#[test]
+fn job231_d_check_input_has_eleven_points_of_horizontal_padding() {
+    let (_t,mut rt)=as_project(Some(OPEN.into()));
+    let rect=item(&rt,"settings-check-command").rect;
+    press_at(&mut rt,(rect[0]+2.0,rect[1]+rect[3]/2.0));
+    rt.key(rune::Key::Home.into());
+    rt.frame(0.032);
+    let field=item(&rt,"settings-check-command");
+    let caret=field.caret.expect("the actual field took focus");
+    assert!((caret[0]-field.rect[0]-11.0).abs()<0.6,"field {:?}, caret {caret:?}",field.rect);
+}

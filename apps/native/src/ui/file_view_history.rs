@@ -55,6 +55,7 @@ pub(crate) fn opened(s: &mut State, folder: Option<&Path>) {
         Scope::current(s, &target.path, folder?.to_str()?)
     });
     s.file_view_history = History { scope, ..Default::default() };
+    s.diff_folds.forget(TURN_DIFFS);
     refresh(s);
 }
 
@@ -79,8 +80,12 @@ fn rebuild(s: &mut State) {
     });
 }
 
+/// Whose diffs these are. FileViewer.tsx keys its diff by the version: its folds start closed each time it is shown.
+const TURN_DIFFS: &str = "file-history-turn-";
+
 fn choose(s: &mut State, held: &Scope, index: Option<usize>) {
     if s.file_view_history.current(s) != Some(held) { return; }
+    s.diff_folds.forget(TURN_DIFFS);
     let h = &mut s.file_view_history;
     if index.is_some() { h.as_change = false; }
     h.showing = index.filter(|i| *i < h.turns.len()).filter(|_| index != h.showing);
@@ -89,6 +94,7 @@ fn choose(s: &mut State, held: &Scope, index: Option<usize>) {
 
 fn flags(s: &mut State, held: &Scope, change: Option<bool>, lines: Option<bool>) {
     if s.file_view_history.current(s) != Some(held) { return; }
+    s.diff_folds.forget(TURN_DIFFS);
     if let Some(change) = change { s.file_view_history.as_change = change; }
     if let Some(lines) = lines { s.file_view_history.as_lines = lines; }
 }
@@ -215,7 +221,7 @@ pub(super) fn selected(s: &State, p: &Palette) -> Option<El> {
             move |s| flags(s, &held, None, Some(false)))));
     }
     Some(scroll.child(crate::diff_view::diff_view(s,
-        crate::diff_view::Place::of(&format!("file-history-turn-{idx}"), &version.file),
+        crate::diff_view::Place::of(&format!("{TURN_DIFFS}{idx}"), &version.file),
         &version.file, version.truncated, version.reported, (None, false), None, p)))
 }
 

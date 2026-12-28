@@ -67,3 +67,19 @@ fn electrons_file_reads_here() {
     q.hold_all("c1", "y").unwrap();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_queued_message_still_saves_after_a_panic_under_writing_gate() {
+    let (q, root) = queue("panic-gate");
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = q.change::<()>(|_| panic!("boom under writing gate"));
+        }))
+        .is_err()
+    );
+    assert_eq!(q.add("c1", "After panic", "m1", "t").unwrap(), (1, true));
+    let rows = q.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "After panic");
+    let _ = std::fs::remove_dir_all(root);
+}

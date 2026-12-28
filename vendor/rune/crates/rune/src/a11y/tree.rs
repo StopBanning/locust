@@ -6,7 +6,7 @@
 //!
 //! Bounds are the elements' drawn boxes in points under a root that scales them to physical
 //! pixels. A scroll viewport carries its offset as its own transform, so scrolling changes one
-//! node, not every row under it.
+//! node, not every row under it, except when the macOS adapter needs clipped hit bounds.
 
 use accesskit::{Affine, Node as AkNode, NodeId as AkId, Rect as AkRect, Role, TreeId, TreeInfo, TreeUpdate};
 
@@ -53,6 +53,7 @@ pub(crate) struct A11yTree {
     stamp: Option<Stamp>,
     /// The next update must hold the whole tree (activation, or the adapter asked again).
     full: bool,
+    clip_bounds: bool,
     /// The root's name when the runtime has no window title (an overlay's name).
     pub(crate) name: String,
     /// What the last update changed, beyond what AccessKit announces itself.
@@ -86,6 +87,8 @@ pub(super) struct Walk {
     pub(super) shift: [f32; 2],
     /// Inside a scroll viewport, so it can be scrolled into view.
     pub(super) scrolled: bool,
+    pub(super) clip_bounds: bool,
+    pub(super) clip: Option<[f32; 4]>,
 }
 
 /// A node the walk found: the element it is (`None` for the root), where it is, and its
@@ -132,11 +135,27 @@ pub(super) fn rect(r: [f32; 4], shift: [f32; 2]) -> AkRect {
     AkRect { x0: x, y0: y, x1: x + round(r[2].max(0.0)), y1: y + round(r[3].max(0.0)) }
 }
 
+impl Walk {
+    /// Intersect in the same shifted content space as the reported bounds.
+    pub(super) fn clipped(&self, bounds: AkRect, shift: [f32; 2]) -> AkRect {
+        self.clip.map_or(bounds, |[x0, y0, x1, y1]| bounds.intersect(AkRect {
+            x0: round(x0 + shift[0]), y0: round(y0 + shift[1]),
+            x1: round(x1 + shift[0]), y1: round(y1 + shift[1]),
+        }))
+    }
+}
+
 impl<S: 'static> Runtime<S> {
     /// An assistive client asked for this surface's tree: the next update holds all of it.
+    #[cfg(test)]
     pub(crate) fn a11y_activate(&mut self, name: &str) {
+        self.a11y_activate_with_clipping(name, false);
+    }
+
+    pub(crate) fn a11y_activate_with_clipping(&mut self, name: &str, clip_bounds: bool) {
         let tree = self.a11y.get_or_insert_with(Default::default);
         tree.full = true;
+        tree.clip_bounds = clip_bounds;
         tree.stamp = None;
         name.clone_into(&mut tree.name);
     }
@@ -159,7 +178,7 @@ impl<S: 'static> Runtime<S> {
         // the viewports' offsets change. Sticky elements move against the content; they don't.
         let scrolled_only = !tree.full && !self.has_sticky
             && tree.stamp.as_ref().is_some_and(|s| Stamp { scrolls: stamp.scrolls, ..s.clone() } == stamp);
-        if scrolled_only { return self.a11y_scrolled(stamp); }
+        if scrolled_only && !tree.clip_bounds { return self.a11y_scrolled(stamp); }
         let found = self.a11y_walk();
         let tree = self.a11y.as_ref()?;
         let full = tree.full;
@@ -319,10 +338,15 @@ impl<S: 'static> Runtime<S> {
                 }
             }
         }
+        let clip_bounds = self.a11y.as_ref().is_some_and(|tree| tree.clip_bounds);
         for i in 0..n_nodes {
             let n = &self.nodes[i];
             let up = n.parent.map(|p| walk[p]).unwrap_or_default();
-            let mut w = Walk { slot: up.slot, gone: up.gone, shift: up.shift, scrolled: up.scrolled };
+            let mut w = Walk { clip_bounds, ..up };
+            if clip_bounds {
+                let clip = self.screen_clip_of_parent(n.parent);
+                w.clip = (clip != crate::render::NO_CLIP).then(|| clip.map(|v| v / self.env.scale));
+            }
             if let Some(p) = n.parent && let Some(st) = self.scrolls.get(&self.nodes[p].id) {
                 let [x, y] = self.content_to_window(p, st.drawn);
                 w.shift = [w.shift[0] + x, w.shift[1] + y];
@@ -399,6 +423,11 @@ impl<S: 'static> Runtime<S> {
             // Its text's lines and links come first, then its element children.
             let mut text = vec![(s.id, node)];
             self.a11y_text_nodes(i, &s.walk, &mut text);
+            for (_, child) in text.iter_mut().skip(1).filter(|(_, child)| child.role() != Role::TextRun) {
+                if let Some(bounds) = child.bounds() {
+                    child.set_bounds(s.walk.clipped(bounds, s.walk.shift));
+                }
+            }
             let mut text = text.into_iter();
             let (id, mut node) = text.next().unwrap_or((s.id, AkNode::new(s.role)));
             let mut kids = node.children().to_vec();

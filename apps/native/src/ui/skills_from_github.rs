@@ -7,6 +7,7 @@
 //! GitHub's own two hosts) decides each hop on the real network as it does against the tests' fake.
 
 use super::*;
+use crate::look::controls::Look;
 use locust_core::chat_http::HttpClient;
 use locust_core::skill_library::{
     InstallRequest, KeptSource, POPULAR_SKILLS, POPULAR_SKILLS_AS_OF, Pack, Preview, PreviewSkill, SkillLibrary, TRENDING_SKILLS, TRENDING_SKILLS_AS_OF, files_that_run, preview_picks, runs_text,
@@ -18,10 +19,15 @@ use std::sync::Arc;
 pub(super) const HEADING: &str = "Skills from GitHub";
 pub(super) const LOOKING: &str = "Looking…";
 // Electron shared/skill-runtimes.ts uses the plural sentence here, not the singular "or" reading.
-const SKILL_RUNTIME_NAMES: &str = "Claude Code, Codex, OpenCode, Copilot, Antigravity and Cursor";
+pub(super) const SKILL_RUNTIME_NAMES: &str = "Claude Code, Codex, OpenCode, Copilot, Antigravity and Cursor";
 
 pub(super) struct Shelf {
     pub kept: Vec<KeptSource>,
+    /// The shown list's own profile, and its one outstanding read.
+    list_root: Option<std::path::PathBuf>,
+    listing: Option<Listing>,
+    reload_after_action: bool,
+    action_root: Option<std::path::PathBuf>,
     pub preview: Option<Preview>,
     pub picked: Vec<String>,
     /// "Looking…" or "keeping" while a request is out.
@@ -50,7 +56,8 @@ fn repo_edit(text: &str) -> TextEdit {
 impl Default for Shelf {
     fn default() -> Self {
         Self {
-            kept: Vec::new(), preview: None, picked: Vec::new(), busy: None, said: None, arming: None, over_link: None,
+            kept: Vec::new(), list_root: None, listing: None, reload_after_action: false, action_root: None,
+            preview: None, picked: Vec::new(), busy: None, said: None, arming: None, over_link: None,
             link: repo_edit(""),
             #[cfg(test)]
             opened: Vec::new(),
@@ -67,6 +74,7 @@ impl Default for Shelf {
 pub(super) enum Answer {
     Looked(Result<Preview, String>, bool),
     Kept(Result<Vec<KeptSource>, String>, usize, String),
+    Removed(Result<Vec<KeptSource>, String>, String),
 }
 
 /// The client the shelf asks GitHub with, on every platform: one that never follows a redirect itself.
@@ -90,13 +98,68 @@ fn library(s: &State) -> Option<SkillLibrary> {
     Some(SkillLibrary::for_store(data, Box::new(Shared(client))))
 }
 
-/// What is kept, read from the profile when Settings opens: no request.
+struct Listing {
+    root: std::path::PathBuf,
+    job: Latest<Result<Vec<KeptSource>, String>>,
+}
+
+#[cfg(test)]
+type HeldSkills = Arc<dyn Fn() + Send + Sync>;
+#[cfg(test)]
+thread_local! {
+    static TEST_SKILLS_LIST: std::cell::RefCell<Option<HeldSkills>> = const { std::cell::RefCell::new(None) };
+    static TEST_SKILLS_REMOVE: std::cell::RefCell<Option<HeldSkills>> = const { std::cell::RefCell::new(None) };
+}
+
+/// SkillsFromGitHub.tsx:65–70: a mounted shelf asks once, keeps the previous
+/// successful sources while the host answers, and says nothing on a failed read.
 pub(super) fn reload(s: &mut State) {
-    s.skills_from_github.arming = None;
-    s.skills_from_github.over_link = None;
-    if let Some(data) = s.data.as_ref() {
-        s.skills_from_github.kept = SkillLibrary::for_store(data, Box::new(Shared(Arc::new(Offline)))).list();
+    let shelf = &mut s.skills_from_github;
+    shelf.arming = None;
+    shelf.over_link = None;
+    let Some(data) = s.data.clone() else { shelf.listing = None; return };
+    let root = data.root().to_path_buf();
+    if shelf.list_root.as_ref().is_some_and(|old| old != &root) {
+        shelf.kept.clear();
+        shelf.list_root = None;
     }
+    if shelf.busy.is_some() {
+        shelf.reload_after_action = true;
+        return;
+    }
+    if shelf.listing.as_ref().is_some_and(|read| read.root == root) { return; }
+    let job = s.waiting.sibling().own_workers();
+    #[cfg(test)]
+    let hold = TEST_SKILLS_LIST.with(|slot| slot.borrow().clone());
+    job.request(data, move |store| {
+        let answer = SkillLibrary::for_store(&store, Box::new(Shared(Arc::new(Offline)))).list_checked();
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(); }
+        answer
+    });
+    shelf.listing = Some(Listing { root, job });
+}
+
+fn poll_list(s: &mut State) -> bool {
+    let shelf = &mut s.skills_from_github;
+    let Some(listing) = shelf.listing.as_ref() else { return false };
+    if listing.job.is_pending() { return false; }
+    let listing = shelf.listing.take().unwrap();
+    if s.data.as_ref().is_none_or(|store| store.root() != listing.root) { return false; }
+    // The last known list stays drawn on an unavailable record.
+    let Some(Ok(kept)) = listing.job.take() else { return false };
+    shelf.kept = kept;
+    shelf.list_root = Some(listing.root);
+    true
+}
+
+/// The mutation itself reads the current record. A list that was read before
+/// it began cannot undo the returned full list after the write has landed.
+fn begin_shelf_action(s: &mut State) {
+    let shelf = &mut s.skills_from_github;
+    shelf.reload_after_action |= shelf.listing.take().is_some();
+    shelf.action_root = s.data.as_ref().map(|store| store.root().to_path_buf());
+    s.skills_job = s.waiting.sibling().own_workers();
 }
 
 struct Offline;
@@ -120,6 +183,7 @@ pub(super) fn look(s: &mut State, target: &str, all: bool) {
     shelf.said = None;
     shelf.preview = None;
     let target = target.trim().to_owned();
+    begin_shelf_action(s);
     s.skills_job.request((), move |()| Answer::Looked(lib.preview(&target), all));
 }
 
@@ -134,6 +198,7 @@ fn keep(s: &mut State, seen: &InstallRequest) {
     let (count, source) = (chosen.len(), preview.source.clone());
     s.skills_from_github.busy = Some("keeping");
     s.skills_from_github.said = None;
+    begin_shelf_action(s);
     s.skills_job.request((), move |()| Answer::Kept(lib.install(&request), count, source));
 }
 
@@ -144,7 +209,6 @@ fn press_remove(s: &mut State, kept: &KeptSource, tx: &Tx) {
     if s.skills_from_github.busy.is_some() || !s.skills_from_github.kept.contains(kept) {
         return;
     }
-    let source = kept.source.as_str();
     #[cfg(test)]
     let override_clock = s.skills_from_github.remove_clock;
     #[cfg(not(test))]
@@ -154,7 +218,7 @@ fn press_remove(s: &mut State, kept: &KeptSource, tx: &Tx) {
     match &s.skills_from_github.arming {
         Some((armed, since)) if armed == kept => {
             if now.saturating_duration_since(*since) >= REMOVE_SETTLE {
-                remove(s, source);
+                remove(s, kept);
             }
         }
         _ => s.skills_from_github.arming = Some((kept.clone(), now)),
@@ -170,42 +234,74 @@ fn disarm_remove(s: &mut State, source: &str) -> bool {
     }
 }
 
-fn remove(s: &mut State, source: &str) {
+fn remove(s: &mut State, expected: &KeptSource) {
     let Some(data) = s.data.as_ref() else { return };
     let lib = SkillLibrary::for_store(data, Box::new(Shared(Arc::new(Offline))));
-    let shelf = &mut s.skills_from_github;
-    shelf.arming = None;
-    match lib.remove(source) {
-        Ok(kept) => {
-            shelf.kept = kept;
-            if shelf.preview.as_ref().is_some_and(|p| p.source == source) {
-                shelf.preview = None;
-            }
-            shelf.said = Some((format!("Removed the skills kept from {source}. Runs that start now do not get them."), true));
-        }
-        Err(why) => shelf.said = Some((why, false)),
-    }
+    s.skills_from_github.arming = None;
+    s.skills_from_github.busy = Some("removing");
+    begin_shelf_action(s);
+    #[cfg(test)]
+    let hold = TEST_SKILLS_REMOVE.with(|slot| slot.borrow().clone());
+    s.skills_job.request(expected.clone(), move |expected| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(hold) = hold { hold(); }
+            lib.remove_kept(&expected)
+        })).unwrap_or_else(|_| Err("Nothing was removed. Try again.".into()));
+        Answer::Removed(answer, expected.source)
+    });
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let Some(answer) = s.skills_job.take() else { return false };
+    let changed = poll_list(s);
+    let Some(answer) = s.skills_job.take() else { return changed };
     let shelf = &mut s.skills_from_github;
     shelf.busy = None;
-    match answer {
-        Answer::Looked(Ok(preview), all) => {
-            shelf.picked = preview_picks(&preview, all);
-            shelf.preview = Some(preview);
-        }
-        Answer::Looked(Err(why), _) | Answer::Kept(Err(why), _, _) => shelf.said = Some((why, false)),
-        Answer::Kept(Ok(kept), count, source) => {
-            shelf.kept = kept;
-            shelf.preview = None;
-            shelf.link = repo_edit("");
-            let them = if count == 1 { "it" } else { "them" };
-            shelf.said = Some((format!("Kept {} from {source}. {} teammates get {them} from their next run.", plural(count, "skill"), SKILL_RUNTIME_NAMES), true));
+    let root = shelf.action_root.take();
+    let current = root.as_deref() == s.data.as_ref().map(|store| store.root());
+    let mut listed = false;
+    if current {
+        match answer {
+            Answer::Looked(Ok(preview), all) => {
+                shelf.picked = preview_picks(&preview, all);
+                shelf.preview = Some(preview);
+            }
+            Answer::Looked(Err(why), _) | Answer::Kept(Err(why), _, _) | Answer::Removed(Err(why), _) =>
+                shelf.said = Some((why, false)),
+            Answer::Kept(Ok(kept), count, source) => {
+                shelf.kept = kept;
+                shelf.list_root = root;
+                listed = true;
+                shelf.preview = None;
+                shelf.link = repo_edit("");
+                let them = if count == 1 { "it" } else { "them" };
+                shelf.said = Some((format!("Kept {} from {source}. {} teammates get {them} from their next run.", plural(count, "skill"), SKILL_RUNTIME_NAMES), true));
+            }
+            Answer::Removed(Ok(kept), source) => {
+                shelf.kept = kept;
+                shelf.list_root = root;
+                listed = true;
+                if shelf.preview.as_ref().is_some_and(|p| p.source == source) {
+                    shelf.preview = None;
+                }
+                shelf.said = Some((format!("Removed the skills kept from {source}. Runs that start now do not get them."), true));
+            }
         }
     }
+    if std::mem::take(&mut shelf.reload_after_action) && !listed {
+        reload(s);
+    }
     true
+}
+
+#[cfg(test)]
+fn wait_for_skill_list_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.skills_from_github.listing.is_some() {
+        poll_list(s);
+        assert!(std::time::Instant::now() < deadline, "skills list never answered");
+        std::thread::yield_now();
+    }
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -281,31 +377,22 @@ const fn reading(style: TextStyle) -> TextStyle {
 }
 
 fn button(label: &str, key: String, primary: bool, disabled: bool, p: &Palette) -> El {
-    let tokens = crate::look::controls::Look::of(p).t;
-    let (h, px, radius, font, ink, fill, edge, hover, opacity) = if primary {
-        (32.0, tokens.px("space-6"), tokens.px("radius-button"), reading(type_::REPLY_HEADING_2),
-            tokens.color("primary-fg"), tokens.color("primary-bg"), Color::TRANSPARENT,
-            tokens.color("primary-bg-hover"), 0.38)
+    use crate::look::controls::{Look, Tone, button, primary_button};
+    let l = Look::of(p);
+    let control = if primary {
+        primary_button(&l, label, disabled).opacity(if disabled { 0.38 } else { 1.0 })
     } else {
-        (30.0, tokens.px("space-5"), tokens.px("radius-control"), type_::BODY,
-            p.secondary, tokens.color("bg-control"), tokens.color("border-control"), tokens.color("hover-surface"), 0.5)
+        button(&l, label, Tone::Neutral, disabled).border_layout()
     };
-    let b = text(label.to_owned()).font(font).h(h).px(px).radius(radius).key(key)
-        .role("button").color(ink).fill(fill).border(1.0, edge);
-    if disabled {
-        b.disabled(true).opacity(opacity)
-    } else if primary {
-        b.hover(hover)
-    } else {
-        b.hover(hover).hover_border(tokens.color("hover-border"))
-    }
+    control.key(key)
 }
 
 fn link_words(label: String, key: String, over: Option<&str>, p: &Palette) -> El {
     let hot = over == Some(&key);
     let mark = hot.then(|| rune::Span::new(0, label.len()).underline(p.text));
     text(label).font(type_::LABEL).color(if hot { p.text } else { p.secondary })
-        .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button")
+        .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button").focusable(true)
+        .focus_ring(2.0, 2.0, Look::of(p).c("focus-ring"))
         .on_hover_change(move |s: &mut State, inside, _| {
             let over = &mut s.skills_from_github.over_link;
             if inside {
@@ -335,11 +422,14 @@ fn tile(pack: &'static Pack, meta: String, busy: bool, over: Option<&str>, p: &P
     if busy {
         look = look.disabled(true).layer_opacity(0.6);
     } else {
-        look = look.on_press(move |s: &mut State| look_at(s, pack.source));
+        let press = move |s: &mut State, _: &mut Tx| look_at(s, pack.source);
+        look = look.focusable(true).focus_ring(2.0, 2.0, Look::of(p).c("focus-ring"))
+            .on_press_tx(press).on_key(crate::sidebar::enter_on_conversation_button(press));
     }
+    let repository = move |s: &mut State, _: &mut Tx| open(s, format!("https://github.com/{}", pack.source));
     row().w_full().py(10.0).center_y().gap(20.0).child(look).child(
         link_words(format!("Repository: {}", pack.source), format!("skills-repo-{}", pack.source), over, p)
-            .on_press(move |s: &mut State| open(s, format!("https://github.com/{}", pack.source))),
+            .on_press_tx(repository).on_key(crate::sidebar::enter_on_conversation_button(repository)),
     )
 }
 
@@ -360,6 +450,9 @@ fn look_at_link(s: &mut State) {
 
 /// SkillsFromGitHub.tsx `lc-skilllib__look`: the box, then Look (Looking… while a look is out).
 fn look_box(shelf: &Shelf, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let face = l.ty.control.mono().lh(l.ty.control.size * type_::LEADING);
+    let line_inset = (34.0 - face.line_px()) * 0.5 - 1.0;
     let ready = !shelf.link.text.trim().is_empty() && shelf.busy.is_none();
     let mut go = button(if shelf.busy == Some(LOOKING) { LOOKING } else { "Look" }, "skills-look".into(), false, !ready, p);
     if ready {
@@ -371,18 +464,20 @@ fn look_box(shelf: &Shelf, p: &Palette) -> El {
         .center_y()
         .key("skills-look-box")
         .child(
-            text_input(&shelf.link, type_::COMPOSER_CHIP.mono())
+            text_input(&shelf.link, face)
                 .key("skills-link")
                 .single_line()
                 .label("A GitHub repository with skills")
                 .placeholder("owner/repo, or its github.com link", p.muted)
-                .grow(1.0)
+                .grow(1.0).shrink().min_w(0.0)
                 .h(34.0)
-                .px(11.0)
+                .px(11.0).py(line_inset)
+                .spellcheck(false)
                 .radius(crate::look::shape::SKILLS_FROM_GITHUB_LOOK_BOX_SURFACE)
-                .border(1.0, card_rule(p))
-                .fill(p.raised)
-                .color(p.text)
+                .border(1.0, l.c(if shelf.link.focused { "focus-edge" } else { "border-card" }))
+                .border_layout().focus_ring(3.0, 0.0, l.c("focus-glow"))
+                .fill(l.c("bg-raised"))
+                .color(l.c("text-primary"))
                 .on_edit(|s: &mut State| &mut s.skills_from_github.link)
                 .on_submit(|s: &mut State, _: &mut Tx| look_at_link(s)),
         )
@@ -399,9 +494,10 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
         text(skill.name.clone()).font(reading(type_::REPLY_HEADING_2)).color(if held { p.muted } else { p.text }).wrap(),
     );
     if let Some(at) = &skill.kept_at {
-        name = name.child(text(if at == sha { "kept".to_owned() } else { format!("kept at {}", short(at)) })
-            .font(reading(type_::REPLY_CODE_BADGE))
-            .px(6.0).py(1.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_SURFACE).border(1.0, card_rule(p)).color(p.muted));
+        // SkillsFromGitHub.tsx:296 uses the late .lc-tag, not a mono code badge.
+        let l = crate::look::controls::Look::of(p);
+        let words = if at == sha { "Kept".to_owned() } else { format!("Kept at {}", short(at)) };
+        name = name.child(crate::look::controls::status_tag(&words, l.c("text-muted"), format!("skill-kept-dot-{}", skill.name), format!("skill-kept-text-{}", skill.name)));
     }
     let mut c = col().gap(2.0).grow(1.0).shrink().child(name);
     if let Some(d) = &skill.description {
@@ -417,12 +513,13 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     if let Some(why) = &skill.held {
         c = c.child(text(why.clone()).font(type_::BODY).color(p.secondary).wrap());
     }
-    let mut r = row().gap(6.0).w_full().py(6.0).key(format!("skills-skill-{}", skill.name))
+    let mut r = row().gap(6.0).w_full().py(6.0).items_start().key(format!("skills-skill-{}", skill.name))
         .role("checkbox").disabled(held).checked(!held && picked).label(skill.name.clone())
         .child(check.mt(3.0).opacity(if held { 0.5 } else { 1.0 })).child(c);
     if !held {
         let name = skill.name.clone();
-        r = r.on_press(move |s: &mut State| {
+        let l = crate::look::controls::Look::of(p);
+        r = r.focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).on_press(move |s: &mut State| {
             let picked = &mut s.skills_from_github.picked;
             if let Some(at) = picked.iter().position(|n| *n == name) {
                 picked.remove(at);
@@ -486,19 +583,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let shelf = &s.skills_from_github;
     let busy = shelf.busy.is_some();
     let popular = shelves(shelf, p);
-    // .lc-settings__lede is 58ch. Shipped Figtree 400 has a 641/1000-em zero advance.
-    let intro = col().w_full().gap(4.0)
-        .child(text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(text(format!("Keep skills from a public repository. {} teammates get them on every run, in every mode.",
-            SKILL_RUNTIME_NAMES)).font(type_::LABEL.lh(17.04))
-            .color(p.secondary).max_w(58.0 * 12.0 * 641.0 / 1000.0).wrap().key("skills-lede"));
     let mut body = col()
         .w_full()
         .gap(8.0)
-        .padding(10.0)
         .key("skills-from-github")
-        .child(intro)
-        .child(popular.mt(2.0));
+        .child(popular);
     let mut sources = col().mt(4.0);
     for (i, kept) in shelf.kept.iter().enumerate() {
         let source = &kept.source;
@@ -534,7 +623,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .w_full()
                 .gap(6.0)
                 .center_y()
-                .py(11.0)
+                .min_h(44.0).py(11.0)
                 .key(format!("skills-kept-{}", kept.source))
                 .child(
                     col()
@@ -563,14 +652,15 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let picked = chosen(shelf);
         let runs = keepable.iter().filter(|k| picked.contains(&k.name) && k.files.iter().any(|f| f.runs)).count();
         let at = if preview.reference == preview.sha { short(&preview.sha).to_owned() } else { format!("{} @ {}", preview.reference, short(&preview.sha)) };
-        let mut header = row().gap(6.0).center_y().wrap()
+        let mut header = row().key("skills-preview-head").gaps(4.0, 6.0).items_baseline().flex_wrap()
             .child(text(preview.source.clone()).font(reading(type_::REPLY_HEADING_2)).color(p.text))
             .child(text(format!("{at} · {}", plural(preview.skills.len(), "skill"))).font(reading(type_::SIDEBAR_MONO_CAPTION)).color(p.muted));
         if keepable.len() > 1 {
+            let pick = |s: &mut State, _: &mut Tx| pick_all(s);
             header = header.child(el().grow(1.0)).child(link_words(
                 if picked.len() == keepable.len() { "Pick none".into() } else { "Pick all".into() },
                 "skills-pick-all".into(), shelf.over_link.as_deref(), p,
-            ).on_press(pick_all));
+            ).on_press_tx(pick).on_key(crate::sidebar::enter_on_conversation_button(pick)));
         }
         let mut list = col()
             .w_full()
@@ -578,7 +668,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .px(12.0).py(8.0)
             .radius(crate::look::shape::SKILLS_FROM_GITHUB_SECTION_LIST)
             .fill(p.raised)
-            .border(1.0, card_rule(p))
+            .border(1.0, card_rule(p)).border_layout()
             .key("skills-preview")
             .label(format!("Skills in {}", preview.source))
             .child(header);
@@ -600,10 +690,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             skill_rows = skill_rows.child(skill_row(skill, &preview.sha, picked.contains(&skill.name), p));
         }
         list = list.child(skill_rows);
-        let mut actions = row().gap(6.0).center_y().justify_end().wrap();
+        let mut actions = row().gap(6.0).center_y().justify_end().flex_wrap();
         if runs > 0 {
             let who = if runs == 1 { "One of these carries".to_owned() } else { format!("{runs} of these carry") };
-            actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(type_::BODY).color(amber_text(p)).wrap().shrink());
+            actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(type_::BODY).color(amber_text(p)).wrap().grow(1.0).flex_basis(260.0).shrink());
         }
         actions = actions.child(button("Cancel", "skills-cancel".into(), false, false, p).on_press(|s: &mut State| s.skills_from_github.preview = None));
         let keep_label = if shelf.busy == Some("keeping") {

@@ -227,6 +227,19 @@ fn a_teammates_own_folder_from_the_other_computer_is_looked_for_too() {
     assert_eq!(found[0].candidate, Some(path_text(&t.local)));
 }
 
+// The card keeps the list it already shows on an error, so a team that cannot be read must be one: without it, a
+// teammate's own missing folder would silently leave the list.
+#[test]
+fn an_unreadable_team_is_an_error_for_the_card_and_not_a_shorter_list() {
+    let t = setup();
+    let rows = json!({"schemaVersion": 1, "folders": [{"id": id_of(PATHS[0]), "path": PATHS[0]}]});
+    t.store.save_json(folders::FOLDERS_FILE, &rows).unwrap();
+    assert_eq!(check_known(&t.store, &t.root).unwrap().len(), 1);
+    t.store.save_json("teammates.json", &json!({"schemaVersion": 2, "teammates": []})).unwrap();
+    assert_eq!(folders::list(&t.store).unwrap().len(), 1, "the folder list itself still reads");
+    assert!(check_known(&t.store, &t.root).is_err());
+}
+
 #[test]
 fn apply_takes_only_a_folder_offered_for_its_row_that_is_here_while_the_old_one_is_not() {
     let t = setup();

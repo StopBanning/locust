@@ -222,6 +222,32 @@ pub fn get(store: &Store, id: &str) -> Result<Option<Value>, String> {
     Ok(list(store)?["routines"].as_array().and_then(|rs| rs.iter().find(|r| r["routineId"] == id)).cloned())
 }
 
+// The door's last started step is a receipt of the admission, not a cache of
+// which routine last happened to be open in this process. Legacy rows have no
+// such receipt; a present but unreadable value is not a known absence.
+pub fn last_step(store: &Store, id: &str) -> Result<Option<String>, String> {
+    let row = get(store, id)?.ok_or("The routine could not be read.")?;
+    match row.get("lastStepMissionId") {
+        None => {
+            // Older rows may still carry the *exact* admitted mission in
+            // their execution. Never infer one from a dispatching follow-up.
+            let execution = &row["execution"];
+            if ["running", "held", "abandoned"].iter().any(|status| execution["status"] == *status) {
+                match (execution.get("missionId"), execution.get("runId")) {
+                    (Some(mission), Some(run)) if safe_id(mission) && safe_id(run) => {
+                        return Ok(mission.as_str().map(str::to_owned));
+                    }
+                    (None, None) if execution["status"] != "running" => {}
+                    _ => return Err("The routine's last step receipt could not be read.".into()),
+                }
+            }
+            Ok(None)
+        }
+        Some(v) if safe_id(v) => Ok(v.as_str().map(str::to_owned)),
+        Some(_) => Err("The routine's last step receipt could not be read.".into()),
+    }
+}
+
 pub fn all(store: &Store) -> Result<Vec<Value>, String> {
     Ok(list(store)?["routines"].as_array().cloned().unwrap_or_default())
 }
@@ -273,7 +299,14 @@ pub fn record_run(store: &Store, id: &str, attempt: &str, staged: Option<Value>,
             (Some(s), Some(started)) => schedule::slot_passed_during(s, started, ended),
             _ => None,
         };
+        // This also preserves the last admitted step of a legacy in-flight
+        // execution that was saved before the top-level receipt was introduced.
+        let mission = e["missionId"].clone();
+        if !safe_id(&mission) {
+            return Err("Routine completion mission is invalid.".into());
+        }
         let o = held.as_object_mut().ok_or(UNREADABLE)?;
+        o.insert("lastStepMissionId".into(), mission);
         for key in ["execution", "lastFailed", "missedAt"] {
             o.remove(key);
         }
@@ -320,6 +353,11 @@ pub fn save_progress(store: &Store, id: &str, progress: &Value, expected: Option
             return Err("Invalid routine progress".into());
         }
         held["execution"] = progress.clone();
+        if progress["status"] == "running" && safe_id(&progress["missionId"]) {
+            // The exact admitted mission and its active run are one atomic write.
+            // Dispatching/held without admission cannot replace a prior receipt.
+            held["lastStepMissionId"] = progress["missionId"].clone();
+        }
         Ok(true)
     })
 }

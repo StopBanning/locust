@@ -14,9 +14,20 @@ pub(super) struct Origin {
 #[derive(Default)]
 pub(super) struct Start {
     attempt: u64,
+    phase_id: Option<String>,
+    // App.tsx:5831 keeps the press's time with this starting run.
+    started_at: Option<String>,
+    shown_phase: Option<String>,
     mode: Option<String>,
+    cloud: Option<crate::cloud_window::Admission>,
+    named_project: Option<crate::named_project_send::Move>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
+}
+
+/// Whether a send that left the screen was for this teammate and is still starting.
+pub(super) fn starting_for(s: &State, teammate: &str) -> bool {
+    s.detached_sends.iter().any(|send| send.flight.as_ref().is_some_and(|flight| flight.teammate_id == teammate))
 }
 
 pub(super) struct Detached {
@@ -26,7 +37,7 @@ pub(super) struct Detached {
     flight: Option<Flight>,
     window_send_id: Option<String>,
     stop_when_named: Option<String>,
-    request: Latest<Result<Started, String>>,
+    pub(super) request: Latest<Result<Started, String>>,
     queued: Option<composer::QueuedRow>,
     originals: Vec<composer::QueuedRow>,
     scout: Option<(String, String, Option<String>)>,
@@ -42,6 +53,9 @@ impl Detached {
     }
 
     pub(super) fn attempt(&self) -> u64 { self.start.attempt }
+
+    #[cfg(test)]
+    pub(super) fn phase_id_for_test(&self) -> Option<&str> { self.start.phase_id.as_deref() }
 
     /// The mark its record carries, while the record and the starting row would be the same conversation twice.
     pub(super) fn awaiting_send_id(&self) -> Option<&str> {
@@ -92,10 +106,126 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
     }
     s.send_origin = Some(origin);
     s.send_starts += 1;
-    s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone(), named: None };
+    s.send_start = Start {
+        attempt: s.send_starts,
+        phase_id: Some(format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())),
+        started_at: Some(s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(chrono::Utc::now).to_rfc3339()),
+        shown_phase: None,
+        mode: s.composer_mode.clone(),
+        cloud: None,
+        named_project: None,
+        named: None,
+    };
+}
+
+pub(super) fn set_named_project(s:&mut State, moved:Option<crate::named_project_send::Move>){
+    s.send_start.named_project=moved;
+}
+pub(super) fn named_project_admitted(s:&mut State){
+    if let Some(moved)=s.send_start.named_project.take(){crate::named_project_send::land_move(s,&moved,None);}
+}
+pub(super) fn named_project_refused(s:&mut State, origin:&Origin,error:&str){
+    if let Some(moved)=s.send_start.named_project.take(){
+        crate::named_project_send::land_move(s,&moved,Some(error));
+        if unconfirmed(error){crate::named_project_send::hold_unknown(s,moved,origin);}
+    }
+}
+/// Cloud admission uses the same exact start that moves between windows.
+pub(super) fn set_cloud(s: &mut State, mut cloud: Option<crate::cloud_window::Admission>) {
+    if cloud.is_some() && let Some(origin) = &mut s.send_origin
+        && !origin.draft_key.starts_with("pending:") {
+        // The existing conversation may already have rows waiting on a
+        // different turn. Do not relabel them as this new cloud start.
+        origin.queue_key = Some(composer::queue_store::starting_key(&origin.draft_key));
+    }
+    if let Some(cloud) = &mut cloud { cloud.set_marker(s.send_start.phase_id.clone()); }
+    s.send_start.cloud = cloud;
+}
+
+pub(super) fn tracks_cloud_receipts(s: &State) -> bool {
+    s.send_start.cloud.is_some() || s.detached_sends.iter().any(|send| send.start.cloud.is_some())
+}
+
+pub(super) fn observe_cloud_markers(s: &mut State, markers: &[String]) {
+    if let Some(cloud) = &mut s.send_start.cloud { cloud.observe_markers(markers); }
+    for send in &mut s.detached_sends {
+        if let Some(cloud) = &mut send.start.cloud { cloud.observe_markers(markers); }
+    }
+}
+
+fn cloud_refused(s: &mut State, cloud: &crate::cloud_window::Admission, origin: &Origin, error: &str) {
+    crate::cloud_window::refused(s, cloud, &origin.draft_key, composer::BoxDraft {
+        words: origin.words.clone(), files: origin.files.clone().unwrap_or_default(), why: None,
+    }, error);
+}
+
+pub(super) fn cloud_refused_on_screen(s: &mut State, origin: &Origin, error: &str) {
+    if let Some(cloud) = s.send_start.cloud.take() {
+        cloud_refused(s, &cloud, origin, error);
+    }
+}
+
+pub(super) fn cloud_admitted_on_screen(s: &mut State, origin: &Origin, started: &Started) {
+    if let Some(cloud) = s.send_start.cloud.take() {
+        crate::cloud_window::admitted(s, &origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
+    }
+}
+
+/// The identity moves with the exact start when its row leaves the screen.
+pub(super) fn phase_id(s: &State) -> Option<&str> {
+    if s.send_origin.is_some() {
+        return s.send_start.phase_id.as_deref();
+    }
+    // The acknowledged turn owns the same phase until the runtime speaks.
+    // A pane reopened from Recent uses the mission name directly instead.
+    let (conversation, mission) = s.send_start.named.as_ref()?;
+    let flight = s.flight.as_ref()?;
+    (flight.conversation_id.as_ref() == Some(conversation)).then_some(mission.as_str())
+}
+
+/// The press's time follows its start while unnamed and after admission. A different flight
+/// has no right to a previous send's time.
+pub(super) fn started_at(s: &State) -> Option<&str> {
+    phase_id(s)?;
+    s.send_start.started_at.as_deref()
+}
+
+/// A cache-only read for the open starting thread (including a named turn
+/// reopened from Recent). A data wake that changes just this word must still
+/// invalidate the mounted view, not merely animate its previous glyphs.
+pub(super) fn visible_phase(s: &State) -> Option<String> {
+    if let Some(id) = phase_id(s) { return shown_start_label(s, id); }
+    let pane = s.ledger.as_ref()?;
+    if pane.snapshot.live.as_ref()?.register != "starting" { return None; }
+    shown_start_label(s, &pane.snapshot.tip)
+}
+
+pub(super) fn shown_start_label(s: &State, id: &str) -> Option<String> {
+    crate::drawn_engine_presentation(s)?.start_label(id).map(str::to_owned)
+}
+
+/// While this exact cloud admission has no receipt, queue only behind its
+/// private start address, not the conversation's previous (possibly local) tip.
+pub(super) fn cloud_queue_waiting(s: &State) -> Option<(&str, Option<locust_core::cloud_turns::CloudAgent>)> {
+    if !s.cloud_computer.switch { return None; }
+    let key = conversation_draft_key(s)?;
+    if let Some(origin) = &s.send_origin
+        && origin.draft_key == key
+        && let Some(cloud) = &s.send_start.cloud {
+        return Some((origin.queue_key.as_deref()?, cloud.agent()));
+    }
+    // A fresh draft can share its old origin's name, but an existing
+    // conversation has a stable distinct address across page changes.
+    if key.starts_with("pending:") { return None; }
+    s.detached_sends.iter().find_map(|send| {
+        if send.origin.draft_key != key { return None; }
+        Some((send.origin.queue_key.as_deref()?, send.start.cloud.as_ref()?.agent()))
+    })
 }
 
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
+    if let Some((key, _)) = cloud_queue_waiting(s) { return Some(key); }
     if !on_starting_row(s) { return None; }
     s.send_origin.as_ref()?.queue_key.as_deref()
 }
@@ -104,8 +234,8 @@ pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
 /// existing held/editable queue at the origin rather than orphaning its new address.
 pub(super) fn queue_refused(s: &mut State, origin: &Origin, unconfirmed: bool) {
     if let Some(from) = &origin.queue_key && *from != origin.draft_key {
-        if s.queue_send_now.as_ref() == Some(from) { s.queue_send_now = None; }
-        move_queue(s, from, &origin.draft_key, unconfirmed);
+        if s.queue_send_now.as_ref().is_some_and(|(key,_)|key==from) { s.queue_send_now = None; }
+        move_queue(s, from, &origin.draft_key, unconfirmed, None);
     }
 }
 
@@ -220,7 +350,9 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     let found = s.detached_sends.iter().enumerate()
         .find_map(|(at, send)| send.row().filter(|(id, _)| id == row).map(|(_, flight)| (at, flight.teammate_id.clone())));
     let Some((at, teammate)) = found else { return false };
-    let Some(index) = s.teammates.iter().position(|mate| mate.id == teammate) else {
+    // One started on Home is nobody's: it picks nobody.
+    let index = s.teammates.iter().position(|mate| mate.id == teammate).or((teammate == LEDGER_TARGET).then_some(usize::MAX));
+    let Some(index) = index else {
         s.status = "That teammate is no longer in the team.".into();
         s.status_tone = StatusTone::Muted;
         return true;
@@ -281,9 +413,15 @@ pub(super) fn unconfirmed_note(error: &str) -> String {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    // The full data pass already captured its generation. A standalone
+    // mounted poll (including the local owner) must read its new answer too.
+    let _ = crate::read_engine_presentation(s);
     let before_admitted = s.send_admitted_rows.len();
     s.send_admitted_rows.retain(|row| !row.listed_in(&s.recent));
-    let mut changed = before_admitted != s.send_admitted_rows.len();
+    let phase = visible_phase(s);
+    let phase_changed = s.send_start.shown_phase != phase;
+    s.send_start.shown_phase = phase;
+    let mut changed = before_admitted != s.send_admitted_rows.len() || phase_changed;
     let mut old = std::mem::take(&mut s.detached_sends);
     let before = old.len();
     old.retain_mut(|send| {
@@ -293,7 +431,16 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(started) => {
+                if let Some(moved)=send.start.named_project.take(){crate::named_project_send::land_move(s,&moved,None);}
+                let cloud_mission = send.start.cloud.is_some().then(|| started.turn.as_deref()).flatten();
+                if let Some(cloud) = send.start.cloud.take() {
+                    crate::cloud_window::admitted(s, &send.origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
+                }
+                if send.queued.is_some() {
+                    s.queue_io.admitted(send.start.attempt, &send.originals);
+                }
                 issue_list::reload_on_receipt(s);
+                let first_turn = send.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none());
                 if let Some(flight) = send.flight.take().filter(|flight| flight.conversation_id.is_none()) {
                     let admitted = AdmittedRow { conversation: started.conversation_id.clone(),
                         turn: turn_of(&started), flight, attempt: send.start.attempt };
@@ -303,10 +450,10 @@ pub(super) fn poll(s: &mut State) -> bool {
                     scout_cards::sent_comment(s, card, started.conversation_id.clone(), teammate);
                 }
                 if let Some(key) = &send.origin.queue_key {
-                    queue_accepted(s, key, &started.conversation_id);
+                    move_queue(s, key, &started.conversation_id, false, cloud_mission);
                 }
                 if send.stop_when_named.take().is_some() {
-                    stop_away(s, &started);
+                    stop_away(s, &started, first_turn);
                 }
                 // Only the list receives a late success. The attached branch in main owns the visible pane.
                 refresh_recent(s);
@@ -314,6 +461,12 @@ pub(super) fn poll(s: &mut State) -> bool {
             Err(error) => {
                 thread_view::forget_run_folders();
                 let unconfirmed = unconfirmed(&error);
+                let named_project=send.start.named_project.take();
+                let was_named_project=named_project.is_some();
+                if let Some(moved)=named_project {
+                    crate::named_project_send::land_move(s,&moved,Some(&error));
+                    if unconfirmed {crate::named_project_send::hold_unknown(s,moved,&send.origin);}
+                }
                 let held = send.queued.take().is_some_and(|row| {
                     let originals = std::mem::take(&mut send.originals);
                     if unconfirmed {
@@ -330,9 +483,12 @@ pub(super) fn poll(s: &mut State) -> bool {
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
                 } else if !held && !send.from_card {
-                    return_draft(s, &send.origin, &error);
+                    return_draft_with_merge(s, &send.origin, &error, send.start.cloud.is_some()||was_named_project);
                 } else {
-                    s.send_refusals.insert(key.clone(), error);
+                    s.send_refusals.insert(key.clone(), error.clone());
+                }
+                if let Some(cloud) = send.start.cloud.take() {
+                    cloud_refused(s, &cloud, &send.origin, &error);
                 }
             }
         }
@@ -368,7 +524,7 @@ pub(super) fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
     for (mark, mission, running) in matched {
         s.unconfirmed_stops.remove(&mark);
         if running {
-            stop_away(s, &Started { conversation_id: mission, turn: None, mode: String::new() });
+            stop_away(s, &Started { conversation_id: mission.clone(), turn: Some(mission), mode: String::new() }, false);
         }
     }
     changed
@@ -380,6 +536,9 @@ pub(super) fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
 pub(super) struct AwayStop {
     /// The turn's own id, not its conversation's: a reply has the conversation's other turns before it.
     turn: String,
+    // Exact attribution, if the receipt named a mission. Legacy stop
+    // addresses may be conversation aliases and confer no attribution.
+    marked: Option<String>,
     answer: Latest<Result<String, String>>,
     on_screen_answer: Latest<(String, Result<String, String>)>,
     /// Why it could not be stopped.
@@ -396,8 +555,16 @@ fn turn_of(started: &Started) -> String {
 }
 
 /// The start on screen was accepted: `stop_press_ui::named` may have a Stop for the turn it made.
+fn exact_started_turn(started: &Started, first_turn: bool) -> Option<String> {
+    // Old hosts name only the conversation. That is the turn's id ONLY
+    // when this was the first send, not when it was a follow-up.
+    started.turn.clone().or_else(|| first_turn.then(|| started.conversation_id.clone()))
+}
+
 pub(super) fn accepted_on_screen(s: &mut State, started: &Started) {
-    s.send_start.named = Some((started.conversation_id.clone(), turn_of(started)));
+    let first_turn = s.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none());
+    s.send_start.named = exact_started_turn(started, first_turn)
+        .map(|turn| (started.conversation_id.clone(), turn));
 }
 
 /// The turn the start on screen made in `conversation`.
@@ -407,19 +574,16 @@ pub(super) fn turn_on_screen(s: &State, conversation: &str) -> Option<String> {
 
 /// App.tsx:6139-6162: stopped while it was still starting, so its turn is cancelled as soon as it has a name, whatever
 /// is on screen. A start opened again took its press with it (`open_row`), and `stop_press_ui::named` sends that one.
-fn stop_away(s: &mut State, started: &Started) {
+fn stop_away(s: &mut State, started: &Started, first_turn: bool) {
     let native = s.engine == Some(Kind::Native);
-    // The mark holds one conversation. The one on screen keeps its own.
-    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
-    if s.stopped_by_you.is_none() || s.stopped_by_you.as_ref() != shown {
-        s.stopped_by_you = Some(started.conversation_id.clone());
-    }
+    let marked = exact_started_turn(started, first_turn);
+    if let Some(turn) = &marked { s.stopped_by_you.insert(turn.clone()); }
     let turn = turn_of(started);
     // Locust's door stops a conversation by its id; this window's engine knows the turn itself.
     let asked = if native { turn.clone() } else { started.conversation_id.clone() };
     let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     answer.request(asked, move |id| stop_press_ui::stop_by_id(native, &id));
-    s.away_stops.push(AwayStop { turn, answer, on_screen_answer: Latest::default(), failed: None });
+    s.away_stops.push(AwayStop { turn, marked, answer, on_screen_answer: Latest::default(), failed: None });
 }
 
 /// Electron App.tsx:6344–6361 owns cancellation by run, not by the pane that
@@ -427,6 +591,8 @@ fn stop_away(s: &mut State, started: &Started) {
 /// conversation switch and leave a fresh slot for the next conversation.
 pub(super) fn park_stop(s: &mut State) {
     let Some(turn) = s.stopping_turn.take() else { return };
+    let marked = s.stopping_person_turn.take();
+    s.stopping_receipt_pending = false;
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     let on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
     let acknowledged = s.stop_acknowledged.as_deref().is_some_and(|id| {
@@ -436,7 +602,10 @@ pub(super) fn park_stop(s: &mut State) {
     let mut failed = None;
     if !on_screen_answer.is_pending() {
         match on_screen_answer.take() {
-            Some((_, Err(why))) if why == stop_press_ui::ALREADY_ENDED => return,
+            Some((_, Err(why))) if why == stop_press_ui::ALREADY_ENDED => {
+                if let Some(marked) = &marked { s.stopped_by_you.remove(marked); }
+                return;
+            },
             Some((_, Err(why))) => failed = Some(why),
             None if !acknowledged => return,
             _ => {}
@@ -444,7 +613,7 @@ pub(super) fn park_stop(s: &mut State) {
     }
     if acknowledged { s.stop_acknowledged = None; }
     s.away_stops.retain(|stop| stop.turn != turn);
-    s.away_stops.push(AwayStop { turn, answer: Latest::default(), on_screen_answer, failed });
+    s.away_stops.push(AwayStop { turn, marked, answer: Latest::default(), on_screen_answer, failed });
 }
 
 /// Reads the answers, and lets go of a turn that is over. Nothing is said here: what is on screen may be another
@@ -452,10 +621,12 @@ pub(super) fn park_stop(s: &mut State) {
 fn poll_stops(s: &mut State) -> bool {
     let mut changed = false;
     let pane = s.ledger.as_ref();
+    let person_stops = &mut s.stopped_by_you;
     s.away_stops.retain_mut(|stop| {
         match stop.answer.take().or_else(|| stop.on_screen_answer.take().map(|(_, result)| result)) {
             // App.tsx:6148: a run that ended by itself first gets no words.
             Some(Err(why)) if why == stop_press_ui::ALREADY_ENDED => {
+                if let Some(marked) = &stop.marked { person_stops.remove(marked); }
                 changed = true;
                 return false;
             }
@@ -505,18 +676,23 @@ pub(super) fn turn_to_stop(s: &State) -> Option<String> {
         return Some(pane.snapshot.tip.clone());
     }
     let conversation = pane.conversation.conversation_id.as_ref()?;
-    Some(turn_on_screen(s, conversation).unwrap_or_else(|| conversation.clone()))
+    turn_on_screen(s, conversation).or_else(|| s.own_turn.as_ref()
+        .filter(|own| &own.conversation == conversation).and_then(|own| own.tip.clone()))
 }
 
 /// App.tsx:6372-6388: the Stop in `State::stopping` failed, and why is kept with the turn it was pressed on. The
 /// window's one status line is written again by the next read of a running turn, and is over whatever is on screen.
 pub(super) fn stop_failed(s: &mut State, asked: &str, why: String) {
     let turn = s.stopping_turn.take();
+    let marked = s.stopping_person_turn.take();
     // App.tsx:6376: a run that ended by itself first gets no words.
-    if why == stop_press_ui::ALREADY_ENDED { return; }
+    if why == stop_press_ui::ALREADY_ENDED {
+        if let Some(marked) = &marked { s.stopped_by_you.remove(marked); }
+        return;
+    }
     if let Some(turn) = turn {
         s.away_stops.retain(|stop| stop.turn != turn);
-        s.away_stops.push(AwayStop { turn, answer: Latest::default(), on_screen_answer: Latest::default(), failed: Some(why) });
+        s.away_stops.push(AwayStop { turn, marked, answer: Latest::default(), on_screen_answer: Latest::default(), failed: Some(why) });
         return;
     }
     // With no record there is no turn to keep it with, and no read to write over it either.
@@ -539,13 +715,24 @@ pub(super) const RETURNED_ELSEWHERE: &str =
 
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
+    let merge = s.send_start.cloud.is_some()||s.send_start.named_project.is_some();
+    return_draft_with_merge(s, origin, why, merge);
+}
+
+fn return_draft_with_merge(s: &mut State, origin: &Origin, why: &str, merge: bool) {
     // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
     let later_start = on_a_starting_row(s, &origin.draft_key);
     if !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
         // The live box gets the same attachment list that was cleared on Send.
-        if let Some(files) = &origin.files { s.attached.clone_from(files); }
+        if let Some(files) = &origin.files {
+            if merge {
+                let mut original = files.clone();
+                composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
+                s.attached = original;
+            } else { s.attached.clone_from(files); }
+        }
         s.draft_return_note = Some(why.to_owned());
     } else {
         let files = origin.files.as_deref().unwrap_or_default();
@@ -560,19 +747,30 @@ pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
     }
 }
 
-pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
-    move_queue(s, from, to, false);
+/// Called before the successful on-screen reply clears its own queue rows.
+/// A rekey is not a receipt: for a continued conversation it may be a no-op.
+pub(super) fn settle_queue_on_screen(s: &mut State) {
+    if s.queue_in_flight.is_some() {
+        s.queue_io.admitted(s.send_start.attempt, &s.queue_originals);
+    }
 }
 
-fn move_queue(s: &mut State, from: &str, to: &str, hold: bool) {
+pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
+    move_queue(s, from, to, false, None);
+}
+
+pub(super) fn queue_receipt(s: &mut State, from: &str, started: &Started) {
+    let cloud_mission = s.send_start.cloud.is_some().then(|| started.turn.as_deref()).flatten();
+    move_queue(s, from, &started.conversation_id, false, cloud_mission);
+}
+
+fn move_queue(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
     if from == to { return; }
-    if s.queue_send_now.as_deref() == Some(from) {
-        s.queue_send_now = Some(to.to_owned());
-    }
+    if let Some((key,_))=&mut s.queue_send_now && key==from{*key=to.to_owned();}
     if s.queue_io.managed() {
-        composer_wiring::rekey_queue(s, from, to, hold);
+        composer_wiring::rekey_queue(s, from, to, hold, cloud_mission);
     } else if s.queue_rows.iter().any(|row| row.key == from) {
-        composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, hold);
+        composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, hold, cloud_mission);
         persist_queue(s);
     }
 }

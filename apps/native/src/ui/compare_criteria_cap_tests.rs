@@ -12,6 +12,9 @@ impl Drop for Dirs {
 #[derive(Default)]
 struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>);
 impl EngineApi for FakeEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         let mut calls = self.0.lock().unwrap();
         calls.push((job, origin));
@@ -124,6 +127,7 @@ fn compare_judge_caps_criteria_at_one_thousand_characters() {
     s.compare.criteria.entry(cmp.compare_id.clone()).or_default().replace_text(&long_criteria);
 
     ask_judge(&mut s);
+    await_admissions(&mut s);
 
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 1, "one judge request was sent");

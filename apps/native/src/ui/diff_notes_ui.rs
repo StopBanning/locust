@@ -214,7 +214,10 @@ pub(super) fn append_noted_row(
     }
     if has_note {
         let key = diff_notes::diff_note_key(path, r);
-        row_el = row_el.border_sides([0.0, 0.0, 0.0, 2.0], crate::look::tokens(p.dark).color("lime"))
+        // `box-shadow: inset 2px 0 0 var(--lc-lime)` (shell.css:2538), over a changed line's own edge.
+        let lime = crate::look::tokens(p.dark).color("lime");
+        row_el = row_el.border_sides([0.0, 0.0, 0.0, 2.0], lime)
+            .child(row().key("diff-note-edge").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(2.0).fill(lime).a11y_hidden())
             .key(format!("has-note-{key}"));
     }
     list = list.child(row_el);
@@ -243,29 +246,41 @@ pub(super) fn tile(s: &State, p: &Palette) -> Option<El> {
     if count == 0 {
         return None;
     }
+    let l = crate::look::controls::Look::of(p);
+    // Composer.tsx:2178–2187, shell.css:13823–13842: an ordinary
+    // attachment tile, not a pill. The whole note tile removes the notes.
+    let name = diff_notes::diff_notes_tile(count);
+    let target = conversation_draft_key(s);
+    let clear = move |s: &mut State, _: &mut Tx| {
+        if conversation_draft_key(s) == target {
+            s.diff_notes.waiting.clear();
+        }
+    };
     Some(
-        row()
-            .gap(8.0)
-            .center_y()
-            .px(10.0)
-            .py(5.0)
-            .radius(crate::look::shape::DIFF_NOTES_UI_TILE_PILL)
-            .border(1.0, p.hairline)
-            .key("diff-notes-tile")
-            .child(text(diff_notes::diff_notes_tile(count)).font(type_::LABEL).color(p.text))
-            .child(
-                text("×")
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .key("diff-notes-clear")
-                    .role("button")
-                    .label("Take the notes back")
-                    .on_press(|s: &mut State| s.diff_notes.waiting.clear()),
-            ),
+        row().gap(l.t.px("space-2")).center_y()
+            .max_w(260.0).min_w(0.0).shrink()
+            .px(8.0).py(4.0)
+            .radius(l.t.px("radius-control"))
+            .fill(l.c("bg-raised-2")).border(1.0, l.c("border-control")).border_layout()
+            .hover_border(l.c("border-strong")).hover_group()
+            .key("diff-notes-tile").role("button").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .label(format!("Remove {name}"))
+            .help(format!("{name} — they go with your next message. Click to remove them all."))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 13.0, Some(l.c("text-secondary")))
+                .key("diff-notes-mark").group_color(l.c("text-primary")).a11y_hidden())
+            .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary")).group_color(l.c("text-primary"))
+                .min_w(0.0).shrink().truncate())
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 11.0, Some(l.c("text-secondary")))
+                .key("diff-notes-clear").group_color(l.c("text-primary")).a11y_hidden())
+            .on_key(sidebar::enter_on_conversation_button(clear.clone())).on_press_tx(clear),
     )
 }
 
 /// The message with the waiting notes, and the notes let go: the next message carries them all.
+pub(super) fn preview_into(s:&State,message:String)->String {
+    diff_notes::with_diff_notes(&message,&s.diff_notes.waiting)
+}
 pub(super) fn take_into(s: &mut State, message: String) -> String {
     let notes = std::mem::take(&mut s.diff_notes.waiting);
     s.diff_notes.writing = None;
@@ -309,7 +324,8 @@ pub(super) fn sent_notes(
                     .font(type_::LABEL.mono())
                     .color(p.muted)
                     .key(format!("sent-note-place-{i}"))
-                    .label(note.path.clone()),
+                    .label(note.path.clone())
+                    .help(note.path.clone()),
             );
         if let Some(files) = edited {
             let outcome = diff_notes::note_outcome(note, files);
@@ -506,6 +522,15 @@ diff --git a/src/app.ts b/src/app.ts
         one.diff_notes.waiting = vec![diff_notes::diff_note_for("src/app.ts", &added, "a")];
         let one_rt = render_view(one, render_tile);
         assert!(one_rt.elements().iter().any(|e| e.text.as_deref() == Some("1 note on the changes")));
+        // Composer.tsx:2178–2187: the entire button removes all notes;
+        // its title contains the instruction, and the close is only an icon.
+        let all = one_rt.elements();
+        let close = all.iter().find(|e| e.key.as_deref() == Some("diff-notes-clear")).unwrap();
+        assert!(!close.focusable, "the close mark is not a second control");
+        let tile = all.iter().find(|e| e.key.as_deref() == Some("diff-notes-tile")).unwrap();
+        assert_eq!(tile.help.as_deref(), Some("1 note on the changes — they go with your next message. Click to remove them all."));
+        assert_eq!(tile.label.as_deref(), Some("Remove 1 note on the changes"));
+        assert!(tile.focusable);
 
         let mut two = State::default();
         two.diff_notes.waiting = vec![
@@ -659,6 +684,8 @@ deleted file mode 100644
         let place = els.iter().find(|e| e.key.as_deref() == Some("sent-note-place-0")).unwrap();
         assert_eq!(place.text.as_deref(), Some("src/app.js:1"));
         assert_eq!(place.label.as_deref(), Some(path.as_str()));
+        // SentNotes.tsx:28 preserves the full path while the display is shortened.
+        assert_eq!(place.help.as_deref(), Some(path.as_str()));
         assert_eq!(sent.len(), 1);
     }
 

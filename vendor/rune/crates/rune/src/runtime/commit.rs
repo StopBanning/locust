@@ -10,6 +10,7 @@ pub(super) struct Measurement<'a, S: 'static> {
     pub(super) view: fn(&S, &mut Cx<S>) -> El,
     pub(super) playground: Option<&'a crate::playground::Live<S>>,
     pub(super) env: Env,
+    pub(super) view_zoom: f32,
     pub(super) viewport: (f32, f32),
     pub(super) fit_height: bool,
     pub(super) system_reduced_motion: bool,
@@ -77,6 +78,11 @@ pub(super) struct Measured {
 
 impl<S: 'static> Runtime<S> {
     pub(super) fn commit(&mut self, tx: &Tx) {
+        crate::runtime::cx::non_text_edit();
+        self.commit_counted(tx);
+    }
+
+    pub(super) fn commit_counted(&mut self, tx: &Tx) {
         let _commit_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::Commit);
         let _first_view = crate::tooling::perf_warn::launch::FirstView::start(self.commits == 0);
         let budget = crate::tooling::perf_warn::budget::Commit::start();
@@ -97,7 +103,7 @@ impl<S: 'static> Runtime<S> {
         self.focus_before_commit = self.focused.clone();
         // Settle layout reads first so a field that mounts once a rect is known is in `nodes`.
         measured = self.settle_layout_reads(measured, tx);
-        if self.sync_requested_focus(&mut measured.nodes) {
+        if self.sync_requested_focus(&mut measured.nodes, tx.focus_request.as_ref()) {
             self.discard_measured(measured);
             measured = self.measure(tx);
             measured = self.settle_layout_reads(measured, tx);
@@ -108,6 +114,7 @@ impl<S: 'static> Runtime<S> {
             measured = self.settle_layout_reads(measured, tx);
         }
         self.apply(measured, tx);
+        self.sync_menu_scroll_watch(tx);
         self.scene.keep_flights(false);
         self.memo.keep_since(self.memo_since);
         self.track_focused_rows();

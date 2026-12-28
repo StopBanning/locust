@@ -120,3 +120,34 @@ fn an_inline_file_symlink_cannot_attach_a_file_outside_its_conversation() {
     assert!(rt.state.attached.is_empty(), "an escape symlink is refused at press time");
     assert_eq!(rt.state.composer_note.as_deref(), Some("That file is outside the folders your teammates work in, so Locust will not open it."));
 }
+
+// App.tsx:2833–2835 injects the chosen path into the visible box;
+// Composer.tsx:1378–1382 both attaches it and refocuses that field.
+#[test]
+fn a_file_attached_from_the_reply_menu_returns_the_real_message_keyboard() {
+    let scratch = Scratch::new();
+    let mut s = State::default();
+    crate::scenes::reviews_handed_scene(&mut s);
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header.folder = Some(scratch.folder().canonicalize().unwrap().to_string_lossy().into_owned());
+    pane.items = vec![
+        ledger::Item::User("Read the guide.".into()),
+        ledger::Item::Assistant { item_id: "reply".into(), text: "`docs/guide.md`".into(), r#final: true },
+    ];
+    pane.snapshot.items = pane.items.clone();
+    pane.snapshot.peer_links.clear();
+    s.draft.replace_text("Keep ");
+    let mut rt = rune::Runtime::new(s, crate::view, (1200., 1200.), rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    for _ in 0..12 { rt.frame(0.05); }
+    right_click(&mut rt, "docs/guide.md");
+    pick(&mut rt, "row-menu-item-add-to-my-next-message");
+    assert_eq!(rt.state.attached.len(), 1);
+    assert!(Path::new(&rt.state.attached[0]).ends_with("docs/guide.md"));
+    assert_eq!(rt.state.draft.text, "Keep ");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
+    rt.key(KeyEvent::from(Key::Text("typing".into()))); rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "Keep typing");
+}

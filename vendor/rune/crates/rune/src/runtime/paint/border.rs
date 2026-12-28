@@ -15,6 +15,26 @@ pub(super) fn inset_box(rect: [f32; 4], radii: [f32; 4], by: [f32; 4]) -> ([f32;
     )
 }
 
+/// A rounded overflow clip on a layout border has two boxes. The owning
+/// element still paints its fill, ring and shadow against the outer one;
+/// only descendants are clipped to the padding box. Use precisely the
+/// snapped side widths the layout and painter use, including uneven borders.
+pub(super) fn rounded_child_clip(
+    (mask, radii): ([f32; 4], [f32; 4]),
+    vis: &crate::el::Visual,
+    scale: f32,
+    node_scale: f32,
+) -> Option<([f32; 4], [f32; 4])> {
+    if !vis.border_layout || vis.border_width <= 0.0 { return None; }
+    let widths = vis.border_sides.unwrap_or([vis.border_width; 4])
+        .map(|w| pixel_snap::line_width(w * scale) * node_scale);
+    let outer = [mask[0], mask[1], mask[2] - mask[0], mask[3] - mask[1]];
+    let (inner, radii) = inset_box(outer, radii, widths);
+    let half = inner[2].min(inner[3]) * 0.5;
+    let radii = radii.map(|r| r.abs().min(half).copysign(r));
+    Some(([inner[0], inner[1], inner[0] + inner[2], inner[1] + inner[3]], radii))
+}
+
 /// The fill of the bordered box `boxed` (its `ring` instance with the fill set) drawn without
 /// its ring, which then draws over what goes between. With `shrink`, an opaque border all round
 /// a rounded box pulls it in by half the border's width, as the shader does for a fill and ring

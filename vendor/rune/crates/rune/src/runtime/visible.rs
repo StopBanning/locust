@@ -34,7 +34,10 @@ impl<S: 'static> Runtime<S> {
                 let scale = self.env.scale;
                 let clip = self.inh_scratch[i].clip;
                 let [x, y, w, h] = drawn;
-                (x + w).min(clip[2] / scale).min(self.viewport.0) > x.max(clip[0] / scale).max(0.0)
+                // Intersection callbacks are the opt-in animation visibility
+                // road. A translucent modal is still in front of this owner.
+                (self.active_modal().is_none() || self.allowed(i))
+                    && (x + w).min(clip[2] / scale).min(self.viewport.0) > x.max(clip[0] / scale).max(0.0)
                     && (y + h).min(clip[3] / scale).min(top + view) > y.max(clip[1] / scale).max(top)
             } else {
                 on_screen([drawn[0], drawn[1] - top, drawn[2], drawn[3]], (self.viewport.0, view))

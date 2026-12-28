@@ -79,3 +79,94 @@ pub(super) fn noted(blocks: Rc<Vec<Block>>, note: Option<&LinkNote>) -> Rc<Vec<B
     annotate(&mut own, note);
     Rc::new(own)
 }
+
+/// A read, non-interactive standing beside a link, separate from its words and
+/// destination. The callback is pure: it is asked once for the label and again
+/// for its measured appearance at the paragraph or heading's type size.
+pub type LinkStatus = Rc<dyn Fn(&str, f32) -> Option<(String, String, rune::InlineStatusStyle)>>;
+
+impl Markdown {
+    pub fn link_status(mut self, f: LinkStatus) -> Self {
+        self.link_status = Some(f);
+        self
+    }
+}
+
+/// Insert only after the link (including its host note), never into the
+/// link itself. Each repeated address gets its own range.
+pub fn add_link_statuses(inl: &mut Inline, status: &LinkStatus) {
+    for i in 0..inl.links.len() {
+        let (_, at, url) = inl.links[i].clone();
+        let Some((word, _, _)) = status(&url, 1.0).filter(|s| !s.0.is_empty() && !s.0.contains('\n')) else { continue };
+        let n = word.len();
+        inl.text.insert_str(at, &word);
+        for (a,b,_) in &mut inl.spans {
+            if *b > at { *b += n; }
+            if *a >= at { *a += n; }
+        }
+        for (a,b,_) in &mut inl.links {
+            if *b > at { *b += n; }
+            if *a >= at { *a += n; }
+        }
+        inl.spans.push((at, at+n, Style::LinkStatus));
+    }
+}
+
+pub fn wire_statuses(mut e: El, inl: &Inline, base: f32, status: &LinkStatus) -> El {
+    for (i, (a,b,_)) in inl.spans.iter().filter(|s| matches!(s.2,Style::LinkStatus)).enumerate() {
+        let Some((_,_,url)) = inl.links.iter().find(|l| l.1 == *a) else {continue};
+        if let Some((word, said, style)) = status(url, base) {
+            if inl.text.get(*a..*b) == Some(word.as_str()) {
+                e = e.inline_status(*a..*b,format!("link-status-{i}"),said,style);
+            }
+        }
+    }
+    e
+}
+
+pub(super) fn statused(blocks: Rc<Vec<Block>>, status: Option<&LinkStatus>) -> Rc<Vec<Block>> {
+    fn annotate(blocks: &mut [Block], status: &LinkStatus) {
+        for b in blocks {
+            match b {
+                Block::Para(i) | Block::Heading(_, i) => add_link_statuses(i,status),
+                Block::List {items,..} => items.iter_mut().for_each(|item| annotate(item,status)),
+                Block::Quote(inner) => annotate(inner,status),
+                Block::Table(t) => t.head.iter_mut().chain(t.rows.iter_mut().flatten()).for_each(|i| add_link_statuses(i,status)),
+                _ => {}
+            }
+        }
+    }
+    let Some(status) = status.filter(|_| has_links(&blocks)) else {return blocks};
+    let mut own = (*blocks).clone();
+    annotate(&mut own,status);
+    Rc::new(own)
+}
+
+/// Source maps were made before the host inserted notes and standings.
+/// Keep their original bytes, then project each highlighted piece onto
+/// the decorated paragraph without including either derived range.
+pub(super) fn mapped_without_derived(inl:&Inline,map:&SpanMap,queries:&[Range<usize>])->Vec<Range<usize>> {
+    let mut derived:Vec<_>=inl.spans.iter().filter_map(|(a,b,kind)|
+        matches!(kind,Style::LinkNote|Style::LinkStatus).then_some(*a..*b)).collect();
+    derived.sort_by_key(|r|r.start);
+    let mut original=String::with_capacity(inl.text.len());
+    let mut projection=Vec::new();
+    let mut at=0;
+    for r in derived.into_iter().chain(std::iter::once(inl.text.len()..inl.text.len())) {
+        if at<r.start {
+            let start=original.len();
+            original.push_str(&inl.text[at..r.start]);
+            projection.push((start..original.len(),at));
+        }
+        at=at.max(r.end);
+    }
+    let mut drawn=Vec::new();
+    for matched in map.map_ranges(queries,&original) {
+        for (source,at) in &projection {
+            let a=matched.start.max(source.start);
+            let b=matched.end.min(source.end);
+            if a<b {drawn.push(at+a-source.start..at+b-source.start);}
+        }
+    }
+    drawn
+}

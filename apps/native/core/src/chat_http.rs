@@ -379,10 +379,16 @@ pub mod mac {
                 guard = cvar.wait(guard).unwrap();
             }
             match guard.take().unwrap() {
-                Ok(Some(text)) => callbacks.on_message(text),
+                Ok(Some(text)) => {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        callbacks.on_message(text);
+                    }));
+                }
                 Ok(None) => {}
                 Err(code) => {
-                    callbacks.on_close(code);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        callbacks.on_close(code);
+                    }));
                     return;
                 }
             }

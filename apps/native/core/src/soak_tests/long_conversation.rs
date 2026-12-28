@@ -6,9 +6,15 @@
 //! three things: `list_recent(50)` as the window's list asks it; opening the conversation, a fresh reader's first
 //! `poll` (every turn's ledger, followed down the chain); and the window's own reader, kept open across turns, polling
 //! once more after the turn, and once more again with nothing new. The medians of each third are compared, as medians are steady against a stray slow sample.
+//!
+//! The list is full before the first turn (`LISTED` other conversations come first), so every round lists the same number
+//! of rows. Without them the first third listed about 10 rows and the last about 50, and that alone took a listing that
+//! never slowed down past three times (3.05x on GitHub, 25 Dec).
 use super::*;
 
 const CHILD_TEST: &str = "soak_tests::long_conversation::engine_child";
+/// How many conversations the window's list asks for.
+const LISTED: usize = 50;
 
 #[test]
 #[ignore = "the engine half of long_conversation_*; runs only as their child (SOAK_CHILD)"]
@@ -19,6 +25,9 @@ fn engine_child() {
     let turns: usize = std::env::var("SOAK_TURNS").unwrap().parse().unwrap();
     let t = Temp::new("long-conversation");
     let _g = native::hooks::install(t.store(), fake("quick"));
+    for n in 0..LISTED {
+        finished(&native::send(job(&t, None, &format!("Another conversation {n}"))).unwrap().conversation_id);
+    }
     let first = native::send(job(&t, None, "Soak turn 0")).unwrap();
     let id = first.conversation_id.clone();
     finished(&id);
@@ -32,8 +41,9 @@ fn engine_child() {
         let turn_ms = since(sent);
 
         let a = Instant::now();
-        let listed = native::list_recent(50, true).unwrap();
+        let listed = native::list_recent(LISTED, true).unwrap();
         let list_ms = since(a);
+        assert_eq!(listed.summaries.len(), LISTED, "every round lists the same number of rows");
         assert!(listed.summaries.iter().any(|s| s.mission_id == id || s.parent.is_some()), "the conversation is listed");
 
         let a = Instant::now();

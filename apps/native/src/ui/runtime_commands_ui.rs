@@ -18,9 +18,17 @@ pub(super) struct Commands {
     pub by_runtime: BTreeMap<String, Vec<CommandInfo>>,
     pub asked: bool,
     pub was_running: bool,
+    claude_ready: bool,
+    opencode_ready: Option<String>,
+    #[cfg(test)]
+    test_reader: Option<std::sync::Arc<dyn Fn(&locust_core::store::Store,&std::path::Path,bool,Option<&str>,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+Sync>>,
     /// The engine's `list_changes` and `catalog_changes` as this window last read them.
     seen_lists: u64,
     seen_catalog: u64,
+    /// App.tsx:2755 keeps this budget for the window, not for one menu opening.
+    model_retries: u8,
+    model_retry: Option<(String, f64)>,
+    retry_request: Option<String>,
     /// The context ring's menu is open.
     pub ring_open: bool,
     /// Claude Code's own `/context` estimate for the conversation's last finished turn (0.806), read when the menu
@@ -29,6 +37,9 @@ pub(super) struct Commands {
     /// The conversation the breakdown is read for, while the menu is open on a finished Claude turn.
     pub breakdown_for: Option<String>,
     breakdown_tip: Option<String>,
+    // The same mission names can exist in two profile copies. Keep
+    // the source of the existing reader with the receipt.
+    breakdown_scope: Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>,
     /// A new conversation or tip asks again or cancels. Latest discards even an already-landed older answer.
     pub breakdown_job: Latest<Option<locust_core::claude_context::ClaudeContextBreakdown>>,
     compact_for: Option<CompactScope>,
@@ -43,6 +54,28 @@ pub(super) struct Commands {
 /// its own the first time they are read with it ready (index.ts:6934-6939), and with them the models its picker lists:
 /// once it has, the models are read again (index.ts `models-changed`).
 pub(super) fn poll(s: &mut State) -> bool {
+    #[cfg(test)]
+    let stand_in=s.runtime_commands.test_reader.clone();
+    poll_with_runtime_reader(s, move |store, folder, claude_ready, opencode_ready, wake| {
+        #[cfg(test)]
+        if let Some(stand_in)=stand_in {return stand_in(store,folder,claude_ready,opencode_ready,wake);}
+        // A test's window never starts this computer's Claude Code: its real list would reach every other test in the
+        // process, and make them read their models again.
+        locust_core::runtime_commands::read_for_window(store, folder, claude_ready && !cfg!(test), if cfg!(test){None}else{opencode_ready}, wake)
+    })
+}
+
+#[cfg(test)]
+fn poll_with_reader(
+    s:&mut State,
+    read:impl FnOnce(&locust_core::store::Store,&std::path::Path,bool,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+'static,
+)->bool{
+    poll_with_runtime_reader(s,move|store,folder,claude,_,wake|read(store,folder,claude,wake))
+}
+fn poll_with_runtime_reader(
+    s:&mut State,
+    read:impl FnOnce(&locust_core::store::Store,&std::path::Path,bool,Option<&str>,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+'static,
+)->bool {
     let mut changed = false;
     if let Some(lists) = s.runtime_commands_job.take() {
         s.runtime_commands.by_runtime = lists;
@@ -53,14 +86,24 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.runtime_commands.was_running = running;
     let lists = locust_core::runtime_commands::list_changes();
     let told = lists != s.runtime_commands.seen_lists;
-    if (!s.runtime_commands.asked || ended || told) && !s.runtime_commands_job.is_pending()
+    let claude_ready = s.settings_panel.agents.as_deref().unwrap_or_default()
+        .iter().any(|agent| agent.id == "claude" && agent.installed && agent.ready);
+    let claude_became_ready = claude_ready && !s.runtime_commands.claude_ready;
+    let opencode_ready=s.settings_panel.agents.as_deref().unwrap_or_default().iter()
+        .find(|agent|agent.id=="opencode"&&agent.installed&&agent.ready)
+        .map(|agent|agent.version.clone().unwrap_or_default());
+    let opencode_changed=opencode_ready!=s.runtime_commands.opencode_ready;
+    if (!s.runtime_commands.asked || ended || told || claude_became_ready || opencode_changed) && !s.runtime_commands_job.is_pending()
         && let Some(store) = s.data.clone()
     {
         s.runtime_commands.asked = true;
         s.runtime_commands.seen_lists = lists;
+        s.runtime_commands.claude_ready = claude_ready;
+        s.runtime_commands.opencode_ready=opencode_ready.clone();
         let folder = commands_folder(s);
-        s.runtime_commands_job.request((store, folder), |(store, folder)| {
-            locust_core::runtime_commands::read_for_window(&store, &folder)
+        let wake = s.send_waker.clone();
+        s.runtime_commands_job.request((store, folder), move |(store, folder)| {
+            read(&store, &folder, claude_ready, opencode_ready.as_deref(), wake)
         });
     }
     let catalog = locust_core::models::catalog_changes();
@@ -94,6 +137,101 @@ fn read_models_again(s: &mut State) {
     }
     if let Some(id) = shown.filter(|id| s.models.contains_key(id)) {
         crate::model_request()(s, id);
+    }
+}
+
+// App.tsx:2749–2766: a usable runtime may finish discovering its models long
+// after it became usable. Keep the displayed list, and ask again for the
+// catalogue only while the composer that can show it is mounted. A real
+// request owns the existing model_job; its answer wakes the next data poll.
+const MODEL_RETRY_DELAY: Duration = Duration::from_secs(5);
+const MODEL_RETRY_LIMIT: u8 = 12;
+
+/// A new catalogue answer restarts the effect's dependency on models.
+pub(super) fn model_retry_answered(s: &mut State, id: &str) -> bool {
+    if s.runtime_commands.model_retry.as_ref().is_some_and(|(owner, _)| owner == id) {
+        s.runtime_commands.model_retry = None;
+    }
+    s.runtime_commands.retry_request.take().as_deref() == Some(id)
+}
+
+/// A new explicit catalogue request supersedes the previous Latest request.
+pub(super) fn model_retry_superseded(s: &mut State) {
+    s.runtime_commands.retry_request = None;
+}
+
+fn catalogue_waiting_here(s: &State) -> Option<String> {
+    if s.demo || s.engine.is_none() || (s.load_error.is_some() && s.ledger.is_none()) {
+        return None;
+    }
+    let page = crate::page_shown(s);
+    if !matches!(page, crate::pages::Page::Home | crate::pages::Page::Conversation)
+        && !(page == crate::pages::Page::Compare && crate::compare_view::on_screen(s).is_some())
+    {
+        return None;
+    }
+    let id = crate::composer_target(s)?.teammate.id.as_str();
+    let awaiting = s.settings_panel.agents.as_deref()?.iter().any(|agent| {
+        agent.ready && agent.status == locust_core::agents::Probe::Ready
+            && locust_core::route_at_start::is_mission_runtime(&agent.id)
+            && !s.models.listed_runtime_has_models(id, &agent.id)
+    });
+    awaiting.then(|| id.to_owned())
+}
+
+fn retry_candidate(s: &State) -> Option<String> {
+    catalogue_waiting_here(s).filter(|_| {
+        s.runtime_commands.model_retries < MODEL_RETRY_LIMIT && !s.model_job.is_pending()
+    })
+}
+
+fn retry_mount_needed(s: &State) -> Option<String> {
+    retry_candidate(s).filter(|id| {
+        s.runtime_commands.model_retry.as_ref().is_none_or(|(owner, _)| owner != id)
+    })
+}
+
+/// Selecting a teammate is an actual composer mount. Arm the data look
+/// directly on the press as well as the general layout path below.
+pub(super) fn wake_model_retry_mount(s: &State, tx: &mut Tx) {
+    if retry_mount_needed(s).is_some() { tx.wake_after(Duration::ZERO); }
+}
+
+/// Rune polls before handling queued input. Opening the composer can be
+/// the final event in a reduced-motion window, so its first mounted frame
+/// asks for one data look, only until a deadline owns it.
+pub(super) fn model_retry_mount(s: &State) -> Option<El> {
+    let id = retry_mount_needed(s)?;
+    Some(el().key(format!("model-retry-mounted-{id}"))
+        .absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
+        .on_layout_tx(|s: &mut State, _, tx| {
+            if retry_mount_needed(s).is_some() {
+                tx.wake_after(Duration::ZERO);
+            }
+        }))
+}
+
+pub(super) fn poll_model_retries(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some(id) = retry_candidate(s) else {
+        s.runtime_commands.model_retry = None;
+        return false;
+    };
+    match s.runtime_commands.model_retry.as_ref() {
+        Some((held, due)) if held == &id => {
+            if now < *due {
+                return false;
+            }
+            s.runtime_commands.model_retry = None;
+            s.runtime_commands.model_retries += 1;
+            crate::model_request()(s, id.clone());
+            s.runtime_commands.retry_request = Some(id);
+            false
+        }
+        _ => {
+            s.runtime_commands.model_retry = Some((id, now + MODEL_RETRY_DELAY.as_secs_f64()));
+            tx.wake_after(MODEL_RETRY_DELAY);
+            false
+        }
     }
 }
 
@@ -174,6 +312,43 @@ fn read_compact_choice(s: &mut State) -> bool {
     changed
 }
 
+/// The desk may receive an estimate this window already read. It may
+/// not ask for another estimate, or give an earlier tip's answer to a
+/// different conversation. Composer.tsx:1100–1106 uses the exact shown tip.
+pub(super) fn held_context_for_desk(s: &State) -> Option<(&str, &str, &locust_core::claude_context::ClaudeContextBreakdown)> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation)
+        || !s.runtime_commands.ring_open || turn_running(s)
+        || conversation_runtime(s).as_deref() != Some("claude") {
+        return None;
+    }
+    let store = s.data.as_ref()?;
+    let (root,electron,folder)=s.runtime_commands.breakdown_scope.as_ref()?;
+    if root != store.root() || electron != store.electron() || folder != &s.home.folder_path { return None; }
+    let shown = selected_conversation(s)?.1.conversation_id.as_deref()?;
+    let tip = &s.ledger.as_ref()?.snapshot.tip;
+    if s.runtime_commands.breakdown_for.as_deref() != Some(shown)
+        || s.runtime_commands.breakdown_tip.as_ref() != Some(tip)
+        || !locust_core::ledger::safe_id(tip) {
+        return None;
+    }
+    Some((shown, tip, s.runtime_commands.breakdown.as_ref()?))
+}
+
+#[cfg(test)]
+pub(super) fn held_context_fixture(s: &mut State, conversation: &str, tip: &str,
+    reading: locust_core::claude_context::ClaudeContextBreakdown) {
+    s.runtime_commands.ring_open = true;
+    s.runtime_commands.breakdown_for = Some(conversation.into());
+    s.runtime_commands.breakdown_tip = Some(tip.into());
+    s.runtime_commands.breakdown_scope = context_scope(s);
+    s.runtime_commands.breakdown = Some(reading);
+}
+
+fn context_scope(s: &State) -> Option<(std::path::PathBuf,std::path::PathBuf,Option<String>)> {
+    let store=s.data.as_ref()?;
+    Some((store.root().to_owned(),store.electron().to_owned(),s.home.folder_path.clone()))
+}
+
 /// Composer.tsx's breakdown effect: read when the menu opens on a Claude conversation whose turn has ended, and
 /// dropped whenever that stops being so; read off the window's thread, as the engine runs `/context` to answer.
 fn read_breakdown(s: &mut State, running: bool) -> bool {
@@ -183,11 +358,14 @@ fn read_breakdown(s: &mut State, running: bool) -> bool {
         None
     };
     let tip = wanted.as_ref().and_then(|_| s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()));
+    let scope = wanted.as_ref().and_then(|_|context_scope(s));
     let mut changed = false;
-    if wanted != s.runtime_commands.breakdown_for || tip != s.runtime_commands.breakdown_tip {
+    if wanted != s.runtime_commands.breakdown_for || tip != s.runtime_commands.breakdown_tip
+        || scope != s.runtime_commands.breakdown_scope {
         changed = s.runtime_commands.breakdown.take().is_some();
         s.runtime_commands.breakdown_for = wanted.clone();
         s.runtime_commands.breakdown_tip = tip;
+        s.runtime_commands.breakdown_scope = scope;
         match wanted {
             Some(id) => s.runtime_commands.breakdown_job.request(id, |id| locust_core::engine_api::api().read_claude_context(&id)),
             None => s.runtime_commands.breakdown_job.cancel(),
@@ -298,7 +476,8 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
             .font(type_::BODY.features("'tnum' 1")).color(l.c("text-muted")).wrap());
     }
     // The later .lc-menu--right rule at shell.css:18270–18275 wins over the earlier 300px declaration.
-    let mut menu = col().key("context-ring-menu").w(268.0).max_h(420.0)
+    let max_h = rune::memo::layout_with("app-window", |r| (r[3] * 0.6).min(420.0)).unwrap_or(420.0);
+    let mut menu = col().key("context-ring-menu").w(268.0).max_h(max_h)
         .radius(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).clip_rounded(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong")).border_layout()
         .role("menu").label("Context")

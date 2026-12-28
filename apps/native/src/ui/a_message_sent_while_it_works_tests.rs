@@ -61,7 +61,7 @@ fn scene(takes_mid_turn: bool, queued: Option<&str>) -> (Scene, State) {
 fn queued_row(id: &str, text: &str, attachments: Vec<String>) -> composer::QueuedRow {
     composer::QueuedRow {
         id: id.into(), key: CONVERSATION.into(), text: text.into(), origin: composer::Origin::Person, attachments,
-        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
+        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     }
 }
 
@@ -118,6 +118,9 @@ fn offers_send_now_without_stopping_where_the_run_takes_it_and_keeps_stop_and_se
     let mut rt = window(s);
     let send_now = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("queued-steer-now")).expect("Send now is offered");
     let stop_and_send = drawn(&rt, "Stop and send now").expect("Stop and send now stays");
+    // Composer.tsx:1941: Stop and send explains both effect and shortcut.
+    let stop = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("queued-stop-and-send")).unwrap();
+    assert_eq!(stop.help, Some(format!("Stops Ash and sends this now ({} while typing)", crate::sidebar::window_keys("Ctrl+Enter"))));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Send now") && e.rect[0] >= send_now.rect[0] - 0.5));
     assert!(send_now.rect[0] < stop_and_send.rect[0], "Send now comes first");
     // Its title says it goes without stopping (Composer.tsx@3dd0bca:1951).
@@ -192,6 +195,9 @@ fn an_apps_queued_message_is_read_from_its_file_and_discard_takes_it_out() {
     rt.frame(0.016);
     assert!(drawn(&rt, "Then run the tests.").is_some(), "read from the file");
     let id = queue.list().unwrap()[0].id.clone();
+    // The card slides up from behind the message box, which takes the presses on what it still covers.
+    rt.settle_all();
+    rt.frame(0.016);
     press(&mut rt, &format!("app-queued-discard-{id}"));
     assert!(queue.list().unwrap().is_empty(), "out of the file");
     assert!(drawn(&rt, "Then run the tests.").is_none(), "and off the card");
@@ -259,4 +265,82 @@ fn the_words_given_mid_turn_draw_as_the_persons_with_their_mark_an_apps_as_the_a
     assert!(mark.rect[1] > said.rect[1], "the mark sits under the words");
     assert!(drawn(&rt, "Then run the tests.").is_some());
     assert!(drawn(&rt, "From an app · Sent while it was working · it read this at its next step").is_some());
+}
+
+/// Composer.tsx:1403 and 1402: the + is off while it works, and a waiting message turns the field off too. A press on
+/// the first is not a press on the box, and a press on the box then starts nothing.
+#[test]
+fn a_press_on_the_box_while_it_works_types_only_where_the_field_takes_words() {
+    let typing = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused);
+    let bare = |rt: &mut rune::Runtime<State>| {
+        let [x, y, _, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap().rect;
+        rt.pointer_down(x + 4.0, y + h / 2.0);
+        rt.pointer_up(x + 4.0, y + h / 2.0);
+        rt.frame(0.016);
+    };
+    let (_scene, s) = scene(false, None);
+    let mut rt = window(s);
+    rt.update(|_, tx| tx.blur());
+    rt.frame(0.016);
+    press(&mut rt, "plus");
+    assert!(!typing(&rt), "the + keeps its press");
+    bare(&mut rt);
+    assert!(typing(&rt), "the box itself takes words for the next message");
+    drop(_scene);
+
+    let (_scene, mut s) = scene(false, Some("Then the tests"));
+    s.draft.replace_text("half a thought");
+    s.draft.set_selection(2, 2);
+    let mut rt = window(s);
+    rt.update(|_, tx| tx.blur());
+    rt.frame(0.016);
+    bare(&mut rt);
+    assert!(!typing(&rt), "one message already waits");
+    assert_eq!(rt.state.draft.focus, 2, "the cursor stays where it was");
+}
+
+#[test]
+fn job224_old_steer_button_cannot_take_the_replacement_queue_words(){
+    let (_scene,s)=scene(true,Some("Old words."));
+    let mut rt=Box::new(window(s));
+    let (x,y)=rt.find("queued-steer-now").expect("Send now on the old row");
+    rt.pointer_down(x,y);
+    rt.update(|s,_|s.queue_rows=vec![queued_row("new","New words.",vec![])]);
+    // The data answer arrived before the next frame replaces this closure.
+    rt.pointer_up(x,y);
+    rt.frame(0.016); // execute the actual queued Press
+    assert_eq!(rt.state.queue_rows,vec![queued_row("new","New words.",vec![])]);
+    assert!(!rt.state.steering.is_pending());
+}
+
+// Composer.tsx:1918–1977, shell.css:17869–17947: the queue's preview
+// is bounded; full words and the order of its real controls are retained.
+#[test]
+fn job232_queue_preview_is_right_aligned_clamped_and_keeps_held_caption_with_actions(){
+    let words=format!("{}\nSecond line\nThird line\nFourth line\nFifth line\nSixth line","Long enough to fill the whole preview. ".repeat(20));
+    let (_scene,mut s)=scene(false,Some(&words));
+    s.queue_rows[0].held=Some("may already have been sent".into());
+    let rt=Box::new(window(s));
+    let all=rt.elements();
+    let get=|key:&str|all.iter().find(|e| !e.exiting && e.key.as_deref()==Some(key)).unwrap();
+    let strip=get("queued");let bubble=get("queued-bubble");
+    let shown=all.iter().find(|e|e.text.as_deref()==Some(words.as_str())).unwrap();
+    let l=crate::look::controls::Look::new(true);
+    assert!(bubble.rect[2]<=strip.rect[2]*0.78+0.5);
+    assert!((bubble.rect[0]+bubble.rect[2]-strip.rect[0]-strip.rect[2]).abs()<0.75);
+    assert!(shown.rect[3]<=3.0*13.5*type_::LEADING+0.75);
+    assert_eq!(bubble.border,l.c("border-strong"));
+    assert_eq!(bubble.radius,l.t.px("radius-card"));
+    let [x,y,w,h]=bubble.rect;
+    let snap=[x.round(),y.round(),(x+w).round()-x.round(),(y+h).round()-y.round()];
+    assert!(rt.instances.iter().any(|i|i.params[1]==rune::render::KIND_DASHED &&
+        i.rect.iter().zip(snap).all(|(a,b)|(*a-b).abs()<0.6)),"the drawn border is dashed");
+    assert!((bubble.rect[2]-strip.rect[2]*0.78).abs()<1.5,"a long preview reaches its actual cap");
+    let meta=get("queued-meta");
+    let note=all.iter().find(|e|e.text.as_deref()==Some("May already have been sent")).unwrap();
+    assert_eq!(note.text_color,Some(l.c("amber-text")));
+    let edit=get("queued-edit");let discard=get("queued-discard");
+    assert!(note.path.starts_with(&format!("{}/",meta.path)) && edit.path.starts_with(&format!("{}/",meta.path)));
+    assert!(note.rect[0]<edit.rect[0] && edit.rect[0]<discard.rect[0]);
+    assert!(rt.state.queue_rows[0].text==words,"only preview clipped");
 }

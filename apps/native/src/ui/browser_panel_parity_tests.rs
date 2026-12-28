@@ -147,3 +147,77 @@ fn a_roster_that_cannot_be_read_signs_no_teammate_out() {
     keep_up(&mut s);
     assert_eq!(crate::invariants::lock(&s.browser.host).forgotten, [Profile(Some("tm_wren".into()))]);
 }
+
+// Electron index.ts:5097 forgets a profile only on a confirmed own-browser
+// change. No store is unknown, not a roster where every teammate turned it off.
+#[test]
+fn job217_unknown_browser_store_keeps_the_drawn_profile_and_its_tab() {
+    let t = temp("unknown-store");
+    let store = crate::store::Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    let wren = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","ownBrowser":true}]});
+    store.save_json("teammates.json", &wren).unwrap();
+    s.browser.menu = true;
+    crate::invariants::lock(&s.browser.host).open = true;
+    keep_up(&mut s);
+    let id = crate::invariants::lock(&s.browser.host).add(Profile(Some("tm_wren".into()))).unwrap();
+    let mut rt = Box::new(rune::Runtime::new(s,
+        |s, _| browser_panel::view(s, &Palette::new(true)).unwrap_or_else(col),
+        (600.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("As Wren")));
+    rt.update(|s, _| {
+        s.data = None;
+        s.browser.profile_refresh = None;
+        keep_up(s);
+    });
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("As Wren")));
+    {
+        let host = crate::invariants::lock(&rt.state.browser.host);
+        assert!(host.tabs.iter().any(|tab| tab.id == id));
+        assert!(host.forgotten.is_empty());
+        assert_eq!(host.namespace, store.root().to_string_lossy());
+    }
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[]})).unwrap();
+    rt.update(|s, _| {
+        s.data = Some(store.clone());
+        s.browser.profile_refresh = None;
+        keep_up(s);
+    });
+    rt.frame(0.0);
+    let host = crate::invariants::lock(&rt.state.browser.host);
+    assert!(!host.tabs.iter().any(|tab| tab.id == id));
+    assert_eq!(host.forgotten, [Profile(Some("tm_wren".into()))]);
+}
+
+// A profile diff is valid only in the namespace that provided its prior ids.
+#[test]
+fn job217_new_browser_store_never_revokes_the_previous_stores_profiles() {
+    let first = temp("switch-first");
+    let second = temp("switch-second");
+    let store_a = crate::store::Store::new(first.0.join("native"), first.0.join("electron")).unwrap();
+    let store_b = crate::store::Store::new(second.0.join("native"), second.0.join("electron")).unwrap();
+    store_a.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","ownBrowser":true}]})).unwrap();
+    store_b.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_fern","name":"Fern","ownBrowser":true}]})).unwrap();
+    let mut s = State::default();
+    s.data = Some(store_a);
+    s.browser.menu = true;
+    crate::invariants::lock(&s.browser.host).open = true;
+    keep_up(&mut s);
+    let id = crate::invariants::lock(&s.browser.host).add(Profile(Some("tm_wren".into()))).unwrap();
+    let mut rt = Box::new(rune::Runtime::new(s,
+        |s, _| browser_panel::view(s, &Palette::new(true)).unwrap_or_else(col),
+        (600.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("As Wren")));
+    // Switch scopes before the old freshness period has expired.
+    rt.update(|s, _| { s.data = Some(store_b.clone()); keep_up(s); });
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("As Fern")));
+    let host = crate::invariants::lock(&rt.state.browser.host);
+    assert_eq!(host.profiles, [("tm_fern".to_owned(), "Fern".to_owned())]);
+    assert!(host.tabs.iter().any(|tab| tab.id == id), "a namespace change is not a revocation");
+    assert!(host.forgotten.is_empty(), "the previous store supplied no removal receipt");
+}

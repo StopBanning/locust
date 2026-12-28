@@ -12,12 +12,15 @@ struct S {
     heard: Vec<(&'static str, bool)>,
 }
 
-/// Three rows 40 tall; the menu hangs under the first and covers the second and third, 10 of padding around its item.
+/// Three rows 40 tall; the menu hangs under the first, 10 up over it, and covers the second and most of the third, 10 of
+/// padding around its item.
 fn view(s: &S, _: &mut Cx<S>) -> El {
     let lit = Color::WHITE.alpha(0.2);
     let mut menu = col().key("menu").size(120.0, 80.0).padding(10.0).fill(Color::BLACK)
         .child(el().key("item").size(100.0, 20.0).hover(lit).on_press(|_: &mut S| {}))
-        .anchored("chip", Side::Bottom, Align::Start, 0.0);
+        .anchored("chip", Side::Bottom, Align::Start, -10.0)
+        // An anchored element draws in tree order: raised, it is over the rows that come after it.
+        .raise();
     if s.inert {
         menu = menu.inert();
     }
@@ -48,13 +51,15 @@ fn point(rt: &mut Runtime<S>, x: f32, y: f32) {
 #[test]
 fn a_row_under_an_open_menu_does_not_light() {
     let mut rt = runtime(S { open: true, ..S::default() });
-    // On the item, then on the menu's own padding, which takes no press.
-    for (x, y, item) in [(50.0, 60.0, 1.0), (3.0, 60.0, 0.0)] {
+    // On the item, then on the menu's own padding (it stays 8 inside the window), which takes no press.
+    for (x, y, item) in [(50.0, 50.0, 1.0), (12.0, 50.0, 0.0)] {
         point(&mut rt, x, y);
         assert_eq!(hover(&rt, "item"), item, "at {x},{y}");
         assert_eq!(hover(&rt, "row"), 0.0, "at {x},{y}");
-        assert_eq!(hover(&rt, "holder"), 1.0, "what holds the menu stays hovered at {x},{y}");
     }
+    // Where the menu lies over what holds it, the holder is hovered as in CSS and the chip beside the menu's branch is not.
+    point(&mut rt, 12.0, 35.0);
+    assert_eq!((hover(&rt, "holder"), hover(&rt, "chip")), (1.0, 0.0));
     point(&mut rt, 50.0, 100.0);
     assert_eq!(hover(&rt, "shared"), 0.0, "nor does one that lights with others");
     assert!(rt.state.heard.is_empty(), "and none of them hears the pointer: {:?}", rt.state.heard);

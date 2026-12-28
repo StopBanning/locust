@@ -27,7 +27,6 @@ pub const COMPOSER_CHIP: TextStyle = TextStyle::new(14.0, 400.0);
 pub const COMPOSER_FREE: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 
 /// Elsewhere's h1: shell.css:25113 (20px/600), with body leading (shell.css:29).
-#[cfg(test)]
 pub const ELSEWHERE_COVER_TITLE: TextStyle = TextStyle::new(20.0, 600.0).lh(20.0 * LEADING);
 
 /// The small supporting line: 12 px at weight 400. The toolkit's own is 500, one weight step heavier than the same
@@ -46,10 +45,6 @@ pub const FACT_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
 
 /// The optional omitted-output line, shell.css .lc-command__note, inherits the UI face.
 pub const COMMAND_NOTE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING);
-
-/// A first-level heading at 13 px running text: shell.css .lc-heading--1 is 1.15em at weight 600, line height 1.3. A
-/// reply's and a document's headings scale with the person's reply size instead (reply_actions.rs `document_reading_view`).
-pub const HEADING_1: TextStyle = TextStyle::new(13.0 * 1.15, 600.0).lh(13.0 * 1.15 * 1.3);
 
 /// Chromium’s default h1 at twice the 13.5px body size, in the idle greeting.
 pub const IDLE_GREETING: TextStyle = TextStyle::new(27.0, 700.0).lh(27.0 * LEADING);
@@ -90,37 +85,54 @@ pub const SIDEBAR_FOOTER: TextStyle = TextStyle::new(13.0, 400.0);
 // Electron sets a reply and the person's message apart from the app's chrome; these are those rules. The face is the
 // one Rust ships: Electron's `--lc-font-prose` is Anthropic Sans, which is not bundled here (look/mod.rs).
 
-/// A reply's paragraphs, `.lc-agentline p` (shell.css): `line-height: 1.7`.
-pub const PROSE_LEADING: f32 = 1.7;
+/// A reply's paragraphs sit on a 1.4 line, as Claude's do (Colin, 24 Dec 2026: "it just doesn't really look as clean as
+/// Claude"; docs/KNOWN-DIFFERENCES.md). Electron's `.lc-agentline p` is on 1.7.
+pub const PROSE_LEADING: f32 = 1.4;
 
-/// `--lc-text-prose` (tokens.css): 15 px, and 17 and 19 under `data-replysize='large'` and `'largest'`, which are
-/// Settings' "Reply text size" (`reply_size`); anything else is the standard size.
+/// The line Home's first words keep: `.lc-empty p` (shell.css), `line-height: 1.7`.
+pub const INTRO_LEADING: f32 = 1.7;
+
+/// A reply's words: 16 px, and 18 and 20 for Settings' "Reply text size" (`reply_size`) at large and largest; anything
+/// else is the standard size. One over Electron's `--lc-text-prose` (tokens.css: 15, 17, 19): Figtree's small letters
+/// are short for their size, and at 16 they stand as tall as Claude's (measured beside it on Colin's screen).
 pub fn prose_px(reply_size: &str) -> f32 {
     match reply_size {
-        "large" => 17.0,
-        "largest" => 19.0,
-        _ => 15.0,
+        "large" => 18.0,
+        "largest" => 20.0,
+        _ => 16.0,
     }
 }
 
-/// A reply's paragraph at the standard size: 15 px at weight 400 on a 25.5 line. The window draws `prose(reply_size)`.
+/// A reply's paragraph at the standard size: 16 px at weight 400 on a 22.4 line. The window draws `prose(reply_size)`.
 #[cfg(test)]
-pub const PROSE: TextStyle = TextStyle::new(15.0, 400.0).lh(15.0 * PROSE_LEADING);
+pub const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(16.0 * PROSE_LEADING).prose();
 
 /// A reply's paragraph at the person's reply size.
 pub fn prose(reply_size: &str) -> TextStyle {
     let px = prose_px(reply_size);
-    TextStyle::new(px, 400.0).lh(px * PROSE_LEADING)
+    TextStyle::new(px, 400.0).lh(px * PROSE_LEADING).prose()
 }
+
+/// Human-readable plan words historically use the machine face here. Keep
+/// that exact default paint; an explicit new reading face also takes the
+/// words of the plan, not its small markers/counters.
+pub fn plan_prose(style: TextStyle) -> TextStyle {
+    if super::default_reply_face() { style } else { style.prose() }
+}
+
+/// A closed step line between a reply's paragraphs ("Ran 2 commands, read a file"): one under the reply's words, on a line
+/// of the same height, as Claude sets the two alike (Colin, 24 Dec 2026). Electron's `.lc-steps__line` is a control label.
+pub const STEP_LINE: TextStyle = TextStyle::new(15.0, 400.0).lh(16.0 * PROSE_LEADING);
 
 /// Reply tables inherit body leading, at two points under the chosen reply size.
 pub fn reply_table(reply_size: &str) -> TextStyle {
     let px = prose_px(reply_size) - 2.0;
-    TextStyle::new(px, 400.0).lh(px * LEADING)
+    TextStyle::new(px, 400.0).lh(px * LEADING).prose()
 }
 
-/// The person's own message, `.lc-bubble` (shell.css): `--lc-text-said` (14.5, 15 or 17 by reply size), on the body's
-/// inherited `--lc-leading-prose`, as the bubble writes no line height of its own.
+/// Words the person says or picks outside a conversation's own bubbles (a card's options, a call's captions, a terminal
+/// line): `--lc-text-said` (14.5, 15 or 17 by reply size) on the body's inherited `--lc-leading-prose`. A message's bubble
+/// is `prose`, the size of the reply under it.
 pub fn said(px: f32) -> TextStyle {
     TextStyle::new(px, 400.0).lh(px * LEADING)
 }
@@ -134,29 +146,37 @@ pub const REPLY_HEADING_1: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.15, 600.
 pub const REPLY_HEADING_2: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.05, 600.0).lh(REPLY_BASE_PX * 1.05 * 1.3);
 pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(REPLY_BASE_PX * 1.3);
 
+/// A reply's three title sizes over its words: Claude's own second and third (1.375em and 1.125em), and a first one step
+/// up. Electron's are 1.15, 1.05 and 1em, the third in grey: beside bold words a title was the quietest line of the reply.
+pub const REPLY_TITLE_EMS: [f32; 3] = [1.5, 1.375, 1.125];
+
+/// A heading inside a reply scales with the chosen paragraph size.
+pub fn reply_heading(reply_size: &str, em: f32) -> TextStyle {
+    let size = prose_px(reply_size) * em;
+    TextStyle::new(size, 600.0).lh(size * 1.3).prose()
+}
+
 /// A fenced block in a reply, `.lc-code` (shell.css, the later rule): `--lc-text-mono-caption` (11.5) in the mono face
 /// on a 1.6 line.
 pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mono();
 /// The upper-right code label: the mono label token and 0.14em letter spacing.
 pub const REPLY_CODE_BADGE: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10.5 * 1.6).tracking(10.5 * 0.14);
 
+/// The words in a reply's drawing, as Rune Kit's own reply style sets them (rune-kit markdown/style.rs:319).
+pub const REPLY_DIAGRAM: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
+
 /// Inline code in a reply, `.lc-code--inline`: `font-size: 0.92em` of the words around it.
 pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
 /// Inline code's words keep the regular weight of the sentence they sit in: `.lc-code--inline` (shell.css:1858, :16422)
 /// sets no `font-weight`, and `body` is 400.
 pub const INLINE_CODE_WEIGHT: f32 = 400.0;
-/// Inline code's chip border: `border: 1px solid var(--lc-border-hairline)` (shell.css:1862; the later rule at :16422
-/// sets no border, so this one stands).
-pub const INLINE_CODE_BORDER: f32 = 1.0;
-/// Room between inline code's words and its chip's outer edge: `padding: 1px 5px` (shell.css:16423) plus the border, as
-/// Rune measures a chip's padding from its outer edge and CSS inside the border.
-pub const INLINE_CODE_PAD: f32 = 5.0 + INLINE_CODE_BORDER;
-/// Same CSS rule at pinned Electron shell.css:1861–1869,16313–16320: 1px vertical padding
-/// plus the border outside the mono font box. The paragraph still owns line height.
-pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0 + INLINE_CODE_BORDER;
+/// Room between inline code's words and its chip's edge. The chip has no border (Colin, 24 Dec 2026; Electron's
+/// `.lc-code--inline` has a 1 px one and 5 inside it), so a comma or bracket sits close to the word it belongs to.
+pub const INLINE_CODE_PAD: f32 = 4.0;
+/// The same chip's room above and below the mono font box. The paragraph still owns line height.
+pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0;
 
-/// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
-/// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.
+/// Inherited body-sized text for cards and controls outside reply Markdown.
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
@@ -170,6 +190,12 @@ pub const MONO_ASCENT_EM: f32 = 1.005;
 /// ascent line. The marker font is `REPLY_LIST_MARKER`, Geist Mono at `--lc-text-mono-caption` (11.5px, an ascent of
 /// 12): a dot 4 across whose bottom is 2 above the baseline.
 pub const REPLY_LIST_BULLET: [f32; 2] = disc_marker(REPLY_LIST_MARKER.size * MONO_ASCENT_EM);
+
+/// A reply's own list marks, as Claude draws them (`li::marker { color: currentColor }`, in the item's own face): Chromium's
+/// disc for the reply face, Figtree (an ascent of 950 of its 1000 units), at the reply's size: 5 across at 16.
+pub fn reply_bullet(reply_size: &str) -> [f32; 2] {
+    disc_marker(prose_px(reply_size) * 0.95)
+}
 
 /// The stopped receipt's default outside disc, in the item's own mono face
 /// (CancellationCard.tsx:91–97,124–130; shell.css:54–56,2826–2836,15331–15337).
@@ -205,6 +231,8 @@ pub const HOME_ROUTE: TextStyle = LABEL;
 pub const GROUP_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
 /// `.lc-away__line.lc-mono` (shell.css:7151 at 3f8b2e0b2): the mono face at `--lc-text-mono-label` (tokens.css: 10.5px).
 pub const AWAY_LINE: TextStyle = TextStyle::new(10.5, 400.0).mono();
+/// `.lc-ledgerfail__label` (shell.css:18122 at 3f8b2e0b2): the mono label token (10.5px) and 0.14em letter spacing.
+pub const LEDGER_FAILURE_LABEL: TextStyle = TextStyle::new(10.5, 400.0).mono().tracking(10.5 * 0.14);
 /// `.lc-away__waiting` (shell.css:7165 at 3f8b2e0b2): `--lc-text-body` (tokens.css: 13.5px) on the body's line.
 pub const AWAY_WAITING: TextStyle = TextStyle::new(13.5, 400.0).lh(13.5 * LEADING);
 
@@ -271,13 +299,25 @@ pub const APPROVAL_PATCH_CAPTION_PX: f32 = 11.0;
 /// Approval patch language.
 pub const APPROVAL_PATCH_LANGUAGE_PX: f32 = 10.5;
 /// Board conversation title.
-pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.0;
+pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.5;
 /// Centered empty Board title (shell.css:11587–11593).
 pub const BOARD_EMPTY_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(15.0 * LEADING).tracking(-0.01 * 15.0);
 /// Board screen meta.
 pub const BOARD_SCREEN_META_PX: f32 = 13.0;
 /// Board screen title.
 pub const BOARD_SCREEN_TITLE_PX: f32 = 20.0;
+/// When a conversation was last written, on its row (shell.css:11776 `.lc-missionrow__when`).
+pub const MISSIONS_WHEN_PX: f32 = 11.0;
+pub const MISSIONS_WHEN: TextStyle = TextStyle::new(MISSIONS_WHEN_PX, 400.0).mono();
+/// `.lc-boardwait__command` (shell.css:12121): `--lc-text-mono-caption` / 1.5 in the code face.
+pub const BOARD_COMMAND: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * 1.5);
+/// A conversation's model on its row, in the interface's face (shell.css:26081 `.lc-missionrow__route`).
+pub const MISSIONS_ROUTE_PX: f32 = 12.5;
+pub const MISSIONS_ROUTE: TextStyle = TextStyle::new(MISSIONS_ROUTE_PX, 400.0);
+/// A Conversations row's words at a token's size, on the page's own leading.
+pub fn missions_words(px: f32) -> TextStyle {
+    TextStyle::new(px, 400.0).lh(px * LEADING)
+}
 /// Changes commit meta.
 pub const CHANGES_COMMIT_META_PX: f32 = 11.0;
 /// Changes folder order.
@@ -306,6 +346,8 @@ pub const COMPARE_COLUMN_NAME_PX: f32 = 13.5;
 pub const COMPARE_JUDGE_BADGE_PX: f32 = 11.0;
 /// Control tag. See Electron shell.css:16142–16150 (c39072cb9).
 pub const CONTROL_TAG_PX: f32 = 11.0;
+/// The exceptional first-launch runtime status (shell.css:6411–6417).
+pub const RUNTIME_INSTALL_TAG: TextStyle = TextStyle::new(10.0, 400.0).mono().lh(10.0 * LEADING).tracking(1.0);
 /// Dialog frame title. See Electron shell.css:10738–10744 (c39072cb9).
 pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
 /// Github pairing code.
@@ -376,58 +418,18 @@ pub const ROOM_TITLE_PX: f32 = 16.0;
 pub const SCOUT_CARD_LIST_LEADING: f32 = 1.5;
 /// Scout card detail.
 pub const SCOUT_CARD_DETAIL_PX: f32 = 12.5;
-/// Scout card error.
-pub const SCOUT_CARD_ERROR_PX: f32 = 12.0;
 /// Scout card kind, text-control in the UI face (shell.css:7089, tokens.css:544).
 pub const SCOUT_CARD_KIND: TextStyle = TextStyle::new(14.0, 600.0).lh(14.0 * LEADING);
-/// Scout card quote.
-pub const SCOUT_CARD_QUOTE_PX: f32 = 12.0;
-/// Scout card reading.
-pub const SCOUT_CARD_READING_PX: f32 = 12.0;
-/// Scout card review.
-pub const SCOUT_CARD_REVIEW_PX: f32 = 12.5;
 /// Scout card byline in the chosen code face (ScoutCards.tsx:117, shell.css:7090 and tokens.css:565).
 pub const SCOUT_CARD_STAMP: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING).mono();
 /// Scout draft editor.
 pub const SCOUT_DRAFT_EDITOR_PX: f32 = 12.5;
-/// Scout draft text.
-pub const SCOUT_DRAFT_TEXT_PX: f32 = 12.5;
-/// Scout draft title.
-pub const SCOUT_DRAFT_TITLE_PX: f32 = 11.5;
-/// Scout fix files.
-pub const SCOUT_FIX_FILES_PX: f32 = 11.5;
-/// Scout fix title.
-pub const SCOUT_FIX_TITLE_PX: f32 = 12.5;
-/// Scout inbox heading.
-pub const SCOUT_INBOX_HEADING_PX: f32 = 12.0;
-/// Scout invite error.
-pub const SCOUT_INVITE_ERROR_PX: f32 = 12.5;
-/// Scout invite lede.
-pub const SCOUT_INVITE_LEDE_PX: f32 = 13.0;
-/// Scout invite model.
-pub const SCOUT_INVITE_MODEL_PX: f32 = 12.5;
 /// Scout invite name.
 pub const SCOUT_INVITE_NAME_PX: f32 = 14.0;
 /// Scout invite role.
 pub const SCOUT_INVITE_ROLE_PX: f32 = 12.5;
 /// Scout invite route.
-pub const SCOUT_INVITE_ROUTE_PX: f32 = 11.5;
-/// Scout invite title.
-pub const SCOUT_INVITE_TITLE_PX: f32 = 16.0;
-/// Scout model note.
-pub const SCOUT_MODEL_NOTE_PX: f32 = 12.5;
-/// Keep the existing Scout receipt size and default leading (ScoutCards.tsx:190–198).
-pub const SCOUT_MODEL_NOTE: TextStyle = TextStyle::new(SCOUT_MODEL_NOTE_PX, 400.0);
-/// Scout post error.
-pub const SCOUT_POST_ERROR_PX: f32 = 12.0;
-/// Scout post receipt.
-pub const SCOUT_POST_RECEIPT_PX: f32 = 12.0;
-/// Scout post text.
-pub const SCOUT_POST_TEXT_PX: f32 = 12.5;
-/// Scout settings note label.
-pub const SCOUT_SETTINGS_NOTE_LABEL_PX: f32 = 12.0;
-/// Scout watch status.
-pub const SCOUT_WATCH_STATUS_PX: f32 = 12.5;
+pub const SCOUT_INVITE_ROUTE_PX: f32 = 12.0;
 /// Settings box heading. See Electron shell.css:25816–25821 (c39072cb9).
 pub const SETTINGS_BOX_HEADING_PX: f32 = 13.0;
 /// Settings note. See Electron shell.css:25824–25831 (c39072cb9).
@@ -448,13 +450,25 @@ pub const WORKING_SHIMMER_PX: f32 = 14.0;
 pub const WORKING_SPARK_GLYPH_PX: f32 = 13.0;
 pub const WORKING_SPARK: TextStyle = TextStyle::new(WORKING_SPARK_GLYPH_PX, 400.0)
     .lh(WORKING_SPARK_GLYPH_PX)
-    .family(rune::Family::Named("Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif"));
+    .family(rune::Family::Named(SYMBOL_FACES));
+/// `--lc-font-symbol`. Asking for a family that is not loaded makes the window read every font the computer has, a
+/// quarter of a second or more, so a Mac's list leaves out the other systems' families.
+#[cfg(target_os = "macos")]
+const SYMBOL_FACES: &str = "Apple Symbols, sans-serif";
+#[cfg(not(target_os = "macos"))]
+const SYMBOL_FACES: &str = "Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif";
+/// A keycap's face, `system-ui, -apple-system, 'Segoe UI'` (shell.css:25270–25285): neither named family is a Mac's.
+#[cfg(target_os = "macos")]
+pub const KEYCAP_FACES: &str = "system-ui, ui-sans-serif";
+#[cfg(not(target_os = "macos"))]
+pub const KEYCAP_FACES: &str = "system-ui, -apple-system, Segoe UI";
 
 /// Native math renderer sizes, retained for display and inline layout respectively.
 pub const DISPLAY_MATH_PX: f32 = 22.0;
 pub const INLINE_MATH_PX: f32 = 16.0;
 /// Electron shell.css:92–117 (.lc-runstate / .lc-needsyou), tokens.css:551 (--lc-text-mono-caption).
 pub const TITLE_RUN_STATE_PX: f32 = 11.5;
+pub const TITLE_RUN_STATE: TextStyle = TextStyle::new(TITLE_RUN_STATE_PX, 400.0).mono();
 /// Code Buddy, the floating companion (buddy_view.rs). Rust-only: no Electron surface, so these keep its drawn values.
 pub const BUDDY_PILL_WORDS: TextStyle = TextStyle::new(14.0, 500.0);
 pub const BUDDY_PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);

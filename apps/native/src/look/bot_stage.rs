@@ -281,6 +281,8 @@ struct BotSlot {
     /// Where the pointer pulls the gaze while it is over the face (Bot.tsx `pointerPull`), once it has moved there.
     pull: Option<Pull>,
     seen_this_frame: bool,
+    // The actual face intersects the viewport and is outside active modal coverage.
+    visible: bool,
     settled: bool,
     cached: BotSnapshot,
     bounces: bool,
@@ -304,6 +306,8 @@ struct BuddySlot {
     hover_noticed_s: Option<f64>,
     hover_until_s: Option<f64>,
     seen_this_frame: bool,
+    // The actual face intersects the viewport and is outside active modal coverage.
+    visible: bool,
     settled: bool,
     cached: BuddySnapshot,
     drawn: Drawn,
@@ -327,6 +331,9 @@ struct StageInner {
     reduced_snap_pending: bool,
     /// When the faces last stepped (ms), so every poll asks for the same next step.
     stepped_ms: f64,
+    /// The shared 15/30Hz grid slot this stage has already requested. A
+    /// different cadence (or a sleeping stage) must not borrow an old slot.
+    paint_step: Option<(u32, i64)>,
     wake_count: u64,
     old_tweens: OldTweensCleanup,
     #[cfg(test)]
@@ -348,6 +355,7 @@ impl Default for StageInner {
             buddies: HashMap::new(),
             reduced_snap_pending: false,
             stepped_ms: f64::NEG_INFINITY,
+            paint_step: None,
             wake_count: 0,
             old_tweens: OldTweensCleanup::new(),
             #[cfg(test)]
@@ -941,6 +949,7 @@ impl BotStage {
                 glance: GlanceHold::default(),
                 pull: None,
                 seen_this_frame: true,
+                visible: true,
                 settled: resting_at_start,
                 cached,
                 drawn: Drawn::default(),
@@ -1053,6 +1062,7 @@ impl BotStage {
                 hover_noticed_s: None,
                 hover_until_s: None,
                 seen_this_frame: true,
+                visible: true,
                 settled: resting_at_start,
                 cached,
                 drawn: Drawn::default(),
@@ -1127,6 +1137,36 @@ impl BotStage {
         }
     }
 
+    /// The mounted canvas reports its own intersection. Keep the rig and
+    /// pose, but a clipped or covered slot is not an animation clock owner.
+    pub(super) fn set_visible(&self, key: &str, visible: bool) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        let now = inner.now_s;
+        if let Some(slot) = inner.bots.get_mut(key) {
+            if slot.visible == visible { return false; }
+            slot.visible = visible;
+            slot.last_step_s = now;
+            if !visible {
+                slot.life.moments.stop(); slot.life.beats.stop();
+                slot.pull = None;
+                slot.hovered = false; slot.hover_started_s = None;
+                slot.hover_noticed_s = None; slot.hover_until_s = None;
+            }
+            return true;
+        }
+        if let Some(slot) = inner.buddies.get_mut(key) {
+            if slot.visible == visible { return false; }
+            slot.visible = visible;
+            slot.last_step_s = now;
+            if !visible {
+                slot.hovered = false; slot.hover_started_s = None;
+                slot.hover_noticed_s = None; slot.hover_until_s = None;
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn set_awake(&self, until: Option<f64>) {
         self.inner.borrow_mut().awake_until = until;
     }
@@ -1137,6 +1177,13 @@ impl BotStage {
     }
 
     pub fn poll(&self, now_s: f64, reduced_motion: bool, focused: bool, tx: &mut Tx) -> bool {
+        self.poll_with_band(now_s, reduced_motion, focused, false, tx)
+    }
+
+    /// The main window's working band shares the clock with the face stage.
+    /// Detached Buddy retains its own cadence, and callers with no band pass
+    /// false. This changes requested paint times, not the sampled pose math.
+    pub fn poll_with_band(&self, now_s: f64, reduced_motion: bool, focused: bool, band: bool, tx: &mut Tx) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.now_s = now_s;
         let awake_until = inner.awake_until;
@@ -1145,6 +1192,7 @@ impl BotStage {
         inner.buddies.retain(|_, slot| slot.seen_this_frame);
 
         if reduced_motion {
+            inner.paint_step = None;
             if inner.reduced_snap_pending {
                 inner.reduced_snap_pending = false;
                 for slot in inner.bots.values_mut() {
@@ -1160,6 +1208,7 @@ impl BotStage {
         inner.reduced_snap_pending = true;
 
         if !focused {
+            inner.paint_step = None;
             return false;
         }
 
@@ -1170,6 +1219,7 @@ impl BotStage {
         let mut rest_wake: Option<f64> = None;
 
         for slot in inner.bots.values_mut() {
+            if !slot.visible { continue; }
             // The app rested since the last poll (the time it was awake until has passed): its timers stopped then,
             // so on waking the next moment is a whole gap away (faceLife.ts:164-166), never one long overdue.
             if slot.life.awake_until.is_some_and(|until| now_s >= until) {
@@ -1216,6 +1266,7 @@ impl BotStage {
             }
         }
         for slot in inner.buddies.values_mut() {
+            if !slot.visible { continue; }
             if slot.hovered
                 && slot.hover_noticed_s.is_none()
                 && slot
@@ -1241,6 +1292,7 @@ impl BotStage {
         }
 
         if !any_full && !any_subtle {
+            inner.paint_step = None;
             // Every face rests: nothing is drawn, and the one wake asked for is when a face's life next changes
             // (faceLife.ts's timers). Asked again by every poll until then, it is the same deadline (`wake_after`).
             if let Some(at) = rest_wake {
@@ -1268,17 +1320,43 @@ impl BotStage {
         if step_due {
             inner.stepped_ms = now_ms;
         }
-        let next_ms = (inner.stepped_ms + step_ms as f64 - now_ms).clamp(1.0, step_ms as f64);
-        tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
-        inner.wake_count += 1;
+        if any_full && inner.full_step_ms != FULL_STEP_MS {
+            // The ghost's deliberately faster full-frame presentation is
+            // not part of the window's ordinary 15/20/30 shared rhythm.
+            inner.paint_step = None;
+            let next_ms = (inner.stepped_ms + step_ms as f64 - now_ms).clamp(1.0, step_ms as f64);
+            tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
+            inner.wake_count += 1;
+        } else {
+            let rate = if any_full { 30 } else { 15 };
+            let next = crate::working_shimmer::grid_step(now_s, f64::from(rate)) + 1;
+            let band_rate = 1000 / crate::working_shimmer::FRAME_MS as i64;
+            // At a common grid point the band owns the wake. It has the
+            // same target (not another frame a few nanoseconds later).
+            // An unscheduled slot remains unscheduled in this stage so it
+            // can be taken here if the band disappears in the meantime.
+            if !(band && (next * band_rate).rem_euclid(i64::from(rate)) == 0)
+                && inner.paint_step != Some((rate, next))
+            {
+                inner.paint_step = Some((rate, next));
+                tx.paint_after(Duration::from_secs_f64((next as f64 / f64::from(rate) - now_s).max(0.0)));
+                inner.wake_count += 1;
+            }
+        }
 
         if !step_due {
             return false;
         }
 
+        // Bot.tsx:2012–2029: a face beside a name is drawn on half the
+        // full drawing beat even when a full face in the same window is
+        // stepping every beat. Keep its simulation on that existing beat;
+        // hold the presented snapshot (including across unrelated builds).
+        let draw_subtle = !any_full || inner.beat_subtle.due(now_ms);
         // A face the view handed over is drawn here, into the drawing the window shows; any other needs the view.
         let mut redrawn = false;
         for (key, slot) in inner.bots.iter_mut() {
+            if !slot.visible { continue; }
             let hover_notice = slot
                 .hover_noticed_s
                 .zip(slot.hover_until_s)
@@ -1291,11 +1369,19 @@ impl BotStage {
             let dt = (now_s - slot.last_step_s).clamp(0.0, 0.1);
             slot.last_step_s = now_s;
             let was_bouncing = slot.bounces;
-            slot.cached = build_bot_snapshot(slot, now_s, dt, false, hover_notice);
+            let sample = build_bot_snapshot(slot, now_s, dt, false, hover_notice);
             redrawn |= was_bouncing != slot.bounces;
-            redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
+            if slot.desired.motion == BotMotionLevel::Full || draw_subtle {
+                slot.cached = sample;
+                redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
+            } else {
+                // A transition may have finished on an undrawn step. Keep
+                // its final frame owed until it is actually presented.
+                slot.settled = false;
+            }
         }
         for (key, slot) in inner.buddies.iter_mut() {
+            if !slot.visible { continue; }
             let hover_notice = slot
                 .hover_noticed_s
                 .zip(slot.hover_until_s)
@@ -1306,8 +1392,13 @@ impl BotStage {
                 continue;
             }
             slot.last_step_s = now_s;
-            slot.cached = build_buddy_snapshot(slot, now_s, false, hover_notice);
-            redrawn |= !slot.drawn.publish_buddy(key, &slot.cached);
+            let sample = build_buddy_snapshot(slot, now_s, false, hover_notice);
+            if slot.desired.motion == BotMotionLevel::Full || draw_subtle {
+                slot.cached = sample;
+                redrawn |= !slot.drawn.publish_buddy(key, &slot.cached);
+            } else {
+                slot.settled = false;
+            }
         }
         redrawn
     }
@@ -1327,12 +1418,12 @@ impl BotStage {
         let bots = inner
             .bots
             .values()
-            .filter(|s| s.seen_this_frame && (!is_motionless(s.desired.activity) || !s.settled))
+            .filter(|s| s.seen_this_frame && s.visible && (!is_motionless(s.desired.activity) || !s.settled))
             .count();
         let buddies = inner
             .buddies
             .values()
-            .filter(|s| s.seen_this_frame && (!is_motionless(s.desired.activity) || !s.settled))
+            .filter(|s| s.seen_this_frame && s.visible && (!is_motionless(s.desired.activity) || !s.settled))
             .count();
         bots + buddies
     }
@@ -1672,3 +1763,102 @@ mod a_live_face_keeps_its_eyes_alive_while_awake_tests;
 #[cfg(test)]
 #[path = "a_resting_face_draws_nothing_between_its_moments_tests.rs"]
 mod a_resting_face_draws_nothing_between_its_moments_tests;
+
+#[cfg(test)]
+mod job236_shared_paint_tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "names the wake source (the release build omits it)")]
+    fn job236_stage_shares_band_slots_without_changing_a_sampled_pose() {
+        let separate = BotStage::default();
+        let shared = BotStage::default();
+        let mut alone_asks = 0;
+        let mut shared_asks = 0;
+        for n in 0..180 {
+            let now = f64::from(n) / 60.0;
+            for (stage, band, count) in [(&separate, false, &mut alone_asks), (&shared, true, &mut shared_asks)] {
+                stage.begin_frame();
+                stage.snapshot_bot("job236-face", "job236-face", FaceActivity::Working, None,
+                    BotMotionLevel::Full, false, false, false);
+                let (_, asks) = Tx::audit_wakes(|| stage.poll_with_band(now, false, true, band, &mut Tx::default()));
+                *count += asks.iter().filter(|(_,_,paint,_)| *paint).count();
+            }
+            // All authored state, including the eyes, flash, pose, lag and life
+            // clock remains identical when presented at the same timestamp.
+            assert_eq!(
+                format!("{:?}", separate.inner.borrow().bots["job236-face"].cached),
+                format!("{:?}", shared.inner.borrow().bots["job236-face"].cached),
+                "presentation at {now}"
+            );
+        }
+        assert!(alone_asks > 60 && alone_asks < 110, "one request per actual 30Hz slot: {alone_asks}");
+        assert!(shared_asks > 40 && shared_asks < alone_asks,
+            "shared deadlines are not requested again: {shared_asks}/{alone_asks}");
+    }
+}
+
+#[cfg(test)]
+mod job240_mixed_drawing_beat_tests {
+    use super::*;
+
+    fn frame(stage: &BotStage, time: f64) {
+        stage.begin_frame();
+        stage.snapshot_bot("full", "atlas", FaceActivity::Working, None, BotMotionLevel::Full, true, false, false);
+        stage.snapshot_bot("side", "wren", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
+        stage.snapshot_buddy("buddy", "pip", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
+        stage.poll(time, false, true, &mut Tx::default());
+    }
+
+    #[test]
+    fn job240_mixed_stage_keeps_both_side_snapshots_on_half_beat() {
+        // The same simulation step still occurs on the intermediate frame.
+        // Keep the last presented sample, so an unrelated view build cannot
+        // redraw a side face from an off-beat sample.
+        let stage = BotStage::default();
+        frame(&stage, 0.0);
+        frame(&stage, 1.0 / 30.0);
+        let separate = |key: &str| stage.inner.borrow().bots[key].cached.s_seconds;
+        assert_eq!(separate("full"), 1.0 / 30.0);
+        assert_eq!(separate("side"), 0.0);
+        assert_eq!(stage.inner.borrow().buddies["buddy"].cached.s_seconds, 0.0);
+        assert_eq!(stage.inner.borrow().bots["side"].last_step_s, 1.0 / 30.0);
+        assert_eq!(stage.inner.borrow().buddies["buddy"].last_step_s, 1.0 / 30.0);
+        frame(&stage, 2.0 / 30.0);
+        assert_eq!(separate("side"), 2.0 / 30.0);
+        assert_eq!(stage.inner.borrow().buddies["buddy"].cached.s_seconds, 2.0 / 30.0);
+    }
+
+    #[test]
+    fn job240_side_final_settled_sample_still_owes_one_draw() {
+        let stage = BotStage::default();
+        let draw = |time| {
+            stage.begin_frame();
+            stage.snapshot_bot("full", "atlas", FaceActivity::Working, None, BotMotionLevel::Full, true, false, false);
+            stage.snapshot_bot("side", "wren", FaceActivity::Idle, None, BotMotionLevel::Subtle, false, false, false);
+            stage.snapshot_buddy("buddy", "pip", FaceActivity::Idle, None, BotMotionLevel::Subtle, false, false, false);
+            stage.poll(time, false, true, &mut Tx::default());
+        };
+        // Let both idle rigs actually settle first. The full rig keeps the
+        // full clock turning. Establish an owed last sample deterministically
+        // on its offbeat rather than race a finite transition.
+        for n in 0..=300 { draw(f64::from(n) / 30.0); }
+        {
+            let mut inner = stage.inner.borrow_mut();
+            assert!(inner.bots["side"].settled && inner.buddies["buddy"].settled);
+            inner.bots.get_mut("side").unwrap().settled = false;
+            inner.buddies.get_mut("buddy").unwrap().settled = false;
+        }
+        draw(301.0 / 30.0);
+        {
+            let inner = stage.inner.borrow();
+            assert!(!inner.bots["side"].settled, "the bot still owes the undrawn final sample");
+            assert!(!inner.buddies["buddy"].settled, "Buddy still owes the undrawn final sample");
+        }
+        draw(302.0 / 30.0);
+        let inner = stage.inner.borrow();
+        assert!(inner.bots["side"].settled && inner.buddies["buddy"].settled);
+        assert_eq!(inner.bots["side"].cached.s_seconds, 302.0 / 30.0);
+        assert_eq!(inner.buddies["buddy"].cached.s_seconds, 302.0 / 30.0);
+    }
+}

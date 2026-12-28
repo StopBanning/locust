@@ -159,6 +159,13 @@ fn pressing_a_tab_keeps_only_its_selected_ink_and_opens_its_facts() {
     let value = node(&items, "inspector-value-Runtime");
     assert_eq!(label.text.as_deref(), Some("Runtime"));
     assert_eq!(value.text.as_deref(), Some("Codex 0.153.0"));
+    // Inspector.tsx:199,203,205,207 gives the raw values, not their friendly display.
+    for (key, expected) in [
+        ("Runtime", "codex 0.153.0"), ("Model", "gpt-6.1-sol"),
+        ("Account", "codex-account:default"), ("Run", "m_port_receipt"),
+    ] {
+        assert_eq!(node(&items, &format!("inspector-value-{key}")).help.as_deref(), Some(expected));
+    }
     assert_eq!(label.text_color, Some(l.c("text-secondary")));
     assert_eq!(value.text_color, Some(l.c("text-secondary")));
     let widest = ["Runtime", "Model", "Account", "Run", "Sandbox", "Events", "Usage"]

@@ -811,8 +811,8 @@ fn read_continues_from(store: &Store, mission_id: &str) -> Option<String> {
     for path in candidates.into_iter().flatten() {
         // A turn's parent is written when the turn is made and never changes, so each is read once for the life of
         // the process (conversation-chain.ts). Only a file found is remembered: a turn not written yet may be later.
-        if let Some(known) = crate::invariants::lock(parents_read()).get(&path) {
-            return known.clone();
+        if let Some(known) = with_parents_cache(|cache| cache.get(&path)) {
+            return known;
         }
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
@@ -825,17 +825,79 @@ fn read_continues_from(store: &Store, mission_id: &str) -> Option<String> {
         let parent = serde_json::from_str::<Value>(first_line)
             .ok()
             .and_then(|record| record["metadata"]["continuesFrom"]["missionId"].as_str().filter(|p| !p.is_empty()).map(str::to_owned));
-        crate::invariants::lock(parents_read()).insert(path, parent.clone());
+        with_parents_cache(|cache| {
+            cache.insert(path, parent.clone());
+        });
         // Even if `continuesFrom` is absent, finding the file means we should not scan further.
         return parent;
     }
     None
 }
 
+/// Cap on remembered turn-to-parent edges: matches the 2,000-conversation window while shedding old idle turns.
+const MAX_PARENTS_READ: usize = 2_000;
+
+#[derive(Default)]
+struct ParentsCache {
+    entries: HashMap<std::path::PathBuf, (u64, Option<String>)>,
+    tick: u64,
+}
+
+impl ParentsCache {
+    fn get(&mut self, path: &std::path::Path) -> Option<Option<String>> {
+        let entry = self.entries.get_mut(path)?;
+        self.tick += 1;
+        entry.0 = self.tick;
+        Some(entry.1.clone())
+    }
+
+    fn insert(&mut self, path: std::path::PathBuf, parent: Option<String>) {
+        self.tick += 1;
+        let tick = self.tick;
+        self.entries.insert(path, (tick, parent));
+        if self.entries.len() > MAX_PARENTS_READ
+            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+    }
+}
+
 /// Each turn's parent as read from its ledger, by the file's path.
-fn parents_read() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, Option<String>>> {
-    static READ: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, Option<String>>>> = std::sync::OnceLock::new();
+fn parents_read() -> &'static std::sync::Mutex<ParentsCache> {
+    static READ: std::sync::OnceLock<std::sync::Mutex<ParentsCache>> = std::sync::OnceLock::new();
     READ.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PARENTS: std::cell::RefCell<Option<ParentsCache>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_parents_cache<R>(f: impl FnOnce(&mut ParentsCache) -> R) -> R {
+    #[cfg(test)]
+    if TEST_PARENTS.with(|cell| cell.borrow().is_some()) {
+        return TEST_PARENTS.with(|cell| f(cell.borrow_mut().as_mut().unwrap()));
+    }
+    f(&mut crate::invariants::lock(parents_read()))
+}
+
+#[cfg(test)]
+fn with_isolated_parents_cache<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PARENTS.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    TEST_PARENTS.with(|cell| *cell.borrow_mut() = Some(Default::default()));
+    let _reset = Reset;
+    f()
+}
+
+#[cfg(test)]
+fn parents_cache_len() -> usize {
+    with_parents_cache(|cache| cache.entries.len())
 }
 
 /// Every `missionId` in a conversation ending at `tip`, newest first, walking `continuesFrom.missionId`

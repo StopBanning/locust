@@ -35,6 +35,12 @@ pub(super) fn show_without_draft(s: &mut State, page: Page) {
     crate::missions_screen::close(s);
     s.compare.active_id = None;
     if s.page != page {
+        // Sidebar.tsx:466–472: leaving the workroom clears both hover deadlines.
+        if page != Page::Conversation {
+            crate::rail::close(s);
+            s.rail_over_face = None;
+            s.rail_over_card = false;
+        }
         s.page_visit = s.page_visit.wrapping_add(1);
     }
     s.page = page;
@@ -44,16 +50,37 @@ pub(super) fn show_without_draft(s: &mut State, page: Page) {
 /// conversation and its folder question. The turn itself keeps running in its own folder.
 pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &str, tx: &mut Tx) -> Result<(), String> {
     let store = s.data.as_ref().ok_or("The data folder is unavailable.")?;
-    // main/index.ts:6404: a folder offered earlier can disappear before its Open press lands.
+    let entry = save_project_folder(store, path, now, None)?;
+    land_project_folder(s, entry, tx);
+    Ok(())
+}
+
+/// The same persistent switch for a local chooser and the paired browser.
+/// The browser supplies the workspace receipt it read, so a later chooser
+/// cannot be overwritten. It runs this part on the desk's action worker.
+pub(super) fn save_project_folder(store: &store::Store, path: &std::path::Path, now: &str,
+    before: Option<&Option<native::OpenFolderReceipt>>) -> Result<locust_core::folders::KnownFolder, String> {
+    // main/index.ts:6389: a folder offered earlier can disappear before its Open press lands.
     if !path.is_dir() {
         return Err(format!("{} is not there any more.", path.display()));
     }
-    // main/index.ts:2090: keep the already-known spelling of the same folder.
+    // main/index.ts:2089: keep the already-known spelling of the same folder.
     let known = locust_core::folders::same_as(store, path).ok();
     let path = known.as_deref().map(std::path::Path::new).unwrap_or(path);
     let entry = locust_core::folders::use_folder(store, path, now)?;
-    native::set_open_folder(store, std::path::Path::new(&entry.path))?;
+    if let Some(before) = before {
+        if native::set_open_folder_if_receipt(store,before,std::path::Path::new(&entry.path))?.is_none() {
+            return Err("The open folder changed. Choose it again.".into());
+        }
+    } else {
+        native::set_open_folder(store, std::path::Path::new(&entry.path))?;
+    }
+    Ok(entry)
+}
 
+/// Only the window applies a successful receipt, through the ordinary
+/// chooser's UI path. No filesystem read is needed to apply this answer.
+pub(super) fn land_project_folder(s: &mut State, entry: locust_core::folders::KnownFolder, tx: &mut Tx) {
     // Detach local observation, keep the old conversation's draft under its own key, and never
     // leave a conversation target in the new folder merely because a different page covered it.
     let was_conversation = is(s, Page::Conversation);
@@ -65,6 +92,8 @@ pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &s
     s.carry_offer = None;
     s.composer_mode = None;
     s.mode_menu = false;
+    crate::named_project_send::chosen_folder(s);
+    s.workspace_notice=None;
     s.home.folder_path = Some(entry.path);
     s.home.folder_invented = false;
     if was_conversation {
@@ -74,7 +103,6 @@ pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &s
 
     // App.tsx:7555–7559 refreshes history only after a successful switch.
     refresh_recent(s);
-    Ok(())
 }
 
 // Electron swaps the Settings branch directly (App.tsx:9670–9671); .lc-screen

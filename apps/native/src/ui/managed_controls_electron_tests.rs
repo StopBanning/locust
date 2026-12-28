@@ -39,18 +39,45 @@ fn broken_policy_alert_has_its_own_path_and_alert_role() {
 }
 
 #[test]
+fn job233_policy_error_is_a_workroom_alert_outside_settings() {
+    // App.tsx:9518 and organizationPolicy.tsx:11–14: the visible workroom,
+    // not just the Settings page, receives the policy error.
+    let _guard = PolicyGuard;
+    let mut policy = sample_policy();
+    let error = "Fix the policy file. Nothing starts.";
+    policy.error = Some(error.to_owned());
+    use_policy(Some(policy.clone()));
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1240.0, 860.0), Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let alert = find(&rt, "workroom-policy-alert");
+    let panes = find(&rt, "app-panes");
+    assert_eq!(alert.role, "alert");
+    assert_eq!(alert.text.as_deref(), Some(error));
+    assert!(alert.rect[0] >= panes.rect[0] && alert.rect[0] + alert.rect[2] <= panes.rect[0] + panes.rect[2] + 1.0);
+    assert!(alert.rect[1] + alert.rect[3] <= panes.rect[1] + 1.0, "the notice must be above the workroom");
+    policy.error = None;
+    use_policy(Some(policy));
+    rt.frame(1.0);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("workroom-policy-alert") && !e.exiting));
+    assert!(find(&rt, "app-panes").rect[1] < panes.rect[1]);
+}
+
+#[test]
 fn managed_phone_and_other_apps_are_visible_off_unfocusable_and_attributed() {
     // apps/desktop/src/renderer/src/managed-controls-say-who-set-them.test.tsx:37–41
     // case: leaves the phone and other-app switches visible, off, disabled and attributed
     let _guard = PolicyGuard;
     use_policy(Some(sample_policy()));
     let rt = settings_page(crate::settings_pages::SettingsPageId::App);
-    let off = crate::look::controls::Look::new(true).c("switch-off");
+    let look = crate::look::controls::Look::new(true);
+    let nodes = rt.elements();
     for (key, name) in [("phone-switch", "Use Locust from your phone"), ("door-switch", "Let your other AI apps use Locust")] {
         let switch = find(&rt, key);
         assert_eq!(switch.label.as_deref(), Some(name));
         assert_eq!(switch.role, "switch");
-        assert_eq!(switch.fill, off, "{key} must show the off state");
+        assert!(!crate::look::controls::switch_track_is_on(&nodes, &switch, &look), "{key} must show the off state");
         assert!(!switch.focusable, "{key} is disabled despite a prior phone pairing");
     }
     assert_eq!(find(&rt, "phone-managed").text.as_deref(), Some("Set by your organization"));

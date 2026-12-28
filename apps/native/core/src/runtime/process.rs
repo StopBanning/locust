@@ -82,7 +82,7 @@ impl Process {
                 }
             }
             if full.load(Ordering::Relaxed) {
-                let _g = crate::invariants::lock(&guard);
+                let _g = crate::invariants::gate(&guard);
                 if !done.load(Ordering::Relaxed) {
                     kill(pid);
                 }
@@ -115,7 +115,7 @@ impl Process {
         if self.reaped {
             return Ok(Some(-1));
         }
-        let _g = crate::invariants::lock(&self.lock);
+        let _g = crate::invariants::gate(&self.lock);
         if let Some(status) = self.child.try_wait()? {
             self.closed.store(true, Ordering::Relaxed);
             self.reaped = true;
@@ -124,7 +124,7 @@ impl Process {
         Ok(None)
     }
     pub fn stop(&mut self) -> bool {
-        let _g = crate::invariants::lock(&self.lock);
+        let _g = crate::invariants::gate(&self.lock);
         self.closed.store(true, Ordering::Relaxed);
         if self.reaped {
             return true;
@@ -644,7 +644,7 @@ pub fn watch_group(
 ) {
     std::thread::spawn(move || {
         std::thread::sleep(delay);
-        let _guard = crate::invariants::lock(&reap_lock);
+        let _guard = crate::invariants::gate(&reap_lock);
         if !closed.load(Ordering::Relaxed) {
             kill(pid);
         }

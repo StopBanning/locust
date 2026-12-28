@@ -194,6 +194,24 @@ fn a_pair_drawn_alike_has_no_mismatch_and_no_percentage() {
     assert_eq!(keys, ["scene", "referee", "counts", "shifts", "mismatches"]);
 }
 
+/// Electron's badges raise their first letter with CSS ::first-letter, which its dump cannot hold (shell.css:26142).
+#[test]
+fn a_badges_first_letter_is_raised_as_electron_shows_it_and_nothing_else_is() {
+    let badge = |words: &str, wh: &str| {
+        dom_el(words, [460.0, 609.0, 54.0, 14.0], "#8b9190ff", "#121415ff", wh)
+    };
+    let words = js(
+        "return c.electronItems({ elements: input }).map((e) => e.text)",
+        json!([
+            badge("cancelled", "lc-receipt > lc-tag"),
+            badge("not working", "lc-card > lc-connectorhealth__state.lc-connectorhealth__state--red"),
+            badge("step 2 of 3", "lc-receipt > lc-tagline"),
+            badge("inside", "lc-tag > lc-words"),
+        ]),
+    );
+    assert_eq!(words, json!(["Cancelled", "Not working", "step 2 of 3", "inside"]));
+}
+
 #[test]
 fn words_gone_from_rust_are_missing() {
     // The step pill's words removed (break 1).
@@ -634,32 +652,18 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "2026-12-02"
             ],
             [
-                "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
-                "region:content/region:content from receipt.ts",
-                "stepped",
-                "Big Brother",
-                "2026-12-18"
-            ],
-            [
-                "thread-end",
-                "region:content",
-                "shifted",
-                "Big Brother",
-                "2026-12-18"
-            ],
-            [
                 "thread-plan,thread-rich,thread-rich-light",
                 "region:content/region:content",
                 "shifted",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
             ],
             [
                 "thread-plan,thread-rich,thread-rich-light",
-                "region:content/region:content from 1 of 3 done",
+                "region:content/region:content from Write the report",
                 "stepped",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
             ],
             [
                 "thread-plan,thread-rich,thread-rich-light",
@@ -673,7 +677,21 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "region:content/PLAN",
                 "moved",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/1 of 3 done",
+                "moved",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/Read the fixture",
+                "moved",
+                "Big Brother",
+                "2026-12-23"
             ],
             [
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
@@ -686,13 +704,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
                 "region:content/region:content from The receipt module is tidied and the plan is in notes/plan.md.",
                 "stepped",
-                "Big Brother",
-                "2026-12-19"
-            ],
-            [
-                "thread-stopped",
-                "region:content/cancelled",
-                "words",
                 "Big Brother",
                 "2026-12-19"
             ],
@@ -732,13 +743,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "2026-12-19"
             ],
             [
-                "thread-quiet,thread-stop",
-                "region:content/Stop",
-                "moved",
-                "Big Brother",
-                "2026-12-19"
-            ],
-            [
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
                 "region:content/Edited 2 files, created a file",
                 "moved",
@@ -749,15 +753,190 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
                 "region:content/Edited 2 files, created a file",
                 "resized",
-                "Big Brother",
-                "2026-12-19"
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
             ],
             [
-                "thread-end",
-                "region:content/Edited 5 files, created a file, deleted a file",
+                "thread-stopped",
+                "region:content/Run the test suite",
                 "moved",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
+            ],
+            [
+                "*",
+                "behaviour:team-last-run-unknown",
+                "behaviour",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "*",
+                "behaviour:away-words-without-marks",
+                "behaviour",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "*",
+                "behaviour:quit-anyway-quits",
+                "behaviour",
+                "Big Brother, confirmed by Colin",
+                "2026-12-23"
+            ],
+            [
+                "*",
+                "behaviour:five-diagram-kinds-stay-code",
+                "behaviour",
+                "Big Brother",
+                "2026-12-24"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/region:content from Code font",
+                "stepped",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Reply font",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Figtree",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Geist",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Inter",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Atkinson",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/System",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/The face for messages, replies and documents.",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Paper",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Geist Mono",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Paper Mono",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/The face for code, paths and commands. Replies and the rest of the app keep theirs.",
+                "resized",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Send button",
+                "missing",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/On hover. Silver, still until you point at it.",
+                "missing",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Standard. The size a reply has always been set at.",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "*",
+                "region:content/label:Copy code block *",
+                "extra",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "menu-folder,menu-mode,menu-model,menu-plus,thread-next",
+                "region:content/×",
+                "moved",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "thread-stopped",
+                "region:content/ran 2 commands · 1 did not report",
+                "moved",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "thread-code-path,thread-code-path-light",
+                "region:content/region:content from Nothing else moved.",
+                "stepped",
+                "Colin",
+                "2026-12-27"
+            ],
+            [
+                "thread-code-path,thread-code-path-light",
+                "region:content/export const total = *",
+                "moved",
+                "Colin",
+                "2026-12-27"
+            ],
+            [
+                "thread-code-path,thread-code-path-light",
+                "region:content/SRC/RECEIPT.TS",
+                "moved",
+                "Colin",
+                "2026-12-27"
             ],
         ])
     );
@@ -1065,6 +1244,47 @@ fn the_ratchet_takes_the_base_register_from_the_base_and_never_from_head() {
 }
 
 #[test]
+fn a_look_decided_to_differ_needs_an_approval_and_the_dumps_must_be_drawn_with_it() {
+    // parity/decided.css moves the referee itself, so a lane that wrote there would approve its own look.
+    let (_repo, native, git) = small_repo();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    let results = Temp::new();
+    for side in ["base", "head"] {
+        results.write(&format!("{side}/x.mismatches.json"), &result("x", json!([])));
+    }
+    let ratchet = |approval: Option<&str>| {
+        let mut command = Command::new("node");
+        command.arg(native.join("scripts/parity-ratchet.mjs"))
+            .args(["--base", results.0.join("base").to_str().unwrap(), "--head", results.0.join("head").to_str().unwrap(), "--base-ref", "HEAD"])
+            .current_dir(&native).env_remove("PARITY_REGISTER_APPROVED");
+        if let Some(words) = approval { command.env("PARITY_REGISTER_APPROVED", words); }
+        let out = command.output().unwrap();
+        (out.status.code(), said(&out))
+    };
+    assert_eq!(ratchet(None).0, Some(0), "nothing changed");
+    std::fs::write(native.join("parity/decided.css"), ".lc-bubble { font-size: 30px !important; }\n").unwrap();
+    let (code, out) = ratchet(None);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("DECIDED: parity/decided.css changed without an approval"), "{out}");
+    assert_eq!(ratchet(Some("Colin, 25 Dec")).0, Some(0));
+    // A dump says which text it was drawn with; one drawn with another is refused, never compared.
+    let said = js(
+        "const at = (dom) => { try { c.assertDump(dom, 'x', input.css); return 'fit' } catch (e) { return e.message } };\
+         const good = {referee: input.referee, decided: c.decidedMark(input.css)};\
+         return [at(good), at({...good, decided: c.decidedMark(input.css + ' ')}), at({referee: input.referee}), at({...good, referee: '0000000'}),\
+           (() => { try { c.assertDump({referee: input.referee}, 'x', ''); return 'fit' } catch (e) { return e.message } })()]",
+        json!({"css": ".lc-bubble { color: red; }", "referee": "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f"}),
+    );
+    assert_eq!(said[0], "fit", "{said}");
+    for n in [1, 2] {
+        assert!(said[n].as_str().unwrap().contains("without this parity/decided.css"), "{said}");
+    }
+    assert!(said[3].as_str().unwrap().contains("not the referee"), "{said}");
+    assert_eq!(said[4], "fit", "a base from before decided.css keeps its unmarked dumps: {said}");
+}
+
+#[test]
 fn results_drawn_against_another_referee_are_refused() {
     let t = Temp::new();
     t.write(
@@ -1104,11 +1324,9 @@ fn small_repo() -> (Temp, PathBuf, impl Fn(&[&str]) -> String) {
     ] {
         std::fs::copy(script(name), native.join("scripts").join(name)).unwrap();
     }
-    std::fs::copy(
-        Path::new(NATIVE).join("parity/differences.tsv"),
-        native.join("parity/differences.tsv"),
-    )
-    .unwrap();
+    for name in ["differences.tsv", "decided.css"] {
+        std::fs::copy(Path::new(NATIVE).join("parity").join(name), native.join("parity").join(name)).unwrap();
+    }
     let root = repo.0.clone();
     let git = move |args: &[&str]| {
         let out = Command::new("git")

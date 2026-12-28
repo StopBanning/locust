@@ -40,12 +40,15 @@ fn choose(s: &mut State, tx: &mut Tx, folder: Option<String>, generation: u64) {
     if s.settings_panel.project_folder.generation != generation || !folder_is_current(s, folder.as_deref()) {
         return;
     }
-    let Some(root) = s.data.as_ref().map(|store| store.root().to_path_buf()) else { return };
+    if s.data.is_none() {return;}
     s.settings_panel.project_folder.notice = None;
-    if crate::restored_folders_card::show(s) {
-        // App.tsx:7265–7267 first lets the person resolve folders from a restored profile.
-        return;
-    }
+    if crate::restored_folders_card::scan_for_settings(s,folder.clone(),generation) {return;}
+    choose_after_restore(s,tx,folder,generation);
+}
+
+pub(crate) fn choose_after_restore(s:&mut State,tx:&mut Tx,folder:Option<String>,generation:u64) {
+    if s.settings_panel.project_folder.generation != generation || !folder_is_current(s, folder.as_deref()) {return;}
+    let Some(root) = s.data.as_ref().map(|store| store.root().to_path_buf()) else { return };
     let options = rune::FileDialogOptions {
         title: PICK.into(),
         directory: folder.as_deref().map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
@@ -113,7 +116,7 @@ fn action(l: &Look, key: &str, words: &str, disabled: bool) -> El {
         .child(text(words.to_owned()).font(type_::BODY).color(l.c("text-secondary")))
 }
 
-fn folder_row(s: &State, l: &Look, folder: Option<String>) -> El {
+pub(crate) fn folder_row(s: &State, l: &Look, folder: Option<String>) -> El {
     let missing = folder.is_none();
     let (label, words) = match folder.as_deref() {
         Some(path) => (if s.home.folder_invented {"Teammates work in a folder Locust made"} else {"Teammates work in"}, path),
@@ -211,7 +214,9 @@ fn set_check(s: &mut State, folder: &str, ws: &str, before: &str) {
     match result {
         Ok(settings) => {
             let saved = settings.check_commands.get(ws).cloned().unwrap_or_default();
-            s.settings_panel.settings = settings;
+            // App.tsx:1764–1780: a check receipt owns its own map, not
+            // another Settings control's possibly pending choice.
+            s.settings_panel.settings.check_commands = settings.check_commands;
             s.settings_panel.check_command.replace_text(saved);
             s.settings_panel.error.clear();
         }
@@ -236,7 +241,8 @@ fn set_fixes(s: &mut State, folder: &str, ws: &str, before: Option<u32>, next: O
 
     match result {
         Ok(settings) => {
-            s.settings_panel.settings = settings;
+            // A fix-count receipt must not roll back another control.
+            s.settings_panel.settings.check_fixes = settings.check_fixes;
             s.settings_panel.error.clear();
         }
         Err(reason) => s.settings_panel.error = reason,
@@ -316,7 +322,7 @@ fn check_row(s: &State, l: &Look, folder: &str) -> El {
         .child(components::note(l, "A command Locust runs in a teammate's folder after a turn that changed files, such as npm test. Only failures that were not there at the last check count. Set here only: a project never chooses its own."))
         .child(row().w_full().gap(l.t.px("space-3")).center_y()
             .child(text_input(&panel.check_command, type_::COMPOSER_CHIP.mono()).key("settings-check-command")
-                .label("Check after edits").h(34.0).px(12.0).py((34.0 - type_::COMPOSER_CHIP.line_px()) * 0.5)
+                .label("Check after edits").h(34.0).px(11.0).py((34.0 - type_::COMPOSER_CHIP.line_px()) * 0.5)
                 .grow(1.0).shrink().min_w(0.0).radius(l.t.px("radius-button")).border(1.0,l.c("border-card"))
                 .fill(l.c("bg-raised")).color(l.c("text-primary")).placeholder("npm test",l.c("text-muted"))
                 .on_edit(|s: &mut State| &mut s.settings_panel.check_command)

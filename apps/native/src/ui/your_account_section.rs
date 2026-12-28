@@ -11,7 +11,13 @@ use chrono::{DateTime, Utc};
 use locust_core::your_account::{
     AccountSyncState, BringHereResult, YourAccount, YourAccountStatus,
 };
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::path::PathBuf;
+use std::time::Duration;
+use locust_core::your_account::{AccountLink, YourAccountOptions};
+use locust_core::profile_sync::SyncAccountRemote;
+#[cfg(test)]
+use locust_core::own_models::SecretBox;
 
 #[path = "your_account_armed.rs"]
 mod armed;
@@ -23,6 +29,48 @@ pub(crate) const SYNC_OFF: &str = "Off. Your copy stays as it was; turning sync 
 const READ_FAILED: &str = "Your account could not be read. Nothing changed.";
 const CHANGE_FAILED: &str = "That did not finish. Nothing changed.";
 
+type Identity = (String, u64);
+const ACCOUNT_LOOK_EVERY: f64 = 5.0; // YourAccountSettings.tsx:31,59–64
+const RESTART_DELAY: f64 = 0.6; // index.ts:10888–10890
+
+// No Debug derives on anything carrying a recovery code or the sealed-copy
+// host. The room authentication token is supplied only inside its worker.
+enum AccountAction {
+    TurnOn, TurnOff, Sync, Delete, Bring(String), Ask, StopAsk,
+    Approve { room: String, match_code: String }, Ignore(String),
+}
+enum Work {
+    Start, Read { visible_failure: bool }, SyncDue, CheckAsk, Action(AccountAction),
+}
+impl Work {
+    fn user_action(&self) -> bool { matches!(self, Self::Action(_)) }
+}
+
+struct Answer {
+    scope: Option<Identity>,
+    result: Result<(Option<YourAccountStatus>, Option<String>), String>,
+    bringing: Option<String>,
+    staged_restore: bool,
+}
+struct AccountOwner {
+    profile: PathBuf,
+    host: Arc<YourAccount>,
+    source: Arc<dyn Fn() -> Option<AccountLink> + Send + Sync>,
+    expected: Arc<Mutex<Option<Identity>>>,
+    event: Arc<Mutex<Option<(Option<Identity>, YourAccountStatus)>>>,
+    staged_restore: Arc<AtomicBool>,
+    retired: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+pub(crate) struct TestAccountDeps {
+    pub secrets: Arc<dyn SecretBox>,
+    pub remote: Arc<dyn Fn(&AccountLink) -> Arc<dyn SyncAccountRemote> + Send + Sync>,
+    pub running: Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>,
+    pub now: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
+    pub restart: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
 #[derive(Default)]
 pub(crate) struct AccountPanelState {
     pub status: YourAccountStatus,
@@ -31,70 +79,434 @@ pub(crate) struct AccountPanelState {
     pub bringing: Option<String>,
     pub failure: Option<String>,
     arms: armed::Arms,
+    owner: Option<AccountOwner>,
+    // Unknown until Phone's own saved-state worker answers. Later unknown
+    // readings leave the last landed status alone.
+    scope: Option<Option<Identity>>,
+    job: rune::Latest<Answer>,
+    private_worker: bool,
+    running: Option<Work>,
+    queued: Option<(Option<Identity>, AccountAction)>,
+    refresh: bool,
+    start: bool,
+    visible_failure: bool,
+    look_at: Option<f64>,
+    watch_at: Option<f64>,
+    ask_at: Option<f64>,
+    restart_at: Option<f64>,
+    restart_requested: bool,
+    event_waker: Arc<Mutex<Option<Waker>>>,
+    stopped: bool,
+    #[cfg(test)]
+    pub test_deps: Option<TestAccountDeps>,
 }
 
-static ACCOUNT: OnceLock<YourAccount> = OnceLock::new();
+impl AccountPanelState {
+    pub(super) fn busy(&self) -> bool {
+        self.restart_at.is_some() || self.restart_requested || self.queued.is_some()
+            || self.running.as_ref().is_some_and(Work::user_action)
+            || self.running.as_ref().is_some_and(|work| matches!(work, Work::CheckAsk) && self.status.asking.is_none())
+    }
+}
 
-#[cfg(not(test))]
-pub(crate) fn open() {
-    use locust_core::your_account::YourAccountOptions;
-    use std::sync::Arc;
+pub(crate) fn setup(s: &mut State, waker: Waker) {
+    let acct = &mut s.settings_panel.account;
+    if !acct.private_worker {
+        acct.job = std::mem::take(&mut acct.job).own_workers();
+        acct.private_worker = true;
+    }
+    acct.job.set_waker(waker.clone());
+    *acct.event_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
+}
 
-    if ACCOUNT.get().is_some() {
+/// The same OS host name Electron uses (index.ts:10874), not a shell
+/// environment variable which Finder-launched apps need not have.
+pub(crate) fn account_computer_name() -> String {
+    let mut name = locust_core::build_info::host_name().unwrap_or_else(|| "This computer".into());
+    if name.as_bytes().get(name.len().saturating_sub(6)..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(b".local")) {
+        name.truncate(name.len() - 6);
+    }
+    name
+}
+
+fn account_now(_s: &AccountPanelState) -> DateTime<Utc> {
+    #[cfg(test)]
+    if let Some(now) = _s.test_deps.as_ref().and_then(|deps| deps.now.as_ref()) {
+        return now();
+    }
+    Utc::now()
+}
+
+fn owner(s: &State, profile: PathBuf) -> AccountOwner {
+    let source = s.phone_anywhere_link.account_link_source(profile.clone());
+    let expected = Arc::new(Mutex::new(None::<Identity>));
+    let for_link = expected.clone();
+    let live = source.clone();
+    let event = Arc::new(Mutex::new(None::<(Option<Identity>, YourAccountStatus)>));
+    let for_event = event.clone();
+    let event_scope = expected.clone();
+    let wake = s.settings_panel.account.event_waker.clone();
+    #[cfg(test)]
+    let deps = s.settings_panel.account.test_deps.as_ref().expect("stand-in account owner");
+    #[cfg(test)]
+    let (secrets, remote, running, now) = (deps.secrets.clone(), Some(deps.remote.clone()), deps.running.clone(), deps.now.clone());
+    #[cfg(not(test))]
+    let (secrets, remote, running, now) = (
+        locust_core::own_models::secrets(),
+        None::<Arc<dyn Fn(&AccountLink) -> Arc<dyn SyncAccountRemote> + Send + Sync>>,
+        Arc::new(|| locust_core::engine_api::api().running_now()) as Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>,
+        None::<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
+    );
+    let staged_restore = Arc::new(AtomicBool::new(false));
+    let retired = Arc::new(AtomicBool::new(false));
+    let receipt = staged_restore.clone();
+    let cancelled = retired.clone();
+    let from_profile = profile.clone();
+    let refresh_link = source.clone();
+    let scope_for_restore = expected.clone();
+    let running_for_restore = running.clone();
+    let time_for_restore = now.clone();
+    let restore = Arc::new(move |folder: &std::path::Path| {
+        let current = || {
+            let scope = scope_for_restore.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            !cancelled.load(Ordering::Acquire)
+                && scope.as_ref().zip(refresh_link().as_ref()).is_some_and(|(scope, link)| scope.0 == link.room && scope.1 == link.user)
+                && !cancelled.load(Ordering::Acquire)
+        };
+        if !current() { return Err("Sign in with GitHub first, under Use from anywhere.".into()); }
+        // Recheck after the fresh engine read: a held worker cannot stage a
+        // restore for a phone identity which has since been retired.
+        let live = running_for_restore();
+        if !current() { return Err("Sign in with GitHub first, under Use from anywhere.".into()); }
+        let at = time_for_restore.as_ref().map_or_else(Utc::now, |now| now());
+        crate::backup_section::request_restore_for_relaunch(folder, &from_profile, live, at)?;
+        receipt.store(true, Ordering::Release);
+        Ok(())
+    });
+    let host = Arc::new(YourAccount::new(YourAccountOptions {
+        profile: profile.clone(),
+        // The exact request's room/user is captured on press. A sign-out or
+        // a new room while this worker waits never redirects a write.
+        link: Arc::new(move || {
+            let identity = for_link.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+            live().filter(|link| link.room == identity.0 && link.user == identity.1)
+        }),
+        secrets,
+        computer: Arc::new(account_computer_name),
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        busy: Arc::new(move || running().map_or(true, |runs| !runs.is_empty())),
+        remote,
+        now,
+        quiet_ms: None,
+        copies_fresh_ms: if cfg!(test) { Some(0) } else { None },
+        ask_for_ms: None,
+        changed: Some(Arc::new(move |status| {
+            let identity = event_scope.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            *for_event.lock().unwrap_or_else(|e| e.into_inner()) = Some((identity, status));
+            if let Some(waker) = wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() { waker(); }
+        })),
+        restore: Some(restore),
+    }));
+    AccountOwner { profile, host, source, expected, event, staged_restore, retired }
+}
+
+pub(crate) fn read(s: &mut State) {
+    reset_confirmations(s);
+    s.settings_panel.account.refresh = true;
+    s.settings_panel.account.visible_failure = true;
+}
+
+fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work) {
+    let Some(owner) = acct.owner.as_ref() else { return };
+    let host = owner.host.clone();
+    let source = owner.source.clone();
+    let expected = owner.expected.clone();
+    let event = owner.event.clone();
+    let staged_restore = owner.staged_restore.clone();
+    staged_restore.store(false, Ordering::Release);
+    // The worker owns exactly this identity until its answer. Do not replace
+    // the token or retarget work by following the Settings page.
+    *event.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let kind = match &work {
+        Work::Start => Work::Start,
+        Work::Read { visible_failure } => Work::Read { visible_failure: *visible_failure },
+        Work::SyncDue => Work::SyncDue,
+        Work::CheckAsk => Work::CheckAsk,
+        Work::Action(_) => Work::Action(AccountAction::Sync), // only role, never input data
+    };
+    // YourAccountSettings.tsx:49 and :75: a read that breaks says so, never "That did not finish."
+    let broke = if matches!(kind, Work::Start | Work::Read { .. }) { READ_FAILED } else { CHANGE_FAILED };
+    acct.running = Some(kind);
+    acct.job.request((scope, work), move |(scope, work)| {
+        *expected.lock().unwrap_or_else(|e| e.into_inner()) = scope.clone();
+        let mut bringing = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work {
+            Work::Start => host.start().map(|status| (Some(status), None)),
+            Work::Read { .. } => host.status_checked().map(|status| (Some(status), None)),
+            Work::SyncDue => host.sync_if_due().map(|status| (Some(status), None)),
+            Work::CheckAsk => {
+                host.check_saved_readable()?;
+                Ok((Some(host.check_ask()), None))
+            },
+            Work::Action(action) => {
+                // Re-check on this worker before any mutation, including
+                // turnOff/ignore which otherwise do not need a relay read.
+                if !scope.as_ref().zip(source().as_ref()).is_some_and(|(target, link)| {
+                    target.0 == link.room && target.1 == link.user
+                }) {
+                    return Err("Sign in with GitHub first, under Use from anywhere.".into());
+                }
+                // A damaged or unreadable saved key is unknown, not a fresh account.
+                host.check_saved_readable()?;
+                match action {
+                    AccountAction::TurnOn => { let answer = host.turn_on(); Ok((Some(answer.status), answer.code)) }
+                    AccountAction::TurnOff => Ok((Some(host.turn_off()), None)),
+                    AccountAction::Sync => Ok((Some(host.sync_now()), None)),
+                    AccountAction::Delete => Ok((Some(host.delete_copy()), None)),
+                    AccountAction::StopAsk => Ok((Some(host.stop_asking()), None)),
+                    AccountAction::Approve { room, match_code } => Ok((Some(host.approve(&room, &match_code)), None)),
+                    AccountAction::Ignore(room) => Ok((Some(host.ignore(&room)), None)),
+                    AccountAction::Ask => Ok((Some(host.ask()), None)),
+                    AccountAction::Bring(code) => match host.bring_here(&code) {
+                        BringHereResult::Ok { computer } => {
+                            // Electron keeps the drawn status, clears the typed
+                            // code and draws the receipt's computer on success.
+                            bringing = Some(computer);
+                            Ok((None, None))
+                        }
+                        BringHereResult::Err { reason } => Err(reason),
+                    },
+                }
+            }
+        })).unwrap_or_else(|_| {
+            host.clear_failed_work();
+            Err(broke.into())
+        });
+        Answer { scope, result, bringing, staged_restore: staged_restore.swap(false, Ordering::AcqRel) }
+    });
+}
+
+fn start_action(s: &mut State, action: AccountAction) {
+    if !crate::pages::is(s, crate::pages::Page::Settings)
+        || crate::settings_panel::shown_page(s) != Some(crate::settings_pages::SettingsPageId::App) { return; }
+    let acct = &mut s.settings_panel.account;
+    if acct.busy() || acct.stopped || acct.status.signed_in.is_none() { return; }
+    if acct.owner.is_none() {
+        acct.failure = Some(CHANGE_FAILED.into());
         return;
     }
-    let Some(store) = locust_core::native::store() else {
+    // The painted route is not authority to restore a changed account or
+    // start another ask from a stale frame.
+    if matches!(action, AccountAction::Bring(_) | AccountAction::Ask)
+        && (acct.status.sync == AccountSyncState::On || acct.status.elsewhere.is_none() || acct.bringing.is_some()) {
         return;
-    };
-    let root = store.root().to_path_buf();
-    let restore_root = root.clone();
-    let app_version = env!("CARGO_PKG_VERSION").to_owned();
-    let restore_version = app_version.clone();
-    let account = YourAccount::new(YourAccountOptions {
-        profile: root,
-        link: Arc::new(|| None),
-        secrets: locust_core::own_models::secrets(),
-        computer: Arc::new(|| {
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_else(|_| "This computer".into())
-        }),
-        app_version,
-        busy: Arc::new(|| false),
-        remote: None,
-        now: None,
-        quiet_ms: None,
-        copies_fresh_ms: None,
-        ask_for_ms: None,
-        changed: None,
-        restore: Some(Arc::new(move |folder| {
-            locust_core::profile_backup::request_restore(
-                folder,
-                &restore_root,
-                &restore_version,
-                0,
-                Utc::now(),
-            )
-            .map(|_| ())
-        })),
-    });
-    let _ = ACCOUNT.set(account);
+    }
+    if matches!(action, AccountAction::Ask) && acct.status.asking.is_some() { return; }
+    if matches!(action, AccountAction::StopAsk) && acct.status.asking.is_none() { return; }
+    let Some(scope @ Some(_)) = acct.scope.clone() else { return };
+    acct.failure = None;
+    acct.arms.clear();
+    if acct.running.is_some() {
+        // A status read or automatic push may already own the serial worker.
+        // Keep this user's one action, never silently refuse a first press.
+        acct.queued = Some((scope, action));
+    } else {
+        start_work(acct, scope, Work::Action(action));
+    }
+}
+
+pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.demo || s.settings_panel.account.stopped { return false; }
+    #[cfg(test)]
+    if s.settings_panel.account.test_deps.is_none() { return false; }
+    #[cfg(not(test))]
+    if crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) { return false; }
+    let profile = s.data.as_ref().map(|store| store.root().to_path_buf());
+    let settled = s.phone_anywhere_link.account_scope(profile.as_deref(), s.phone_anywhere.as_ref());
+    let scope_known = settled.is_some();
+    let visible = tx.shown() && crate::pages::is(s, crate::pages::Page::Settings)
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App);
+    let mut changed = false;
+    // Do not create an account owner until Phone's saved link is read.
+    if s.settings_panel.account.owner.as_ref().is_some_and(|o| Some(&o.profile) != profile.as_ref()) {
+        dispose(s);
+        s.settings_panel.account.stopped = false;
+        s.settings_panel.account.scope = None;
+        s.settings_panel.account.status = YourAccountStatus::default();
+        changed = true;
+    }
+    if s.settings_panel.account.owner.is_none() {
+        if settled.is_none() { return changed; }
+        let Some(profile) = profile else { return changed };
+        let made = owner(s, profile);
+        let acct = &mut s.settings_panel.account;
+        acct.owner = Some(made);
+        acct.start = true;
+    }
+    let acct = &mut s.settings_panel.account;
+    if let Some(next) = settled {
+        if acct.scope.as_ref() != Some(&next) {
+            // A definite different identity may not inherit old code, asks,
+            // draft, or confirmation. Unknown phone state does not clear it.
+            acct.scope = Some(next);
+            acct.status = YourAccountStatus::default();
+            acct.code = None;
+            acct.recovery_input.replace_text(String::new());
+            acct.bringing = None;
+            acct.arms.clear();
+            acct.failure = None;
+            acct.queued = None;
+            acct.look_at = None;
+            acct.watch_at = None;
+            acct.ask_at = None;
+            acct.start = true;
+            changed = true;
+        }
+    }
+    if let Some((scope, status)) = acct.owner.as_ref().and_then(|o| o.event.lock().unwrap_or_else(|e| e.into_inner()).take()) {
+        if acct.scope.as_ref() == Some(&scope) { acct.status = status; changed = true; }
+    }
+    if acct.running.is_some() && !acct.job.is_pending() {
+        let kind = acct.running.take().unwrap();
+        if let Some(answer) = acct.job.take() {
+            if answer.staged_restore {
+                // A typed successful staging receipt, not a status string,
+                // owns the restart. Moving pages cannot cancel a committed
+                // restore. Give its ready note Electron's 600ms to show.
+                acct.restart_at = Some(now + RESTART_DELAY);
+                acct.queued = None;
+            }
+            if acct.scope.as_ref() == Some(&answer.scope) {
+                if answer.staged_restore && let Some(computer) = answer.bringing {
+                    acct.bringing = Some(computer);
+                    acct.recovery_input.replace_text(String::new());
+                }
+                match answer.result {
+                    Ok((status, code)) => {
+                        // A worker can lose its scoped phone link before the
+                        // phone's own receipt reaches the window. Only that
+                        // receipt can establish a definite new signed-out scope.
+                        if let Some(status) = status
+                            && (answer.scope.is_none() || status.signed_in.is_some()) {
+                            acct.status = status;
+                            if let Some(code) = code { acct.code = Some(code); }
+                            if acct.failure.as_deref() == Some(READ_FAILED) { acct.failure = None; }
+                        }
+                    }
+                    Err(why) => {
+                        if answer.staged_restore {
+                            // A stage already committed even if later work
+                            // faulted. Never claim that nothing changed.
+                            acct.status.message = Some("Restarting to restore…".into());
+                            acct.status.good = Some(true);
+                        } else if kind.user_action() || matches!(kind, Work::Start | Work::Read { visible_failure: true }) {
+                            acct.failure = Some(why);
+                        }
+                        if kind.user_action() || matches!(kind, Work::SyncDue) {
+                            acct.status.syncing = false;
+                        }
+                    }
+                }
+            }
+        } else if kind.user_action() {
+            acct.failure = Some(CHANGE_FAILED.into());
+        }
+        changed = true;
+    }
+    if let Some(at) = acct.restart_at {
+        if now >= at {
+            acct.restart_at = None;
+            acct.restart_requested = true;
+            crate::backup_section::relaunch_for_restore(s);
+            return true;
+        }
+        tx.wake_after(Duration::from_secs_f64(at - now));
+        return changed;
+    }
+    if acct.restart_requested { return changed; }
+    let Some(scope) = acct.scope.clone() else { return changed };
+    // Only the mounted signed-in card has the renderer's five-second read.
+    if visible && scope.is_some() {
+        let due = *acct.look_at.get_or_insert(now + ACCOUNT_LOOK_EVERY);
+        if now >= due { acct.refresh = true; acct.look_at = Some(now + ACCOUNT_LOOK_EVERY); }
+        tx.wake_after(Duration::from_secs_f64((acct.look_at.unwrap() - now).max(0.0)));
+    } else { acct.look_at = None; }
+    let on = scope.is_some() && acct.status.sync == AccountSyncState::On;
+    if on {
+        let due = *acct.watch_at.get_or_insert(now + locust_core::your_account::ACCOUNT_LOOK_MS as f64 / 1000.0);
+        if now >= due {
+            acct.owner.as_ref().unwrap().host.touched();
+            acct.watch_at = Some(now + locust_core::your_account::ACCOUNT_LOOK_MS as f64 / 1000.0);
+        }
+        tx.wake_after(Duration::from_secs_f64((acct.watch_at.unwrap() - now).max(0.0)));
+    } else { acct.watch_at = None; }
+    // The ask has its own five-second lifetime, independent of whether
+    // Settings remains open (your-account.ts:395). A held worker or unknown
+    // phone receipt does not create an immediate repeating wake.
+    if acct.status.asking.is_some() && scope.is_some() {
+        let period = locust_core::your_account::ASK_EVERY_MS as f64 / 1000.0;
+        let at = *acct.ask_at.get_or_insert(now + period);
+        if at > now { tx.wake_after(Duration::from_secs_f64(at - now)); }
+    } else { acct.ask_at = None; }
+    if acct.running.is_some() { return changed; }
+    if let Some((target, action)) = acct.queued.take() {
+        if target == scope { start_work(acct, target, Work::Action(action)); }
+        return true;
+    }
+    if std::mem::take(&mut acct.start) {
+        acct.refresh = false;
+        acct.visible_failure = false;
+        start_work(acct, scope.clone(), Work::Start);
+        return true;
+    }
+    if scope_known && acct.ask_at.is_some_and(|at| at <= now) {
+        acct.ask_at = Some(now + locust_core::your_account::ASK_EVERY_MS as f64 / 1000.0);
+        start_work(acct, scope.clone(), Work::CheckAsk);
+        return true;
+    }
+    if on && let Some(due) = acct.owner.as_ref().unwrap().host.sync_due_at() {
+        let wall = account_now(acct).timestamp_millis().max(0) as u64;
+        if due <= wall { start_work(acct, scope.clone(), Work::SyncDue); return true; }
+        tx.wake_after(Duration::from_millis(due - wall));
+    }
+    if std::mem::take(&mut acct.refresh) {
+        let visible_failure = std::mem::take(&mut acct.visible_failure);
+        start_work(acct, scope, Work::Read { visible_failure });
+        return true;
+    }
+    changed
 }
 
 #[cfg(test)]
-pub(crate) fn open() {}
+pub(crate) fn test_arm_time(s: &mut State, millis: u64) {
+    s.settings_panel.account.arms.milliseconds = millis;
+}
+#[cfg(test)]
+pub(crate) fn test_idle(s: &State) -> bool {
+    s.settings_panel.account.running.is_none() && s.settings_panel.account.queued.is_none()
+}
 
-pub(crate) fn read(s: &mut State) {
-    // Settings reload mounts a new card (YourAccountSettings.tsx:47–54).
-    reset_confirmations(s);
-    if let Some(account) = ACCOUNT.get() {
-        s.settings_panel.account.status = account.status();
-        if s.settings_panel.account.failure.as_deref() == Some(READ_FAILED) {
-            s.settings_panel.account.failure = None;
-        }
-    } else if !s.demo && s.engine == Some(Kind::Native) {
-        s.settings_panel.account.failure = Some(READ_FAILED.to_owned());
+#[cfg(test)]
+pub(crate) fn test_host(s: &State) -> Arc<YourAccount> {
+    s.settings_panel.account.owner.as_ref().unwrap().host.clone()
+}
+
+pub(crate) fn dispose(s: &mut State) {
+    let acct = &mut s.settings_panel.account;
+    acct.stopped = true;
+    if let Some(owner) = acct.owner.take() {
+        owner.retired.store(true, Ordering::Release);
+        owner.host.stop();
     }
+    acct.job.cancel();
+    acct.running = None;
+    acct.queued = None;
+    acct.ask_at = None;
+    acct.restart_at = None;
+    acct.restart_requested = false;
+    acct.code = None;
+    acct.recovery_input.replace_text(String::new());
 }
 
 pub(super) fn reset_confirmations(s: &mut State) {
@@ -134,78 +546,33 @@ pub(crate) fn ago_of(at: &str, now_ms: i64) -> String {
 }
 
 fn toggle_sync(s: &mut State) {
-    reset_confirmations(s);
     let on = s.settings_panel.account.status.sync == AccountSyncState::On;
-    if let Some(account) = account_for_action(s) {
-        if on {
-            s.settings_panel.account.status = account.turn_off();
-        } else {
-            let res = account.turn_on();
-            s.settings_panel.account.status = res.status;
-            if let Some(code) = res.code {
-                s.settings_panel.account.code = Some(code);
-            }
-        }
-    }
+    start_action(s, if on { AccountAction::TurnOff } else { AccountAction::TurnOn });
 }
 
 fn sync_now(s: &mut State) {
-    if s.settings_panel.account.status.syncing {
-        return;
-    }
-    if let Some(account) = account_for_action(s) {
-        s.settings_panel.account.status = account.sync_now();
-    }
+    if s.settings_panel.account.status.syncing { return; }
+    start_action(s, AccountAction::Sync);
 }
 
-fn delete_copy(s: &mut State) {
-    if let Some(account) = account_for_action(s) {
-        s.settings_panel.account.status = account.delete_copy();
-    }
-}
-
+fn delete_copy(s: &mut State) { start_action(s, AccountAction::Delete); }
 fn bring_here(s: &mut State) {
-    let acct = &mut s.settings_panel.account;
-    if acct.bringing.is_some() || acct.recovery_input.text.trim().encode_utf16().count() < 10 {
+    let typed = s.settings_panel.account.recovery_input.text.clone();
+    if typed.encode_utf16().count() > 200 {
+        s.settings_panel.account.failure = Some("That was refused.".into());
         return;
     }
-    let typed = s.settings_panel.account.recovery_input.text.clone();
-    if let Some(account) = account_for_action(s) {
-        match account.bring_here(&typed) {
-            BringHereResult::Ok { computer } => {
-                s.settings_panel.account.bringing = Some(computer);
-                s.settings_panel.account.recovery_input.replace_text(String::new());
-            }
-            BringHereResult::Err { reason } => {
-                s.settings_panel.account.failure = Some(reason);
-            }
-        }
-    }
+    if typed.trim().encode_utf16().count() >= 10 { start_action(s, AccountAction::Bring(typed)); }
 }
-
-fn ask_computer(s: &mut State) {
-    if let Some(account) = account_for_action(s) {
-        s.settings_panel.account.status = account.ask();
-    }
-}
-
-fn stop_asking(s: &mut State) {
-    if let Some(account) = account_for_action(s) {
-        s.settings_panel.account.status = account.stop_asking();
-    }
-}
-
+fn ask_computer(s: &mut State) { start_action(s, AccountAction::Ask); }
+fn stop_asking(s: &mut State) { start_action(s, AccountAction::StopAsk); }
 fn approve_ask(s: &mut State, room: String, match_code: String) {
-    if let Some(account) = account_for_action(s) {
-        s.settings_panel.account.status = account.approve(&room, &match_code);
-    }
+    start_action(s, AccountAction::Approve { room, match_code });
 }
-
 fn ignore_ask(s: &mut State, room: String) {
+    if s.settings_panel.account.busy() { return; }
     s.settings_panel.account.arms.forget_approval(&room);
-    if let Some(account) = account_for_action(s) {
-        s.settings_panel.account.status = account.ignore(&room);
-    }
+    start_action(s, AccountAction::Ignore(room));
 }
 
 /// The account status is a note paragraph, not the zero-margin lede.
@@ -231,12 +598,6 @@ fn boxed_button(label: &str, l: &crate::look::controls::Look) -> El {
     crate::phone_section::phone_boxed(l, label, false)
 }
 
-fn account_for_action(s: &mut State) -> Option<&'static YourAccount> {
-    let account = ACCOUNT.get();
-    s.settings_panel.account.failure = account.is_none().then(|| CHANGE_FAILED.to_owned());
-    account
-}
-
 pub(crate) fn section(s: &State, p: &Palette) -> El {
     let now_ms = Utc::now().timestamp_millis();
     section_at(s, p, now_ms)
@@ -246,6 +607,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     let l = crate::look::controls::Look::of(p);
     let acct = &s.settings_panel.account;
     let status = &acct.status;
+    let busy = acct.busy();
 
     // Direct box heading, not the 500-weight heading nested inside a setting line.
     // Electron shell.css:25713–25719.
@@ -289,7 +651,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         "Each file is sealed on this computer before it leaves, with a key only your computers hold, so the relay cannot read it. Agent sign-ins and keys are never sent.".to_owned()
     };
 
-    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, false)
+    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, busy)
         .key("account-switch")
         .on_press(toggle_sync);
 
@@ -338,7 +700,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     }
 
     if !on && let Some(elsewhere) = &status.elsewhere {
-        let input_disabled = acct.bringing.is_some();
+        let input_disabled = busy || acct.bringing.is_some();
         let who = if elsewhere.computers == 1 {
             "Another computer keeps".to_owned()
         } else {
@@ -380,7 +742,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                                     .on_input_paste(|s: &mut State, clipboard, _| {
                                         // Chromium's plain input flattens a pasted CR/LF to spaces,
                                         // discarding trailing line breaks. Rune's default strips them.
-                                        if s.settings_panel.account.bringing.is_some() {
+                                        if s.settings_panel.account.busy() || s.settings_panel.account.bringing.is_some() {
                                             return true;
                                         }
                                         let pasted = clipboard.text();
@@ -428,7 +790,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                             ),
                     )
                     .child(
-                        boxed_button("Stop asking", &l)
+                        crate::phone_section::phone_boxed(&l, "Stop asking", busy)
                             .key("account-stop-asking")
                             .on_press(stop_asking),
                     )
@@ -445,8 +807,9 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                         ),
                     )
                     .child(
-                        boxed_button("Ask that computer", &l)
+                        crate::phone_section::phone_boxed(&l, "Ask that computer", busy)
                             .key("account-ask-button")
+                            .help("Ask the computer that has your Locust.")
                             .on_press(ask_computer),
                     )
             };
@@ -462,10 +825,12 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     }
 
     if on || status.has_key {
-        let mut acts = row().key("account-acts").w_full().gap(4.0).min_h(24.0);
+        // YourAccountSettings.tsx:148 and shell.css:25331: actions wrap,
+        // keeping both controls reachable as the measure decreases.
+        let mut acts = row().key("account-acts").w_full().gap(4.0).min_h(24.0).center_y().flex_wrap();
         if on {
             acts = acts.child(
-                crate::phone_section::phone_boxed(&l, "Sync now", status.syncing)
+                crate::phone_section::phone_boxed(&l, "Sync now", busy || status.syncing)
                     .key("account-sync-now")
                     .on_press(sync_now),
             );
@@ -486,7 +851,8 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 .w_full()
                 .gap(24.0)
                 .min_h(24.0)
-                .pt(l.t.px("space-3"))
+                // shell.css:25336: both margin AND padding separate this ask.
+                .mt(l.t.px("space-3")).pt(l.t.px("space-3"))
                 .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
                 .items_end()
                 .child(
@@ -504,8 +870,8 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                         ),
                 )
                 .child(
-                    row()
-                        .gap(4.0)
+                    row().key(format!("account-ask-actions-{}", ask.room))
+                        .gap(4.0).flex_wrap()
                         .child(
                             armed::button(s, &l, armed::Action::Approve {
                                 room: ask.room.clone(), match_code: ask.match_code.clone(),
@@ -514,7 +880,7 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                                 move |s: &mut State| approve_ask(s, room_approve.clone(), match_approve.clone())),
                         )
                         .child(
-                            boxed_button("Not mine", &l)
+                            crate::phone_section::phone_boxed(&l, "Not mine", busy)
                                 .key(format!("account-ignore-{}", ask.room))
                                 .on_press(move |s: &mut State| {
                                     ignore_ask(s, room_ignore.clone());
@@ -568,6 +934,8 @@ mod tests {
         s.settings_panel.account.code = code.map(str::to_owned);
         let mut rt = Runtime::new(s, settings_view, (1200.0, 5000.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         rt.elements().into_iter().filter(|e| !e.exiting).collect()
     }
 
@@ -581,6 +949,25 @@ mod tests {
     fn account_switch(els: &[ElementInfo]) -> Option<&ElementInfo> {
         els.iter()
             .find(|e| e.key.as_deref() == Some("account-switch") && e.role == "switch")
+    }
+
+    // YourAccountSettings.tsx:148, shell.css:25331. Actual narrow account
+    // panel with both actions mounted, no recovery operation sent.
+    #[test]
+    fn job233_f_account_actions_wrap_in_the_narrow_panel() {
+        let mut s=State::default();
+        s.settings_panel.account.status=YourAccountStatus {
+            signed_in: Some(SignedInAccount {login:"sample".into()}), sync:AccountSyncState::On,
+            has_key:true, ..Default::default()
+        };
+        let mut rt=Box::new(Runtime::new(s, |s,_| section(s,&Palette::new(true)),
+            (180.0,1200.0), Env::new(true,1.0)));
+        rt.frame(0.0); rt.settle_all(); rt.frame(0.0);
+        let els=rt.elements();
+        let get=|key:&str|els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap().target;
+        let sync=get("account-sync-now"); let delete=get("account-delete-copy"); let acts=get("account-acts");
+        assert!(delete[1]>sync[1],"two actions stack instead of escaping the card");
+        assert!(delete[0]+delete[2]<=acts[0]+acts[2]+0.1);
     }
 
     #[test]
@@ -618,7 +1005,7 @@ mod tests {
         );
         let look = crate::look::controls::Look::new(true);
         let sw = account_switch(&els).expect("account switch");
-        assert_eq!(sw.fill, look.c("switch-off"));
+        assert!(!crate::look::controls::switch_track_is_on(&els, sw, &look));
         assert!(!said.contains("Delete my copy"));
     }
 
@@ -653,7 +1040,7 @@ mod tests {
             "{said}"
         );
         let look = crate::look::controls::Look::new(true);
-        assert_eq!(account_switch(&els).unwrap().fill, look.c("switch-on"));
+        assert!(crate::look::controls::switch_track_is_on(&els, account_switch(&els).unwrap(), &look));
         assert!(said.contains("Sync now"));
         assert!(said.contains("Delete my copy"));
     }
@@ -831,6 +1218,9 @@ mod tests {
             delete_el.rect[1],
             ask_el.rect[1]
         );
+        let acts = els.iter().find(|e| e.key.as_deref() == Some("account-acts")).unwrap();
+        assert!((ask_el.target[1] - acts.target[1] - acts.target[3] - 6.0).abs() < 0.1,
+            "shell.css:25336 reserves six points above the ask’s rule, independent of its padding");
     }
 }
 

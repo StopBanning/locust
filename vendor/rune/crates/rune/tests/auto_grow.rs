@@ -48,3 +48,33 @@ fn a_plain_field_fits_its_lines_springs_and_then_scrolls() {
     assert!(caret[1] >= viewport.rect[1] - 0.01 && caret[1] + caret[3] <= viewport.rect[1] + viewport.rect[3] + 0.01,
         "caret {caret:?} inside {:?}", viewport.rect);
 }
+
+struct Hint { draft: TextEdit, words: &'static str, fits: bool }
+
+fn hinted(s: &Hint, _: &mut Cx<Hint>) -> El {
+    let field = text_input(&s.draft, TextStyle::new(14.0, 400.0).lh(LINE)).key("input").w(90.0)
+        .placeholder(s.words, rune::Color::WHITE).on_edit(|s: &mut Hint| &mut s.draft);
+    col().w_full().h_full().items_start().child(if s.fits { field.fits_placeholder() } else { field })
+}
+
+/// `field-sizing: content` measures an empty textarea by its placeholder; typing goes back to the typed lines.
+#[test]
+fn an_empty_field_is_as_tall_as_its_wrapped_placeholder_only_when_asked() {
+    let height = |rt: &Runtime<Hint>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("input")).unwrap().target[3];
+    let mut rt = Runtime::new(Hint { draft: TextEdit::default(), words: "Write a message to the whole team", fits: false }, hinted, (400.0, 400.0), Env::new(true, 2.0));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(height(&rt), LINE, "without asking, one line as before");
+    rt.update(|s, _| s.fits = true);
+    rt.frame(1.0 / 60.0);
+    let wrapped = height(&rt);
+    assert!(wrapped >= 2.0 * LINE && wrapped % LINE == 0.0, "whole lines, more than one: {wrapped}");
+    rt.update(|s, _| s.words = "Write");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(height(&rt), LINE, "a shorter hint takes the room back");
+    rt.update(|s, _| s.words = "Write a message to the whole team");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(height(&rt), wrapped);
+    rt.update(|s, _| s.draft = TextEdit::new("a"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(height(&rt), LINE, "a typed letter hides the hint and its lines");
+}

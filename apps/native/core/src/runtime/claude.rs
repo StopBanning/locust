@@ -26,8 +26,16 @@ enum StdinMsg {
     Close,
 }
 
+struct CloudWire {
+    folder: PathBuf,
+    // Only a complete result read by the ordinary normalizer certifies the
+    // ending; SSH exit (even zero) never does.
+    result: bool,
+}
+
 pub struct Claude {
     child: Child,
+    cloud: Option<CloudWire>,
     input: SyncSender<StdinMsg>,
     control: Arc<Control>,
     lines: Receiver<io::Result<Value>>,
@@ -546,15 +554,26 @@ impl Claude {
     /// command's own variables on top, stderr captured and bounded, stdout read as records within their caps (a record
     /// too large is skipped for a stand-in and the run carries on), and at most `max_queued_records` waiting unread.
     pub fn spawn_with(command: &mut Command, limits: Limits) -> io::Result<Self> {
+        Self::spawn_inner(command, limits, None)
+    }
+
+    pub(crate) fn spawn_cloud(command: &mut Command, folder: PathBuf) -> io::Result<Self> {
+        Self::spawn_inner(command, Limits::default(), Some(CloudWire { folder, result: false }))
+    }
+
+    fn spawn_inner(command: &mut Command, limits: Limits, cloud: Option<CloudWire>) -> io::Result<Self> {
+        let remote = cloud.is_some();
         // An account's run keeps its plans under its own config folder, not ~/.claude (agent_accounts::env_for).
-        let plans_dir = command
+        let plans_dir = if remote { None } else { command
             .get_envs()
             .find(|(key, _)| *key == "CLAUDE_CONFIG_DIR")
             .and_then(|(_, value)| value)
             .filter(|value| !value.is_empty())
-            .map(|value| std::path::Path::new(value).join("plans").to_string_lossy().into_owned());
-        records::keep_allowlisted_environment(command);
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())
+            .map(|value| std::path::Path::new(value).join("plans").to_string_lossy().into_owned()) };
+        // gh needs its own local sign-in to make the connection. Agent args
+        // and environment are assembled by the transport, not copied here.
+        if !remote { records::keep_allowlisted_environment(command); }
+        let mut child = super::process::spawn(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })
             .map_err(|e| records::launch_error(&e))?;
         // spawn configured a piped stdin; no prior take occurs.
         let mut stdin = child
@@ -562,14 +581,15 @@ impl Claude {
             .take()
             // Invariant: spawn configured this pipe and it has not been taken.
             .expect("spawn configured this pipe and it has not been taken");
-        let stderr = records::capture_stderr(
+        // SSH diagnostics may contain credentials or sign-in URLs; keep no raw stderr.
+        let stderr = if remote { Arc::new(Mutex::new(BoundedStderr::ignored())) } else { records::capture_stderr(
             child
                 .stderr
                 .take()
                 // Invariant: spawn configured this pipe and it has not been taken.
                 .expect("spawn configured this pipe and it has not been taken"),
             limits.max_stderr_bytes,
-        );
+        ) };
         let control = Arc::new(Control::default());
         let pid = child.id();
         control.watch(pid);
@@ -624,7 +644,13 @@ impl Claude {
                     .into_iter()
                     .map(|piece| match piece {
                         // A line that is not a record is said and read past, as claude-events.ts does, not the end of the run.
-                        Piece::Record(raw) => Ok(records::claude_record(&raw)),
+                        Piece::Record(raw) => {
+                            let mut record = records::claude_record(&raw);
+                            if remote && record["type"] == records::MALFORMED_RECORD {
+                                record["line"] = json!("Unrecognised cloud protocol line.");
+                            }
+                            Ok(record)
+                        },
                         // A stand-in in the dropped record's place: its size, type and calls, none of its content.
                         Piece::Dropped { head, bytes, .. } => Ok(records::stand_in(&head, bytes)),
                     })
@@ -660,6 +686,7 @@ impl Claude {
         });
         Ok(Self {
             child,
+            cloud,
             input,
             control,
             lines,
@@ -701,6 +728,13 @@ impl Claude {
     pub fn with_cancel(mut self, flag: Arc<AtomicBool>) -> Self {
         self.cancel = Some(flag);
         self
+    }
+
+    pub(crate) fn close_cloud_connection(mut self) -> bool {
+        let confirmed = self.cloud.as_ref().is_some_and(|cloud| cloud.result);
+        // Close only the local connection on quit (or a lost terminal).
+        self.control.close_and_reap(&mut self.child);
+        confirmed
     }
 
     fn cancelled(&self) -> bool {
@@ -766,7 +800,12 @@ impl Claude {
         e.ended_after_result = self.ended_after_result;
         e.forced_termination_attempted =
             Some(self.stopping.is_some_and(|s| s.forced.is_some()) || (self.stopping.is_some() && self.control.forced()));
-        let cancelled = self.user_stopped || self.cancelled();
+        let confirmed = self.cloud.as_ref().is_none_or(|cloud| cloud.result);
+        let cancelled = confirmed && (self.user_stopped || self.cancelled());
+        let message = if !confirmed {
+            if self.user_stopped { "Your cloud computer did not confirm Stop." }
+            else { "The connection to your cloud computer ended." }
+        } else { message };
         self.normal.finish(cancelled, message)
     }
 
@@ -780,8 +819,20 @@ impl Claude {
         let now = Instant::now();
         self.stopping = Some(Stopping::new(now));
         self.control.cancel_at(now + self.limits.cancellation_grace);
-        self.control.interrupt(self.child.id());
-        self.close_stdin();
+        if self.cloud.is_some() {
+            if by_person && !self.result_arrived.load(Ordering::Acquire) {
+                // Signal the remote agent via its stream-json control
+                // channel. Signalling gh itself is not a confirmed Stop.
+                let mut bytes = json!({"type":"control_request","request_id":"locust-cloud-stop","request":{"subtype":"interrupt"}}).to_string().into_bytes();
+                bytes.push(b'\n');
+                let _ = self.send(bytes);
+            } else {
+                self.close_stdin();
+            }
+        } else {
+            self.control.interrupt(self.child.id());
+            self.close_stdin();
+        }
     }
 
     fn handle_record(&mut self, v: Value) -> io::Result<()> {
@@ -804,6 +855,9 @@ impl Claude {
             return Ok(());
         }
         let is_result = ends_turn(&v);
+        if is_result && let Some(cloud) = &mut self.cloud {
+            cloud.result = true;
+        }
         self.queued.extend(self.normal.accept(&v));
         if is_result && self.stdin_open {
             // process-runner.ts closeInputAfterResult: input closes on the turn's result (even one too large to carry)
@@ -892,6 +946,10 @@ impl Runtime for Claude {
     fn start(&mut self, turn: &Turn) -> io::Result<()> {
         if turn.prompt.trim().is_empty() {
             return Err(err("Prompt must be nonempty"));
+        }
+        if let Some(cloud) = &self.cloud {
+            if cloud.folder != turn.folder { return Err(err("That turn cannot use this cloud connection.")); }
+            if self.cancelled() { return Err(err("The cloud turn stopped before its prompt was sent.")); }
         }
         *crate::invariants::lock(&self.approval_lifecycle) = turn
             .approvals

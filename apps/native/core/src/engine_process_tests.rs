@@ -65,6 +65,33 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+// A fresh named-project Send retains the destination and the previous
+// project across the ordinary split engine's wire. Older packets omit
+// this optional receipt field; they must not invent a move notice.
+#[test]
+fn job218_named_project_origin_has_both_folders_across_the_send_wire() {
+    let t = Temp::new();
+    let from=t.0.join("previous");
+    let to=t.0.join("work");
+    let origin=Origin {
+        folder:Some(to.clone()),
+        named_project_from:Some(from.clone()),
+        as_runtime_command:true,
+        ..Default::default()
+    };
+    let wire=origin_json(&origin);
+    assert_eq!(wire["folder"],to.to_string_lossy().as_ref());
+    assert_eq!(wire["namedProjectFrom"],from.to_string_lossy().as_ref());
+    let back=origin_from(&wire).unwrap();
+    assert_eq!(back.folder,Some(to));
+    assert_eq!(back.named_project_from,Some(from));
+    assert!(back.as_runtime_command);
+    let plain=origin_json(&Origin::default());
+    assert!(plain.get("namedProjectFrom").is_none());
+    assert!(origin_from(&plain).unwrap().named_project_from.is_none());
+    assert!(origin_from(&json!({"namedProjectFrom":"not-an-absolute-folder"})).unwrap().named_project_from.is_none());
+}
+
 #[test]
 fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     let t = Temp::new();
@@ -394,6 +421,29 @@ fn a_window_send_is_correlated_in_history_before_the_window_takes_its_receipt() 
     }
 }
 
+/// Electron's startPhase.ts:13-45 carries a start's phase over from the send to the mission once it has a name. The turn is
+/// held just before its runtime starts, so its phase stands still while it is read.
+#[test]
+fn a_real_start_keeps_its_phase_under_its_conversation_once_it_has_one() {
+    let temp = Temp::new();
+    let _hook = native::hooks::install(temp.store(), fake("success"));
+    let (reached, at_runtime) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    *crate::invariants::lock(&native::hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = held.recv_timeout(crate::load_waits::UNDER_LOAD);
+    }));
+    let send = "window_7_31";
+    let job = Send { teammate: codec(&temp, "ask"), conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None };
+    let started = native::send_from(job, Origin { window_send_id: Some(send.into()), ..Default::default() }).unwrap();
+    at_runtime.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the turn reaches its runtime");
+    let by_send = crate::start_timing::live_label(send);
+    let by_conversation = crate::start_timing::live_label(&started.conversation_id);
+    let _ = release.send(());
+    assert_eq!(by_send.as_deref(), Some("Starting Codex"));
+    assert_eq!(by_conversation, by_send, "the conversation shows the step its send had reached");
+}
+
 // apps/desktop/src/main/a-runtime-command-is-sent-as-typed.test.ts:190–194;
 // apps/desktop/src/main/codex-mission.ts:2671–2673
 #[test]
@@ -428,6 +478,7 @@ fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
 
 // case: apps/desktop/src/main/index.ts:3058–3061 (a kept command list tells the open window), over the shared engine's own
 // Unix socket. The line a window really writes to join the feed is given to a real engine, so the two ends cannot drift.
+#[cfg(unix)]
 #[test]
 fn a_window_joining_over_the_socket_asks_for_and_is_told_of_changed_command_lists() {
     let t = Temp::new();
@@ -562,4 +613,99 @@ fn checkpoint_mutations_use_the_engines_running_folder_gate() {
     let said = answer(&crate::engine_api::InProcess, &json!({"op": "undo-checkpoint", "folder": folder, "mission": "mission_old"}));
     assert_eq!(said["ok"]["restored"], json!(["note.txt"]), "{said}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+}
+
+// The engine's own output had no limit at all: every start added to one file for good.
+#[cfg(unix)]
+#[test]
+fn a_full_engine_log_is_put_aside_at_the_next_start_and_a_small_one_is_kept() {
+    use std::io::Write;
+    let t = Temp::new();
+    let full = crate::report_problem::MAX_LOG_BYTES as usize;
+    let path = t.0.join("engine.log");
+    std::fs::write(&path, "one line\n").unwrap();
+    engine_log(&t.0).unwrap().write_all(b"another\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one line\nanother\n", "a small log goes on");
+    assert!(!t.0.join("engine.log.1").exists());
+
+    std::fs::write(t.0.join("engine.log.1"), "the oldest").unwrap();
+    std::fs::write(&path, vec![b'x'; full]).unwrap();
+    engine_log(&t.0).unwrap().write_all(b"the new start\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "the new start\n");
+    assert_eq!(std::fs::metadata(t.0.join("engine.log.1")).unwrap().len() as usize, full, "one before it, never more");
+}
+
+// An engine's non-answer or malformed successful envelope cannot prove that
+// the running agent refused a queued mid-turn handover. The actual client
+// must tell its queue owner Unknown, not return these words as an ordinary
+// retry. No external service is involved.
+#[test]
+fn job222_b_a_malformed_steering_answer_is_not_a_refusal() {
+    use crate::mid_turn::Given;
+    use std::io::{BufRead, Write};
+    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let answers=[
+        (json!({"ok":"steered"}),Given::Steered),
+        (json!({"ok":"already"}),Given::Already),
+        (json!({"ok":"refused"}),Given::Refused),
+        (json!({"ok":"unknown"}),Given::Unknown),
+        (json!({"ok":"new-answer"}),Given::Unknown),
+        (json!({"ok":null}),Given::Unknown),
+        (json!({"ok":{"answer":"refused"}}),Given::Unknown),
+        (json!({"error":"No confirmed reply"}),Given::Unknown),
+        (json!({}),Given::Unknown),
+    ];
+    let words=answers.clone();
+    let worker=std::thread::spawn(move ||{
+        for (reply,_) in words {
+            let (mut socket,_)=listener.accept().unwrap();
+            let mut line=String::new();
+            std::io::BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            let request:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(request["op"],"steer");
+            assert_eq!(request["mission"],"m_fixture");
+            assert_eq!(request["messageId"],"steer_fixture");
+            assert_eq!(request["text"],"Queued words");
+            writeln!(socket,"{reply}").unwrap();
+        }
+    });
+    let client=Client::chat_loopback(address);
+    // Collect all answers before asserting so a red mutant cannot leave the
+    // stand-in waiting forever for a connection that will never be made.
+    let got:Vec<_>=answers.iter().map(|_|client.steer_message("m_fixture","Queued words","person","steer_fixture")).collect();
+    worker.join().unwrap();
+    assert_eq!(got,answers.map(|(_,given)|given));
+}
+
+#[test]
+fn job223_v2_compare_send_cannot_fall_back_to_an_older_engine(){
+    use std::io::{BufRead,Write};
+    let t=Temp::new();
+    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let owner=std::thread::spawn(move||{
+        let (mut socket,_)=listener.accept().unwrap();
+        let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+        let request:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(request["op"],"compare-send");
+        assert_eq!(request["origin"]["windowSendId"],"compare_send_v2_cmp_fixture_123");
+        writeln!(socket,"{}",json!({"error":"The engine does not know the request compare-send."})).unwrap();
+    });
+    let client=Client::chat_loopback(address);
+    let origin=Origin{window_send_id:Some("compare_send_v2_cmp_fixture_123".into()),..Default::default()};
+    let job=Send{teammate:codec(&t,"ask"),conversation:None,prompt:"Synthetic ask".into(),model:None,effort:None};
+    assert_eq!(client.send(job,origin).unwrap_err(),"The engine does not know the request compare-send.");
+    owner.join().unwrap();
+}
+
+#[test]
+fn job223_real_inprocess_compare_refuses_an_unpermitted_marker_before_native_admission(){
+    let t=Temp::new();let store=t.store();
+    let _hooks=native::hooks::install(store.clone(),fake("success"));
+    let origin=Origin{window_send_id:Some("compare_send_v2_cmp_fixture_123".into()),..Default::default()};
+    let job=Send{teammate:codec(&t,"ask"),conversation:None,prompt:"Synthetic ask".into(),model:None,effort:None};
+    assert_eq!(crate::engine_api::InProcess.send(job,origin).unwrap_err(),crate::compare::UNKNOWN_COMPARISON);
+    let dir=store.ledger_dir().unwrap();
+    assert!(!dir.exists()||std::fs::read_dir(dir).unwrap().next().is_none());
 }

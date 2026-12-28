@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rune::{Cx, El, Env, Runtime, col, el};
 use rune_kit::{Markdown, MarkdownStyle};
 
-const TWO: &str = "Code first:\n\n```rust\nfn main() {}\n```\n\n```mermaid\ngraph LR\n  A --> B\n```\n\nThen a second:\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\nkanban\n  Todo\n```\n";
+const TWO: &str = "Code first:\n\n```rust\nfn main() {}\n```\n\n```mermaid\ngraph LR\n  A --> B\n```\n\nThen a second:\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\narchitecture-beta\n  service todo(server)[Todo]\n```\n";
 
 type Seen = Rc<RefCell<Vec<(usize, String, bool)>>>;
 
@@ -31,7 +31,7 @@ fn each_drawn_diagram_comes_to_the_frame_with_its_place_and_source() {
     let seen = SEEN.with(|s| s.borrow().clone());
     assert_eq!(seen.first().map(|s| (s.0, s.2)), Some((1, false)), "the code block counts, so the flowchart is fence 1: {seen:?}");
     assert!(seen.iter().any(|s| s.0 == 2 && s.1.starts_with("sequenceDiagram")), "{seen:?}");
-    assert!(!seen.iter().any(|s| s.1.contains("kanban")), "a fence drawn as its source isn't framed: {seen:?}");
+    assert!(!seen.iter().any(|s| s.1.contains("architecture-beta")), "a fence drawn as its source isn't framed: {seen:?}");
     let els = rt.elements();
     for i in [1, 2] {
         let frame = els.iter().find(|e| e.key.as_deref() == Some(&format!("frame-{i}"))).unwrap_or_else(|| panic!("frame-{i}"));

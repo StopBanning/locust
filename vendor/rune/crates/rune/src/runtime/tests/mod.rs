@@ -47,6 +47,9 @@ thread_local! {
     /// Runs once inside the next frame, after layout and just before live values latch: a
     /// publication from another thread landing at the worst moment.
     pub(super) static MID_FRAME: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs just after live properties are sampled, where a worker's next
+    /// publication must remain due even though the current frame will paint.
+    pub(super) static POST_LATCH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn duplicate_view(_: &(), _: &mut Cx<()>) -> El {

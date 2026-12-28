@@ -27,6 +27,8 @@ pub enum Family {
     #[default]
     Sans,
     Mono,
+    /// Reading prose, independently selectable; uses the sans slot until chosen.
+    Prose,
     /// A font family by name, registered or installed (an installed one loads on first use),
     /// falling back to the sans slot if missing. With a comma it is a CSS family list, its
     /// families tried in order before the sans slot: `"Iosevka", JetBrains Mono`.
@@ -98,6 +100,9 @@ impl TextStyle {
     }
     pub const fn mono(self) -> TextStyle {
         TextStyle { family: Family::Mono, ..self }
+    }
+    pub const fn prose(self) -> TextStyle {
+        TextStyle { family: Family::Prose, ..self }
     }
     pub const fn family(self, family: Family) -> TextStyle {
         TextStyle { family, ..self }

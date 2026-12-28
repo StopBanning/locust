@@ -530,6 +530,18 @@ fn a_usage_window_stays_out_of_the_thread() {
     assert!(!drawn(&t).contains("window"), "{}", drawn(&t));
 }
 
+// This app's own record: the id an ACP agent's conversation resumes by. It is kept, and never said to a person.
+#[test]
+fn the_session_an_agent_opened_is_kept_and_never_drawn() {
+    let opened = || host_note("acp.session", "OpenCode ACP session opened.");
+    // Before the reply, and in a turn with no reply at all.
+    let t = fold(vec![opened(), delta("Done: the file says hi.", true), event("run.completed", json!({}))]);
+    assert!(!drawn(&t).contains("session opened") && drawn(&t).contains("the file says hi"), "{}", drawn(&t));
+    let t = fold(vec![opened(), event("run.completed", json!({}))]);
+    assert!(!drawn(&t).contains("session opened"), "{}", drawn(&t));
+    assert!(t.events_in_view().any(|e| e["payload"]["code"] == "acp.session"), "the record keeps it");
+}
+
 // missionView.test.ts "everything a teammate said in one turn": Electron's `turnText`, here `turn_text_of`.
 fn said(messages: &[(&str, bool)]) -> Vec<crate::ledger::Item> {
     messages.iter().enumerate().map(|(i, (text, r#final))| crate::ledger::Item::Assistant { item_id: format!("m{i}"), text: (*text).into(), r#final: *r#final }).collect()

@@ -55,7 +55,9 @@ pub const BACKED_UP_FILES: &[&str] = &[
     "usage-carried.jsonl",
     "issue-origins.json",
     "panel-runs.json",
+    "conversation-names.json",
     "appearance.json",
+    crate::workspace_settings::READING_FONTS_FILE,
     "folder-cautions.json",
     "tune-lessons.json",
 ];
@@ -98,6 +100,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("claude-cloud.json", "cloud sessions, which belong to this machine and its sign-in"),
     ("cloud-tasks.json", "cloud tasks, which belong to this machine and its sign-in"),
     ("cloud-turns.json", "turns sent to your cloud computer, which name this machine's folders: their changes stay on the codespace, on GitHub (0.761)"),
+    ("cloud-computers.json", "which of your codespaces Locust made, for which repository: the computers stay on GitHub, and a restore on another machine finds them again there (0.761)"),
     ("brief-sessions.json", "each agent's own session names, which do not carry to another machine"),
     (KILO_CONVERSATIONS_FOLDER, "Kilo's own record of each conversation with a Kilo teammate: it stays on this machine, and after a restore a reply starts a new Kilo session, told what was said before (0.845)"),
     ("runtime-commands.json", "where each AI agent is installed on this machine"),
@@ -143,6 +146,17 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("guard", "command guard hooks and settings generated for runs on this computer"),
     ("buddy-hook-header", "Locust Buddy's token for the hooks Claude Code runs on this computer: a new one is made when the buddy is set up again after a restore"),
     ("engine.lock", "the shared engine process lock on this computer"),
+    ("scout.json.lock", "the shared Scout receipt writer lock on this computer"),
+    ("scout-looks.json.lock", "the shared Scout look-log writer lock on this computer"),
+    ("scout-actions.lock", "the shared Scout card-action gate on this computer"),
+    ("scout-look.lock", "the shared Scout look gate on this computer"),
+    ("scout-preparing.lock", "the shared Scout fix-preparation gate on this computer"),
+    ("compare-operations", "the worker locks of comparisons in progress on this computer"),
+    ("compares-write.lock", "the shared comparison receipt writer lock on this computer"),
+    ("queue-dispatch", "the live queued Send receipt leases on this computer"),
+    ("appearance.json.lock", "the shared native Appearance preference transaction lock on this computer"),
+    ("queued-messages.json.lock", "the queue’s OS-held transaction lock: not part of saved messages"),
+    ("phone-alert-recipient.lock", "this window’s temporary phone alert receipt: the next window takes its own lease"),
     ("engine.sock", "the shared engine process socket on this computer"),
     ("engine.log", "the shared engine process log on this computer"),
     (".locust", "pasted or attached files kept for conversations on this computer"),
@@ -656,7 +670,7 @@ pub fn apply_pending_restore_alone(
         .ok()?;
     let end = std::time::Instant::now() + wait;
     loop {
-        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows.
         if lock.try_lock().is_ok() {
             break;
         }
@@ -665,7 +679,8 @@ pub fn apply_pending_restore_alone(
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    // The lock is let go when `lock` closes, after the restore.
+    // Let go after the restore, even while a program starting now holds a copy of the descriptor.
+    let lock = crate::shared_write::Locked::new(lock);
     let outcome = apply_pending_restore(profile, app_version, now);
     drop(lock);
     outcome
@@ -1662,6 +1677,15 @@ mod tests {
                 } else if p.extension().is_some_and(|e| e == "rs") {
                     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     if name.ends_with("_tests.rs") || name == "tests.rs" {
+                        continue;
+                    }
+                    // This mounted-window fixture is compiled ONLY with
+                    // test-hooks, not in the shipped profile. Keep the
+                    // exception exact and fail if it becomes a product module.
+                    if p.ends_with("cloud_service/window_fixture.rs") {
+                        let module = include_str!("cloud_service.rs");
+                        assert!(regex::Regex::new(r#"(?m)#\[cfg\(all\(unix,\s*feature\s*=\s*"test-hooks"\)\)\]\s*#\[path\s*=\s*"cloud_service/window_fixture.rs"\]\s*pub mod window_fixture;"#).unwrap().is_match(module),
+                            "the cloud window fixture must remain test-hooks only");
                         continue;
                     }
                     let text = fs::read_to_string(&p).unwrap();

@@ -7,14 +7,51 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::time::{Duration, Instant};
 
+/// A file held under its lock. Letting go unlocks it, rather than leaving that to the file closing: a program Locust is
+/// starting at that moment holds a copy of every open file until it is running, and the lock would look taken for as
+/// long ("Another Locust…" with no other Locust there).
+#[derive(Debug)]
+pub struct Locked(File);
+
+impl Locked {
+    /// `file` is already locked by the caller, or is locked through this later.
+    pub(crate) fn new(file: File) -> Self { Self(file) }
+    /// A successful exec inherited this exact locked file description. Close
+    /// our copy without explicitly unlocking the child's. This is only for
+    /// update handoff; ordinary writers always unlock in Drop.
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    pub(crate) fn handoff(self) {
+        let held=std::mem::ManuallyDrop::new(self);
+        // SAFETY: bypass Locked's destructor, move the owned File once and
+        // close it normally; the child retains its own open descriptor.
+        drop(unsafe{std::ptr::read(&held.0)});
+    }
+}
+impl Drop for Locked {
+    fn drop(&mut self) { let _ = self.0.unlock(); }
+}
+impl std::ops::Deref for Locked {
+    type Target = File;
+    fn deref(&self) -> &File { &self.0 }
+}
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut File { &mut self.0 }
+}
+
 /// The lock file beside an index. Creation uses Store's anchored writer; an
 /// existing file is opened without creating or truncating anything.
 pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
+    open_at(store, store.root(), name)
+}
+
+/// A bounded index may give each member its own operation lock in a
+/// dedicated directory; keep the same checked creation and OS lock.
+pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<File, String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
         return Err("Invalid data lock name. Nothing was changed.".into());
     }
     let leaf = format!("{name}.lock");
-    let path = store.root().join(&leaf);
+    let path = dir.join(&leaf);
     let safe = store.check(&path).map_err(|e| e.to_string())?;
     if safe != path {
         return Err("The data lock moved. Nothing was changed.".into());
@@ -29,7 +66,7 @@ pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
     let file = match options.open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match store.create_new_file_in(store.root(), &leaf) {
+            match store.create_new_file_in(dir, &leaf) {
                 Ok(file) => drop(file),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.to_string()),
@@ -49,10 +86,14 @@ pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
 
 /// Immediate variant for repairing an empty legacy seed: no wait during a
 /// read. When another process is changing the index, leave it alone.
-pub(crate) fn try_lock(store: &Store, name: &str) -> Result<File, String> {
-    let file = open(store, name)?;
+pub(crate) fn try_lock(store: &Store, name: &str) -> Result<Locked, String> {
+    try_lock_at(store, store.root(), name)
+}
+
+pub(crate) fn try_lock_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<Locked, String> {
+    let file = open_at(store, dir, name)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Locked::new(file)),
         Err(TryLockError::WouldBlock) => Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
         Err(TryLockError::Error(e)) => Err(e.to_string()),
     }
@@ -73,12 +114,12 @@ fn tell_contention_for_test() {
 
 /// Only mutation paths call this; do not acquire it from a paint or an index
 /// read. A caller that cannot get the gate in two seconds changes nothing.
-pub(crate) fn lock(store: &Store, name: &str) -> Result<File, String> {
+pub(crate) fn lock(store: &Store, name: &str) -> Result<Locked, String> {
     let file = open(store, name)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Locked::new(file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 #[cfg(test)]
                 tell_contention_for_test();

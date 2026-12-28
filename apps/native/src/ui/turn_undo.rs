@@ -5,7 +5,7 @@ use super::*;
 use locust_core::checkpoints::{self, UndoState};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// `.lc-turnundo` (shell.css:23419 at 3f8b2e0b2): its words at `--lc-text-description` on the body's prose leading.
 fn words_style() -> rune::TextStyle {
@@ -60,11 +60,17 @@ pub(super) struct Panel {
     pub(super) states: HashMap<String, UndoState>,
     asking: HashSet<String>,
     pub(super) resume_attempt: Option<crate::recovery_card::Attempt>,
+    pub(super) resume_unknown: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     undoing: bool,
     refusal: Option<(PathBuf, String, String)>,
     asked: Option<ReadScope>,
+    retries: HashMap<String, ReadRetry>,
+}
+
+#[derive(Clone, Default)]
+struct ReadRetry {
     tries: u32,
-    last_ask: Option<Instant>,
+    due: Option<f64>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -80,15 +86,21 @@ pub(super) enum Answer {
 }
 
 fn folder(s: &State) -> Option<PathBuf> {
-    selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from)
+    selected_conversation(s)?;
+    crate::thread_view::conversation_folder(s)
 }
 
 fn turns(s: &State) -> Vec<String> {
-    s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.iter().map(|m| m.mission_id.clone()).collect()).unwrap_or_default()
+    // A follow-up is one turn, not the whole conversation. The last record
+    // remains a finished card while a new send is still being admitted.
+    let Some(pane) = s.ledger.as_ref() else { return Vec::new() };
+    let active = pane.snapshot.running.then(|| pane.snapshot.tip.as_str()).filter(|id| !id.is_empty());
+    pane.snapshot.turn_metas.iter()
+        .filter(|meta| active != Some(meta.mission_id.as_str()))
+        .map(|meta| meta.mission_id.clone()).collect()
 }
 
 fn ask(s: &mut State, scope: ReadScope, ids: Vec<String>) {
-    s.turn_undo.last_ask = Some(Instant::now());
     // setup gives the pet redraws the same window waker the other jobs use.
     if let Some(wake) = s.pet_faces.waker.borrow().clone() {
         s.turn_undo_job.set_waker(wake);
@@ -124,22 +136,33 @@ fn undo(s: &mut State, folder: PathBuf, run: String) {
 }
 
 fn read_scope(s: &State) -> Option<ReadScope> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
     Some(ReadScope { folder: folder(s)?, turns: turns(s), running: turn_running(s) })
 }
 
+#[cfg(test)]
 fn awaiting_state(scope: &ReadScope, states: &HashMap<String, UndoState>) -> Vec<String> {
     scope.turns.iter().filter(|id| matches!(states.get(id.as_str()), None | Some(UndoState::None))).cloned().collect()
 }
 
 /// TurnUndo.tsx:31–56: each still-mounted unresolved card gets bounded rereads.
 /// A shared worker batches the reads, but only the exact visible scope may accept a batch.
-pub(super) fn poll(s: &mut State) -> bool {
+const RETRY_SECONDS: f64 = 0.75;
+
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let current = read_scope(s);
     match s.turn_undo_job.take() {
         Some(Answer::States(scope, states)) if current.as_ref() == Some(&scope) => {
-            s.turn_undo.tries += 1;
-            s.turn_undo.states.extend(states);
+            // TurnUndo.tsx:43–48: each card has its own twentieth-answer
+            // ceiling and its own 750ms deadline, counted from that answer.
+            for (id, state) in states {
+                let retry = s.turn_undo.retries.entry(id.clone()).or_default();
+                retry.tries += 1;
+                retry.due = ((matches!(state, UndoState::None)||matches!(&state,UndoState::Unknown(why) if why==checkpoints::CHECKPOINT_BUSY)) && retry.tries < 20)
+                    .then_some(now + RETRY_SECONDS);
+                s.turn_undo.states.insert(id, state);
+            }
             changed = true;
         }
         Some(Answer::Undo(folder, run, answer)) => {
@@ -156,24 +179,39 @@ pub(super) fn poll(s: &mut State) -> bool {
         return changed;
     }
     let Some(scope) = current else {
-        s.turn_undo.asked = None;
+        if s.turn_undo.asked.take().is_some() {
+            s.turn_undo.retries.clear();
+            s.turn_undo_job.cancel();
+        }
         return changed;
     };
     if s.turn_undo.asked.as_ref() != Some(&scope) {
-        // Only mounted cards retain their confirmations.
+        // Only mounted cards retain their confirmations and their retry
+        // clocks. Appending a follow-up must not restart an older card.
         s.turn_undo.asking.retain(|id| scope.turns.contains(id));
-        s.turn_undo.asked = Some(scope.clone());
-        s.turn_undo.tries = 0;
-        if !scope.turns.is_empty() {
-            let ids = scope.turns.clone();
-            ask(s, scope, ids);
+        if s.turn_undo.asked.as_ref().is_none_or(|old| old.folder != scope.folder) {
+            s.turn_undo.retries.clear();
         }
-        return changed;
+        s.turn_undo.retries.retain(|id, _| scope.turns.contains(id));
+        for id in &scope.turns {
+            s.turn_undo.retries.entry(id.clone()).or_insert(ReadRetry { tries: 0, due: Some(now) });
+        }
+        s.turn_undo.asked = Some(scope.clone());
+        // A late answer for the old visible set cannot be consumed here.
+        // Read-only work may be superseded; its due cards remain due.
+        s.turn_undo_job.cancel();
     }
-    let unresolved = awaiting_state(&scope, &s.turn_undo.states);
-    let due = s.turn_undo.last_ask.is_none_or(|at| at.elapsed() >= Duration::from_millis(750));
-    if !scope.running && !unresolved.is_empty() && s.turn_undo.tries < 20 && due && !s.turn_undo_job.is_pending() {
-        ask(s, scope, unresolved);
+    if !s.turn_undo_job.is_pending() {
+        let due: Vec<_> = scope.turns.iter().filter(|id| {
+            s.turn_undo.retries.get(*id).and_then(|retry| retry.due).is_some_and(|at| now >= at - 1e-6)
+        }).cloned().collect();
+        if due.is_empty() {
+            if let Some(next) = s.turn_undo.retries.values().filter_map(|retry| retry.due).min_by(f64::total_cmp) {
+                tx.wake_after(Duration::from_secs_f64((next - now).max(0.0)));
+            }
+        } else {
+            ask(s, scope, due);
+        }
     }
     changed
 }
@@ -194,6 +232,10 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
     let l = crate::look::controls::Look::of(p);
     match s.turn_undo.states.get(mission)? {
         UndoState::None | UndoState::Shared => None,
+        UndoState::Unknown(why)=>Some(
+            text(why.clone()).key(format!("{scope}/undo")).role("status").font(words_style())
+                .color(l.c("text-muted")).w_full().wrap()
+        ),
         UndoState::Undone { restored, left_alone } => {
             let said = match restored.len() {
                 0 => "Nothing was put back.".to_owned(),

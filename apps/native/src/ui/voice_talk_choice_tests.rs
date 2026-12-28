@@ -94,13 +94,13 @@ fn voice_choice_is_in_mac_talk_settings_but_not_linux() {
     composer_uses_voice(&profile, "sol");
 }
 
-/// Audio that can carry a call. This window's own cannot yet, so it draws no Talk to press.
+/// Audio that says it can carry a call and opens nothing: no microphone, speaker or connection.
 struct CallAudio;
 impl Audio for CallAudio {
     fn record(&self, _: &AtomicBool) -> Result<Box<dyn Recording>, String> { Err("No microphone in this fixture.".into()) }
     fn call(&self, _: &AtomicBool) -> Result<Box<dyn AudioPeer>, String> { Err("No peer in this fixture.".into()) }
     fn can_call(&self) -> bool { true }
-    fn play(&self, _: &[u8]) -> Result<Box<dyn voice_audio::Playback>, String> { Err("No speaker in this fixture.".into()) }
+    fn prepare_play(&self, _: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn voice_audio::Playback>, String> { Err("No speaker in this fixture.".into()) }
 }
 
 fn composer_uses_voice(profile: &Profile, expected: &str) {

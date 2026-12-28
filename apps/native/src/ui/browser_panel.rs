@@ -152,6 +152,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.browser.initialized {
+        // Its one installation must know whether to offer the shared
+        // callback: the first prejoin frame is not a local-owner choice.
+        if crate::startup_engine_waiting(s) { return false; }
         let path = std::path::Path::new(if cfg!(target_os = "macos") {
             "/Library/Application Support/Locust/policy.json"
         } else {
@@ -199,6 +202,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let activity_changed = std::mem::replace(&mut s.browser.activity_revision, activity_revision) != activity_revision;
     #[cfg(target_os = "macos")]
     {
+        crate::invariants::lock(&s.browser.host).zoom = tx.view_zoom();
         let changed = match crate::browser_mac::sync(&s.browser.host) {
             Ok(changed) => changed,
             Err(e) => {
@@ -255,8 +259,7 @@ thread_local! {
 
 pub(super) fn occluded(s: &State) -> bool {
     s.pending_approvals.first().is_some()
-        || s.palette_open
-        || s.keyboard_sheet.open
+        || crate::page_card_ui::dialog_open(s, &Palette::new(true))
         || crate::pages::is(s, crate::pages::Page::Settings)
         || crate::pages::is(s, crate::pages::Page::Team)
 }
@@ -283,14 +286,24 @@ fn keep_up(s: &mut State) -> Duration {
     }
     {
         let mut previous = h.profiles.clone();
-        h.data_root = s.data.as_ref().map(|store| store.root().to_path_buf());
-        h.namespace = s
-            .data
-            .as_ref()
-            .map(|store| store.root().to_string_lossy().into_owned())
-            .unwrap_or_default();
+        // A missing store is not a new profile. Retain the previously
+        // identified namespace so an unconfirmed read cannot sign anyone out.
+        let changed_namespace = s.data.as_ref().is_some_and(|store| {
+            h.data_root.as_deref() != Some(store.root()) || h.namespace != store.root().to_string_lossy()
+        });
+        if let Some(store) = &s.data {
+            h.data_root = Some(store.root().to_path_buf());
+            h.namespace = store.root().to_string_lossy().into_owned();
+        }
+        // The previously listed ids belong to their own namespace. A fresh
+        // list for another Store cannot revoke (and delete cookies for) them.
+        if changed_namespace {
+            previous.clear();
+            h.profiles.clear();
+            s.browser.hues.clear();
+        }
         h.occluded = occluded(s);
-        let due = s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+        let due = changed_namespace || s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if due {
             #[cfg(test)]
             READS.with(|n| n.set(n.get() + 1));
@@ -326,7 +339,7 @@ fn keep_up(s: &mut State) -> Duration {
                         })
                         .collect()
                 }
-                Ok(None) => h.profiles.clear(),
+                Ok(None) => previous.clear(),
                 Ok(Some(_)) => previous.clear(),
                 // A roster that cannot be read says nothing about who has sign-ins: the list stays as it was. Cleared, every
                 // teammate below counted as switched off, and forgetting deletes their cookies for good.
@@ -346,7 +359,7 @@ fn keep_up(s: &mut State) -> Duration {
         // The folder a page may read from: looked up for a newly selected teammate at once, else with the sign-ins.
         // Falls back to the home folder when comparing without a selected teammate (compare_view::active_folder).
         let key = selected_conversation(s)
-            .map(|(t, _)| (t.id.clone(), t.folder.clone()))
+            .map(|(t, _)| (t.id.clone(), crate::thread_view::recorded_workspace(s, None).or_else(|| t.folder.clone())))
             .or_else(|| {
                 s.home
                     .folder_path
@@ -357,25 +370,7 @@ fn keep_up(s: &mut State) -> Duration {
         if due || key != s.browser.workspace_for {
             #[cfg(test)]
             READS.with(|n| n.set(n.get() + 1));
-            h.workspace = selected_conversation(s)
-                .and_then(|(t, _)| {
-                    s.data
-                        .as_ref()
-                        .and_then(|store| native::folder_for(t, store.electron()).ok())
-                        .or_else(|| {
-                            t.folder
-                                .as_deref()
-                                .filter(|f| !f.is_empty())
-                                .map(std::path::PathBuf::from)
-                        })
-                })
-                .or_else(|| {
-                    s.home
-                        .folder_path
-                        .as_deref()
-                        .filter(|f| !f.is_empty())
-                        .map(std::path::PathBuf::from)
-                });
+            h.workspace = crate::thread_view::conversation_folder(s);
             s.browser.workspace_for = key;
         }
     }
@@ -409,8 +404,8 @@ pub(super) fn viewer_action_active(l: &crate::look::controls::Look, icon: &'stat
 }
 
 /// `.lc-viewer` (shell.css:20883-20903 at 3f8b2e0b2): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655),
-/// held, a column on the chrome ground with a hairline on its left. The window does not float the panel in its compact
-/// layout as Electron's does (shell.css:9835-9842), so there it gives way before the conversation loses its message box.
+/// held, a column on the chrome ground with a hairline on its left. This also serves the beside-conversation frame;
+/// the main window places the Browser itself at the viewport's .has-changes width and floats it in compact.
 pub(super) fn viewer_pane(l: &crate::look::controls::Look, compact: bool) -> El {
     let pane = col().w_frac(0.44).max_w(520.);
     let pane = if compact { pane.min_w(240.).shrink() } else { pane.min_w(420.) };
@@ -556,7 +551,9 @@ fn point_button(l: &crate::look::controls::Look, c: locust_core::browser_point::
 /// BrowserPanel.tsx in `.lc-viewer.lc-browser`: the head (Browser, whose sign-ins, New tab, Hide), the whose-tab row
 /// when there are teammates with their own sign-ins and it was asked for, the tab strip, the address bar, the notes,
 /// the error, the pointing hint, and the page's place.
-pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+pub(super) fn view(s: &State,p: &Palette)->Option<El>{view_with_width(s,p,None)}
+
+pub(super) fn view_with_width(s: &State, p: &Palette, width: Option<f32>) -> Option<El> {
     let h = crate::invariants::lock(&s.browser.host);
     if !h.open {
         return None;
@@ -583,6 +580,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .child(hue_dot(tab_hue(&l, &s.browser.hues, id), "browser-partition-hue".into()))
             .child(text(format!("{name}'s sign-ins")).font(mono_caption).color(l.c("text-secondary")).truncate()),
     };
+    let partition = if width.is_some_and(|w|w<360.0) { partition.min_w(0.0).shrink() } else { partition };
     let profiles = !h.profiles.is_empty();
     let mut plus = viewer_action(&l, &crate::look::icons::PLUS, "browser-new-tab", "New browser tab", "New tab", false).on_press(|s: &mut State| {
         if !shown(s) {
@@ -660,6 +658,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
             .role("menu")
             .label("New tab")
+            // BrowserPanel.tsx:33–45: the capture-phase outside press leaves
+            // the pressed control's own action alive. The + itself toggles.
+            .on_press_outside(|s: &mut State, target, _| {
+                if !target.is_some_and(|path| path.split('/').any(|part| part == "browser-new-tab")) {
+                    s.browser.menu = false;
+                }
+            })
             .child(item("browser-new-tab-shared".into(), "New tab".into(), None).on_press(|s: &mut State| {
                 if !shown(s) || !s.browser.menu {
                     return;
@@ -759,10 +764,16 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     follow_address(s);
                 }
             });
-        let mut strip = row().key(format!("browser-tab-row-{id}")).center_y().child(pick).child(close);
+        // `flex: none` (shell.css:24689): as wide as its two buttons. Alone in the strip, Rune would stretch it to the
+        // strip's width and draw its owner's line under the empty part too.
+        let mut strip = row().key(format!("browser-tab-row-{id}")).min_w(0.0).center_y().child(pick).child(close);
         if let Some((who, _)) = &owner {
             // `.lc-browser__tab.is-own { box-shadow: inset 0 -2px 0 var(--lc-tab-hue) }`: inside the tab, under it.
-            strip = strip.border_sides([0., 0., 2., 0.], tab_hue(&l, &s.browser.hues, who));
+            // Paint the owner's underline *above* the selected pick fill and close
+            // sibling, across the full tab. The old border painted beneath the pick.
+            strip = strip.child(el().key(format!("browser-tab-underline-{id}"))
+                .pin(Some(0.0), None, Some(0.0), Some(0.0)).h(2.0)
+                .fill(tab_hue(&l, &s.browser.hues, who)).a11y_hidden());
         }
         tabs = tabs.child(strip);
     }
@@ -817,6 +828,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 false
             }
         });
+    let stacked_bar=width.is_some_and(|w|w<320.0);
     let bar = row()
         .key("browser-bar")
         .w_full()
@@ -830,7 +842,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(reload)
         .child(point_button(&l, crate::page_points_ui::control_of(&h, s)))
         .child(
-            row()
+            (if stacked_bar { row().w_full() } else { row() })
                 .key("browser-form")
                 .grow(1.)
                 .min_w(0.)
@@ -839,7 +851,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .child(address)
                 .child(crate::look::controls::button(&l, "Go", crate::look::controls::Tone::Neutral, false).key("browser-go").on_press(submit)),
         );
-    out = out.child(bar);
+    out = out.child(if stacked_bar {bar.flex_wrap()} else {bar});
 
     // BrowserPanel.tsx:392–400; shell.css:470–493,7632–7635,19011–19013,24693.
     if let Some((_, activity)) = h.activities.last_key_value() {
@@ -937,11 +949,19 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let mut viewport = col()
         .key("browser-viewport")
         .grow(1.)
-        .min_h(240.)
+        // At whole-window zoom the chrome can leave less than Electron's
+        // 240pt minimum. The native page's actual rectangle must stay in
+        // the workroom, not extend below the window.
+        .min_h(if width.is_some() {0.0} else {240.0})
         .w_full()
         .center()
         .fill(l.c("bg-chrome"))
         .on_layout(|s: &mut State, r| crate::invariants::lock(&s.browser.host).rect = r);
+    if width.is_some_and(|w|w<320.0) && (s.demo || active.is_none_or(|t|t.url.is_empty())) {
+        // This is placeholder text only. Never scroll a native WebView
+        // around a retained rectangle.
+        viewport=viewport.justify_start().scroll(rune::ScrollSpec {stick_bottom:false});
+    }
     if s.demo {
         viewport=viewport.padding(20.).gap(12.).child(text("Example Domain").color(p.text)).child(text("This region is reserved for the native web page. Headless scenes show panel chrome only.").font(type_::LABEL).color(p.muted).w_full().wrap());
     } else if active.is_none_or(|t| t.url.is_empty()) {

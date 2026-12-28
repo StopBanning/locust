@@ -209,3 +209,31 @@ fn the_hover_names_both_folders_when_the_conversation_runs_elsewhere_than_a_new_
     assert!(words.contains("This conversation works in ") && words.contains("Codex. New conversations work in "), "both folders: {words}");
     assert!(words.contains(&format!("New conversations work in {}.", open.display())), "the folder a new conversation starts in: {words}");
 }
+
+#[test]
+fn job242_a_folder_in_use_keeps_its_choice_while_other_rows_fill_the_cache_until_focus() {
+    let (_dirs, _hook, s) = opened_elsewhere();
+    let ran = s.data.as_ref().unwrap().root().parent().unwrap().join("Codex");
+    let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(matches!(crate::thread_view::conversation_run_folder(&rt.state, None), native::RunFolder::Here(_)));
+    assert!(words_inside(&rt, "folder-chip").iter().any(|word| word=="Codex"));
+    // Use the existing focus invalidation contract as the witness of a read:
+    // until the window is focused again the last choice is known. An eviction
+    // for somebody else's conversation must not read this one's folder.
+    std::fs::remove_dir_all(&ran).unwrap();
+    for index in 0..66 {
+        let folder = ran.with_file_name(format!("other-{index}"));
+        std::fs::create_dir(&folder).unwrap();
+        let mut other = mate();
+        other.folder = Some(folder.to_string_lossy().into_owned());
+        let _ = crate::thread_view::conversation_folders(&rt.state, Some(&other));
+        assert!(matches!(crate::thread_view::conversation_run_folder(&rt.state, None), native::RunFolder::Here(_)),
+            "the displayed folder was re-read instead of retaining the hot choice after row {index}");
+    }
+    rt.window_focus(false);
+    rt.window_focus(true);
+    rt.frame(0.016);
+    assert!(matches!(crate::thread_view::conversation_run_folder(&rt.state, None), native::RunFolder::Gone(_)),
+        "explicit focus invalidation still reads the folder");
+}

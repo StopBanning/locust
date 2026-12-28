@@ -126,6 +126,9 @@ struct NamedRun {
 }
 
 impl locust_core::engine_api::EngineApi for NamedRun {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
     fn stop(&self, id: &str) -> Result<String, String> {
         self.calls.lock().unwrap().push(id.to_owned());
@@ -185,6 +188,7 @@ fn messages_stop_on_a_named_live_turn_switches_the_live_line_immediately() {
     pane.snapshot.tip = "m_1".into();
     pane.items = vec![ledger::Item::User("Synthetic prompt".into())];
     s.teammates = vec![pane.header.clone()];
+    crate::read_engine_presentation(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1400.0, 800.0), Env::new(true, 1.0));
     settle(&mut rt);
     assert_eq!(native_stop_key(&rt.state).as_deref(), Some("m_1"));
@@ -235,6 +239,7 @@ fn an_acknowledged_stop_stays_disabled_then_send_replaces_it_without_a_crossfade
     pane.due = f64::INFINITY; // Keep the held reply on screen until this fixture delivers its terminal event.
     pane.items = vec![ledger::Item::User("Check the build output".into())];
     s.teammates = vec![pane.header.clone()];
+    crate::read_engine_presentation(&mut s);
     let (waker, wake) = std::sync::mpsc::channel();
     s.stopping.set_waker(std::sync::Arc::new(move || { let _ = waker.send(()); }));
     let mut rt = Box::new(Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0)));
@@ -325,6 +330,7 @@ fn the_palette_cannot_stop_the_same_run_after_the_host_acknowledges() {
     pane.due = f64::INFINITY;
     pane.items = vec![ledger::Item::User("Check the build output".into())];
     s.teammates = vec![pane.header.clone()];
+    crate::read_engine_presentation(&mut s);
     let (waker, wake) = std::sync::mpsc::channel();
     s.stopping.set_waker(std::sync::Arc::new(move || { let _ = waker.send(()); }));
     let size = (1215.0, 800.0);

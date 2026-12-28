@@ -225,24 +225,74 @@ fn a_read_does_not_reseed_a_zero_byte_index_while_a_writer_is_holding_it() {
 }
 
 #[test]
-fn a_writer_waiting_for_one_index_does_not_hold_the_process_wide_legacy_gate() {
-    const CHILD: &str = "LOCUST_SHARED_ORDER_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // The compatibility mutex is process-wide: observe it without other
-        // tests holding it for their own independent temporary stores.
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "shared_write_tests::a_writer_waiting_for_one_index_does_not_hold_the_process_wide_legacy_gate", "--nocapture"])
-            .env(CHILD, "1").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+fn a_writer_held_in_one_data_folder_does_not_hold_up_another_folders() {
     let (_fixture, store) = Fixture::new();
-    let held = crate::shared_write::lock(&store, "teammates.json").unwrap();
-    crate::shared_write::on_contention_for_test(|| {
-        assert!(crate::people::legacy_gate_is_available_for_test(),
-            "waiting for one data folder must not monopolize the compatibility gate for all folders");
+    let (_other_fixture, other) = Fixture::new();
+    let held = crate::people::hold_writes_for(&store).unwrap();
+    let other_saved = std::rc::Rc::new(std::cell::Cell::new(false));
+    let saved = other_saved.clone();
+    // While one writer waits its turn in the first folder, the second folder's writer goes straight through.
+    crate::shared_write::on_contention_for_test(move || {
+        crate::people::record_owner(&other, "m_b", "tm_owner").unwrap();
+        saved.set(true);
     });
-    assert!(crate::people::record_owner(&store, "m_a", "tm_owner").is_err());
+    assert!(crate::people::record_owner(&store, "m_a", "tm_owner").is_err(), "the held folder is not written");
+    assert!(other_saved.get());
     drop(held);
     crate::people::record_owner(&store, "m_a", "tm_owner").unwrap();
+}
+
+/// A program being started holds a copy of every open file until it is running. The copy must not keep a save waiting
+/// once the writer before it is done.
+#[test]
+fn a_lock_let_go_is_free_while_a_program_being_started_still_holds_the_file() {
+    let (_fixture, store) = Fixture::new();
+    for waits in [true, false] {
+        let take = if waits { crate::shared_write::lock } else { crate::shared_write::try_lock };
+        let held = take(&store, "routines.json").unwrap();
+        let _copy = held.try_clone().unwrap();
+        assert!(crate::shared_write::try_lock(&store, "routines.json").is_err(), "held while it is being written");
+        drop(held);
+        assert!(crate::shared_write::try_lock(&store, "routines.json").is_ok(), "the writer let go");
+    }
+}
+
+/// A lock that is let go only when its file closes stays taken while a program being started holds a copy of the file.
+/// So each lock on a file is handed to a type whose drop unlocks it: `Locked`, or one with the same drop.
+#[test]
+fn every_lock_on_a_file_is_let_go_by_name() {
+    // Locks in memory, no file behind them.
+    const MEMORY: [&str; 10] = ["side.try_lock", "self.serial.", "self.wire.", "self.inner.", "self.look_gate.", "self.fix_actions.",
+        "self.changing.", "self.ticking.", "self.copy_actions.", "COMPARE_WRITES."];
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { walk(&path, out); }
+            else if path.extension().is_some_and(|e| e == "rs") && !path.to_string_lossy().contains("test") { out.push(path); }
+        }
+    }
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&core.join("src"), &mut files);
+    walk(&core.join("../src"), &mut files);
+    let (mut seen, mut kept) = (0, Vec::new());
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let taken = [".try_lock()", ".try_lock_shared()"].iter().any(|call| line.contains(call));
+            if !taken || line.contains("assert!") || MEMORY.iter().any(|name| line.contains(name)) { continue; }
+            seen += 1;
+            let after = lines[i..lines.len().min(i + 30)].join("\n");
+            // Or the file was wrapped before it was locked: a field whose own type is `Locked`.
+            let owner = line.split(".try_lock").next().unwrap().rsplit(['.', ' ', '(', '!']).next().unwrap();
+            let wrapped = line.contains(&format!("self.{owner}.try_lock"))
+                && lines.iter().any(|l| l.trim().trim_start_matches("pub ") == format!("{owner}: crate::shared_write::Locked,"));
+            if !wrapped && !["Locked::new(", "Lease(file)", "ReceiptLock("].iter().any(|held| after.contains(held)) {
+                kept.push(format!("{}:{}", file.display(), i + 1));
+            }
+        }
+    }
+    assert!(seen >= 18, "the scan still finds the locks: {seen}");
+    assert!(kept.is_empty(), "let go only when the file closes; hand it to shared_write::Locked: {kept:#?}");
 }

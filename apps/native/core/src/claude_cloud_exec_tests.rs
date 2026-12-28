@@ -38,7 +38,25 @@ fn a_run_keeps_stdout_apart_from_what_it_said_in_its_folder_with_its_environment
     let dir = Temp::new("run");
     let file = script(&dir.0, r#"echo "{\"ok\":true,\"in\":\"$(pwd)\",\"task\":\"$LOCUST_CLAUDE_CLOUD_TASK\",\"arg\":\"$1\"}"; echo 'a warning' >&2; exit 3"#);
     let env = BTreeMap::from([("LOCUST_CLAUDE_CLOUD_TASK".to_string(), "Fix it".to_string())]);
-    let ran = run_exec(&file, &["--cloud".into()], &ExecOptions { cwd: dir.0.to_string_lossy().into(), env, verbatim: false });
+    let options = ExecOptions { cwd: dir.0.to_string_lossy().into(), env, verbatim: false };
+    // A different test's fork may briefly retain the script writer after our
+    // write has closed. Linux then refuses direct exec (ETXTBSY) before any
+    // stdout exists. Keep a writer here to prove the exact run_exec result,
+    // and use the ordinary interpreter for this *fixture* body. The real CLI
+    // launch code is unchanged: stdout, stderr, cwd, env and $1 are still
+    // the same observations of run_exec.
+    #[cfg(target_os = "linux")]
+    let inherited_writer = {
+        let held = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        let direct = run_exec(&file, &["--cloud".into()], &options);
+        assert_eq!(direct.code, -1);
+        assert!(direct.stdout.is_none());
+        assert!(direct.output.contains("Text file busy"), "{}", direct.output);
+        held
+    };
+    let ran = run_exec("/bin/sh", &[file, "--cloud".into()], &options);
+    #[cfg(target_os = "linux")]
+    drop(inherited_writer);
     let stdout = ran.stdout.expect("stdout kept apart");
     assert_eq!(ran.code, 3);
     assert_eq!(
@@ -68,7 +86,9 @@ fn a_follow_up_on_this_computer_is_confirmed_by_claude_codes_receipt() {
     std::fs::write(&store, sessions.to_string()).unwrap();
     let launch = file.clone();
     let claude = ClaudeCloud::new(&store, CloudPlatform::Darwin, move || {
-        Some(ClaudeLaunch { discovered_path: launch.clone(), executable_path: launch.clone(), prefix_args: Vec::new(), env: None })
+        // The fake is a shell body, not an installed Claude executable. Its
+        // positional arguments still start with the actual Claude arguments.
+        Some(ClaudeLaunch { discovered_path: launch.clone(), executable_path: "/bin/sh".into(), prefix_args: vec![launch.clone()], env: None })
     })
     .with_exec(run_exec);
     assert_eq!(claude.send("cc_0123456789abcdef0123", "Also the tax"), CloudSendResult::Ok);

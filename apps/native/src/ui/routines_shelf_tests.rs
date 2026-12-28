@@ -47,9 +47,9 @@ fn read(id: &str) -> Option<Saved> {
         truncated,
     };
     match id {
-        "m1" => Some(Saved { turns: 4, draft: Some(draft(vec!["Check the release.", "Tag it."], false)), chain: vec!["m1".into(), "m1b".into(), "m1a".into()] }),
-        "long" => Some(Saved { turns: 15, draft: Some(draft(vec!["One."; 12], true)), chain: vec!["long".into()] }),
-        "relayed" => Some(Saved { turns: 1, draft: None, chain: vec!["relayed".into()] }),
+        "m1" => Some(Saved { turns: 4, draft: Some(draft(vec!["Check the release.", "Tag it."], false)), chain: vec!["m1".into(), "m1b".into(), "m1a".into()], route: None }),
+        "long" => Some(Saved { turns: 15, draft: Some(draft(vec!["One."; 12], true)), chain: vec!["long".into()], route: None }),
+        "relayed" => Some(Saved { turns: 1, draft: None, chain: vec!["relayed".into()], route: None }),
         _ => None,
     }
 }

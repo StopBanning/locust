@@ -201,7 +201,7 @@ fn once(command: &mut Command, mut input: &[u8], timeout: Duration, limit: usize
     answer
 }
 
-fn gh_command(executable: &Path, args: &[String]) -> Command {
+pub(super) fn gh_command(executable: &Path, args: &[String]) -> Command {
     let mut command = Command::new(executable);
     command.args(args).envs([
         // Keep codespace commands on the same host as the scoped receipt

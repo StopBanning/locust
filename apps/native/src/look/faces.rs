@@ -259,6 +259,42 @@ pub fn face(
     lit_bot(&body, drawn, size).key(key).a11y_hidden()
 }
 
+/// A resting face as Electron draws it everywhere a teammate stands (`TeammateBot`, activity idle): the pet they wear
+/// in the bot's place (TeammateBot.tsx:397-415), and the still bot for everyone else, or while a pet's sheet is not
+/// ready. `slot_key` names where it stands; faces that share one move as one.
+pub fn worn_face(
+    s: &crate::State,
+    slot_key: &str,
+    id: &str,
+    name: &str,
+    look: Option<&FaceLook>,
+    size: f32,
+    l: &super::controls::Look,
+) -> El {
+    let terminal_faces = s.settings_panel.settings.terminal_faces;
+    if let Some(pet) = look.and_then(|look| look.pet.as_ref()) {
+        if !is_codex_buddy(look)
+            && let Some((puppet, image)) = crate::pet_faces::worn_puppet(s, pet, terminal_faces)
+        {
+            #[cfg(test)]
+            DRAWN_PUPPET.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), puppet.id.to_owned()));
+            return super::puppets::puppet_face(s, slot_key, id, puppet, &image, size, &BotFaceOpts::default(), !l.k.dark);
+        }
+        if (!is_codex_buddy(look) || crate::pet_faces::buddy_uses_own_sheet(s, pet))
+            && let Some(drawn) = crate::pet_faces::pet_face(s, slot_key, pet, FaceActivity::Idle, size, None, !l.k.dark)
+        {
+            #[cfg(test)]
+            DRAWN_PET.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), pet.id.clone()));
+            return drawn;
+        }
+    }
+    #[cfg(test)]
+    DRAWN_PET.with(|drawn| {
+        drawn.borrow_mut().remove(slot_key);
+    });
+    face(s.image_cache.as_deref(), id, name, look, size, terminal_faces, l)
+}
+
 /// Live animated vector rig face wired to `State.bot_stage`, workspace settings, and reduced motion.
 pub fn bot_face(
     s: &crate::State,
@@ -378,6 +414,7 @@ pub fn bot_face_with_look(
     DRAWN_SHAPE.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), shape.clone()));
     let hover_slot = slot_key.to_owned();
     let pointer_slot = slot_key.to_owned();
+    let visible_slot = slot_key.to_owned();
     // The stage keeps the drawing and redraws it as the face moves, so a moving face rebuilds nothing (speed-2 row 1).
     let live = s.bot_stage.live_face_styled(slot_key, drawing, shape.clone(), opts.stock_eyes);
     let spec_of = |snap, face, ring| BotDrawSpec {
@@ -405,6 +442,12 @@ pub fn bot_face_with_look(
     }
         .key(format!("bot-{slot_key}"))
         .size(size, size)
+        .on_intersection(move |st: &mut crate::State, on, tx| {
+            if st.bot_stage.set_visible(&visible_slot, on) && !st.reduced_motion.get() {
+                tx.paint_after(std::time::Duration::ZERO);
+            }
+            tx.live_only();
+        })
         .on_hover_change(move |st: &mut crate::State, over: bool, tx: &mut Tx| {
             st.bot_stage.set_hover(&hover_slot, over);
             if !st.reduced_motion.get() {
@@ -497,6 +540,39 @@ mod tests {
     use crate::look::bots::static_bot_shape;
     use locust_core::bot_spec::draw_size_for;
     use serde_json::Value;
+
+    /// A wrapper is not an independent frame source. Sample the actual production
+    /// wrapper under another surface's paints, once it has lifted and at its long
+    /// rest. Neither pose owns a deadline (the real stage owns the face's frames).
+    #[test]
+    fn job235_bounce_wrapper_moves_and_rests_without_owning_a_wake() {
+        let mut rt = rune::Runtime::new((), |_, _| rune::col().child(
+            bounce_face(rune::el().key("bounce-sample").size(34.0, 34.0), true, false)),
+            (100.0, 100.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.settle_all();
+        let rested = rt.presented("bounce-sample").unwrap().0[1];
+        let mut lifted = false;
+        let mut held = false;
+        for _ in 0..180 {
+            rt.frame(1.0 / 60.0);
+            let node = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("bounce-sample")).unwrap();
+            let phase = node.loop_phase.expect("the actual wrapper owns the offset");
+            assert_eq!(rt.wake_deadline(), None, "companion wrapper asked for a wake at {phase}");
+            if (0.10..0.40).contains(&phase) {
+                lifted |= node.rect[1] < rested - 0.1;
+            }
+            if (0.50..0.95).contains(&phase) {
+                assert!((node.rect[1] - rested).abs() < 0.01, "CSS rest has no offset");
+                held = true;
+            }
+        }
+        assert!(lifted && held, "the painted wrapper showed both poses");
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.05);
+        assert!((rt.presented("bounce-sample").unwrap().0[1] - rested).abs() < 0.01);
+        assert_eq!(rt.wake_deadline(), None);
+    }
 
     /// Electron's avatar.ts, run over 100 ids by scripts/face-goldens.mjs: the same parts, shape and face for each.
     #[test]

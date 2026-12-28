@@ -157,3 +157,19 @@ fn a_failed_or_finished_turn_moves_to_another_account_of_its_agent_too() {
     assert_eq!(attempt("completed", &done, Some(MAX), Some("Now the tests.")).unwrap().prompt, "Now the tests.");
     assert_eq!(attempt("completed", &done, Some(PRO), Some("Now the tests.")).unwrap_err(), "Claude Code already runs this conversation: send it the message instead.");
 }
+
+// packages/mission-store/src/checkpoint.ts:108-113 and :168: a finished action's name is `.slice(0, 300)` and the
+// reply kept with the checkpoint is cut at MAX_CHECKPOINT_SUMMARY_LENGTH, both in JavaScript's UTF-16 units, in which
+// an emoji is two.
+#[test]
+fn a_checkpoint_cuts_action_names_and_the_reply_in_utf16_units_as_electron_does() {
+    let events = vec![
+        json!({"type": "tool.started", "sequence": 1, "payload": {"itemId": "t1", "toolKind": "command_execution", "name": "shell", "command": "\u{1F642}".repeat(400)}}),
+        json!({"type": "tool.completed", "sequence": 2, "payload": {"itemId": "t1"}}),
+        json!({"type": "message.delta", "sequence": 3, "payload": {"itemId": "m1", "text": "\u{1F642}".repeat(2_500), "final": true}}),
+    ];
+    let checkpoint = reconcile(&json!({"missionId": "m", "runId": "r"}), &events, false, "plan", 1, "2026-12-23T00:00:00.000Z");
+    // "command_execution: shell: " is 26 units, so 274 are left for 137 emoji.
+    assert_eq!(checkpoint["settledNames"], json!([format!("command_execution: shell: {}", "\u{1F642}".repeat(137))]));
+    assert_eq!(checkpoint["assistantSummary"], json!("\u{1F642}".repeat(2_000)));
+}

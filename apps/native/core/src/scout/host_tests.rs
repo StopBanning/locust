@@ -562,6 +562,7 @@ fn on_diagnostic_from_opencode_provider_busy_asks_next_free_model() {
     let second_free = FREE_MODELS_BEST_FIRST[1];
     let py = r#"import json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 
 log_path = sys.argv[1]
 first_model = sys.argv[2]
@@ -959,7 +960,7 @@ fn scout_feed_fixture(tag: &str) -> (HostTemp, ScoutHost) {
         next.pending_looks.insert("look_feed".into(), super::PendingLook {
             teammate_id: mate, prompt: "Synthetic prompt".into(), card_ids: vec!["card_feed".into()],
             team, run_id: "look_feed".into(), tried: Vec::new(), at,
-            deadline_ms: at.timestamp_millis() + super::ANSWER_WAIT_MS as i64, stop_requested: false, expires_handle: None,
+            deadline_ms: at.timestamp_millis() + super::ANSWER_WAIT_MS as i64, stop_requested: false, retrying:false, expires_handle: None,
         });
         next
     });

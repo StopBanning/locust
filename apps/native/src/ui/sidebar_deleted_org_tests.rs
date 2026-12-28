@@ -109,6 +109,7 @@ fn delete_in_the_sidebar_reports_the_real_trash_error_without_clearing_the_pin()
     let (x, y) = rt.find(&format!("org-delete-{ID}")).expect("the Sidebar Delete action");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    crate::sidebar::wait_for_delete_test(&mut rt);
     rt.frame(0.016);
 
     assert_eq!(rt.state.status, expected);

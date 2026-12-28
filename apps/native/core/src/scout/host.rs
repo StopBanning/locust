@@ -546,6 +546,8 @@ pub struct ScoutHostDeps {
     fixes: OnceLock<Arc<ScoutFixes>>,
     fix_root_override: Mutex<Option<PathBuf>>,
     folder_override: Mutex<Option<PathBuf>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    workspace_fallback_reads: AtomicU64,
     skew_ms: AtomicI64,
     gh_hook: Mutex<Option<GhHook>>,
     gh_input_hook: Mutex<Option<GhInputHook>>,
@@ -553,7 +555,10 @@ pub struct ScoutHostDeps {
     comment_reader: CommentReader,
     state_seq: AtomicU64,
     latest_state: Mutex<Option<ScoutState>>,
+    change_waker:Mutex<Option<Arc<dyn Fn()+std::marker::Send+Sync>>>,
     pending_notifications: Mutex<Vec<ScoutCard>>,
+    #[cfg(any(test,feature="test-hooks"))]
+    held_hook: Mutex<Option<Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+std::marker::Send+Sync>>>,
 }
 
 impl ScoutHostDeps {
@@ -564,6 +569,8 @@ impl ScoutHostDeps {
             fixes: OnceLock::new(),
             fix_root_override: Mutex::new(None),
             folder_override: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            workspace_fallback_reads: AtomicU64::new(0),
             skew_ms: AtomicI64::new(0),
             gh_hook: Mutex::new(None),
             gh_input_hook: Mutex::new(None),
@@ -571,7 +578,10 @@ impl ScoutHostDeps {
             comment_reader: CommentReader::new(),
             state_seq: AtomicU64::new(0),
             latest_state: Mutex::new(None),
+            change_waker:Mutex::new(None),
             pending_notifications: Mutex::new(Vec::new()),
+            #[cfg(any(test,feature="test-hooks"))]
+            held_hook: Mutex::new(None),
         });
         let _ = arc.self_weak.set(Arc::downgrade(&arc));
         arc
@@ -602,6 +612,10 @@ impl ScoutHostDeps {
         self.state_seq.load(Ordering::Acquire)
     }
 
+    pub fn set_change_waker(&self,waker:Arc<dyn Fn()+std::marker::Send+Sync>){
+        *self.change_waker.lock().unwrap_or_else(|e|e.into_inner())=Some(waker);
+    }
+
     pub fn latest_state(&self) -> Option<ScoutState> {
         self.latest_state
             .lock()
@@ -615,6 +629,11 @@ impl ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *queue)
+    }
+
+    #[cfg(any(test,feature="test-hooks"))]
+    pub fn set_held_hook(&self,hook:Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+std::marker::Send+Sync>){
+        *self.held_hook.lock().unwrap_or_else(|e|e.into_inner())=Some(hook);
     }
 
     pub fn has_workspace_folder(&self) -> bool {
@@ -644,15 +663,23 @@ impl ScoutHostDeps {
         *self.git_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
+    /// Compare the window's explicit override without resolving a stored
+    /// workspace. The real Scout action still resolves its fallback on its worker.
+    pub fn workspace_folder_override(&self) -> Option<PathBuf> {
+        self.folder_override.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn workspace_fallback_reads_for_test(&self) -> u64 {
+        self.workspace_fallback_reads.load(Ordering::Relaxed)
+    }
+
     pub fn workspace_folder(&self) -> Option<PathBuf> {
-        if let Some(over) = self
-            .folder_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+        if let Some(over) = self.workspace_folder_override() {
             return Some(over);
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        self.workspace_fallback_reads.fetch_add(1, Ordering::Relaxed);
         open_workspace_in(&self.store)
     }
 
@@ -1171,6 +1198,30 @@ impl ScoutDeps for ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
         self.state_seq.fetch_add(1, Ordering::Release);
+        if let Some(wake)=self.change_waker.lock().unwrap_or_else(|e|e.into_inner()).clone(){wake();}
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutState{
+            quiet:state.settings.quiet.map(|q|[q.from,q.to]),
+            cards:state.cards.iter().map(|c|c.card_id.clone()).collect(),
+        });
+    }
+
+    fn raised(&self,cards:&[ScoutCard]){
+        use crate::phone_alerts::{CardUrgency,NewScoutCard};
+        use super::types::ScoutUrgency;
+        let cards=cards.iter().map(|card|NewScoutCard{
+            card_id:card.card_id.clone(),key:card.fact.key.clone(),
+            urgency:match card.fact.urgency {ScoutUrgency::Now=>CardUrgency::Now,ScoutUrgency::Soon=>CardUrgency::Soon,ScoutUrgency::Later=>CardUrgency::Later}
+        }).collect();
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutRaised{cards});
+    }
+
+    fn held_alerts(&self,since_ms:i64)->Vec<super::log::ScoutHeldAlert>{
+        crate::engine_api::api().alert_held_since(since_ms)
+    }
+    fn held_alerts_checked(&self,since_ms:i64)->Result<Vec<super::log::ScoutHeldAlert>,String>{
+        #[cfg(any(test,feature="test-hooks"))]
+        if let Some(hook)=self.held_hook.lock().unwrap_or_else(|e|e.into_inner()).clone(){return hook(since_ms);}
+        crate::engine_api::api().alert_held_since_checked(since_ms)
     }
 
     fn notify(&self, card: &ScoutCard) {
@@ -1205,6 +1256,13 @@ impl ScoutDeps for ScoutHostDeps {
         self.init_fixes(None).apply(fix_id)
     }
 
+    fn fix_check_folder(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        self.init_fixes(None).check_folder(fix_id,folder)
+    }
+
+    fn fix_apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        self.init_fixes(None).apply_in(fix_id,folder)
+    }
     fn fix_discard(&self, fix_id: &str) {
         self.init_fixes(None).discard(fix_id);
     }
@@ -1408,6 +1466,9 @@ pub struct ScoutHost {
 }
 
 impl ScoutHost {
+    pub fn matches_store(&self,store:&Store)->bool{
+        self.store.root()==store.root()&&self.store.electron()==store.electron()
+    }
     pub fn start(store: Store) -> Self {
         let deps = ScoutHostDeps::new(store.clone());
         let scout = Scout::new(deps.clone());

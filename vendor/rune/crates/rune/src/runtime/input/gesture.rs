@@ -175,7 +175,13 @@ impl<S: 'static> Runtime<S> {
             PointerButton::Secondary => return self.secondary_down(x, y),
             _ => {}
         }
-        if self.capture.is_some() { return; }
+        self.capture_canvas_button(x,y,button);
+    }
+
+    /// An opt-in canvas button, including a secondary gesture whose owner
+    /// needs both edges rather than the ordinary context-menu release.
+    pub(super) fn capture_canvas_button(&mut self,x:f32,y:f32,button:PointerButton)->bool {
+        if self.capture.is_some() { return false; }
         self.pointer = Some((x, y));
         self.dismiss_help();
         let hit = self.hits.iter().rev().find(|&&(id, r)| self.hit_contains(id, r, x, y)).and_then(|(id, _)| self.node_index.get(id).copied());
@@ -185,7 +191,7 @@ impl<S: 'static> Runtime<S> {
                 let n = &self.nodes[i];
                 n.handlers.gestures.as_ref().is_some_and(|g| g.buttons & button.bit() != 0) && (n.handlers.on_press.is_some() || n.handlers.on_drag.is_some())
             });
-        let Some(i) = target else { return };
+        let Some(i) = target else { return false };
         let n = &self.nodes[i];
         let r = n.target;
         let [lx, ly] = self.to_local(i, x, y);
@@ -203,6 +209,7 @@ impl<S: 'static> Runtime<S> {
         self.capture = Some((path, d));
         self.capture_button = button;
         self.capture_inside = true;
+        true
     }
 
     /// A mouse button came up at (x, y): the release of [`Self::button_down`].
@@ -307,7 +314,9 @@ impl<S: 'static> Runtime<S> {
             chain.sort_by_key(|i| shared.iter().position(|s| s == i).map_or(0, |p| p + 1));
         }
         for i in chain {
-            if let Some(f) = self.nodes[i].focus.key_up.clone() && Tx::took(f(states!(self), ev, tx), tx) {
+            let Some(f) = self.nodes[i].focus.key_up.clone() else { continue; };
+            crate::runtime::cx::non_text_edit();
+            if Tx::took(f(states!(self), ev, tx), tx) {
                 if secure { log_event!(self, "key-up [redacted]") } else { log_event!(self, "key-up {:?}", ev.key) }
                 return true;
             }

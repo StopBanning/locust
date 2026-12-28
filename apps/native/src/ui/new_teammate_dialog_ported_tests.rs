@@ -97,7 +97,8 @@ fn state(teammate: Option<Value>) -> State {
 }
 
 /// The dialog alone, in a window tall enough to show the whole body, as Electron's tests render the whole markup.
-fn draw(s: State) -> Runtime<State> {
+fn draw(mut s: State) -> Runtime<State> {
+    wait_for_skills_test(&mut s);
     let mut rt = Runtime::new(s, |s, _| rune::col().items_start().child(edit_form(s, &Palette::new(true))), (1100.0, 4000.0), Env::new(true, 1.0));
     for _ in 0..6 {
         rt.frame(0.05);
@@ -268,13 +269,13 @@ fn with_skill(runtime: &str, model: &str) -> (Temp, State) {
     locust_core::teammate_skills::add(&store, "tm_wren", &skill, None).unwrap();
     let mut s = state(Some(mate));
     s.data = Some(store);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     edit(&mut s, Some("tm_wren"));
     (root, s)
 }
 
 #[test]
 fn editing_a_teammate_reads_each_skill_once_across_redraws() {
-    use locust_core::teammate_skills::take_skill_body_reads;
     let (_root, mut s) = with_skill("claude", "sonnet");
     let second = locust_core::tune::TuneSkill {
         name: "follow-the-evidence".into(),
@@ -282,7 +283,8 @@ fn editing_a_teammate_reads_each_skill_once_across_redraws() {
         body: "Follow the evidence.".into(),
     };
     locust_core::teammate_skills::add(s.data.as_ref().unwrap(), "tm_wren", &second, None).unwrap();
-    take_skill_body_reads();
+    // A new edit may overtake the first requested snapshot; start with the real current store.
+    s.people_panel.skill_scope = None;
     edit(&mut s, Some("tm_wren"));
     let mut rt = draw(s);
     for _ in 0..8 {
@@ -291,12 +293,11 @@ fn editing_a_teammate_reads_each_skill_once_across_redraws() {
     }
     assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
     assert!(texts(&rt).iter().any(|t| t == "follow-the-evidence"));
-    assert_eq!(take_skill_body_reads(), 2, "each SKILL.md reads once across redraws");
+    assert_eq!(rt.state.people_panel.skills.body_reads, 2, "each SKILL.md reads once across redraws");
 }
 
 #[test]
 fn polling_an_open_skill_dialog_notices_an_external_body_edit_and_remove() {
-    use locust_core::teammate_skills::take_skill_body_reads;
     let (_root, mut s) = with_skill("claude", "sonnet");
     crate::pages::show(&mut s, crate::pages::Page::Team);
     let path = s.data.as_ref().unwrap().root().join("teammate-skills/tm_wren/check-the-cause/SKILL.md");
@@ -305,18 +306,66 @@ fn polling_an_open_skill_dialog_notices_an_external_body_edit_and_remove() {
     };
     let mut rt = draw(s);
     assert_eq!(body(&rt.state).as_deref(), Some("Read the failure first."));
-    take_skill_body_reads();
+    let reads = rt.state.people_panel.skills.body_reads;
     super::poll(&mut rt.state);
-    assert_eq!(take_skill_body_reads(), 0, "an unchanged poll reads no skill bodies");
+    wait_for_skills_test(&mut rt.state);
+    assert_eq!(rt.state.people_panel.skills.body_reads - reads, 0, "an unchanged poll reads no skill bodies");
     std::fs::write(path, "Read the edited failure instead.").unwrap();
-    assert!(super::poll(&mut rt.state), "body edit changes the dialog snapshot");
-    assert_eq!(take_skill_body_reads(), 1, "a changed body is read once");
+    let changed = super::poll(&mut rt.state);
+    assert!(wait_for_skills_test(&mut rt.state) || changed, "body edit changes the dialog snapshot");
+    assert_eq!(rt.state.people_panel.skills.body_reads - reads, 1, "a changed body is read once");
     assert_eq!(body(&rt.state).as_deref(), Some("Read the edited failure instead."));
     rt.invalidate();
     rt.frame(0.016);
     let remove = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("team-skill-remove-"))).unwrap();
     press(&mut rt, &remove);
     assert!(!has(&rt, "team-tune-skills"), "Remove refreshes the dialog immediately");
+}
+
+#[test]
+fn job217_skill_poll_keeps_rows_while_the_worker_is_held_and_index_is_unknown() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (_root, mut s) = with_skill("claude", "sonnet");
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let path = s.data.as_ref().unwrap().root().join("teammate-skills/skills.json");
+    let mut rt = Box::new(draw(s));
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
+    // Drain any quiet sampled look from setup before installing the worker gate.
+    wait_for_skills_test(&mut rt.state);
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let caller = std::thread::current().id();
+    std::fs::write(path, b"broken").unwrap();
+    rt.state.people_panel.skill_gate = Some(Arc::new(move || {
+        assert_ne!(caller, std::thread::current().id());
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    super::poll(&mut rt.state);
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
+    release.send(()).unwrap();
+    rt.state.people_panel.skill_gate = None;
+    wait_for_skills_test(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"), "unknown cannot remove a drawn skill");
+    let mut fern = wren();
+    fern["teammateId"] = json!("tm_fern");
+    fern["name"] = json!("Fern");
+    rt.state.people_panel.team["teammates"].as_array_mut().unwrap().push(fern);
+    edit(&mut rt.state, Some("tm_fern"));
+    wait_for_skills_test(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(!texts(&rt).iter().any(|t| t == "check-the-cause"), "a new teammate never inherits the prior skill");
+    edit(&mut rt.state, None);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(!has(&rt, "team-tune-skills"));
 }
 
 // case: lists the skills a teammate keeps, each with Remove
@@ -382,6 +431,20 @@ fn it_is_a_dialog_560_wide_with_its_head_sub_title_and_close() {
     // An edit is "Edit teammate", not "Edit <name>".
     let rt = draw(state(Some(wren())));
     assert_eq!(info(&rt, "team-dialog-title").text.as_deref(), Some(said("{editing ? '", "'").as_str()));
+}
+
+// NewTeammateDialog.tsx:517–530 and shell.css:10821–10830 use a centered single-line input.
+#[test]
+fn the_name_line_is_centered_in_the_input() {
+    let mut rt = draw_screen(state(None), (1100.0, 900.0));
+    press(&mut rt, "person-field-0");
+    rt.paste("Ada");
+    rt.frame(0.05);
+    let entry = info(&rt, "person-field-0");
+    let [_, y, _, height] = entry.rect;
+    let [_, caret_y, _, caret_height] = entry.caret.expect("Name takes focus");
+    assert!(near(height, length(&look(), decl(".lc-input", "height"))));
+    assert!((caret_y + caret_height / 2.0 - (y + height / 2.0)).abs() < 2.0, "{entry:?}");
 }
 
 #[test]
@@ -715,6 +778,9 @@ fn choosing_a_voice_saves_it_and_talks_own_takes_it_off_an_edit() {
     assert!(has(&rt, "team-voice-maple"), "the list opens");
     press_at(&mut rt, "team-voice-maple");
     assert!(!has(&rt, "team-voice-maple"), "the list closes on a choice");
+    let select = include_str!("../../../desktop/src/renderer/src/components/Select.tsx");
+    assert!(select.contains("setOpen(false)\n    buttonRef.current?.focus()"));
+    assert!(info(&rt, "team-voice").focused, "the mouse choice leaves keyboard focus on the select");
     assert_eq!(voice_shown(&rt), "Maple \u{2014} Cheerful and candid");
     assert_eq!(build_entry_from_form(&rt.state).unwrap()["voice"], "maple", "Save writes it");
     press_at(&mut rt, "team-voice");
@@ -822,25 +888,32 @@ fn job182_a15_the_mounted_opening_note_and_role_cards_keep_the_css_line_boxes() 
 // case: The short member of an equal-height Role row centers its contents inside the button (NewTeammateDialog.tsx:771–783; shell.css:11134–11170).
 #[test]
 fn job182_a15_a_short_role_centers_beside_a_wrapping_description() {
-    let rt = draw_screen(state(None), (470.0, 800.0));
+    // The dialog's own cards are wide enough for every description in Figtree, so the grid is drawn alone, narrower.
     let mut uneven = false;
-    for pair in ROLE_CARDS.chunks_exact(2) {
-        let box_parts = |(role, _): (&str, &str)| {
-            (info(&rt, &format!("team-role-{role}")).rect,
-             info(&rt, &format!("team-role-name-{role}")).rect,
-             info(&rt, &format!("team-role-desc-{role}")).rect)
-        };
-        let boxes = [box_parts(pair[0]), box_parts(pair[1])];
-        let [(a, _, ad), (b, _, bd)] = boxes;
-        assert!(near(a[3], b[3]), "the CSS grid gives both buttons the same row height");
-        uneven |= !near(ad[3], bd[3]);
-        for (card, name, desc) in boxes {
-            let above = name[1] - card[1];
-            let below = card[1] + card[3] - desc[1] - desc[3];
-            assert!(near(above, below), "the button centers its content: top {above}, bottom {below}");
+    for width in [300.0, 340.0, 380.0, 420.0] {
+        let mut rt = Box::new(Runtime::new(state(None), |s: &State, _| {
+            crate::look::configure_fonts(&s.settings_panel.settings, false);
+            col().w_full().child(role_section(s, &Look::new(true)))
+        }, (width, 1200.0), Env::new(true, 1.0)));
+        rt.frame(0.0);
+        for pair in ROLE_CARDS.chunks_exact(2) {
+            let box_parts = |(role, _): (&str, &str)| {
+                (info(&rt, &format!("team-role-{role}")).rect,
+                 info(&rt, &format!("team-role-name-{role}")).rect,
+                 info(&rt, &format!("team-role-desc-{role}")).rect)
+            };
+            let boxes = [box_parts(pair[0]), box_parts(pair[1])];
+            let [(a, _, ad), (b, _, bd)] = boxes;
+            assert!(near(a[3], b[3]), "the CSS grid gives both buttons the same row height");
+            uneven |= !near(ad[3], bd[3]);
+            for (card, name, desc) in boxes {
+                let above = name[1] - card[1];
+                let below = card[1] + card[3] - desc[1] - desc[3];
+                assert!(near(above, below), "the button centers its content: top {above}, bottom {below}");
+            }
         }
     }
-    assert!(uneven, "the narrow fixture must contain unequal descriptions");
+    assert!(uneven, "one of these widths wraps one description of a pair and not the other");
 }
 
 #[derive(Default)]
@@ -849,6 +922,13 @@ struct PreviewTrace {
     dropped: std::sync::atomic::AtomicUsize,
     finished: std::sync::atomic::AtomicBool,
     no_output: std::sync::atomic::AtomicBool,
+    fault: std::sync::atomic::AtomicBool,
+    hold: std::sync::Mutex<Option<PreviewHold>>,
+}
+struct PreviewHold {
+    entered: std::sync::mpsc::Sender<Arc<std::sync::atomic::AtomicBool>>,
+    release: std::sync::mpsc::Receiver<()>,
+    cancelled: std::sync::mpsc::Sender<()>,
 }
 struct PreviewAudio(Arc<PreviewTrace>);
 struct PreviewLease(Arc<PreviewTrace>);
@@ -859,16 +939,29 @@ impl locust_core::voice_audio::Audio for PreviewAudio {
     fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> {
         panic!("A kept greeting must never start a call")
     }
-    fn play(&self, audio: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+    fn prepare_play(&self, audio: &[u8], cancel: Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
         assert!(locust_core::voice_preview::valid_greeting(audio));
         if self.0.no_output.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("No audio output device is available.".into());
         }
-        self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let hold = locust_core::invariants::lock(&self.0.hold).take();
+        if let Some(hold) = hold {
+            hold.entered.send(cancel.clone()).unwrap();
+            hold.release.recv().unwrap();
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                hold.cancelled.send(()).unwrap();
+                return Err("Cancelled".into());
+            }
+        }
+        assert!(!self.0.fault.load(std::sync::atomic::Ordering::Acquire), "fixture playback start fault");
         Ok(Box::new(PreviewLease(Arc::clone(&self.0))))
     }
 }
 impl locust_core::voice_audio::Playback for PreviewLease {
+    fn enable(&self) {
+        self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn finished(&self) -> bool {
         self.0.finished.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -1051,4 +1144,429 @@ fn job185_waits_for_a_voice_and_mounts_no_play_without_a_host() {
     rt.frame(0.0);
     assert!(has(&rt, "team-voice"));
     assert!(!has(&rt, "team-voice-play"));
+}
+
+#[test]
+fn name_takes_focus_when_create_or_edit_opens() {
+    assert!(DIALOG_TSX.contains("nameRef.current?.focus()"));
+    for teammate in [None, Some(wren())] {
+        let creating = teammate.is_none();
+        let mut rt = draw_screen(state(teammate), (1120.0, 820.0));
+        let name = info(&rt, "person-field-0");
+        assert!(name.focused && name.caret.is_some());
+        if creating {
+            rt.key(rune::Key::Text("Ada".into()).into());
+            rt.frame(0.05);
+            assert_eq!(rt.state.people_panel.fields[0].text, "Ada");
+        }
+    }
+}
+
+#[test]
+fn the_teammates_folder_clamps_the_path_and_shows_it_in_full_on_hover() {
+    assert!(DIALOG_TSX.contains("title={initial?.folder ?? 'The project folder'}"));
+    assert_eq!(decl(".lc-folderrow__path", "-webkit-line-clamp"), "2");
+    let path = format!("/fixture/{}/project", "subfolder/".repeat(30));
+    let mut entry = wren();
+    entry["folder"] = json!(path);
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    let mut rt = draw_screen(s, (1120.0, 2700.0));
+    let node = info(&rt, "team-folder-path");
+    let paint = look();
+    assert!(same(node.fill, colour(&paint, ".lc-folderrow__path", "background")));
+    assert!(same(node.border, edge(&paint, ".lc-folderrow__path", "border")));
+    assert_eq!(node.help.as_deref(), Some(path.as_str()));
+    let [top, _, bottom, _] = sides(&paint, ".lc-folderrow__path");
+    assert!(node.rect[3] <= 2.0 * type_::BODY.line_height + top + bottom + 2.5);
+    let (x, y) = rt.find("team-folder-path").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert_eq!(rt.help_tooltip().map(|(words, _)| words), Some(path.as_str()));
+}
+
+#[test]
+fn an_unselected_role_eases_its_hover_border_over_electrons_motion_token() {
+    let s = state(None);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, |s, _| rune::col().items_start().child(edit_form(s, &Palette::new(true))),
+        (1100.0, 4000.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    let key = "team-role-Docs & QA";
+    let (x, y) = rt.find(key).unwrap();
+    let rest = info(&rt, key).hover;
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(0.045);
+    let middle = info(&rt, key).hover;
+    assert!(middle > rest && middle < 1.0, "{middle}");
+    for _ in 0..4 { rt.frame(0.045); }
+    assert!(near(info(&rt, key).hover, 1.0));
+}
+
+#[test]
+fn at_947_the_teammate_model_wraps_inside_the_inline_editor() {
+    let mut entry = wren();
+    entry["route"] = json!({"runtime":"codex","model":"very-long-model".repeat(18),"mode":"ask"});
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let route = info(&rt, "team-model-name");
+    let change = info(&rt, "team-model-change");
+    // NewTeammateDialog.tsx:576–590 and shell.css:11184–11198 keep the route
+    // in a shrinkable column with Change on its right.
+    assert!(route.rect[0] + route.rect[2] + 6.0 <= change.rect[0] + 0.25);
+    assert!(route.rect[3] > 13.5 * 1.55);
+    assert!(info(&rt, "person-field-0").focused);
+}
+
+#[test]
+fn narrow_teammate_editor_tabs_through_the_mounted_dialog_in_both_directions() {
+    let mut entry = wren();
+    entry["name"] = json!("W".repeat(40));
+    entry["role"] = json!("Custom");
+    entry["roleTitle"] = json!("W".repeat(60));
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    s.people_panel.error = "This teammate could not be saved. Try again.".into();
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.focused).expect("modal has focus");
+    let dialog = info(&rt, "team-form");
+    let prefix = format!("{}/", dialog.path);
+    let start = focused(&rt);
+    assert_eq!(start.key.as_deref(), Some("person-field-0"));
+    let mut forward = vec![start.path.clone()];
+    let mut keys = vec![start.key];
+    for _ in 0..256 {
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        let next = focused(&rt);
+        assert!(next.path.starts_with(&prefix), "Tab went outside the editor: {next:?}");
+        if next.path == forward[0] { break; }
+        assert!(!forward.contains(&next.path), "repeated Tab stop: {next:?}");
+        assert!(next.rect[0] >= dialog.rect[0] - 0.25 && next.rect[0] + next.rect[2] <= dialog.rect[0] + dialog.rect[2] + 0.25, "{next:?}");
+        forward.push(next.path);
+        keys.push(next.key);
+    }
+    assert_eq!(focused(&rt).path, forward[0], "Tab wraps back to Name");
+    // NewTeammateDialog.tsx:520–589,768–820,956–1001,1074–1115.
+    let mut cursor = 0;
+    for anchor in ["person-field-0", "team-model-change", "team-role-title", "team-own-copy",
+        "team-monthly-limit", "person-field-2", "team-interview", "team-voice", "team-cancel",
+        "team-save", "team-dialog-close"] {
+        let at = keys[cursor..].iter().position(|key| key.as_deref() == Some(anchor))
+            .unwrap_or_else(|| panic!("{anchor} absent or out of order: {keys:?}"));
+        cursor += at + 1;
+    }
+    for expected in forward.iter().rev().chain(std::iter::once(&forward[0])).take(forward.len()) {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
+        rt.frame(0.0);
+        assert_eq!(&focused(&rt).path, expected);
+    }
+    assert!(info(&rt, "team-dialog-error").rect[2] <= dialog.rect[2] - 36.0 + 0.25);
+}
+
+#[test]
+fn narrow_inline_model_picker_enters_search_and_keeps_change_before_it() {
+    let mut s = state(Some(wren()));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    s.models.insert(LEDGER_TARGET.into(), vec![locust_core::engine::Models {
+        teammate: None, runtime: "codex".into(), model: None, effort: None, models: vec![
+            locust_core::engine::Model { id: "gpt-5".into(), name: "GPT-5".into(), efforts: vec![] },
+        ],
+    }]);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, "team-model-change");
+    let field = info(&rt, "model-search");
+    assert!(field.focused, "RoutePicker.tsx:421–430 autofocuses its inline search");
+    let bounds = info(&rt, "team-dialog-body").rect;
+    for key in ["model-search", "model-menu"] {
+        let [x, _, width, _] = info(&rt, key).rect;
+        assert!(x >= bounds[0] - 0.25 && x + width <= bounds[0] + bounds[2] + 0.25, "{key}");
+    }
+}
+
+// NewTeammateDialog.tsx:1047–1053,1067 and main/index.ts:5806–5813:
+// a refused Remove keeps the old skills and says why beside the list.
+#[test]
+fn job210_a_refused_remove_says_so_beside_the_skills_and_can_retry() {
+    let (_root, s) = with_skill("claude", "sonnet");
+    let store = s.data.as_ref().unwrap().clone();
+    // The actual atomic index write must fail (also when tests run as root).
+    let blocker = store.root().join("teammate-skills/skills.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let mut rt = draw(s);
+    let remove = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("team-skill-remove-"))).unwrap();
+    press(&mut rt, &remove);
+    let refusal = "That skill could not be removed. The teammate’s skills are unchanged.";
+    assert!(texts(&rt).iter().any(|t| t == refusal), "the dialog must say the same refusal as Electron");
+    let alert = node(&rt, "team-skill-problem");
+    assert_eq!(alert["role"].as_str(), Some("alert"));
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"), "the skill is still drawn");
+    assert_eq!(locust_core::teammate_skills::list_checked(&store, Some("tm_wren")).unwrap().len(), 1);
+    std::fs::remove_dir(blocker).unwrap();
+    press(&mut rt, &remove);
+    assert!(!texts(&rt).iter().any(|t| t == refusal), "a successful retry clears the old refusal");
+    assert!(!has(&rt, "team-tune-skills"));
+    assert!(locust_core::teammate_skills::list_checked(&store, Some("tm_wren")).unwrap().is_empty());
+}
+
+#[test]
+fn stopping_a_held_preview_start_keeps_the_window_live_and_replays_once() {
+    use std::sync::{atomic::Ordering, mpsc};
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    let (entered, opening) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let (cancelled, stopped) = mpsc::channel();
+    *locust_core::invariants::lock(&trace.hold) = Some(PreviewHold { entered, release: hold, cancelled });
+    press_at(&mut rt, "team-voice-play");
+    let timeout = Duration::from_secs(30);
+    let cancel = opening.recv_timeout(timeout).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|element| element.focused));
+    press_at(&mut rt, "team-voice-play");
+    assert!(cancel.load(Ordering::Acquire));
+    release.send(()).unwrap();
+    stopped.recv_timeout(timeout).unwrap();
+    assert_eq!(trace.started.load(Ordering::SeqCst), 0);
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview(&mut rt, &trace, 1);
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(trace.dropped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_faulted_preview_start_shows_the_refusal_and_releases_the_button() {
+    use std::sync::atomic::Ordering;
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    trace.fault.store(true, Ordering::Release);
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "playback fault refusal never arrives", |rt| {
+        texts(rt).iter().any(|t| t == "The kept greeting could not play.")
+    });
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+    assert_eq!(trace.started.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_held_greeting_cannot_start_after_the_dialog_voice_or_profile_changes() {
+    use std::sync::{atomic::Ordering, mpsc};
+    for change in ["close", "voice", "profile"] {
+        let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+        let (_other, other_store) = store_with(&wren());
+        let (entered, opening) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let (cancelled, stopped) = mpsc::channel();
+        *locust_core::invariants::lock(&trace.hold) = Some(PreviewHold { entered, release: hold, cancelled });
+        press_at(&mut rt, "team-voice-play");
+        let timeout = Duration::from_secs(30);
+        let cancel = opening.recv_timeout(timeout).unwrap();
+        if change == "close" {
+            press_at(&mut rt, "team-dialog-close");
+        } else {
+            rt.update(move |s, tx| {
+                if change == "voice" {
+                    s.people_panel.entry["voice"] = json!("sol");
+                } else {
+                    s.data = Some(other_store);
+                }
+                poll_voice_preview(s, tx);
+            });
+        }
+        assert!(cancel.load(Ordering::Acquire), "{change}");
+        release.send(()).unwrap();
+        stopped.recv_timeout(timeout).unwrap();
+        assert_eq!(trace.started.load(Ordering::SeqCst), 0, "{change}");
+    }
+}
+
+// index.ts:4918-4927 and 4871-4877: a preview is offered wherever Talk runs, and nowhere else.
+#[test]
+fn a_voice_can_be_heard_before_it_is_chosen_wherever_talk_runs() {
+    for (platform, heard) in [("darwin", true), ("win32", true), ("linux", false)] {
+        let (_dir, mut rt, _) = voice_preview_fixture(Some("sol"));
+        rt.update(move |s, _| s.voice.runs_on(platform));
+        rt.frame(0.0);
+        assert!(has(&rt, "team-voice"), "{platform}");
+        assert_eq!(has(&rt, "team-voice-play"), heard, "{platform}");
+    }
+}
+
+struct HelloCodex(std::path::PathBuf);
+impl locust_core::runtime::codex_voice::CallHost for HelloCodex {
+    fn discover(&self) -> Option<std::process::Command> {
+        let mut command = std::process::Command::new("python3");
+        command.env_clear().arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/fixtures/voice-app-server.py")).arg(&self.0).arg("");
+        Some(command)
+    }
+}
+
+/// A line whose voice says nothing until `answers`, speaks while it holds, and is quiet again after.
+#[derive(Default)]
+struct HelloLine {
+    answers: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicBool,
+    hung_up: std::sync::atomic::AtomicUsize,
+}
+struct HelloAudio(Arc<HelloLine>);
+struct HelloCall(Arc<HelloLine>);
+impl locust_core::voice_audio::Audio for HelloAudio {
+    fn record(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::Recording>, String> {
+        panic!("a hello never opens the microphone")
+    }
+    fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> {
+        panic!("a hello is not a person's call")
+    }
+    fn can_call(&self) -> bool {
+        true
+    }
+    fn greeting(&self, hello: &[u8], _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_greeting::GreetingPeer>, String> {
+        assert!(hello.starts_with(b"RIFF"));
+        Ok(Box::new(HelloCall(self.0.clone())))
+    }
+    fn prepare_play(&self, _: &[u8], _: Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+        panic!("nothing is kept yet")
+    }
+}
+impl Drop for HelloCall {
+    fn drop(&mut self) {
+        self.0.hung_up.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl locust_core::voice_audio::AudioPeer for HelloCall {
+    fn offer(&self) -> &str {
+        "v=0\r\noffer"
+    }
+    fn accept(&mut self, sdp: &str) -> Result<(), String> {
+        assert_eq!(sdp, "v=0\r\nanswer");
+        Ok(())
+    }
+    fn set_muted(&mut self, _: bool) {}
+    fn take_levels(&self) -> [f32; 2] {
+        [0.0, if self.0.answers.load(std::sync::atomic::Ordering::SeqCst) { 1.0 } else { 0.0 }]
+    }
+}
+impl locust_core::voice_greeting::GreetingPeer for HelloCall {
+    fn say_hello(&mut self) {
+        self.0.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn hello_said(&self) -> bool {
+        true
+    }
+    fn finish(self: Box<Self>) -> Option<Vec<u8>> {
+        let mut greeting = vec![7; 1000];
+        greeting[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+        Some(greeting)
+    }
+}
+
+fn first_hello_fixture() -> (Temp, Runtime<State>, Arc<HelloLine>) {
+    let (dir, mut rt, _) = voice_preview_fixture(Some("maple"));
+    let kept = dir.0.join("native/voice-previews");
+    std::fs::remove_file(kept.join("maple.webm")).unwrap();
+    // The computer's own speech was made before, so this test makes no sound file of its own.
+    let mut hello = vec![0; 100];
+    hello[..4].copy_from_slice(b"RIFF");
+    hello[8..12].copy_from_slice(b"WAVE");
+    std::fs::write(kept.join("hello.wav"), hello).unwrap();
+    std::fs::write(dir.0.join("notifications"), b"").unwrap();
+    let line = Arc::<HelloLine>::default();
+    let (audio, root) = (HelloAudio(line.clone()), dir.0.clone());
+    rt.update(move |s, _| {
+        s.home.folder_path = Some(root.to_string_lossy().into_owned());
+        s.voice.audio = Some(Arc::new(audio));
+        s.voice.calls_through(locust_core::runtime::codex_voice::VoiceCalls::new(Arc::new(HelloCodex(root))));
+    });
+    rt.frame(0.0);
+    (dir, rt, line)
+}
+
+// voicePreview.ts:83-199, VoicePlay.tsx:25-38: the first press calls the voice, says "Stop" once it speaks, and keeps
+// what it said, so the second is no call at all.
+#[test]
+fn the_first_hear_it_calls_the_voice_and_keeps_its_greeting() {
+    use std::sync::atomic::Ordering;
+    let (dir, mut rt, line) = first_hello_fixture();
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "the voice is never greeted", |_| line.asked.load(Ordering::SeqCst));
+    assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
+    line.answers.store(true, Ordering::SeqCst);
+    wait_for_preview_state(&mut rt, "the button never says it is playing", |rt| texts(rt).iter().any(|t| t == "Stop"));
+    line.answers.store(false, Ordering::SeqCst);
+    wait_for_preview_state(&mut rt, "the greeting never ends", |rt| preview_button(rt).label.as_deref() == Some("Hear Maple"));
+    assert!(!has(&rt, "team-voice-preview-note"));
+    assert_eq!(line.hung_up.load(Ordering::SeqCst), 1);
+    let store = Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    assert_eq!(locust_core::voice_preview::saved(&store, "maple").unwrap()[4..], [7; 996]);
+    // What was asked of Codex: this voice, and a call with nothing of the person's in it.
+    let wire = std::fs::read_to_string(dir.0.join("wire")).unwrap();
+    let start = wire.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|sent| sent["method"] == "thread/realtime/start").expect("a call");
+    assert_eq!(start["params"]["voice"], "maple");
+    assert_eq!(start["params"]["includeStartupContext"], false);
+}
+
+#[test]
+fn stopping_a_first_hello_hangs_up_and_keeps_nothing() {
+    use std::sync::atomic::Ordering;
+    let (dir, mut rt, line) = first_hello_fixture();
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "the voice is never greeted", |_| line.asked.load(Ordering::SeqCst));
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+    wait_for_preview_state(&mut rt, "the call is never hung up", |_| line.hung_up.load(Ordering::SeqCst) == 1);
+    assert!(!has(&rt, "team-voice-preview-note"));
+    assert!(!dir.0.join("native/voice-previews/maple.webm").exists());
+}
+
+#[test]
+fn job231_d_teammate_title_uses_the_dialog_tracking() {
+    let rt=draw(state(None));
+    let title=info(&rt,"team-dialog-title");
+    assert_eq!(title.text_style.unwrap().tracking,-0.15);
+    let subtitle=info(&rt,"team-dialog-sub");
+    let close=info(&rt,"team-dialog-close");
+    assert!(subtitle.target[0]+subtitle.target[2]<=close.target[0]);
+    let audit=rt.layout_audit();
+    let probe=audit.iter().find(|p|p.path==subtitle.path).unwrap();
+    assert!(probe.cuts_text && !probe.wraps_text,"subtitle is a cut single line");
+}
+
+
+// NewTeammateDialog.tsx:581 and routeName.ts:216–226: the account's
+// sentinel is not a person-facing model name, even before the catalogue arrives.
+#[test]
+fn job232_new_teammate_names_the_runtime_not_the_account_default_sentinel() {
+    let mut entry=wren();
+    entry["route"]=json!({"runtime":"codex","model":"account-default","mode":"ask"});
+    let mut s=state(Some(entry));
+    s.models.insert(LEDGER_TARGET.into(),vec![]);
+    let rt=Box::new(draw(s));
+    assert_eq!(info(&rt,"team-model-name").text.as_deref(),Some("Codex"));
+    assert!(!texts(&rt).iter().any(|t|t.contains("account-default")));
 }

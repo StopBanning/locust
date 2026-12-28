@@ -304,3 +304,120 @@ fn benchmark_shows_the_blind_refusal_in_place_of_either_run_button() {
         assert!(rt.find(key).is_none(), "a blind refusal must replace {key}");
     }
 }
+
+/// Job 226 E1: the real Run again controls may still be drawn while the
+/// startup cleanup worker is held. They must explain why nothing goes.
+#[test]
+fn job226_a_run_again_press_during_cleanup_says_why_and_does_not_start_a_batch() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let mut s = fixture(true);
+    s.data = Some(store.clone());
+    let mut rt = Box::new(draw(s, true));
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.state.compare.startup_live_read = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        Err("Fixture owner unavailable".into())
+    }));
+    rt.update(|s,_| {
+        recover_once_joined(s);
+        recover_after_join(s);
+    });
+    seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the actual startup recovery is held");
+    let before = locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap();
+    for key in ["benchmark-run-1", "benchmark-run-3"] {
+        // The benchmark itself is the mounted button, not an invocation of
+        // its start helper. Both repeated presses keep the same rows.
+        click(&mut rt, key);
+        for _ in 0..24 { rt.frame(0.05); }
+        assert_eq!(el(&rt,"benchmark-problem").text.as_deref(),
+            Some("Locust is still cleaning up earlier runs. Wait for it to finish, then run again."));
+        assert!(!rt.state.compare.rerun_start.is_pending());
+        assert!(rt.state.compare.rerun_progress.lock().unwrap().is_empty());
+        assert_eq!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap(),before);
+    }
+    release.send(()).unwrap();
+    rt.update(|s,_|wait_for_compares(s));
+    assert!(!rt.state.compare.startup_recovery);
+    assert_eq!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap(),before,
+        "the refused gestures were not replayed on cleanup recovery");
+    // A deliberate subsequent press takes the usual checked start road.
+    // This fixture has no conversation folder; it must say that instead
+    // of remaining blocked on a cleanup which has already answered.
+    rt.update(|s,_|{
+        s.compare.compares=fixture(true).compare.compares;
+        s.compare.active_id=Some("cmp_origin".into());
+    });
+    for _ in 0..24 { rt.frame(0.05); }
+    click(&mut rt,"benchmark-run-1");
+    for _ in 0..24 { rt.frame(0.05); }
+    assert_eq!(el(&rt,"benchmark-problem").text.as_deref(),Some("No conversation folder."));
+}
+
+#[test]
+fn job226_a_run_again_press_while_its_start_is_unanswered_says_why_without_superseding_it() {
+    let mut rt=Box::new(draw(fixture(false),true));
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.rerun_start.request((),move |()|{
+        entered.send(()).unwrap();
+        held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        ((PathBuf::new(),PathBuf::new()),"cmp_origin".into(),Err("Fixture start refused.".into()))
+    });
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    click(&mut rt,"benchmark-run-1");
+    for _ in 0..24 { rt.frame(0.05); }
+    assert_eq!(el(&rt,"benchmark-problem").text.as_deref(),
+        Some("Locust is still starting a benchmark. Wait for its answer, then run again."));
+    assert!(rt.state.compare.rerun_start.is_pending());
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.rerun_start.is_pending(){
+        assert!(std::time::Instant::now()<until);
+        std::thread::yield_now();
+    }
+    assert_eq!(rt.state.compare.rerun_start.take().unwrap().2,Err("Fixture start refused.".into()),
+        "a repeat never replaced the first worker's answer");
+}
+
+// CompareBenchmark.tsx:81–82: the already-open controls are disabled while
+// the start is unanswered. A stale press in the previous frame still gets
+// the explanatory refusal covered by job226 above.
+#[test]
+fn job233_pending_benchmark_disables_both_drawn_buttons_until_answer() {
+    let mut rt = Box::new(draw(fixture(false), true));
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.compare.rerun_start.request((), move |()| {
+            entered.send(()).unwrap();
+            held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            ((PathBuf::new(), PathBuf::new()), "cmp_origin".into(), Err("Fixture start refused.".into()))
+        });
+    });
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    for key in ["benchmark-run-1", "benchmark-run-3"] {
+        let control = el(&rt, key);
+        assert!(!control.focusable, "pending {key} may not be activated");
+        let [x,y,w,h] = control.rect;
+        rt.pointer_down(x+w*0.5,y+h*0.5);
+        rt.pointer_up(x+w*0.5,y+h*0.5);
+        rt.frame(0.0);
+        assert!(rt.state.compare.benchmark_problem.is_none(), "no repeat press reaches the start helper");
+    }
+    release.send(()).unwrap();
+    let until = std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.rerun_start.is_pending() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| {
+        assert_eq!(s.compare.rerun_start.take().unwrap().2, Err("Fixture start refused.".into()));
+    });
+    rt.frame(0.0);
+    for key in ["benchmark-run-1", "benchmark-run-3"] {
+        assert!(el(&rt,key).focusable, "the next deliberate press is offered");
+    }
+}

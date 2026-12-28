@@ -167,7 +167,7 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
             crate::buddy::setup_pressed(s);
             return DotEffect::Nothing;
         }
-        "quit" => return DotEffect::Quit,
+        "quit" => return if crate::buddy::quit_ready(s) { DotEffect::Quit } else { DotEffect::Nothing },
         // The person's own pick is the only thing that ever sets it. Not run from the app, there is nothing to flip.
         "login" => {
             if let Some(login) = s.login.as_mut() {

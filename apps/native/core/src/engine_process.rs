@@ -7,7 +7,7 @@
 //! - **One engine at a time.** The server holds an exclusive lock on `engine.lock` for as long as it runs. A second
 //!   engine finds the lock taken and refuses to start. A stale socket left by a crash is replaced only by the process
 //!   that holds the lock.
-//! - **Only state crosses the socket.** Windows still follow the ledger files for streaming.
+//! - **Windows follow the ledger files for streaming.** A holding browser opts into a bounded, read-only event feed.
 //! - **One request at a time per connection.** One JSON line goes in and one comes out. A connection whose reply was
 //!   not read whole is closed, never used again, so a half-read reply can never be mistaken for the next one.
 //! - **Reads share a kept connection; everything else gets its own.** The window asks `running`, `waiting` and the
@@ -48,6 +48,9 @@ mod conversation_starts;
 pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused, commands_changed as announce_runtime_commands_changed};
 #[cfg(unix)]
 const WATCH_STARTS: &str = "watch-conversation-starts";
+#[cfg(any(unix, test))]
+#[path = "engine_process/cloud_wire.rs"]
+mod cloud_wire;
 
 pub const SOCKET: &str = "engine.sock";
 pub const LOCK: &str = "engine.lock";
@@ -108,6 +111,9 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
     if o.as_runtime_command {
         obj["asRuntimeCommand"] = json!(true);
     }
+    if let Some(from) = &o.named_project_from {
+        obj["namedProjectFrom"] = json!(from.to_string_lossy());
+    }
     if let Some(issue) = &o.issue { obj["issue"] = issue.to_json(); }
     if let Some(id) = &o.window_send_id {
         obj["windowSendId"] = json!(id);
@@ -146,6 +152,82 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
         });
     }
     obj
+}
+
+/// A cloud send is its own operation, never a flag an old engine could
+/// overlook on an ordinary Send. Preserve even the uncommon Origin fields.
+fn cloud_origin_json(origin: &Origin) -> Value {
+    let mut json = origin_json(origin);
+    if origin.cloud_queue { json["cloudQueue"] = Value::Bool(true); }
+    if let Some(after) = &origin.cloud_after { json["cloudAfter"] = Value::String(after.clone()); }
+    if !origin.picked_files.is_empty() { json["pickedFiles"] = json!(origin.picked_files); }
+    if origin.allow_cut_off { json["allowCutOff"] = Value::Bool(true); }
+    if let Some(skill) = origin.slot.as_ref().and_then(|slot| slot.skill.as_ref()) {
+        json["slot"]["skill"] = skill.to_json();
+    }
+    json
+}
+
+fn cloud_origin_from(value: &Value) -> Result<Origin, String> {
+    let mut origin = origin_from(value)?;
+    origin.cloud_queue = value["cloudQueue"] == true;
+    if let Some(after) = value.get("cloudAfter") {
+        origin.cloud_after = Some(after.as_str().filter(|id| crate::ledger::safe_id(id) && origin.cloud_queue).ok_or("Invalid queued cloud mission")?.to_owned());
+    }
+    if let Some(files) = value.get("pickedFiles") {
+        origin.picked_files = serde_json::from_value(files.clone()).map_err(|_| "Unreadable picked files.")?;
+    }
+    if let Some(skill) = value["slot"].get("skill") {
+        let slot = origin.slot.as_mut().ok_or("Unreadable cloud slot.")?;
+        slot.skill = Some(crate::tune::TuneSkill {
+            name: needed(skill, "name")?, description: needed(skill, "description")?, body: needed(skill, "body")?,
+        });
+    }
+    Ok(origin)
+}
+
+fn cloud_send_request(job: &Send, origin: &Origin) -> Value {
+    json!({"op":"cloud-send", "kind":"cloud-computer", "job":send_json(job), "origin":cloud_origin_json(origin)})
+}
+
+fn cloud_send_answer(answer: Result<Started, crate::cloud_turn_dispatch::CloudDispatchError>) -> Value {
+    match answer {
+        Ok(started) => json!({"started":{"conversationId":started.conversation_id,"missionId":started.turn,"mode":started.mode}}),
+        Err(refusal) => json!({"refused":refusal}),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn cloud_send_loopback(job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    let wire: Value = serde_json::from_slice(&serde_json::to_vec(&cloud_send_request(&job, &origin)).unwrap()).unwrap();
+    let response = answer(&InProcess, &wire);
+    let result = match response["error"].as_str() {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(response["ok"].clone()),
+    };
+    cloud_send_result(result)
+}
+
+fn cloud_send_result(answer: Result<Value, String>) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    use crate::cloud_turn_dispatch::CloudDispatchError;
+    let uncertain = || CloudDispatchError::AdmissionUncertain {
+        message: "Locust's engine did not confirm the cloud start.".into(),
+    };
+    let value = match answer {
+        Ok(value) => value,
+        Err(message) if message == "The engine does not know the request cloud-send." =>
+            return Err(CloudDispatchError::RuntimeStartFailed { message }),
+        Err(_) => return Err(uncertain()),
+    };
+    if value.get("refused").is_some() && value.get("started").is_some() { return Err(uncertain()); }
+    if let Some(refusal) = value.get("refused") {
+        return Err(serde_json::from_value(refusal.clone()).unwrap_or_else(|_| uncertain()));
+    }
+    let started = &value["started"];
+    let id = text(started, "conversationId").filter(|id| crate::ledger::safe_id(id)).ok_or_else(uncertain)?;
+    let mission = text(started, "missionId").filter(|id| crate::ledger::safe_id(id)).ok_or_else(uncertain)?;
+    let mode = text(started, "mode").filter(|mode| Mode::parse(mode).is_some()).ok_or_else(uncertain)?;
+    Ok(Started { conversation_id:id, turn:Some(mission), mode })
 }
 
 fn room_history_from(v: &Value) -> Option<crate::room_history::RoomHistory> {
@@ -216,6 +298,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
     Ok(Origin {
         mode,
         folder: text(v, "folder").map(PathBuf::from),
+        named_project_from: text(v,"namedProjectFrom").map(PathBuf::from).filter(|p|p.is_absolute()),
         started_by: Some(v["startedBy"].clone()).filter(|b| !b.is_null()),
         window_send_id: text(v, "windowSendId").filter(|id| crate::ledger::safe_id(id)),
         issue: crate::github_issues::StartedIssue::from_json(&v["issue"]),
@@ -231,6 +314,9 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         room_history: v.get("roomHistory").and_then(room_history_from),
         rewind,
         allow_cut_off: v["allowCutOff"] == true,
+        cloud_queue: false,
+        cloud_after: None,
+        picked_files: Vec::new(),
         as_runtime_command: v["asRuntimeCommand"] == true,
     })
 }
@@ -403,11 +489,52 @@ fn strings(v: &Value) -> Vec<String> {
 #[cfg(test)]
 pub(crate) fn answer_chat_loopback(request: &Value) -> Value { answer(&crate::engine_api::InProcess, request) }
 
+fn attach_cloud_revision(reads: &mut Value, revision: Option<u64>) {
+    if let Some(revision) = revision { reads["cloud_revision"] = json!(revision); }
+}
+
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
-        "send" => {
-            let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
+        "send" | "compare-send" => {
+            let origin=origin_from(&request["origin"])?;
+            if request["op"]=="compare-send" && !origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){
+                return Err(crate::compare::UNKNOWN_COMPARISON.into());
+            }
+            let started = engine.send(send_from(&request["job"])?, origin)?;
             Ok(json!({"conversationId": started.conversation_id, "missionId": started.turn, "mode": started.mode}))
+        }
+        "room-post" => {
+            // The internal window sends its profile identity; it is never
+            // permission to open a supplied store. The owner uses its own.
+            let store=native::store().ok_or("Locust's room profile could not be read.")?;
+            if request["root"].as_str()!=store.root().to_str() || request["electron"].as_str()!=store.electron().to_str(){
+                return Ok(json!({"kind":"refused","message":"The room profile changed. Open Locust there again."}));
+            }
+            let room=needed(request,"room")?;let text=needed(request,"text")?;
+            let to=match request.get("to"){
+                None|Some(Value::Null)=>None,
+                Some(Value::Array(rows))=>Some(rows.iter().map(|id| id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect::<Option<Vec<_>>>().ok_or("The room recipients could not be read.")?),
+                _=>return Err("The room recipients could not be read.".into()),
+            };
+            let workspace=match request.get("workspace"){
+                None|Some(Value::Null)=>None,
+                Some(Value::String(path)) if std::path::Path::new(path).is_absolute()=>Some(std::path::Path::new(path)),
+                _=>return Ok(json!({"kind":"refused","message":"The folder choice changed or could not be read. Nothing was posted."})),
+            };
+            Ok(match engine.room_post(&store,&room,&text,to.as_deref(),workspace){
+                Ok(answer)=>json!({"kind":"posted","room":room,"data":answer.owner_json()}),
+                Err(why) if why==crate::rooms::POST_UNCONFIRMED=>json!({"kind":"unknown"}),
+                Err(why)=>json!({"kind":"refused","message":crate::secrets::redact_secrets(&why)}),
+            })
+        }
+        "panel-run" => engine.run_panel(&needed(request,"mission")?, Path::new(&needed(request,"folder")?),
+            &needed(request,"prompt")?, &needed(request,"kind")?).map(Value::from),
+        "cloud-send" => {
+            if request["kind"] != "cloud-computer" {
+                Err("The engine does not know that cloud kind.".into())
+            } else {
+                Ok(cloud_send_answer(engine.cloud_send(send_from(&request["job"])?, cloud_origin_from(&request["origin"])?)))
+            }
         }
         "handoff" => {
             let wire = &request["route"];
@@ -420,6 +547,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
         }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
+        "stop-mission" => engine.stop_mission(&needed(request, "mission")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
         "steer" => Ok(Value::from(
             engine
@@ -427,6 +555,9 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .word(),
         )),
         "running" => Ok(json!(engine.running())),
+        "quit-running" => engine.quit_running_now().map(|ids|json!(ids)),
+        "running-missions" => engine.running_missions_now().map(|ids|json!(ids)),
+
         "running_checks" => Ok(json!(engine.running_checks())),
         "waiting" => Ok(Value::Array(engine.waiting().iter().map(card_json).collect())),
         "decide" => engine
@@ -496,6 +627,29 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let (app, change) = crate::chat_host::wire::decode(request)?;
             engine.chat(app, change).map(crate::chat_host::wire::settings_json)
         }
+        "alert-event" => {
+            let event:crate::phone_alert_owner::Event=serde_json::from_value(request["event"].clone()).map_err(|_|"Unreadable alert event.")?;
+            engine.alert_event(event)?;
+            Ok(Value::Null)
+        }
+        "alert-held-since" => {
+            let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
+            Ok(json!(engine.alert_held_since(since).iter().map(|r|r.to_json()).collect::<Vec<_>>()))
+        }
+        "alert-held-since-checked" => {
+            let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
+            Ok(json!(engine.alert_held_since_checked(since)?.iter().map(|r|r.to_json()).collect::<Vec<_>>()))
+        }
+        "phone-alert-retire" => {
+            let token=needed(request,"receipt")?;
+            engine.phone_alert_retire(&token);
+            Ok(Value::Null)
+        }
+        "phone-alert-receipt" => {
+            let token=needed(request,"receipt")?;
+            let night=request["nightApprovals"].as_bool().ok_or("Unreadable night approvals.")?;
+            Ok(json!(engine.phone_alert_receipt(&token,night)?))
+        }
         "record-acp-capabilities" => {
             let runtime = needed(request, "runtime")?;
             let said = request["said"].as_array().filter(|said| said.len() == 6)
@@ -511,7 +665,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
         "reads" => {
             if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
-            let running = engine.running();
+            let (running, live_mission_ids) = engine.running_with_live_missions();
             let (unsaid, carried) = engine.end_attention_state();
             let mut reads = json!({
             "running": running,
@@ -524,12 +678,23 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "watch_conversation_starts": true,
             "chat_changes": engine.chat_changes(),
             "acp_capabilities": engine.acp_capabilities(),
+            "start_labels": engine.start_labels(),
             });
+            attach_cloud_revision(&mut reads, engine.cloud_revision());
+            if let Some(live) = live_mission_ids {
+                reads["live_mission_ids"] = json!(live);
+            }
+            if let Some(failures) = engine.ledger_failures() {
+                reads["ledger_failures"] = json!(failures);
+            }
             if request["memoryChanges"] == true {
                 reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
             }
             Ok(reads)
         }
+        "resume-recorded" => engine.resume_recorded(serde_json::from_value(request["request"].clone()).map_err(|_|"The resume request was rejected.")?),
+        "resume-window" => engine.resume_window(serde_json::from_value(request["request"].clone()).map_err(|_|"The resume request was rejected.")?),
+        "undo-recorded-turn" => engine.undo_recorded_turn(&needed(request,"run")?),
         "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
         "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
         "ping" => Ok(Value::from("engine")),
@@ -557,6 +722,14 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
                 conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
+                return;
+            }
+            Ok(request) if request["op"] == "watch-desk-events" => {
+                crate::desk_live::serve(root, stream, &mut reader);
+                return;
+            }
+            Ok(request) if request["op"] == "cloud-request" => {
+                cloud_wire::serve_unix(engine, &request, stream, reader);
                 return;
             }
             Ok(request) => answer(engine, &request),
@@ -588,10 +761,12 @@ fn request_was(line: &str, op: &str) -> bool {
 
 /// Ask directly for the current list. Treat malformed engine replies like a failed read, not an empty list.
 #[cfg(any(unix, test))]
-fn running_now(call: impl FnOnce(Value) -> Result<Value, String>) -> Result<Vec<String>, String> {
-    serde_json::from_value(call(json!({"op": "running"}))?)
+fn read_running(op:&str,call:impl FnOnce(Value)->Result<Value,String>)->Result<Vec<String>,String>{
+    serde_json::from_value(call(json!({"op":op}))?)
         .map_err(|_| "Locust's engine gave an answer that could not be read.".into())
 }
+#[cfg(test)]
+fn running_now(call:impl FnOnce(Value)->Result<Value,String>)->Result<Vec<String>,String>{read_running("running",call)}
 
 #[cfg(test)]
 #[test]
@@ -606,6 +781,24 @@ fn worktree_removal_asks_the_engine_for_current_running_ids_and_requires_a_valid
     assert_eq!(running_now(|_| Err("Connection lost.".into())), Err("Connection lost.".into()));
 }
 
+#[cfg(test)]
+#[test]
+fn job224_quit_read_must_be_fresh_and_never_fallback_to_an_old_empty_answer(){
+    // Same request/response decoder and owner handler as the real bounded
+    // socket exchange; no external service or real shutdown.
+    let _hook=crate::native::hooks::no_saved_rules();
+    assert_eq!(read_running("quit-running",|request|{
+        assert_eq!(request,json!({"op":"quit-running"}));
+        let reply=answer(&InProcess,&request);
+        if let Some(error)=reply["error"].as_str(){Err(error.into())}else{Ok(reply["ok"].clone())}
+    }),Ok(vec![]));
+    assert!(read_running("quit-running",|_|Ok(json!(null))).is_err());
+    assert!(read_running("quit-running",|_|Ok(json!(["fixture",0]))).is_err());
+    let old="The engine does not know the request quit-running.";
+    assert_eq!(read_running("quit-running",|_|Err(old.into())),Err(old.into()));
+    assert_eq!(read_running("quit-running",|_|Err("Connection lost.".into())),Err("Connection lost.".into()));
+}
+
 /// A running engine: the lock it holds and the socket it answers on.
 #[cfg(unix)]
 pub struct Server {
@@ -617,9 +810,29 @@ pub struct Server {
     #[cfg_attr(not(test), allow(dead_code))]
     accepted: Arc<std::sync::atomic::AtomicUsize>,
     // Held for the server's life: dropping it lets another engine start.
-    _lock: std::fs::File,
+    _lock: crate::shared_write::Locked,
     engine: Arc<dyn EngineApi>,
     chat_startup: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Reserve room recovery synchronously before allowing the socket's accept
+/// loop to run. The reservation belongs to the worker even before it is
+/// scheduled, and is dropped if that worker cannot be started.
+#[cfg(unix)]
+pub(crate) fn start_owner_worker(
+    root: &Path,
+    owner: Arc<dyn EngineApi>,
+    spawn: impl FnOnce(Box<dyn FnOnce() + std::marker::Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let room_startup = crate::rooms::reserve_owner_startup(root);
+    let profile = root.to_path_buf();
+    spawn(Box::new(move || {
+        let _room_startup = room_startup;
+        // Only the server which secured the profile's engine lock reaches
+        // this startup worker. Fallback windows do not sweep another owner.
+        crate::skills::sweep_abandoned_copies(&profile);
+        owner.chat_startup();
+    }))
 }
 
 #[cfg(unix)]
@@ -641,6 +854,7 @@ impl Server {
         if lock.try_lock().is_err() {
             return Err("Another Locust engine is already running.".into());
         }
+        let lock = crate::shared_write::Locked::new(lock);
         // A restore asked for at the last Restore and restart is applied here, holding the lock, before the engine reads
         // any store (profile-backup.ts: applied at the next start, before any store is read).
         let _ = crate::profile_backup::apply_pending_restore(dir, env!("CARGO_PKG_VERSION"), chrono::Local::now());
@@ -657,9 +871,14 @@ impl Server {
         let (open_for, accepted_for) = (open.clone(), accepted.clone());
         let root = dir.to_path_buf();
         let owner = engine.clone();
+        // A bound socket may already have clients waiting. Do not dispatch
+        // any until the owner worker has been spawned and its room gate is
+        // reserved. This wait is only for thread creation, not for recovery.
+        let (accept_ready, accept_wait) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("locust-engine".into())
             .spawn(move || {
+                if accept_wait.recv().is_err() { return; }
                 for stream in listener.incoming() {
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -680,9 +899,20 @@ impl Server {
             .map_err(|e| format!("The engine could not start: {e}"))?;
         // Only after the private socket and sole engine lock are secured. Loading kept
         // chat credentials can wait on the keychain/provider, not the accept loop.
-        let worker = owner.clone();
-        let chat_startup = std::thread::Builder::new().name("chat-owner-startup".into())
-            .spawn(move || worker.chat_startup()).ok();
+        let chat_startup = match start_owner_worker(dir, owner.clone(), |work| {
+            std::thread::Builder::new().name("chat-owner-startup".into()).spawn(work)
+        }) {
+            Ok(worker) => Some(worker),
+            Err(e) => {
+                // Nothing was accepted and the unstarted worker released
+                // its reservation. The caller can use the normal fallback.
+                drop(accept_ready);
+                let _ = thread.join();
+                let _ = std::fs::remove_file(&socket);
+                return Err(format!("The engine's startup worker could not start: {e}"));
+            }
+        };
+        let _ = accept_ready.send(());
         Ok(Server { socket, stopping, thread: Some(thread), open, accepted, _lock: lock,
             engine: owner, chat_startup })
     }
@@ -780,6 +1010,11 @@ impl Line {
         let mut line = String::new();
         if request["op"] == "handoff" {
             let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
+        } else if request["op"] == "cloud-send" {
+            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(30 * 60)));
+        } else if request["op"] == "panel-run" {
+            // Up to 240s after admission, plus ordinary turn preparation.
+            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(300)));
         }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
@@ -795,17 +1030,7 @@ fn only_reads(request: &Value) -> bool {
 
 /// What the window reads many times a second (running turns, their checks, the waiting cards), as the engine last said
 /// it, with the answer it came from to tell a change by.
-struct Reads {
-    running: Vec<String>,
-    /// The running turns that take a message at their next step (mid_turn.rs).
-    mid_turn: Vec<String>,
-    checks: Vec<(String, String)>,
-    waiting: Vec<Request>,
-    chat_changes: u64,
-    acp_capabilities: serde_json::Map<String, Value>,
-    fingerprint: u64,
-    end_attention: Option<(Vec<String>, Vec<String>)>,
-}
+type Reads = crate::engine_api::PresentationReads;
 
 #[cfg(test)]
 thread_local! {
@@ -817,10 +1042,12 @@ impl Clone for Reads {
     fn clone(&self) -> Self {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
-            running: self.running.clone(), mid_turn: self.mid_turn.clone(),
-            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
+            running: self.running.clone(), live_mission_ids: self.live_mission_ids.clone(), mid_turn: self.mid_turn.clone(),
+            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
+            ledger_failures: self.ledger_failures.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
+            start_labels: self.start_labels.clone(),
         }
     }
 }
@@ -828,6 +1055,10 @@ impl Clone for Reads {
 #[cfg(test)]
 #[path = "engine_cached_fields_tests.rs"]
 mod cached_fields_tests;
+
+#[cfg(test)]
+#[path = "engine_presentation_tests.rs"]
+mod presentation_tests;
 
 /// How often a client's reader asks the engine again: one round trip on the kept connection, slow and cheap.
 const READ_EVERY: Duration = Duration::from_millis(500);
@@ -883,7 +1114,7 @@ fn memory_changes_from(v: &Value) -> Vec<crate::people::MemoryChanged> {
 }
 
 /// The engine's answer to `reads`: what the window reads, and the room notices it hands over once.
-fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
+fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     // Told apart by content, not order: a list the engine builds from a map may come back in another order unchanged.
     let sorted = |list: &Value| {
         let mut items: Vec<String> = list.as_array().into_iter().flatten().map(Value::to_string).collect();
@@ -896,27 +1127,59 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     }
     let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
     chat_changes.hash(&mut fingerprint);
+    let cloud_revision = v["cloud_revision"].as_u64();
+    if let Some(cloud_revision) = cloud_revision { cloud_revision.hash(&mut fingerprint); }
     v["end_unsaid"].is_array().hash(&mut fingerprint);
     let acp_capabilities = v["acp_capabilities"].as_object().cloned().unwrap_or_default();
     let mut capability_key: Vec<_> = acp_capabilities.iter().map(|(runtime, said)| (runtime, said.to_string())).collect();
     capability_key.sort();
     capability_key.hash(&mut fingerprint);
+    let start_labels: std::collections::BTreeMap<String, String> = v["start_labels"].as_object().into_iter().flatten()
+        .filter_map(|(id, label)| {
+            let text = label.as_str()?;
+            (crate::ledger::safe_id(id) && text.chars().count() <= 200).then(|| (id.clone(), text.to_owned()))
+        }).collect();
+    start_labels.hash(&mut fingerprint);
+    // A missing field or malformed answer is unknown, never an empty list.
+    let ledger_failures: Option<std::collections::BTreeMap<String, String>> = v.get("ledger_failures")
+        .and_then(|field| serde_json::from_value(field.clone()).ok());
+    ledger_failures.hash(&mut fingerprint);
+    // An older owner's running list included its stop aliases, not exact
+    // named missions. Missing or malformed is unknown, not an empty list.
+    let live_mission_ids: Option<Vec<String>> = v.get("live_mission_ids").and_then(Value::as_array)
+        .and_then(|ids| ids.iter().map(|id| id.as_str().filter(|id| crate::ledger::safe_id(id)).map(str::to_owned)).collect());
+    let mut live_key = live_mission_ids.clone();
+    if let Some(ids) = &mut live_key { ids.sort(); }
+    live_key.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
-        running: strings(&v["running"]),
+        running: strings(&v["running"]), live_mission_ids,
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
-            let card = card_from(wire).ok()?;
-            // Display words belong to the engine's card. Do not accept them when
-            // card_from is used for a window's save-rule-and-decide request.
-            crate::approval::receive_card_words(&card.approval_id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
-            Some(card)
+            card_from(wire).ok()
         }).collect(),
-        chat_changes, fingerprint, acp_capabilities,
+        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels, ledger_failures,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
+}
+
+// Display words belong only to accepted engine replies, never a request from
+// a window, nor an answer from before the current generation.
+fn receive_words(v: &Value, reads: &Reads) {
+    for wire in v["waiting"].as_array().into_iter().flatten() {
+        if let Some(id) = wire["approvalId"].as_str().filter(|id| reads.waiting.iter().any(|card| card.approval_id == *id)) {
+            crate::approval::receive_card_words(id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
+        }
+    }
+}
+
+#[cfg(test)]
+fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
+    let decoded = decode_reads(v);
+    receive_words(v, &decoded.0);
+    decoded
 }
 
 /// The connection side of a [`Client`], shared with its reader thread.
@@ -940,6 +1203,7 @@ struct Inner {
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
     memory_changes: std::sync::Mutex<Vec<crate::people::MemoryChanged>>,
     reader: AtomicBool,
+    presenting: AtomicBool,
     /// Set once the window asked the engine to shut down: from then on nothing starts it again and the reader stops.
     shut: AtomicBool,
     /// Counts this client's changes, so a reader's answer asked before one is never kept after it.
@@ -994,6 +1258,7 @@ impl Client {
                 notices: std::sync::Mutex::new(Vec::new()),
                 memory_changes: std::sync::Mutex::new(Vec::new()),
                 reader: AtomicBool::new(false),
+                presenting: AtomicBool::new(false),
                 shut: AtomicBool::new(false),
                 changes: std::sync::atomic::AtomicU64::new(0),
                 every,
@@ -1035,22 +1300,13 @@ impl Client {
         }
         let asked_after = self.inner.changes.load(Ordering::Relaxed);
         let said = self.inner.fetch().ok()?;
-        let (reads, notices) = reads_from(&said);
-        let reads = Arc::new(reads);
-        crate::invariants::lock(&self.inner.notices).extend(notices);
-        crate::invariants::lock(&self.inner.memory_changes).extend(memory_changes_from(&said["memory_changes"]));
-        let mut held = crate::invariants::lock(&self.inner.reads);
-        // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
-        if self.inner.changes.load(Ordering::Relaxed) == asked_after {
-            *held = Some(reads.clone());
-        }
-        drop(held);
-        self.start_reader(said["watch_conversation_starts"] == true);
+        let reads = self.inner.accept_answer(asked_after, &said, self.inner.presenting.load(Ordering::Relaxed));
+        self.start_reader(false, said["watch_conversation_starts"] == true);
         Some(reads)
     }
 
     /// The thread that keeps the reads up to date. It holds the client weakly and ends with it.
-    fn start_reader(&self, announces_starts: bool) {
+    fn start_reader(&self, initial_fetch: bool, announces_starts: bool) {
         if self.inner.reader.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -1063,8 +1319,10 @@ impl Client {
             if announces_starts && let Some(inner) = weak.upgrade() {
                 inner.watch_conversation_starts();
             }
+            let mut first = initial_fetch;
             loop {
-                std::thread::sleep(every);
+                if !first { std::thread::sleep(every); }
+                first = false;
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.shut.load(Ordering::Relaxed) {
                     return;
@@ -1081,11 +1339,38 @@ impl Client {
     fn changing<T>(&self, asked: T) -> T {
         let mut reads = crate::invariants::lock(&self.inner.reads);
         self.inner.changes.fetch_add(1, Ordering::Relaxed);
-        *reads = None;
+        let unknown = reads.take().is_some();
         drop(reads);
+        if unknown && self.inner.presenting.load(Ordering::Relaxed) {
+            self.inner.wake_window();
+        }
         asked
     }
 
+    fn bounded_running_read(&self, op:&str) -> Result<Vec<String>, String> {
+        #[cfg(unix)]
+        {
+            read_running(op,|request| {
+                // A destructive press needs fresh evidence. Do not wait out an
+                // engine restart or the ordinary request budget: unknown is a refusal.
+                let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
+                let mut line = Line::open(socket)?;
+                const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
+                line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                let reply = line.exchange(&request)?;
+                if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                    return Err(error.into());
+                }
+                Ok(reply["ok"].clone())
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _=op;
+            Err("Locust's engine is not running.".to_string())
+        }
+    }
     fn call(&self, request: Value) -> Result<Value, String> {
         self.inner.call(request)
     }
@@ -1181,7 +1466,7 @@ impl Inner {
             2 => request["chatAway"] = json!(true),
             _ => {}
         }
-        match self.call(request) {
+        let said = match self.call(request) {
             Err(e) if e.contains("does not know the request reads") => Ok(json!({
                 "running": self.call(json!({"op": "running"}))?,
                 "running_checks": self.call(json!({"op": "running_checks"}))?,
@@ -1189,7 +1474,11 @@ impl Inner {
                 "room_notices": self.call(json!({"op": "room-notices"}))?,
             })),
             other => other,
+        }?;
+        if ["running", "running_checks", "waiting"].iter().any(|field| !said[*field].is_array()) {
+            return Err("Unreadable engine reads reply.".into());
         }
+        Ok(said)
     }
 
     /// The reader's turn: ask again, keep the answer, and wake the window only if it changed. An engine that is gone
@@ -1197,7 +1486,7 @@ impl Inner {
     fn refresh(self: &Arc<Self>) {
         let asked_after = self.changes.load(Ordering::Relaxed);
         let Ok(said) = self.fetch() else {
-            *crate::invariants::lock(&self.reads) = None;
+            self.failed_read(asked_after);
             return;
         };
         #[cfg(unix)]
@@ -1243,33 +1532,55 @@ impl Inner {
         }
     }
 
+    fn wake_window(&self) {
+        let wake = crate::invariants::lock(&self.wake).clone();
+        match wake {
+            Some(wake) => wake(),
+            None => crate::engine_api::changed(),
+        }
+    }
+
+    fn failed_read(&self, asked_after: u64) {
+        let unknown = {
+            let mut held = crate::invariants::lock(&self.reads);
+            self.changes.load(Ordering::Relaxed) == asked_after && held.take().is_some()
+        };
+        if unknown && self.presenting.load(Ordering::Relaxed) {
+            self.wake_window();
+        }
+    }
+
     fn accept_reads(&self, asked_after: u64, said: &Value) {
-        let (reads, notices) = reads_from(said);
-        // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
+        self.accept_answer(asked_after, said, true);
+    }
+
+    fn accept_answer(&self, asked_after: u64, said: &Value, wake_changes: bool) -> Arc<Reads> {
+        let (reads, notices) = decode_reads(said);
+        let reads = Arc::new(reads);
+        // Notices are handed over once by the engine, even in a stale generation.
         let memory = memory_changes_from(&said["memory_changes"]);
         let heard = !notices.is_empty() || !memory.is_empty();
         crate::invariants::lock(&self.memory_changes).extend(memory);
         crate::invariants::lock(&self.notices).extend(notices);
         let changed = {
             let mut held = crate::invariants::lock(&self.reads);
-            // This client changed something while the answer was on its way: it may be out of date, so the next read
-            // asks the engine itself.
             if self.changes.load(Ordering::Relaxed) != asked_after {
-                *held = None;
+                // Do not replace (or erase) a newer answer with an old one.
                 false
             } else {
-                let changed = held.as_ref().is_none_or(|was| was.fingerprint != reads.fingerprint);
-                *held = Some(Arc::new(reads));
+                let changed = held.as_ref().is_none_or(|was| was.fingerprint != reads.fingerprint
+                    || (self.presenting.load(Ordering::Relaxed) && was.mid_turn != reads.mid_turn));
+                receive_words(said, &reads);
+                *held = Some(Arc::clone(&reads));
                 changed
             }
         };
-        if changed || heard {
-            match crate::invariants::lock(&self.wake).clone() {
-                Some(wake) => wake(),
-                None => crate::engine_api::changed(),
-            }
+        if (changed && wake_changes) || heard {
+            self.wake_window();
         }
+        reads
     }
+
 }
 
 #[cfg(any(unix, test))]
@@ -1324,6 +1635,28 @@ pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Res
 }
 
 impl EngineApi for Client {
+    fn presentation_snapshot(&self) -> Option<Arc<Reads>> {
+        self.inner.presenting.store(true, Ordering::Relaxed);
+        let answer = crate::invariants::lock(&self.inner.reads).clone();
+        // A cold window starts the same reader that owns later refreshes.
+        // Repeated paints while its first reply is held never start a second.
+        if !self.inner.shut.load(Ordering::Relaxed) {
+            self.start_reader(true, false);
+        }
+        answer
+    }
+
+    fn presentation_room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
+        // The reader collects notices even from superseded read generations.
+        let _ = self.presentation_snapshot();
+        std::mem::take(&mut *crate::invariants::lock(&self.inner.notices))
+    }
+
+    fn start_label(&self, id: &str) -> Option<String> {
+        // The live headline is drawn from the reader's existing answer;
+        // painting or clicking a starting row must never open a socket.
+        crate::invariants::lock(&self.inner.reads).as_ref()?.start_labels.get(id).cloned()
+    }
     fn acp_capabilities(&self) -> serde_json::Map<String, Value> {
         crate::invariants::lock(&self.inner.reads).as_ref()
             .map(|r| r.acp_capabilities.clone()).unwrap_or_default()
@@ -1344,12 +1677,58 @@ impl EngineApi for Client {
         handoff_response(self.changing(self.call(handoff_request(route)))?)
     }
 
+    fn cloud_send(&self, job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        use crate::cloud_turn_dispatch::CloudDispatchError;
+        if !crate::cloud_service::enabled() {
+            return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
+        }
+        cloud_send_result(self.changing(self.call(cloud_send_request(&job, &origin))))
+    }
+    fn cloud_request(&self, request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        #[cfg(unix)]
+        { cloud_wire::ask(self.inner.clone(), request) }
+        #[cfg(not(unix))]
+        { let _ = request; Err(crate::cloud_service::OFF_REASON.into()) }
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
-        let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
+        // An older owner must refuse by operation name, not ignore the
+        // new admission marker and launch an unguarded comparison.
+        let op=if origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){"compare-send"}else{"send"};
+        let v = self.changing(self.call(json!({"op":op, "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
+    }
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        // One changing connection with no retry. Even a broken response
+        // may follow a committed post. Only an explicit refusal is known.
+        let result=self.changing(self.call(json!({"op":"room-post","root":store.root(),
+            "electron":store.electron(),"room":room,"text":text,"to":to,"workspace":workspace})));
+        let receipt=match result{
+            Ok(receipt)=>receipt,
+            Err(why) if why=="The engine does not know the request room-post."=>return Err(crate::rooms::POST_UNSUPPORTED.into()),
+            Err(_)=>return Err(crate::rooms::POST_UNCONFIRMED.into()),
+        };
+        match receipt["kind"].as_str(){
+            Some("posted") if receipt["room"]==room && receipt["data"]["post"]["text"]==text =>
+                crate::rooms::RoomPostOutcome::from_owner_json(&receipt["data"]).ok_or_else(||crate::rooms::POST_UNCONFIRMED.into()),
+            Some("refused")=>Err(receipt["message"].as_str().unwrap_or(crate::rooms::POST_UNCONFIRMED).to_owned()),
+            _=>Err(crate::rooms::POST_UNCONFIRMED.into()),
+        }
+    }
+    fn run_panel(&self, mission: &str, folder: &Path, prompt: &str, kind: &str) -> Result<String, String> {
+        let result = self.changing(self.call(json!({"op":"panel-run","mission":mission,"folder":folder,"prompt":prompt,"kind":kind})));
+        match result {
+            Ok(value) => value.as_str().map(str::to_owned).ok_or_else(|| "The panel run's answer was not confirmed. Check Locust before asking again.".into()),
+            Err(why) if crate::desk_actions::unknown(&why) => Err("The panel run's answer was not confirmed. Check Locust before asking again.".into()),
+            Err(why) => Err(why),
+        }
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         Ok(self.changing(self.call(json!({"op": "stop", "conversation": conversation})))?.as_str().unwrap_or_default().to_owned())
+    }
+    fn stop_mission(&self, mission: &str) -> Result<String, String> {
+        self.changing(self.call(json!({"op": "stop-mission", "mission": mission})))?
+            .as_str().map(str::to_owned).ok_or_else(|| "Locust's engine gave an answer that could not be read.".into())
     }
     fn owns(&self, conversation: &str) -> bool {
         self.reads().is_some_and(|r| r.running.iter().any(|id| id == conversation))
@@ -1357,7 +1736,7 @@ impl EngineApi for Client {
     fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
         // A lost answer is not a no: the engine may have given it, so the caller reconciles from the run's record.
         match self.call(json!({"op": "steer", "mission": mission, "text": text, "from": from, "messageId": message_id})) {
-            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("refused")),
+            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("unknown")),
             Err(_) => crate::mid_turn::Given::Unknown,
         }
     }
@@ -1367,28 +1746,18 @@ impl EngineApi for Client {
     fn running(&self) -> Vec<String> {
         self.reads().map(|r| r.running.clone()).unwrap_or_default()
     }
-    fn running_now(&self) -> Result<Vec<String>, String> {
-        #[cfg(unix)]
-        {
-            running_now(|request| {
-                // This check runs immediately before removal on a press. Do not wait out an engine restart or
-                // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
-                let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
-                let mut line = Line::open(socket)?;
-                const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
-                line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-                line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-                let reply = line.exchange(&request)?;
-                if let Some(error) = reply.get("error").and_then(Value::as_str) {
-                    return Err(error.into());
-                }
-                Ok(reply["ok"].clone())
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Err("Locust's engine is not running.".to_string())
-        }
+    fn running_now(&self)->Result<Vec<String>,String>{self.bounded_running_read("running")}
+    fn quit_running_now(&self)->Result<Vec<String>,String>{self.bounded_running_read("quit-running")}
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        let answer=self.call(json!({"op":"running-missions"}))?;
+        answer.as_array().and_then(|ids|ids.iter().map(|id|id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect())
+            .ok_or_else(||"The engine could not say which missions are still running.".into())
+    }
+    fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{
+        let answer=self.call(json!({"op":"running_checks"}))?;
+        answer.as_array().and_then(|rows|rows.iter().map(|row|match row.as_array()?.as_slice(){
+            [mission,command]=>Some((mission.as_str()?.to_owned(),command.as_str()?.to_owned())),_=>None,
+        }).collect()).ok_or_else(||"The engine could not say which checks are still running.".into())
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
@@ -1471,6 +1840,28 @@ impl EngineApi for Client {
     fn chat_away(&self, away: bool) {
         self.inner.chat_away.store(if away { 2 } else { 1 }, Ordering::Relaxed);
     }
+    fn alert_event(&self,event:crate::phone_alert_owner::Event)->Result<(),String>{
+        self.call(json!({"op":"alert-event","event":event})).map(|_|())
+    }
+    fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{
+        self.call(json!({"op":"alert-held-since","since":since})).ok().map_or_else(Vec::new,|v|crate::phone_alert_owner::held_from(&v))
+    }
+    fn alert_held_since_checked(&self,since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        let v=self.call(json!({"op":"alert-held-since-checked","since":since}))?;
+        let count=v.as_array().ok_or("Scout's held alerts could not be read.")?.len();
+        let rows=crate::phone_alert_owner::held_from(&v);
+        if rows.len()!=count{return Err("Scout's held alerts could not be read.".into());}
+        Ok(rows)
+    }
+    fn phone_alert_retire(&self,token:&str){
+        let _=self.call(json!({"op":"phone-alert-retire","receipt":token}));
+    }
+    fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{
+        // This consumes a queue, not a retryable read.
+        self.call(json!({"op":"phone-alert-receipt","receipt":token,"nightApprovals":night})).and_then(|v|
+            serde_json::from_value(v).map_err(|_|"Unreadable phone alert receipt.".into()))
+    }
+
     fn shut_down(&self) {
         // on_close and on_quit can both ask. They share the same one-shot
         // request and result, without restarting an engine that's gone away.
@@ -1511,6 +1902,15 @@ impl EngineApi for Client {
         if unsaid.iter().any(|id| id == mission) { return None; }
         Some(!carried.iter().any(|id| id == mission))
     }
+    fn resume_recorded(&self,request:native::ResumeRequest)->Result<Value,String>{
+        self.changing(self.call(json!({"op":"resume-recorded","request":request})))
+    }
+    fn resume_window(&self,request:native::ResumeRequest)->Result<Value,String>{
+        self.changing(self.call(json!({"op":"resume-window","request":request})))
+    }
+    fn undo_recorded_turn(&self,run:&str)->Result<Value,String>{
+        self.call(json!({"op":"undo-recorded-turn","run":run}))
+    }
     fn undo_checkpoint(&self, folder: &Path, mission: &str) -> Result<Value, String> {
         self.call(json!({"op": "undo-checkpoint", "folder": folder, "mission": mission}))
     }
@@ -1546,6 +1946,16 @@ pub fn join_or_start(_dir: &Path, _exe: &Path) -> Result<Arc<dyn EngineApi>, Str
     Err("Locust's separate engine process is unavailable on this platform.".into())
 }
 
+/// The engine's own output, kept between starts. A full one is put aside first, as the error log is
+/// (`diagnostic_log::note_at`), so it stays at one file and the one before it. Only a start does this: a running
+/// engine holds the file open.
+#[cfg(unix)]
+fn engine_log(dir: &Path) -> std::io::Result<std::fs::File> {
+    let path = dir.join("engine.log");
+    crate::diagnostic_log::roll_when_full(&path);
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
 /// Start `<exe> --engine` in `dir` and wait up to five seconds for it to answer.
 #[cfg(unix)]
 fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
@@ -1554,10 +1964,7 @@ fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
         return Ok(());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("The engine's folder could not be made: {e}"))?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("engine.log"))
+    let log = engine_log(dir)
         .map_err(|e| format!("The engine's log could not be opened: {e}"))?;
     let child = std::process::Command::new(exe)
         .arg("--engine")
@@ -1627,5 +2034,75 @@ mod chat_owner_tests {
         assert_eq!(client.chat(crate::chat_apps::ChatAppId::Telegram, crate::chat_host::ChatChange::Read),
             Err(crate::chat_host::UNSUPPORTED.into()));
         worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod job222_room_owner_wire_tests{
+    use super::*;
+    #[test]
+    fn job222_room_post_wire_lost_reply_is_not_retried(){
+        use std::io::{BufRead,Write};
+        use crate::rooms::rooms_run_end_tests::{Job222RoomEngine,job222_roster};
+        const CHILD:&str="LOCUST_TEST_JOB222_ROOM_OWNER_WIRE";
+        const NAME:&str="engine_process::job222_room_owner_wire_tests::job222_room_post_wire_lost_reply_is_not_retried";
+        if let Some(root)=std::env::var_os(CHILD){
+            let root=std::path::PathBuf::from(root);
+            let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+            let _hooks=native::hooks::install(store.clone(),None);
+            job222_roster(&store);
+            native::set_open_folder(&store,&root).unwrap();
+            let room=crate::room_store::create(&store,"Room",&["tm_unclear".into()]).unwrap();
+            let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address=listener.local_addr().unwrap();
+            let owner=Job222RoomEngine{store:store.clone(),calls:Default::default()};
+            let room_id=room.room_id.clone();
+            let worker=std::thread::spawn(move||{
+                // Stale chosen project first: the proof crosses the actual
+                // wire. Then real admission whose reply is lost, then a
+                // wrong profile. No refusal or lost reply may replay a post.
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                let reply=answer(&owner,&request);
+                assert_eq!(reply["ok"]["kind"],"refused");
+                writeln!(socket,"{reply}").unwrap();
+                drop(socket);
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                assert_eq!(request["op"],"room-post");
+                let reply=answer(&owner,&request);
+                assert_eq!(reply["ok"]["kind"],"posted");
+                assert_eq!(reply["ok"]["room"],room_id);
+                drop(socket);
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                let reply=answer(&owner,&request);
+                writeln!(socket,"{reply}").unwrap();
+                owner.calls.into_inner().unwrap()
+            });
+            let client=Client::chat_loopback(address);
+            assert_eq!(client.room_post(&store,&room.room_id,"Wrong folder",None,Some(&root.join("wrong-native"))).unwrap_err(),"The folder choice changed or could not be read. Nothing was posted.");
+            assert_eq!(client.room_post(&store,&room.room_id,"One question",None,Some(&root)).unwrap_err(),crate::rooms::POST_UNCONFIRMED);
+            let wrong=crate::store::Store::new(root.join("wrong-native"),root.join("wrong-electron")).unwrap();
+            assert_eq!(client.room_post(&wrong,&room.room_id,"Second",None,None).unwrap_err(),"The room profile changed. Open Locust there again.");
+            assert_eq!(worker.join().unwrap(),vec!["tm_unclear".to_owned()]);
+            let posts=crate::room_store::get(&store,&room.room_id).unwrap().unwrap().posts;
+            assert_eq!(posts.len(),1);
+            assert_eq!(posts[0].starting,["tm_unclear"]);
+            return;
+        }
+        let root=std::env::temp_dir().join(format!("locust-room-wire-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        for name in ["native","electron","wrong-native","wrong-electron"]{std::fs::create_dir_all(root.join(name)).unwrap();}
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",NAME,"--test-threads=1","--nocapture"]).env(CHILD,&root).spawn().unwrap();
+        let expiry=std::time::Instant::now()+Duration::from_secs(30);
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){let _=std::fs::remove_dir_all(&root);assert!(status.success());break;}
+            if std::time::Instant::now()>=expiry{let _=child.kill();let _=child.wait();let _=std::fs::remove_dir_all(&root);panic!("room owner wire witness did not finish");}
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

@@ -85,6 +85,11 @@ fn child(root: &Path) {
             std::io::BufReader::new(&mut socket).read_line(&mut line).unwrap();
             let req: Value = serde_json::from_str(&line).unwrap();
             if req["op"] == "fixture-done" { break; }
+            if req["op"] == "fixture-login-ended" {
+                drive.finish_cancelled_sign_in();
+                writeln!(socket, "{}", json!({"ok":true})).unwrap();
+                continue;
+            }
             if req["op"] == "fixture-settle" {
                 let started = start.take().unwrap().join().unwrap();
                 let tip = crate::native::real_tip(&started.conversation_id).unwrap();
@@ -140,6 +145,8 @@ fn a_window_cannot_change_the_account_an_engine_is_admitting_or_using() {
     assert_eq!(call("remove", chosen)["error"], BUSY_REMOVE, "the window sees a pending sign-in owned by the engine");
     let cancelled = call("cancel", chosen);
     assert_eq!(cancelled["ok"]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == chosen).unwrap()["state"], "failed");
+    assert_eq!(call("remove", chosen)["error"], BUSY_REMOVE, "a cancelled sign-in is still using the account until its child exits");
+    assert_eq!(request(address, json!({"op":"fixture-login-ended"}))["ok"], true);
     let removed = call("remove", chosen);
     assert!(removed["ok"]["accounts"].as_array().unwrap().iter().all(|a| a["id"] != chosen));
     // Close test listener without a real request. Child is killed by Drop on any failure.

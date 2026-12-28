@@ -51,11 +51,12 @@ impl<S: 'static> Runtime<S> {
             view: self.view,
             playground: self.playground.as_deref(),
             env: self.env,
+            view_zoom: self.view_zoom,
             viewport: self.viewport,
             fit_height: self.fit_height,
             system_reduced_motion: self.system_reduced_motion,
-            titlebar_inset: self.titlebar_inset,
-            chrome: self.titlebar.insets,
+            titlebar_inset: self.titlebar_inset / self.view_zoom,
+            chrome: crate::ChromeInsets::new(self.titlebar.insets.leading/self.view_zoom, self.titlebar.insets.trailing/self.view_zoom, self.titlebar.insets.height/self.view_zoom),
             caption: self.titlebar.caption,
             system_accent: self.system_accent,
             system_scroll_bars: self.scroll_bars.state,
@@ -163,6 +164,14 @@ impl<S: 'static> Measurement<'_, S> {
         root
     }
 
+    /// The root view can declare a different embedded font selection before
+    /// constructing its tree. Use that selection before any layout/flattening.
+    fn follow_view_fonts(&mut self) {
+        if self.text.follow_chosen() {
+            self.layout.mark_all_dirty();
+        }
+    }
+
     /// The app's view, or with the playground attached, the view it composes (the bar, or the
     /// playground around its stage).
     fn root_view(&self, cx: &mut Cx<S>) -> El {
@@ -173,7 +182,7 @@ impl<S: 'static> Measurement<'_, S> {
         // The Windows caption buttons go over everything the view drew, in a frame around it.
         let Some(caption) = &self.caption else { return root };
         let symbol = cx.caption_color.unwrap_or(if self.env.system_dark { Color::WHITE } else { Color::BLACK });
-        crate::titlebar::frame(root, caption, symbol, self.env.scale, self.fit_height)
+        crate::titlebar::frame(root, caption, symbol, self.env.scale, self.view_zoom, self.fit_height)
     }
 
     /// What a memo scope hashes of the window's controls (`Cx::titlebar_inset`,
@@ -358,6 +367,7 @@ impl<S: 'static> Measurement<'_, S> {
         let scale = self.env.scale;
         let fresh_cx = |this: &Self| Cx::<S> {
             env: this.env,
+            view_zoom: this.view_zoom,
             titlebar_inset: this.titlebar_inset,
             chrome: this.chrome,
             caption_color: None,
@@ -380,13 +390,14 @@ impl<S: 'static> Measurement<'_, S> {
         let memo = crate::memo::enter(std::mem::take(self.memo), self.env, self.system_accent, self.system_reduced_motion, crate::theme::blends_srgb(), self.chrome_bits(), cx.caret.clone(), cx.layout.clone());
         let view_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::View);
         #[cfg(not(feature = "hot"))]
-        let mut root = { let root = self.root_view(&mut cx); self.build_tree(root, tx, force_all) };
+        let mut root = { let root = self.root_view(&mut cx); self.follow_view_fonts(); self.build_tree(root, tx, force_all) };
         // Index-built rows run the app's closures in `build_tree`, so a patch's panic there
         // falls back like one in the view.
         #[cfg(feature = "hot")]
         let (mut root, memo) = {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let root = self.root_view(&mut cx);
+                self.follow_view_fonts();
                 self.build_tree(root, tx, force_all)
             })) {
                 Ok(root) => (root, memo),
@@ -400,6 +411,7 @@ impl<S: 'static> Measurement<'_, S> {
                     cx = fresh_cx(self);
                     let memo = crate::memo::enter(emptied, self.env, self.system_accent, self.system_reduced_motion, crate::theme::blends_srgb(), self.chrome_bits(), cx.caret.clone(), cx.layout.clone());
                     let root = crate::hot::original_only(|| self.root_view(&mut cx));
+                    self.follow_view_fonts();
                     (crate::hot::original_only(|| self.build_tree(root, tx, force_all)), memo)
                 }
             }

@@ -106,7 +106,7 @@ pub fn parsed_rule_file(raw: &str) -> Result<Vec<StoredRule>, String> {
     Ok(rules)
 }
 
-fn to_json(rules: &[StoredRule]) -> Value {
+pub(crate) fn to_json(rules: &[StoredRule]) -> Value {
     json!({
         "schemaVersion": SCHEMA_VERSION,
         "rules": rules.iter().map(|r| {
