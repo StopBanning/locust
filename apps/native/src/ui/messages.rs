@@ -3194,7 +3194,9 @@ mod tests {
         }
         s.activity_open
             .insert("group-join:m_1:1:Trading".into(), true);
-        let active = thread_text(&items, &mut s);
+        let mut four = items.clone();
+        four.push(ledger::Item::User("Fourth turn".into()));
+        let active = thread_text(&four, &mut s);
         assert_eq!(active.matches("Ask before executing.").count(), 2, "both joins are open");
         assert_eq!(active.matches("edit in Project settings").count(), 1, "only the membership of now is edited there");
     }

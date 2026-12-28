@@ -443,8 +443,7 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     let target_name = target.map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let teammate_name = if home { None } else { target_name };
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
-    let routed = target.map(|t| t.pick(s).and_then(|pick| pick.runtime.as_deref())
-        .or(t.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)));
+    let routed = target.map(|t| crate::thread_view::route_on_the_chip(s, t).0);
     let selected_display = routed.and_then(|runtime| agents.iter().find(|f| f.id == runtime))
         .map(|found| found.display_name.as_str());
     let shown_running = composer_running(s);
@@ -1114,7 +1113,9 @@ pub(super) fn cycle_mode(s: &mut State) {
     let runtime = match target.as_ref() {
         // The agent the chip names, whose modes the menu lists.
         Some(target) => crate::thread_view::route_on_the_chip(s, target).0,
-        None => teammate.runtime.clone().unwrap_or_else(|| default_composer_runtime(s).to_owned()),
+        None => composer_pick_for(s, &teammate.id).and_then(|pick| pick.runtime.clone())
+            .or_else(|| teammate.runtime.clone())
+            .unwrap_or_else(|| default_composer_runtime(s).to_owned()),
     };
     let runtime = runtime.as_str();
     let current = target.as_ref().map(|target| target.mode(s, runtime))

@@ -4190,8 +4190,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
     } else if composer_target(s).is_some_and(|target| {
         // App.tsx:10996–11040 always passes Cloud. OpenCode is the exception here:
         // Electron routes it to a Codespace which the Native composer cannot launch.
-        target.pick(s).and_then(|pick| pick.runtime.as_deref())
-            .or(target.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)) != "opencode"
+        crate::thread_view::route_on_the_chip(s, &target).0 != "opencode"
     }) {
         const REFUSAL: &str = "Cloud runs on Codex, Claude or OpenCode: pick one of their models first.";
         // Composer.tsx:2438,2458–2463,2483: aria-disabled in Electron still
