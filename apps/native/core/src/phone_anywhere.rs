@@ -1003,28 +1003,45 @@ impl PhoneAnywhere {
 
     pub fn load(&self) -> PhoneAnywhereSettings {
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
+        // Preserve the legacy standalone settings read. The window decides
+        // whether a saved room was actually recovered through the checked
+        // variant below, never from this empty snapshot.
+        let _ = self.load_saved_inner();
+        self.inner.settings_snapshot()
+    }
+
+    /// A previously observed marker must actually load before the window
+    /// can publish a phone setting. Return whether the parsed receipt was
+    /// Closing, even if its relay reset has already removed the room by
+    /// the time the window reads the settings.
+    pub fn load_saved_checked(&self) -> Result<(PhoneAnywhereSettings, bool), ()> {
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
+        let closing = self.load_saved_inner().ok_or(())?;
+        Ok((self.inner.settings_snapshot(), closing))
+    }
+
+    // Called under serial_lock by both load roads.
+    fn load_saved_inner(&self) -> Option<bool> {
         {
             let st = self.inner.state.lock().unwrap();
-            if st.disposed || st.saved.is_some() {
-                return self.inner.settings_from(&st);
-            }
+            if st.disposed { return None; }
+            if let Some(saved) = st.saved.as_ref() { return Some(saved.closing); }
         }
-        if let Ok(text) = fs::read_to_string(&self.inner.file)
-            && let Ok(val) = serde_json::from_str::<Value>(&text)
-            && let Some(held) = Saved::from_json(&val)
-        {
-            if held.closing {
-                {
-                    let mut st = self.inner.state.lock().unwrap();
-                    st.saved = Some(held);
-                    st.refused_by_relay = false;
-                }
-                self.inner.connect();
-            } else {
-                self.inner.start(held);
+        let text = fs::read_to_string(&self.inner.file).ok()?;
+        let val = serde_json::from_str::<Value>(&text).ok()?;
+        let held = Saved::from_json(&val)?;
+        let closing = held.closing;
+        if closing {
+            {
+                let mut st = self.inner.state.lock().unwrap();
+                st.saved = Some(held);
+                st.refused_by_relay = false;
             }
+            self.inner.connect();
+        } else {
+            self.inner.start(held);
         }
-        self.inner.settings_snapshot()
+        Some(closing)
     }
 
     pub fn set_enabled(&self, enabled: bool) -> PhoneAnywhereSettings {
