@@ -518,3 +518,17 @@ fn after_the_environment_is_made_the_next_send_goes_to_codex_cloud() {
     assert_eq!(rt.state.cloud.codex.environment, Some(locust_core::cloud_tasks::CloudEnvironment::Ready));
     assert_eq!(rt.state.cloud.codex.tasks.len(), 1, "the task is started and kept");
 }
+
+/// A second press of Send while the first Cloud task is still starting starts no second task and keeps the words.
+#[test]
+fn a_second_send_while_a_cloud_task_is_starting_starts_nothing() {
+    let (world, mut rt) = window(SendSpec::default());
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "codex panel loaded", |s| s.cloud.codex.place.is_some());
+    rt.update(|s, _| s.cloud.codex.starting = true);
+    type_and_send(&mut rt, "Tighten checkout validation");
+    assert_eq!(exec_calls(&world), 0, "the first press is still being started");
+    assert_eq!(rt.state.draft.text, "Tighten checkout validation");
+    assert!(rt.state.flight.is_none(), "no turn starts in its place");
+}
