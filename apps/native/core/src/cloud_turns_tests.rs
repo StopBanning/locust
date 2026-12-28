@@ -1262,3 +1262,17 @@ fn a_change_that_does_not_fit_or_does_not_go_in_is_not_called_home_and_stays_the
         });
     }
 }
+
+#[test]
+// case: a follow-up asked from another folder brings that folder, and its change is that folder's
+fn a_follow_up_from_another_folder_brings_that_folder_and_does_not_carry_on_in_the_old_copy() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, _told, _applied| {
+        begin(turns, folder, "mission_1", None);
+        let other = folder.join("other");
+        fs::create_dir_all(&other).unwrap();
+        begin(turns, &other, "mission_2", Some("mission_1"));
+        let brings = computers.calls.borrow().iter().filter(|c| c.starts_with("bring:")).count();
+        assert_eq!(brings, 2, "{:?}", computers.calls.borrow());
+        assert_ne!(turns.of("mission_2").map(|t| t.0), turns.of("mission_1").map(|t| t.0));
+    });
+}
