@@ -614,19 +614,30 @@ fn poll_of(answer: &Value) -> Option<Poll> {
 /// ACP has append-only chunks. Do not print the final replacement a second time.
 pub struct TextStream<'a> {
     items: HashMap<String, String>,
+    /// Parts reworded after they were printed: said once, and not printed again.
+    rewritten: std::collections::HashSet<String>,
     write: Box<dyn FnMut(&str) -> Result<(), LocalError> + 'a>,
 }
 
 impl<'a> TextStream<'a> {
     pub fn new(write: impl FnMut(&str) -> Result<(), LocalError> + 'a) -> Self {
-        Self { items: HashMap::new(), write: Box::new(write) }
+        Self { items: HashMap::new(), rewritten: Default::default(), write: Box::new(write) }
     }
 
+    /// Printed words cannot be taken back, and the turn goes on all the same: an error here would cancel it.
     pub fn accept(&mut self, event: &CliText) -> Result<(), LocalError> {
+        if self.rewritten.contains(&event.item_id) {
+            return Ok(());
+        }
         let before = self.items.get(&event.item_id).cloned().unwrap_or_default();
         let after = if event.operation == "append" { format!("{before}{}", event.text) } else { event.text.clone() };
         if !after.starts_with(&before) {
-            return Err(local("The agent revised text already streamed. Read the corrected answer in Locust."));
+            // Taken back with nothing in its place (OpenCode, when it compacts): what was printed stands.
+            if after.is_empty() {
+                return Ok(());
+            }
+            self.rewritten.insert(event.item_id.clone());
+            return (self.write)("\n[The agent rewrote this part. The corrected answer is in Locust.]\n");
         }
         let new = after[before.len()..].to_owned();
         self.items.insert(event.item_id.clone(), after);
