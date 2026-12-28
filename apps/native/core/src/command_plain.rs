@@ -198,7 +198,8 @@ fn steps_of(command: &str, depth: u32) -> Option<Vec<Step>> {
         let found = pipeline(&texts, depth)?;
         if parts[i].after == "||" {
             for (at, step) in found.into_iter().enumerate() {
-                if at == 0 {
+                // `|| exit 1` has nothing to say, so there is no sentence to begin.
+                if at == 0 && !step.said.is_empty() {
                     steps.push(Step {
                         said: format!("If that fails, {}", lower_first(&step.said)),
                         looks: step.looks,
@@ -232,7 +233,24 @@ fn setting(text: &str) -> Option<Step> {
         .map(|c| Step::new(format!("Sets {} for the commands after it.", &c[1])))
 }
 
+/// One pipeline's steps, with the administrator warning whichever part of it asks for those rights.
 fn pipeline(texts: &[&str], depth: u32) -> Option<Vec<Step>> {
+    let mut steps = pipeline_said(texts, depth)?;
+    let sudo = crate::invariants::regex(r"(?i)^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:sudo|doas)\s");
+    if texts.iter().any(|text| sudo.is_match(text)) {
+        let one = steps.len() == 1;
+        if let Some(last) = steps.last_mut().filter(|last| !last.said.is_empty()) {
+            last.said += if one {
+                " It runs with administrator rights."
+            } else {
+                " This runs with administrator rights."
+            };
+        }
+    }
+    Some(steps)
+}
+
+fn pipeline_said(texts: &[&str], depth: u32) -> Option<Vec<Step>> {
     let sets = if texts.len() == 1 {
         leading_settings(&tokens(texts[0]))
     } else {
@@ -313,15 +331,7 @@ fn commands(texts: &[&str], words: &[Vec<String>], depth: u32) -> Option<Vec<Ste
         ) {
             return None;
         }
-        let step = step_of(&words[0])?;
-        if crate::invariants::regex(r"(?i)^\s*(sudo|doas)\s").is_match(texts[0]) {
-            return Some(vec![Step {
-                said: format!("{} It runs with administrator rights.", step.said),
-                looks: step.looks,
-                careful: step.careful,
-            }]);
-        }
-        return Some(vec![step]);
+        return Some(vec![step_of(&words[0])?]);
     }
     if texts.iter().any(|text| !inner_commands(text).is_empty()) {
         return None;
@@ -2417,7 +2427,46 @@ fn waits(args: &[String]) -> Option<Step> {
     }
 }
 
+/// curl's and wget's short options one by one, as they read them: `-XDELETE` is `-X DELETE`, `-fsSLo f` ends in `-o f`.
+fn one_by_one(verb: &str, args: &[String]) -> Vec<String> {
+    let takes_value = match verb {
+        "curl" => "AbcCdDeEFHKmoPQrtTuUwxXyYz",
+        "wget" => "aABDeiIlOoPQRtTUwX",
+        _ => return args.to_vec(),
+    };
+    let mut out = Vec::new();
+    for arg in args {
+        let letters = arg.strip_prefix('-').unwrap_or("");
+        // Not short options; and wget's `-nc` and `-nv` are one option of two letters.
+        if letters.is_empty() || letters.starts_with('-') || (verb == "wget" && letters.starts_with('n')) {
+            out.push(arg.clone());
+            continue;
+        }
+        for (at, letter) in letters.char_indices() {
+            out.push(format!("-{letter}"));
+            if takes_value.contains(letter) {
+                let value = &letters[at + letter.len_utf8()..];
+                if !value.is_empty() {
+                    out.push(value.to_owned());
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn fetches(verb: &str, args: &[String]) -> Option<Step> {
+    let split = one_by_one(verb, args);
+    let args = &split[..];
+    // What it asks for is in a file, or a setting, that these words do not show.
+    if args.iter().any(|a| {
+        (verb == "curl" && a == "-K")
+            || (verb == "wget" && (a == "-e" || a.starts_with("--execute")))
+            || a.starts_with("--config")
+    }) {
+        return None;
+    }
     let url = value_of(args, &["-uri"]).map(str::to_string).or_else(|| {
         args.iter()
             .find(|arg| crate::invariants::regex(r"(?i)^https?://").is_match(arg))
@@ -2427,15 +2476,19 @@ fn fetches(verb: &str, args: &[String]) -> Option<Step> {
         return None;
     }
     let host = host_of(&url);
-    let method = value_of(args, &["-X", "--request", "-method"])
+    let method = value_of(args, &["-X", "--request", "-method", "--method"])
         .unwrap_or("")
         .to_uppercase();
     let sends = method == "POST"
         || method == "PUT"
         || method == "PATCH"
         || args.iter().any(|arg| {
-            crate::invariants::regex(r"^(-d|--data.*|-F|--form|-T|--upload-file|--json)$")
-                .is_match(arg)
+            // To wget the one-letter ones mean other things.
+            ((verb != "wget" || arg.starts_with("--"))
+                && crate::invariants::regex(
+                    r"^(-d|--data.*|-F|--form.*|-T|--upload-file|--json|--(post|body)-(data|file)(=.*)?)$",
+                )
+                .is_match(arg))
                 || crate::invariants::regex(r"(?i)^-(body|infile)$").is_match(arg)
         });
     if method == "DELETE" {
@@ -2444,11 +2497,13 @@ fn fetches(verb: &str, args: &[String]) -> Option<Step> {
     if sends {
         return Some(Step::new(format!("Sends data to {host}.")));
     }
-    let mut out_names = vec!["-o", "--output", "-outfile"];
-    if verb == "wget" {
-        out_names.extend(["-O", "--output-document"]);
-    }
-    let out = value_of(args, &out_names);
+    // wget's `-o` is where its log goes, not what it downloads.
+    let out_names: &[&str] = if verb == "wget" {
+        &["-O", "--output-document"]
+    } else {
+        &["-o", "--output", "-outfile"]
+    };
+    let out = value_of(args, out_names);
     if let Some(out) = out
         && out != "-"
     {
