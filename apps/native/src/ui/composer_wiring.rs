@@ -543,8 +543,12 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
 /// The notes on the changes go with an ordinary message to this conversation. A comparison, a background turn and the
 /// cloud are given the words alone, and leave the notes waiting.
 fn notes_go_along(s: &State) -> bool {
-    !s.diff_notes.waiting.is_empty()
-        && s.compare.composer_mode == compare_view::CompareComposerMode::Direct
+    !s.diff_notes.waiting.is_empty() && goes_to_the_conversation(s)
+}
+
+/// Send is an ordinary message to the conversation on screen: no comparison, background turn or cloud takes it.
+fn goes_to_the_conversation(s: &State) -> bool {
+    s.compare.composer_mode == compare_view::CompareComposerMode::Direct
         && crate::compare_view::asked(s).is_none()
         && crate::cloud_window::selected_agent(s).is_none()
         && !crate::background_runs::chosen(s)
@@ -1122,6 +1126,53 @@ fn ask_comparison(s: &mut State, typed: &str) {
     s.draft.clear();
     s.attached.clear();
     s.tagged.clear();
+}
+
+/// Words a button sends for the person (a decision's option, Send again, Run it again), by the message box's own road.
+/// What is in the box, and all that waits beside it, is for the person's own next message and stays there. Answers the
+/// words when they did not go.
+pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> Option<String> {
+    // Compare is how the person's own next message goes, never a button's.
+    let comparing = std::mem::replace(&mut s.compare.composer_mode, compare_view::CompareComposerMode::Direct);
+    if goes_to_the_conversation(s) && composer_queue_waiting(s) && !s.demo && s.own_commands.ask.is_none()
+        && !crate::startup_engine_waiting(s)
+    {
+        // Queued on its own: the box's road would wait for the disk and then empty the box as it stands.
+        s.decision_press = None;
+        let queued = enqueue_follow_up(s, words.clone(), Vec::new());
+        s.compare.composer_mode = comparing;
+        return (!queued).then_some(words);
+    }
+    let draft = std::mem::take(&mut s.draft);
+    let files = std::mem::take(&mut s.attached);
+    let chips = std::mem::take(&mut s.page_points.chips);
+    let chip_notes = std::mem::take(&mut s.page_points.notes);
+    let tagged = std::mem::take(&mut s.tagged);
+    let (notes_of, notes) = (s.diff_notes.owner.clone(), std::mem::take(&mut s.diff_notes.waiting));
+    let commands = terminal_panel::hold_carried(s);
+    let editing = s.edit.editing.take();
+    let off_the_queue = s.off_the_queue;
+    s.draft.replace_text(words.clone());
+    submit_composer(s, tx, false);
+    let went = s.flight.is_some() || s.draft.text.is_empty() || crate::cloud_tasks::starting(s);
+    s.draft = draft;
+    s.attached = files;
+    s.page_points.chips = chips;
+    s.page_points.notes = chip_notes;
+    s.tagged = tagged;
+    s.diff_notes.give_back(notes_of, notes);
+    terminal_panel::release_carried(s, commands);
+    // `edit_message::sent` lets it go once the other message has landed.
+    s.edit.editing = editing;
+    s.off_the_queue = off_the_queue;
+    s.compare.composer_mode = comparing;
+    if went { return None; }
+    if !s.draft.text.is_empty() || !s.attached.is_empty() {
+        // The folder question's own Send would take the box as it stands now, which is another message.
+        s.folder_question = None;
+        s.composer_note.get_or_insert_with(|| "That was not sent. Your own message is still in the box.".into());
+    }
+    Some(words)
 }
 
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {

@@ -752,6 +752,14 @@ pub(super) fn carry(s:&mut State,prompt:String)->String {
     for (index,_) in &blocks {s.terminal.commands[*index].carried=true;}
     with_carry(prompt,blocks)
 }
+/// Keep every command's output from the message about to go, which is not the person's own next one. They stay in their
+/// places: a running command is found by its position.
+pub(super) fn hold_carried(s: &mut State) -> Vec<bool> {
+    s.terminal.commands.iter_mut().map(|entry| std::mem::replace(&mut entry.carried, true)).collect()
+}
+pub(super) fn release_carried(s: &mut State, held: Vec<bool>) {
+    for (entry, carried) in s.terminal.commands.iter_mut().zip(held) { entry.carried = carried; }
+}
 /// .lc-commandlog uses the regular width token even in Electron's compact shell.
 pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
     if !s.terminal.commands.is_empty() || s.own_commands.ask.is_some() {

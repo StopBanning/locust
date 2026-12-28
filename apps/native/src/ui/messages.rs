@@ -1265,7 +1265,12 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     let receipt = super::thread_view::apart(|| {
                     let card = crate::cancellation_card::card(&summary, by_person, stopped_at.as_deref(), p);
                     match (middle && !running && locust_core::cancellation::stopped_before_any_tool(&summary))
-                        .then(|| items[..from].iter().rev().find_map(|i| if let ledger::Item::User(words) = i { Some(words.clone()) } else { None }))
+                        // The run's own prompt (App.tsx:10742-10750). The words as drawn are shortened, have secrets
+                        // blanked, and after a check fix are another turn's.
+                        .then(|| meta.filter(|m| m.continues_reason.as_deref() != Some("route-switch"))
+                            .map(|m| m.prompt.clone())
+                            .filter(|prompt| !prompt.trim().is_empty())
+                            .or_else(|| items[..from].iter().rev().find_map(|i| if let ledger::Item::User(words) = i { Some(words.clone()) } else { None })))
                         .flatten()
                     {
                         Some(words) => col().w_full().gap(12.0).child(card).child(send_again_row(s, words, summary.tools_reported_when_done, p)),
@@ -1797,10 +1802,7 @@ fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &
                     return;
                 }
                 // The same words again; what is in the box stays.
-                let kept = s.draft.text.clone();
-                s.draft.replace_text(words.clone());
-                submit_composer(s, tx, false);
-                s.draft.replace_text(kept);
+                send_beside_the_box(s, tx, words.clone());
             }),
     ).key("send-again")
 }
@@ -1836,10 +1838,7 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
     let button = crate::rerun_note::press(&l, Some(&crate::look::icons::DIFF), action, false).key("run-with-edits-button")
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.composer_mode = Some("accept-edits".to_owned());
-            let kept = s.draft.text.clone();
-            s.draft.replace_text(prompt.clone());
-            submit_composer(s, tx, false);
-            s.draft.replace_text(kept);
+            send_beside_the_box(s, tx, prompt.clone());
         });
     let mut note = crate::rerun_note::ruled(&l, col().key("run-with-edits"))
         .child(row().w_full().gap(l.t.px("space-5")).center_y().child(crate::rerun_note::said(&l, why)).child(button));
@@ -2162,10 +2161,7 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
                     .key("run-again-button")
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                         // The same words again, as Electron's startMission(liveRun.prompt); what is in the box stays.
-                        let kept = s.draft.text.clone();
-                        s.draft.replace_text(prompt.clone());
-                        submit_composer(s, tx, false);
-                        s.draft.replace_text(kept);
+                        send_beside_the_box(s, tx, prompt.clone());
                     });
                 messages = messages.child(crate::rerun_note::view(&l, Some(tv::RUN_AGAIN_NOTHING_STARTED.to_owned()), press).key("run-again"));
             }
