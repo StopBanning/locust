@@ -1,17 +1,18 @@
 use crate::profile_backup::read_backup;
 use crate::profile_sync::{
-    CHUNK_BYTES, HttpSyncRemote, PROFILE_SYNC_FILE, PushOptions, SEAL_OVERHEAD, SYNC_QUIET_MS,
-    SyncHttpFetch, SyncHttpReply, SyncPulled, SyncPushed, SyncRefused, SyncRemote, SyncSchedule,
-    chunk_id_of, chunks_of, file_id_of, granted_match_of, manifest_id, match_of, new_ask_keys, new_profile_key, open_file,
+    CHUNK_BYTES, HttpSyncRemote, ListedCopy, PROFILE_SYNC_FILE, PushOptions, SEAL_OVERHEAD, SYNC_QUIET_MS,
+    SyncAccountRemote, SyncHttpFetch, SyncHttpReply, SyncKeys, SyncPulled, SyncPushed, SyncRefused, SyncRemote, SyncSchedule, SyncUsage,
+    ask_id, chunk_id_of, chunks_of, file_id_of, grant_id_of, granted_match_of, manifest_id, match_of, new_ask_keys, new_profile_key, open_file,
     profile_key_from_code, pull_profile, push_profile, recovery_code, seal_file, sync_keys,
 };
 use crate::relay_crypto::random_text;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const SECRET: &str = "NEVER-LEAVES-THIS-COMPUTER-q7";
@@ -43,6 +44,8 @@ struct MemorySyncRelay {
     held: Mutex<HashMap<String, Vec<u8>>>,
     puts: Mutex<Vec<(String, Vec<u8>)>>,
     removes: Mutex<Vec<String>>,
+    /// How many more puts are taken before the hour's are used up; `None` for as many as are sent.
+    left: Mutex<Option<usize>>,
 }
 
 impl MemorySyncRelay {
@@ -52,6 +55,7 @@ impl MemorySyncRelay {
             held: Mutex::new(HashMap::new()),
             puts: Mutex::new(Vec::new()),
             removes: Mutex::new(Vec::new()),
+            left: Mutex::new(None),
         })
     }
 
@@ -70,6 +74,12 @@ struct MemorySyncRemote {
 
 impl SyncRemote for MemorySyncRemote {
     fn put(&self, id: &str, boxed: &[u8]) -> Result<(), SyncRefused> {
+        if let Some(left) = self.relay.left.lock().unwrap().as_mut() {
+            if *left == 0 {
+                return Err(SyncRefused { status: 429, message: "too fast".into() });
+            }
+            *left -= 1;
+        }
         let key = format!("u/{}/{}/{id}", self.relay.user, self.room);
         self.relay.held.lock().unwrap().insert(key, boxed.to_vec());
         self.relay
@@ -89,6 +99,28 @@ impl SyncRemote for MemorySyncRemote {
         let key = format!("u/{}/{}/{id}", self.relay.user, self.room);
         self.relay.held.lock().unwrap().remove(&key);
         self.relay.removes.lock().unwrap().push(id.to_owned());
+        Ok(())
+    }
+}
+
+impl SyncAccountRemote for MemorySyncRemote {
+    fn usage(&self) -> Result<SyncUsage, SyncRefused> {
+        Ok(SyncUsage { used: 0, quota: 1 << 30 })
+    }
+
+    fn copies(&self) -> Result<Vec<ListedCopy>, SyncRefused> {
+        let prefix = format!("u/{}/", self.relay.user);
+        let mut rooms: HashMap<String, Vec<String>> = HashMap::new();
+        for key in self.relay.held.lock().unwrap().keys() {
+            if let Some((room, id)) = key.strip_prefix(&prefix).and_then(|rest| rest.split_once('/')) {
+                rooms.entry(room.to_owned()).or_default().push(id.to_owned());
+            }
+        }
+        Ok(rooms.into_iter().map(|(room, ids)| ListedCopy { room, bytes: 1, at: 1, ids }).collect())
+    }
+
+    fn remove_all(&self) -> Result<(), SyncRefused> {
+        self.relay.held.lock().unwrap().clear();
         Ok(())
     }
 }
@@ -231,7 +263,12 @@ fn sends_only_what_changed_a_new_turn_sends_its_conversations_last_piece_and_the
     writeln!(f, "{}", json!({ "type": "turn", "text": "second turn" })).unwrap();
     let res = push_profile(&profile.0, &opts);
     assert!(matches!(res, SyncPushed::Ok { sent: 1, removed: 0, .. }));
-    assert_eq!(relay.puts.lock().unwrap().len(), 2);
+    // The piece beside the old one, the manifest, then the piece in its own place: the old copy opens until the new does.
+    let slot = chunk_id_of(&keys, "mission-ledger/mission_a.jsonl", 0);
+    let put: Vec<String> = relay.puts.lock().unwrap().iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(put.len(), 3);
+    assert_eq!(put[1..], [manifest_id(), slot]);
+    assert_eq!(*relay.removes.lock().unwrap(), [put[0].clone()], "nothing is left waiting");
 
     relay.puts.lock().unwrap().clear();
     let res2 = push_profile(&profile.0, &opts);
@@ -318,6 +355,17 @@ fn sends_everything_again_for_another_account_or_a_new_room_and_says_so_plainly_
             Ok(())
         }
     }
+    impl SyncAccountRemote for RefusingRemote {
+        fn usage(&self) -> Result<SyncUsage, SyncRefused> {
+            Ok(SyncUsage { used: 0, quota: 0 })
+        }
+        fn copies(&self) -> Result<Vec<ListedCopy>, SyncRefused> {
+            Ok(Vec::new())
+        }
+        fn remove_all(&self) -> Result<(), SyncRefused> {
+            Ok(())
+        }
+    }
 
     let profile = a_profile("room-switch");
     let relay = MemorySyncRelay::new(7);
@@ -373,6 +421,152 @@ fn sends_everything_again_for_another_account_or_a_new_room_and_says_so_plainly_
         fs::read_to_string(profile.0.join(PROFILE_SYNC_FILE)).unwrap(),
         state_before
     );
+}
+
+fn sync(profile: &Path, relay: &Arc<MemorySyncRelay>, room: &str, keys: &SyncKeys, now: &str) -> SyncPushed {
+    let remote = relay.remote_for(room);
+    push_profile(profile, &PushOptions {
+        keys, remote: &remote, room, computer: "Colin's PC", app_version: "0.845.0", now: dt(now),
+    })
+}
+
+/// What another computer reads out of the copy: its `mission_a`, or why it did not open.
+fn mission_a(relay: &Arc<MemorySyncRelay>, room: &str, keys: &SyncKeys) -> Result<String, String> {
+    let dest = TempDir::new("reads");
+    match pull_profile(keys, &relay.remote_for("another"), room, &dest.0.join("copy")) {
+        SyncPulled::Ok { folder, .. } => Ok(fs::read_to_string(folder.join("profile/mission-ledger/mission_a.jsonl")).unwrap()),
+        SyncPulled::Err { reason } => Err(reason),
+    }
+}
+
+/// An older Locust, and Electron, look for each piece in its own place only.
+fn every_piece_is_in_its_own_place(relay: &Arc<MemorySyncRelay>, room: &str, keys: &SyncKeys) -> bool {
+    let remote = relay.remote_for(room);
+    let list = open_file(keys, &manifest_id(), &remote.get(room, &manifest_id()).unwrap().unwrap()).unwrap();
+    let list: Value = serde_json::from_slice(&list).unwrap();
+    assert_eq!(list["schema"], 1, "an older Locust refuses any other");
+    list["files"].as_array().unwrap().iter().all(|file| {
+        file["pieces"].as_array().unwrap().iter().enumerate().all(|(index, piece)| {
+            let id = chunk_id_of(keys, file["path"].as_str().unwrap(), index);
+            remote.get(room, &id).unwrap()
+                .and_then(|boxed| open_file(keys, &id, &boxed).ok())
+                .is_some_and(|plain| {
+                    let hex: String = Sha256::digest(&plain).iter().map(|b| format!("{b:02x}")).collect();
+                    piece["sha256"] == hex.as_str()
+                })
+        })
+    })
+}
+
+fn write_a(profile: &TempDir, words: &str) {
+    fs::write(profile.0.join("mission-ledger/mission_a.jsonl"), words).unwrap();
+}
+
+#[test]
+fn a_new_key_sends_every_piece_and_the_copy_opens() {
+    let profile = a_profile("new-key");
+    let relay = MemorySyncRelay::new(7);
+    let old = sync_keys(&new_profile_key(), 7).unwrap();
+    let new = sync_keys(&new_profile_key(), 7).unwrap();
+    sync(&profile.0, &relay, "pc", &old, "2026-10-31T18:00:00Z");
+    let held = relay.held.lock().unwrap().len();
+    let res = sync(&profile.0, &relay, "pc", &new, "2026-10-31T19:00:00Z");
+    assert!(matches!(res, SyncPushed::Ok { sent: 4, removed: 4, .. }), "{res:?}");
+    assert!(mission_a(&relay, "pc", &new).unwrap().contains("first turn"));
+    assert_eq!(relay.held.lock().unwrap().len(), held, "the old key's pieces are gone");
+}
+
+#[test]
+fn after_delete_on_one_computer_the_others_next_copy_opens() {
+    let profile = a_profile("deleted-elsewhere");
+    let relay = MemorySyncRelay::new(7);
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z");
+    relay.remote_for("another").remove_all().unwrap();
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T19:00:00Z");
+    assert!(matches!(res, SyncPushed::Ok { sent: 4, .. }), "{res:?}");
+    assert!(mission_a(&relay, "pc", &keys).unwrap().contains("first turn"));
+}
+
+#[test]
+fn a_sync_stopped_at_any_point_leaves_a_copy_that_opens_and_the_next_one_finishes_it() {
+    // Two changed pieces: two beside, the manifest, two in place. Stopped after each number of puts.
+    for left in 0..5 {
+        let profile = a_profile("stopped");
+        let relay = MemorySyncRelay::new(7);
+        let keys = sync_keys(&new_profile_key(), 7).unwrap();
+        write_a(&profile, "one");
+        sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z");
+        write_a(&profile, "two");
+        fs::write(profile.0.join("mission-ledger/mission_b.jsonl"), "two").unwrap();
+        *relay.left.lock().unwrap() = Some(left);
+        let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T19:00:00Z");
+        assert_eq!(res, SyncPushed::Err { reason: "too fast".into() }, "after {left}");
+        let expected = if left < 3 { "one" } else { "two" };
+        assert_eq!(mission_a(&relay, "pc", &keys).as_deref(), Ok(expected), "after {left}");
+        assert_eq!(every_piece_is_in_its_own_place(&relay, "pc", &keys), left < 3, "after {left}");
+
+        *relay.left.lock().unwrap() = None;
+        write_a(&profile, "three");
+        let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T20:00:00Z");
+        assert!(matches!(res, SyncPushed::Ok { .. }), "after {left}: {res:?}");
+        assert_eq!(mission_a(&relay, "pc", &keys).as_deref(), Ok("three"));
+        assert!(every_piece_is_in_its_own_place(&relay, "pc", &keys));
+        assert_eq!(relay.held.lock().unwrap().len(), 5, "four pieces and the manifest, nothing left waiting");
+    }
+}
+
+#[test]
+fn a_first_sync_carries_on_from_what_the_relay_holds() {
+    let profile = a_profile("carries-on");
+    let relay = MemorySyncRelay::new(7);
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    *relay.left.lock().unwrap() = Some(2);
+    assert!(matches!(sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z"), SyncPushed::Err { .. }));
+    *relay.left.lock().unwrap() = None;
+    // One that is already there changed since: it is not taken for the new one by its name.
+    fs::write(profile.0.join("teammates.json"), "{\"teammates\":[]}\n").unwrap();
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T19:00:00Z");
+    assert!(matches!(res, SyncPushed::Ok { sent: 3, .. }), "two that were missing and the one that changed: {res:?}");
+    assert!(mission_a(&relay, "pc", &keys).is_ok());
+    assert!(every_piece_is_in_its_own_place(&relay, "pc", &keys));
+}
+
+#[test]
+fn a_copy_an_older_locust_left_torn_is_mended_by_the_next_sync() {
+    let profile = a_profile("torn-before");
+    let relay = MemorySyncRelay::new(7);
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z");
+    // It wrote over a piece in place, was refused, and kept no word of what is settled.
+    let slot = chunk_id_of(&keys, "mission-ledger/mission_a.jsonl", 0);
+    let remote = relay.remote_for("pc");
+    remote.put(&slot, &seal_file(&keys, &slot, b"half").unwrap()).unwrap();
+    let note = profile.0.join(PROFILE_SYNC_FILE);
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&note).unwrap()).unwrap();
+    state.as_object_mut().unwrap().remove("settled");
+    fs::write(&note, state.to_string()).unwrap();
+    assert!(mission_a(&relay, "pc", &keys).unwrap_err().contains("was syncing"));
+
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T19:00:00Z");
+    assert!(matches!(res, SyncPushed::Ok { sent: 1, .. }), "{res:?}");
+    assert!(mission_a(&relay, "pc", &keys).unwrap().contains("first turn"));
+}
+
+#[test]
+fn a_sync_takes_away_neither_an_ask_nor_a_grant() {
+    let profile = a_profile("asks-stay");
+    let relay = MemorySyncRelay::new(7);
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    let grant = grant_id_of("mac");
+    relay.remote_for("mac").put(&ask_id(), b"{}").unwrap();
+    let remote = relay.remote_for("pc");
+    for id in [&ask_id(), &grant, &"left-over".to_owned()] {
+        remote.put(id, b"{}").unwrap();
+    }
+    assert!(matches!(sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z"), SyncPushed::Ok { removed: 1, .. }));
+    assert!(remote.get("pc", &ask_id()).unwrap().is_some() && remote.get("pc", &grant).unwrap().is_some());
+    assert!(remote.get("pc", "left-over").unwrap().is_none());
 }
 
 #[test]

@@ -358,7 +358,9 @@ names the preview it came from (a random name, not your folder's).
   sealed on this computer first (AES-256-GCM) with a profile key made here and
   locked by the operating system; file names are replaced by keyed hashes. The
   relay and its storage see sizes and times, never names or contents, and only
-  pieces that changed are sent again. The key is shown once as a recovery
+  pieces that changed are sent again. The native app first asks the relay
+  what it holds for this computer, and may read its own pieces back, so the
+  last copy still opens until the new one is whole. The key is shown once as a recovery
   code; Locust cannot open the copy without it. Delete my copy removes every
   piece of the account from the relay. Approving a new computer from one that
   has your Locust leaves two small files at the relay for a few minutes: the
