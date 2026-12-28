@@ -236,3 +236,32 @@ fn no_cursor_cli_no_warm_up() {
     assert_eq!(lookups.load(Ordering::SeqCst), 1);
     assert_eq!(warms.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn an_overlapping_run_whose_model_cursor_never_saved_does_not_hide_the_first_ones() {
+    let f = Fixture::new("overlap-unsaved");
+    f.write(&merged(&[sign_in(), grok()], None));
+    let g = f.guard();
+    g.before("composer-2.5");
+    f.write(&merged(&[sign_in(), composer()], None));
+    g.before("gpt-6-sol");
+    g.after();
+    g.after();
+    assert_eq!(f.config(), merged(&[sign_in(), grok()], None));
+}
+
+#[test]
+fn what_could_not_be_put_back_is_kept_and_not_taken_for_the_persons_choice() {
+    let f = Fixture::new("unreadable");
+    f.write(&merged(&[sign_in(), grok()], None));
+    let g = f.guard();
+    g.before("composer-2.5");
+    fs::write(&f.file, "{ half a fi").unwrap();
+    g.after();
+    assert!(f.kept.exists(), "the person's own model is still written down");
+    f.write(&merged(&[sign_in(), composer()], None));
+    g.before("composer-2.5");
+    g.after();
+    assert_eq!(f.config(), merged(&[sign_in(), grok()], None));
+    assert!(!f.kept.exists());
+}

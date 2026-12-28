@@ -35,3 +35,22 @@ fn ask_and_accept_edits_opencode_turns_name_no_agent() {
         assert!(body.get("agent").is_none(), "{mode}: {body}");
     }
 }
+
+/// OpenCode 2 is started from a configuration with no place for Locust's git tool: it is told that it has no shell.
+#[test]
+fn a_read_only_opencode_2_run_is_told_it_has_no_shell() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m4-opencode-acp.py");
+    for mode in ["ask", "plan"] {
+        let t = Temp::new();
+        let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![fixture.to_owned(), "logged".into(), "acp".into()])));
+        let mut mine = opencode_job(&t, "What changed?");
+        mine.teammate.runs_in = mode.into();
+        mine.model = Some("opencode/zen-free".into());
+        let started = send(mine).unwrap();
+        finished(&started.conversation_id);
+        let asked = sent_log(&t, "acp-methods.log");
+        let prompt = asked.iter().find(|r| r["method"] == "session/prompt").expect("the turn was asked")["params"].to_string();
+        let told = serde_json::to_string(&crate::briefing::opencode_read_only_section()).unwrap();
+        assert!(prompt.contains(told.trim_matches('"')), "{mode}: {prompt}");
+    }
+}

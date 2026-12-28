@@ -2954,7 +2954,7 @@ fn spend_gate(store: &Store, owners: &Value, teammate: &Teammate, limit: f64) ->
         unchecked("The current month could not be read.");
         return Ok(());
     };
-    let turns = match crate::usage_ledger::usage_turns(store) {
+    let turns = match crate::usage_ledger::usage_turns_owned(store, owners, false) {
         Ok(turns) => turns,
         Err(_) => {
             unchecked("The spending record could not be read.");
@@ -2976,7 +2976,7 @@ fn org_spend_gate(store: &Store, policy: &crate::org_policy::PolicyState, owners
     let unreadable = || crate::org_policy::policy_refusal(policy, "monthlyLimitUsd", "The monthly spending limit could not be checked. Ask your administrator to restore access to the spending record.");
     let now = chrono::Local::now();
     let month = crate::spend::month_of(&now.to_rfc3339()).ok_or_else(unreadable)?;
-    let turns = crate::usage_ledger::usage_turns_readable(store).map_err(|_| unreadable())?;
+    let turns = crate::usage_ledger::usage_turns_owned(store, owners, true).map_err(|_| unreadable())?;
     let spent = if owned {
         crate::spend::spent_by(&turns, &month, |conversation| owners[conversation] == teammate.id.as_str())
     } else {
@@ -4333,7 +4333,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             recalled.as_ref(),
         )?;
         brief_record = Some(crate::brief_sessions::BriefRecord {
-            given: crate::brief_sessions::brief_held(plan.already_given.as_ref(), &given),
+            given: crate::brief_sessions::brief_held(&given),
             turns: plan.turns,
         });
         delivered = quoted;
@@ -4476,7 +4476,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // and OpenCode's own instructions tell every agent of the run to use it (0.818, codex-mission.ts:2548-2551).
     let mut git_tool_given = false;
     if runtime_name == "opencode" {
-        let told_of_it = (mode.sandbox() == "read-only" && !sealed).then(|| opencode_git_tool_file(&store)).flatten();
+        // OpenCode 2 is started from a configuration of its own, which has no place for the tool yet: it is told that it
+        // has no shell instead, as Electron does.
+        let takes_it = !crate::runtime::opencode::uses_acp(&command);
+        let told_of_it = (mode.sandbox() == "read-only" && !sealed && takes_it).then(|| opencode_git_tool_file(&store)).flatten();
         let git_reads = told_of_it
             .as_ref()
             .and(std::env::current_exe().ok())

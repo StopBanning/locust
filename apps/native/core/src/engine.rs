@@ -180,6 +180,7 @@ pub fn connection_path() -> Option<PathBuf> {
 }
 
 /// What a call says when nothing answers at the door (Locust not running).
+pub const NO_ANSWER: &str = "Locust was asked, but its answer did not arrive. It may have done it: look in Locust before you try again.";
 pub const DOWN: &str = "Locust isn't running, or isn't taking requests from other apps right now. Open Locust and try again.";
 
 pub const NOT_ON: &str = "Locust isn't taking requests from other apps. Open Locust, then in Settings, General, turn on \"Let your other AI apps use Locust\".";
@@ -250,7 +251,11 @@ impl Engine {
             Ok(ok) => ok.into_json().map_err(|_| "Locust answered with something that isn't JSON.".to_string())?,
             Err(ureq::Error::Status(401, _)) => return Err("Locust refused the request: its connection has changed. Try again; if it keeps happening, restart Locust.".into()),
             Err(ureq::Error::Status(code, _)) => return Err(format!("Locust refused the request ({code}).")),
-            Err(ureq::Error::Transport(_)) => return Err(DOWN.into()),
+            // Never reached is one thing; reached and then silent is another: what was asked may have been done.
+            Err(ureq::Error::Transport(why)) => return Err(match why.kind() {
+                ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns | ureq::ErrorKind::InvalidUrl | ureq::ErrorKind::UnknownScheme => DOWN,
+                _ => NO_ANSWER,
+            }.into()),
         };
         Ok(tool_text(&body))
     }

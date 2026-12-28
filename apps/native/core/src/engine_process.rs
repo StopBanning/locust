@@ -927,6 +927,9 @@ impl Server {
                 }
             })
             .map_err(|e| format!("The engine could not start: {e}"))?;
+        // What a run that never ended left in Cursor's own settings is put back by the one program that has runs, before
+        // it takes any: a window that opens beside a working engine must not undo a run that is going.
+        crate::cursor_config::recover_on_startup(dir);
         // Only after the private socket and sole engine lock are secured. Loading kept
         // chat credentials can wait on the keychain/provider, not the accept loop.
         let chat_startup = match start_owner_worker(dir, owner.clone(), |work| {

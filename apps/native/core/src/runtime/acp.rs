@@ -801,7 +801,8 @@ impl Acp {
         // The agent's own modes, and the one the person chose from them (round 32, Colin's ask 50). A mode it no longer
         // offers starts nothing, rather than running the turn in a mode nobody chose.
         self.modes_offered = super::acp_modes::offered(&session);
-        self.modes_observed = true;
+        // An answer that leaves them out has not said that it offers none.
+        self.modes_observed = session["modes"]["availableModes"].is_array();
         if let Some(id) = self.agent_mode.clone() {
             let Some(mode) = self.modes_offered.iter().find(|m| m.id == id).cloned() else {
                 return Err(err("The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again."));

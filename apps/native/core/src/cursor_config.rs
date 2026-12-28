@@ -19,14 +19,16 @@ const FIELDS: [&str; 3] = ["model", "selectedModel", "modelSelectionHistory"];
 #[derive(Clone)]
 struct Kept {
     fields: Map<String, Value>,
-    run_model: String,
+    /// Every model named while runs overlapped: Cursor may have saved any of them last.
+    run_models: Vec<String>,
 }
 
 impl Kept {
     fn to_json(&self) -> String {
         let mut o = Map::new();
         o.insert("fields".into(), Value::Object(self.fields.clone()));
-        o.insert("runModel".into(), Value::String(self.run_model.clone()));
+        o.insert("runModel".into(), self.run_models.last().cloned().map_or(Value::Null, Value::String));
+        o.insert("runModels".into(), Value::Array(self.run_models.iter().cloned().map(Value::String).collect()));
         Value::Object(o).to_string()
     }
 }
@@ -91,10 +93,14 @@ impl CursorDefaultModel {
     pub fn before(&self, run_model: &str) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.active == 0 {
-            s.kept = read(&self.file).map(|(_, c)| Kept { fields: fields_of(&c), run_model: run_model.to_owned() });
+            // What an earlier run could not put back is the person's own choice, not what the file says now.
+            self.finish_earlier();
+            s.kept = read(&self.file).map(|(_, c)| Kept { fields: fields_of(&c), run_models: vec![run_model.to_owned()] });
         } else if let Some(k) = s.kept.as_mut() {
-            // A later run's model is what the default will show when the last ends.
-            k.run_model = run_model.to_owned();
+            // Whichever run Cursor saved last is what the default will show when the last ends.
+            if !k.run_models.iter().any(|m| m == run_model) {
+                k.run_models.push(run_model.to_owned());
+            }
         }
         if let Some(k) = &s.kept {
             let _ = fs::write(&self.kept_file, k.to_json());
@@ -112,43 +118,48 @@ impl CursorDefaultModel {
             }
             s.kept.take()
         };
-        if let Some(k) = record {
-            self.put_back(&k);
+        if record.is_some_and(|k| self.put_back(&k)) {
             let _ = fs::remove_file(&self.kept_file);
         }
     }
 
     /// At start: finish what a Locust that quit mid-run could not.
     pub fn recover(&self) {
-        {
-            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.active > 0 {
-                return;
-            }
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.active == 0 {
+            self.finish_earlier();
         }
-        let Ok(text) = fs::read_to_string(&self.kept_file) else { return };
-        let record = serde_json::from_str::<Value>(&text).ok().and_then(|v| {
-            let run_model = v.get("runModel")?.as_str()?.to_owned();
-            let fields = v.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
-            Some(Kept { fields, run_model })
-        });
-        if let Some(k) = record {
-            self.put_back(&k);
-        }
-        let _ = fs::remove_file(&self.kept_file);
     }
 
-    fn put_back(&self, record: &Kept) {
-        let Some((text, config)) = read(&self.file) else { return };
+    fn finish_earlier(&self) {
+        let Ok(text) = fs::read_to_string(&self.kept_file) else { return };
+        let record = serde_json::from_str::<Value>(&text).ok().and_then(|v| {
+            let mut run_models: Vec<String> = v.get("runModels").and_then(Value::as_array).into_iter().flatten()
+                .filter_map(Value::as_str).map(str::to_owned).collect();
+            if run_models.is_empty() {
+                run_models.push(v.get("runModel")?.as_str()?.to_owned());
+            }
+            let fields = v.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
+            Some(Kept { fields, run_models })
+        });
+        // Kept while Cursor's settings cannot be read: the next start tries again.
+        if record.is_none_or(|k| self.put_back(&k)) {
+            let _ = fs::remove_file(&self.kept_file);
+        }
+    }
+
+    /// False when it could not be done or known, so the record is kept.
+    fn put_back(&self, record: &Kept) -> bool {
+        let Some((text, config)) = read(&self.file) else { return !self.file.exists() };
         let current = fields_of(&config);
         let same = |f: &str| current.get(f).unwrap_or(&Value::Null) == record.fields.get(f).unwrap_or(&Value::Null);
         if FIELDS.iter().all(|f| same(f)) {
-            return;
+            return true;
         }
-        let named = named_model(&record.run_model, id_of(current.get("model")).as_deref())
-            || named_model(&record.run_model, id_of(current.get("selectedModel")).as_deref());
+        let saved = [id_of(current.get("model")), id_of(current.get("selectedModel"))];
+        let named = record.run_models.iter().any(|ran| saved.iter().any(|id| named_model(ran, id.as_deref())));
         if !named {
-            return; // the person chose another model themselves: theirs stands
+            return true; // the person chose another model themselves: theirs stands
         }
         let mut restored = config.clone();
         for f in FIELDS {
@@ -184,9 +195,11 @@ impl CursorDefaultModel {
             body.push('\n');
         }
         let tmp = self.file.with_extension(format!("json.locust-{}.tmp", std::process::id()));
-        if fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &self.file).is_err() {
+        let done = fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &self.file).is_ok();
+        if !done {
             let _ = fs::remove_file(&tmp);
         }
+        done
     }
 }
 

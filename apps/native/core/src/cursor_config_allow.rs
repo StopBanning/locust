@@ -7,7 +7,7 @@
 //! run added, and deletes the file (and `.cursor/` if created by us) when nothing else is left.
 
 use crate::invariants::regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,7 @@ pub trait AllowIo: Send + Sync {
     fn exists(&self, path: &Path) -> bool;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
+    fn is_dir(&self, path: &Path) -> bool;
 }
 
 pub struct FsAllowIo;
@@ -104,6 +105,9 @@ impl AllowIo for FsAllowIo {
     }
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_dir(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
     }
 }
 
@@ -167,6 +171,7 @@ struct FolderHold {
 
 const HOLD_STORE_VERSION: i64 = 1;
 
+#[derive(Clone)]
 struct StoredHold {
     original: Original,
     rules: Vec<String>,
@@ -274,6 +279,9 @@ struct KeeperInner {
     io: Arc<dyn AllowIo>,
     store: Option<Arc<dyn HoldStore>>,
     folders: Mutex<BTreeMap<PathBuf, FolderHold>>,
+    /// Rules that could not be taken back out (a drive that is not here, a file that does not read): written down until
+    /// they are, or that project would go on allowing them for good.
+    left: Mutex<BTreeMap<PathBuf, StoredHold>>,
     path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
@@ -297,6 +305,14 @@ impl KeeperInner {
             let rules: Vec<Value> = folder.holds.keys().cloned().map(Value::String).collect();
             entry.insert("rules".into(), Value::Array(rules));
             folders_map.insert(path.to_string_lossy().into_owned(), Value::Object(entry));
+        }
+        for (path, held) in crate::invariants::lock(&self.left).iter() {
+            let name = path.to_string_lossy().into_owned();
+            let mut rules = held.rules.clone();
+            if let Some(live) = folders_map.get(&name).and_then(|entry| entry["rules"].as_array()) {
+                rules.extend(live.iter().filter_map(Value::as_str).filter(|rule| !held.rules.iter().any(|r| r == rule)).map(str::to_owned));
+            }
+            folders_map.insert(name, json!({"original": held.original.to_value(), "rules": rules}));
         }
         let mut root = Map::new();
         root.insert("version".into(), Value::Number(HOLD_STORE_VERSION.into()));
@@ -329,26 +345,31 @@ impl KeeperInner {
             }
             (original, last)
         };
-        self.remember();
-        if last.is_empty() {
-            return;
+        if !last.is_empty() && !self.take_out(path, &last, &original) {
+            crate::invariants::lock(&self.left).entry(path.to_path_buf())
+                .and_modify(|held| held.rules.extend(last.iter().filter(|rule| !held.rules.contains(rule)).cloned().collect::<Vec<_>>()))
+                .or_insert(StoredHold { original, rules: last });
         }
-        let Ok(text) = self.io.read_file(path) else { return };
-        match without_rules(&text, &last, &original) {
-            WithoutRules::Unreadable => {}
+        self.remember();
+    }
+
+    /// The rules out of the file again: false when that could not be done or known.
+    fn take_out(&self, path: &Path, rules: &[String], original: &Original) -> bool {
+        let text = match self.io.read_file(path) {
+            Ok(text) => text,
+            // The file is gone and its project is there: so are the rules.
+            Err(e) => return e.kind() == io::ErrorKind::NotFound && path.parent().and_then(Path::parent).is_some_and(|project| self.io.is_dir(project)),
+        };
+        match without_rules(&text, rules, original) {
+            WithoutRules::Unreadable => false,
             WithoutRules::DeleteFile => {
-                let _ = self.io.remove_file(path);
-                if original.created_dir
-                    && let Some(dir) = path.parent()
-                {
+                let gone = self.io.remove_file(path).is_ok();
+                if gone && original.created_dir && let Some(dir) = path.parent() {
                     let _ = self.io.remove_dir(dir);
                 }
+                gone
             }
-            WithoutRules::Write(next) => {
-                if next != text {
-                    let _ = self.io.write_file(path, &next);
-                }
-            }
+            WithoutRules::Write(next) => next == text || self.io.write_file(path, &next).is_ok(),
         }
     }
 }
@@ -363,6 +384,7 @@ impl CursorConnectorKeeper {
             inner: Arc::new(KeeperInner {
                 io,
                 store,
+                left: Mutex::new(BTreeMap::new()),
                 folders: Mutex::new(BTreeMap::new()),
                 path_locks: Mutex::new(HashMap::new()),
             }),
@@ -460,23 +482,11 @@ impl CursorConnectorKeeper {
             if self.inner.folders.lock().unwrap_or_else(|e| e.into_inner()).contains_key(path) {
                 continue;
             }
-            let Ok(text) = self.inner.io.read_file(path) else { continue };
-            match without_rules(&text, &held.rules, &held.original) {
-                WithoutRules::Unreadable => {}
-                WithoutRules::DeleteFile => {
-                    let _ = self.inner.io.remove_file(path);
-                    if held.original.created_dir
-                        && let Some(dir) = path.parent()
-                    {
-                        let _ = self.inner.io.remove_dir(dir);
-                    }
-                    changed.push(path.clone());
-                }
-                WithoutRules::Write(next) => {
-                    if next != text && self.inner.io.write_file(path, &next).is_ok() {
-                        changed.push(path.clone());
-                    }
-                }
+            let before = self.inner.io.read_file(path).ok();
+            if !self.inner.take_out(path, &held.rules, &held.original) {
+                crate::invariants::lock(&self.inner.left).insert(path.clone(), held.clone());
+            } else if before.is_some() && before != self.inner.io.read_file(path).ok() {
+                changed.push(path.clone());
             }
         }
         if !stored.is_empty() {
