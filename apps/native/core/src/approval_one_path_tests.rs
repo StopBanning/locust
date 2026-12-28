@@ -567,3 +567,34 @@ fn decided_before_any_card_and_remembered_before_answer_is_released() {
     assert!(ch.waiting().is_empty());
     assert_eq!(ch.take_recorded_for("m2").last().unwrap().by, "earlier-always");
 }
+
+// case: never governs a question: the person answers it, Always or not (a question that carries an Always key)
+#[test]
+fn a_question_that_carries_a_remembered_always_key_still_asks_the_person() {
+    let _rules = TempRules::new("question-with-a-key");
+    let ch = Channel::new();
+    {
+        let mut guard = crate::invariants::lock(&ch.inner);
+        guard.always.add("m1", "opencode:question");
+    }
+    let worker = ch.clone();
+    let q = std::thread::spawn(move || {
+        worker.ask_codex_with_changes(
+            "run_opencode",
+            "m1",
+            "opencode",
+            "item/tool/requestUserInput",
+            &json!({"locustAlwaysKey": "opencode:question",
+                "questions": [{"id": "q1", "question": "Which branch?", "header": "Branch", "options": [{"label": "main", "description": "main"}]}]}),
+            json!(1),
+            None,
+            &|| false,
+        )
+    });
+    let card = wait_card(&ch);
+    assert_eq!(card.kind, Kind::Question);
+    assert_eq!(card.always_key.as_deref(), Some("opencode:question"), "the key reached the card, so only the kind can stop it");
+    ch.decide(Answer::Answers { approval_id: card.approval_id, answers: vec![("q1".into(), vec!["main".into()])] }).unwrap();
+    let reply = q.join().unwrap().unwrap();
+    assert_eq!(reply["answers"]["q1"]["answers"], json!(["main"]));
+}
