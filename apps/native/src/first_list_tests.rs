@@ -76,8 +76,9 @@ fn the_window_lands_the_newest_screenful_first_then_the_whole_list() {
     let first = next_list(&mut f);
     assert_eq!(ids(&first), newest(FIRST), "the newest screenful lands first");
     assert_eq!(first.total, None, "a first list says nothing of the whole history's count");
-    assert!(f.state.recents.is_pending(), "the whole list is read right behind the first");
 
+    // Read right behind the first, with nothing else asking for it. It may have landed already, so it is not asked
+    // whether it is still being read.
     let whole = next_list(&mut f);
     assert_eq!(ids(&whole), newest(KEPT), "the whole list, in today's order");
     assert_eq!(whole.total, None);

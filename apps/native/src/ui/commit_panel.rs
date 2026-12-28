@@ -851,10 +851,7 @@ mod tests {
         rt.update(|s, _| s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); })));
         rt.window_focus(true);
         rt.frame(0.016);
-        if heard.try_recv().is_err() {
-            assert!(rt.state.commit_read_job.is_pending(), "refocus asks the real folder reader");
-            heard.recv_timeout(std::time::Duration::from_secs(30)).expect("local folder read finished");
-        }
+        heard.recv_timeout(std::time::Duration::from_secs(30)).expect("refocus asks the real folder reader");
         rt.update(|s, _| { assert!(poll(s)); });
         rt.frame(0.016);
         assert!(rt.find("commit-header").is_some(), "the actual header offers Commit for the newly dirty folder");

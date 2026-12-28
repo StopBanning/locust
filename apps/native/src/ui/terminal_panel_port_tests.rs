@@ -298,6 +298,8 @@ fn a_press_opens_the_tab_it_was_on_after_one_before_it_closed() {
     rt.state.terminal.tabs.remove(0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    // A press is acted on by the frame after it.
+    rt.frame(0.0);
     let open = &rt.state.terminal.tabs[rt.state.terminal.active];
     assert!(std::sync::Arc::ptr_eq(&open.screen, &middle));
     rt.state.terminal.tabs.clear();
