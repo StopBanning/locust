@@ -229,6 +229,86 @@ fn reconciles_final_completion_after_a_crash_exactly_once_without_dispatching_an
     assert_eq!(f.started(), 1);
 }
 
+// The real Stored routine, its real copy, and a stand-in turn. Only a
+// durable receipt is damaged; no permission assumption, sleep or race.
+fn copy_fixture() -> F {
+    let mut f = fixture();
+    let folder = f.root.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("original.txt"), b"original").unwrap();
+    f.write(|r| {
+        r["steps"] = json!(["Write a receipt."]);
+        r["inCopy"] = json!(true);
+    });
+    let host = Arc::get_mut(&mut f.host).unwrap();
+    host.copies = Some(RoutineCopies::in_store(&f.store));
+    host.folder = Some(folder);
+    f
+}
+
+#[test]
+fn f1303_unread_copy_work_is_held_and_never_counted_as_unchanged() {
+    for restarted in [false, true] {
+        for damaged_receipt in ["manifest", "source"] {
+            let f = copy_fixture();
+            let r = f.restart();
+            ok(r.run(&f.id, None));
+            let copy = f.host.copies.as_ref().unwrap().path(&f.id).unwrap();
+            let output = copy.join("receipt.txt");
+            std::fs::write(&output, b"finished work").unwrap();
+            let bad = copy.parent().unwrap().join(format!("{}.{damaged_receipt}.json", f.id));
+            std::fs::write(&bad, b"not JSON").unwrap();
+            let copies = f.host.copies.as_ref().unwrap();
+            if damaged_receipt == "manifest" {
+                assert!(copies.changes(&f.id).is_err(), "fixture: changes are unreadable");
+            } else {
+                assert!(copies.source(&f.id).is_none(), "fixture: the source receipt is unreadable");
+                assert_eq!(copies.changes(&f.id).unwrap().changed, vec!["receipt.txt"]);
+            }
+            f.complete("mission_1");
+            if restarted {
+                drop(r);
+                f.restart().reconcile().unwrap();
+            } else {
+                r.on_run_ended("mission_1").unwrap();
+            }
+            assert_eq!(std::fs::read(&output).expect("the finished work was kept"), b"finished work");
+            if !restarted {
+                assert!(f.host.last_notice().contains("copy could not be checked"));
+                assert!(!f.host.last_notice().contains("Nothing changed"));
+            }
+            assert_eq!(std::fs::read(&bad).unwrap(), b"not JSON");
+            assert_eq!(f.read()["runs"], 0);
+            assert!(f.read().get("staged").is_none());
+            let held = f.execution();
+            assert_eq!((&held["status"], &held["canContinue"]), (&json!("held"), &json!(false)));
+            assert!(text(&held["reason"]).contains("copy could not be checked"));
+            assert_eq!(held["missionId"], "mission_1");
+            // A later look and a fresh attempt must not discard that work.
+            let next = f.restart();
+            next.reconcile().unwrap();
+            assert!(next.run(&f.id, None).unwrap().is_err());
+            assert_eq!(f.started(), 1);
+            assert_eq!(std::fs::read(&output).unwrap(), b"finished work");
+        }
+    }
+}
+
+#[test]
+fn f1303_a_readable_copy_with_no_changes_is_counted_and_removed() {
+    let f = copy_fixture();
+    let r = f.restart();
+    ok(r.run(&f.id, None));
+    let copy = f.host.copies.as_ref().unwrap().path(&f.id).unwrap();
+    assert_eq!(f.host.copies.as_ref().unwrap().changes(&f.id).unwrap(), crate::routine_copy::CopyChanges::default());
+    f.complete("mission_1");
+    r.on_run_ended("mission_1").unwrap();
+    assert_eq!(f.read()["runs"], 1);
+    assert!(f.read().get("execution").is_none());
+    assert!(!copy.exists());
+    assert!(f.host.last_notice().contains("Nothing changed in its copy"));
+}
+
 #[test]
 fn a_failed_completion_write_leaves_progress_and_retries_accounting_on_next_reconciliation() {
     let f = fixture();
