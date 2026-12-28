@@ -403,3 +403,39 @@ fn job253_unreadable_room_list_does_not_mean_the_open_room_was_removed() {
     assert!(words(&rt,room_store::UNREADABLE));
     assert_eq!(rt.state.rooms.draft.text,"Unsent review note");
 }
+
+#[test]
+fn job253_a_room_task_receipt_does_not_erase_words_accepted_while_saving() {
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    rt.set_system_reduced_motion(true);
+    create(&mut rt,&store);
+    click(&mut rt,"room-task-add-open");
+    replace_focused(&mut rt,"room-task-add-input","First sample task");
+    // The real room writer cannot acquire its file lock until we release
+    // this gate. Enter uses the mounted task editor's ordinary submit.
+    let gate=std::fs::OpenOptions::new().read(true).write(true)
+        .open(store.root().join("rooms.json.lock")).unwrap();
+    gate.lock().unwrap();
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    assert!(rt.state.rooms.change_job.is_pending());
+    assert!(room_read(&store).tasks.is_empty());
+    // If the app lets the person continue typing in the mounted editor,
+    // those accepted words belong to the next task, not the old receipt.
+    assert!(node(&rt,"room-task-add-input").focused);
+    rt.key(KeyEvent{key:Key::Command('a'),mods:rune::Mods{cmd:true,..Default::default()}});
+    rt.paste("Second sample task");rt.frame(0.016);
+    assert_eq!(rt.state.rooms.new_task_draft.text,"Second sample task");
+    assert!(rt.state.rooms.change_job.is_pending());
+    drop(gate);
+    pump(&mut rt,"first room task saved and received",|s|
+        !s.rooms.change_job.is_pending()&&s.rooms.rooms.iter().any(|room|
+            room.tasks.iter().any(|task|task.text=="First sample task")));
+    assert!(rt.state.rooms.error.is_none(),"the real task write must succeed");
+    let saved=room_read(&store);
+    assert_eq!(saved.tasks.len(),1);
+    assert_eq!(saved.tasks[0].text,"First sample task");
+    assert_eq!(rt.state.rooms.new_task_draft.text,"Second sample task",
+        "the first write's receipt must not erase the newer accepted task draft");
+    assert!(rt.find("room-task-add-input").is_some());
+}
