@@ -267,12 +267,15 @@ pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun
             !matches!((prior, actual), (Some(prior), Some(actual)) if prior < earliest && actual >= earliest)
         });
         if known_receipt { continue; }
-        let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
-            .and_then(|cwd| fs::canonicalize(cwd).ok()) else { return false };
         let Some(agent_when) = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
             return false;
         };
-        if agent_folder == folder && agent_when >= earliest { return false; }
+        // A run older than even the allowed start-time slack cannot be
+        // this launch, including when its old folder is no longer there.
+        if agent_when < earliest { continue; }
+        let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
+            .and_then(|cwd| fs::canonicalize(cwd).ok()) else { return false };
+        if agent_folder == folder { return false; }
     }
     true
 }
