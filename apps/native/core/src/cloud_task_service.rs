@@ -107,7 +107,7 @@ pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static
         run_codex(executable, args, cwd)
     };
     let git = |args: &[&str], cwd: &Path| {
-        let out = std::process::Command::new("git")
+        let out = without_window(&mut Command::new("git"))
             .args(args)
             .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
             .output()
@@ -129,11 +129,20 @@ pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static
     service
 }
 
+/// Windows opens a console window for each program started from an app that has none, unless it is told not to.
+fn without_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, crate::runtime::process::WINDOWS_NO_WINDOW);
+    command
+}
+
 fn run_codex(path: &Path, args: &[&str], cwd: &Path) -> Result<Ran, String> {
     crate::cloud_tasks::run_leaving_no_log(args, cwd, |args, cwd| {
-        let mut command = std::process::Command::new(path);
-        command.args(args).current_dir(cwd);
-        let out = command.output().map_err(|err| err.to_string())?;
+        let out = without_window(&mut Command::new(path))
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .map_err(|err| err.to_string())?;
         Ok(Ran::new(
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout),
@@ -148,7 +157,7 @@ fn run_cloud_exec(
     cwd: &Path,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Ran, String> {
-    let mut child = Command::new(path)
+    let mut child = without_window(&mut Command::new(path))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -698,6 +707,13 @@ impl<'a> CloudTaskService<'a> {
         }
     }
 
+    /// The folder's uncommitted changes, whole, to tell whether a failed apply left something there.
+    fn folder_reading(&self, folder: &Path) -> Option<(String, String)> {
+        let status = (self.git)(&["status", "--porcelain"], folder).ok().filter(|ran| ran.code == 0)?;
+        let diff = (self.git)(&["diff", "HEAD"], folder).ok().filter(|ran| ran.code == 0)?;
+        Some((status.stdout, diff.stdout))
+    }
+
     pub fn apply(&self, task_id: &str) -> CloudApplyResult {
         let Some(task) = self.find(task_id) else {
             return CloudApplyResult::Err {
@@ -717,6 +733,7 @@ impl<'a> CloudTaskService<'a> {
             };
             return CloudApplyResult::Err { message: message.into() };
         }
+        let before = self.folder_reading(Path::new(&task.folder));
         let ran = (self.codex)(&["cloud", "apply", task_id], Path::new(&task.folder))
             .unwrap_or_else(|err| Ran::new(1, "", err));
         if ran.code != 0 {
@@ -727,10 +744,13 @@ impl<'a> CloudTaskService<'a> {
                 .filter(|line| !line.is_empty() && !config_warn_re().is_match(line))
                 .last()
                 .unwrap_or("Codex did not say why");
+            let folder = if before.is_some() && before == self.folder_reading(Path::new(&task.folder)) {
+                "Nothing in the folder was changed by Locust."
+            } else {
+                "Part of it may be in the folder: look at the folder's changes before you try again."
+            };
             return CloudApplyResult::Err {
-                message: format!(
-                    "The change could not be applied here: {said}. Nothing in the folder was changed by Locust."
-                ),
+                message: format!("The change could not be applied here: {said}. {folder}"),
             };
         }
         let mut status = task.status.clone();
