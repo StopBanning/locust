@@ -23,12 +23,24 @@ enum Receipt {
     Remove,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct RequestScope {
+    profile: Option<std::path::PathBuf>,
+    visit: u64,
+    teammate: String,
+    turn: (Option<String>, usize),
+    requests: Vec<KeyRequest>,
+}
+
 #[derive(Default)]
 pub(super) struct Keys {
     /// Each teammate's key names, as last read.
     pub names: HashMap<String, Vec<String>>,
     /// The box for each key asked for, by teammate and key name.
     pub drafts: HashMap<(String, String), TextEdit>,
+    draft_scope: Option<RequestScope>,
+    discarded_edit: TextEdit,
+    pending_scope: Option<RequestScope>,
     /// The edit form's masked draft is scoped to the teammate whose form is open.
     fields: HashMap<String, (TextEdit, TextEdit)>,
     /// One reply per request; the edit form shares Add and Remove's receipt.
@@ -81,6 +93,7 @@ fn change(s: &mut State, teammate: String, target: Option<Receipt>, what: Change
     if let Some(target) = &target {
         clear_problem(s, &teammate, target);
     }
+    s.keys.pending_scope = if matches!(&target, Some(Receipt::Request(_))) { request_scope(s) } else { None };
     s.keys.pending = target.clone();
     s.keys_job.request((keys, teammate, what, target), |(keys, teammate, what, target)| {
         use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -127,15 +140,34 @@ fn asked(s: &State) -> Option<(Teammate, Vec<KeyRequest>)> {
     (!requests.is_empty()).then(|| (teammate.clone(), requests))
 }
 
+fn request_scope(s: &State) -> Option<RequestScope> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
+    let (teammate, requests) = asked(s)?;
+    Some(RequestScope { profile:s.data.as_ref().map(|store|store.root().to_owned()),
+        visit:s.page_visit, teammate:teammate.id, turn:current_turn(s)?, requests })
+}
+
+fn sync_request_drafts(s: &mut State) -> bool {
+    let scope = request_scope(s);
+    if s.keys.draft_scope == scope { return false; }
+    for edit in s.keys.drafts.values_mut() { edit.replace_text(""); }
+    s.keys.drafts.clear();
+    s.keys.problems.retain(|(_, receipt),_|!matches!(receipt,Receipt::Request(_)));
+    s.keys.draft_scope = scope;
+    true
+}
+
 /// Read the names a card or the edit form needs and does not have yet; and take a change's answer when it lands.
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = sync_request_drafts(s);
+    s.keys.discarded_edit.replace_text("");
     if let Some((teammate, answer)) = s.keys_job.take() {
         let target = s.keys.pending.take();
+        let same_request = s.keys.pending_scope.take() == s.keys.draft_scope;
         match answer {
             Ok(names) => {
                 match target {
-                    Some(Receipt::Request(name)) => {
+                    Some(Receipt::Request(name)) if same_request => {
                         if let Some(mut draft) = s.keys.drafts.remove(&(teammate.clone(), name)) {
                             draft.replace_text("");
                         }
@@ -147,7 +179,8 @@ pub(super) fn poll(s: &mut State) -> bool {
             }
             Err((why, names)) => {
                 s.keys.names.insert(teammate.clone(), names);
-                if let Some(target) = target {
+                if let Some(target) = target
+                    && (!matches!(&target, Receipt::Request(_)) || same_request) {
                     s.keys.problems.insert((teammate, target), why);
                 }
             }
@@ -223,7 +256,8 @@ fn can_keep_request(s: &State, who: &str, request: &KeyRequest, turn: &(Option<S
 }
 
 fn keep_request(s: &mut State, at: &(String, String), request: &KeyRequest, turn: &(Option<String>, usize)) {
-    if !can_keep_request(s, &at.0, request, turn) {
+    if s.keys.draft_scope != request_scope(s) || s.keys.draft_scope.is_none()
+        || !can_keep_request(s, &at.0, request, turn) {
         return;
     }
     let Some(draft) = s.keys.drafts.get(at).filter(|edit| !edit.text.trim().is_empty()) else { return };
@@ -235,6 +269,7 @@ fn keep_request(s: &mut State, at: &(String, String), request: &KeyRequest, turn
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let (teammate, requests) = asked(s)?;
     let turn = current_turn(s)?;
+    let scope = request_scope(s);
     let l = Look::of(p);
     let name = teammate.name.clone();
     let ink = l.c("text-muted");
@@ -264,7 +299,10 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         }
         let at = (teammate.id.clone(), request.name.clone());
         let empty = TextEdit::default().secure();
-        let draft = s.keys.drafts.get(&at).unwrap_or(&empty);
+        let draft = if scope.is_some() && s.keys.draft_scope == scope {
+            s.keys.drafts.get(&at).unwrap_or(&empty)
+        } else { &empty };
+        let edit_scope = scope.clone();
         let filled = !draft.text.trim().is_empty();
         let disabled = busy(s);
         let (pick_at, clear_at, enter_at, keep_at) = (at.clone(), at.clone(), at.clone(), at.clone());
@@ -274,7 +312,16 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .child(entry(&l, format!("key-card-entry-{}", request.name))
                 .child(input(&l, draft, format!("key-card-value-{}", request.name), format!("The key {} for {name}", request.name), "Paste the key", disabled)
                     .secure()
-                    .on_edit(move |s: &mut State| s.keys.drafts.entry(pick_at.clone()).or_insert_with(|| TextEdit::default().secure()))
+                    .on_edit(move |s: &mut State| {
+                        // An input queued for the departing request must not
+                        // write into the card which replaced it.
+                        if edit_scope.is_none() || request_scope(s) != edit_scope {
+                            s.keys.discarded_edit = TextEdit::default().secure();
+                            return &mut s.keys.discarded_edit;
+                        }
+                        sync_request_drafts(s);
+                        s.keys.drafts.entry(pick_at.clone()).or_insert_with(|| TextEdit::default().secure())
+                    })
                     .on_input_change(move |s: &mut State, _| clear_problem(s, &clear_at.0, &Receipt::Request(clear_at.1.clone())))
                     .on_submit(move |s: &mut State, _| keep_request(s, &enter_at, &enter_request, &enter_turn)))
                 .child(controls::button(&l, &format!("Keep for {name}"), Tone::Neutral, !filled || disabled)
@@ -686,6 +733,35 @@ mod tests {
         assert_eq!(failure.role, "alert");
         assert_eq!(failure.text_color, Some(Look::new(false).c("red-text")));
         assert!(rt.state.keys.names[MIRA].is_empty());
+    }
+
+    #[test]
+    fn job253_an_unsubmitted_secret_does_not_arm_keep_in_another_request() {
+        let (_fixture, s, attempts, _done) = fixture(false);
+        let mut rt = window(s, 680.0, true, FontSmoothing::Off, conversation_view);
+        paste(&mut rt, "key-card-value-STRIPE_KEY", SAMPLE);
+        assert_eq!(attempts.load(Ordering::Relaxed), 0);
+        // A different conversation with no key request unmounts the entire card.
+        rt.update(|s, _| {
+            let c = s.conversations.get_mut(MIRA).unwrap();
+            c.conversation_id = Some("second-conversation".into());
+            c.turns = vec![("You".into(), "A second job".into()), ("Mira".into(), "Ready".into())];
+            poll(s);
+        });
+        rt.frame(0.016);
+        assert!(rt.find("key-card-value-STRIPE_KEY").is_none());
+        rt.update(|s, _| {
+            let c = s.conversations.get_mut(MIRA).unwrap();
+            c.turns.push(("You".into(), "Continue the second job".into()));
+            c.turns.push(("Mira".into(), REQUESTS.into()));
+            poll(s);
+        });
+        rt.frame(0.016);
+        // A click on an empty new request must not hand the other conversation's
+        // unsaved secret to the key store.
+        press(&mut rt, "key-card-keep-STRIPE_KEY");
+        assert!(rt.state.keys.pending.is_none(), "a new request submitted an older request's secret");
+        assert_eq!(attempts.load(Ordering::Relaxed), 0);
     }
 
     #[test]
