@@ -4,7 +4,7 @@
 use super::*;
 use crate::scout::scheduler::FakeScheduler;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 type Heard = Arc<Mutex<Vec<(PhoneAlert, Vec<PhoneAlert>)>>>;
 
@@ -12,6 +12,7 @@ struct Harness {
     alerts: Arc<PhoneAlerts>,
     heard: Heard,
     clock: Arc<FakeScheduler>,
+    wall_offset: Arc<AtomicI64>,
     away: Arc<AtomicBool>,
     quiet: Arc<AtomicBool>,
     night: Arc<AtomicBool>,
@@ -34,6 +35,7 @@ fn start() -> i64 {
 
 fn harness_with(card_open: bool, night: bool) -> Harness {
     let clock = FakeScheduler::new(start());
+    let wall_offset = Arc::new(AtomicI64::new(0));
     let heard: Heard = Arc::new(Mutex::new(Vec::new()));
     let away = Arc::new(AtomicBool::new(true));
     let quiet = Arc::new(AtomicBool::new(false));
@@ -64,11 +66,12 @@ fn harness_with(card_open: bool, night: bool) -> Harness {
         }),
         now_ms: {
             let clock = clock.clone();
-            Arc::new(move || clock.now_ms())
+            let wall_offset = wall_offset.clone();
+            Arc::new(move || clock.now_ms().saturating_add(wall_offset.load(Ordering::SeqCst)))
         },
         scheduler: clock.clone(),
     });
-    Harness { alerts, heard, clock, away, quiet, night: at_night, open }
+    Harness { alerts, heard, clock, wall_offset, away, quiet, night: at_night, open }
 }
 
 fn harness() -> Harness {
@@ -224,4 +227,19 @@ fn names_a_scout_card_by_the_watch_it_came_from_never_by_its_words() {
     assert_eq!(scout_alert_body("check:npm test"), "The folder’s check fails.");
     assert_eq!(scout_alert_body("comment:owner/repo:991"), "Someone asked Locust on GitHub.");
     assert_eq!(scout_alert_body("brief:2026-10-23"), "Scout found something for you.");
+}
+
+#[test]
+fn job257_f510_wall_clock_rollback_does_not_delay_the_next_buzz() {
+    let h = harness();
+    h.alerts.approval(Some("Fixture"), AskKind::Approval, None);
+    assert_eq!(h.sent().len(), 1);
+    h.tick(10_000);
+    h.wall_offset.store(-3_600_000, Ordering::SeqCst);
+    h.alerts.approval(Some("Fixture"), AskKind::Question, None);
+    assert_eq!(h.sent().len(), 1);
+    h.tick(MERGE_MS - 10_001);
+    assert_eq!(h.sent().len(), 1);
+    h.tick(1);
+    assert_eq!(h.sent().len(), 2, "the ordinary merge interval is monotonic");
 }

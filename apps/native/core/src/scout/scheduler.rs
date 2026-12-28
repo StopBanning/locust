@@ -8,6 +8,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub trait ScoutScheduler: Send + Sync {
+    /// Elapsed scheduler time, independent of the civil clock used for
+    /// dates and quiet hours. Only intervals are measured on this clock.
+    fn monotonic_ms(&self) -> u64 {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
     fn schedule(&self, interval_ms: u64, task: Box<dyn FnMut() + Send + 'static>) -> u64;
     fn clear(&self, handle: u64);
     fn later(&self, delay_ms: u64, task: Box<dyn FnOnce() + Send + 'static>) -> u64;
@@ -318,6 +324,8 @@ impl FakeScheduler {
 }
 
 impl ScoutScheduler for FakeScheduler {
+    fn monotonic_ms(&self) -> u64 { self.now_ms().max(0) as u64 }
+
     fn schedule(&self, interval_ms: u64, task: Box<dyn FnMut() + Send + 'static>) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let every = (interval_ms as i64).max(1);
