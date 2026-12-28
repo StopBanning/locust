@@ -34,6 +34,9 @@ pub(super) struct Editing {
     /// None until the job has read the records (or when they could not be read): files stay as they are.
     pub offer: Option<Offer>,
     pub put_back: bool,
+    /// The box the edit took over, and the words and files being written there: put back when the edit ends.
+    pub key: Option<String>,
+    pub kept: (String, Vec<String>),
 }
 
 /// The conversation this window started again, and what putting back came to for the turn that began it.
@@ -80,6 +83,7 @@ pub(super) fn start(s: &mut State, turn: String, words: String) {
     if turn_running(s) || s.sending.is_pending() {
         return;
     }
+    let key = conversation_draft_key(s);
     let Some(pane) = s.ledger.as_ref() else { return };
     let metas = &pane.snapshot.turn_metas;
     let Some(at) = metas.iter().position(|m| m.mission_id == turn) else { return };
@@ -93,6 +97,9 @@ pub(super) fn start(s: &mut State, turn: String, words: String) {
         turn: turn.clone(),
         offer: None,
         put_back: false,
+        key,
+        // A second pencil press keeps what the first one set aside, not the first edit's own words.
+        kept: s.edit.editing.take().map_or_else(|| (s.draft.text.clone(), s.attached.clone()), |open| open.kept),
     };
     let (folder, set_aside, store) = (editing.folder.clone(), editing.set_aside.clone(), native::store());
     s.edit.editing = Some(editing);
@@ -104,14 +111,45 @@ pub(super) fn start(s: &mut State, turn: String, words: String) {
             (turn, offer)
         });
     }
+    s.attached.clear();
+    s.recall_at = -1;
     s.draft.replace_text(words);
 }
 
-/// Cancel: the edit is let go and the box is emptied.
+/// Cancel: the edit is let go and the box is as it was before the pencil.
 pub(super) fn cancel(s: &mut State) {
-    s.edit.editing = None;
+    let (words, files) = s.edit.editing.take().map(|open| open.kept).unwrap_or_default();
     s.edit.offer_job.cancel();
-    s.draft.replace_text(String::new());
+    s.recall_at = -1;
+    s.draft.replace_text(words);
+    s.attached = files;
+}
+
+/// The edit ends without Cancel: what it set aside goes back before whatever its box holds now.
+fn put_aside_back(s: &mut State, open: Editing, why: Option<&str>) {
+    let (words, files) = open.kept;
+    match open.key {
+        Some(key) if s.drafts.current().as_deref() != Some(key.as_str()) => s.drafts.return_to(&key, &words, &files, why),
+        _ => {
+            if !words.is_empty() {
+                let together = composer::Drafts::restored_text(&words, &s.draft.text);
+                s.draft.replace_text(together);
+            }
+            composer::drafts::add_unique_files(&mut s.attached, files);
+            if let Some(why) = why { s.draft_return_note = Some(why.to_owned()); }
+        }
+    }
+}
+
+const LET_GO: &str = "You left while editing an earlier message, so the edit was let go. These words will go as a new message.";
+
+/// The conversation the edit was in is no longer on screen: the edit is let go, and its box says so.
+pub(super) fn let_go(s: &mut State) {
+    let Some(open) = s.edit.editing.take() else { return };
+    s.edit.offer_job.cancel();
+    // Already sent, its words are not in the box: only what was set aside goes back.
+    let why = (!std::mem::take(&mut s.edit.sending)).then_some(LET_GO);
+    put_aside_back(s, open, why);
 }
 
 /// What a send should do for the edit open on this conversation: the engine's `Rewind`, and the files to put back first
@@ -156,7 +194,9 @@ pub(super) fn note_of(answer: &serde_json::Value) -> PutBackNote {
 /// is let go, and its words stay in the box.
 pub(super) fn sent(s: &mut State, started: &str) {
     let edited = std::mem::take(&mut s.edit.sending);
-    if s.edit.editing.take().is_none() || !edited {
+    let Some(open) = s.edit.editing.take() else { return };
+    put_aside_back(s, open, None);
+    if !edited {
         return;
     }
     let put_back = crate::invariants::lock(&s.edit.receipt).take();
@@ -174,8 +214,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     // Another conversation opened: the edit was of that one, and is let go.
     let here = s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone());
     if s.edit.editing.as_ref().is_some_and(|e| here.as_deref() != Some(e.conversation.as_str())) {
-        s.edit.editing = None;
-        s.edit.offer_job.cancel();
+        let_go(s);
         changed = true;
     }
     if refresh_versions(s) {

@@ -1062,11 +1062,11 @@ fn job240_real_running_prefix_respects_the_shared_cold_gates(){
         ("earlier edit",|s|{
             let pane=s.ledger.as_ref().unwrap();
             s.edit.editing=Some(crate::edit_message::Editing{conversation:pane.conversation.conversation_id.clone().unwrap(),
-                tip:pane.snapshot.tip.clone(),turn:"fixture-turn-0".into(),before:None,set_aside:Vec::new(),folder:None,offer:None,put_back:false});
+                tip:pane.snapshot.tip.clone(),turn:"fixture-turn-0".into(),before:None,set_aside:Vec::new(),folder:None,offer:None,put_back:false,key:None,kept:Default::default()});
         }),
         ("own command ask",|s|s.own_commands.ask=Some(crate::own_commands_ui::Ask{
             name:"synthetic-command".into(),source:locust_core::own_commands::Source::Project,args:String::new(),
-            lines:vec!["echo fixture".into()],target:None,context:None})),
+            lines:vec!["echo fixture".into()],target:None,at_press:String::new(),context:None})),
         ("cloud enabled",|s|s.cloud_computer.switch=true),
         ("historical cloud meta",|s|s.ledger.as_mut().unwrap().snapshot.turn_metas[0].cloud_computer=true),
         ("draft unfocused",|s|s.draft.focused=false),

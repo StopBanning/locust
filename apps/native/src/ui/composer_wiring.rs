@@ -133,6 +133,8 @@ pub(super) fn sync_draft_key(s: &mut State) {
 
 pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
+        // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
+        s.recall_at = -1;
         s.draft.replace_text(arrival.words);
         s.attached = arrival.files;
         s.draft_return_note = arrival.why;
@@ -161,9 +163,17 @@ pub(super) fn resolve_draft_key(s: &State, target: &composer::DraftTarget) -> St
     s.drafts.resolved(target)
 }
 
+/// `text` for the box it was asked for from, with whatever the person typed there since the press kept below it.
+pub(super) fn with_words_typed_since(s: &State, target: &composer::DraftTarget, at_press: &str, text: String) -> String {
+    if fill_destination(s) != resolve_draft_key(s, target) || s.draft.text == at_press { return text; }
+    let since = s.draft.text.strip_prefix(at_press).unwrap_or(&s.draft.text).trim();
+    if since.is_empty() { text } else { format!("{}\n\n{since}", text.trim_end()) }
+}
+
 pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: String, files: Vec<String>) -> bool {
     let key = resolve_draft_key(s, target);
     if fill_destination(s) == key {
+        s.recall_at = -1;
         s.draft.replace_text(text);
         s.attached = files;
         // Composer.tsx:1359–1363: a handBack received for the box
@@ -540,6 +550,7 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
 /// Edit puts a queued message in the box, before the words and files already there.
 pub(super) fn give_back_queued(s: &mut State, words: &str, mut files: Vec<String>) {
     let together = composer::Drafts::restored_text(words, &s.draft.text);
+    s.recall_at = -1;
     s.draft.replace_text(together);
     composer::drafts::add_unique_files(&mut files, std::mem::take(&mut s.attached));
     s.attached = files;

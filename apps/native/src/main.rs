@@ -1933,7 +1933,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         detach(s);
         s.ledger = None;
         s.ledger_history = None;
-        s.edit.editing = None;
+        edit_message::let_go(s);
         s.picks.remove(&teammate_id);
         s.conversations.insert(teammate_id.clone(), Conversation::default());
         s.composer_mode = picked_mode.clone();
@@ -4118,6 +4118,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                 Err(error) => {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
+                    s.edit.sending = false;
                     if let Some(origin) = &origin { send_away::queue_refused(s, origin, send_away::unconfirmed(&error)); }
                     s.scout.in_flight_comment_card = None;
                     let stop_pressed = s.stop_when_named.take().is_some();
