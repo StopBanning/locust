@@ -127,6 +127,45 @@ fn a_window_reads_which_running_turns_take_a_message_at_their_next_step() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What teammates' messages to each other came to is kept in the engine's memory: a window in another process has it
+/// with its other reads, for its own conversation only.
+#[test]
+fn a_window_reads_what_came_of_teammates_messages_to_each_other() {
+    use crate::native::{RelayLiveAll, RelayLiveState, RelayNotice, RelayStarting};
+    struct Relays(Arc<Named>);
+    impl EngineApi for Relays {
+        fn send(&self, job: Send, origin: Origin) -> Result<Started, String> { self.0.send(job, origin) }
+        fn stop(&self, c: &str) -> Result<String, String> { self.0.stop(c) }
+        fn owns(&self, c: &str) -> bool { self.0.owns(c) }
+        fn relay_live_all(&self) -> RelayLiveAll { told() }
+        fn running(&self) -> Vec<String> { self.0.running() }
+        fn waiting(&self) -> Vec<Request> { Vec::new() }
+        fn decide(&self, a: &str, d: Decision, r: Option<String>) -> Result<(), String> { self.0.decide(a, d, r) }
+        fn answer(&self, a: &str, x: Vec<(String, Vec<String>)>) -> Result<(), String> { self.0.answer(a, x) }
+        fn save_rule_and_decide(&self, c: &Request, e: RuleEffect) -> Result<(), String> { self.0.save_rule_and_decide(c, e) }
+        fn carry(&self, m: &str, r: &str, x: Option<&str>) -> Result<(String, Option<String>, String), String> { self.0.carry(m, r, x) }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> { Vec::new() }
+    }
+    fn told() -> RelayLiveAll {
+        RelayLiveAll {
+            notices: vec![RelayNotice { mission_id: "mission_a".into(), message: "Nobody replied.".into(), level: "info".into() }],
+            starting: vec![RelayStarting { teammate_id: "tm_b".into(), name: "Wren".into(), answering: "mission_a".into(), hop: 1 }],
+        }
+    }
+    let dir = dir();
+    let server = Server::start_with(&dir, Arc::new(Relays(Named::new("mission_a")))).unwrap();
+    let window = Client::new(server.socket().to_path_buf());
+    assert_eq!(window.running(), vec!["mission_a".to_string()], "its reads have come");
+    let RelayLiveAll { notices, starting } = told();
+    assert_eq!(window.relay_live_state(&["mission_a".into()]), RelayLiveState { notices, starting: starting.into_iter().next() });
+    assert_eq!(window.relay_live_state(&["mission_b".into()]), RelayLiveState::default());
+    assert_eq!(accepted(&server), 1, "nothing more was asked for it");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Until `done`, or two seconds.
 fn soon(what: &str, mut done: impl FnMut() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(2);

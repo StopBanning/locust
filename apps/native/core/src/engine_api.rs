@@ -36,6 +36,8 @@ pub struct PresentationReads {
     pub end_attention: Option<(Vec<String>, Vec<String>)>,
     /// Absent on older engines, not an answer of no failed writes.
     pub ledger_failures: Option<std::collections::BTreeMap<String, String>>,
+    /// What teammates' messages to each other came to, and a teammate starting because of one.
+    pub relay_live: native::RelayLiveAll,
     pub(crate) fingerprint: u64,
 }
 
@@ -66,6 +68,7 @@ impl PresentationReads {
             && self.mid_turn == other.mid_turn && self.checks == other.checks
             && self.chat_changes == other.chat_changes && self.cloud_revision == other.cloud_revision && self.start_labels == other.start_labels
             && self.end_attention == other.end_attention && self.ledger_failures == other.ledger_failures
+            && self.relay_live == other.relay_live
             && self.waiting.len() == other.waiting.len()
             && self.waiting.iter().zip(&other.waiting).all(|(a,b)|
                 a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
@@ -89,6 +92,7 @@ impl PresentationReads {
             start_labels: engine.start_labels(),
             end_attention: Some(engine.end_attention_state()),
             ledger_failures: engine.ledger_failures(),
+            relay_live: engine.relay_live_all(),
             fingerprint: 0,
         })
     }
@@ -289,6 +293,8 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = mission_ids;
         native::RelayLiveState::default()
     }
+    /// The same for every conversation at once: what an engine in another process sends its windows.
+    fn relay_live_all(&self) -> native::RelayLiveAll { native::RelayLiveAll::default() }
     /// Memory updates from finished turns, handed over to the window once.
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { Vec::new() }
     /// The carry-on decision for a turn that has left the running list.
@@ -477,6 +483,7 @@ impl EngineApi for InProcess {
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         native::relay_live_state(mission_ids)
     }
+    fn relay_live_all(&self) -> native::RelayLiveAll { native::relay_live_all() }
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
     fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }

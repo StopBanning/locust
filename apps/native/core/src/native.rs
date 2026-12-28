@@ -3069,14 +3069,14 @@ pub struct Origin {
     pub rewind: Option<Rewind>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RelayNotice {
     pub mission_id: String,
     pub message: String,
     pub level: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RelayStarting {
     pub teammate_id: String,
     pub name: String,
@@ -3088,6 +3088,30 @@ pub struct RelayStarting {
 pub struct RelayLiveState {
     pub notices: Vec<RelayNotice>,
     pub starting: Option<RelayStarting>,
+}
+
+/// Everything `RelayLiveState` is picked from, for a window whose engine is another process: it carries the lot with its
+/// other reads, and picks what is on screen itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct RelayLiveAll {
+    pub notices: Vec<RelayNotice>,
+    pub starting: Vec<RelayStarting>,
+}
+
+impl RelayLiveAll {
+    /// What of it belongs to these conversations' turns.
+    pub fn of(&self, mission_ids: &[String]) -> RelayLiveState {
+        RelayLiveState {
+            notices: self.notices.iter().filter(|n| mission_ids.contains(&n.mission_id)).cloned().collect(),
+            starting: self.starting.iter().rev().find(|s| mission_ids.contains(&s.answering)).cloned(),
+        }
+    }
+}
+
+pub fn relay_live_all() -> RelayLiveAll {
+    let notices = crate::invariants::lock(&RELAY_NOTICES).clone();
+    let starting = crate::invariants::lock(&RELAY_STARTING).clone();
+    RelayLiveAll { notices, starting }
 }
 
 static ACTIVE_TEAMMATES: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec::new());
@@ -3207,17 +3231,7 @@ pub fn relay_debug() -> String {
 }
 
 pub fn relay_live_state(mission_ids: &[String]) -> RelayLiveState {
-    let notices = crate::invariants::lock(&RELAY_NOTICES)
-        .iter()
-        .filter(|n| mission_ids.iter().any(|m| m == &n.mission_id))
-        .cloned()
-        .collect();
-    let starting = crate::invariants::lock(&RELAY_STARTING)
-        .iter()
-        .rev()
-        .find(|s| mission_ids.iter().any(|m| m == &s.answering))
-        .cloned();
-    RelayLiveState { notices, starting }
+    relay_live_all().of(mission_ids)
 }
 
 fn relay() -> Arc<crate::relay::Relay<NativeRelayHost>> {

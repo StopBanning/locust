@@ -714,6 +714,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             if let Some(live) = live_mission_ids {
                 reads["live_mission_ids"] = json!(live);
             }
+            reads["relay_live"] = json!(engine.relay_live_all());
             if let Some(failures) = engine.ledger_failures() {
                 reads["ledger_failures"] = json!(failures);
             }
@@ -1079,6 +1080,7 @@ impl Clone for Reads {
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             ledger_failures: self.ledger_failures.clone(),
+            relay_live: self.relay_live.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
             start_labels: self.start_labels.clone(),
         }
@@ -1177,6 +1179,9 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let ledger_failures: Option<std::collections::BTreeMap<String, String>> = v.get("ledger_failures")
         .and_then(|field| serde_json::from_value(field.clone()).ok());
     ledger_failures.hash(&mut fingerprint);
+    // An older engine sends none of it.
+    let relay_live: crate::native::RelayLiveAll = serde_json::from_value(v["relay_live"].clone()).unwrap_or_default();
+    relay_live.hash(&mut fingerprint);
     // An older owner's running list included its stop aliases, not exact
     // named missions. Missing or malformed is unknown, not an empty list.
     let live_mission_ids: Option<Vec<String>> = v.get("live_mission_ids").and_then(Value::as_array)
@@ -1192,7 +1197,7 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
             card_from(wire).ok()
         }).collect(),
-        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels, ledger_failures,
+        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels, ledger_failures, relay_live,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
@@ -1689,6 +1694,10 @@ impl EngineApi for Client {
         // The live headline is drawn from the reader's existing answer;
         // painting or clicking a starting row must never open a socket.
         crate::invariants::lock(&self.inner.reads).as_ref()?.start_labels.get(id).cloned()
+    }
+    fn relay_live_state(&self, mission_ids: &[String]) -> crate::native::RelayLiveState {
+        // The reader's last answer: this is asked while the window is drawn, so it never opens a socket.
+        crate::invariants::lock(&self.inner.reads).as_ref().map(|r| r.relay_live.of(mission_ids)).unwrap_or_default()
     }
     fn acp_capabilities(&self) -> serde_json::Map<String, Value> {
         crate::invariants::lock(&self.inner.reads).as_ref()
