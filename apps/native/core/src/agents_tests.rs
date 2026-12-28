@@ -340,6 +340,24 @@ fn opencode_at(version: &str) -> Found {
     discover_one("opencode", &seams).unwrap()
 }
 
+#[test]
+fn an_agent_whose_help_lacks_a_flag_locust_needs_is_too_old_and_not_silent() {
+    let shown = |help: Answer| {
+        let find = |c: &str| (c == "codex").then(|| std::path::PathBuf::from("/usr/local/bin/codex"));
+        let run = |_: &std::path::Path, args: &[&str]| -> Option<Answer> {
+            Some(if args.last() == Some(&"--help") { help.clone() } else { ok("codex-cli 0.153.0") })
+        };
+        let exists = |_: &std::path::Path| true;
+        let seams = Seams { find: &find, run: &run, exists: &exists, home: Some("/home/someone".into()), xdg_config_home: None, recall: None };
+        discover_one("codex", &seams).unwrap()
+    };
+    let old = shown(ok("Usage: codex exec [PROMPT]"));
+    assert_eq!((probe_word(old.status), old.ready), ("unsupported", false), "{old:?}");
+    assert_eq!(old.unsupported_note.as_deref(), Some("This version of Codex CLI is too old for Locust. Update it, then check again."));
+    // Help that said nothing tells nothing of its age.
+    assert_eq!(probe_word(shown(ok("")).status), "probe-failed");
+}
+
 // case: reaches the window as unsupported, with why and what to do
 #[test]
 fn an_opencode_locust_does_not_run_yet_reaches_the_window_as_unsupported_with_why_and_what_to_do() {

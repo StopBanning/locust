@@ -741,7 +741,13 @@ pub fn discover_one(id: &str, seams: &Seams) -> Option<Found> {
         Vec::new()
     };
     let missing = d.required.iter().any(|f| !features.contains(f));
-    let refused = version.as_ref().and_then(d.unsupported);
+    // Help that did answer, and names no flag a run needs, is an older program's: asking it again changes nothing.
+    let refused = version.as_ref().and_then(d.unsupported).or_else(|| {
+        let answered = succeeded(&capability_answer)
+            && capability_answer.as_ref().is_some_and(|help| !help.text().trim().is_empty());
+        (missing && answered)
+            .then(|| format!("This version of {} is too old for Locust. Update it, then check again.", d.name))
+    });
 
     #[derive(PartialEq)]
     enum Readiness {
