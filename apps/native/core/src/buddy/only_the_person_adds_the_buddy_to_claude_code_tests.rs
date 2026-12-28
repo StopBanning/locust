@@ -58,7 +58,7 @@ fn lines_that_post_to_a_port_are_offered_an_update_and_none_is_left_after_it() {
     let header = Path::new("/tmp/h");
     let mut old = persons_own();
     for event in &EVENTS[..FIRST_EVENTS] {
-        old["hooks"][event] = match event {
+        old["hooks"][event] = match *event {
             "PermissionRequest" => json!([{"hooks": [port_handler(true, 47_615, header)]}]),
             "PreToolUse" => json!([{"hooks": [port_handler(false, 47_615, header)]}, {"matcher": "AskUserQuestion", "hooks": [port_handler(true, 47_615, header)]}]),
             _ => json!([{"hooks": [port_handler(false, 47_615, header)]}]),
