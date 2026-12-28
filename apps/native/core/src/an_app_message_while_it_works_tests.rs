@@ -110,13 +110,15 @@ impl Locust for Fake {
             return Err(why.clone());
         }
         let mut started = self.started.lock().unwrap();
+        let message_id = request.message_id.clone();
         started.push(request);
         let id = format!("mission_next_{}", started.len());
         drop(started);
-        self.turns
-            .lock()
-            .unwrap()
-            .insert(id.clone(), turn(&id, vec![]));
+        let mut new = turn(&id, vec![]);
+        if let Some(message_id) = message_id {
+            new.started_by["messageId"] = json!(message_id);
+        }
+        self.turns.lock().unwrap().insert(id.clone(), new);
         *self.newest.lock().unwrap() = id.clone();
         self.live.lock().unwrap().insert(id.clone());
         if let Some(hook) = hook { hook(Some(&id)); }
@@ -145,8 +147,10 @@ impl Locust for Fake {
     fn cancel(&self, _: &str) -> bool {
         false
     }
+    /// The one conversation, under its newest turn's id.
     fn conversations(&self) -> Vec<Turn> {
-        vec![]
+        let newest = self.newest.lock().unwrap().clone();
+        self.read(&newest).into_iter().collect()
     }
     fn check_folder(&self, path: &str) -> Result<PathBuf, String> {
         Ok(PathBuf::from(path))
@@ -319,6 +323,56 @@ fn queues_once_and_sends_once_after_the_turn_completes() {
     assert!(tools.locust.queue.list().unwrap().is_empty());
     tools.drain("mission_a");
     assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}
+
+/// The app lost the first answer and asks again, as it is told to: the message has meanwhile started a turn.
+#[test]
+fn a_message_that_already_started_a_turn_is_not_sent_again() {
+    let send = |tools: &Tools<Fake>| {
+        tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "Then the docs.", "message_id": "m2"}))
+    };
+    // Queued behind a turn, then started when that turn ended.
+    let queued = Tools::new(Fake::new("retry-queued", vec![]));
+    assert_eq!(status(&send(&queued))["status"], "queued");
+    end(&queued, "mission_a", completed("mission_a"));
+    // Sent when nothing was running.
+    let idle = Tools::new(Fake::new("retry-idle", vec![]));
+    end(&idle, "mission_a", completed("mission_a"));
+    assert!(!send(&idle).is_error);
+    for tools in [queued, idle] {
+        // Again while that turn works, and again once it is done.
+        assert_eq!(status(&send(&tools))["status"], "started");
+        end(&tools, "mission_next_1", completed("mission_next_1"));
+        assert_eq!(status(&send(&tools))["status"], "started");
+        assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+        assert!(tools.locust.steered.lock().unwrap().iter().all(|(mission, _, _)| mission == "mission_a"));
+        assert!(tools.locust.queue.list().unwrap().is_empty());
+        // Another message is another message.
+        let other = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "And the tests.", "message_id": "m3"}));
+        assert!(!other.is_error, "{}", other.text);
+        assert_eq!(tools.locust.started.lock().unwrap().len(), 2);
+    }
+}
+
+/// A short id stops matching once the conversation has a new turn: what waits under it must not be left behind.
+#[test]
+fn messages_queued_under_a_short_id_all_go() {
+    let full = "mission_0123abcd-1111-2222-3333-444455556666";
+    let tools = Tools::new(Fake::new("short", vec![]));
+    tools.locust.turns.lock().unwrap().insert(full.into(), turn(full, vec![]));
+    *tools.locust.newest.lock().unwrap() = full.into();
+    *tools.locust.live.lock().unwrap() = HashSet::from([full.to_owned()]);
+    for text in ["One.", "Two."] {
+        let reply = tools.call("send_message", &json!({"conversation_id": "0123abcd", "message": text}));
+        assert_eq!(status(&reply)["status"], "queued", "{}", reply.text);
+        assert_eq!(status(&reply)["conversation_id"], full);
+        assert!(reply.text.contains(full), "{}", reply.text);
+    }
+    end(&tools, full, completed(full));
+    end(&tools, "mission_next_1", completed("mission_next_1"));
+    let sent: Vec<String> = tools.locust.started.lock().unwrap().iter().map(|r| r.prompt.clone()).collect();
+    assert_eq!(sent, ["One.", "Two."]);
+    assert!(tools.locust.queue.list().unwrap().is_empty());
 }
 
 // case: sends queued messages one turn at a time, the second behind the turn the first started

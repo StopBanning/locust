@@ -96,7 +96,7 @@ pub fn store_path_of(store: &crate::store::Store) -> PathBuf {
 }
 
 pub(crate) fn git_here(args: &[&str], cwd: &Path) -> Result<Ran, String> {
-    let out = std::process::Command::new("git")
+    let out = without_window(&mut Command::new("git"))
         // Never the program a folder's own settings name for git to run at each look.
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
@@ -132,11 +132,20 @@ pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static
     service
 }
 
+/// Windows opens a console window for each program started from an app that has none, unless it is told not to.
+fn without_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, crate::runtime::process::WINDOWS_NO_WINDOW);
+    command
+}
+
 fn run_codex(path: &Path, args: &[&str], cwd: &Path) -> Result<Ran, String> {
     crate::cloud_tasks::run_leaving_no_log(args, cwd, |args, cwd| {
-        let mut command = std::process::Command::new(path);
-        command.args(args).current_dir(cwd);
-        let out = command.output().map_err(|err| err.to_string())?;
+        let out = without_window(&mut Command::new(path))
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .map_err(|err| err.to_string())?;
         Ok(Ran::new(
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout),
@@ -151,7 +160,7 @@ fn run_cloud_exec(
     cwd: &Path,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Ran, String> {
-    let mut child = Command::new(path)
+    let mut child = without_window(&mut Command::new(path))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -312,6 +321,27 @@ impl<'a> CloudTaskService<'a> {
         items.iter().filter_map(task_from_json).collect()
     }
 
+    /// The saved tasks, to be changed and written back: a file that is there and cannot be read is never taken for none.
+    fn read_to_change(&self) -> Result<Vec<CloudTask>, String> {
+        let text = match fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Array(items)) => Ok(items.iter().filter_map(task_from_json).collect()),
+            _ => Err("The saved cloud tasks could not be read.".into()),
+        }
+    }
+
+    /// One writer at a time, in this program and in any other Locust on this folder. The file is let go first.
+    fn writing(&self) -> Result<(crate::shared_write::Locked, std::sync::MutexGuard<'static, ()>), String> {
+        let here = TASK_FILE_WRITE.lock().unwrap_or_else(|err| err.into_inner());
+        let folder = self.file.parent().ok_or("The saved cloud tasks have no folder.")?;
+        let others = crate::shared_write::hold(folder, "cloud-tasks")?;
+        Ok((others, here))
+    }
+
     fn write(&self, tasks: &[CloudTask]) -> Result<(), String> {
         let start = tasks.len().saturating_sub(KEEP);
         let kept: Vec<Value> = tasks[start..].iter().map(task_to_json).collect();
@@ -319,14 +349,14 @@ impl<'a> CloudTaskService<'a> {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let body = serde_json::to_string(&kept).map_err(|e| e.to_string())?;
-        let staged = self.file.with_extension("json.tmp");
+        let staged = self.file.with_extension(format!("json.{}.tmp", std::process::id()));
         fs::write(&staged, body).map_err(|err| err.to_string())?;
         fs::rename(&staged, &self.file).map_err(|err| err.to_string())
     }
 
     fn replace(&self, task: &CloudTask) -> Result<(), String> {
-        let _guard = TASK_FILE_WRITE.lock().unwrap_or_else(|err| err.into_inner());
-        let mut tasks = self.read();
+        let _guard = self.writing()?;
+        let mut tasks = self.read_to_change()?;
         for entry in &mut tasks {
             if entry.task_id == task.task_id {
                 *entry = task.clone();
@@ -336,8 +366,8 @@ impl<'a> CloudTaskService<'a> {
     }
 
     fn save(&self, task: &CloudTask) -> Result<(), String> {
-        let _guard = TASK_FILE_WRITE.lock().unwrap_or_else(|err| err.into_inner());
-        let mut tasks = self.read();
+        let _guard = self.writing()?;
+        let mut tasks = self.read_to_change()?;
         if let Some(entry) = tasks.iter_mut().find(|entry| entry.task_id == task.task_id) {
             *entry = task.clone();
         } else {
@@ -382,7 +412,7 @@ impl<'a> CloudTaskService<'a> {
         let Some(task)=self.desk_task(folder,id)? else{return Ok(None);};
         let next=self.refresh_task(&task);
         if next!=task {
-            let _guard=TASK_FILE_WRITE.lock().unwrap_or_else(|e|e.into_inner());
+            let _guard=self.writing()?;
             let mut rows=self.desk_rows()?;
             let Some(row)=rows.iter_mut().find(|t|**t==task) else{return Err("That cloud task changed while it was being read.".into());};
             *row=next.clone();
@@ -680,6 +710,13 @@ impl<'a> CloudTaskService<'a> {
         }
     }
 
+    /// The folder's uncommitted changes, whole, to tell whether a failed apply left something there.
+    fn folder_reading(&self, folder: &Path) -> Option<(String, String)> {
+        let status = (self.git)(&["status", "--porcelain"], folder).ok().filter(|ran| ran.code == 0)?;
+        let diff = (self.git)(&["diff", "HEAD"], folder).ok().filter(|ran| ran.code == 0)?;
+        Some((status.stdout, diff.stdout))
+    }
+
     pub fn apply(&self, task_id: &str) -> CloudApplyResult {
         let Some(task) = self.find(task_id) else {
             return CloudApplyResult::Err {
@@ -699,6 +736,7 @@ impl<'a> CloudTaskService<'a> {
             };
             return CloudApplyResult::Err { message: message.into() };
         }
+        let before = self.folder_reading(Path::new(&task.folder));
         let ran = (self.codex)(&["cloud", "apply", task_id], Path::new(&task.folder))
             .unwrap_or_else(|err| Ran::new(1, "", err));
         if ran.code != 0 {
@@ -709,10 +747,13 @@ impl<'a> CloudTaskService<'a> {
                 .filter(|line| !line.is_empty() && !config_warn_re().is_match(line))
                 .last()
                 .unwrap_or("Codex did not say why");
+            let folder = if before.is_some() && before == self.folder_reading(Path::new(&task.folder)) {
+                "Nothing in the folder was changed by Locust."
+            } else {
+                "Part of it may be in the folder: look at the folder's changes before you try again."
+            };
             return CloudApplyResult::Err {
-                message: format!(
-                    "The change could not be applied here: {said}. Nothing in the folder was changed by Locust."
-                ),
+                message: format!("The change could not be applied here: {said}. {folder}"),
             };
         }
         let mut status = task.status.clone();

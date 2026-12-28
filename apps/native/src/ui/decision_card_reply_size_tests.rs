@@ -56,6 +56,25 @@ fn is_what_the_card_and_the_bubble_are_set_in() {
     assert_eq!(heights("huge"), standard);
 }
 
+/// A question the turn spoke after is no card, so the reply still asks it.
+#[test]
+fn a_question_the_turn_went_on_after_is_still_read_in_the_reply() {
+    let said = |id: &str, text: &str| ledger::Item::Assistant { item_id: id.into(), text: text.into(), r#final: true };
+    let items = vec![ledger::Item::User("Which one?".into()), said("a", ASK), said("b", "I will wait.")];
+    let mut rt = rune::Runtime::new(
+        asked("standard"),
+        move |s, _| {
+            let p = Palette::new(true);
+            col().w(700.0).child(crate::messages::message_column(&items, "Locust", &p, s))
+        },
+        (800.0, 900.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let drawn = words(&rt);
+    assert!(drawn.contains("Which file is right?") && drawn.contains("I will wait."), "{drawn}");
+}
+
 fn settings_window(store: Option<locust_core::store::Store>) -> rune::Runtime<State> {
     let mut s = State::default();
     s.data = store;

@@ -272,6 +272,8 @@ names the preview it came from (a random name, not your folder's).
   authenticates the token before reading the request body. The local stdio
   bridge reads this profile's account-only connection file and forwards tool
   calls over HTTP; it never starts Locust or sends the token off the machine.
+  When a connection file is left from before, Locust asks that same port on
+  `127.0.0.1` once whether another Locust still has it, without the token.
   Turning the switch off closes the listener and revokes the token; enabling
   it again mints a new one. Teammate conversations started through it run in
   Ask mode (read only), use the agents' own accounts, apply Locust's monthly

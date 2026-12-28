@@ -551,7 +551,17 @@ impl Door {
             return false;
         }
         let Some(port) = url::Url::parse(&url).ok().and_then(|u| u.port()) else { return false };
-        TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_ok()
+        if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_err() {
+            return false;
+        }
+        // Another program may have that port by now. A door refuses a wrong key with 401; the file's own is never sent.
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(2)).build();
+        match agent.post(&url).set("authorization", &format!("Bearer {}", "0".repeat(64))).send_string("{}") {
+            Ok(_) => false,
+            Err(ureq::Error::Status(code, _)) => code == 401,
+            // No answer: perhaps a busy Locust, whose file is never taken.
+            Err(ureq::Error::Transport(_)) => true,
+        }
     }
 
     fn start(&self) -> Result<(), String> {
@@ -940,7 +950,7 @@ impl Engine {
     }
 }
 
-/// The routes of turns the door started, newest last (index.ts `routeOfTurn`): a turn's effort is held nowhere else.
+/// The routes of turns the door started, newest last (index.ts `routeOfTurn`).
 static ROUTE_OF_TURN: Mutex<VecDeque<(String, Route)>> = Mutex::new(VecDeque::new());
 
 /// index.ts `rememberRouteOfTurn`: at most 500, the oldest going first.
@@ -960,14 +970,20 @@ fn begun(mission_id: String, mode: String, route: Route) -> Begun {
     Begun { mission_id, mode, runtime, model }
 }
 
-/// index.ts `routeOfTurnOrRecord`, for a turn not held: its record's agent, model and account; a record keeps no effort.
+/// index.ts `routeOfTurnOrRecord`, for a turn not held: its record's agent, model, effort and account.
 fn recorded_route(turn: Turn) -> Option<Route> {
-    Some(Route { runtime: turn.runtime?, model: turn.model, effort: None, account: turn.account })
+    Some(Route { runtime: turn.runtime?, model: turn.model, effort: turn.effort, account: turn.account })
 }
 
-/// `routeOfTurnOrRecord`: the route held for the turn first (only it knows the effort), else what its record says.
+/// `routeOfTurnOrRecord`: the route held for the turn first, else what its record says.
 fn route_for(mission: &str, read: impl FnOnce() -> Option<Turn>) -> Option<Route> {
     held_route(mission).filter(|r| !r.runtime.is_empty()).or_else(|| read().and_then(recorded_route))
+}
+
+/// The turn a follow-up's start made: as the start named it, else the conversation's newest. It has started, so a record
+/// that cannot be read just then is no error: told one, an app sends its message again.
+fn newest_turn(conversation: String, turn: Option<String>, tip: impl FnOnce(&str) -> Result<String, String>) -> String {
+    turn.or_else(|| tip(&conversation).ok()).unwrap_or(conversation)
 }
 
 fn held_route(mission: &str) -> Option<Route> {
@@ -982,6 +998,9 @@ fn job_of(request: StartRequest, saved_effort: Option<String>) -> (crate::native
     let mut started_by = json!({"kind": "mcp"});
     if let Some(f) = &request.folder {
         started_by["folder"] = json!(f.to_string_lossy());
+    }
+    if let Some(id) = &request.message_id {
+        started_by["messageId"] = json!(id);
     }
     let route = Route {
         runtime: request.runtime.clone().or_else(|| request.teammate.runtime.clone()).unwrap_or_default(),
@@ -1051,7 +1070,7 @@ impl Locust for Engine {
         let started = crate::engine_api::api().send(job, origin)?;
         // The new turn's own id: for a follow-up, the conversation's newest turn now.
         let mission_id = match &follow_up {
-            Some(_) => crate::native::real_tip(&started.conversation_id)?,
+            Some(_) => newest_turn(started.conversation_id, started.turn, crate::native::real_tip),
             None => started.conversation_id,
         };
         if follow_up.is_none() {
@@ -1288,6 +1307,7 @@ impl crate::cli_sessions::CliHost for Editors {
                 model: None,
                 effort: None,
                 account: None,
+                message_id: None,
             },
         )?;
         let run_id = format!("run_{}", begun.mission_id);
@@ -1337,9 +1357,11 @@ impl crate::cli_sessions::CliHost for Editors {
     /// waits on the person.
     fn status(&self) -> Result<Value, String> {
         let team = Locust::teammates(&self.engine)?;
-        let listed = crate::native::list_recent(50, true).map(|l| l.summaries).unwrap_or_default();
+        let workspace = self.engine.listing_folder().map(|folder| crate::workspace_settings::workspace_id_for(&folder));
+        let listed = crate::native::list_recent(crate::native::MAX_LISTED_MISSIONS, true).map(|l| l.summaries).unwrap_or_default();
         let turns: Vec<Value> = listed
             .iter()
+            .filter(|s| workspace.is_some() && s.workspace_id == workspace)
             .take(50)
             .map(|s| {
                 let id = &s.mission_id;

@@ -95,3 +95,32 @@ fn quitting_never_deletes_or_replaces_a_door_file_another_live_door_owns() {
     third.load();
     assert_ne!(file_text(&file), written, "a dead door's token is never reused");
 }
+
+/// After a crash the file stays, and any program may have its port by the next start.
+#[test]
+fn a_program_that_is_not_locust_on_the_old_port_does_not_keep_the_door_shut() {
+    let dir = temp("old-port");
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in other.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            // The whole request first: closing with words unread can lose the answer.
+            let (mut asked, mut chunk) = (Vec::new(), [0u8; 1024]);
+            while !asked.ends_with(b"{}") {
+                match stream.read(&mut chunk) {
+                    Ok(n) if n > 0 => asked.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        }
+    });
+    let door = echo_door(&dir);
+    std::fs::write(door.connection_path(), json!({"url": format!("http://127.0.0.1:{port}/tools/call"), "token": "a".repeat(64)}).to_string()).unwrap();
+    let state = door.set_enabled(true);
+    assert!(state.settings.enabled, "{:?}", state.message);
+    door.dispose();
+}

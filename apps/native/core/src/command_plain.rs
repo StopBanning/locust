@@ -198,7 +198,8 @@ fn steps_of(command: &str, depth: u32) -> Option<Vec<Step>> {
         let found = pipeline(&texts, depth)?;
         if parts[i].after == "||" {
             for (at, step) in found.into_iter().enumerate() {
-                if at == 0 {
+                // `|| exit 1` has nothing to say, so there is no sentence to begin.
+                if at == 0 && !step.said.is_empty() {
                     steps.push(Step {
                         said: format!("If that fails, {}", lower_first(&step.said)),
                         looks: step.looks,
@@ -232,7 +233,24 @@ fn setting(text: &str) -> Option<Step> {
         .map(|c| Step::new(format!("Sets {} for the commands after it.", &c[1])))
 }
 
+/// One pipeline's steps, with the administrator warning whichever part of it asks for those rights.
 fn pipeline(texts: &[&str], depth: u32) -> Option<Vec<Step>> {
+    let mut steps = pipeline_said(texts, depth)?;
+    let sudo = crate::invariants::regex(r"(?i)^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:sudo|doas)\s");
+    if texts.iter().any(|text| sudo.is_match(text)) {
+        let one = steps.len() == 1;
+        if let Some(last) = steps.last_mut().filter(|last| !last.said.is_empty()) {
+            last.said += if one {
+                " It runs with administrator rights."
+            } else {
+                " This runs with administrator rights."
+            };
+        }
+    }
+    Some(steps)
+}
+
+fn pipeline_said(texts: &[&str], depth: u32) -> Option<Vec<Step>> {
     let sets = if texts.len() == 1 {
         leading_settings(&tokens(texts[0]))
     } else {
@@ -313,15 +331,7 @@ fn commands(texts: &[&str], words: &[Vec<String>], depth: u32) -> Option<Vec<Ste
         ) {
             return None;
         }
-        let step = step_of(&words[0])?;
-        if crate::invariants::regex(r"(?i)^\s*(sudo|doas)\s").is_match(texts[0]) {
-            return Some(vec![Step {
-                said: format!("{} It runs with administrator rights.", step.said),
-                looks: step.looks,
-                careful: step.careful,
-            }]);
-        }
-        return Some(vec![step]);
+        return Some(vec![step_of(&words[0])?]);
     }
     if texts.iter().any(|text| !inner_commands(text).is_empty()) {
         return None;
@@ -829,6 +839,19 @@ fn git(all: &[String]) -> Option<Step> {
 fn git_here(all: &[String]) -> Option<Step> {
     let sub = all.first()?.as_str();
     let args = &all[1..];
+    // Writes a file, or runs the program a setting or the option names. Git takes a long option cut short.
+    if matches!(sub, "diff" | "log" | "shortlog" | "reflog" | "show" | "grep")
+        && args.iter().take_while(|a| *a != "--").any(|a| {
+            (a.starts_with("--ou") && a != "--ours" && !a.starts_with("--output-indicator"))
+                || a == "--ext"
+                || a.starts_with("--ext-")
+                || (sub == "grep"
+                    && (a.starts_with("--op")
+                        || (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))))
+        })
+    {
+        return None;
+    }
     let plain = plain_of(
         args,
         "git",
@@ -1021,7 +1044,15 @@ fn git_here(all: &[String]) -> Option<Step> {
             )))
         }
         "switch" => {
-            if let Some(made) = value_of(args, &["-c", "-C", "--create"]) {
+            if let Some(answer) = moves_branch(
+                args,
+                &plain,
+                &["-c", "--create"],
+                &["-C", "--force-create"],
+            ) {
+                return answer;
+            }
+            if let Some(made) = value_of(args, &["-c", "--create"]) {
                 return Some(Step::new(format!(
                     "Makes a new branch, {made}, and switches to it."
                 )));
@@ -1054,6 +1085,18 @@ fn git_here(all: &[String]) -> Option<Step> {
                 };
                 return Some(Step::amber(format!(
                     "Throws away every change not committed, in every file Git tracks{move_to}. It cannot be undone."
+                )));
+            }
+            if !knows(
+                args,
+                &["--soft", "--mixed", "--keep", "--merge", "-q", "--quiet"],
+            ) {
+                return None;
+            }
+            if has(&["--keep", "--merge"]) {
+                let to = plain.first().map_or("the last commit", |p| p.as_str());
+                return Some(Step::amber(format!(
+                    "Moves this branch back to {to} and puts the files as they were there. Commits after it leave this branch."
                 )));
             }
             let files: Vec<String> = if let Some(i) = args.iter().position(|a| a == "--") {
@@ -1172,12 +1215,43 @@ fn git_here(all: &[String]) -> Option<Step> {
             }
         }
         "tag" => {
+            const LISTS: &[&str] = &[
+                "-l",
+                "--list",
+                "-n",
+                "--points-at",
+                "--contains",
+                "--no-contains",
+                "--merged",
+                "--no-merged",
+                "--sort",
+                "--format",
+            ];
+            if has(LISTS) && knows(args, LISTS) {
+                return Some(Step::looking("Lists the tags."));
+            }
+            if !knows(
+                args,
+                &[
+                    "-a",
+                    "--annotate",
+                    "-s",
+                    "--sign",
+                    "-m",
+                    "--message",
+                    "-d",
+                    "--delete",
+                ],
+            ) {
+                return None;
+            }
             if plain.is_empty() || has(&["-l", "--list"]) {
                 Some(Step::looking("Lists the tags."))
             } else if has(&["-d", "--delete"]) {
                 Some(Step::new(format!(
-                    "Deletes the tag {} on this computer.",
-                    plain[0]
+                    "Deletes the tag{} {} on this computer.",
+                    plural(&plain),
+                    join(&plain)
                 )))
             } else {
                 Some(Step::new(format!(
@@ -1221,6 +1295,60 @@ fn git_here(all: &[String]) -> Option<Step> {
     }
 }
 
+/// Every option before `--` is one of `known`; `--name=value` counts as `--name`. An option nobody here knows could turn
+/// the sentence into a false one, so the command gets none.
+fn knows(args: &[String], known: &[&str]) -> bool {
+    args.iter()
+        .take_while(|a| *a != "--")
+        .filter(|a| a.len() > 1 && a.starts_with('-'))
+        .all(|a| known.contains(&a.split('=').next().unwrap_or(a)))
+}
+
+/// What `switch` and `checkout` share: a branch made again over an old one, and changes thrown away on the way. `None`
+/// when it is neither, `Some(None)` when an option is not known.
+fn moves_branch(
+    args: &[String],
+    plain: &[String],
+    makes: &[&str],
+    remakes: &[&str],
+) -> Option<Option<Step>> {
+    let mut known = vec![
+        "-f",
+        "--force",
+        "--discard-changes",
+        "-q",
+        "--quiet",
+        "-t",
+        "--track",
+        "--no-track",
+        "--detach",
+        "-d",
+    ];
+    known.extend(makes);
+    known.extend(remakes);
+    if !knows(args, &known) {
+        return Some(None);
+    }
+    if let Some(name) = value_of(args, remakes) {
+        return Some(Some(Step::amber(format!(
+            "Makes the branch {name} and switches to it. If there is one by that name it is moved, and commits only on it can be lost."
+        ))));
+    }
+    let forced = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "-f" | "--force" | "--discard-changes"));
+    if forced && !args.iter().any(|a| a == "--") {
+        let to = match plain.first() {
+            None => String::new(),
+            Some(p) => format!(", and switches to {p}"),
+        };
+        return Some(Some(Step::amber(format!(
+            "Throws away every change not committed{to}. It cannot be undone."
+        ))));
+    }
+    None
+}
+
 fn push(args: &[String]) -> Option<Step> {
     let plain = plain_of(args, "git", &["-o", "--push-option", "--repo"]);
     let remote = plain.first().map(|s| s.as_str());
@@ -1230,6 +1358,67 @@ fn push(args: &[String]) -> Option<Step> {
         &[][..]
     };
     let where_ = remote.unwrap_or("the repository this branch is linked to");
+    if args.iter().any(|a| a == "--mirror" || a == "--prune") {
+        return Some(Step::amber(format!(
+            "Makes {where_} match this computer: branches there that are not on this computer are deleted."
+        )));
+    }
+    let short_ones_known = args
+        .iter()
+        .filter(|a| a.starts_with('-') && !a.starts_with("--"))
+        .all(|a| crate::invariants::regex(r"^-[ufqvdo]+$").is_match(a));
+    let long_ones: Vec<String> = args
+        .iter()
+        .filter(|a| a.starts_with("--"))
+        .cloned()
+        .collect();
+    if !short_ones_known
+        || !knows(
+            &long_ones,
+            &[
+                "--set-upstream",
+                "--force",
+                "--force-with-lease",
+                "--delete",
+                "--tags",
+                "--follow-tags",
+                "--quiet",
+                "--verbose",
+                "--no-verify",
+                "--porcelain",
+                "--progress",
+                "--push-option",
+                "--repo",
+            ],
+        )
+    {
+        return None;
+    }
+    // Each one in its own words: only one of them may be forced or deleted.
+    if refs.len() > 1 {
+        let mut shared: Vec<String> = args
+            .iter()
+            .filter(|a| {
+                a.starts_with('-') && !matches!(a.as_str(), "-o" | "--push-option" | "--repo")
+            })
+            .cloned()
+            .collect();
+        shared.push(where_.to_owned());
+        let mut said = Vec::new();
+        let mut careful = false;
+        for one in refs {
+            let mut alone = shared.clone();
+            alone.push(one.clone());
+            let step = push(&alone)?;
+            careful |= step.careful;
+            said.push(step.said);
+        }
+        return Some(Step {
+            said: said.join(" "),
+            looks: false,
+            careful,
+        });
+    }
     let branch_of = |r: &str| -> String {
         r.trim_start_matches('+')
             .split(':')
@@ -1280,7 +1469,10 @@ fn push(args: &[String]) -> Option<Step> {
 }
 
 fn checkout(args: &[String], plain: &[String]) -> Option<Step> {
-    if let Some(made) = value_of(args, &["-b", "-B"]) {
+    if let Some(answer) = moves_branch(args, plain, &["-b"], &["-B"]) {
+        return answer;
+    }
+    if let Some(made) = value_of(args, &["-b"]) {
         return Some(Step::new(format!(
             "Makes a new branch, {made}, and switches to it."
         )));
@@ -1314,6 +1506,53 @@ fn checkout(args: &[String], plain: &[String]) -> Option<Step> {
 }
 
 fn branch(args: &[String]) -> Option<Step> {
+    const LISTS: &[&str] = &[
+        "--merged",
+        "--no-merged",
+        "--contains",
+        "--no-contains",
+        "--points-at",
+        "--sort",
+        "--format",
+        "-a",
+        "--all",
+        "-r",
+        "--remotes",
+        "-v",
+        "-vv",
+        "-l",
+        "--list",
+    ];
+    let lists = args
+        .iter()
+        .any(|a| LISTS.contains(&a.split('=').next().unwrap_or(a)));
+    if lists && knows(args, LISTS) {
+        return Some(Step::looking("Lists the branches."));
+    }
+    if args
+        .iter()
+        .any(|a| a == "--unset-upstream" || a == "-u" || a.starts_with("--set-upstream-to"))
+    {
+        return Some(Step::new(
+            "Changes which branch elsewhere this branch is linked to.",
+        ));
+    }
+    if !knows(
+        args,
+        &[
+            "--show-current",
+            "-D",
+            "-d",
+            "--delete",
+            "--force",
+            "-m",
+            "-M",
+            "-q",
+            "--quiet",
+        ],
+    ) {
+        return None;
+    }
     let plain: Vec<String> = args
         .iter()
         .filter(|arg| !arg.starts_with('-'))
@@ -1687,6 +1926,20 @@ fn pip(args: &[String]) -> Option<Step> {
     }
 }
 
+/// How many words belong to the program itself: its options, and the values of those that take one. What follows the
+/// script's name is the script's own.
+fn own_options(args: &[String], takes_value: &[&str]) -> usize {
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if takes_value.contains(&args[at].as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    at.min(args.len())
+}
+
 /// Only what stands before the script's name is Python's own; the rest is the script's.
 fn python(args: &[String]) -> Option<Step> {
     let mut at = 0;
@@ -1724,10 +1977,11 @@ fn python(args: &[String]) -> Option<Step> {
 }
 
 fn deno(args: &[String]) -> Option<Step> {
-    if args.first()? != "run" {
+    if args.first().map(|s| s.as_str()) != Some("run") {
         return None;
     }
-    let file = args[1..].iter().find(|arg| !arg.starts_with('-'))?;
+    let after = &args[1..];
+    let file = after.get(own_options(after, &["-c", "--config", "--import-map"]))?;
     Some(Step::new(format!("Runs the script {file}.")))
 }
 
@@ -1792,6 +2046,14 @@ fn go_tool(args: &[String]) -> Option<Step> {
             AP = '\u{2019}'
         ))),
         Some("build") => Some(Step::new("Builds this Go project.")),
+        // Runs the program it names, or changes the files.
+        Some("vet")
+            if args
+                .iter()
+                .any(|a| a.starts_with('-') && (a.contains("vettool") || a.contains("fix"))) =>
+        {
+            None
+        }
         Some("vet") => Some(Step::looking("Checks this Go project for mistakes.")),
         Some("run") => {
             let file = args.get(1)?;
@@ -2033,6 +2295,10 @@ fn new_item(args: &[String]) -> Option<Step> {
 }
 
 fn listing(verb: &str, args: &[String]) -> Option<Step> {
+    // `tree -o` writes the file it names.
+    if verb == "tree" && args.iter().any(|a| a == "-o") {
+        return None;
+    }
     let mut where_ = values_of(args, &["-path", "-literalpath"]);
     where_.extend(plain_of(args, verb, &[]));
     let where_ = where_.into_iter().next();
@@ -2060,6 +2326,15 @@ fn listing(verb: &str, args: &[String]) -> Option<Step> {
 }
 
 fn search(verb: &str, args: &[String]) -> Option<Step> {
+    // Runs the program it names on every file.
+    if verb == "rg"
+        && args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--pre" || a.starts_with("--pre=") || a.starts_with("--hostname-bin"))
+    {
+        return None;
+    }
     let takes_value = [
         "-e",
         "-f",
@@ -2188,7 +2463,46 @@ fn waits(args: &[String]) -> Option<Step> {
     }
 }
 
+/// curl's and wget's short options one by one, as they read them: `-XDELETE` is `-X DELETE`, `-fsSLo f` ends in `-o f`.
+fn one_by_one(verb: &str, args: &[String]) -> Vec<String> {
+    let takes_value = match verb {
+        "curl" => "AbcCdDeEFHKmoPQrtTuUwxXyYz",
+        "wget" => "aABDeiIlOoPQRtTUwX",
+        _ => return args.to_vec(),
+    };
+    let mut out = Vec::new();
+    for arg in args {
+        let letters = arg.strip_prefix('-').unwrap_or("");
+        // Not short options; and wget's `-nc` and `-nv` are one option of two letters.
+        if letters.is_empty() || letters.starts_with('-') || (verb == "wget" && letters.starts_with('n')) {
+            out.push(arg.clone());
+            continue;
+        }
+        for (at, letter) in letters.char_indices() {
+            out.push(format!("-{letter}"));
+            if takes_value.contains(letter) {
+                let value = &letters[at + letter.len_utf8()..];
+                if !value.is_empty() {
+                    out.push(value.to_owned());
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn fetches(verb: &str, args: &[String]) -> Option<Step> {
+    let split = one_by_one(verb, args);
+    let args = &split[..];
+    // What it asks for is in a file, or a setting, that these words do not show.
+    if args.iter().any(|a| {
+        (verb == "curl" && a == "-K")
+            || (verb == "wget" && (a == "-e" || a.starts_with("--execute")))
+            || a.starts_with("--config")
+    }) {
+        return None;
+    }
     let url = value_of(args, &["-uri"]).map(str::to_string).or_else(|| {
         args.iter()
             .find(|arg| crate::invariants::regex(r"(?i)^https?://").is_match(arg))
@@ -2198,15 +2512,19 @@ fn fetches(verb: &str, args: &[String]) -> Option<Step> {
         return None;
     }
     let host = host_of(&url);
-    let method = value_of(args, &["-X", "--request", "-method"])
+    let method = value_of(args, &["-X", "--request", "-method", "--method"])
         .unwrap_or("")
         .to_uppercase();
     let sends = method == "POST"
         || method == "PUT"
         || method == "PATCH"
         || args.iter().any(|arg| {
-            crate::invariants::regex(r"^(-d|--data.*|-F|--form|-T|--upload-file|--json)$")
-                .is_match(arg)
+            // To wget the one-letter ones mean other things.
+            ((verb != "wget" || arg.starts_with("--"))
+                && crate::invariants::regex(
+                    r"^(-d|--data.*|-F|--form.*|-T|--upload-file|--json|--(post|body)-(data|file)(=.*)?)$",
+                )
+                .is_match(arg))
                 || crate::invariants::regex(r"(?i)^-(body|infile)$").is_match(arg)
         });
     if method == "DELETE" {
@@ -2215,11 +2533,13 @@ fn fetches(verb: &str, args: &[String]) -> Option<Step> {
     if sends {
         return Some(Step::new(format!("Sends data to {host}.")));
     }
-    let mut out_names = vec!["-o", "--output", "-outfile"];
-    if verb == "wget" {
-        out_names.extend(["-O", "--output-document"]);
-    }
-    let out = value_of(args, &out_names);
+    // wget's `-o` is where its log goes, not what it downloads.
+    let out_names: &[&str] = if verb == "wget" {
+        &["-O", "--output-document"]
+    } else {
+        &["-o", "--output", "-outfile"]
+    };
+    let out = value_of(args, out_names);
     if let Some(out) = out
         && out != "-"
     {
@@ -2469,7 +2789,9 @@ fn looks(step: Option<Step>) -> Option<Step> {
 fn looks_like_a_file(word: &str) -> bool {
     word == "."
         || (crate::invariants::regex(r"(?i)\.[a-z0-9]{1,6}$").is_match(word)
-            && !crate::invariants::regex(r"^\.\.?$").is_match(word))
+            && !crate::invariants::regex(r"^\.\.?$").is_match(word)
+            // A version, as tags are named: `v1.2.3` is not a file.
+            && !crate::invariants::regex(r"^v?\d+(\.\d+)+([-+][\w.]+)?$").is_match(word))
 }
 
 fn place(path: Option<&str>) -> String {

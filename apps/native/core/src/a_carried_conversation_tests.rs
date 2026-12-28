@@ -188,6 +188,9 @@ fn a_follow_up_of_a_turn_no_route_is_held_for_keeps_its_recorded_agent_model_and
     let records = [json!({"recordType": "mission.created", "metadata": {"missionId": "m2", "runtime": "codex", "model": "gpt-5.5",
         "resolvedRouteId": "codex:gpt-5.5-account:default"}})];
     assert_eq!(recorded_route(Turn::from_records(&records).unwrap()).unwrap().account, None, "the machine's own sign-in");
+    // A turn at a chosen effort goes on at it, after a restart too.
+    let at_max = [json!({"recordType": "mission.created", "metadata": {"missionId": "m3", "runtime": "claude", "model": "opus", "effort": "max"}})];
+    assert_eq!(recorded_route(Turn::from_records(&at_max).unwrap()).unwrap().effort.as_deref(), Some("max"));
     // A held route wins over the record, its effort with it.
     let _held = holding();
     remember_route("held-turn", Route { runtime: "claude".into(), model: Some("opus".into()), effort: Some("max".into()), account: None });
@@ -211,6 +214,7 @@ fn the_engine_sends_a_kept_account_as_the_turns_own_and_holds_the_route_it_ran_o
         model: Some("grok".into()),
         effort: Some("high".into()),
         account: Some(None),
+        message_id: None,
     };
     let _held = holding();
     let (job, origin, route) = job_of(request.clone(), Some("low".into()));
@@ -230,6 +234,15 @@ fn the_engine_sends_a_kept_account_as_the_turns_own_and_holds_the_route_it_ran_o
     // On another agent the saved effort is not the turn's.
     let (_, _, route) = job_of(StartRequest { runtime: Some("cursor".into()), ..new }, Some("low".into()));
     assert_eq!(route.effort, None);
+}
+
+// A follow-up that started is never answered as an error, or the app sends its message twice.
+#[test]
+fn a_follow_up_that_started_is_named_even_when_its_record_cannot_be_read() {
+    let unread = |_: &str| Err::<String, String>("The conversation's ledger could not be found.".into());
+    assert_eq!(newest_turn("root".into(), Some("tip".into()), unread), "tip");
+    assert_eq!(newest_turn("root".into(), None, |_| Ok("read".into())), "read");
+    assert_eq!(newest_turn("root".into(), None, unread), "root");
 }
 
 // A route is held for the newest 500 turns, the oldest going first.

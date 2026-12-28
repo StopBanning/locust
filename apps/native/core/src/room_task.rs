@@ -30,11 +30,6 @@ fn non_word_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[^\p{L}\p{N}]+").expect("valid word key regex"))
 }
 
-fn multi_blank_lines_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\n{3,}").expect("valid blank line regex"))
-}
-
 fn control_chars(c: char) -> bool {
     let u = c as u32;
     matches!(u, 0x00..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x7f)
@@ -150,10 +145,7 @@ pub fn parse_task_blocks(text: &str) -> Vec<TaskOp> {
 /// The reply without its task blocks; the board shows what they did (`stripTaskBlocks`).
 pub fn strip_task_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, block_re());
-    multi_blank_lines_re()
-        .replace_all(&stripped, "\n\n")
-        .trim_end()
-        .to_owned()
+    crate::protocol_tags::squeeze_blank_lines(&stripped).trim_end().to_owned()
 }
 
 /// Defang the tags in text quoted into another runtime's prompt -- every protocol tag (`sanitizeTaskTags`).

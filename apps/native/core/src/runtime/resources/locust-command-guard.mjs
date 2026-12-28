@@ -130,12 +130,18 @@ const BY_NAME = [
   `${KILLS}${LINE}(?:\\$\\(|\`)[^)\`]*\\b(?:tasklist|get-process|gps|pgrep|pidof|wmic)\\b[^)\`]*?${NAME}`
 ].map((pattern) => new RegExp(pattern, 'i'))
 
+/** `kill -9 -1`, `kill -- -1`, `process.kill(-1)`: every program of the person's at once, which names none of them. */
+const ENDS_EVERYTHING = [
+  /(?<![\w.-])kill(?:\s+(?:-(?:[sn]\s+\S+|\w+)|--|\d+))*\s+-1\s*(?:$|[;&|)"'`#\n]|\d*>)/i,
+  /process\.kill\(\s*-1\s*[,)]/i
+]
+
 /** The process ids a command ends BY ID, as written in it. Variables and substitutions are not ids. */
 export function endedIds(command) {
   if (typeof command !== 'string') return []
   const ids = new Set()
   const add = (text) => {
-    for (const one of String(text).split(/[\s,]+/)) if (/^\d{1,9}$/.test(one)) ids.add(Number(one))
+    for (const one of String(text).split(/[\s,-]+/)) if (/^\d{1,9}$/.test(one)) ids.add(Number(one))
   }
   const each = (pattern, group = 1) => {
     for (const m of command.matchAll(pattern)) add(m[group])
@@ -154,8 +160,10 @@ export function endedIds(command) {
   each(/getprocessbyid\(\s*(\d+)\s*\)\s*\.kill\s*\(/gi)
   // kill [-9|-KILL|-s SIG] n [m ...]  (not %1, a job of the shell's own)
   each(/(?<![\w.-])kill((?:\s+-(?:s\s+\S+|\w+))*)((?:\s+\d+)+)(?=\s|$|[;&|)])/gi, 2)
+  // kill -9 -n, kill -- -n: a whole group, by its leader's id
+  each(/(?<![\w.-])kill(?:\s+-(?:[sn]\s+\S+|\w+)(?:\s+--)?|\s+--)((?:\s+-\d+)+)(?=\s|$|[;&|)])/gi)
   // node -e "process.kill(n)"
-  each(/process\.kill\(\s*(\d+)/gi)
+  each(/process\.kill\(\s*-?(\d+)/gi)
   // wmic process where processid=n delete / wmic process n delete
   each(/\bwmic\b[^\n;&|]*?processid\s*=\s*['"]?(\d+)[^\n;&|]*?\b(?:delete|terminate)\b/gi)
   each(/\bwmic\s+process\s+(\d+)\s+(?:delete|call\s+terminate)\b/gi)
@@ -334,6 +342,9 @@ export function stoppedBecause(command, look = lookAtProcesses, folders = []) {
         `on this computer, ${HARM[entry.harm]} too. Leave the person's ${entry.what} running. ${tipFor(entry)}`
       )
     }
+  }
+  if (ENDS_EVERYTHING.some((pattern) => pattern.test(command))) {
+    return "Locust stopped this command before it ran: it ends every program of the person's on this computer, Locust and this run too. End only the process you started, by its id."
   }
   const ids = endedIds(command)
   if (ids.length === 0) return undefined

@@ -297,6 +297,9 @@ fn answers_mcp_with_the_same_tools_and_rules_as_an_app_on_this_computer_for_a_go
     // Only the listed tools: never Locust's own command-line ones.
     let (_, cli) = room.rpc(&access, "tools/call", Some(json!({"name": "cli/start", "arguments": {}})), Some(4));
     assert_eq!(cli.unwrap()["error"]["code"], -32602);
+    // Nor a cloud chat, which its list does not offer.
+    let (_, cloud) = room.rpc(&access, "tools/call", Some(json!({"name": "start_conversation", "arguments": {"teammate": "Wren", "message": "Go", "cloud": true}})), Some(6));
+    assert_eq!(cloud.unwrap()["result"]["isError"], true);
     assert_eq!(room.tools.calls.lock().unwrap().len(), 1);
     assert_eq!(room.rpc(&verifier(), "tools/list", None, Some(5)).0, 401);
     assert_eq!(room.rpc("short", "tools/list", None, Some(5)).0, 401);

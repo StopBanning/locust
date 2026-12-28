@@ -764,6 +764,7 @@ fn an_apps_accepted_start_through_the_door_reaches_the_windows_list() {
         model: None,
         effort: None,
         account: None,
+        message_id: None,
     };
     let begun = engine.start(request).expect("the fake agent's start is accepted");
     assert!(crate::engine_api::take_conversation_starts(), "the door's accepted start tells the window to refresh its list");

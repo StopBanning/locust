@@ -24,7 +24,7 @@ const SOCKET: &str = "rt.sock"; // no longer than the existing engine socket
 #[cfg(unix)]
 const LOCK: &str = "rt.lock";
 const UNAVAILABLE: &str = "This Locust does not offer routines to other apps. Nothing was started.";
-const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
+pub(crate) const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
 #[cfg(any(unix, test))]
 const WAIT: Duration = Duration::from_secs(30);
 // Twelve values of 4,000 UTF-16 units can each need six JSON bytes (controls), plus escaped keys.

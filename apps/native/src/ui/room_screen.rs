@@ -2670,7 +2670,8 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
                 let key=format!("{scope}/{at}");
                 match item {
                     Item::Assistant{item_id,text,r#final}=>{
-                        let shown=protocol_tags::shown_text_shared(text);
+                        // A room draws no card for a question, so its words stay in the answer.
+                        let shown:std::rc::Rc<str>=if text.contains("<locust-ask"){protocol_tags::shown_text_question_kept(text).into()}else{protocol_tags::shown_text_shared(text)};
                         let finished=*r#final||!record.running;
                         let live=locust_core::thread_view::streaming(*r#final,record.running);
                         if !shown.is_empty(){

@@ -76,6 +76,20 @@ fn says_a_fetch_is_a_fetch_a_write_outside_is_outside_and_what_always_allows() {
     assert_eq!(echo["params"]["locustCard"]["alwaysCovers"], "anything matching “echo *”");
 }
 
+/// Several files in one request are counted and each is placed: the names were joined first, and the joined words read
+/// as one file inside the folder.
+#[test]
+fn counts_the_files_of_one_edit_and_says_how_many_are_outside() {
+    let _rules = crate::native::hooks::no_saved_rules();
+    let edit = |patterns: &[&str]| open_code_permission_request(&json!({"permission": "edit", "patterns": patterns, "metadata": {}}), "/work");
+    let mixed = edit(&["src/a.ts", "../../etc/x"]);
+    assert_eq!(mixed["params"]["locustCard"]["summary"], "Change 2 files, 1 of them outside your project folder");
+    assert!(mixed["params"]["locustCard"]["reversibleSays"].as_str().unwrap().starts_with("Not from here"));
+    assert_eq!(mixed["params"]["summary"], "src/a.ts, ../../etc/x");
+    assert_eq!(edit(&["src/a.ts", "src/b.ts"])["params"]["locustCard"]["summary"], "Change 2 files");
+    assert_eq!(edit(&["/etc/x", "/etc/y"])["params"]["locustCard"]["summary"], "Change 2 files outside your project folder");
+}
+
 // case: names a person's own MCP tool, with no exact line where OpenCode gives no details
 #[test]
 fn names_a_persons_own_mcp_tool_with_no_exact_line() {

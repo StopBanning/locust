@@ -113,12 +113,66 @@ fn flat(command: &str) -> String {
         .filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn simple_parts(command: &str) -> Vec<String> {
+fn separators() -> &'static regex::Regex {
     invariants::regex(r";|&&|\|\||\||&|\r|\n|\$\(|`|\)")
+}
+
+fn simple_parts(command: &str) -> Vec<String> {
+    separators()
         .split(command)
         .map(|part| flat(&invariants::regex(r"[<>].*$").replace(part, "")))
         .filter(|part| !part.is_empty())
         .collect()
+}
+
+/// How many shells, brackets and substitutions of one command are opened for a "never" rule.
+const MAX_OPENED: usize = 200;
+
+/// Every command inside `command`, for a "never" rule only: `(rm x)`, `{ rm x; }`, `bash -c "rm x"`, `sudo rm x` and
+/// `rm x 2>&1` all run `rm x`. It adds to what `simple_parts` finds and takes nothing away. An allow rule never reads
+/// this: for it such a command stays more than one simple command, or another command.
+fn denied_parts(command: &str) -> Vec<String> {
+    use crate::command_reach::{command_words, inner_commands, split_chain, tokens, wrapped};
+    let mut parts = vec![flat(command)];
+    parts.extend(simple_parts(command));
+    let mut opened = vec![command.to_owned()];
+    let mut at = 0;
+    while at < opened.len() {
+        let text = opened[at].clone();
+        at += 1;
+        let mut pieces: Vec<String> = split_chain(&text).into_iter().map(|part| part.text).collect();
+        pieces.extend(separators().split(&text).map(str::to_owned));
+        for piece in pieces {
+            let bare = piece.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '{'));
+            let said = without_redirects(bare);
+            parts.push(flat(&said));
+            // What runs the command rather than being it is dropped: `sudo`, `env X=1`, `then`.
+            parts.push(flat(&command_words(&tokens(&said)).join(" ")));
+            // `<(rm x)` and `>(rm x)` run what they hold, as `$(rm x)` does.
+            let holds = piece.replace("<(", "$(").replace(">(", "$(");
+            let mut inside = inner_commands(&holds);
+            inside.extend(inner_commands(&without_redirects(&holds)));
+            // Read before the redirects go: a `>` inside the quotes belongs to the inner command.
+            inside.extend(wrapped(&command_words(&tokens(bare))));
+            for inner in inside {
+                if opened.len() < MAX_OPENED && !opened.contains(&inner) {
+                    opened.push(inner);
+                }
+            }
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
+/// The command without `2>&1`, `> out.log`, `2>/dev/null` and the like. A number is the redirect's own only when it
+/// stands alone, so the `main2` of `git push origin main2>out` keeps its name.
+fn without_redirects(text: &str) -> String {
+    invariants::regex(
+        r#"(?:(^|\s)\d+|&)?(?:<<<|<<-?|<>|>>|>\||>&|<&|>|<)\s*(?:"[^"]*"|'[^']*'|[^\s"'<>;|&()]+)?"#,
+    )
+    .replace_all(text, "$1")
+    .into_owned()
 }
 
 fn command_matches(pattern: &str, command: &str) -> bool {
@@ -190,6 +244,36 @@ pub fn inside_folder(path: &str, folder: &str) -> Option<String> {
     Some(rest[1..].to_owned())
 }
 
+/// Where a path leads, links followed. The part that does not exist yet keeps its name. None for a link to nothing,
+/// since what it would make cannot be placed.
+fn followed(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut at = path.to_path_buf();
+    let mut missing = Vec::new();
+    while std::fs::symlink_metadata(&at).is_err() {
+        missing.push(at.file_name()?.to_owned());
+        at.pop();
+    }
+    let mut real = at.canonicalize().ok()?;
+    for name in missing.iter().rev() {
+        real.push(name);
+    }
+    Some(real)
+}
+
+/// `inside_folder` by where the path leads and not by its words: a link in the project can lead to another file of
+/// it, or out of it (None). A folder that is not on this computer, a cloud run's, can only be judged by the words.
+pub(crate) fn really_inside(path: &str, folder: &str) -> Option<String> {
+    // The words first, so `..` is settled and cannot step back out of a link.
+    let said = inside_folder(path, folder)?;
+    let Ok(root) = std::path::Path::new(folder).canonicalize() else {
+        return Some(said);
+    };
+    let real = followed(&root.join(&said))?;
+    let real = slashes(&real.strip_prefix(&root).ok()?.to_string_lossy());
+    // A disk that ignores letter case gives its own spelling of the same file.
+    Some(if real.to_lowercase() == said.to_lowercase() { said } else { real })
+}
+
 fn glob_to_regex(pattern: &str, case_blind: bool) -> Result<regex::Regex, regex::Error> {
     let text = slashes(pattern)
         .strip_prefix("./")
@@ -256,13 +340,12 @@ fn scoped(rule: &ApprovalRule, context: &RuleContext) -> bool {
     true
 }
 
-fn matches(rule: &ApprovalRule, action: &RuledAction, context: &RuleContext) -> bool {
+/// `denied` is what a "never" rule is held to in a command (`denied_parts`).
+fn matches(rule: &ApprovalRule, action: &RuledAction, context: &RuleContext, denied: &[String]) -> bool {
     match action {
         RuledAction::Command { command } if rule.kind == RuleKind::Command => {
             if rule.effect == RuleEffect::Deny {
-                let mut parts = vec![flat(command)];
-                parts.extend(simple_parts(command));
-                parts
+                denied
                     .iter()
                     .any(|part| command_matches(&rule.pattern, part))
             } else {
@@ -294,16 +377,23 @@ fn path_rule_matches(rule: &ApprovalRule, paths: &[String], context: &RuleContex
         return false;
     }
     let relative: Vec<_> = paths.iter().map(|p| inside_folder(p, folder)).collect();
+    // Through a link, the file's own name and the one it was asked by both count: either one is enough for a "never",
+    // and an allow has to cover both.
+    let real: Vec<_> = paths.iter().map(|p| really_inside(p, folder)).collect();
     if rule.effect == RuleEffect::Deny {
-        relative.iter().any(|p| {
+        relative.iter().chain(&real).any(|p| {
             p.as_ref()
                 .is_some_and(|path| path_matches(&rule.pattern, path, true))
         }) || paths
             .iter()
             .any(|p| path_matches(&rule.pattern, &slashes(p), true))
+            || paths.iter().zip(&real).filter(|(_, real)| real.is_none()).any(|(p, _)| {
+                followed(&std::path::Path::new(folder).join(p))
+                    .is_some_and(|place| path_matches(&rule.pattern, &slashes(&place.to_string_lossy()), true))
+            })
     } else {
         let case_blind = invariants::regex(r"^[A-Za-z]:").is_match(folder);
-        relative.iter().all(|p| {
+        relative.iter().chain(&real).all(|p| {
             p.as_ref().is_some_and(|path| {
                 !path.is_empty() && path_matches(&rule.pattern, path, case_blind)
             })
@@ -324,9 +414,14 @@ pub fn decide_by_rules(
         .filter(|r| scoped(r, context))
         .cloned()
         .collect();
+    let never_run = |r: &ApprovalRule| r.effect == RuleEffect::Deny && r.kind == RuleKind::Command;
+    let parts = match action {
+        RuledAction::Command { command } if applicable.iter().any(never_run) => denied_parts(command),
+        _ => Vec::new(),
+    };
     if let Some(denied) = applicable
         .iter()
-        .find(|r| r.effect == RuleEffect::Deny && matches(r, action, context))
+        .find(|r| r.effect == RuleEffect::Deny && matches(r, action, context, &parts))
     {
         return RuleVerdict::Deny {
             rule: denied.clone(),
@@ -334,7 +429,7 @@ pub fn decide_by_rules(
     }
     if let Some(allowed) = applicable
         .iter()
-        .find(|r| r.effect == RuleEffect::Allow && matches(r, action, context))
+        .find(|r| r.effect == RuleEffect::Allow && matches(r, action, context, &parts))
     {
         return RuleVerdict::Allow {
             rule: allowed.clone(),
@@ -406,10 +501,12 @@ pub fn rule_sentence(rule: &ApprovalRule, teammate_name: Option<&str>) -> String
     format!("{who} {verb} {what}{where_}{ask}.")
 }
 
+/// Only the system's own shells are read through, by bare name or from where they are installed: a program of the same
+/// name in another folder is whatever it is, and an allow for the command inside does not speak for it.
 pub fn unwrapped_command(command: &str) -> String {
     let text = command.trim();
     if let Some(caps) = invariants::regex(
-        r#"(?i)^(?:"[^"]*(?:powershell|pwsh)(?:\.exe)?"|\S*(?:powershell|pwsh)(?:\.exe)?)\s+(?:-(?:NoProfile|NoLogo|NonInteractive)\s+)*-Command\s+'((?:[^']|'')*)'$"#,
+        r#"(?i)^(?:"(?:[A-Z]:\\+(?:Windows\\+(?:System32|SysWOW64)\\+WindowsPowerShell\\+v1\.0|Program Files\\+PowerShell\\+\d[^"\\]*|Users\\+[^"\\]+\\+AppData\\+Local\\+Microsoft\\+WindowsApps)\\+)?(?:powershell|pwsh)(?:\.exe)?"|(?:[A-Z]:\\+Windows\\+(?:System32|SysWOW64)\\+WindowsPowerShell\\+v1\.0\\+|/(?:usr/|usr/local/|opt/homebrew/)?bin/)?(?:powershell|pwsh)(?:\.exe)?)\s+(?:-(?:NoProfile|NoLogo|NonInteractive)\s+)*-Command\s+'((?:[^']|'')*)'$"#,
     )
     .captures(text)
     {
@@ -497,6 +594,15 @@ pub fn ruled_action_of(request: RequestView<'_>) -> RuledAction {
     }
 }
 
+/// A command a helper asks for (OpenCode names it in the summary). An allow the person saved for the teammate's own
+/// commands does not speak for a helper's, but a "never" does.
+pub fn helpers_command_of(request: RequestView<'_>) -> Option<RuledAction> {
+    let asked = request.kind == "command"
+        && request.summary == "Run a command, asked by a subagent it started"
+        && !request.detail.trim().is_empty();
+    asked.then(|| RuledAction::Command { command: unwrapped_command(request.detail) })
+}
+
 pub fn rule_candidate_of(action: &RuledAction, context: &RuleContext) -> Option<ApprovalRuleDraft> {
     let teammate_id = context.teammate_id.clone();
     let folder = context.folder.clone();
@@ -506,7 +612,9 @@ pub fn rule_candidate_of(action: &RuledAction, context: &RuleContext) -> Option<
                 return None;
             }
             let pattern = flat(command);
-            if pattern.is_empty() || pattern.encode_utf16().count() > 400 {
+            // A trailing `:*` is a rule's own "starts with": saved from a command that ends in it, the rule would mean
+            // other commands and not this one.
+            if pattern.is_empty() || pattern.ends_with(":*") || pattern.encode_utf16().count() > 400 {
                 return None;
             }
             if secret_in(&pattern).is_some() {
@@ -528,6 +636,10 @@ pub fn rule_candidate_of(action: &RuledAction, context: &RuleContext) -> Option<
             }
             let relative = inside_folder(&paths[0], folder_path)?;
             if relative.is_empty() || relative.contains(['*', '?']) {
+                return None;
+            }
+            // Through a link the rule would name one file and speak for another.
+            if really_inside(&paths[0], folder_path).as_deref() != Some(relative.as_str()) {
                 return None;
             }
             Some(ApprovalRuleDraft {

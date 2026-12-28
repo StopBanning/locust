@@ -27,6 +27,14 @@ fn card(command: &str) -> Runtime<State> {
     rt
 }
 
+#[test]
+fn a_rule_that_was_saved_is_said_even_when_its_answer_failed() {
+    let failed = || Err("This card is no longer waiting.".to_owned());
+    assert_eq!(super::rule_then_answer(Ok(()), failed), Err("The rule is saved. This card is no longer waiting.".to_owned()));
+    assert_eq!(super::rule_then_answer(Err("It could not be saved.".into()), || panic!("never answered")), Err("It could not be saved.".to_owned()));
+    assert_eq!(super::rule_then_answer(Ok(()), || Ok(())), Ok(()));
+}
+
 // case: is offered no "always allow" rule on its card
 #[test]
 fn approval_a_command_with_a_key_cannot_save_a_rule() {

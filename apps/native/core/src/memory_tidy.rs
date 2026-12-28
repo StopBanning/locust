@@ -163,7 +163,7 @@ fn without_tidy_blocks(text: &str) -> String {
 pub fn strip_memory_blocks(text: &str) -> String {
     let kept = strip_blocks_outside_code(text, crate::static_regex!(r"<locust-memory\s*>([\s\S]*?)</locust-memory>"));
     let kept = without_tidy_blocks(&kept);
-    crate::static_regex!(r"\n{3,}").replace_all(&kept, "\n\n").trim_end().to_owned()
+    crate::protocol_tags::squeeze_blank_lines(&kept).trim_end().to_owned()
 }
 
 #[cfg(test)]

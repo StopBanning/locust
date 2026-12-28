@@ -1074,7 +1074,17 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 r#final,
             } => {
                 let finished = *r#final || !running;
-                let shown = locust_core::protocol_tags::shown_text_shared(body);
+                // Only a turn's last finished message becomes the card; an earlier one keeps its question as words.
+                let spoke_again = body.contains("<locust-ask")
+                    && items[index + 1..]
+                        .iter()
+                        .take_while(|item| !matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. }))
+                        .any(|item| matches!(item, ledger::Item::Assistant { r#final: true, text, .. } if !text.trim().is_empty()));
+                let shown: std::rc::Rc<str> = if spoke_again {
+                    locust_core::protocol_tags::shown_text_question_kept(body).into()
+                } else {
+                    locust_core::protocol_tags::shown_text_shared(body)
+                };
                 let files = if finished {
                     locust_core::protocol_tags::parse_file_blocks(body)
                 } else {

@@ -89,6 +89,8 @@ pub struct StartRequest {
     /// A follow-up's account, kept from its conversation (`routeOverrideFor`): `Some(None)` is the machine's own
     /// sign-in. `None`, for a new conversation, follows the teammate's saved route.
     pub account: Option<Option<String>>,
+    /// The app's own id for the message, kept with the turn it starts, so a retry of it is known.
+    pub message_id: Option<String>,
 }
 
 /// The route a turn ran on, as the host holds it (index.ts `TurnRoute`): what a follow-up of it keeps.
@@ -120,6 +122,7 @@ pub struct Turn {
     pub sandbox: Option<String>,
     pub started_by: Value,
     pub cwd: Option<String>,
+    pub effort: Option<String>,
     /// The account its route recorded (`resolvedRouteId`), None for the machine's own sign-in.
     pub account: Option<String>,
     pub events: Vec<Value>,
@@ -154,6 +157,7 @@ impl Turn {
             sandbox: text(&meta["sandbox"]),
             started_by: meta["startedBy"].clone(),
             cwd: text(&meta["command"]["cwd"]),
+            effort: text(&meta["effort"]),
             account: meta["resolvedRouteId"].as_str().and_then(crate::agent_accounts::account_from_route).map(str::to_owned),
             events: events.into_iter().map(|(_, e)| e).collect(),
             host_failure_message,
@@ -583,6 +587,13 @@ impl<L: Locust> Tools<L> {
         if matches.len() == 1 { matches.into_iter().next().unwrap() } else { id.to_owned() }
     }
 
+    /// One name for one conversation: its claim, its queue and its answers all go by it. A short id stops matching once a
+    /// new turn has started, and a message waiting under it would be left behind. A voice call keeps what it was given:
+    /// its own list is by that name.
+    fn one_name(&self, id: &str) -> String {
+        if self.voice.is_some() { id.to_owned() } else { self.whole_id(id) }
+    }
+
     /// A conversation this app may read: one an app started, or any while the person lets apps see theirs. Then its
     /// newest turn. Accepts a short id (eight or more characters, with or without `mission_`) matching one conversation.
     fn lookup(&self, asked: &str) -> Option<Turn> {
@@ -825,6 +836,7 @@ impl<L: Locust> Tools<L> {
             model: choice.as_ref().map(|c| c.model.clone()).or_else(|| kept.as_ref().and_then(|k| k.model.clone())),
             effort: choice.as_ref().and_then(|c| c.effort.clone()).or_else(|| kept.as_ref().and_then(|k| k.effort.clone())),
             account: kept.as_ref().map(|k| k.account.clone()),
+            message_id: text_arg(&args["message_id"], 200).map(|m| m.trim().to_owned()),
         };
         let begun = match self.locust.start(request) {
             Ok(b) => b,
@@ -1492,7 +1504,13 @@ impl<L: Locust> Tools<L> {
                 crate::invariants::lock(&self.routines_started).insert(id.to_owned());
                 ToolResult::ok(json!({"routine_id": id, "steps": modes.len(), "first_conversation_id": first}).to_string())
             }
-            Err(why) => ToolResult::refused(why),
+            Err(why) => {
+                // It may have started: routine_status then looks, instead of saying this server never started it.
+                if why == crate::door_routines::UNKNOWN {
+                    crate::invariants::lock(&self.routines_started).insert(id.to_owned());
+                }
+                ToolResult::refused(why)
+            }
         }
     }
 
@@ -1711,6 +1729,8 @@ impl<L: Locust> Tools<L> {
         if is_cloud(id) {
             return ToolResult::refused("A Claude cloud chat has no question cards. Use send_message to reply in words. Nothing was sent.");
         }
+        let whole = self.one_name(id);
+        let id = whole.as_str();
         {
             let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
             if !starting.insert(id.to_owned()) {
@@ -1772,6 +1792,8 @@ impl<L: Locust> Tools<L> {
         let Some(id) = text_arg(&args["conversation_id"], 200) else {
             return ToolResult::refused("Give a conversation id returned by start_conversation.");
         };
+        let whole = self.one_name(id);
+        let id = whole.as_str();
         let sending = name == "send_message";
         {
             let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
@@ -1819,7 +1841,11 @@ impl<L: Locust> Tools<L> {
     /// A retry of a message `turn` was handed (locust-mcp-tools.ts `givenBefore`), answered from the turn's record so
     /// it is never handed over, queued or started twice, while the turn runs or after it has ended.
     fn given_before(turn: &Turn, message_id: &str) -> Option<ToolResult> {
-        if crate::mid_turn::steered_before(&turn.events, message_id) {
+        if turn.started_by["messageId"].as_str() == Some(message_id) {
+            let mut r = ToolResult::ok("That message was already sent: it started this conversation's newest turn, and was not sent again. read_reply for the answer.");
+            r.structured = Some(json!({"message": r.text, "status": "started", "message_id": message_id}));
+            Some(r)
+        } else if crate::mid_turn::steered_before(&turn.events, message_id) {
             Some(Self::steered_reply(message_id))
         } else if crate::mid_turn::unconfirmed_before(&turn.events, message_id) {
             Some(Self::unconfirmed_reply(message_id))
@@ -1843,8 +1869,8 @@ impl<L: Locust> Tools<L> {
             .unwrap_or_else(|| format!("door_{}_{}", std::process::id(), crate::invariants::unique_nanos()));
         let queued = |position: usize, message_id: &str| {
             let place = if position > 1 { format!(" (number {position} in line)") } else { String::new() };
-            let mut r = ToolResult::ok(format!("It is working and cannot take a message part-way through, so yours waits{place} and goes as its next turn when this one finishes. read_reply later."));
-            r.structured = Some(json!({"message": r.text, "status": "queued", "position": position, "message_id": message_id}));
+            let mut r = ToolResult::ok(format!("It is working and cannot take a message part-way through, so yours waits{place} and goes as its next turn when this one finishes. read_reply later, with its full id: {id}."));
+            r.structured = Some(json!({"message": r.text, "status": "queued", "position": position, "message_id": message_id, "conversation_id": id}));
             r
         };
         if !args["message_id"].is_null() {
@@ -1994,7 +2020,7 @@ impl<L: Locust> Tools<L> {
         };
         // A start that panics is one whose outcome is unknown: held, never sent again on its own.
         let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.started(teammate, &row.text, Some(conversation), &json!({}), Some(&turn))
+            self.started(teammate, &row.text, Some(conversation), &json!({"message_id": row.message_id}), Some(&turn))
         }));
         match started {
             Ok(result) if !result.is_error => {}
@@ -2074,6 +2100,9 @@ impl<L: Locust> Tools<L> {
             let Some(message) = text_arg(&args["message"], 8000) else {
                 return ToolResult::refused("Give a message of up to 8,000 characters. Nothing was sent.");
             };
+            if !args["message_id"].is_null() && text_arg(&args["message_id"], 200).is_none() {
+                return ToolResult::refused("message_id is short text of your own, up to 200 characters. Nothing was sent.");
+            }
             // A retry of a message the turn was handed before it ended -- an app that stopped waiting for the first
             // answer, say -- is answered from that turn's record, never started as a new turn (review 13 Dec 2026, E1;
             // Electron's locust-mcp-tools.ts, PR #208).
