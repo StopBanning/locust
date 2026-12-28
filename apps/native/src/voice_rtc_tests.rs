@@ -319,7 +319,10 @@ fn a_line_that_comes_back_in_time_keeps_the_call_and_its_sound() {
     wire.dead.store(false, Ordering::Release);
     let [at_near, at_far] = talk([&mut near, &mut far], [Some(440.0), Some(660.0)], 150);
     assert_eq!(near.link(), CallLink::Connected);
-    assert_eq!((pitch(&at_near[96_000..]), pitch(&at_far[96_000..])), (660.0, 440.0));
+    let heard = (pitch(&at_near[96_000..]), pitch(&at_far[96_000..]));
+    if heard != (660.0, 440.0) {
+        wrong(&format!("the sound after the line came back: heard {heard:?}"));
+    }
 }
 
 /// Electron's three, on Electron's own times and with no clock to wait for: the line in, what is said out.
