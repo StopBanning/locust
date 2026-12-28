@@ -4,6 +4,7 @@ use crate::phone_anywhere::{
     AwayCallbacks, AwayForPhone, DeskCallbacks, HooksCallbacks, McpCallbacks, NOTE_SENDS_WITHIN_MS,
     NoteDelivery, NotesCallbacks, PHONE_ANYWHERE_FILE, PhoneAnywhere, PhoneAnywhereOptions,
     RelayLetter, RelaySocket, RelaySocketCallbacks, away_found_alert_json,
+    PhoneArchiveError, SavedPhoneReceipt, probe_saved_phone, set_aside_damaged_phone_named_for_test as set_aside_damaged_phone_named,
 };
 use crate::phone_host::{PhoneCalls, PhoneSent, PhoneState, PhoneTurn, PhoneWaiting};
 use crate::relay_crypto::{
@@ -3883,4 +3884,50 @@ fn job256_f503_before_a_removal_receipt_away_alerts_pause_and_a_failed_write_sen
     assert!(worker.join().unwrap().devices.is_empty());
     assert!(pc.keep_away_alerts());
     pc.dispose();
+}
+
+#[test]
+fn job256_s1_archive_refuses_an_existing_name_and_a_changed_damaged_record() {
+    let root = TempDir::new("locust-phone-archive-256");
+    let store = crate::store::Store::new(root.path().join("native"), root.path().join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let marker = store.root().join(PHONE_ANYWHERE_FILE);
+    let old = b"{broken original";
+    std::fs::write(&marker, old).unwrap();
+    let SavedPhoneReceipt::Damaged(reviewed) = probe_saved_phone(&store) else { panic!("the bytes are damaged"); };
+    let target = format!("{PHONE_ANYWHERE_FILE}.damaged-fixture");
+    let kept = store.root().join(&target);
+    std::fs::write(&kept, b"earlier preserved bytes").unwrap();
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &target), Err(PhoneArchiveError::Unchanged)));
+    assert!(std::fs::read(&marker).unwrap() == old);
+    assert!(std::fs::read(&kept).unwrap() == b"earlier preserved bytes");
+    let changed = b"{different damaged record";
+    std::fs::write(&marker, changed).unwrap();
+    let fresh = format!("{PHONE_ANYWHERE_FILE}.damaged-other-fixture");
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &fresh), Err(PhoneArchiveError::Unchanged)));
+    assert!(std::fs::read(&marker).unwrap() == changed);
+    assert!(!store.root().join(fresh).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn job256_s1_archive_held_by_another_program_is_refused_and_unknown_receipt_is_not_repeated() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = TempDir::new("locust-phone-archive-win-256");
+    let store = crate::store::Store::new(root.path().join("native"), root.path().join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let marker = store.root().join(PHONE_ANYWHERE_FILE);
+    let bytes = b"{damaged sample";
+    std::fs::write(&marker, bytes).unwrap();
+    let SavedPhoneReceipt::Damaged(reviewed) = probe_saved_phone(&store) else { panic!("the bytes are damaged"); };
+    let target = format!("{PHONE_ANYWHERE_FILE}.damaged-fixture");
+    let sharing = std::fs::OpenOptions::new().read(true).share_mode(1).open(&marker).unwrap();
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &target), Err(PhoneArchiveError::Unchanged)));
+    assert!(std::fs::read(&marker).unwrap() == bytes);
+    assert!(!store.root().join(&target).exists());
+    drop(sharing);
+    crate::store_windows::after_published_for_test(|| Err(std::io::Error::other("made-up receipt failure")));
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &target), Err(PhoneArchiveError::Unknown)));
+    assert!(!marker.exists());
+    assert!(std::fs::read(store.root().join(target)).unwrap() == bytes);
 }

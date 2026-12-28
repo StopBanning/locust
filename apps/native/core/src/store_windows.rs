@@ -484,6 +484,7 @@ impl std::ops::Deref for Held{type Target=File;fn deref(&self)->&File{&self.file
 impl std::ops::DerefMut for Held{fn deref_mut(&mut self)->&mut File{&mut self.file}}
 impl Held{
     pub(crate) fn into_parts(self)->(File,Option<Chain>,Vec<Chain>){(self.file,self.chain,self.protected)}
+    pub(crate) fn publication_succeeded(&self)->bool{self.published.load(std::sync::atomic::Ordering::Acquire)}
     fn verify(&self)->io::Result<&Chain>{
         let chain=self.chain.as_ref().ok_or_else(refused)?;
         chain.verify()?;

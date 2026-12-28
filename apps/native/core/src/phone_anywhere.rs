@@ -67,6 +67,137 @@ pub fn away_brief_alert_json() -> Value {
     })
 }
 
+// The saved link may contain private material. Only an opaque digest of a
+// successfully read but invalid record crosses to the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DamagedPhone([u8; 32]);
+
+pub enum SavedPhoneReceipt {
+    Absent,
+    Present,
+    Damaged(DamagedPhone),
+    Unknown,
+}
+
+fn damaged_phone(bytes: &[u8]) -> Option<DamagedPhone> {
+    use sha2::{Digest, Sha256};
+    if serde_json::from_slice::<Value>(bytes).ok().and_then(|v| Saved::from_json(&v)).is_some() {
+        return None;
+    }
+    Some(DamagedPhone(Sha256::digest(bytes).into()))
+}
+
+fn read_phone_bytes(file: &mut fs::File) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    // An incomplete read is unknown, not evidence of damage.
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT { return Err(std::io::Error::other("Saved phone link is too large to read")); }
+    Ok(bytes)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn open_saved_phone_unix(store: &crate::store::Store) -> std::io::Result<(fs::File, fs::File)> {
+    use std::os::{fd::{AsRawFd, FromRawFd}, unix::fs::OpenOptionsExt};
+    let root = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(store.root())?;
+    let name = std::ffi::CString::new(PHONE_ANYWHERE_FILE).expect("fixed filename");
+    // Hold the profile directory and never follow a link at the receipt's name.
+    let fd = unsafe { libc::openat(root.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+    store.check_open_file(&file)?;
+    Ok((root, file))
+}
+
+fn checked_saved_phone(store: &crate::store::Store) -> Result<Saved, SavedPhoneReceipt> {
+    let path = store.root().join(PHONE_ANYWHERE_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(SavedPhoneReceipt::Absent),
+        Ok(meta) if meta.is_file() => {},
+        _ => return Err(SavedPhoneReceipt::Unknown),
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let (_root, mut held) = open_saved_phone_unix(store).map_err(|_| SavedPhoneReceipt::Unknown)?;
+    #[cfg(windows)]
+    let mut held = crate::store_windows::open_import_source(store, store.root(), PHONE_ANYWHERE_FILE, false).map_err(|_| SavedPhoneReceipt::Unknown)?;
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let mut held = return Err(SavedPhoneReceipt::Unknown);
+    let bytes = read_phone_bytes(&mut held).map_err(|_| SavedPhoneReceipt::Unknown)?;
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| Saved::from_json(&v));
+    use sha2::{Digest, Sha256};
+    parsed.ok_or_else(|| SavedPhoneReceipt::Damaged(DamagedPhone(Sha256::digest(&bytes).into())))
+}
+
+pub fn probe_saved_phone(store: &crate::store::Store) -> SavedPhoneReceipt {
+    match checked_saved_phone(store) {
+        Ok(_) => SavedPhoneReceipt::Present,
+        Err(receipt) => receipt,
+    }
+}
+
+/// Only called by the deliberate recovery press. Re-read the exact damaged
+/// record before an exclusive, same-directory move; never replace an aside.
+/// No room or link is started by this function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PhoneArchiveError { Unchanged, Unknown }
+
+pub fn set_aside_damaged_phone(store: &crate::store::Store, reviewed: DamagedPhone) -> Result<(), PhoneArchiveError> {
+    let name = format!("{PHONE_ANYWHERE_FILE}.damaged-{}", crate::native::uuid_v4().map_err(|_| PhoneArchiveError::Unchanged)?);
+    set_aside_damaged_phone_named(store, reviewed, &name)
+}
+
+#[cfg(test)]
+pub(crate) fn set_aside_damaged_phone_named_for_test(store: &crate::store::Store, reviewed: DamagedPhone, name: &str) -> Result<(), PhoneArchiveError> {
+    set_aside_damaged_phone_named(store, reviewed, name)
+}
+
+fn set_aside_damaged_phone_named(store: &crate::store::Store, reviewed: DamagedPhone, name: &str) -> Result<(), PhoneArchiveError> {
+    let _lock = crate::shared_write::lock(store, PHONE_ANYWHERE_FILE).map_err(|_| PhoneArchiveError::Unchanged)?;
+    #[cfg(windows)]
+    {
+        let mut held = crate::store_windows::open_import_source(store, store.root(), PHONE_ANYWHERE_FILE, true).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let bytes = read_phone_bytes(&mut held).map_err(|_| PhoneArchiveError::Unchanged)?;
+        if damaged_phone(&bytes) != Some(reviewed) { return Err(PhoneArchiveError::Unchanged); }
+        // The Windows held-handle rename refuses an existing destination.
+        // Do not clean up this source handle on refusal; it is the old link.
+        if crate::store_windows::publish(&held, std::ffi::OsStr::new(&name), false).is_err() {
+            return Err(if held.publication_succeeded() { PhoneArchiveError::Unknown } else { PhoneArchiveError::Unchanged });
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        let (root, mut held) = open_saved_phone_unix(store).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let before = held.metadata().map_err(|_| PhoneArchiveError::Unchanged)?;
+        if damaged_phone(&read_phone_bytes(&mut held).map_err(|_| PhoneArchiveError::Unchanged)?) != Some(reviewed) { return Err(PhoneArchiveError::Unchanged); }
+        let source = held.metadata().map_err(|_| PhoneArchiveError::Unchanged)?;
+        if (before.len(), before.ctime(), before.ctime_nsec()) != (source.len(), source.ctime(), source.ctime_nsec()) {
+            return Err(PhoneArchiveError::Unchanged);
+        }
+        let old = std::ffi::CString::new(PHONE_ANYWHERE_FILE).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let new = std::ffi::CString::new(name).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let fd = root.as_raw_fd();
+        // Compare the opened file to the directory entry about to be moved.
+        // The destination is no-replace even on a collision.
+        let mut entry = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstatat(fd, old.as_ptr(), entry.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 { return Err(PhoneArchiveError::Unchanged); }
+        let entry = unsafe { entry.assume_init() };
+        if source.dev() != entry.st_dev as u64 || source.ino() != entry.st_ino as u64
+            || (entry.st_mode & libc::S_IFMT) != libc::S_IFREG { return Err(PhoneArchiveError::Unchanged); }
+        #[cfg(target_os = "linux")]
+        let moved = unsafe { libc::renameat2(fd, old.as_ptr(), fd, new.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(target_os = "macos")]
+        let moved = unsafe { libc::renameatx_np(fd, old.as_ptr(), fd, new.as_ptr(), libc::RENAME_EXCL) };
+        if moved != 0 { return Err(PhoneArchiveError::Unchanged); }
+        // Do not start the new room until the rename has reached the directory.
+        if unsafe { libc::fsync(fd) } != 0 { return Err(PhoneArchiveError::Unknown); }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    { let _ = (name, reviewed); return Err(PhoneArchiveError::Unchanged); }
+    Ok(())
+}
+
 // ---- Public types ---------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1014,9 +1145,19 @@ impl PhoneAnywhere {
     /// can publish a phone setting. Return whether the parsed receipt was
     /// Closing, even if its relay reset has already removed the room by
     /// the time the window reads the settings.
-    pub fn load_saved_checked(&self) -> Result<(PhoneAnywhereSettings, bool), ()> {
+    pub fn load_saved_checked(&self, store: &crate::store::Store) -> Result<(PhoneAnywhereSettings, bool), SavedPhoneReceipt> {
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
-        let closing = self.load_saved_inner().ok_or(())?;
+        if store.root() != self.inner.options.directory { return Err(SavedPhoneReceipt::Unknown); }
+        {
+            let st = self.inner.state.lock().unwrap();
+            if st.disposed { return Err(SavedPhoneReceipt::Unknown); }
+            if let Some(saved) = st.saved.as_ref() {
+                let closing = saved.closing;
+                drop(st);
+                return Ok((self.inner.settings_snapshot(), closing));
+            }
+        }
+        let closing = self.install_saved(checked_saved_phone(store)?);
         Ok((self.inner.settings_snapshot(), closing))
     }
 
@@ -1030,6 +1171,10 @@ impl PhoneAnywhere {
         let text = fs::read_to_string(&self.inner.file).ok()?;
         let val = serde_json::from_str::<Value>(&text).ok()?;
         let held = Saved::from_json(&val)?;
+        Some(self.install_saved(held))
+    }
+
+    fn install_saved(&self, held: Saved) -> bool {
         let closing = held.closing;
         if closing {
             {
@@ -1041,7 +1186,7 @@ impl PhoneAnywhere {
         } else {
             self.inner.start(held);
         }
-        Some(closing)
+        closing
     }
 
     pub fn set_enabled(&self, enabled: bool) -> PhoneAnywhereSettings {
