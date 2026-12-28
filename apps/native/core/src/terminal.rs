@@ -1,4 +1,5 @@
 //! A real PTY with bounded ANSI state. The owner keeps the child unreaped until poll/drop.
+#[cfg(not(windows))]
 use crate::runtime::process;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::{
@@ -299,10 +300,16 @@ pub fn shell() -> PathBuf {
 pub struct Terminal {
     pub folder: PathBuf,
     pub screen: Arc<Mutex<LiveParser>>,
+    #[cfg(not(windows))]
     master: Box<dyn MasterPty + Send>,
+    #[cfg(windows)]
+    master: windows_pty::OwnedConsole,
     writer: InputPipe,
     spoken: Arc<Mutex<Spoken>>,
     colors: Arc<Mutex<TerminalColors>>,
+    // Windows retains this actual portable-pty child until the tab closes;
+    // its own wait/kill do not provide a signalled-handle receipt.
+    #[cfg_attr(windows, allow(dead_code))]
     child: Box<dyn portable_pty::Child + Send + Sync>,
     eof: Arc<AtomicBool>,
     pub exit: Option<u32>,
@@ -354,10 +361,14 @@ impl Terminal {
             ending_writer.close();
             ended.store(true, Ordering::Release);
         });
+        #[cfg(not(windows))]
+        let master = pair.master;
+        #[cfg(windows)]
+        let master = windows_pty::OwnedConsole::start(pair.master, &*child, writer.clone())?;
         Ok(Self {
             folder: folder.into(),
             screen,
-            master: pair.master,
+            master,
             writer,
             spoken,
             colors,
@@ -385,9 +396,10 @@ impl Terminal {
         let cols = cols.clamp(2, 400);
         let rows = rows.clamp(2, 200);
         if self.size != (cols, rows) {
-            self.master
-                .resize(size(cols, rows))
-                .map_err(|e| e.to_string())?;
+            #[cfg(not(windows))]
+            self.master.resize(size(cols, rows)).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            self.master.resize(size(cols, rows))?;
             crate::invariants::lock(&self.screen).set_size(nz(rows), nz(cols));
             self.size = (cols, rows);
         }
@@ -397,11 +409,11 @@ impl Terminal {
         self.exit.is_none() && !self.eof.load(Ordering::Acquire)
     }
     pub fn poll(&mut self) -> Result<(), String> {
-        if self.exit.is_none()
-            && self.eof.load(Ordering::Acquire)
-            && let Some(status) = self.child.try_wait().map_err(|e| e.to_string())?
-        {
-            self.exit = Some(status.exit_code());
+        if self.exit.is_none() && self.eof.load(Ordering::Acquire) {
+            #[cfg(not(windows))]
+            { self.exit = self.child.try_wait().map_err(|e| e.to_string())?.map(|status| status.exit_code()); }
+            #[cfg(windows)]
+            { self.exit = self.master.exit()?; }
         }
         Ok(())
     }
@@ -417,11 +429,14 @@ fn size(cols: u16, rows: u16) -> PtySize {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.writer.close();
+        #[cfg(windows)]
+        self.master.stop();
+        #[cfg(not(windows))]
         if self.exit.is_none() {
             if let Some(pid) = self.child.process_id() {
                 #[cfg(unix)]
                 process::end_unix_terminal_with_fallback(pid, || { let _ = self.child.kill(); });
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix,windows)))]
                 { process::end_terminal_tree(pid); let _ = self.child.kill(); }
             } else {
                 let _ = self.child.kill();
@@ -430,6 +445,98 @@ impl Drop for Terminal {
         }
     }
 }
+// ConPTY keeps its output handle open as long as the pseudo-console lives.
+// A shell exit must close the console, but ClosePseudoConsole can wait for
+// final output to be drained. Keep that operation on an owner worker, with
+// the independent reader already running. Never infer termination from
+// GetExitCodeProcess while the actual process handle is still unsignalled.
+#[cfg(windows)]
+mod windows_pty {
+    use super::*;
+    use std::{io, os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle, RawHandle}};
+    #[link(name="kernel32")]
+    unsafe extern "system" {
+        fn WaitForSingleObject(handle: RawHandle, millis: u32) -> u32;
+        fn GetExitCodeProcess(handle: RawHandle, status: *mut u32) -> i32;
+        fn TerminateProcess(handle: RawHandle, status: u32) -> i32;
+    }
+    type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+    pub(super) struct OwnedConsole {
+        master: Master,
+        handle: Arc<OwnedHandle>,
+    }
+    fn ended(handle: RawHandle, millis: u32) -> io::Result<bool> {
+        match unsafe { WaitForSingleObject(handle, millis) } {
+            0 => Ok(true),
+            258 => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+    fn close(master: &Master) {
+        // Do not hold the resize lock while closing the pseudo-console.
+        let master = crate::invariants::lock(master).take();
+        drop(master);
+    }
+    impl OwnedConsole {
+        pub(super) fn start(master: Box<dyn MasterPty + Send>, child: &dyn portable_pty::Child, writer: InputPipe) -> Result<Self, String> {
+            let raw = child.as_raw_handle().ok_or("The terminal process could not be held.")?;
+            // The child still owns this process handle; duplication never
+            // opens a PID and cannot accidentally own a different process.
+            let handle = match unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned() {
+                Ok(handle) => Arc::new(handle),
+                Err(_) => {
+                    writer.close();
+                    let _ = unsafe { TerminateProcess(raw, 1) };
+                    let _ = ended(raw, 3000);
+                    return Err("The terminal process could not be held.".into());
+                }
+            };
+            let master = Arc::new(Mutex::new(Some(master)));
+            let closing = master.clone();
+            let waiting = handle.clone();
+            std::thread::spawn(move || {
+                // Wait on the exact held process, not on the output pipe.
+                // Closing the console lets the independent reader see the
+                // final VT data and EOF and release the input writer.
+                if matches!(ended(waiting.as_raw_handle(), u32::MAX), Ok(true)) {
+                    writer.close();
+                    close(&closing);
+                }
+            });
+            Ok(Self { master, handle })
+        }
+        pub(super) fn resize(&self, size: PtySize) -> Result<(), String> {
+            if let Some(master) = crate::invariants::lock(&self.master).as_ref() {
+                master.resize(size).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        pub(super) fn exit(&self) -> Result<Option<u32>, String> {
+            let raw = self.handle.as_raw_handle();
+            if !ended(raw, 0).map_err(|e| e.to_string())? { return Ok(None); }
+            let mut status = 0;
+            if unsafe { GetExitCodeProcess(raw, &mut status) } == 0 {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            Ok(Some(status))
+        }
+        pub(super) fn stop(&self) {
+            let raw = self.handle.as_raw_handle();
+            if !matches!(ended(raw, 0), Ok(true)) {
+                let _ = unsafe { TerminateProcess(raw, 1) };
+                // The caller (the app's close worker) must not report a
+                // root reaped just because an exit code has appeared.
+                if !matches!(ended(raw, 3000), Ok(true)) {
+                    // Closing the actual console also ends its attached
+                    // clients. Never hold up the caller on console I/O.
+                    let master = self.master.clone();
+                    std::thread::spawn(move || close(&master));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "a_terminal_belongs_to_the_person_tests.rs"]
 mod a_terminal_belongs_to_the_person_tests;
@@ -472,6 +579,36 @@ mod tests {
         crate::load_waits::wait_for("the program to end", || terminal.eof.load(Ordering::Acquire));
         assert_eq!(terminal.writer.input(b"x").unwrap_err(), "The terminal is closed. Those keys were not sent.");
     }
+    #[cfg(windows)]
+    #[test]
+    fn job252_pty_signalled_exit_259_still_drains_its_last_output() {
+        // Use a marker argument rather than changing the test program's
+        // environment for its other concurrently running terminals.
+        // The test executable accepts --skip, so the child identifies itself
+        // from the marker in its own arguments, not a process-global hook.
+        // See job252_pty_exit_259_peer below.
+        let exe = std::env::current_exe().unwrap();
+        let mut terminal = Terminal::open(&std::env::temp_dir(), &exe, &[
+            "--exact", "terminal::tests::job252_pty_exit_259_peer",
+            "--nocapture", "--skip", "job252-pty-child"
+        ]).unwrap();
+        crate::load_waits::wait_for("the final pseudo-console output", || terminal.eof.load(Ordering::Acquire));
+        assert_eq!(terminal.writer.input(b"x").unwrap_err(), "The terminal is closed. Those keys were not sent.");
+        assert!(crate::invariants::lock(&terminal.screen).screen().contents().contains("job252-final-output"));
+        terminal.poll().unwrap();
+        assert_eq!(terminal.exit, Some(259), "STILL_ACTIVE is a possible real exit code, not a lifetime test");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job252_pty_exit_259_peer() {
+        if !std::env::args_os().any(|arg| arg == "job252-pty-child") { return; }
+        use std::io::Write;
+        println!("job252-final-output");
+        std::io::stdout().flush().unwrap();
+        std::process::exit(259);
+    }
+
     #[test]
     fn ansi_overwrite_unicode_and_scrollback() {
         let mut p = parser(2, 10);
