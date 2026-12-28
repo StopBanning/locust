@@ -7,7 +7,7 @@
 use super::*;
 use locust_core::claude_app::{self, Connection, Connector, Entry};
 #[cfg(not(test))]
-use std::{path::PathBuf, sync::Mutex};
+use std::sync::Mutex;
 use std::sync::Arc;
 
 #[derive(Default)]
