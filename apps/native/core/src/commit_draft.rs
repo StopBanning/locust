@@ -122,10 +122,11 @@ fn read_new_file(folder: &Path, relative: &Path) -> Option<Vec<u8>> {
     let file = crate::page_preview::open_beneath(&std::fs::File::open(folder).ok()?, relative).ok()?;
     #[cfg(not(unix))]
     {
-        // Without a descriptor-location check this cannot safely follow a link.
-        let root = folder.canonicalize().ok()?;
-        let full = root.join(relative);
-        return crate::file_authority::checked_read(&full.to_string_lossy(), &[root], |_| false)
+        // This is a relative git listing in the already selected project, not
+        // a path typed into a browser. Keep the same root and let the held
+        // directory walk check it (including a canonical DOS spelling).
+        // Do not canonicalize a possible reparse point before that check.
+        return crate::file_authority::checked_read_rooted(&folder.join(relative), &[folder.to_path_buf()])
             .ok()?.bytes(MAX_NEW_FILE_BYTES).ok();
     };
     #[cfg(unix)]
@@ -328,7 +329,8 @@ mod tests {
         std::fs::create_dir_all(dir.join(".locust")).expect("dir");
         std::fs::write(dir.join(".locust/secret.txt"), "never").expect("write");
         let p = pending(&dir).expect("pending");
-        assert!(p.diff.contains("+a + b") && p.diff.contains("notes.md") && !p.diff.contains("never"));
+        assert!(p.diff.contains("+a + b") && p.diff.contains("notes.md") && !p.diff.contains("never"), "{p:?}");
+        assert!(p.diff.contains("+new"), "The fresh file is included whole: {p:?}");
         assert!(p.stat.contains("cart.py") && p.stat.contains(" notes.md (new)"));
         assert_eq!(p.recent, vec!["Totals round to the cent".to_owned()]);
         assert!(!p.cut);
