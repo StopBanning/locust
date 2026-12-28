@@ -139,6 +139,57 @@ fn sends_the_whole_prompt_again_and_leaves_the_boxs_files_and_notes() {
     assert_eq!(rt.state.draft.text, "half a thought");
     assert_eq!(rt.state.attached, ["mine.md"]);
     assert_eq!(rt.state.diff_notes.waiting, [note]);
+
+
+#[test]
+fn job253_send_again_sends_only_the_stopped_turn_not_the_next_drafts_files() {
+    let (mut rt, _) = draw_with(&[stopped("Summarize the turns", "claude", &[])], "claude", false, false, |s| {
+        s.draft.replace_text("A different thought");
+        s.attached = vec!["next-draft-only.txt".into()];
+        s.test_send = Some(std::sync::Arc::new(|_, _| Err("Synthetic refusal".into())));
+    });
+    press(&mut rt, "send-again-button");
+    let flight = rt.state.flight.as_ref().expect("Send again offered no admission");
+    assert_eq!(flight.message.as_deref(), Some("Summarize the turns"),
+        "Send again is not Send on the unrelated draft's attached files");
+    assert_eq!(rt.state.draft.text, "A different thought");
+    assert_eq!(rt.state.attached, vec!["next-draft-only.txt".to_owned()]);
+}
+
+#[test]
+fn job254_send_again_retains_its_original_attachment_and_the_next_message() {
+    let original = locust_core::attachments::with_attachments("Read the report", &["original.txt".into()]);
+    let (mut rt, _) = draw_with(&[stopped(&original, "claude", &[])], "claude", false, false, |s| {
+        s.draft.replace_text("Different message");
+        s.attached = vec!["next.txt".into()];
+        s.test_send = Some(std::sync::Arc::new(|_, _| Err("Synthetic refusal".into())));
+    });
+    press(&mut rt, "send-again-button");
+    assert_eq!(rt.state.flight.as_ref().unwrap().message.as_deref(), Some(original.as_str()));
+    assert_eq!(rt.state.attached, ["next.txt"]);
+    // The failed explicit card send is still represented by its own card;
+    // the composer cannot restore over unrelated words/files.
+    let origin = rt.state.send_origin.take().unwrap();
+    crate::send_away::return_screen_draft(&mut rt.state, &origin, "Synthetic refusal");
+    assert_eq!(rt.state.draft.text,"Different message");
+    assert_eq!(rt.state.attached,["next.txt"]);
+}
+
+#[test]
+fn job254_send_again_held_refusal_does_not_say_the_separate_draft_was_returned() {
+    let (mut rt, _) = draw_with(&[stopped("Old words", "claude", &[])], "claude", false, false, |s| {
+        s.draft.replace_text("New words");
+        s.attached = vec!["next.txt".into()];
+        let why = locust_core::session_lock::held_by(locust_core::session_lock::App::Electron);
+        s.test_send = Some(std::sync::Arc::new(move |_, _| Err(why.into())));
+    });
+    press(&mut rt, "send-again-button");
+    assert!(rt.state.flight.is_some());
+    let why = locust_core::session_lock::held_by(locust_core::session_lock::App::Electron);
+    assert!(crate::composer_wiring::requeued_after_busy(&mut rt.state, why));
+    assert_eq!(rt.state.draft.text, "New words");
+    assert_eq!(rt.state.attached, ["next.txt"]);
+    assert!(!rt.state.composer_note.as_deref().is_some_and(|note| note.contains("back in the box")));
 }
 
 // case: on OpenCode, which reports a tool only once it finishes, does not promise nothing ran (Sol, 0.532)
