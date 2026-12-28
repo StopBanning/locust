@@ -124,6 +124,14 @@ fn epoch_ms() -> u64 {
 }
 
 pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
+    // The Changes view can pin a note for the conversation behind it.
+    // It has no new composer of its own: its address is that exact record,
+    // not the ephemeral new-message route of a non-conversation page.
+    if crate::pages::is(s, crate::pages::Page::Changes)
+        && let Some((teammate, conversation)) = selected_conversation(s)
+    {
+        return Some(composer::draft_key(conversation.conversation_id.as_deref(), &teammate.id));
+    }
     let target = composer_target(s)?;
     // Under a comparison the box is the conversation's behind it (App.tsx:8399-8400), not a new one's.
     let compared = crate::compare_view::asked(s).and_then(crate::compare_view::asked_conversation);
