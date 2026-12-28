@@ -4220,7 +4220,13 @@ fn a_reference_is_briefed_on_every_turn_of_its_conversation_and_no_other() {
     let reference = t.0.join("reference");
     fs::create_dir_all(&reference).unwrap();
     let item = crate::references::add_folder(&store, &reference).unwrap();
+    // The drive name in the model's words is ordinary; the receipt
+    // (item.path) keeps its canonical identity.
+    #[cfg(windows)]
+    let quoted = Value::from(reference.to_string_lossy().into_owned()).to_string();
+    #[cfg(not(windows))]
     let quoted = Value::from(item.path.clone()).to_string();
+    assert_eq!(PathBuf::from(&item.path).canonicalize().unwrap(), reference.canonicalize().unwrap());
     let turn = |conversation: Option<&str>, ids: Option<Vec<String>>| {
         let run = send_from(claude_job(&t, conversation, "Read the reference."), Origin { reference_ids: ids, ..Default::default() }).unwrap();
         finished(&run.conversation_id);

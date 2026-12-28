@@ -129,3 +129,34 @@ fn a_file_a_reply_names_opens_from_the_folder_the_conversation_ran_in() {
     let (_, body) = s.file_view.as_ref().expect("the viewer opened");
     assert!(body.as_ref().is_ok_and(|text| text.contains("from the conversation")), "{body:?}");
 }
+
+#[cfg(windows)]
+#[test]
+fn job251_the_header_hover_names_the_ordinary_folder_but_changes_uses_the_recorded_path() {
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let root=std::env::temp_dir().join(format!("job251-header-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    std::fs::create_dir(&root).unwrap();
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _guard=Temp(root.clone());
+    let canonical=root.canonicalize().unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    #[inline(never)]
+    fn mounted(folder:&std::path::Path)->Box<Runtime<State>> {
+        let mut s=State::default();
+        thread_folder_scene(&mut s);
+        s.data=None;
+        s.home.folder_path=Some(folder.to_string_lossy().into_owned());
+        s.teammates[0].folder=None;
+        Box::new(Runtime::new(s,crate::view,(1215.0,800.0),Env::new(true,1.0)))
+    }
+    let mut rt=mounted(&canonical);
+    rt.frame(0.0); rt.frame(0.05);
+    assert_eq!(crate::thread_view::conversation_folder(&rt.state).unwrap(),canonical);
+    let hover=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("thread-header-folder")).unwrap().help.unwrap();
+    assert_eq!(hover,format!("Open the folder: {}",root.display()));
+    let (x,y)=rt.find("thread-header-changes").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    assert_eq!(rt.state.changes.folder,canonical);
+}

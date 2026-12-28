@@ -4540,7 +4540,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         let plugin = crate::runtime::permission_bridge::bridge_executable()
             .and_then(|exe| crate::command_guard::write_copilot_plugin(&store.root().join("guard"), &exe))
             .map_err(|e| format!("Locust's command guard could not be set up: {e}"))?;
-        command.args(["--plugin-dir", &plugin]);
+        let child_plugin=crate::child_paths::text(Path::new(&plugin)).map_err(|e|e.to_string())?;
+        command.args(["--plugin-dir", &child_plugin]);
     }
     let anchor = if is_side || is_slot || origin.rewind.is_some() {
         id.clone()
@@ -4595,6 +4596,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         let guard = crate::runtime::permission_bridge::bridge_executable()
             .and_then(|exe| crate::command_guard::write_claude_settings(&store.root().join("guard"), &exe))
             .map_err(|e| format!("Locust's command guard could not be set up: {e}"))?;
+        let child_guard=crate::child_paths::text(Path::new(&guard)).map_err(|e|e.to_string())?;
         let connectors: Vec<&str> = in_roster
             .filter(|_| !sealed)
             .and_then(|entry| entry["connectors"].as_array())
@@ -4609,7 +4611,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 mode,
                 bridge: bridge.as_ref().map(|b| b.config()),
                 browser: browser_registration.as_ref().and_then(|r| r.claude_config()),
-                guard_settings: Some(&guard),
+                guard_settings: Some(&child_guard),
                 model: model.as_deref(),
                 effort: job.effort.as_deref(),
                 resume: resume.as_deref(),

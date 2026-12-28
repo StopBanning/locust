@@ -1260,7 +1260,9 @@ fn a_copilot_teammate_is_sent_the_effort_it_was_given() {
 #[test]
 fn every_copilot_run_gets_locusts_command_guard_as_a_plugin_and_no_other_runtime_that_plugin() {
     let t = Temp::new();
-    let plugin = t.0.join("native/guard/copilot-command-guard").to_string_lossy().into_owned();
+    // Electron's plugin path is an ordinary native path.join, not a
+    // mixed separator or verbatim profile name.
+    let plugin = t.0.join("native").join("guard").join("copilot-command-guard").to_string_lossy().into_owned();
     {
         let _hook = hooks::install(t.store(), argv_fake(&t, "copilot", &[], false));
         let started = send(on(&t, "copilot", "ask", "Say hi.")).unwrap();
