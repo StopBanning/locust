@@ -805,3 +805,28 @@ fn job250_windows_put_back_previews_then_restores_the_exact_created_file(){
     assert!(matches!(checkpoints::undo_state(&store,&work,"fixture_edit"),UndoState::Undone{restored,left_alone} if restored==vec!["made"] && left_alone.is_empty()),"put-back saved its real receipt");
     f.protected_unchanged();
 }
+
+#[test]
+fn job251_windows_undo_creates_missing_parents_only_for_a_saved_absent_file(){
+    use crate::checkpoints::{self,Turn};
+    let f=Fixture::new();
+    let store=f.store();
+    let work=f.root.join("work");
+    fs::create_dir_all(work.join("deleted").join("inner")).unwrap();
+    fs::write(work.join("deleted").join("inner").join("note"),b"fixture before").unwrap();
+    let turn=Turn::begin(&store,&work);
+    fs::remove_dir_all(work.join("deleted")).unwrap();
+    fs::create_dir(work.join("made")).unwrap();
+    fs::write(work.join("made").join("note"),b"created by turn").unwrap();
+    turn.finish(&store,"fixture_nested").unwrap();
+    fs::remove_dir_all(work.join("made")).unwrap();
+    let receipt=checkpoints::undo_here(&store,&work,"fixture_nested").unwrap();
+    let restored=receipt["restored"].as_array().unwrap();
+    assert_eq!(restored.len(),1);
+    assert_eq!(Path::new(restored[0].as_str().unwrap()),Path::new("deleted").join("inner").join("note"));
+    assert_eq!(fs::read(work.join("deleted").join("inner").join("note")).unwrap(),b"fixture before");
+    assert_eq!(receipt["leftAlone"].as_array().unwrap().len(),1);
+    assert_eq!(Path::new(receipt["leftAlone"][0]["path"].as_str().unwrap()),Path::new("made").join("note"));
+    assert!(!work.join("made").exists(),"refusing a removed-since file did not make its missing parent");
+    f.protected_unchanged();
+}

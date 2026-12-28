@@ -266,7 +266,13 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
     let id=checked_kind(&file,true)?;
     if forbidden.contains(&id){return Err(refused());}
     let mut chain=Chain{held:vec![(file,id)],reserved:reserved.to_vec()};
-    for name in &names{
+    for name in &names{descend(&mut chain,name,create,true,forbidden)?;}
+    chain.verify()?;
+    Ok(chain)
+}
+// Shared held one-component walk. Profile creation retains its private
+// DACL; working-folder creation explicitly inherits the ordinary parent.
+fn descend(chain:&mut Chain,name:&OsStr,create:bool,private:bool,forbidden:&[Identity])->io::Result<()>{
         chain.verify()?;
         let parent=chain.held.last().ok_or_else(refused)?.1;
         chain.check_leaf(name)?;
@@ -277,7 +283,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
         let file=match opened{
             Ok(file)=>file,
             Err(e) if create && e.kind()==io::ErrorKind::NotFound=>{
-                match open_relative(Some(chain.top()),name,access,SHARE_READ|SHARE_WRITE,FILE_CREATE,DIRECTORY,true){
+                match open_relative(Some(chain.top()),name,access,SHARE_READ|SHARE_WRITE,FILE_CREATE,DIRECTORY,private){
                     Ok(file)=>file,
                     Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>open_relative(Some(chain.top()),name,access,SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false)?,
                     Err(e)=>return Err(e),
@@ -286,7 +292,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
             Err(e)=>return Err(e),
         };
         let found=checked_kind(&file,true)?;
-        if found.volume!=id.volume||forbidden.contains(&found){return Err(refused());}
+        if found.volume!=chain.held[0].1.volume||forbidden.contains(&found){return Err(refused());}
         // If a formerly absent common ancestor is now present, follow
         // the still-reserved suffix by the opened identities, not spelling.
         // The terminal match is refused before any child can be created there.
@@ -305,9 +311,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
         }
         chain.reserved.extend(advanced);
         chain.held.push((file,found));
-    }
-    chain.verify()?;
-    Ok(chain)
+    Ok(())
 }
 // Read-only filesystem primitives for a page's separately authorized
 // folder. This is not Store's profile authority: it never takes a Store,
@@ -524,7 +528,6 @@ pub(crate) struct WorkspaceUndo {
     root:PathBuf,
     chain:Chain,
     forbidden:Vec<Identity>,
-    reserved:Vec<Reservation>,
     protected:Vec<Chain>,
 }
 
@@ -549,28 +552,39 @@ impl WorkspaceUndo {
         protected.push(profile);
         let chain=walk(workspace,false,&forbidden,&reserved)?;
         let root=final_name(chain.top())?;
-        Ok(Self{root,chain,forbidden,reserved,protected})
+        Ok(Self{root,chain,forbidden,protected})
     }
     pub(crate) fn root(&self)->&Path{&self.root}
-    fn parent(&self,relative:&str)->io::Result<(Chain,OsString)>{
+    fn parent(&self,relative:&str,create_absent:bool)->io::Result<(Chain,OsString)>{
         let path=Path::new(relative);
         if relative.is_empty()||path.components().any(|c|!matches!(c,Component::Normal(n) if valid_leaf(n))){
             return Err(io::Error::other("outside this folder"));
         }
         self.chain.verify()?;
         for p in &self.protected{p.verify()?;}
-        let full=self.root.join(path);
-        let leaf=full.file_name().ok_or_else(refused)?.to_os_string();
-        let chain=walk(full.parent().ok_or_else(refused)?,false,&self.forbidden,&self.reserved)?;
-        let depth=self.chain.held.len()-1;
-        if chain.held.get(depth).map(|(_,id)|*id)!=Some(self.chain.held[depth].1){return Err(refused());}
+        let leaf=path.file_name().ok_or_else(refused)?.to_os_string();
+        // Start below the exact already held workspace, not from a drive
+        // pathname that might require creating or following a new ancestor
+        // before its identity has been checked.
+        let mut chain=Chain{
+            held:self.chain.held.iter().map(|(file,id)|Ok((file.try_clone()?,*id))).collect::<io::Result<Vec<_>>>()?,
+            reserved:self.chain.reserved.clone(),
+        };
+        for part in path.parent().ok_or_else(refused)?.components(){
+            let Component::Normal(name)=part else{return Err(refused());};
+            descend(&mut chain,name,create_absent,false,&self.forbidden)?;
+        }
         chain.check_leaf(&leaf)?;
         Ok((chain,leaf))
     }
 
     pub(crate) fn read(&self,relative:&str)->io::Result<Option<Vec<u8>>>{
         use std::io::Read;
-        let (chain,name)=self.parent(relative)?;
+        let (chain,name)=match self.parent(relative,false){
+            Ok(found)=>found,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
         let mut file=match open_relative(Some(chain.top()),&name,READ_ATTR|READ_DATA|READ_CONTROL,
             SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
             Ok(file)=>file,
@@ -594,7 +608,8 @@ impl WorkspaceUndo {
     pub(crate) fn restore(&self,relative:&str,expected:Option<&String>,content:Option<&[u8]>,
         resume:Option<(Identity,&[u8])>,before_write:impl FnOnce(Identity)->io::Result<()>)->io::Result<()>{
         use std::io::{Read,Write,Seek,SeekFrom};
-        let (chain,name)=self.parent(relative)?;
+        let create_absent=expected.is_none() && content.is_some() && resume.is_none();
+        let (chain,name)=self.parent(relative,create_absent)?;
         let access=READ_ATTR|READ_DATA|READ_CONTROL|if content.is_some(){WRITE_DATA}else{DELETE};
         let current=match open_relative(Some(chain.top()),&name,access,
             SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
