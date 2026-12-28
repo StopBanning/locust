@@ -315,3 +315,58 @@ fn the_check_uses_pretty_wrapping_for_its_mixed_font_sentence() {
     }
     assert!(witnesses > 0, "the widths must distinguish plain and pretty wrapping");
 }
+
+#[inline(never)]
+fn c601_state(no_agent: bool) -> State {
+    let mut s = State::default();
+    s.nothing_installed = no_agent;
+    s.browser.initialized = true;
+    let mut pane = check_pane();
+    pane.items.push(ledger::Item::EditCheck {
+        mission_id: "m1".into(), command: "npm test".into(), outcome: EditCheckOutcome::Failed,
+        new_lines: vec!["The fixture check failed.".into()], unchanged: false, first: true, fix: None,
+    });
+    s.ledger = Some(pane);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.draft.replace_text("My next message");
+    s.attached = vec!["next-message-only.txt".into()];
+    s.test_send = Some(std::sync::Arc::new(|_, _| Err("Fixture refused".into())));
+    s
+}
+
+#[inline(never)]
+fn c601_window(no_agent: bool) -> Box<Runtime<State>> {
+    Box::new(Runtime::new(
+        c601_state(no_agent),
+        |s, _| message_column(&s.ledger.as_ref().expect("the check thread").items, "Wren", &Palette::new(true), s),
+        (800.0, 500.0), Env::new(true, 1.0),
+    ))
+}
+
+#[test]
+fn c601_a_refused_failed_check_leaves_the_existing_composer_packet() {
+    let mut rt = c601_window(true);
+    rt.frame(0.0);
+    let draft = rt.state.draft.clone();
+    let (x, y) = rt.find("edit-check-send-m1").expect("the check offers Send");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Nothing can run yet — install an AI agent in Settings."));
+    assert_eq!(rt.state.draft, draft);
+    assert_eq!(rt.state.attached, ["next-message-only.txt"]);
+}
+
+#[test]
+fn c601_a_failed_check_asks_only_its_own_words_not_the_next_messages_file() {
+    let mut rt = c601_window(false);
+    rt.frame(0.0);
+    let wanted = edit_check_follow_up("npm test", &["The fixture check failed.".into()], true);
+    let (x, y) = rt.find("edit-check-send-m1").expect("the check offers Send");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.flight.as_ref().expect("the check follow-up reached admission").message.as_deref(), Some(wanted.as_str()));
+    assert_eq!(rt.state.draft.text, "My next message");
+    assert_eq!(rt.state.attached, ["next-message-only.txt"]);
+}

@@ -1230,6 +1230,69 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     Some(words)
 }
 
+/// A card's send has its own prompt, not the visible box's belongings.
+/// The existing send receipt owns the card's refusal. Only an existing
+/// conversation's direct admission has this synchronous packet handoff.
+pub(super) fn submit_card_packet(s: &mut State, tx: &mut Tx, prompt: String, files: Vec<String>, offer_refused_in_empty_box: bool) {
+    let had_packet = !s.draft.text.is_empty() || !s.attached.is_empty() || !s.tagged.is_empty()
+        || !s.page_points.chips.is_empty() || !s.diff_notes.waiting.is_empty()
+        || s.diff_notes.writing.is_some() || s.edit.editing.is_some()
+        || !s.terminal.commands.is_empty() || !s.left_out_by_you.is_empty();
+    if !composer_preflight(s) {
+        if offer_refused_in_empty_box && !had_packet { s.draft.replace_text(prompt); }
+        return;
+    }
+    if s.flight.is_some() || s.sending.is_pending() || turn_running(s) {
+        return;
+    }
+    // The background, maker-cloud and new-folder roads may hold a
+    // composer packet beyond this press. Never lend a temporary one to
+    // them, or silently turn their chosen route into a local send.
+    if !crate::pages::is(s, crate::pages::Page::Conversation)
+        || composer_target(s).is_none_or(|t| t.conversation_id().is_none())
+        || s.compare.composer_mode != crate::compare_view::CompareComposerMode::Direct
+        || crate::compare_view::asked(s).is_some()
+        || crate::background_runs::chosen(s) || crate::background_runs::pending(s)
+        || s.cloud.on || s.cloud.codex.on
+        || (crate::cloud_window::selected_agent(s).is_some() && crate::cloud_window::use_old_stand_in(s))
+        || (s.queue_io.managed() && (s.queue_in_flight.is_some() || s.queue_io.writing()))
+    {
+        s.composer_note = Some("This action needs the conversation's normal send route.".into());
+        return;
+    }
+    let kept = s.draft.clone();
+    let attachments = std::mem::replace(&mut s.attached, files.clone());
+    let tagged = std::mem::take(&mut s.tagged);
+    let points = std::mem::take(&mut s.page_points);
+    let notes = std::mem::take(&mut s.diff_notes.waiting);
+    let writing_note = s.diff_notes.writing.take();
+    let editing = s.edit.editing.take();
+    let commands = std::mem::take(&mut s.terminal.commands);
+    let left_out = std::mem::take(&mut s.left_out_by_you);
+    let pick = selected_conversation(s).map(|(mate,_)|mate.id.clone())
+        .and_then(|id|s.picks.get(&id).cloned().map(|pick|(id,pick)));
+    s.draft.replace_text(&prompt);
+    if let Some(why) = send_blocked_now(s) {
+        s.composer_note = Some(why.into());
+    } else {
+        let prepared = composer::with_attachments(&prompt, &files);
+        s.draft.replace_text(prepared);
+        crate::send_with_draft(s, tx, Some(composer::BoxDraft { words: prompt, files, why: None }));
+    }
+    let admitted = s.flight.is_some();
+    if admitted { crate::send_away::keep_box_on_refusal(s); }
+    if admitted || had_packet || !offer_refused_in_empty_box { s.draft = kept; }
+    s.attached = attachments;
+    s.tagged = tagged;
+    s.page_points = points;
+    s.diff_notes.waiting = notes;
+    s.diff_notes.writing = writing_note;
+    s.edit.editing = editing;
+    s.terminal.commands = commands;
+    s.left_out_by_you = left_out;
+    if let Some((id,pick)) = pick { s.picks.insert(id,pick); }
+}
+
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;

@@ -136,8 +136,7 @@ pub(super) fn card(
                         if !is_live_failed_check(s, &mission_id, &prompt) {
                             return;
                         }
-                        s.draft.replace_text(prompt.clone());
-                        submit_composer(s, tx, false);
+                        crate::composer_wiring::submit_card_packet(s, tx, prompt.clone(), Vec::new(), true);
                     }));
             }
             diagnostic(&l, key,
