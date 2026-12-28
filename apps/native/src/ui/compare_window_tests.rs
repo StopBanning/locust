@@ -1788,9 +1788,10 @@ fn compare_send_leaves_the_window_free_for_a_held_copy_job() {
     assert_eq!(rt.state.compare.active_id.as_deref(), Some(saved[0].compare_id.as_str()));
 }
 
-fn compare_two_changed_copies() -> (Dirs, Store, Runtime<State>, String) {
+#[inline(never)]
+fn compare_two_changed_copies() -> (Dirs, Store, Box<Runtime<State>>, String) {
     use locust_core::compare::{ChangesIn, CompareRoute, CompareSlotId, CompareStore, CreateCompareInput};
-    let (dirs, store, mut rt) = window();
+    let (dirs, store, mut rt) = boxed_window();
     let workspace = dirs.0.join("work");
     std::fs::write(workspace.join("notes.txt"), "before\n").unwrap();
     let cmp_store = CompareStore::from_store(&store).unwrap();
@@ -1852,6 +1853,71 @@ fn compare_keep_leaves_the_window_free_while_one_copy_is_being_brought_in() {
     let kept = cmp_store.get(&id).unwrap().unwrap().kept.unwrap();
     assert_eq!(kept.slot, CompareSlotId::A, "a second press cannot replace the first Keep");
     assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "from A\n");
+}
+
+// A real Keep press must release its own local page capabilities before
+// the held copy worker is permitted to touch any files. An unrelated page
+// in this very same browser host is deliberately kept open.
+#[inline(never)]
+fn job254_kept_pages_fixture() -> (Dirs, Store, Box<Runtime<State>>, String) {
+    compare_two_changed_copies()
+}
+#[test]
+fn job254_keep_closes_only_its_copy_pages_before_the_worker_runs() {
+    use locust_core::compare::{CompareSlotId,CompareStore};
+    let (dirs,store,mut rt,id)=job254_kept_pages_fixture();
+    let workspace=dirs.0.join("work");
+    let root=locust_core::compare_copies::compare_root(&store);
+    let [a,b,other]=[root.join(format!("{id}-a")),root.join(format!("{id}-b")),root.join("cmp_unrelated-a")];
+    std::fs::create_dir_all(&other).unwrap();
+    let host=rt.state.browser.host.clone();
+    let opened={
+        let mut host=crate::invariants::lock(&host);
+        let mut opened=vec![];
+        for (root,body) in [(&a,"<h1>A</h1>"),(&b,"<h1>B</h1>"),(&other,"<h1>Unrelated</h1>"),(&workspace,"<h1>Project</h1>")]{
+            // Mount nested pages too: deleting a copy is blocked by any
+            // retained directory handle beneath it, not just its root.
+            let site=if root==&workspace{"project-site"}else{"site"};
+            let page=root.join(site).join("index.html");
+            std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+            std::fs::write(&page,body).unwrap();
+            let tab=host.add(crate::browser::Profile(None)).unwrap();
+            host.open_page(tab,&page,root).unwrap();
+            let addr=host.preview_mount(tab).unwrap().to_owned();
+            assert_eq!(host.read_preview(tab,&addr,&addr).body,body.as_bytes());
+            opened.push((tab,addr,body));
+        }
+        // Closed browser pane can still own page mounts; Keep remains
+        // reachable in its ordinary comparison seat.
+        host.open=false;
+        opened
+    };
+    // The person's project must not have gained a conflict: the original
+    // project page was created after making both compare copies.
+    let (entered,release)=hold_compare_io(&mut rt);
+    click(&mut rt,"compare-keep-a");
+    let _=entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    {
+        let host=crate::invariants::lock(&host);
+        for (i,(tab,addr,body)) in opened.iter().enumerate(){
+            let read=host.read_preview(*tab,addr,addr);
+            if i<2{
+                assert_eq!(read.status,404,"copy page still had authority before Keep");
+                assert!(!host.tabs.iter().any(|t|t.id==*tab));
+            }else{
+                assert_eq!(read.status,200,"unrelated page was closed");
+                assert_eq!(read.body,body.as_bytes());
+            }
+        }
+    }
+    assert!(a.is_dir()&&b.is_dir(),"the worker is still held");
+    assert!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.is_none());
+    release.send(()).unwrap();
+    pump(&mut rt,"the Keep receipt to land",|s|s.compare.compares.iter().any(|c|c.compare_id==id&&c.kept.is_some()));
+    assert_eq!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.unwrap().slot,CompareSlotId::A);
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),"from A\n");
+    assert!(!a.exists()&&!b.exists(),"copy pages released their handles");
+    assert!(other.is_dir(),"another comparison's folder stays");
 }
 
 // Electron main/index.ts:8125–8136 awaits a refusal before any persistent Keep receipt.

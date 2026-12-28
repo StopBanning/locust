@@ -295,6 +295,15 @@ impl Host {
         self.clearing.insert(profile.clone());
         self.forgotten.push(profile);
     }
+    /// Retire only local pages in the comparison copies about to be
+    /// removed. Other local pages and ordinary browser tabs stay open.
+    pub fn close_pages_in_roots(&mut self, copies: &[PathBuf]) -> Vec<u64> {
+        let ids: Vec<_> = self.tabs.iter_mut().filter_map(|tab| {
+            tab.page.as_mut().is_some_and(|page| page.revoke_in_roots(copies)).then_some(tab.id)
+        }).collect();
+        for id in &ids { self.close(*id); }
+        ids
+    }
     pub fn close(&mut self, id: u64) {
         let index = self.tabs.iter().position(|t| t.id == id);
         self.tabs.retain(|t| t.id != id);

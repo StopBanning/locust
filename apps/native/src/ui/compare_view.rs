@@ -1359,6 +1359,29 @@ fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
     });
 }
 
+fn keep_pending_for(s: &State, profile: &Path, cmp_id: &str) -> bool {
+    s.compare.file_request.as_ref().is_some_and(|request|
+        request.store.root() == profile && request.compare.as_deref() == Some(cmp_id)
+        && matches!(request.action, FileAction::Keep(_)))
+}
+
+/// Electron keeps the answer first, then discards its temporary copies
+/// (main/index.ts:8104–8109, pinned 3f8b2e0b2). Close this window's mounted
+/// copy pages before the worker runs: Windows' checked page directory
+/// handles prevent deletion. No new authority and no change to the Keep
+/// receipt if another process still holds a copy.
+fn close_keep_copy_pages(s: &mut State, store: &crate::store::Store, cmp_id: &str) {
+    if !cmp_id.strip_prefix("cmp_").is_some_and(|id|
+        (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric())) { return; }
+    if !s.compare.compares.iter().any(|cmp| cmp.compare_id == cmp_id && cmp.kept.is_none() && copies(cmp)) { return; }
+    let root = compare_root(store);
+    let roots = [CompareSlotId::A, CompareSlotId::B, CompareSlotId::C].map(|slot|
+        root.join(locust_core::compare::compare_tree_id(cmp_id, slot)));
+    crate::browser_panel::close_copy_pages(s, &roots);
+    crate::file_view_page::close_copy_pages(s, &roots);
+    crate::page_card_ui::close_copy_pages(s, &roots);
+}
+
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     if s.compare.active_id.as_deref() != Some(cmp_id) || file_work_busy(s) { return }
     let Some(store) = s.data.clone() else { return };
@@ -1371,6 +1394,7 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
         compare: Some(cmp_id.to_owned()),
         action: FileAction::Keep(slot),
     });
+    close_keep_copy_pages(s, &store, cmp_id);
     // Electron App.tsx:5183–5202 awaits the other columns' Stop answers before
     // main/index.ts:8117–8145 brings in, keeps and discards. Neither the press nor
     // the result poll runs that work.
@@ -2894,6 +2918,7 @@ pub(super) fn column_html_pages(snap: &ledger::Snapshot) -> Vec<String> {
 pub(super) fn preview_column_page(s: &mut State, slot: CompareSlotId, requested: &str) {
     let Some(store) = s.data.as_ref() else { return };
     let Some(cmp_id) = s.compare.active_id.as_deref() else { return };
+    if keep_pending_for(s, store.root(), cmp_id) { return; }
     let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == cmp_id) else {
         return;
     };
@@ -5635,6 +5660,7 @@ impl PageOwner {
 
     pub(super) fn current(&self, s: &State) -> bool {
         pages::is(s, pages::Page::Compare)
+            && !(self.copied && !self.kept && keep_pending_for(s, &self.profile, &self.compare))
             && s.compare.active_id.as_deref() == Some(self.compare.as_str())
             && !s.compare.focused.as_ref().is_some_and(|(id, slot)| id == &self.compare && *slot != self.slot)
             && s.compare.snapshots.get(&self.mission).is_some_and(|snap| !snap.running)
@@ -5693,6 +5719,14 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                 any = true;
                 reply = reply.child(text(format!("Its copy was removed when you kept {kept_name}, so the page it made is no longer on this computer. What it said about it is below."))
                     .key(format!("{key}/copy-gone")).font(crate::look::type_::BODY).color(crate::look::controls::Look::of(p).c("text-muted")).w_full().wrap_anywhere());
+                column.pinned_page = Some(path);
+            } else if copies(cmp) && cmp.kept.is_none()
+                && s.data.as_ref().is_some_and(|store| keep_pending_for(s, store.root(), &cmp.compare_id))
+                && crate::page_card_ui::comparison_here(s)
+            {
+                // The pressed Keep closed this copy's page, not a folder
+                // refusal. Keep the original file's fold while the worker
+                // owns the copies; a failed Keep may draw it again.
                 column.pinned_page = Some(path);
             } else if crate::page_card_ui::comparison_here(s) {
                 let l = crate::look::controls::Look::of(p);

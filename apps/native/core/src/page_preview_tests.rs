@@ -43,10 +43,18 @@ fn opens_a_page_named_relative_to_the_folder_as_a_comparison_column_names_the_on
     let mut server = Pages::default();
     let opened = server.url_for(Path::new(".locust/compare/cmp_1-a/index.html"), Some(&s.root)).unwrap();
     assert_eq!(server.read(&opened, Some(&s.root)).body, b"<h1>Column A</h1>");
-    assert!(server.url_for(Path::new("site/index.html"), Some(&s.root)).is_ok());
-    // Kept: the copy is removed, and the page is the folder's own at the same place.
+    let other = server.url_for(Path::new("site/index.html"), Some(&s.root));
+    assert!(other.is_ok());
+    // Kept: the window closes the copy page's capability before removing
+    // the copy (Windows retains a checked directory handle). The same
+    // isolated-page revocation road is used by the actual Keep press.
+    let copy = s.root.join(".locust/compare/cmp_1-a");
+    assert!(server.revoke_in_roots(&[copy.canonicalize().unwrap()]));
+    assert_eq!(server.read(&opened, Some(&s.root)).status, 404);
+    assert_eq!(server.read(&other.unwrap(), Some(&s.root)).body, b"<h1>Corner Shop</h1>");
+    // The copy is removed, and the page is the folder's own at the same place.
     fs::write(s.root.join("index.html"), "<h1>Kept</h1>").unwrap();
-    fs::remove_dir_all(s.root.join(".locust/compare/cmp_1-a")).unwrap();
+    fs::remove_dir_all(copy).unwrap();
     let after = server.url_for(Path::new(".locust/compare/cmp_1-a/index.html"), Some(&s.root)).unwrap();
     assert_eq!(server.read(&after, Some(&s.root)).body, b"<h1>Kept</h1>");
     // Relative never means outside: `..` out of the folder is still refused.
