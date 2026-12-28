@@ -369,7 +369,7 @@ fn job251_windows_git_top_ordinary_spelling_keeps_the_real_commit_scope() {
     assert!(matches!(c.changes(root), FolderChanges::Changes { files, .. } if files.iter().map(|f|f.path.as_str()).eq(["cart.py"])));
     let nested = root.join("subfolder");
     fs::create_dir(&nested).unwrap();
-    assert!(matches!(c.changes(&nested), FolderChanges::None(_)));
+    assert_eq!(c.changes(&nested), FolderChanges::None(Nothing::NotARepository));
     assert!(matches!(c.commit(root, "Change x", Then::Commit, Some(&shown), None), CommitResult::Done { .. }));
     assert_eq!(sh(&["show", "--format=", "--name-only", "HEAD"], root).trim(), "cart.py");
 }
