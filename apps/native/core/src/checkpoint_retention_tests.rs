@@ -671,6 +671,7 @@ fn job251_windows_undo_resumes_only_the_journaled_file_after_each_interruption()
         let result=checkpoints::undo_here(&f.store,&f.work,"resume_undo").unwrap();
         assert_eq!(result["restored"],json!(["note"]));
         assert_eq!(result["leftAlone"][0]["path"],"z-made");
+        assert_eq!(result["leftAlone"][0]["why"],"Undo was interrupted before this file was put back.");
         assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcdefgh");
         assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"later file");
         assert_eq!(checkpoints::undo_here(&f.store,&f.work,"resume_undo").unwrap(),result);
@@ -719,4 +720,34 @@ fn job251_windows_undo_never_writes_a_file_after_its_done_receipt(){
     assert_eq!(result["leftAlone"][0]["path"],"z-made");
     assert_eq!(fs::read(f.work.join("note")).unwrap(),b"a later edit");
     assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"later file");
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_windows_undo_refuses_a_journal_from_a_different_record(){
+    let f=job251_resume_fixture();
+    HeldChild::spawn(&f,"job251-undo-mid-write").kill();
+    let journal=f.dir.join("undo-progress").join("resume_undo").join("pending.json");
+    let mut saved:Value=serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    saved["operation"]=json!("another fixture record");
+    fs::write(journal,serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"resume_undo"),UndoState::Unknown(_)));
+    assert!(checkpoints::undo_here(&f.store,&f.work,"resume_undo").is_err());
+    assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcd5678");
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"later file");
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_windows_undo_writes_then_cuts_the_exact_held_file_to_saved_length(){
+    let f=Fixture::new();
+    let file=f.work.join("note");
+    fs::write(&file,b"tiny").unwrap();
+    let turn=Turn::begin(&f.store,&f.work);
+    fs::write(&file,b"long fixture after bytes").unwrap();
+    turn.finish(&f.store,"short_undo").unwrap();
+    let answer=checkpoints::undo_here(&f.store,&f.work,"short_undo").unwrap();
+    assert_eq!(answer["restored"],json!(["note"]));
+    assert_eq!(answer["leftAlone"],json!([]));
+    assert_eq!(fs::read(file).unwrap(),b"tiny");
 }
