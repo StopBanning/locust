@@ -83,7 +83,9 @@ impl EditorAtSave {
             fields: panel.fields.iter().map(|field| field.text.clone()).collect(),
             once_time: panel.once_time.text.clone(),
             steps: panel.steps.iter().map(|step| step.text.clone()).collect(),
-            schedule: panel.schedule.clone(),
+            // Accessors may update the last-valid schedule cache during
+            // focus synchronization without changing the person's text.
+            schedule: schedule_for_save(panel),
             reads_only: panel.reads_only,
             inputs: panel.input_rows.iter().map(|row| (row.key.text.clone(), row.label.text.clone(),
                 row.kind.clone(), row.required, row.options.text.clone(), row.default_val.text.clone())).collect(),
