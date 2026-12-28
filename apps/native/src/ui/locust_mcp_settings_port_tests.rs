@@ -489,9 +489,12 @@ fn job211_adding_to_the_claude_app_waits_for_the_listener_only_on_its_worker() {
     clicked(&mut rt, "claude-app-add");
     assert_eq!(fixture.door_calls.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read_to_string(&fixture.file).unwrap(), ORIGINAL, "the entry waits for the real listener");
+    // Something on screen only paints meanwhile, as another conversation at work makes it: the answer is still looked for.
+    rt.update(|_, tx| tx.paint_after(Duration::from_secs(100)));
+    rt.frame(0.0);
     allow.send(()).unwrap();
     wake.recv_timeout(Duration::from_secs(30)).expect("the completed combined action wakes the window");
-    rt.frame(0.0);
+    rt.woken(); rt.frame(0.0);
     settle(&mut rt);
     assert!(rt.find("claude-app-remove").is_some());
     assert_eq!(fixture.config()["mcpServers"]["locust"], fixture.as_entry());

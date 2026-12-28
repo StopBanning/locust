@@ -165,7 +165,7 @@ impl RetryHost {
 
     fn answer(&self, rt: &mut rune::Runtime<State>) {
         self.heard.recv_timeout(Duration::from_secs(30)).expect("the fake catalogue worker wakes the window");
-        rt.frame(0.0);
+        rt.woken(); rt.frame(0.0);
         rt.frame(0.0);
     }
 }

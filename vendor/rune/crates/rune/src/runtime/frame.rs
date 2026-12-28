@@ -389,6 +389,11 @@ impl<S: 'static> Runtime<S> {
         self.dirty = true;
     }
 
+    /// What a window does when its waker fired: the next frame looks for landed answers, even while something on screen
+    /// only paints. For tests that hand a job a waker of their own and then call [`frame`](Runtime::frame).
+    #[doc(hidden)]
+    pub fn woken(&mut self) { self.data_poll_requested = true; }
+
     /// Advances animation time by `dt` real seconds, runs queued handlers, re-runs the view only
     /// if state changed, steps `Scene`, growth, scroll and reveals, and builds this frame's
     /// instances.

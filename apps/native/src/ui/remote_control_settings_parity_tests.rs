@@ -308,7 +308,7 @@ fn job210_remote_status_read_does_not_freeze_the_window_behind_a_held_launch() {
     rt.poll = Some(crate::poll);
     rt.frame(0.0);
     woken.recv_timeout(Duration::from_secs(30)).unwrap();
-    rt.frame(0.0);
+    rt.woken(); rt.frame(0.0);
     assert!(rt.accessibility_action("remote-control-switch", rune::accesskit::Action::Click, None));
     rt.frame(0.0);
     entered.recv_timeout(Duration::from_secs(30)).expect("real toggle reached the stand-in launcher");
@@ -329,7 +329,7 @@ fn job210_remote_status_read_does_not_freeze_the_window_behind_a_held_launch() {
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         woken.recv_timeout(left).expect("the worker wakes a window that received no new input");
-        rt.frame(0.0);
+        rt.woken(); rt.frame(0.0);
         if rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture ended"))
             && get(&rt.elements(), "remote-control-switch").focusable { break; }
     }

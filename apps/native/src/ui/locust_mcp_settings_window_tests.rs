@@ -286,7 +286,7 @@ impl HeldDoor {
 
     fn landed(&self, rt: &mut Runtime<State>) {
         self.wake.recv_timeout(std::time::Duration::from_secs(30)).expect("the worker wakes the window without input");
-        rt.frame(0.0);
+        rt.woken(); rt.frame(0.0);
         rt.frame(1.0);
     }
 }
