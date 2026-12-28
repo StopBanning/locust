@@ -185,7 +185,9 @@ fn private_descriptor()->io::Result<LocalMemory>{
 // For a pipe, a client may read/write bytes, never create additional pipe
 // instances. For the random config directory, inherit the owner's file ACE.
 pub(crate) fn permission_pipe_descriptor()->io::Result<LocalMemory>{
-    private_descriptor_for("", "0x00120003")
+    // CreateFileW asks for FILE_READ_ATTRIBUTES (0x80) beside whatever it is given: without it here, only an
+    // administrator's program could open the pipe.
+    private_descriptor_for("", "0x00120083")
 }
 pub(crate) fn permission_directory_descriptor()->io::Result<LocalMemory>{
     private_descriptor_for("OICI", "FA")

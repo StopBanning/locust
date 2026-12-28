@@ -11,7 +11,7 @@ type Handle = *mut c_void;
 const INVALID: Handle = -1isize as Handle;
 const INFINITE: u32 = u32::MAX;
 const PIPE_PREFIX: &str = r"\\.\pipe\locust-permission-";
-const ACCESS: u32 = 0x0012_0003; // SYNCHRONIZE | READ_CONTROL | FILE_READ_DATA | FILE_WRITE_DATA
+const ACCESS: u32 = 0x0012_0083; // SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA | FILE_WRITE_DATA
 const CLAIMED_PIPE: u32 = 0x0008_0000; // FILE_FLAG_FIRST_PIPE_INSTANCE
 const OVERLAPPED: u32 = 0x4000_0000;
 const REMOTE_REJECT: u32 = 8; // PIPE_REJECT_REMOTE_CLIENTS, byte/read-byte/wait
@@ -297,6 +297,37 @@ mod tests {
         crate::store_windows_tests::private_acl(config.path());
         drop(config);
         std::fs::remove_dir(root).unwrap();
+    }
+
+    // The runner's own account is an administrator, whom the pipe lets in whatever its list says about its owner. An
+    // ordinary person is not: ask as the same account without that group.
+    #[test]
+    fn a_person_who_is_no_administrator_can_open_their_own_pipe() {
+        #[link(name="advapi32")]
+        unsafe extern "system" {
+            fn OpenProcessToken(process:Handle,access:u32,token:*mut Handle)->i32;
+            fn CreateRestrictedToken(token:Handle,flags:u32,disabled:u32,sids:*const c_void,removed:u32,
+                privileges:*const c_void,restricted:u32,limits:*const c_void,answer:*mut Handle)->i32;
+            fn ImpersonateLoggedOnUser(token:Handle)->i32;
+            fn RevertToSelf()->i32;
+        }
+        #[link(name="kernel32")]
+        unsafe extern "system" { fn GetCurrentProcess()->Handle; }
+        const DUPLICATE_AND_QUERY:u32=0x000b;
+        const LUA_TOKEN:u32=4;
+        let endpoint=name().unwrap();
+        let pipe=Pipe::listen(&endpoint).unwrap();
+        let mut own=ptr::null_mut();
+        assert_ne!(unsafe{OpenProcessToken(GetCurrentProcess(),DUPLICATE_AND_QUERY,&mut own)},0);
+        let own=owned(own).unwrap();
+        let mut plain=ptr::null_mut();
+        assert_ne!(unsafe{CreateRestrictedToken(shared(&own),LUA_TOKEN,0,ptr::null(),0,ptr::null(),0,ptr::null(),&mut plain)},0);
+        let plain=owned(plain).unwrap();
+        assert_ne!(unsafe{ImpersonateLoggedOnUser(shared(&plain))},0,"{}",io::Error::last_os_error());
+        let opened=Pipe::connect(&endpoint,Instant::now()+Duration::from_secs(5)).map(|_|());
+        assert_ne!(unsafe{RevertToSelf()},0);
+        assert!(opened.is_ok(),"{opened:?}");
+        drop(pipe);
     }
 
     #[test]
