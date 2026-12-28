@@ -1148,3 +1148,19 @@ fn job223_f_cloud_read_refuses_a_replaced_receipts_parent_after_check(){
         std::os::unix::fs::symlink(&elsewhere,&dir).unwrap();
     }).is_err());
 }
+
+/// The folder is one inside its repository, and the turn changed a file above it: the whole change comes home, or none.
+#[test]
+fn a_change_comes_home_whole_in_a_folder_inside_a_repository() {
+    let spot = TempDir::new("locust-cloud-whole");
+    let real = |args: &[&str], cwd: &Path| {
+        let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
+        Ok(Ran { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into() })
+    };
+    let shop = spot.path.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    assert_eq!(real(&["init", "-q"], &spot.path).map(|ran| ran.code), Ok::<_, String>(0));
+    let added = |path: &str| format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+new\n");
+    super::apply_here(&shop, &format!("{}{}", added("above.txt"), added("shop/inside.txt")), &real).unwrap();
+    assert!(spot.path.join("above.txt").is_file() && shop.join("inside.txt").is_file());
+}

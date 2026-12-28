@@ -485,3 +485,18 @@ fn removing_a_computer_forgets_only_its_sign_ins_and_ready_entries() {
     assert!(ready.keys().all(|key| key == other || key.starts_with(&format!("{other}/"))));
     assert!(!host.creation_receipts().contains_key(NAME));
 }
+
+/// A record of cloud turns that cannot be read is not replaced by an empty one.
+#[test]
+fn removing_a_computer_leaves_a_record_it_cannot_read_as_it_is() {
+    let spot = Spot::new();
+    let file = spot.0.join("cloud-turns.json");
+    let gh = |_: GhRequest<'_>| CommandAnswer { code: 0, stdout: Vec::new(), stderr: Vec::new() };
+    let git = |_: GitRequest<'_>| panic!("delete does not use git");
+    let facts = |_: &[&str], _: &Path| panic!("delete does not read a repository");
+    let host = CloudComputerHost::new(&gh, &git, [(NAME.into(), REPO.into())]);
+    let turns = CloudTurns::new(&file, &host, &facts, &facts);
+    std::fs::write(&file, "{\"turns\": {").unwrap();
+    assert!(turns.remove_computer(NAME, |_, _| Ok(())).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"turns\": {");
+}

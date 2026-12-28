@@ -648,6 +648,11 @@ pub fn apply_here(
         std::env::temp_dir().join(format!("locust-cloud-{}-{n}.patch", std::process::id()));
     fs::write(&patch_file, patch).map_err(|e| e.to_string())?;
     let path_str = patch_file.to_string_lossy().to_string();
+    // The patch names files from the top of the repository. In a folder inside it, git leaves out the others without a
+    // word, and the whole change would then be called home.
+    let top = git_run(&["rev-parse", "--show-toplevel"], folder)
+        .ok().filter(|ran| ran.code == 0).map(|ran| PathBuf::from(ran.stdout.trim())).filter(|top| top.is_dir());
+    let folder = top.as_deref().unwrap_or(folder);
     let result = (|| {
         let check = git_run(&["apply", "--check", "--binary", &path_str], folder)?;
         if check.code != 0 {
@@ -1239,7 +1244,8 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         self.ready.lock().unwrap_or_else(|e| e.into_inner())
             .retain(|key, _| key != name && !key.strip_prefix(name).is_some_and(|rest| rest.starts_with('/')));
         let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut store = self.read_store();
+        let mut store = read_for_admission(&self.file).map_err(|_|
+            CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))?;
         store.agents.remove(name);
         self.write_store(&store, false).map_err(|_|
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))

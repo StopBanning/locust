@@ -95,3 +95,43 @@ fn a_follow_up_on_this_computer_is_confirmed_by_claude_codes_receipt() {
     let args = std::fs::read_to_string(dir.0.join("args.txt")).unwrap();
     assert_eq!(args, "-p\n--cloud\nsession_01G8RT9yXr7dbhVM7EUzpvEa\n--output-format\njson\nAlso the tax\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_never_answers_is_ended_with_what_it_started() {
+    let options = ExecOptions { cwd: String::new(), env: BTreeMap::new(), verbatim: false };
+    let began = std::time::Instant::now();
+    let ran = super::run_exec_within("/bin/sh", &["-c".into(), "sleep 300 & wait".into()], &options, std::time::Duration::from_millis(300));
+    assert_eq!((ran.code, ran.stdout), (-1, None));
+    assert!(began.elapsed() < std::time::Duration::from_secs(120));
+}
+
+/// Written at 300 characters and read back at 300 characters, whatever they weigh in bytes.
+#[test]
+fn a_task_in_any_alphabet_is_still_in_the_list_the_next_time_it_is_read() {
+    let session = super::ClaudeCloudSession {
+        id: "cc_abcdef".into(), started_at: "2026-10-02T20:00:00.000Z".into(), prompt: "\u{0439}".repeat(300), folder: "/work".into(),
+        teammate_id: None, session_id: None, url: None, title: Some("\u{2014}".repeat(120)), note: Some("\u{00e9}".repeat(400)),
+    };
+    let read = super::session_from_json(&super::session_to_json(&session)).expect("it reads back");
+    assert_eq!((read.prompt, read.title, read.note), (session.prompt, session.title, session.note));
+}
+
+#[test]
+fn a_task_is_never_cut_short_and_a_list_that_cannot_be_read_is_never_written_over() {
+    let dir = Temp::new("whole");
+    let store = dir.0.join("claude-cloud.json");
+    let claude = ClaudeCloud::new(&store, CloudPlatform::Darwin, || panic!("nothing may be started"));
+    let folder = dir.0.to_string_lossy().into_owned();
+    let refused = |task: &str| match claude.start(&folder, task, None, None) {
+        super::ClaudeCloudAnswer::Err { message } => message,
+        super::ClaudeCloudAnswer::Ok { .. } => panic!("it was sent"),
+    };
+    let why = refused(&"x".repeat(4_001));
+    assert!(why.contains("up to 4,000 characters") && why.contains("Nothing was sent."), "{why}");
+    std::fs::write(&store, "{\"sessions\": [").unwrap();
+    let why = refused("Fix the cart total");
+    assert!(why.contains("could not read its list") && why.contains("Nothing was sent."), "{why}");
+    claude.forget("cc_abcdef");
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "{\"sessions\": [");
+}

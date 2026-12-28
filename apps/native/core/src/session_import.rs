@@ -1327,21 +1327,20 @@ pub struct SystemOpenCodeRunner;
 /// agent-session-import.ts createOpenCodeSessionReader: an OpenCode that says nothing for 30 seconds is stopped.
 const OPENCODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A command's whole output, or None when it could not start or was still going at `limit` (it and what it started are
-/// then ended).
-fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<std::process::Output> {
+/// A command's whole output, with nothing on its stdin. One still going at `limit` is ended, with what it started.
+pub(crate) fn output_within(command: &mut Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
-    let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped()).ok()?;
+    let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped())?;
     let target=crate::runtime::process::signal(&child);
     let (done, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(child.wait_with_output());
     });
     match said.recv_timeout(limit) {
-        Ok(output) => output.ok(),
+        Ok(output) => output,
         Err(_) => {
             target.terminal();
-            None
+            Err(std::io::ErrorKind::TimedOut.into())
         }
     }
 }
@@ -1351,7 +1350,7 @@ impl OpenCodeRunner for SystemOpenCodeRunner {
         let Ok(exe) = crate::runtime::discovery::find_named("opencode") else {
             return Ok(None);
         };
-        let out = output_within(Command::new(exe).args(args), OPENCODE_LIMIT)
+        let out = output_within(Command::new(exe).args(args), OPENCODE_LIMIT).ok()
             .filter(|out| out.status.success())
             .ok_or("OpenCode could not read its sessions. Nothing was imported.")?;
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
