@@ -194,6 +194,10 @@ fn reads_a_skill_mds_description_quoted_or_not() {
     assert_eq!(skill_description(PDF_SKILL).as_deref(), Some("Fill and read PDF forms."));
     assert_eq!(skill_description("---\r\ndescription: plain\r\n---\r\n").as_deref(), Some("plain"));
     assert_eq!(skill_description("no front matter"), None);
+    // The words of a folded or a literal block stand on the lines below: its mark alone describes nothing.
+    for mark in [">", "|", ">-", "|-", ">+", "|+"] {
+        assert_eq!(skill_description(&format!("---\ndescription: {mark}\n  Runs tests\n---\n")), None, "{mark}");
+    }
 }
 
 // --- skills from a GitHub repository ---
