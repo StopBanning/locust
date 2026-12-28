@@ -5908,6 +5908,15 @@ fn sending_an_edit_starts_again_from_the_turn_before_says_so_above_it_and_both_v
     let said = text_in(&rt, &format!("edit-note-{second}")).join(" ");
     assert!(said.contains("This message was edited later."), "{said}");
     assert!(rt.find(&format!("version-after-{second}")).is_some(), "and the way to the edited version");
+    // Job253: opening a fresh box parks the old pane. Its two recorded versions still exist.
+    let reopen = rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    rt.update(|s, tx| { assert!(on_key(s, &KeyEvent::from(Key::Command('n')), tx)); });
+    pump(&mut rt, "parked thread to leave the visible version index", |s| s.ledger.is_none() && s.edit.versions.is_empty());
+    rt.update(move |s, tx| peer_thread::open_mission_by_id(s, reopen, tx));
+    pump(&mut rt, "the same recorded turn back on screen", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == second));
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+    assert!(rt.find(&format!("version-after-{second}")).is_some(), "returning to the unchanged thread must not lose its edited-version link");
 }
 
 /// The folder as the set-aside reply left it: it made these files, recorded as that turn's own change.
