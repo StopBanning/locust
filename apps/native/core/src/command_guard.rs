@@ -374,6 +374,15 @@ fn by_id_refusal(pid: u32, entry: &EndEntry) -> String {
     }
 }
 
+/// `kill -9 -1`, `kill -- -1`, `process.kill(-1)`: every program of the person's at once, which names none of them.
+fn ends_everything(command: &str) -> bool {
+    crate::invariants::regex(
+        r#"(?i)(?:^|[^\w.-])kill(?:\s+(?:-(?:[sn]\s+\S+|\w+)|--|\d+))*\s+-1\s*(?:$|[;&|)"'`#\n]|\d*>)"#,
+    )
+    .is_match(command)
+        || crate::invariants::regex(r"(?i)process\.kill\(\s*-1\s*[,)]").is_match(command)
+}
+
 /// Process ids a command ends BY ID, as written in it.
 pub fn ended_ids(command: &str) -> Vec<u32> {
     let mut ids = Vec::new();
@@ -414,7 +423,8 @@ pub fn ended_ids(command: &str) -> Vec<u32> {
         let mut at = 0;
         while let Some(m) = re.captures_at(command, at) {
             let Some(g) = m.get(group) else { break };
-            add(g.as_str());
+            // A group is written with a dash before its leader's id.
+            add(&g.as_str().replace('-', " "));
             at = if ahead { g.end() } else { m.get(0).map_or(g.end(), |whole| whole.end()) };
         }
     };
@@ -431,7 +441,12 @@ pub fn ended_ids(command: &str) -> Vec<u32> {
         r"(?i)(?:^|[^\w.-])kill((?:\s+-(?:s\s+\S+|\w+))*)((?:\s+\d+)+)(?:\s|$|[;&|)])",
         2, true,
     );
-    each(r"(?i)process\.kill\(\s*(\d+)", 1, false);
+    // `kill -9 -4242`, `kill -- -4242`: a whole group, by its leader's id.
+    each(
+        r"(?i)(?:^|[^\w.-])kill(?:\s+-(?:[sn]\s+\S+|\w+)(?:\s+--)?|\s+--)((?:\s+-\d+)+)(?:\s|$|[;&|)])",
+        1, true,
+    );
+    each(r"(?i)process\.kill\(\s*-?(\d+)", 1, false);
     each(
         r#"(?i)\bwmic\b[^\n;&|]*?processid\s*=\s*['"]?(\d+)[^\n;&|]*?\b(?:delete|terminate)\b"#,
         1, false,
@@ -829,6 +844,12 @@ pub fn stopped_because_with(
         }
     }
 
+    if ends_everything(command) {
+        return Some(
+            "Locust stopped this command before it ran: it ends every program of the person's on this computer, Locust and this run too. End only the process you started, by its id."
+                .into(),
+        );
+    }
     let ids = ended_ids(command);
     if ids.is_empty() {
         return None;
