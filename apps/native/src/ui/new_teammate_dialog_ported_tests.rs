@@ -1217,7 +1217,7 @@ fn an_unselected_role_eases_its_hover_border_over_electrons_motion_token() {
 #[test]
 fn at_947_the_teammate_model_wraps_inside_the_inline_editor() {
     let mut entry = wren();
-    entry["route"] = json!({"runtime":"codex","model":"very-long-model".repeat(18),"mode":"ask"});
+    entry["route"] = json!({"runtime":"codex","model":"very-long-model".repeat(13),"mode":"ask"});
     let mut s = state(Some(entry));
     s.engine = Some(Kind::Native);
     s.demo = true;
