@@ -692,8 +692,10 @@ mod tests {
     /// `interrupt_process`, say) otherwise leaves its shell looping and its children running after the whole test run
     /// (Big Brother, 29 Nov: two such shells found alive hours later). Plain pids only: the shells share the test
     /// runner's process group, so a group kill would end the runner too.
+    #[cfg(not(windows))]
     struct EndOnDrop(Vec<u32>);
 
+    #[cfg(not(windows))]
     impl Drop for EndOnDrop {
         fn drop(&mut self) {
             #[cfg(unix)]
@@ -717,8 +719,14 @@ mod tests {
     }
     #[test]
     fn overflow_kills_owned_child_without_event_polling() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "while :; do echo record; done"]);
+        #[cfg(not(windows))]
+        let mut command={
+            let mut command=Command::new("/bin/sh");
+            command.args(["-c","while :; do echo record; done"]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command=windows_peer("flood",None);
         let mut child = Process::spawn(&mut command).unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         while !child.overflow.load(Ordering::Relaxed) {
@@ -728,7 +736,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        #[cfg(not(windows))]
         assert!(confirm_exit(&mut child.child, Duration::from_secs(1)));
+        #[cfg(windows)]
+        assert!(confirm_owned_exit(&mut child.child,Duration::from_secs(1)));
         child.reaped = true;
     }
     #[test]
@@ -740,6 +751,7 @@ mod tests {
         assert!(descendants_of("", 10).is_empty());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn end_terminal_tree_kills_descendants_and_reaps_root() {
         use crate::load_waits::{note_time, wait_for};
@@ -779,11 +791,12 @@ mod tests {
         note_time("end_terminal_tree_kills_descendants_and_reaps_root", start.elapsed());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn stop_kills_a_grandchild_the_run_started_not_just_the_process_it_launched() {
         // case: kills a grandchild the run started, not just the process it launched
         use crate::load_waits::wait_for;
-        let dir = std::env::temp_dir().join(format!("locust-stop-tree-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("locust-stop-tree-{}-{}", std::process::id(),crate::invariants::unique_nanos()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("grandchild.pid");
@@ -870,6 +883,123 @@ mod tests {
         }
         assert!(!still_alive2, "detached grandchild {gpid2} survived Process::stop");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Windows has no Unix job-control shell or raw-pid terminal operation.
+    // Its production road holds the actual job. These equivalent fixtures
+    // use nested test executables which ignore their parent's lifetime.
+    #[cfg(windows)]
+    fn windows_peer(stage:&str,marker:Option<&std::path::Path>)->Command{
+        let mut command=Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact","runtime::process::tests::job251_windows_process_tree_peer","--nocapture"])
+            .env("LOCUST_JOB251_TREE_PEER",stage);
+        if let Some(path)=marker{command.env("LOCUST_JOB251_TREE_MARKER",path);}
+        command
+    }
+    #[cfg(windows)]
+    #[test]
+    fn job251_windows_process_tree_peer(){
+        use std::io::Write;
+        let Ok(stage)=std::env::var("LOCUST_JOB251_TREE_PEER")else{return;};
+        if stage=="flood"{
+            // More than the bounded stdout queue, without input or event polling.
+            for _ in 0..100_000{println!("record");}
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let marker=std::path::PathBuf::from(std::env::var_os("LOCUST_JOB251_TREE_MARKER").unwrap());
+        let mut kids=vec![];
+        if stage=="root"{
+            kids.push(windows_peer("middle",Some(&marker)).spawn().unwrap());
+        }else if stage=="middle"{
+            kids.push(windows_peer("leaf",Some(&marker)).spawn().unwrap());
+            kids.push(windows_peer("leaf",Some(&marker)).spawn().unwrap());
+        }
+        if stage!="root"{
+            println!("{} job251-tree-ready",std::process::id());
+            std::io::stdout().flush().unwrap();
+        }
+        // Do not read stdin: a root-only termination must not make its
+        // descendant exit politely when an inherited pipe closes.
+        std::thread::sleep(Duration::from_secs(30));
+        std::fs::write(marker,"survived").unwrap();
+        for mut kid in kids{let _=kid.wait();}
+    }
+    #[cfg(windows)]
+    struct WindowsTreeFixture(std::path::PathBuf);
+    #[cfg(windows)]
+    impl WindowsTreeFixture{
+        fn new()->Self{
+            let folder=std::env::temp_dir().join(format!("job251-tree-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+            std::fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+        fn marker(&self)->std::path::PathBuf{self.0.join("survived")}
+        fn command(&self)->Command{windows_peer("root",Some(&self.marker()))}
+    }
+    #[cfg(windows)]
+    impl Drop for WindowsTreeFixture{
+        fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+    }
+    #[cfg(windows)]
+    fn members(lines:&Receiver<String>)->Vec<(u32,u64)>{
+        let until=Instant::now()+crate::load_waits::UNDER_LOAD;
+        let mut members=vec![];
+        while members.len()<3{
+            let line=lines.recv_timeout(until.saturating_duration_since(Instant::now())).expect("nested peer must report ready");
+            if !line.trim_end().ends_with("job251-tree-ready"){continue;}
+            let pid=line.split_whitespace().next().unwrap().parse::<u32>().unwrap();
+            if members.iter().any(|(other,_)|*other==pid){continue;}
+            let birth=crate::process_identity::observe(pid).birth().expect("actual held member is alive");
+            members.push((pid,birth));
+        }
+        members
+    }
+    #[cfg(windows)]
+    fn raw_tree(f:&WindowsTreeFixture)->(OwnedChild,Vec<(u32,u64)>){
+        let mut root=spawn(&mut f.command(),Stdio::null(),Stdio::null()).unwrap();
+        let (tx,rx)=mpsc::channel();
+        let pipe=root.stdout.take().unwrap();
+        std::thread::spawn(move||{
+            for line in BufReader::new(pipe).lines(){
+                let Ok(line)=line else{break;};
+                if tx.send(line).is_err(){break;}
+            }
+        });
+        let kids=members(&rx);
+        (root,kids)
+    }
+    #[cfg(windows)]
+    fn assert_members_gone(members:Vec<(u32,u64)>){
+        for (pid,birth) in members{
+            assert!(crate::process_identity::observe(pid).gone(Some(birth)),"owned descendant survived");
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn end_terminal_tree_kills_descendants_and_reaps_root(){
+        let fixture=WindowsTreeFixture::new();
+        let (mut root,kids)=raw_tree(&fixture);
+        signal(&root).terminal(); // actual owned capability, not the Unix raw PID road
+        assert!(confirm_owned_exit(&mut root,Duration::from_secs(2)),"root and descendants did not end");
+        assert_members_gone(kids);
+        assert!(!fixture.marker().exists(),"descendants wrote after their terminal ended");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn stop_kills_a_grandchild_the_run_started_not_just_the_process_it_launched(){
+        let fixture=WindowsTreeFixture::new();
+        let (mut root,kids)=raw_tree(&fixture);
+        Control::default().interrupt(&root);
+        assert!(confirm_owned_exit(&mut root,Duration::from_secs(2)),"parent and grandchildren did not exit on Stop");
+        assert_members_gone(kids);
+        assert!(!fixture.marker().exists(),"stopped grandchild finished anyway");
+        let fixture=WindowsTreeFixture::new();
+        let mut proc=Process::spawn(&mut fixture.command()).unwrap();
+        let kids=members(&proc.lines);
+        assert!(proc.stop(),"Process::stop confirms the actual whole job");
+        assert_members_gone(kids);
+        assert!(!fixture.marker().exists(),"second stopped grandchild finished anyway");
     }
 }
 
