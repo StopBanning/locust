@@ -334,6 +334,17 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     assert_eq!(rt.state.compare.criteria.get(&other).map(|e| e.text.as_str()), Some("Explains the cause."), "drafted points belong to the comparison that asked");
 }
 
+// Tab moves on from an open list, and the list and the cover over the page go with it, as every other list here.
+#[test]
+fn tab_closes_the_judge_list_it_leaves() {
+    let (_dir, _store, mut rt) = window(false);
+    press(&mut rt, "compare-judge-model");
+    assert!(rt.state.compare.judge_menu.is_some(), "the press opened it");
+    rt.key(rune::Key::Tab.into());
+    settle(&mut rt);
+    assert!(rt.state.compare.judge_menu.is_none());
+}
+
 // case: CompareView.tsx:704–724 sends the explicitly chosen model to Judge.
 #[test]
 fn the_compare_judge_picker_writes_the_selected_route_and_uses_it() {

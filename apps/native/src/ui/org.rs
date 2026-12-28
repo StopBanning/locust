@@ -223,6 +223,30 @@ pub fn load_org(store: &Store) -> OrgState {
     state
 }
 
+/// Every change the window makes to names, pins and put-away marks: under teammates.json's own lock, and made to the
+/// file as it is now, so a name or a teammate the engine saved meanwhile (a relayed turn is named there) is kept.
+/// A refused change leaves what is on screen as it was. `make` takes no lock of its own.
+pub fn change(
+    store: &Store,
+    state: &mut OrgState,
+    make: impl FnOnce(&Store, &mut OrgState) -> Result<(), String>,
+) -> Result<(), String> {
+    let _gate = locust_core::people::hold_writes_for(store)?;
+    let now = load_org(store);
+    state.teammates_org_unreadable = now.teammates_org_unreadable;
+    if now.teammates_org_unreadable {
+        // What is on screen stays; there is no file to add to.
+        return Err("Teammates could not be read".into());
+    }
+    let mut next = state.clone();
+    next.titles = now.titles;
+    next.pins = now.pins;
+    next.settled = now.settled;
+    make(store, &mut next)?;
+    *state = next;
+    Ok(())
+}
+
 /// The saved routines from the same file, read only; none when it is missing or unreadable.
 pub fn routine_names(store: &Store) -> Vec<RoutineName> {
     let own = store.root().join("routines.json");
@@ -807,6 +831,34 @@ mod review_tests {
     }
 
     #[test]
+    fn a_pin_keeps_the_name_the_engine_saved_after_the_window_last_read() {
+        let (_dir, store) = temp_store();
+        let mut state = load_org(&store);
+        locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
+        change(&store, &mut state, |store, org| toggle_conversation_pin(store, org, "m_other", &["m_other".to_owned()])).unwrap();
+        let saved = load_org(&store);
+        assert_eq!(saved.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
+        assert_eq!(saved.pins, ["m_other"]);
+        assert_eq!(state.titles, saved.titles, "the window shows the name as well");
+        // The lock is let go: a second change goes through.
+        change(&store, &mut state, |store, org| settle_mission(store, org, "m_other", Some(None))).unwrap();
+        assert!(load_org(&store).titles.contains_key("m_relay"));
+    }
+
+    #[test]
+    fn a_change_to_a_file_that_will_not_read_keeps_what_is_on_screen() {
+        let (_dir, store) = temp_store();
+        let mut state = load_org(&store);
+        rename_mission(&store, &mut state, "m", "Named").unwrap();
+        let path = store.teammates_json_path().unwrap();
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(change(&store, &mut state, |store, org| pin_mission(store, org, "m", true)).is_err());
+        assert_eq!(state.titles.get("m").map(String::as_str), Some("Named"));
+        assert!(state.pins.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{broken");
+    }
+
+    #[test]
     fn unreadable_native_files_refuse_writes_without_mutating_state() {
         let (_dir, store) = temp_store();
         let path = store.teammates_json_path().unwrap();
@@ -873,26 +925,6 @@ mod review_tests {
             locust_core::groups::parse_groups_str(r#"{"schemaVersion":1,"groups":[],"members":{"m":"gone"}}"#).unwrap();
         assert!(listed.members.is_empty());
     }
-}
-
-/// One change to the names, pins and put-away marks, made to what the teammates file says now and with its gate held.
-/// The engine writes the same file (a relayed turn is named there), so what the window last read may be behind it, and
-/// written back it would take the newer names and marks away. A refused change leaves `state` as it was.
-pub fn change(
-    store: &Store,
-    state: &mut OrgState,
-    make: impl FnOnce(&Store, &mut OrgState) -> Result<(), String>,
-) -> Result<(), String> {
-    let _gate = locust_core::people::hold_writes_for(store)?;
-    let now = load_org(store);
-    let mut next = state.clone();
-    next.titles = now.titles;
-    next.pins = now.pins;
-    next.settled = now.settled;
-    next.teammates_org_unreadable = now.teammates_org_unreadable;
-    make(store, &mut next)?;
-    *state = next;
-    Ok(())
 }
 
 /// Toggle once for a conversation, clearing pins saved under older turn identities.

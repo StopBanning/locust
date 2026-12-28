@@ -20,6 +20,8 @@ pub(super) fn request(s: &mut State) {
 
 pub(super) fn poll(s: &mut State) -> bool {
     let Some(summary) = s.usage_line_job.take() else { return false };
+    // It could not be read this time: what was there stays.
+    if summary.is_none() { return false; }
     s.usage_line = summary;
     true
 }
@@ -114,6 +116,20 @@ mod tests {
             (1215., 800.), Env::new(dark, 1.));
         rt.frame(0.);
         rt
+    }
+
+    #[test]
+    fn a_read_that_fails_leaves_the_last_usage_line() {
+        let mut rt = drawn(true);
+        let held = rt.state.usage_line.clone();
+        rt.state.usage_line_job.request((), |()| None);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while rt.state.usage_line_job.is_pending() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert!(!poll(&mut rt.state));
+        assert!(held.is_some() && rt.state.usage_line.is_some());
     }
 
     // UsageLine.tsx:45–68, shell.css:6467–6492,23888–23915,26060.

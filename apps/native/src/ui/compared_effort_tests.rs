@@ -38,6 +38,13 @@ fn a_models_default_and_the_level_a_cursor_id_names() {
     assert_eq!(labels(&[pick("claude", "opus", None)]), ["Effort for model A: High"], "the runtime's own default");
 }
 
+// A column is named with these words as well ("Opus · Extra high, fast"), never with the level's own id.
+#[test]
+fn a_fast_level_is_said_in_words() {
+    assert_eq!(effort_words("xhigh-fast"), "Extra high, fast");
+    assert_eq!(effort_words("high"), "High");
+}
+
 // case: offers no effort for a model that lists no levels
 #[test]
 fn no_effort_for_a_model_with_no_levels() {

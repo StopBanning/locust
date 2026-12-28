@@ -300,6 +300,8 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.memory_tab = false;
     s.people_panel.error.clear();
     reload(s);
+    // Removed meanwhile, in the other app say: an empty form here would make a new teammate at Save.
+    if !s.people_panel.team["teammates"].as_array().is_some_and(|entries| entries.iter().any(|e| e["teammateId"] == id)) { return; }
     edit(s, Some(id));
     s.people_panel.removing = None;
 }
@@ -4930,6 +4932,14 @@ mod renderer_folder_tests {
         rt.frame(0.); rt
     }
     fn texts(rt: &rune::Runtime<State>) -> String { rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n") }
+    #[test]
+    fn editing_a_teammate_who_is_gone_opens_no_empty_form() {
+        let mut s = form(None, true, "auto");
+        s.people_panel.form_open = false;
+        open_edit(&mut s, "tm_gone");
+        assert!(!s.people_panel.form_open);
+        assert!(crate::pages::is(&s, crate::pages::Page::Team));
+    }
     // case: is named in the dialog, and reads as the project folder when it has none
     #[test]
     fn is_named_in_the_dialog_and_reads_as_the_project_folder_when_it_has_none() {

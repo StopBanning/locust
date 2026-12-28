@@ -63,7 +63,8 @@ type PictureKey = (std::path::PathBuf, String);
 type Stamp = crate::workspace_image::PictureStamp;
 type StampMap = HashMap<PictureKey, (PathBuf, Option<Stamp>)>;
 type Stamps = std::sync::Arc<std::sync::Mutex<StampMap>>;
-type InvalidPictures = Vec<(PictureKey, PathBuf, Option<Stamp>)>;
+/// Each picture whose file is no longer as it was drawn: its key, its file, what it was, and what it is now.
+type InvalidPictures = Vec<(PictureKey, PathBuf, Option<Stamp>, Option<Stamp>)>;
 type Resolution = Result<(PathBuf, Stamp), &'static str>;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -465,7 +466,7 @@ pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
             let stamp = crate::workspace_image::checked_picture_stamp(&path);
             // A transient refusal is not evidence the previously read
             // picture vanished. Only a measured, different stamp is.
-            matches!(stamp, Ok(stamp) if stamp != was).then_some((key, path, was))
+            stamp.ok().filter(|now| *now != was).map(|now| (key, path, was, now))
         }).collect();
         (!invalid.is_empty()).then_some(invalid)
     });
@@ -476,9 +477,10 @@ fn invalidate_changed(s: &mut State, invalid: InvalidPictures) -> bool {
     let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut stamps = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut changed = false;
-    for (key, path, was) in invalid {
-        if stamps.get(&key) != Some(&(path, was)) { continue; }
-        stamps.remove(&key);
+    for (key, path, was, now) in invalid {
+        if stamps.get(&key) != Some(&(path.clone(), was)) { continue; }
+        // Still watched, as it is now: a picture deleted and drawn again comes back.
+        stamps.insert(key.clone(), (path, now));
         s.thread_pictures.borrow_mut().remove(&key);
         s.picture_checks.columns.borrow_mut().retain(|(_, picture), _| picture != &key);
         s.picture_checks.small.borrow_mut().retain(|(_, picture), _| picture != &key);
@@ -824,8 +826,23 @@ pub(super) fn reply_pictures(s: &State, body: &str) -> HashMap<String, rune::Ima
     if !body.contains("![") {
         return out;
     }
-    for found in locust_core::invariants::regex(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?").captures_iter(body) {
-        let src = found[1].to_owned();
+    // The hook looks a picture up by the name the reply's own parser gives it, spaces and brackets included.
+    fn named(blocks: &[rune_kit::markdown::Block], into: &mut Vec<String>) {
+        use rune_kit::markdown::Block;
+        for block in blocks {
+            match block {
+                Block::Image { src, .. } => into.push(src.clone()),
+                Block::Quote(inner) => named(inner, into),
+                Block::List { items, .. } => {
+                    for item in items { named(item, into); }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut srcs = Vec::new();
+    named(&rune_kit::markdown::parse_cached(body), &mut srcs);
+    for src in srcs {
         // A `file://` picture names a path like any other (1 Dec 2026): `workspace_image` never takes a URL.
         if !out.contains_key(&src)
             && let Some(image) = thread_picture(s, &locust_core::reply_pictures::local_image_path(&src).unwrap_or_else(|| src.clone()))

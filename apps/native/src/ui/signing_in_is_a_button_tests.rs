@@ -482,6 +482,21 @@ fn a_sign_in_whose_window_is_opening_wears_the_disabled_ink_in_both_themes() {
     }
 }
 
+// The refusal had taken the button away until a restart: it is offered again once the person has been away and back.
+#[test]
+fn a_refused_sign_in_is_offered_again_when_the_window_is_back_in_front() {
+    let mut rt = first_sign_in_window(true);
+    rt.update(|s, _| {
+        s.agents_sign_in_rows.insert("claude".into(), SignInRow::Failed { again: false, why: "no window".into() });
+    });
+    settle(&mut rt);
+    assert!(rt.find("agents-sign-in-failed-claude").is_some());
+    rt.update(|s, _| window_focused(s, std::time::Instant::now()));
+    settle(&mut rt);
+    assert!(rt.find("agents-sign-in-failed-claude").is_none());
+    assert!(rt.state.agents_sign_in_rows.is_empty());
+}
+
 // case: SignInButton.tsx:56–61 — a refused sign-in leaves the runtime's command in `.lc-mono`, at the receipt's
 // size (shell.css:6171–6175), with the reason on hover.
 #[test]

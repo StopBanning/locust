@@ -13,13 +13,15 @@ use serde_json::json;
 pub(super) struct InstructionsCardState {
     key: Option<InterviewKey>,
     pub(super) draft: TextEdit,
+    /// Changed and not saved when another interview took the card: put back when theirs is on screen again.
+    kept: std::collections::HashMap<InterviewKey, TextEdit>,
     pub(super) problem: Option<String>,
     pub(super) saved: bool,
 }
 
 /// Electron mounts the card with the shown mission ID (Thread.tsx:1872–1878).
 /// Keep the painted Save bound to its own offer, even across identical replies from the same teammate.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct InterviewKey {
     teammate_id: String,
     conversation_id: Option<String>,
@@ -121,10 +123,24 @@ fn active_interview_instructions(s: &State) -> Option<(InterviewKey, String)> {
 
 fn prepare_draft(s: &mut State, key: InterviewKey) {
     if s.instructions_card.key.as_ref() != Some(&key) {
-        let saved = cached_instructions(s, &key.teammate_id)
+        let mut saved = cached_instructions(s, &key.teammate_id)
             .is_some_and(|c| c.trim() == key.written.trim());
-        s.instructions_card.draft.replace_text(key.written.clone());
-        s.instructions_card.draft.begin_textarea_resize();
+        if let Some(old) = s.instructions_card.key.take()
+            && !s.instructions_card.saved
+            && s.instructions_card.draft.text != old.written
+        {
+            let edited = s.instructions_card.draft.clone();
+            s.instructions_card.kept.insert(old, edited);
+        }
+        let mut draft = std::mem::take(&mut s.instructions_card.draft).max_utf16(MAX_TEAMMATE_INSTRUCTIONS);
+        draft.replace_text(key.written.clone());
+        if let Some(mut edited) = s.instructions_card.kept.remove(&key) {
+            edited.focused = draft.focused;
+            draft = edited;
+            saved = false;
+        }
+        draft.begin_textarea_resize();
+        s.instructions_card.draft = draft;
         s.instructions_card.problem = None;
         s.instructions_card.saved = saved;
         s.instructions_card.key = Some(key);
@@ -200,13 +216,11 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .on_submit(|s: &mut State, _| {
                 s.instructions_card.draft.insert("\n");
                 s.instructions_card.problem = None;
-                limit_draft(s);
             })
             // Reading the edit slot on blur also calls on_edit. Only a change clears a refusal
             // (InstructionsCard.tsx:45), so Save’s message survives that blur.
             .on_input_change(|s: &mut State, _| {
                 s.instructions_card.problem = None;
-                limit_draft(s);
             }),
         draft,
         rune::VerticalTextarea {
@@ -269,18 +283,6 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             .label(format!("{name}’s instructions from the interview"))
             .child(body.child(row().child(save))),
     )
-}
-
-fn limit_draft(s: &mut State) {
-    let draft = &mut s.instructions_card.draft;
-    let mut units = 0;
-    let end = draft.text.char_indices().find_map(|(i, ch)| {
-        units += ch.len_utf16();
-        (units > MAX_TEAMMATE_INSTRUCTIONS).then_some(i)
-    });
-    if let Some(end) = end {
-        draft.replace_text(draft.text[..end].to_owned());
-    }
 }
 
 fn keep(s: &mut State, painted: &InterviewKey, name: &str) {

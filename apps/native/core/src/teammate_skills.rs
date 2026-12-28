@@ -357,9 +357,10 @@ fn add_at(
 ) -> Result<PublicTeammateSkill, String> {
     let clean = tune_skill_of(&skill.to_json()).filter(|_| is_safe_segment(teammate_id))
         .ok_or_else(|| INCOMPLETE.to_owned())?;
-    let _g = LOCK.lock().map_err(|e| e.to_string())?;
-    let _others = crate::shared_write::hold(store.root(), "teammate-skills")?;
-    let base = ensure_native_seed(store)?;
+    // The person reads what this answers: a lock's or the disk's own words are not for them.
+    let _g = LOCK.lock().map_err(|_| NOT_SAVED.to_owned())?;
+    let _others = crate::shared_write::hold(store.root(), "teammate-skills").map_err(|_| NOT_SAVED.to_owned())?;
+    let base = ensure_native_seed(store).map_err(|why| if why == UNREADABLE { why } else { NOT_SAVED.to_owned() })?;
     let mut skills = read_index_at(&base)?;
     skills.retain(|row| row.teammate_id != teammate_id || row.name != clean.name);
     if skills.iter().filter(|s| s.teammate_id == teammate_id).count() >= MAX_SKILLS_PER_TEAMMATE {

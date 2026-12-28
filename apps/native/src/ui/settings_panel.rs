@@ -1326,7 +1326,12 @@ fn updates_section(s: &State, p: &Palette) -> El {
             .font(note_face).color(secondary).group_color(primary))
         .child(el().key("settings-update-whats-new-underline").pin(Some(0.0), None, Some(0.0), Some(1.0))
             .h(1.0).fill(primary).group_opacity(0.0, 1.0))
-        .on_press(|s: &mut State| s.settings_panel.page = Some(SettingsPageId::WhatsNew));
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            // A search in the box keeps the page it found on screen.
+            s.settings_panel.search.replace_text("");
+            s.settings_panel.page = Some(SettingsPageId::WhatsNew);
+            land(s, tx);
+        });
     let receipt = row().key("settings-update-receipt").w_full()
         .max_w(58.0 * rune::text::advance("0", note_face))
         .items_baseline().gap(space).flex_wrap().mt(note_face.line_height)

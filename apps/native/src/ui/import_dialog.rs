@@ -123,12 +123,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         match result {
             Ok(outcome) => {
                 if let Some(store) = &s.data {
-                    let _ = crate::org::rename_mission(
-                        store,
-                        &mut s.org,
-                        &outcome.first_mission_id,
-                        &outcome.title,
-                    );
+                    let _ = crate::org::change(store, &mut s.org, |store, org| {
+                        crate::org::rename_mission(store, org, &outcome.first_mission_id, &outcome.title)
+                    });
                 }
                 s.import_dialog.open = false;
                 s.import_dialog.query.focused = false;

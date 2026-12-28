@@ -82,6 +82,28 @@ fn a_turn_that_ends_stops_its_orbs_and_the_next_turn_turns_again() {
     assert!(polled(&mut rt, 3.0, 6).0 >= 3 * 4, "a new turn's orbs turn: not an image left from the last one");
 }
 
+/// The orb of a conversation beside an idle one, and of a comparison's column, turns as the thread's own does.
+#[test]
+fn an_orb_turns_while_only_the_side_pane_or_a_column_runs() {
+    let beats = |s: &crate::State, from: f64| {
+        tick(s, from);
+        turning_pixels("side/live-step-orb", "working", preset("working", Surface::Live).unwrap(), 40, 2, true);
+        let before = frames_drawn();
+        for n in 1..=3 {
+            tick(s, from + n as f64 / FPS);
+        }
+        frames_drawn() - before
+    };
+    let mut s = crate::State::default();
+    assert_eq!(beats(&s, 1.0), 0, "nothing runs");
+    s.beside = Some(crate::BesideState { running: true, ..Default::default() });
+    assert_eq!(beats(&s, 2.0), 3, "one orb, three beats");
+    s.beside = None;
+    s.compare.active_id = Some("cmp_1".into());
+    s.compare.snapshots.insert("m_a".into(), locust_core::ledger::Snapshot { running: true, ..Default::default() });
+    assert_eq!(beats(&s, 3.0), 3);
+}
+
 fn asked() -> locust_core::approval::Request {
     locust_core::approval::Request {
         approval_id: "ap_orbs".into(),

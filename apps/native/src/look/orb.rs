@@ -67,8 +67,8 @@ struct Turning {
 
 #[derive(Default)]
 struct Orbs {
-    /// Every orb is drawn only while a turn's line sweeps (`messages::live_sweeping`, the plan's `underway`), the
-    /// same condition that keeps this set, so an orb is never on screen with its image out of the set.
+    /// Every orb is drawn only while its turn runs (`messages::live_sweeping`, the plan's `underway`), and this set is
+    /// kept while any such turn does (`turning_somewhere`), so an orb is never on screen with its image out of the set.
     turning: std::collections::HashMap<String, Turning>,
     /// The beat of the window's last poll; a new orb starts there.
     tick: u64,
@@ -92,7 +92,7 @@ thread_local! {
 /// wake for its next beat, once a beat however many polls come in it (speed-3 row 3: a wake 33 ms on from every poll
 /// started a chain of its own at every frame something else drew).
 pub(crate) fn tick(s: &crate::State, now: f64) -> Option<std::time::Duration> {
-    if !advance(crate::messages::live_sweeping(s) && moving(s), now) {
+    if !advance(turning_somewhere(s) && moving(s), now) {
         return None;
     }
     // The window's 30-a-second beat, shared with the poll's follow-up wake (speed-3 row 4).
@@ -102,6 +102,14 @@ pub(crate) fn tick(s: &crate::State, now: f64) -> Option<std::time::Duration> {
         ORBS.with(|orbs| orbs.borrow_mut().wakes += 1);
     }
     wake
+}
+
+/// Whether any turn on screen can be showing an orb: the thread's, the one beside it, or a comparison column's. Electron's
+/// orbs each have a loop of their own.
+fn turning_somewhere(s: &crate::State) -> bool {
+    crate::messages::live_sweeping(s)
+        || s.beside.as_ref().is_some_and(|side| side.running)
+        || (s.compare.active_id.is_some() && s.compare.snapshots.values().any(|snap| snap.running))
 }
 
 /// How many beat wakes the orbs have asked on this thread (the window's own tests).

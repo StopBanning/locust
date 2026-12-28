@@ -172,6 +172,78 @@ fn pressing_deny_in_settings_ends_the_request_without_a_grant() {
     press_pending_card(true, false);
 }
 
+/// Two apps wait. The second press of a double click on Allow lands on the next app's card, which nobody has read.
+#[test]
+fn a_double_click_on_allow_lets_only_the_first_app_in() {
+    let root = std::env::temp_dir().join(format!(
+        "locust-grant-double-{}-{}",
+        std::process::id(),
+        locust_core::invariants::unique_nanos(),
+    ));
+    let (asked, pending) = mpsc::channel();
+    let mut options = Options::new(
+        root.join(REMOTE_MCP_FILE),
+        Arc::new(Relay),
+        Arc::new(|_: &str, _: &Value| ToolResult::refused("No tools in this fixture.")),
+    );
+    options.asked = Arc::new(move |name| {
+        let _ = asked.send(name.to_owned());
+    });
+    let remote = Arc::new(RemoteMcp::new(options));
+    let _scope = Scope {
+        previous: LOCAL.with(|cell| cell.replace(Some(remote.clone()))),
+        remote: remote.clone(),
+        root,
+    };
+    assert!(remote.set_enabled(&json!(true)).enabled);
+    let wait = std::time::Duration::from_secs(10);
+    let mut workers = Vec::new();
+    for name in ["First app", "Second app"] {
+        let remote_worker = remote.clone();
+        workers.push(std::thread::spawn(move || {
+            remote_worker.answer(&ask(
+                AskKind::Connect,
+                json!({
+                    "client_id": CLIENT,
+                    "client": name,
+                    "redirect": REDIRECT,
+                    "challenge": sha256_b64url(VERIFIER),
+                    "match": "482913",
+                }),
+            ))
+        }));
+        assert_eq!(pending.recv_timeout(wait).unwrap(), name);
+    }
+
+    let mut state = State::default();
+    assert!(poll_landed(&mut state));
+    let mut window = rune::Runtime::new(state, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
+    window.frame(0.05);
+    for press in 0..2 {
+        if press == 1 {
+            // Straight after the first, however slow this computer draws.
+            assert!(window.state.remote_mcp_read.allowed_at.is_some());
+            window.state.remote_mcp_read.allowed_at = Some(std::time::Instant::now());
+        }
+        let (x, y) = window.find("remote-connect-allow").expect("an app still waits");
+        window.pointer_down(x, y);
+        window.pointer_up(x, y);
+        window.frame(0.05);
+    }
+    let waiting = remote.look().asking;
+    assert_eq!(waiting.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["Second app"]);
+    // A press of its own, later, is taken.
+    window.state.remote_mcp_read.allowed_at = std::time::Instant::now().checked_sub(DOUBLE_CLICK);
+    let (x, y) = window.find("remote-connect-allow").expect("the second app's card");
+    window.pointer_down(x, y);
+    window.pointer_up(x, y);
+    window.frame(0.05);
+    assert!(remote.look().asking.is_empty());
+    for worker in workers {
+        assert_eq!(worker.join().unwrap().status, 200);
+    }
+}
+
 // RemoteMcpSettings.tsx:47–64,80–87 and remote-mcp.ts:324–335.
 // The fake relay never sends anything away. The actual mounted switch,
 // Allow/Deny card, OAuth code/token exchange and persisted-grant reader do.

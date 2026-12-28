@@ -584,10 +584,65 @@ fn runs_nothing_before_note_what_this_tune_showed_is_pressed_whether_or_not_the_
     assert_eq!(label(&rt, "tune-note-lesson"), "Note what this tune showed");
     assert!(rt.state.compare.tune_note_compare_id.is_none() && rt.state.compare.tune_note_mission_id.is_none(), "nothing runs before the press");
     click(&mut rt, "tune-note-lesson");
-    // The press asked for the side turn; the kept run has not finished here, so it refused before any agent.
+    // The press asked for the side turn; the kept run has no finished record here, so it refused before any agent. The
+    // record is read in the worker: this strip can be open in a conversation whose runs were never on this screen.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(rt.state.compare.tune_note_compare_id.as_deref(), Some("cmp_tune"));
     assert!(rt.state.compare.tune_note_mission_id.is_none());
     assert_eq!(keyed(&rt, "tune-note-message").text.as_deref(), Some("Wait for the kept run to finish first. Nothing was started."));
+}
+
+/// One finished run on disk: a step that changed `file`, when one is named, then its answer.
+fn finished_run(store: &locust_core::store::Store, id: &str, answer: &str, file: Option<&str>) {
+    use serde_json::json;
+    let mut rows = vec![json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {
+        "missionId": id, "runtime": "opencode", "model": "opencode/example-free", "prompt": "Explain it.", "cwd": "/work/app",
+        "createdAt": "2026-10-20T12:00:00.000Z"
+    }})];
+    let mut event = |kind: &str, payload: serde_json::Value| {
+        let sequence = rows.len();
+        rows.push(json!({"schemaVersion": 27, "recordType": "mission.event", "event": {
+            "sequence": sequence, "occurredAt": format!("2026-10-20T12:00:0{sequence}.000Z"), "type": kind, "payload": payload
+        }}));
+    };
+    if let Some(file) = file {
+        let patch = json!({"text": format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1,2 @@\n-before\n+after\n+more\n"),
+            "added": 2, "removed": 1, "truncated": false});
+        event("tool.completed", json!({"itemId": "t1", "toolKind": "file_change", "name": "Write", "command": file, "phase": "completed", "patch": patch}));
+    }
+    event("message.delta", json!({"itemId": "a1", "text": answer, "operation": "replace", "final": true}));
+    event("run.completed", json!({}));
+    let dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.jsonl")), rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+}
+
+// The kept conversation opened from the sidebar, or after a restart: nothing of the comparison is on screen, and Keep has
+// removed the copies. The note is written from what each run recorded (main/index.ts:5637-5660).
+#[test]
+fn the_note_reads_each_runs_answer_and_changes_from_its_own_record() {
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let mut cmp = noting_tune();
+    cmp.kept.as_mut().unwrap().brought = Some(vec!["src/b.rs".into(), "notes.md".into()]);
+    finished_run(&store, "m_0", "The first answer.", None);
+    finished_run(&store, "m_1", "The kept answer.", Some("src/b.rs"));
+    let setups = tune_note_setups(&store, &cmp, &[]).unwrap();
+    assert_eq!(setups.iter().map(|setup| setup.answer.as_str()).collect::<Vec<_>>(), ["The first answer.", "The kept answer.", ""]);
+    assert_eq!(setups[0].changes.as_deref(), Some("no file changes"));
+    assert_eq!(setups[1].changes.as_deref(), Some("src/b.rs (+2 -1), notes.md"), "its patch, then what else Keep brought in");
+    assert!(setups[2].changes.as_deref().is_some_and(|said| said.contains("not known")), "a record that is not there is not called unchanged");
+}
+
+#[test]
+fn a_teammate_with_twenty_skills_is_told_why_another_is_not_kept() {
+    let (_dir, store) = wren("claude", "claude-sonnet-5");
+    for i in 0..locust_core::teammate_skills::MAX_SKILLS_PER_TEAMMATE {
+        let skill = locust_core::tune::TuneSkill { name: format!("skill-{i}"), ..check_the_cause() };
+        locust_core::teammate_skills::add(&store, "tm_wren", &skill, None).unwrap();
+    }
+    let refused = use_tune_skill(&store, "tm_wren", "cmp_tune", &check_the_cause()).unwrap_err();
+    assert_eq!(refused, "A teammate keeps at most 20 skills. Remove one in Edit teammate first.");
 }
 
 // case: shows the lesson as When … do … with Remove in the kept strip and in Edit teammate

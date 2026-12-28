@@ -337,6 +337,40 @@ fn the_painted_save_cannot_save_another_interview_of_the_same_teammate() {
     assert_eq!(element(&rt, "instructions-card-input").text.as_deref(), Some(WRITTEN));
 }
 
+/// Looking at another interview and coming back does not cost the words changed in the first.
+#[test]
+fn an_unsaved_edit_is_still_there_after_another_interview_was_opened() {
+    let (_root, mut rt) = window(Some(PRIOR));
+    edit(&mut rt, "Two bullet points, and no jokes.");
+    let show = |rt: &mut Runtime<State>, id: Option<&str>| {
+        let id = id.map(str::to_owned);
+        rt.update(move |s, _| s.conversations.get_mut("tm_ada").unwrap().conversation_id = id);
+        rt.update(|s, _| sync_state(s));
+        frame(rt);
+    };
+    show(&mut rt, Some("m_other_interview"));
+    assert_eq!(element(&rt, "instructions-card-input").text.as_deref(), Some(WRITTEN), "the other one's own words");
+    show(&mut rt, None);
+    assert_eq!(rt.state.instructions_card.draft.text, "Two bullet points, and no jokes.");
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(PRIOR), "and nothing was saved");
+}
+
+/// A full box takes no more, wherever the caret is: its own last words stay.
+#[test]
+fn typing_in_a_full_box_takes_nothing_from_its_end() {
+    let (_root, mut rt) = window(None);
+    let full = format!("{}END", "a".repeat(MAX_TEAMMATE_INSTRUCTIONS - 3));
+    edit(&mut rt, &full);
+    rt.update(|s, _| {
+        s.instructions_card.draft.set_caret(0);
+        s.instructions_card.draft.insert("x");
+    });
+    assert_eq!(rt.state.instructions_card.draft.text, full);
+    rt.paste("more");
+    frame(&mut rt);
+    assert_eq!(rt.state.instructions_card.draft.text, full);
+}
+
 /// An already dispatched Save cannot write again while its replacement receipt is still unpainted.
 #[test]
 fn a_second_still_painted_save_does_not_undo_a_later_settings_write() {

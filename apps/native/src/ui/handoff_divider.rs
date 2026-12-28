@@ -96,7 +96,9 @@ pub(super) fn view(
         .shrink()
         .child(title);
 
-    let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied()).unwrap_or(0);
+    let unsettled = to_meta.checkpoint_epoch.and_then(|epoch| from_meta?.checkpoint_unsettled.get(&epoch).copied());
+    // Not recorded (an older or damaged record) is not zero: nothing is claimed either way.
+    let calm = unsettled == Some(0);
     // HandoffDivider.tsx:95-108 on main (3dd0bca, PR #66; Colin, 2026-12-02): a limit says who hit it, once. The first
     // note is Locust's reason for the switch: a provider or a process said as such, anything else as a limit, with
     // "Nothing left half-done." on the same note when nothing was left in doubt.
@@ -118,14 +120,14 @@ pub(super) fn view(
             Some("process") => format!(
                 "{from_label}’s process failed, so Locust carried the work on with {to_label}."
             ),
-            _ => format!("{limit_name} hit its limit.{}", if unsettled == 0 { " Nothing left half-done." } else { "" }),
+            _ => format!("{limit_name} hit its limit.{}", if calm { " Nothing left half-done." } else { "" }),
         };
         body = body.child(note(carried_note, muted));
     }
 
     // :104-108: the second note, unless a limit's own note already said nothing was left half-done.
-    if !(a_limit && unsettled == 0) {
-        let in_flight = if unsettled == 0 {
+    if let Some(unsettled) = unsettled.filter(|_| !(a_limit && calm)) {
+        let in_flight = if calm {
             "Nothing left half-done.".to_owned()
         } else {
             format!("{unsettled} action{} had started and never reported back. {to_label} was told to check {} before building on {}.",
@@ -527,13 +529,26 @@ mod tests {
         divider_said_with(to, 0)
     }
 
+    #[test]
+    fn a_seam_with_no_count_on_record_claims_nothing_about_what_was_left() {
+        for carried in [false, true] {
+            let mut to = meta("m2", "claude", "account-default");
+            to.continues_reason = Some("route-switch".into());
+            to.started_by_kind = carried.then(|| "carry-on".into());
+            let from = meta("m1", "codex", "account-default");
+            let mut rt = rune::Runtime::new((from, to), |(from, to), _| view(Some(from), to, &Palette::new(true)).expect("a divider"), (700.0, 300.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            let words = said(&rt);
+            assert!(!words.contains("half-done") && !words.contains("never reported back"), "{words}");
+            assert_eq!(words.contains("Codex hit its limit."), carried, "{words}");
+        }
+    }
+
     /// The divider with `unsettled` actions left in doubt at the seam (Electron's `unsettledCount`).
     fn divider_said_with(mut to: ledger::Metadata, unsettled: usize) -> String {
         let mut from = meta("m1", "codex", "account-default");
-        if unsettled > 0 {
-            from.checkpoint_unsettled.insert(1, unsettled);
-            to.checkpoint_epoch = Some(1);
-        }
+        from.checkpoint_unsettled.insert(1, unsettled);
+        to.checkpoint_epoch = Some(1);
         let mut rt = rune::Runtime::new((from, to), |(from, to), _| view(Some(from), to, &Palette::new(true)).expect("a divider"), (700.0, 300.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         said(&rt)
