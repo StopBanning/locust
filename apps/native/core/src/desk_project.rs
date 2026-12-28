@@ -20,13 +20,16 @@ impl Network for SharedNetwork {
 pub struct ProjectHandlers {
     commits: folder_commit::FolderCommits,
     links: PullLinkReader,
+    shown: Shown,
 }
+/// What a paired page was last shown of each landing, by the person's folder and the teammate.
+type Shown = std::sync::Mutex<std::collections::BTreeMap<(PathBuf, String), worktrees::LandPreview>>;
 impl Default for ProjectHandlers {
     fn default() -> Self { Self::new(Arc::new(folder_commit::RealNetwork)) }
 }
 impl ProjectHandlers {
     pub fn new(network: Arc<dyn Network>) -> Self {
-        Self { commits: folder_commit::FolderCommits::new(Box::new(SharedNetwork(network.clone()))), links: PullLinkReader::new(network) }
+        Self { commits: folder_commit::FolderCommits::new(Box::new(SharedNetwork(network.clone()))), links: PullLinkReader::new(network), shown: Shown::default() }
     }
     pub fn answer(&self, store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi,
         channel: &str, args: &[DeskValue]) -> Result<DeskValue,String> {
@@ -84,7 +87,7 @@ impl ProjectHandlers {
                 let Some(folder)=folder else { return Ok(DeskValue::Json(commit_refused("There is nothing to commit in this folder now."))); };
                 public_commit(self.commits.commit(&folder,message,then,Some(&shown),fixes))
             }
-            _ => worktree(store,folder.as_deref(),running,channel,args),
+            _ => worktree(&self.shown,store,folder.as_deref(),running,channel,args),
         };
         Ok(DeskValue::Json(value))
     }
@@ -179,7 +182,7 @@ fn public_preview(p:worktrees::LandPreview,busy:bool)->Value {
 
 /// Use the roster's saved folder, never an argument's path. A missing
 /// owner or an unreadable live receipt cannot authorize destructive git.
-fn worktree(store:&Store,chosen:Option<&Path>,running:&dyn Fn()->Result<Vec<String>,String>,channel:&str,args:&[DeskValue])->Value {
+fn worktree(shown:&Shown,store:&Store,chosen:Option<&Path>,running:&dyn Fn()->Result<Vec<String>,String>,channel:&str,args:&[DeskValue])->Value {
     let not_known=||review_rejected("That teammate has no own branch here.");
     let (Some(id),rest)= (args.first().and_then(text),args.get(1..).unwrap_or_default()) else{return not_known()};
     if !crate::ledger::safe_id(id) {return not_known();}
@@ -202,11 +205,18 @@ fn worktree(store:&Store,chosen:Option<&Path>,running:&dyn Fn()->Result<Vec<Stri
         Ok(match (channel,rest) {
             ("worktrees:review",[])=>ok(public_review(manager.review(id)?)),
             ("worktrees:turn-diff",[sha])=>ok(json!({"diff":manager.turn_diff(id,text(sha).ok_or("That teammate has no own branch here.")?)?})),
-            ("worktrees:land-preview",[])=>{let p=manager.land_preview(id,&teammate.name)?;ok(public_preview(p,busy()?))},
+            ("worktrees:land-preview",[])=>{
+                let p=manager.land_preview(id,&teammate.name)?;
+                shown.lock().unwrap_or_else(|e|e.into_inner()).insert((folder.clone(),id.to_owned()),p.clone());
+                ok(public_preview(p,busy()?))
+            },
             ("worktrees:land",[message])=>{
                 if busy()?{return Ok(ok(json!({"kind":"blocked","block":{"kind":"busy"}})));}
                 let message=crate::groups::utf16_prefix(text(message).unwrap_or_default(),20_000);
-                let landed=manager.land(id,&teammate.name,&message);
+                // Only what the page was shown: a commit made since is looked at before it lands.
+                let seen=shown.lock().unwrap_or_else(|e|e.into_inner()).get(&(folder.clone(),id.to_owned())).cloned()
+                    .ok_or("Look at what would land first, then land it.")?;
+                let landed=manager.land_as_read(id,&teammate.name,&message,Some(&seen));
                 ok(match landed.map_err(|e|format!("{e} Your checkout is as it was."))?{
                     LandResult::Landed{sha,onto,files,branch_reset}=>json!({"kind":"landed","sha":sha,"onto":onto,"files":files,"branchReset":branch_reset}),
                     LandResult::Blocked(b)=>json!({"kind":"blocked","block":public_block(b)}),
@@ -357,6 +367,17 @@ mod tests {
         assert_eq!(s.answer_with(&store,Some(&work),&live,"worktrees:land",&land).unwrap().to_json_lossy(),ok(json!({"kind":"blocked","block":{"kind":"busy"}})));
         assert_eq!(s.answer_with(&store,Some(&work),&live,"worktrees:resolve",&args(vec![json!("tm_wren")])).unwrap().to_json_lossy()["ok"],false);
         assert_eq!(s.answer_with(&store,Some(&work),&||Err("No engine answer".into()),"worktrees:land",&land).unwrap().to_json_lossy()["ok"],false);
+        assert_eq!(git(&other,&["rev-parse","HEAD"]),before);
+        // Idle now, and the page has seen the preview above. A commit made since then does not land unseen.
+        let idle=||Ok(Vec::new());
+        std::fs::write(copy.join("two.txt"),"not looked at\n").unwrap();
+        git(&copy,&["add","two.txt"]);git(&copy,&["commit","-q","-m","Unseen turn"]);
+        let landed=s.answer_with(&store,Some(&work),&idle,"worktrees:land",&land).unwrap().to_json_lossy();
+        assert_eq!(landed["data"]["kind"],"blocked");
+        assert_eq!(git(&other,&["rev-parse","HEAD"]),before);
+        // Never shown at all (another window's page, or Locust started again since): looked at first.
+        let fresh=ProjectHandlers::new(Arc::new(FakeNet::default()));
+        assert_eq!(fresh.answer_with(&store,Some(&work),&idle,"worktrees:land",&land).unwrap().to_json_lossy()["ok"],false);
         assert_eq!(git(&other,&["rev-parse","HEAD"]),before);
         let mut broken=serde_json::from_str::<Value>(&std::fs::read_to_string(store.root().join("teammates.json")).unwrap()).unwrap();
         broken["teammates"][0]["folder"]=json!({"not":"a folder"});

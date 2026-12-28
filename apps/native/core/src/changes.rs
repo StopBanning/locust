@@ -481,9 +481,9 @@ fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, 
         if let Some(at) = args.iter().position(|arg| matches!(*arg, "diff" | "show")) {
             // Named as `parse` reads them, whatever the person set `diff.noprefix` or `diff.mnemonicPrefix` to.
             args.splice(at + 1..at + 1, ["--src-prefix=a/", "--dst-prefix=b/"]);
-            // A textconv driver can run code. Neither the browser nor
-            // this read asks to start one.
-            if browser { args.insert(at + 1, "--no-textconv"); }
+            // A textconv driver is a program the folder's own settings name. Neither the browser nor the window asks
+            // to start one.
+            args.insert(at + 1, "--no-textconv");
         }
         git(folder, &args)
     };

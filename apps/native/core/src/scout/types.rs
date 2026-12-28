@@ -1473,14 +1473,89 @@ pub struct FolderCheckResult {
 pub struct LastCheck {
     pub passed: bool,
     pub command: Option<String>,
+    /// The project it ran in; none in a check an older Locust kept, or when no project is open.
+    pub workspace: Option<String>,
+    /// The cards that project's check made, by their keys: a card of another project is never repaired with this
+    /// one's command, nor taken away by its answer.
+    pub cards: Vec<String>,
+    /// The other projects' own last checks, newest first.
+    pub others: Vec<LastCheck>,
 }
 
+/// At most this many other projects' checks are kept, and this many card keys for each.
+const MOST_OTHER_CHECKS: usize = 8;
+const MOST_CHECK_CARDS: usize = 20;
+
 impl LastCheck {
+    /// What is kept once `now` ran in `workspace` and made the cards `told`.
+    pub fn after(
+        last: Option<&LastCheck>,
+        workspace: Option<String>,
+        now: &FolderCheckResult,
+        told: &[ScoutFact],
+    ) -> Self {
+        let mut cards = last
+            .and_then(|c| c.of(workspace.as_deref()))
+            .map(|c| c.cards.clone())
+            .unwrap_or_default();
+        cards.extend(told.iter().map(|fact| fact.key.clone()));
+        if cards.len() > MOST_CHECK_CARDS {
+            cards.remove(0);
+        }
+        let mut others = Vec::new();
+        if let Some(last) = last {
+            for one in std::iter::once(last).chain(last.others.iter()) {
+                if one.workspace.is_some() && one.workspace != workspace {
+                    others.push(LastCheck { others: Vec::new(), ..one.clone() });
+                }
+            }
+        }
+        others.truncate(MOST_OTHER_CHECKS);
+        Self {
+            passed: now.passed,
+            command: Some(now.command.clone()),
+            workspace,
+            cards,
+            others,
+        }
+    }
+
+    /// The last check of one project. One kept without a project counts for whichever is open.
+    pub fn of(&self, workspace: Option<&str>) -> Option<&LastCheck> {
+        if self.workspace.is_none() || self.workspace.as_deref() == workspace {
+            return Some(self);
+        }
+        self.others.iter().find(|c| c.workspace.as_deref() == workspace)
+    }
+
+    /// Whether the card with this key came from that project's check. A check kept before cards were counted owns
+    /// every card no other project's does.
+    pub fn made(&self, workspace: Option<&str>, key: &str) -> bool {
+        let has = |c: &LastCheck| c.cards.iter().any(|one| one == key);
+        let Some(here) = self.of(workspace) else {
+            return false;
+        };
+        if here.cards.is_empty() {
+            return !has(self) && !self.others.iter().any(has);
+        }
+        has(here)
+    }
+
     pub fn to_json(&self) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("passed".into(), json!(self.passed));
         if let Some(cmd) = &self.command {
             obj.insert("command".into(), json!(cmd));
+        }
+        if let Some(workspace) = &self.workspace {
+            obj.insert("workspace".into(), json!(workspace));
+        }
+        if !self.cards.is_empty() {
+            obj.insert("cards".into(), json!(self.cards));
+        }
+        if !self.others.is_empty() {
+            let others: Vec<Value> = self.others.iter().map(LastCheck::to_json).collect();
+            obj.insert("others".into(), Value::Array(others));
         }
         Value::Object(obj)
     }
@@ -1492,7 +1567,21 @@ impl LastCheck {
             .get("command")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        Some(Self { passed, command })
+        let workspace = obj
+            .get("workspace")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let cards: Vec<String> = obj
+            .get("cards")
+            .and_then(Value::as_array)
+            .map(|keys| keys.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        let others: Vec<LastCheck> = obj
+            .get("others")
+            .and_then(Value::as_array)
+            .map(|checks| checks.iter().filter_map(LastCheck::from_json).collect())
+            .unwrap_or_default();
+        Some(Self { passed, command, workspace, cards, others })
     }
 }
 
@@ -2234,7 +2323,9 @@ pub fn scout_answers(
         let message = draft_re.find(body).and_then(|m| {
             let slice: String = body[m.end()..].chars().take(MAX_DRAFT).collect();
             let trimmed = slice.trim().to_owned();
-            (!trimmed.is_empty()).then_some(trimmed)
+            // "DRAFT: none" is no message, as "HAND TO: none" is nobody.
+            let none = trimmed.trim_end_matches('.').eq_ignore_ascii_case("none");
+            (!trimmed.is_empty() && !none).then_some(trimmed)
         });
         let draft = match (mate, message) {
             (Some(mate), Some(message)) => Some(ScoutDraft {

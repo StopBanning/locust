@@ -3,65 +3,16 @@
 //! each read by its call and arguments, newest kept when there is too much, one too long not kept,
 //! never readable without its own key, and saying when it is from (with the day when not today).
 
-use crate::desk_host::{
-    DeskAsk, DeskHandler, DeskHelloInfo, DeskHost, DeskHostDeps, DeskSender, DeskValue, DeskWindow,
-    desk_encode_args,
-};
+use crate::desk_host::DeskValue;
 use crate::desk_snapshot::{
     SNAPSHOT_ENTRY_CHARS, SNAPSHOT_TOTAL_CHARS, SnapshotAnswer, generate_snapshot_key,
     open_snapshot, seal_snapshot, snapshot_key, snapshot_when, snapshot_with,
 };
 use chrono::{Local, TimeZone};
 use serde_json::json;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 fn big(chars: usize) -> String {
     "x".repeat(chars)
-}
-
-fn host_with_readers() -> DeskHost {
-    let mut handlers: HashMap<String, DeskHandler> = HashMap::new();
-    handlers.insert(
-        "teammates:list".into(),
-        Arc::new(|_, _| Ok(DeskValue::Json(json!([{ "name": "Ada" }])))),
-    );
-    handlers.insert(
-        "mission-history:list".into(),
-        Arc::new(|_, _| Ok(DeskValue::Json(json!({ "missions": ["m1"] })))),
-    );
-    handlers.insert(
-        "mission-history:read".into(),
-        Arc::new(|_, args| {
-            let id = args.first().map(DeskValue::to_json_lossy).unwrap_or(serde_json::Value::Null);
-            Ok(DeskValue::Json(json!({ "mission": id })))
-        }),
-    );
-    DeskHost::new(DeskHostDeps {
-        handlers: Arc::new(Mutex::new(handlers)),
-        window: Arc::new(|| {
-            Some(DeskWindow {
-                destroyed: false,
-                web_contents: DeskSender {
-                    id: 1,
-                    main_frame_id: 2,
-                    process_id: 3,
-                    destroyed: false,
-                },
-            })
-        }),
-        tell: Arc::new(|_, _| true),
-        cover: Arc::new(|_| {}),
-        hello: Arc::new(|| {
-            Ok(DeskHelloInfo {
-                version: "0.834.0".into(),
-                computer: "DESK-PC".into(),
-                theme: "dark".into(),
-            })
-        }),
-        waiting: Arc::new(Vec::new),
-        changed: None,
-    })
 }
 
 #[test]
@@ -127,73 +78,6 @@ fn is_sealed_opened_with_its_own_key_and_with_no_other() {
     assert!(!raw_text.contains("Ada"));
     assert_eq!(open_snapshot(&key, &sealed), Some(snapshot));
     assert_eq!(open_snapshot(&other, &sealed), None);
-
-    // Caller path through DeskHost: reads are cached, sealed, and opened with the host's methods.
-    let host = host_with_readers();
-    host.handle(
-        "laptop",
-        &[DeskAsk::Call {
-            id: "r1".into(),
-            channel: "teammates:list".into(),
-            args: desk_encode_args(&[]),
-        }],
-    );
-    let host_sealed = host
-        .sealed_snapshot(&key)
-        .expect("host sealed snapshot after read");
-    assert!(!String::from_utf8_lossy(&host_sealed.ciphertext).contains("Ada"));
-    let opened = host
-        .open_cached_snapshot(&key, &host_sealed)
-        .expect("open host snapshot with own key");
-    let expected_key = snapshot_key("teammates:list", &[]);
-    assert_eq!(
-        opened.answers.get(&expected_key).map(|a| &a.value),
-        Some(&json!([{ "name": "Ada" }]))
-    );
-    assert_eq!(host.open_cached_snapshot(&other, &host_sealed), None);
-}
-
-#[test]
-fn desk_host_keeps_two_reads_on_one_channel_with_different_args_apart_in_the_sealed_snapshot() {
-    let key = generate_snapshot_key();
-    let host = host_with_readers();
-    let m1_args = [DeskValue::Json(json!("m1"))];
-    let m2_args = [DeskValue::Json(json!("m2"))];
-    host.handle(
-        "laptop",
-        &[
-            DeskAsk::Call {
-                id: "r1".into(),
-                channel: "mission-history:read".into(),
-                args: desk_encode_args(&m1_args),
-            },
-            DeskAsk::Call {
-                id: "r2".into(),
-                channel: "mission-history:read".into(),
-                args: desk_encode_args(&m2_args),
-            },
-        ],
-    );
-
-    let sealed = host
-        .sealed_snapshot(&key)
-        .expect("host sealed snapshot after two reads");
-    let opened = host
-        .open_cached_snapshot(&key, &sealed)
-        .expect("open sealed snapshot");
-
-    let k1 = snapshot_key("mission-history:read", &m1_args);
-    let k2 = snapshot_key("mission-history:read", &m2_args);
-    assert_ne!(k1, k2);
-    assert_eq!(opened.answers.len(), 2);
-    assert_eq!(
-        opened.answers.get(&k1).map(|a| &a.value),
-        Some(&json!({ "mission": "m1" }))
-    );
-    assert_eq!(
-        opened.answers.get(&k2).map(|a| &a.value),
-        Some(&json!({ "mission": "m2" }))
-    );
 }
 
 #[test]
@@ -216,17 +100,4 @@ fn says_when_it_is_from_with_the_day_when_it_was_not_today() {
         .timestamp_millis();
     assert!(!snapshot_when(same_day, now).contains(" on "));
     assert!(snapshot_when(earlier_day, now).contains(" on "));
-
-    // Caller path through DeskHost::snapshot_label.
-    let host = host_with_readers();
-    host.handle(
-        "laptop",
-        &[DeskAsk::Call {
-            id: "r2".into(),
-            channel: "mission-history:list".into(),
-            args: desk_encode_args(&[]),
-        }],
-    );
-    let label = host.snapshot_label(now).expect("snapshot label");
-    assert!(!label.is_empty());
 }

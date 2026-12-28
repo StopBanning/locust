@@ -1059,8 +1059,9 @@ impl Inner {
                 && req.args.get(1).is_some_and(|arg| arg == "create")
                 && (!can_purchase || cancelled())
             {
+                // Never run, so nothing was made.
                 return CommandAnswer {
-                    code: 1,
+                    code: 126,
                     stdout: vec![],
                     stderr: vec![],
                 };

@@ -4,7 +4,7 @@
 //! reach Locust from anywhere. Every request and answer is sealed end-to-end (`relay_crypto.rs`);
 //! the relay passes along what it cannot read and keeps only hashes of tokens.
 
-use crate::desk::{DESK_PART_CHARS, DeskJoiner, DeskPart, desk_parts};
+use crate::desk::{DeskJoiner, DeskPart, READ_CHANNELS, desk_fits, desk_parts};
 use crate::phone_alerts::{AlertKind, PhoneAlert};
 use crate::phone_host::{MAX_BODY, PhoneCalls, answer_phone};
 use crate::remote_mcp::{AskKind, McpOpening, RemoteMcpAsk, RemoteMcpReply};
@@ -143,6 +143,8 @@ pub enum NoteDelivery {
     Old,
     Gone,
     Failed,
+    /// Its start was never answered, so it may be running. The note stays taken: it is never sent again by itself.
+    Unknown,
 }
 
 impl NoteDelivery {
@@ -150,7 +152,8 @@ impl NoteDelivery {
         match self {
             Self::Old => Some("old"),
             Self::Gone => Some("gone"),
-            Self::Failed => Some("failed"),
+            // The relay knows three words, and drops the whole answer for a fourth (protocol.ts `NOTE_HELD`).
+            Self::Failed | Self::Unknown => Some("failed"),
             Self::Sent | Self::Busy => None,
         }
     }
@@ -324,6 +327,8 @@ struct InnerState {
     desk_joins: HashMap<String, DeskJoiner>,
     collecting_notes: bool,
     collect_notes_again: bool,
+    /// Notes taken whose delivery was never confirmed: asked about again, they are held, not called sent.
+    notes_unsure: HashSet<String>,
     device_locks: HashMap<String, Arc<Mutex<()>>>,
     github_epoch:u64,
     github_closing:bool,
@@ -555,6 +560,11 @@ fn is_desk_ask(value: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A call that is not one of the plain reads: doing it twice would matter.
+fn desk_ask_acts(ask: &Value) -> bool {
+    ask["kind"] == "call" && ask["channel"].as_str().is_some_and(|channel| !READ_CHANNELS.contains(&channel))
 }
 
 fn parse_desk_part(value: &Value) -> Option<DeskPart> {
@@ -856,6 +866,7 @@ impl PhoneAnywhere {
                     desk_joins: HashMap::new(),
                     collecting_notes: false,
                     collect_notes_again: false,
+                    notes_unsure: HashSet::new(),
                     device_locks: HashMap::new(),
                     github_epoch:0,
                     github_closing:false,
@@ -1550,6 +1561,8 @@ impl PhoneAnywhere {
             let _st = self.inner.state.lock().unwrap();
             self.inner.wake.notify_all();
         }
+        // Whoever holds serial_lock may be waiting on a relay that says nothing: their wait ends now, not in ten seconds.
+        self.inner.pending.lock().unwrap().fail_all();
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let mut st = self.inner.state.lock().unwrap();
@@ -1754,7 +1767,8 @@ impl PhoneAnywhereInner {
         frame["id"] = json!(id);
         let (tx, rx) = std::sync::mpsc::channel();
         self.pending.lock().unwrap().commands.insert(id.clone(), tx);
-        if !self.send_frame_on(frame, connection) {
+        // Asked after it is listed: one listed too late for `dispose` to end sees the flag here.
+        if self.disposed_flag.load(Ordering::SeqCst) || !self.send_frame_on(frame, connection) {
             self.pending.lock().unwrap().commands.remove(&id);
             return CommandAnswer::Failed;
         }
@@ -2756,9 +2770,11 @@ impl PhoneAnywhereInner {
             }
             entry.desk_seen.insert(s.to_owned(), q);
             if entry.desk_seen.len() > 16 {
-                let mut pairs: Vec<(String, u64)> = entry.desk_seen.drain().collect();
+                // Never the session speaking now: a page just opened has the lowest number of all.
+                let mut pairs: Vec<(String, u64)> = entry.desk_seen.drain().filter(|(known, _)| known != s).collect();
                 pairs.sort_by(|a, b| b.1.cmp(&a.1));
-                pairs.truncate(16);
+                pairs.truncate(15);
+                pairs.push((s.to_owned(), q));
                 entry.desk_seen = pairs.into_iter().collect();
             }
             entry.seen = Some(now);
@@ -2768,6 +2784,11 @@ impl PhoneAnywhereInner {
             .filter(|v| is_desk_ask(v).is_some())
             .cloned()
             .collect();
+        // On disk before anything is done, as a phone's request is: the same frame sent again after a crash is a copy.
+        // Taking the window and reading change nothing that a second time would do twice.
+        if asks.iter().any(desk_ask_acts) {
+            let _ = self.persist();
+        }
         desk.frame(device, asks);
     }
 
@@ -2798,7 +2819,7 @@ impl PhoneAnywhereInner {
             "items": items,
         });
         let text = frame_val.to_string();
-        let boxes: Vec<Value> = if text.chars().count() <= DESK_PART_CHARS {
+        let boxes: Vec<Value> = if desk_fits(&text) {
             vec![frame_val]
         } else {
             desk_parts(&format!("{session}-{q}"), &text)
@@ -2944,12 +2965,18 @@ impl PhoneAnywhereInner {
                 held_out.push(json!({ "note": item.id, "why": "failed" }));
                 continue;
             };
-            let already_taken = {
+            let (already_taken, unsure) = {
                 let st = self.state.lock().unwrap();
-                st.saved
+                let taken = st
+                    .saved
                     .as_ref()
-                    .is_some_and(|s| s.notes_taken.iter().any(|nid| nid == &written.nid))
+                    .is_some_and(|s| s.notes_taken.iter().any(|nid| nid == &written.nid));
+                (taken, st.notes_unsure.contains(&written.nid))
             };
+            if already_taken && unsure {
+                held_out.push(json!({ "note": item.id, "why": "failed" }));
+                continue;
+            }
             if already_taken {
                 collected.push(item.id);
                 continue;
@@ -2985,21 +3012,24 @@ impl PhoneAnywhereInner {
                 Err(_) => {
                     // A panic is an uncertain delivery result: keep `written.nid` recorded in
                     // `notes_taken` so this note is never delivered twice.
-                    held_out.push(json!({ "note": item.id, "why": "failed" }));
-                    continue;
+                    NoteDelivery::Unknown
                 }
             };
             if outcome == NoteDelivery::Sent {
                 collected.push(item.id);
                 continue;
             }
-            {
-                let mut st = self.state.lock().unwrap();
-                if let Some(saved) = st.saved.as_mut() {
-                    saved.notes_taken.retain(|nid| nid != &written.nid);
+            if outcome == NoteDelivery::Unknown {
+                self.state.lock().unwrap().notes_unsure.insert(written.nid.clone());
+            } else {
+                {
+                    let mut st = self.state.lock().unwrap();
+                    if let Some(saved) = st.saved.as_mut() {
+                        saved.notes_taken.retain(|nid| nid != &written.nid);
+                    }
                 }
+                let _ = self.persist();
             }
-            let _ = self.persist();
             if outcome == NoteDelivery::Busy {
                 any_busy = true;
             } else if let Some(why) = outcome.held_str() {

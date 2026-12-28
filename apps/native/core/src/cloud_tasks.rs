@@ -310,7 +310,11 @@ impl CloudTask {
 pub fn folder_on_github(folder: &Path, git: Runner<'_>) -> FolderOnGitHub {
     let remote = git(&["remote", "get-url", "origin"], folder).ok();
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"], folder).ok();
-    let ahead = git(&["rev-list", "--count", "@{u}..HEAD"], folder).ok();
+    // A branch that was never pushed has nothing to compare with: what no branch of origin holds is what GitHub lacks.
+    let ahead = git(&["rev-list", "--count", "@{u}..HEAD"], folder)
+        .ok()
+        .filter(|r| r.code == 0)
+        .or_else(|| git(&["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], folder).ok());
     let status = git(&["status", "--porcelain"], folder).ok();
 
     let name = branch

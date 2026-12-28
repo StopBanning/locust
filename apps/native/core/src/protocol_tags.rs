@@ -58,6 +58,21 @@ pub fn blocks_outside_code(text: &str, block_re: &Regex) -> Vec<(usize, usize, S
             pos = whole.start() + step;
             continue;
         }
+        // The same tag opened again before the close: the first was only named in the prose, or never closed, and the
+        // words between are the person's to read. The last one is the block. (Every block's pattern begins with `<`.)
+        let (mut caps, mut whole) = (caps, whole);
+        let mut from = whole.start() + 1;
+        while !whole.is_empty() && let Some(next) = block_re.captures_at(text, from) {
+            let inner = next.get(0).unwrap();
+            if inner.start() >= whole.end() {
+                break;
+            }
+            from = inner.start() + 1;
+            if !in_code(inner.start()) {
+                whole = inner;
+                caps = next;
+            }
+        }
         let body = caps.get(1).map_or("", |m| m.as_str()).to_owned();
         found.push((whole.start(), whole.end(), body));
         if whole.is_empty() {
@@ -882,6 +897,15 @@ mod tests {
         assert!(crate::peer_share::strip_share_blocks(share).contains("I used `<locust-share to=\"Reviewer\">` once."));
         let ask = "The form is `<locust-ask>`.\n\nMore words here.\n\n<locust-ask>\nWhich storage?\n- JSON :: simple\n- CSV :: spreadsheet\n</locust-ask>";
         assert!(strip_decision_blocks(ask).contains("More words here."));
+    }
+
+    #[test]
+    fn a_tag_named_in_bare_prose_swallows_nothing_before_the_real_block() {
+        let said = "I'll end with a <locust-file> block.\n\nThe tests pass.\n\n<locust-file>\ndocs/a.md\n</locust-file>";
+        assert_eq!(shown_text(said), "I'll end with a  block.\n\nThe tests pass.");
+        assert_eq!(parse_file_blocks(said).iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["docs/a.md"]);
+        let share = "I will use <locust-share to=\"Wren\"> now.\n\nPrivate words.\n\n<locust-share to=\"Wren\">\nGo.\n</locust-share>";
+        assert_eq!(crate::peer_share::parse_share_blocks(share).iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Go."]);
     }
 
     // --- a-torn-tag-keeps-the-letters-before-it.test.ts ---

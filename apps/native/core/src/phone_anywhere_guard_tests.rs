@@ -781,3 +781,149 @@ fn collect_notes_guard_keeps_collecting_flag_while_worker_runs() {
     list_rx.recv_timeout(Duration::from_secs(3)).expect("queued follow-up pass ran after first finished");
     pc.dispose();
 }
+
+/// Options for a link whose socket is already installed, with what each test needs of the rest.
+fn guard_options(dir: &TempDir, now: i64) -> PhoneAnywhereOptions {
+    PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls: Arc::new(NoCalls),
+        relay: Arc::new(|| "https://relay.invalid".to_owned()),
+        refusal: None,
+        changed: None,
+        connect: Arc::new(|_| panic!("socket is already installed")),
+        now: Some(Arc::new(move || now)),
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: None,
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    }
+}
+
+// The engine never said whether the note's turn started: the words may already be at work (F3401).
+#[test]
+fn a_note_whose_start_was_never_answered_is_not_sent_again_nor_called_sent() {
+    let dir = TempDir::new("notes-unknown");
+    let now = 1_790_000_000_000i64;
+    let room = "room_notes_unsure";
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&delivered);
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        notes: Some(Arc::new(FnNotes {
+            f: Box::new(move |_, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+                NoteDelivery::Unknown
+            }),
+        })),
+        ..guard_options(&dir, now)
+    });
+    let (collected_tx, collected_rx) = mpsc::channel();
+    let wire = Arc::new(NotesWire {
+        owner: Arc::downgrade(&pc.inner),
+        batches: Mutex::new(Vec::new()),
+        collected_tx: Mutex::new(collected_tx),
+        list_tx: None,
+    });
+    let (device_id, dev_link) = install_paired_device(&pc, wire.clone(), room, now);
+    let note = |id: &str| {
+        sealed_note_box(room, &device_id, &dev_link, id, "nid_unsure_note_01", "Ship it", now)
+    };
+    // The second time is the relay handing it back because it never heard the first answer.
+    for id in ["1790000000001-unsure01", "1790000000002-unsure01"] {
+        wire.batches.lock().unwrap().push(vec![note(id)]);
+        pc.inner.heard_frame(CURRENT, r#"{"t":"notes-changed"}"#);
+        let told = collected_rx.recv_timeout(Duration::from_secs(30)).expect("the relay is told about the note");
+        assert_eq!(told["notes"], json!([]));
+        assert_eq!(told["held"], json!([{ "note": id, "why": "failed" }]));
+    }
+    assert_eq!(delivered.load(Ordering::SeqCst), 1);
+    let taken = pc.inner.state.lock().unwrap().saved.as_ref().unwrap().notes_taken.clone();
+    assert_eq!(taken, ["nid_unsure_note_01"]);
+    pc.dispose();
+}
+
+/// Reads the saved link at the moment a browser's asks are handed over.
+struct DeskReadsFile {
+    file: PathBuf,
+    heard: Mutex<Vec<Value>>,
+}
+impl DeskCallbacks for DeskReadsFile {
+    fn frame(&self, _: &str, _: Vec<Value>) {
+        let saved = fs::read_to_string(&self.file).unwrap_or_default();
+        self.heard.lock().unwrap().push(serde_json::from_str(&saved).unwrap_or(Value::Null));
+    }
+    fn forget(&self, _: &str) {}
+}
+
+// phone-anywhere.ts:588 saves it too. Without it, the same sealed frame sent again after a crash is done again (F4603).
+#[test]
+fn a_browsers_frame_number_is_on_disk_before_its_action_and_its_own_session_is_never_forgotten() {
+    let dir = TempDir::new("desk-seen-on-disk");
+    let now = 1_790_000_000_000i64;
+    let desk = Arc::new(DeskReadsFile {
+        file: dir.path().join(PHONE_ANYWHERE_FILE),
+        heard: Mutex::new(Vec::new()),
+    });
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions { desk: Some(desk.clone()), ..guard_options(&dir, now) });
+    let (collected_tx, _collected_rx) = mpsc::channel();
+    let wire = Arc::new(NotesWire {
+        owner: Arc::downgrade(&pc.inner),
+        batches: Mutex::new(Vec::new()),
+        collected_tx: Mutex::new(collected_tx),
+        list_tx: None,
+    });
+    let (device, _link) = install_paired_device(&pc, wire, "room_desk_on_disk", now);
+    {
+        let mut st = pc.inner.state.lock().unwrap();
+        let entry = &mut st.saved.as_mut().unwrap().devices[0];
+        entry.desk = true;
+        // Sixteen earlier pages, each further on than the one just opened.
+        for n in 0..16u64 {
+            entry.desk_seen.insert(format!("older_page_{n:02}"), 1_000 + n);
+        }
+    }
+    let frame = |q: u64, channel: &str| {
+        json!({ "v": 1, "kind": "desk", "s": "page_just_opened", "q": q, "t": now,
+            "items": [{ "kind": "call", "id": format!("ask{q}"), "channel": channel, "args": "[]" }] })
+    };
+    pc.inner.handle_desk_frame(&device, &frame(1, "folder:switch"));
+    pc.inner.handle_desk_frame(&device, &frame(1, "folder:switch"));
+    let heard = desk.heard.lock().unwrap().clone();
+    assert_eq!(heard.len(), 1, "the same frame again does nothing");
+    assert_eq!(heard[0]["devices"][0]["deskSeen"]["page_just_opened"], json!(1));
+    assert_eq!(heard[0]["devices"][0]["deskSeen"].as_object().unwrap().len(), 16);
+    pc.dispose();
+}
+
+// The relay never answers "remove". Closing Locust ends that wait instead of sitting it out on the window's thread (F3608).
+#[test]
+fn closing_does_not_wait_for_a_relay_that_says_nothing() {
+    let dir = TempDir::new("dispose-dead-line");
+    let now = 1_790_000_000_000i64;
+    let pc = PhoneAnywhere::new(guard_options(&dir, now));
+    let (collected_tx, _collected_rx) = mpsc::channel();
+    let wire = Arc::new(NotesWire {
+        owner: Arc::downgrade(&pc.inner),
+        batches: Mutex::new(Vec::new()),
+        collected_tx: Mutex::new(collected_tx),
+        list_tx: None,
+    });
+    let (device, _link) = install_paired_device(&pc, wire, "room_dead_line_01", now);
+    let removing = {
+        let pc = pc.clone();
+        std::thread::spawn(move || pc.remove(&device))
+    };
+    let waiting_since = std::time::Instant::now();
+    while pc.inner.pending.lock().unwrap().commands.is_empty() {
+        assert!(waiting_since.elapsed() < Duration::from_secs(30), "the relay was never asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let closing = std::time::Instant::now();
+    pc.dispose();
+    assert!(closing.elapsed() < Duration::from_millis(COMMAND_MS / 2), "{:?}", closing.elapsed());
+    removing.join().unwrap();
+}

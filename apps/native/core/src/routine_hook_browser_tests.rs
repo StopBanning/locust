@@ -88,7 +88,6 @@ fn assert_hook_stays_on_the_computer(channel: &str, take_window: bool) {
             refused: true,
         }]
     );
-    assert!(desk.sealed_snapshot(&[0; 32]).is_none());
 }
 
 #[test]

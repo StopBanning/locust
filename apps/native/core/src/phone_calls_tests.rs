@@ -304,4 +304,6 @@ fn a_notes_send_is_busy_only_for_the_two_refusals_made_before_anything_started()
     // index.ts:10641, phoneSend's one `why: 'gone'`: "This conversation could not be read in Locust. ... Nothing was sent."
     assert_eq!(note_delivery_of(&PhoneSent::Err { message: CANNOT_READ.to_owned() }), NoteDelivery::Gone);
     assert_eq!(note_delivery_of(&PhoneSent::Err { message: "Codex could not start.".to_owned() }), NoteDelivery::Failed);
+    // The engine never said whether it started: the note is not let go to be sent again.
+    assert_eq!(note_delivery_of(&PhoneSent::Err { message: "Locust's engine did not answer: timed out".to_owned() }), NoteDelivery::Unknown);
 }

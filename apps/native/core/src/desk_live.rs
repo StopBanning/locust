@@ -37,6 +37,8 @@ pub struct Delivery {
     bytes: usize,
     floors: HashMap<String,u64>,
     summaries: HashSet<String>,
+    /// The last held word let go of for each conversation nobody had opened: a read must reach it to be whole.
+    dropped: HashMap<String,u64>,
 }
 
 impl Delivery {
@@ -65,7 +67,19 @@ impl Delivery {
         if !self.ready || self.summaries.contains(id) {
             let n=update.to_string().len();
             if self.pending.len() >= PENDING_ITEMS || self.bytes.saturating_add(n)>PENDING_BYTES {
-                self.lose();
+                if !self.ready {
+                    self.lose();
+                    return None;
+                }
+                // Once ready, only conversations sent without their events are held. Their words are in the record and
+                // are read when one is opened, so these are let go of and every other reply keeps coming.
+                for held in std::mem::take(&mut self.pending).iter().chain([&update]) {
+                    if let Some((id,seq))=Self::identity(held) {
+                        let last=self.dropped.entry(id.to_owned()).or_default();
+                        *last=(*last).max(seq);
+                    }
+                }
+                self.bytes=0;
                 return None;
             }
             self.bytes+=n;
@@ -97,11 +111,14 @@ impl Delivery {
         if self.device.as_deref()!=Some(device) {return Ok(Vec::new());}
         let DeskValue::Json(answer)=answer else{return Ok(Vec::new());};
         if answer["ok"]!=true {return Ok(Vec::new());}
-        if self.lost {return Err(READ_AGAIN.into());}
+        // The record is whole even when the live feed was not, so it is always read. Live words start at the next Take.
+        if self.lost {return Ok(Vec::new());}
         if channel=="mission-history:read" {
             if let Some(id)=answer["data"]["mission"]["missionId"].as_str()
                 && let Some(seq)=answer["data"]["mission"]["eventCount"].as_u64()
+                && self.dropped.get(id).is_none_or(|last|*last<=seq)
                 && self.summaries.remove(id) {
+                self.dropped.remove(id);
                 self.floors.insert(id.to_owned(),seq);
                 let pending=std::mem::take(&mut self.pending);
                 self.bytes=0;
@@ -109,7 +126,7 @@ impl Delivery {
                 for update in pending {
                     if let Some(update)=self.event(update){after.push(update);}
                 }
-                if self.lost {return Err(READ_AGAIN.into());}
+                if self.lost {return Ok(Vec::new());}
                 return Ok(after);
             }
             return Ok(Vec::new());
@@ -133,7 +150,7 @@ impl Delivery {
         for update in pending {
             if let Some(update)=self.event(update){after.push(update);}
         }
-        if self.lost {return Err(READ_AGAIN.into());}
+        if self.lost {return Ok(Vec::new());}
         Ok(after)
     }
 }

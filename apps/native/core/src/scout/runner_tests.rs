@@ -865,6 +865,43 @@ fn quiet_hours_beginning_during_folder_check_keeps_nothing_and_notifies_nothing(
     );
 }
 
+// A look that keeps nothing has told nobody, so a teammate's failed turn it read is still there for the next one.
+#[test]
+fn a_failed_turn_read_by_a_look_that_kept_nothing_is_told_by_the_next() {
+    let h = Harness::new("failed-kept", local_dt(2026, 10, 22, 14, 0, 0));
+    let st_ref = h.st.clone();
+    let night = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let night_ref = night.clone();
+    h.st.lock().unwrap().run_check_hook = Some(Box::new(move || {
+        if night_ref.load(std::sync::atomic::Ordering::SeqCst) {
+            st_ref.lock().unwrap().clock = local_dt(2026, 10, 22, 22, 4, 0);
+        }
+        Some(red_check())
+    }));
+    h.scout.turn_on(Some(&route()));
+    h.scout.set(&ScoutChange {
+        quiet: Some(Some(ScoutQuietHours { from: 22, to: 7 })),
+        watches: Some(ScoutWatchesPatch {
+            github: Some(true),
+            teammates: Some(true),
+            check: Some(true),
+            comments: None,
+        }),
+        ..Default::default()
+    });
+    h.at(21, 59);
+    h.set_mark("mark_9");
+    night.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.scout.on_run_ended("failed_9");
+    let told = || h.scout.state().cards.iter().any(|c| c.fact.key == "failed:failed_9");
+    let checks_before = h.checks();
+    h.tick_timer();
+    assert_eq!(h.checks(), checks_before + 1, "the look under way did run");
+    assert!(!told(), "a look that quiet hours cut short keeps nothing");
+    h.scout.look();
+    assert!(told());
+}
+
 // apps/desktop/src/main/scout-keeps-its-goal-hours-and-word.test.ts:300
 // case: stops a look’s turn that was starting as Scout was turned off
 #[test]

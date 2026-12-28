@@ -119,7 +119,8 @@ pub(crate) fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Op
             &["itemId", "toolKind", "name", "command", "title", "background", "question", "output",
                 "exitCode", "status", "patch", "durationMs", "parentItemId", "phase"],
         "route.limit_detected" => &["kind", "message"],
-        "adapter.diagnostic" => &["level", "code", "message", "terminal"],
+        // said, from and app: words given to a running turn, which the page draws as said (missionView.ts:3879).
+        "adapter.diagnostic" => &["level", "code", "message", "terminal", "said", "from", "app"],
         "run.completed" => &["runtimeThreadId", "usage", "resolvedModel", "process"],
         "run.cancelled" => &["runtimeThreadId", "process"],
         "run.failed" => &["kind", "message", "runtimeThreadId", "sessionEnded", "runtimeTerminal", "process"],
@@ -139,7 +140,7 @@ pub(crate) fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Op
     ] {
         if let Some(v) = payload.get_mut(key) { *v = fields(v, allowed); }
     }
-    for key in ["plan", "output", "usage", "text", "message", "command", "title", "patch", "question", "process"] {
+    for key in ["plan", "output", "usage", "text", "message", "said", "command", "title", "patch", "question", "process"] {
         if let Some(v) = payload.get_mut(key) { redact_tree(v); }
     }
     if let Some(evidence) = source.get("evidence").filter(|v| v.is_object()) {
@@ -408,21 +409,26 @@ fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args:
     let (paths,mut hidden) = paths(store)?;
     let peers = messages(store);
     let mut files = Vec::with_capacity(paths.len());
+    let (mut issues, mut unreadable) = (0usize, 0usize);
+    // One file that went or cannot be opened costs its own row, never the whole history.
     for (id, path) in &paths {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() { return Err(invalid()); }
-        files.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), id, path));
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => files.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), id, path)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {} // deleted since the folder was listed
+            _ => { unreadable += 1; issues += 1; }
+        }
     }
     // The ledger's listing cap applies to files before reading.
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     let mut total = files.len();
     let mut rows = Vec::new();
-    let (mut issues, mut unreadable) = (0usize, 0usize);
     for (_, id, path) in files.into_iter().take(LISTED_MISSIONS) {
-        match projected(path, id, &peers, false)? {
-            Loaded::Row(row) => { issues += row.issues; rows.push(row.mission); }
-            Loaded::Unreadable(count) => { unreadable += 1; issues += count; }
-            Loaded::Hidden => { hidden.insert(id.clone()); total=total.saturating_sub(1); }
+        match projected(path, id, &peers, false) {
+            Ok(Loaded::Row(row)) => { issues += row.issues; rows.push(row.mission); }
+            Ok(Loaded::Unreadable(count)) => { unreadable += 1; issues += count; }
+            Ok(Loaded::Hidden) => { hidden.insert(id.clone()); total=total.saturating_sub(1); }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => total=total.saturating_sub(1),
+            Err(_) => { unreadable += 1; issues += 1; }
         }
     }
     // An unreadable profile is not the same answer as an empty one.
@@ -430,26 +436,37 @@ fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args:
     rows.sort_by(|a, b| b["lastUpdatedAt"].as_str().cmp(&a["lastUpdatedAt"].as_str())
         .then_with(|| a["missionId"].as_str().cmp(&b["missionId"].as_str())));
     let listed = rows.len();
-    let mut recent_readings = Vec::new();
+    let mut readings = std::collections::BTreeMap::new();
     let mut used = 0;
     let mut budget_full = true;
     let known = known(args);
-    for row in rows.iter_mut().take(FULL_MISSIONS) {
-        let id = row["missionId"].as_str().ok_or_else(invalid)?;
-        let projected = projected(&paths[id], id, &peers, true)?.row()?;
-        recent_readings.push(projected.readings);
+    // A running conversation is always whole, and goes first: the page is told its next words live, and never asks for
+    // it while it runs. A row without its events would hold those words back until the feed gave up on every reply.
+    let running: HashSet<&str> = live.iter().map(String::as_str).collect();
+    let mut order: Vec<(bool, usize)> = rows.iter().enumerate()
+        .map(|(at, row)| (row["missionId"].as_str().is_some_and(|id| running.contains(id)), at))
+        .filter(|&(runs, at)| runs || at < FULL_MISSIONS)
+        .collect();
+    order.sort_by_key(|&(runs, at)| (!runs, at));
+    for (runs, at) in order {
+        let id = rows[at]["missionId"].as_str().ok_or_else(invalid)?.to_owned();
+        // Gone since the loop above: its short row stays.
+        let Ok(whole) = projected(&paths[&id], &id, &peers, true).and_then(Loaded::row) else { continue; };
+        readings.insert(at, whole.readings);
         // Always include the first whole record, even if it alone is big.
         // Rows beyond the byte budget stay present, only their events empty.
-        let serialized = projected.mission.to_string();
-        if used > 0 && used + serialized.len() > RESPONSE_BYTES { budget_full = false; }
-        if !budget_full { continue; }
+        let serialized = whole.mission.to_string();
+        if !runs && used > 0 && used + serialized.len() > RESPONSE_BYTES { budget_full = false; }
+        if !runs && !budget_full { continue; }
         used += serialized.len();
         let digest = digest(&serialized);
-        let kept = known.and_then(|map| map.get(id)).and_then(Value::as_str) == Some(digest.as_str());
-        *row = projected.mission;
+        let kept = known.and_then(|map| map.get(&id)).and_then(Value::as_str) == Some(digest.as_str());
+        let row = &mut rows[at];
+        *row = whole.mission;
         row["digest"] = json!(digest);
         if kept { row["events"] = json!([]); row["eventsKept"] = json!(true); }
     }
+    let recent_readings: Vec<_> = readings.into_values().collect(); // newest first
 
     // Identity-only ancestors survive the listing cap (mission-history.ts:513–543).
     let mut seen: HashSet<String> = rows.iter().filter_map(|m| m["missionId"].as_str().map(str::to_owned)).collect();

@@ -109,7 +109,7 @@ fn every_provider_request_matches_the_offline_electron_capture() {
             "codex_status" => assert!(host.agent_signed_in(name, CloudAgent::Codex).unwrap()),
             "bring" => assert_eq!(host.bring(name, repo, Path::new("/fixture/hearth"), task).unwrap(), base),
             "count" => assert_eq!(host.counts(name, task, &base).unwrap()[0].path, "greeting.txt"),
-            "diff" => assert!(host.change(name, task, &base).unwrap().patch.starts_with("diff --git")),
+            "diff" => assert!(host.change(name, task, &base).unwrap().patch.starts_with(b"diff --git")),
             "settle_here" => assert_eq!(host.settle(name, task, SettleTarget::Here).unwrap(), base),
             "settle_pr" => assert_eq!(host.settle(name, task, SettleTarget::PullRequest).unwrap(), base),
             "discard" => host.discard(name, task, &base).unwrap(),
