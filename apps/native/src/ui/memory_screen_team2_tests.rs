@@ -356,3 +356,53 @@ fn about_you_stops_at_its_limit_and_counts_as_length_does() {
     settle(&mut rt);
     assert_eq!(rt.state.people_panel.note.text.encode_utf16().count(), 1500);
 }
+
+#[inline(never)]
+fn job253_stale_memory_window() -> (Box<Runtime<State>>, std::path::PathBuf, String) {
+    let (mut s, root) = on_disk(vec![]);
+    let store = s.data.as_ref().unwrap();
+    store.save_json("memories.json", &json!({"schemaVersion":1, "memories":[
+        kept("mem_c", "The release is on Thursday.")
+    ]})).unwrap();
+    let (count, refused) = people::propose_tidy_from(
+        store, &here(), json!({"name":"Wren"}), Some("mission_tidy"),
+        &[locust_core::memory_tidy::TidySuggestion::Retire {
+            id: "mem_c".into(), reason: "The release date is superseded.".into()
+        }],
+    ).unwrap();
+    assert_eq!(count, 1);
+    assert!(refused.is_empty());
+    s.people_panel.memories = people::memories(store).unwrap();
+    let proposal = s.people_panel.memories["memories"].as_array().unwrap()
+        .iter().find(|m| m["status"] == "proposed").unwrap()["memoryId"].as_str().unwrap().to_owned();
+    let rt = Box::new(window(s, 3000.0));
+    (rt, root, proposal)
+}
+
+// App.tsx:4696–4703: a refused memory change may itself have changed
+// the list (a stale proposal is dropped); refresh the list without
+// losing the words of the refusal or the source memory.
+#[test]
+fn job253_a_dropped_stale_memory_proposal_leaves_the_screen_after_its_own_refusal() {
+    let (mut rt, root, proposal) = job253_stale_memory_window();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let _cleanup = Cleanup(root);
+    let store = rt.state.data.as_ref().unwrap().clone();
+    let button = format!("memory-keep-{proposal}");
+    assert!(has(&rt, &button), "the actual Forget it action is on a stale proposal card");
+    // A second profile owner edits the source through the checked writer,
+    // after this window has displayed the pending suggestion.
+    people::change_memory(&store, "mem_c", "edit", Some("The release is on Friday.")).unwrap();
+    press(&mut rt, &button);
+    let after = people::memories(&store).unwrap();
+    assert_eq!(after["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(after["memories"][0]["text"], "The release is on Friday.");
+    rt.update(|s, _| wait_for_profile_test(s));
+    settle(&mut rt);
+    assert!(texts(&rt).iter().any(|t| t.contains("so it was dropped")), "the refusal is still said");
+    assert!(!has(&rt, &button), "the dropped suggestion must not still offer Forget it");
+    assert!(texts(&rt).iter().any(|t| t == "The release is on Friday."), "the newest kept memory is displayed");
+}
