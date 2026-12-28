@@ -74,24 +74,24 @@ fn open_refused(code:Option<i32>)->Observation{
 pub fn observe(_pid:u32)->Observation{Observation::Unknown}
 
 /// Unix identity is separate from the historical Windows FILETIME field.
-/// Linux's ticks are relative to its boot, so both values are necessary.
+/// Linux's ticks are relative to its boot, so both values are necessary; together they are longer than a conversation's
+/// name may be (64, teammate-store.ts:381), so the name holds a mark of the two.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UnixBirth {
-    Linux { boot: String, ticks: u64 },
+    Linux { mark: u64 },
     Mac { seconds: u64, micros: u64 },
 }
 impl UnixBirth {
     fn suffix(&self) -> String {
         match self {
-            Self::Linux { boot, ticks } => format!("l{boot}-{ticks}"),
+            Self::Linux { mark } => format!("l{mark:016x}"),
             Self::Mac { seconds, micros } => format!("m{seconds}-{micros}"),
         }
     }
     fn parse(s: &str) -> Option<Self> {
         if let Some(s) = s.strip_prefix('l') {
-            let (boot, ticks) = s.split_once('-')?;
-            if boot.len()!=32 || !boot.bytes().all(|b| b.is_ascii_hexdigit()) {return None;}
-            Some(Self::Linux { boot: boot.to_ascii_lowercase(), ticks: ticks.parse().ok()? })
+            (s.len()==16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                .then(|| u64::from_str_radix(s, 16).ok()).flatten().map(|mark| Self::Linux { mark })
         } else {
             let (secs, micros) = s.strip_prefix('m')?.split_once('-')?;
             let seconds = secs.parse().ok()?;
@@ -102,6 +102,13 @@ impl UnixBirth {
     fn different(&self, other: &Self) -> bool {
         std::mem::discriminant(self)==std::mem::discriminant(other) && self != other
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_birth(boot: &str, ticks: u64) -> UnixBirth {
+    use sha2::{Digest, Sha256};
+    let digest=Sha256::digest(format!("{boot} {ticks}"));
+    UnixBirth::Linux { mark: u64::from_be_bytes(digest[..8].try_into().expect("eight bytes")) }
 }
 
 #[cfg(target_os = "linux")]
@@ -119,7 +126,7 @@ pub(crate) fn unix_birth(pid:u32) -> Option<UnixBirth> {
     let (head,tail)=stat.rsplit_once(')')?;
     if !head.starts_with(&format!("{pid} (")) {return None;}
     let ticks=tail.split_whitespace().nth(19)?.parse().ok()?;
-    Some(UnixBirth::Linux{boot,ticks})
+    Some(linux_birth(&boot,ticks))
 }
 
 #[cfg(target_os = "macos")]
@@ -289,6 +296,25 @@ pub(crate) mod tests {
         assert_eq!(birth,None);
     }
 
+    /// teammate-store.ts:381: a longer name is refused as a teammate's conversation, so it would have no owner.
+    #[test]
+    fn a_new_conversations_name_is_short_enough_to_be_given_a_teammate() {
+        let longest = |birth: UnixBirth, pid: u32| format!("mission_native_{pid}_{}_{}", u64::MAX / 10, birth.suffix());
+        for name in [
+            new_mission_id(),
+            longest(linux_birth("0123456789abcdef0123456789abcdef", u64::MAX), 4_194_304),
+            longest(UnixBirth::Mac { seconds: 9_999_999_999, micros: 999_999 }, 99_999),
+        ] {
+            assert!(crate::native::safe_id(&serde_json::json!(name)).is_some(), "{name} is {} long", name.len());
+            assert!(exact_mission_owner(&name).is_some(), "and still names its writer: {name}");
+        }
+        for (boot, ticks) in [("0123456789abcdef0123456789abcdef", 7), ("1123456789abcdef0123456789abcdef", 8)] {
+            let birth = linux_birth(boot, ticks);
+            assert_eq!(UnixBirth::parse(&birth.suffix()), Some(birth.clone()));
+            assert!(birth.different(&linux_birth("0123456789abcdef0123456789abcdef", 8)));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn linux_fixture_birth(pid: u32) -> (String, u64) {
         let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap().trim().replace('-', "");
@@ -302,7 +328,7 @@ pub(crate) mod tests {
     fn job256_f709_minted_id_carries_the_exact_unix_start_and_boot() {
         let (boot, ticks) = linux_fixture_birth(std::process::id());
         let id = new_mission_id();
-        assert!(id.ends_with(&format!("_l{boot}-{ticks}")), "native Linux id must have its own exact birth receipt");
+        assert!(id.ends_with(&format!("_{}", linux_birth(&boot, ticks).suffix())), "native Linux id must have its own exact birth receipt");
         // The old field is specifically the Windows FILETIME; its meaning
         // does not change when the new Unix receipt is present.
         assert_eq!(mission_owner(&id).unwrap().2, None);
@@ -314,11 +340,12 @@ pub(crate) mod tests {
         let peer = HeldPeer::new();
         let pid = peer.0.id();
         let (boot, ticks) = linux_fixture_birth(pid);
-        let exact = format!("mission_native_{pid}_1_l{boot}-{ticks}");
+        let named = |boot: &str, ticks: u64| format!("mission_native_{pid}_1_{}", linux_birth(boot, ticks).suffix());
+        let exact = named(&boot, ticks);
         assert!(!crate::native::orphaned(&exact));
-        assert!(crate::native::orphaned(&format!("mission_native_{pid}_1_l{boot}-{}", ticks + 1)));
+        assert!(crate::native::orphaned(&named(&boot, ticks + 1)));
         let different = if boot.starts_with('0') { format!("1{}", &boot[1..]) } else { format!("0{}", &boot[1..]) };
-        assert!(crate::native::orphaned(&format!("mission_native_{pid}_1_l{different}-{ticks}")));
+        assert!(crate::native::orphaned(&named(&different, ticks)));
         assert!(!crate::native::orphaned(&format!("mission_native_{pid}_1")), "legacy records keep their older behavior");
     }
 
