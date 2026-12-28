@@ -312,6 +312,16 @@ fn send_with_codex_cloud_on_starts_a_codex_cloud_task_instead_of_a_turn() {
 
 #[test]
 fn job254_cloud_receipt_consumes_only_the_submitted_draft_in_its_own_conversation() {
+    cloud_receipt_owner(false);
+}
+
+#[test]
+fn job254_cloud_receipt_does_not_clear_an_ambiguous_pending_project_packet() {
+    cloud_receipt_owner(true);
+}
+
+#[inline(never)]
+fn cloud_receipt_owner(pending_alias: bool) {
     use std::sync::mpsc;
     use std::time::Duration;
     let (entered,held)=mpsc::channel();
@@ -321,11 +331,11 @@ fn job254_cloud_receipt_consumes_only_the_submitted_draft_in_its_own_conversatio
         entered.send(()).unwrap();
         go.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
     })),..Default::default() });
-    rt.update(|s,_|{
+    rt.update(move |s,_|{
         s.cloud.codex.force_async=true;
         s.selected=0;
         crate::pages::show_without_draft(s,crate::pages::Page::Conversation);
-        s.conversations.entry("tm_codex".into()).or_default().conversation_id=Some("first_cloud_draft".into());
+        s.conversations.entry("tm_codex".into()).or_default().conversation_id=(!pending_alias).then(||"first_cloud_draft".into());
         crate::composer_wiring::sync_draft_key(s);
     });
     click(&mut rt,"compare-mode-chip");
@@ -334,22 +344,32 @@ fn job254_cloud_receipt_consumes_only_the_submitted_draft_in_its_own_conversatio
     rt.state.attached=vec!["fixture.md".into()];
     type_and_send(&mut rt,"Same words");
     held.recv_timeout(Duration::from_secs(15)).unwrap();
-    rt.update(|s,_|{
+    let replacement = world.root.join("other-project");
+    std::fs::create_dir_all(&replacement).unwrap();
+    rt.update(move |s,_|{
+        if pending_alias {
+            s.teammates[0].folder=Some(replacement.to_string_lossy().into_owned());
+        }
         s.conversations.get_mut("tm_codex").unwrap().conversation_id=Some("second_cloud_draft".into());
         crate::composer_wiring::sync_draft_key(s);
         s.draft.replace_text("Same words");
         s.attached=vec!["fixture.md".into()];
     });
     release.send(()).unwrap();
-    pump(&mut rt,"cloud receipt",|s|!s.cloud.codex.starting && !s.cloud.codex.tasks.is_empty());
+    pump(&mut rt,"cloud receipt",|s|!s.cloud.codex.starting && (pending_alias || !s.cloud.codex.tasks.is_empty()));
     assert_eq!(rt.state.draft.text,"Same words","another conversation's identical draft must not be cleared");
     assert_eq!(rt.state.attached,["fixture.md"]);
-    rt.update(|s,_|{
-        s.conversations.get_mut("tm_codex").unwrap().conversation_id=Some("first_cloud_draft".into());
+    rt.update(move |s,_|{
+        s.conversations.get_mut("tm_codex").unwrap().conversation_id=(!pending_alias).then(||"first_cloud_draft".into());
         crate::composer_wiring::sync_draft_key(s);
     });
-    assert!(rt.state.draft.text.is_empty(),"the sent packet must not remain in its actual draft");
-    assert!(rt.state.attached.is_empty());
+    if pending_alias {
+        assert_eq!(rt.state.draft.text,"Same words","the unresolved pending key does not prove the parked draft is in the submitted project");
+        assert_eq!(rt.state.attached,["fixture.md"]);
+    } else {
+        assert!(rt.state.draft.text.is_empty(),"the sent packet must not remain in its actual draft");
+        assert!(rt.state.attached.is_empty());
+    }
     assert_eq!(world.codex_calls.lock().unwrap().iter().filter(|args|args.get(1).is_some_and(|a|a=="exec")).count(),1);
 }
 
