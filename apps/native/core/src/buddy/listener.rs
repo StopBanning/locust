@@ -53,9 +53,10 @@ impl Answer {
 /// Where a listener is, for its stop to wake it.
 enum Place {
     Port(u16),
-    /// The socket, and the lock that keeps a second buddy off it. The lock goes with this process, however it ends.
+    /// The socket, and the lock that keeps a second buddy off it. A stop lets it go at once; otherwise it goes with this
+    /// process, however it ends.
     #[cfg(unix)]
-    Socket(PathBuf, #[allow(dead_code)] std::fs::File),
+    Socket(PathBuf, #[allow(dead_code)] crate::shared_write::Locked),
 }
 
 /// A listener that is up. `stop` ends it and waits for its thread.
@@ -137,6 +138,7 @@ pub fn start_private(socket: &Path, token: &str, on_event: impl Fn(Value, Option
         Err(std::fs::TryLockError::WouldBlock) => return Err(StartError::InUse),
         Err(std::fs::TryLockError::Error(e)) => return Err(other(e)),
     }
+    let lock = crate::shared_write::Locked::new(lock);
     // With the lock held, a socket still there is one a buddy left behind when it was ended.
     match std::fs::remove_file(socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(other(e)),
