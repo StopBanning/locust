@@ -717,6 +717,8 @@ fn are_called_with_this_computers_token_and_their_refusals_said_in_words() {
             SyncHttpReply { status: 200, body: vec![1, 2] },
             SyncHttpReply { status: 404, body: b"{}".to_vec() },
             SyncHttpReply { status: 507, body: br#"{"error":"quota"}"#.to_vec() },
+            SyncHttpReply { status: 204, body: Vec::new() },
+            SyncHttpReply { status: 204, body: Vec::new() },
         ])),
     });
     let remote = HttpSyncRemote::new("https://app.locust.lol/", "ROOM", "TOKEN", mock.clone());
@@ -725,6 +727,8 @@ fn are_called_with_this_computers_token_and_their_refusals_said_in_words() {
     assert_eq!(remote.get("PC", "GONE").unwrap(), None);
     let err = remote.put("ID", &[9]).unwrap_err();
     assert!(err.message.contains("full (1 GB)"));
+    remote.remove("ID").unwrap();
+    remote.remove_all().unwrap();
     let calls = mock.calls.lock().unwrap();
     let lines: Vec<String> = calls.iter().map(|(m, u, _)| format!("{m} {u}")).collect();
     assert_eq!(
@@ -734,6 +738,8 @@ fn are_called_with_this_computers_token_and_their_refusals_said_in_words() {
             "GET https://app.locust.lol/v1/room/ROOM/sync/PC/ID",
             "GET https://app.locust.lol/v1/room/ROOM/sync/PC/GONE",
             "PUT https://app.locust.lol/v1/room/ROOM/sync/ID",
+            "DELETE https://app.locust.lol/v1/room/ROOM/sync/ID",
+            "DELETE https://app.locust.lol/v1/room/ROOM/sync",
         ]
     );
     assert!(calls.iter().all(|(_, _, a)| a == "Bearer TOKEN"));
