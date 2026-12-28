@@ -75,3 +75,21 @@ fn a_rule_from_a_card_for_a_reaching_command_is_refused_and_nothing_is_saved() {
     channel.decide(Answer::Decision { approval_id: card.approval_id.clone(), decision: Decision::Deny, reason: None }).unwrap();
     assert_eq!(waiting.join().unwrap(), Ok(json!({"decision": "decline"})));
 }
+
+/// A command too long for its card is never saved as an allow rule: the rule would allow the part nobody read.
+#[test]
+fn a_rule_from_a_card_whose_command_was_cut_is_refused_and_nothing_is_saved() {
+    let host = host();
+    let channel = crate::native::approvals_channel();
+    let mission = format!("mission_cut_{}", crate::invariants::unique_nanos());
+    channel.register_teammate(&mission, "tm_wren");
+    let long = format!("npm test -- {}", "a".repeat(MAX_DETAIL + 100));
+    let (waiting, card) = ask(&channel, &mission, &long);
+    assert!(card.detail.ends_with(NOT_ALL_SHOWN), "the card shows the whole command");
+    let refused = save_rule_and_decide(&card, crate::approval_rules::RuleEffect::Allow).unwrap_err();
+    assert_eq!(refused, "This is too long to save as a rule, so it was not saved. Answer the card as usual.");
+    assert!(crate::approval_rule_store::list(&host.store).unwrap_or_default().is_empty());
+    assert_eq!(channel.waiting_for_mission(&mission).len(), 1);
+    channel.decide(Answer::Decision { approval_id: card.approval_id.clone(), decision: Decision::Deny, reason: None }).unwrap();
+    assert_eq!(waiting.join().unwrap(), Ok(json!({"decision": "decline"})));
+}
