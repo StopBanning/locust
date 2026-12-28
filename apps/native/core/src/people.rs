@@ -1298,6 +1298,8 @@ struct OwnerStamp {
 
 #[cfg(unix)]
 fn owner_unix_stamp(meta: &std::fs::Metadata) -> Option<OwnerStamp> {
+    #[cfg(test)]
+    if KEPT_UNKNOWN.with(std::cell::Cell::get) { return None; }
     use std::os::unix::fs::MetadataExt;
     Some(OwnerStamp {
         len: meta.len(), modified: meta.modified().ok()?,
@@ -1306,6 +1308,8 @@ fn owner_unix_stamp(meta: &std::fs::Metadata) -> Option<OwnerStamp> {
 }
 
 fn owner_opened_stamp(file: &std::fs::File, meta: &std::fs::Metadata) -> Option<OwnerStamp> {
+    #[cfg(test)]
+    if KEPT_UNKNOWN.with(std::cell::Cell::get) { return None; }
     #[cfg(unix)]
     { let _ = file; owner_unix_stamp(meta) }
     #[cfg(windows)]
@@ -1356,6 +1360,8 @@ fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync
         && was == stamp
     { return Some(file.clone()); }
     if !allowed() { return None; }
+    #[cfg(test)]
+    KEPT_BEFORE_OPEN.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
     let mut opened = std::fs::File::open(path).ok()?;
     let before = opened.metadata().ok()?;
     if !before.is_file() || before.len() > MAX_KEPT_JSON { return None; }
@@ -1366,10 +1372,14 @@ fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync
     let mut bytes = Vec::new();
     Read::by_ref(&mut opened).take(MAX_KEPT_JSON + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_KEPT_JSON { return None; }
+    #[cfg(test)]
+    KEPT_AFTER_BYTES.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
     let after = owner_opened_stamp(&opened, &opened.metadata().ok()?);
     if stamp.is_some() && stamp != after { return None; }
     let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).ok()?);
     if let Some(stamp) = stamp {
+        #[cfg(test)]
+        KEPT_BEFORE_MEMO.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
         // A replaced path cannot publish the previous descriptor's row.
         if !owner_path_stamp(path).is_some_and(|(_, current)| current.as_ref() == Some(&stamp)) {
             return None;
@@ -1383,6 +1393,10 @@ fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync
 thread_local! {
     /// Files [`kept_json`] read from disk on this thread (a test's own count).
     static KEPT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static KEPT_UNKNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static KEPT_BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static KEPT_AFTER_BYTES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static KEPT_BEFORE_MEMO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Native teammates files [`native_team_kept`] checked on this thread.
     static KEPT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

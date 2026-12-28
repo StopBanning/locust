@@ -186,3 +186,63 @@ fn job252_replacing_native_roster_at_the_same_length_and_mtime_refreshes_owners(
     }
     assert_eq!(reads() - before, 1);
 }
+
+#[test]
+fn job252_unknown_owner_stamp_reads_fresh_instead_of_hiding_or_caching_the_record() {
+    let (_t, store) = fixture();
+    let path = store.electron().join("teammates.json");
+    std::fs::write(&path, roster_row("tm_aaaa")).unwrap();
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_aaaa"));
+    struct Unknown;
+    impl Drop for Unknown { fn drop(&mut self) { KEPT_UNKNOWN.with(|v| v.set(false)); } }
+    let _unknown = Unknown;
+    KEPT_UNKNOWN.with(|v| v.set(true));
+    std::fs::write(&path, roster_row("tm_bbbb")).unwrap();
+    let before = reads();
+    for _ in 0..2 {
+        assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_bbbb"));
+    }
+    assert_eq!(reads() - before, 2, "unknown evidence must not reuse a memo");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job252_owner_observation_replaced_before_open_is_not_published() {
+    let (_t, store) = fixture();
+    let path = store.electron().join("teammates.json");
+    std::fs::write(&path, roster_row("tm_before")).unwrap();
+    let changed = path.clone();
+    KEPT_BEFORE_OPEN.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(changed, roster_row("tm_after_with_different_length")).unwrap();
+    })));
+    assert_eq!(owner_of(&store, "m_fixture"), None);
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_after_with_different_length"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job252_owner_record_that_changes_during_the_read_is_not_published() {
+    let (_t, store) = fixture();
+    let path = store.electron().join("teammates.json");
+    std::fs::write(&path, roster_row("tm_before")).unwrap();
+    let changed = path.clone();
+    KEPT_AFTER_BYTES.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(changed, roster_row("tm_after_with_different_length")).unwrap();
+    })));
+    assert_eq!(owner_of(&store, "m_fixture"), None);
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_after_with_different_length"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job252_owner_record_replaced_before_memo_publication_is_not_published() {
+    let (_t, store) = fixture();
+    let path = store.electron().join("teammates.json");
+    std::fs::write(&path, roster_row("tm_before")).unwrap();
+    let changed = path.clone();
+    KEPT_BEFORE_MEMO.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        std::fs::write(changed, roster_row("tm_after_with_different_length")).unwrap();
+    })));
+    assert_eq!(owner_of(&store, "m_fixture"), None);
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_after_with_different_length"));
+}
