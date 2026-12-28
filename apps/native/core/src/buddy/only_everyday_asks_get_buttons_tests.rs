@@ -141,3 +141,19 @@ fn only_an_ask_or_a_question_is_held_for_the_bubble() {
     assert!(!holdable(&json!({ "hook_event_name": "Stop" })));
     let _ = Path::new(HERE);
 }
+
+// A drive spelling with forward slashes is a path too, not an arbitrary
+// command argument. Give the actual bubble its normal PermissionRequest.
+#[cfg(windows)]
+#[test]
+fn a_drive_path_outside_the_ask_folder_gets_only_open() {
+    assert!(approvable(&run(&format!("ls {HERE}/docs"))));
+    for command in [
+        "ls C:/Users/you/other/docs",
+        "ls C:docs",
+        "ls D:/docs",
+        "touch C:/Users/you/other/new.txt",
+    ] {
+        assert!(!approvable(&run(command)), "{command}");
+    }
+}
