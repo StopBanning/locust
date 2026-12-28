@@ -3796,3 +3796,48 @@ fn job220_desk_single_slow_call_leaves_next_sealed_frame_free() {
     gate.release();
     assert_eq!(b.reply("slow")["value"],"\"history\"");
 }
+
+#[test]
+// case: never sends one twice, even when the relay hands the same note back after a restart
+fn never_sends_a_note_twice_when_the_relay_hands_it_back_after_a_restart_and_writes_it_down_before_it_sends() {
+    let relay = MemoryRelay::new(None);
+    let mut off = off_with_a_phone(&relay);
+    let nid = random_text(16);
+    let same = json!({ "nid": nid, "missionId": "m1", "text": "Once only", "t": now_ms() });
+    off.session.send_note(same.clone(), None, "n1");
+
+    let file = off.dir.path().join(PHONE_ANYWHERE_FILE);
+    let written_first = Arc::new(AtomicBool::new(false));
+    let seen = written_first.clone();
+    let (file_c, nid_c) = (file.clone(), nid.clone());
+    let deliver = Arc::new(DeliverFn(
+        Box::new(move |_, _| {
+            // Asserting here would be swallowed: the product takes a panic in delivery for "unsure".
+            seen.store(std::fs::read_to_string(&file_c).is_ok_and(|t| t.contains(&nid_c)), Ordering::SeqCst);
+            NoteDelivery::Sent
+        }),
+        Mutex::new(Vec::new()),
+    ));
+    let pc = make_pc(&relay, off.dir.path().clone(), FakeCalls::new(), None, None, None, Some(deliver.clone()));
+    pc.load();
+    let mut ask_n = 1;
+    until(3_000, || {
+        ask_n += 1;
+        off.session.my_notes(&format!("chk{ask_n}")).is_empty()
+    });
+    assert_eq!(deliver.1.lock().unwrap().len(), 1);
+    assert!(written_first.load(Ordering::SeqCst), "delivered before it was written down");
+    pc.dispose();
+    until(3_000, || relay.room.lock().unwrap().pc_peer_id(None).is_none());
+
+    // The relay hands the same note back to a Locust started again from the same folder.
+    off.session.send_note(same, None, "n2");
+    let again = make_pc(&relay, off.dir.path().clone(), FakeCalls::new(), None, None, None, Some(deliver.clone()));
+    again.load();
+    until(3_000, || {
+        ask_n += 1;
+        off.session.my_notes(&format!("chk{ask_n}")).is_empty()
+    });
+    again.dispose();
+    assert_eq!(deliver.1.lock().unwrap().len(), 1, "sent again after a restart");
+}
