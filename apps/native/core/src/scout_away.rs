@@ -1450,20 +1450,45 @@ impl ScoutAway {
         {
             let patch_api = format!("repos/{repo}/git/{ref_name}");
             let patch_body = json!({ "sha": new_sha, "force": true }).to_string();
-            let _ = self.deps.gh.run(
+            self.deps.gh.run(
                 &["api", "-X", "PATCH", &patch_api, "--input", "-"],
                 folder,
                 Some(&patch_body),
-            );
+            )?;
         }
         let pulls_api = format!("repos/{repo}/pulls");
         let pr_body = json!({ "title": title, "head": AWAY_BRANCH, "base": branch, "body": body }).to_string();
-        let pr_json: Value = serde_json::from_str(&self.deps.gh.run(
+        let pr_json: Value = match self.deps.gh.run(
             &["api", "-X", "POST", &pulls_api, "--input", "-", "--jq", "{url: .html_url, number: .number}"],
             folder,
             Some(&pr_body),
-        )?)
-        .map_err(|e| e.to_string())?;
+        ) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string())?,
+            Err(refused) => {
+                // Creation may have happened despite the missing answer.
+                // Only a read of this exact PR is allowed; never POST again.
+                let owner = repo.split_once('/').map(|(owner, _)| owner).ok_or_else(|| refused.clone())?;
+                let head = format!("head={owner}:{AWAY_BRANCH}");
+                let base = format!("base={branch}");
+                let raw = self.deps.gh.run(
+                    &["api", "-X", "GET", &pulls_api, "-f", "state=open", "-f", &head, "-f", &base, "-f", "per_page=2"],
+                    folder, None,
+                ).map_err(|_| refused.clone())?;
+                let open: Value = serde_json::from_str(&raw).map_err(|_| refused.clone())?;
+                let rows = open.as_array().filter(|rows| rows.len() == 1).ok_or_else(|| refused.clone())?;
+                let pr = &rows[0];
+                let same_repo = |value: &Value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(repo));
+                if pr["state"] != "open" || pr["head"]["ref"] != AWAY_BRANCH
+                    || pr["head"]["sha"].as_str() != Some(new_sha.as_str())
+                    || !same_repo(&pr["head"]["repo"]["full_name"])
+                    || pr["base"]["ref"].as_str() != Some(branch)
+                    || !same_repo(&pr["base"]["repo"]["full_name"])
+                {
+                    return Err(refused);
+                }
+                json!({"url": pr["html_url"], "number": pr["number"]})
+            }
+        };
         let number = pr_json["number"].as_u64().filter(|number| *number > 0)
             .ok_or_else(|| "GitHub did not return a pull request number.".to_owned())?;
         let url = format!("https://github.com/{repo}/pull/{number}");
@@ -1820,3 +1845,7 @@ mod sealed_result_tests {
 #[cfg(test)]
 #[path = "scout_away_workflow_tests.rs"]
 mod scout_away_workflow_tests;
+
+#[cfg(test)]
+#[path = "scout_away_owner255_tests.rs"]
+mod owner255_tests;
