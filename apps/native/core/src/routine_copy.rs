@@ -192,20 +192,28 @@ impl RoutineCopies {
         Ok(self.root.join(name_for(routine_id)?))
     }
 
-    fn unlink_dependencies(copy: &Path) {
+    #[cfg(not(windows))]
+    fn unlink_dependencies(copy: &Path) -> std::io::Result<()> {
         for name in LINKED_DEPENDENCIES {
             let link = copy.join(name);
             if fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
                 let _ = fs::remove_file(&link);
             }
         }
+        Ok(())
     }
 
     fn remove_named(&self, routine_id: &str) -> Result<(), String> {
         let path = self.path(routine_id)?;
-        Self::unlink_dependencies(&path);
-        if path.exists() {
-            fs::remove_dir_all(&path).map_err(|e| format!("The routine's copy could not be removed: {e}"))?;
+        #[cfg(windows)]
+        crate::store_windows::routine_links::remove_copy(&path)
+            .map_err(|e| format!("The routine's copy could not be removed: {e}"))?;
+        #[cfg(not(windows))]
+        {
+            Self::unlink_dependencies(&path).map_err(|e| format!("The routine's dependency links could not be removed: {e}"))?;
+            if path.exists() {
+                fs::remove_dir_all(&path).map_err(|e| format!("The routine's copy could not be removed: {e}"))?;
+            }
         }
         let _ = fs::remove_file(self.manifest(routine_id)?);
         Ok(())
@@ -224,10 +232,16 @@ impl RoutineCopies {
         let manifest = hash_tree(&target).map_err(|e| e.to_string())?;
         fs::write(self.manifest(routine_id)?, serde_json::to_string(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         for dependency in LINKED_DEPENDENCIES {
+            #[cfg(windows)]
+            crate::store_windows::routine_links::link(&source, &target, dependency)
+                .map_err(|e| format!("The routine's dependency folder could not be linked: {e}"))?;
+            #[cfg(not(windows))]
+            {
             let there = source.join(dependency);
             if fs::symlink_metadata(&there).is_ok_and(|m| m.is_dir()) {
                 #[cfg(unix)]
                 let _ = std::os::unix::fs::symlink(&there, target.join(dependency));
+            }
             }
         }
         fs::write(self.source_file(routine_id)?, serde_json::json!({"folder": source.to_string_lossy()}).to_string()).map_err(|e| e.to_string())?;
@@ -404,6 +418,48 @@ pub(crate) mod tests {
         copies.make("rt_deps", &folder.0).unwrap();
         copies.make("rt_deps", &folder.0).unwrap();
         assert_eq!(fs::read_to_string(folder.0.join("node_modules/pkg/index.js")).unwrap(), "the real dependency");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job252_windows_routine_unlinks_dependencies_before_a_contended_copy_is_discarded() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (folder, root) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"));
+        for dependency in LINKED_DEPENDENCIES {
+            fs::create_dir(folder.0.join(dependency)).unwrap();
+            fs::write(folder.0.join(dependency).join("kept.txt"), dependency).unwrap();
+        }
+        fs::write(folder.0.join("held.txt"), b"original").unwrap();
+        let copies = RoutineCopies::new(&root.0);
+        let copy = copies.make("rt_deps", &folder.0).unwrap();
+        for dependency in LINKED_DEPENDENCIES {
+            assert_eq!(fs::read_to_string(copy.join(dependency).join("kept.txt")).unwrap(), *dependency);
+        }
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(copy.join("held.txt")).unwrap();
+        assert!(copies.discard("rt_deps").is_err());
+        for dependency in LINKED_DEPENDENCIES {
+            assert!(fs::symlink_metadata(copy.join(dependency)).is_err(), "links go before ordinary files");
+            assert_eq!(fs::read_to_string(folder.0.join(dependency).join("kept.txt")).unwrap(), *dependency);
+        }
+        assert_eq!(copies.source("rt_deps"), Some(folder.0.clone()));
+        drop(held);
+        copies.discard("rt_deps").unwrap();
+        assert!(!copy.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job252_windows_routine_refuses_a_substituted_copy_root() {
+        let (folder, root) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"));
+        fs::write(folder.0.join("keep.txt"), b"original").unwrap();
+        let copies = RoutineCopies::new(&root.0);
+        let copy = copies.make("rt_deps", &folder.0).unwrap();
+        fs::remove_dir_all(&copy).unwrap();
+        crate::store_windows_tests::junction(&copy, &folder.0);
+        assert!(copies.discard("rt_deps").is_err());
+        assert_eq!(fs::read(folder.0.join("keep.txt")).unwrap(), b"original");
+        assert_eq!(copies.source("rt_deps"), Some(folder.0.clone()));
+        fs::remove_dir(&copy).unwrap();
     }
 
     #[test]

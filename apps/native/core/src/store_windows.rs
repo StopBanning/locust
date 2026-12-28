@@ -15,6 +15,9 @@ use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordin
 #[path="store_windows_receipt_tests.rs"]
 mod receipt_tests;
 
+#[path="store_windows/routine_links.rs"]
+pub(crate) mod routine_links;
+
 type Handle = *mut c_void;
 const READ_ATTR:u32=0x80;
 const TRAVERSE:u32=0x20;
