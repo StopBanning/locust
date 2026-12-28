@@ -118,3 +118,24 @@ fn the_watcher_loop_keeps_announcing_later_starts_after_a_panicking_wake() {
     worker.join().unwrap();
     assert_eq!(notified.load(Ordering::SeqCst), 1, "later conversation start should still be announced");
 }
+
+#[test]
+fn a_folder_that_stays_quiet_is_looked_at_less_often_until_it_changes() {
+    assert_eq!(pace(EVERY, 0), EVERY);
+    assert_eq!(pace(EVERY, QUIET_LOOKS - 1), EVERY);
+    assert_eq!(pace(EVERY, QUIET_LOOKS), Duration::from_secs(2), "still far inside Electron's own 10 s");
+    // Quiet long enough to slow down, then a new conversation: it is found, and the next looks are quick again.
+    let dir = std::env::temp_dir().join(format!("locust-quiet-look-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut seen = Seen::default();
+    seen.look(Some(dir.clone()));
+    let looks = std::cell::Cell::new(0u32);
+    let found_at = std::cell::Cell::new(None);
+    watch_loop(seen, Duration::from_millis(1), || {
+        looks.set(looks.get() + 1);
+        if looks.get() == QUIET_LOOKS + 5 { std::fs::write(dir.join("new.jsonl"), "{}\n").unwrap(); }
+        Some(dir.clone())
+    }, || found_at.set(Some(looks.get())), || found_at.get().is_some());
+    assert_eq!(found_at.get(), Some(QUIET_LOOKS + 5));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -505,12 +505,9 @@ impl CursorNormalizer {
             }
             let item_id = format!("msg_{}", self.message_index);
             let pieces = *self.delivered_pieces.get(&item_id).unwrap_or(&0);
-            let prior = self
-                .delivered_text
-                .get(&item_id)
-                .cloned()
-                .unwrap_or_default();
-            let restates = text_body.len() > 1 && pieces > 1 && text_body == prior;
+            // Compared where it lies: a copy of the reply so far for every piece of it came to 170 MB over a 100 KB reply.
+            let restates = text_body.len() > 1 && pieces > 1
+                && self.delivered_text.get(&item_id).is_some_and(|prior| *prior == text_body);
             if is_message_fragment(parsed) && !restates {
                 let utf16 = text_body.encode_utf16().count();
                 let prior_len = self.delivered_length.get(&item_id).copied().unwrap_or(0);

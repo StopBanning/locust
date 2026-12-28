@@ -2445,16 +2445,18 @@ fn team_grid(s: &State, p: &Palette) -> El {
     let panel = &s.people_panel;
     let l = crate::look::controls::Look::of(p);
     let team = panel.team["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    let mut missions = s.ledger_summaries.clone();
     // Sidebar loads both profiles. Its rows can arrive before their full summaries have been painted.
-    for r in &s.recent {
-        missions.entry(r.id.clone()).or_insert_with(|| ledger::Summary {
+    let only_listed: Vec<ledger::Summary> = s.recent.iter().filter(|r| !s.ledger_summaries.contains_key(&r.id))
+        .map(|r| ledger::Summary {
             mission_id: r.id.clone(), title: r.title.clone(), updated: r.updated.clone(),
             running: r.state == "running", failed: r.state == "failed", cancelled: r.state == "cancelled",
             ..Default::default()
-        });
+        }).collect();
+    // Borrowed: every summary, its prompts included, was copied each time the page was built.
+    let mut missions: locust_core::teammate_work::ById = s.ledger_summaries.iter().map(|(id, m)| (id.as_str(), m)).collect();
+    for m in &only_listed {
+        missions.entry(m.mission_id.as_str()).or_insert(m);
     }
-    let missions: Vec<_> = missions.into_values().collect();
     let mut owners: RosterOwners = panel.team["missionOwners"].as_object().into_iter().flatten()
         .filter_map(|(mission, owner)| Some((mission.clone(), owner.as_str()?.to_owned())))
         .collect();
@@ -2731,7 +2733,7 @@ fn team_age(s: &State, iso: &str) -> Option<String> {
 
 #[allow(clippy::too_many_arguments)]
 fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value, section: crate::team_board::Section,
-    board: bool, missions: &[ledger::Summary], owners: &std::collections::HashMap<String, String>,
+    board: bool, missions: &locust_core::teammate_work::ById, owners: &std::collections::HashMap<String, String>,
     waiting: &[locust_core::needs_you::NeedsYouItem]) -> El
 {
     use crate::team_board::Section;
@@ -2742,7 +2744,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     let role = t["roleTitle"].as_str().or_else(|| t["role"].as_str()).unwrap_or("");
     let runtime = t["route"]["runtime"].as_str().unwrap_or("");
     let model = t["route"]["model"].as_str().unwrap_or("");
-    let work = locust_core::teammate_work::teammate_work(id, missions, owners, |m| m.title.clone());
+    let work = locust_core::teammate_work::teammate_work_in(id, missions, owners, |m| m.title.clone());
     let runs = locust_core::teammate_work::owned_runs(owners, id);
     let last_at = locust_core::teammate_work::last_run(work.last_run_at, panel.last_runs.get(id).map(String::as_str));
     // Recover the age from the completed routine receipt only when the mission time isn't readable.
