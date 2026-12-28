@@ -168,6 +168,23 @@ impl Board {
 
     pub fn apply(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
         let key = change.key().clone();
+        let pop = self.change(change, now_ms);
+        self.settle(&key);
+        pop
+    }
+
+    /// A session that no longer needs the person has no helper with its hand up: a yes given in the bubble or in the
+    /// chat is only heard of from the helper itself once what it asked for is done.
+    fn settle(&mut self, key: &Key) {
+        if let Some(i) = self.position(key)
+            && self.entries[i].session.state != BuddyState::NeedsYou
+        {
+            self.entries[i].session.desk.answered();
+        }
+    }
+
+    fn change(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
+        let key = change.key().clone();
         if matches!(change, Change::Ended { .. }) {
             if let Some(i) = self.position(&key) {
                 self.entries.remove(i);
@@ -304,6 +321,7 @@ impl Board {
         if let Some(i) = self.position(key) {
             self.entries[i].session.desk.heard(body, now_ms);
         }
+        self.settle(key);
     }
 
     /// Lets go of every helper that has had its hop.

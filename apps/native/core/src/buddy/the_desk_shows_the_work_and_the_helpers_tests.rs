@@ -1,4 +1,4 @@
-use super::super::board::{Board, BuddyState, Key, Source};
+use super::super::board::{Board, BuddyState, Change, Key, Source};
 use super::super::claude_events::changes_from_hook;
 use super::*;
 use serde_json::json;
@@ -145,6 +145,44 @@ fn a_helper_that_waits_for_a_yes_is_the_one_that_asks() {
     assert_eq!(b.screen(11), Some(Screen::Asking));
     b.hook("a", "PostToolUse", by("two", "Bash", "s"), 500);
     assert!(b.helpers().iter().all(|(_, asks, _)| !asks));
+}
+
+#[test]
+fn a_hand_goes_down_as_soon_as_the_ask_is_answered() {
+    // The yes itself is no event of the helper's: what it asked for may run for minutes before one comes.
+    let mut b = Heard::default();
+    b.hook("a", "UserPromptSubmit", json!({}), 0);
+    b.hook("a", "PermissionRequest", by("one", "Bash", "s"), 10);
+    b.hook("a", "PreToolUse", tool("Read", "r"), 20);
+    assert_eq!(b.helpers(), [("general-purpose", true, false)], "another tool starting is not an answer");
+    b.0.apply(Change::Answered { key: Key { source: Source::ClaudeCode, id: "a".into() }, ask: None }, 30);
+    assert_eq!((b.helpers(), b.mood(31)), (vec![("general-purpose", false, false)], BuddyState::Working));
+}
+
+#[test]
+fn a_helper_that_goes_on_after_esc_is_seen_again() {
+    let start = || {
+        let mut b = Heard::default();
+        b.hook("a", "UserPromptSubmit", json!({}), 0);
+        b.hook("a", "SubagentStart", json!({ "agent_id": "one" }), 10);
+        b.hook("a", "Interrupt", json!({}), 1_000);
+        b.0.prune(1_000 + LEAVES_MS);
+        // What was cut off ends late; that alone is no sign of life.
+        b.hook("a", "PostToolUseFailure", by("one", "Bash", "s"), 4_000);
+        assert!(b.helpers().is_empty());
+        b
+    };
+    let mut b = start();
+    b.hook("a", "PreToolUse", by("one", "Read", "r"), 5_000);
+    assert_eq!(b.helpers().len(), 1, "it starts something");
+    let mut b = start();
+    b.hook("a", "Stop", running(&["one"]), 5_000);
+    assert_eq!(b.helpers().len(), 1, "Claude Code lists it as running");
+    // Control: one said to be done stays away.
+    b.hook("a", "SubagentStop", json!({ "agent_id": "one" }), 6_000);
+    b.0.prune(6_000 + LEAVES_MS);
+    b.hook("a", "PreToolUse", by("one", "Read", "r2"), 9_000);
+    assert!(b.helpers().is_empty());
 }
 
 #[test]

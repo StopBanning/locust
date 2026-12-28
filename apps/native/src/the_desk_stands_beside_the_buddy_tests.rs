@@ -126,6 +126,24 @@ fn a_helper_that_waits_puts_its_hand_up_and_is_never_left_out() {
 }
 
 #[test]
+fn allow_in_the_bubble_puts_the_hand_down() {
+    let mut s = working(1);
+    let body = json!({ "session_id": "a", "cwd": "/w/now-coding", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": "npm test" }, "agent_id": "h0" });
+    let (answer, reply) = locust_core::buddy::listener::Answer::channel();
+    let at = Moment { now_ms: T0 + 10, minute_of_day: 720, front_app: None, owner_app: None };
+    crate::buddy::on_event_held(&mut s, body, None, &at, Some(answer));
+    assert!(step(&mut s, T0 + 1_000).unwrap().minis[0].asks);
+    crate::buddy::answer_pressed(&mut s, &key("a"), crate::buddy::Choice::Allow);
+    assert!(reply.try_recv().is_ok(), "the yes went out");
+    let desk = step(&mut s, T0 + 1_100).unwrap();
+    assert!(!desk.minis[0].asks && desk.screen != Screen::Asking);
+}
+
+fn key(id: &str) -> locust_core::buddy::Key {
+    locust_core::buddy::Key { source: locust_core::buddy::Source::ClaudeCode, id: id.to_owned() }
+}
+
+#[test]
 fn when_a_helper_leaves_the_others_move_up_without_a_jump() {
     let mut s = working(2);
     step(&mut s, T0);

@@ -75,6 +75,8 @@ pub struct Desk {
     began_ms: u64,
     packing_ms: Option<u64>,
     gone: Vec<String>,
+    /// Those of `gone` that nobody said were done: the turn was cut off with no word of them.
+    unsaid: Vec<String>,
     born: u32,
 }
 
@@ -89,11 +91,15 @@ impl Desk {
         let from_helper = !agent.is_empty();
         match text(body, "hook_event_name") {
             "SubagentStart" if from_helper => {
-                self.gone.retain(|id| id != agent);
+                self.back(agent);
                 self.join(agent, kind, now);
             }
             "SubagentStop" if from_helper => self.leave(agent, now),
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" if from_helper => {
+                // It starts something, so it outlived the turn; a tool ending may be only what was cut off.
+                if text(body, "hook_event_name") == "PreToolUse" && self.unsaid.iter().any(|id| id == agent) {
+                    self.back(agent);
+                }
                 if let Some(helper) = self.join(agent, kind, now) {
                     helper.asks = false;
                 }
@@ -144,13 +150,27 @@ impl Desk {
         Some(&mut self.helpers[at])
     }
 
+    /// The person has answered: no helper waits any more.
+    pub fn answered(&mut self) {
+        for helper in &mut self.helpers {
+            helper.asks = false;
+        }
+    }
+
+    /// `id` is at work after all.
+    fn back(&mut self, id: &str) {
+        self.gone.retain(|gone| gone != id);
+        self.unsaid.retain(|gone| gone != id);
+    }
+
     fn leave(&mut self, id: &str, now: u64) {
         if self.gone.iter().any(|gone| gone == id) {
             return;
         }
         self.gone.push(id.to_owned());
         if self.gone.len() > GONE {
-            self.gone.remove(0);
+            let oldest = self.gone.remove(0);
+            self.unsaid.retain(|id| *id != oldest);
         }
         if let Some(helper) = self.helpers.iter_mut().find(|helper| helper.id == id) {
             (helper.asks, helper.done_ms) = (false, Some(now));
@@ -176,7 +196,8 @@ impl Desk {
         }
     }
 
-    /// A turn ended: only the helpers Claude Code lists as running are still at it.
+    /// A turn ended: only the helpers Claude Code lists as running are still at it. With no list they all leave, and one
+    /// that goes on comes back with its next tool.
     fn only(&mut self, tasks: Option<&Vec<Value>>, now: u64) {
         let running: Vec<(&str, &str)> = tasks
             .into_iter()
@@ -187,8 +208,12 @@ impl Desk {
         let over: Vec<String> = self.helpers.iter().filter(|h| h.done_ms.is_none() && !running.iter().any(|(id, _)| *id == h.id)).map(|h| h.id.clone()).collect();
         for id in over {
             self.leave(&id, now);
+            if tasks.is_none() {
+                self.unsaid.push(id);
+            }
         }
         for (id, kind) in running {
+            self.back(id);
             self.join(id, kind, now);
         }
     }
