@@ -63,6 +63,56 @@ fn plain_words_says_a_delete_skips_the_recycle_bin_on_windows_and_elsewhere() {
     assert_eq!(view("Remove-Item Env:LOCUST_SPEND -ErrorAction SilentlyContinue"), Some(("Clears LOCUST_SPEND for the commands after it.".to_owned(), false, false)));
 }
 
+/// "It only looks" is what a person says yes to, so a word that makes the command run or write takes it away.
+#[test]
+fn never_says_it_only_looks_about_a_command_that_runs_or_writes() {
+    for command in [
+        "node deploy.mjs -c prod.json", "node scripts/release.mjs --check", "node -r ./setup.js --check app.js",
+        "deno run --check main.ts", "python manage.py makemigrations --check", "cargo clippy --fix",
+        "git -c core.fsmonitor=x status", "git diff --output=notes.txt", "git log --outpu=notes.txt", "git diff --ext-diff",
+        "git grep -Ovi word", "git grep -nOvi word", "rg --pre ./convert word", "tree -o files.txt", "go vet -vettool=./x",
+    ] {
+        assert!(!plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+    assert_eq!(said("node deploy.mjs -c prod.json").as_deref(), Some("Runs the script deploy.mjs."));
+    assert_eq!(said("python script.py -m msg").as_deref(), Some("Runs the script script.py."));
+    assert_eq!(said("python -W ignore script.py").as_deref(), Some("Runs the script script.py."));
+    assert_eq!(said("deno run -A main.ts").as_deref(), Some("Runs the script main.ts."));
+    let elsewhere = view("git -C ../other reset --hard").unwrap();
+    assert!(elsewhere.0.starts_with("In ../other: throws away every change"), "{}", elsewhere.0);
+    assert!(elsewhere.1);
+    // These still only look.
+    for command in [
+        "node --check app.js", "cargo clippy --all-targets", "git --no-pager diff --stat", "git -C ../other status",
+        "git log --oneline -5", "git grep -n word", "git log --extended-regexp --grep=x", "rg --pretty word", "go vet ./...", "tree src",
+    ] {
+        assert!(plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+}
+
+/// An option that loses work is amber, and one this does not know gets no words at all rather than calm ones.
+#[test]
+fn warns_about_the_git_options_that_lose_work() {
+    for command in [
+        "git checkout -f main", "git switch --discard-changes main", "git checkout -B main x", "git switch -C main x",
+        "git push --mirror origin", "git push origin main +dev", "git push origin a :b", "git reset --keep HEAD~1",
+    ] {
+        assert!(plain_command(command).is_some_and(|p| p.careful), "{command}");
+    }
+    assert_eq!(said("git push origin a :b").as_deref(), Some("Sends the commits on a to origin. Deletes the branch b on origin."));
+    for command in ["git push --all origin", "git branch -f main HEAD~3", "git tag -f v1 HEAD~3", "git checkout --orphan x"] {
+        assert_eq!(view(command), None, "{command}");
+    }
+    assert_eq!(said("git tag -d v1 v2").as_deref(), Some("Deletes the tags v1 and v2 on this computer."));
+    // What only lists, only looks, and a version is a tag and not a file.
+    for command in ["git branch --merged main", "git branch -a", "git tag --points-at HEAD", "git tag -l v1*"] {
+        assert!(plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+    assert!(said("git checkout v1.2.3").unwrap().starts_with("Switches to v1.2.3."));
+    assert_eq!(said("git reset v1.2.3").as_deref(), Some("Moves this branch back to v1.2.3; the changes since stay in the files."));
+    assert_eq!(view("git switch -c fix/cart origin/main"), Some(("Makes a new branch, fix/cart, and switches to it.".to_owned(), false, false)));
+}
+
 // case: names what throws work away
 #[test]
 fn plain_words_names_what_throws_work_away() {

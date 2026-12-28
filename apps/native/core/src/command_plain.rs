@@ -550,7 +550,8 @@ fn step_of(words: &[String]) -> Option<Step> {
             }
         }
         "python" | "python3" | "py" => python(args),
-        "node" | "deno" => script(args),
+        "node" => script(args),
+        "deno" => deno(args),
         "pytest" => Some(Step::new(format!(
             "Runs this project{AP}s Python tests.",
             AP = '\u{2019}'
@@ -787,15 +788,45 @@ fn version_of(verb: &str, args: &[String]) -> Option<Step> {
 
 fn git(all: &[String]) -> Option<Step> {
     let mut at = 0;
+    let mut elsewhere: Option<&str> = None;
     while at < all.len() && all[at].starts_with('-') {
-        at += if all[at] == "-C" || all[at] == "-c" {
-            2
-        } else {
-            1
-        };
+        match all[at].as_str() {
+            "-C" if elsewhere.is_none() => {
+                elsewhere = Some(all.get(at + 1)?.as_str());
+                at += 2;
+            }
+            "--no-pager" | "-P" | "--no-optional-locks" => at += 1,
+            // `-c key=value`, `--exec-path`, `--git-dir`: each can run a program or act on another repository.
+            _ => return None,
+        }
     }
-    let sub = all.get(at)?.as_str();
-    let args = &all[at + 1..];
+    let step = git_here(&all[at..])?;
+    Some(match elsewhere {
+        Some(folder) => Step {
+            said: format!("In {folder}: {}", lower_first(&step.said)),
+            looks: step.looks,
+            careful: step.careful,
+        },
+        None => step,
+    })
+}
+
+fn git_here(all: &[String]) -> Option<Step> {
+    let sub = all.first()?.as_str();
+    let args = &all[1..];
+    // Writes a file, or runs the program a setting or the option names. Git takes a long option cut short.
+    if matches!(sub, "diff" | "log" | "shortlog" | "reflog" | "show" | "grep")
+        && args.iter().take_while(|a| *a != "--").any(|a| {
+            (a.starts_with("--ou") && a != "--ours" && !a.starts_with("--output-indicator"))
+                || a == "--ext"
+                || a.starts_with("--ext-")
+                || (sub == "grep"
+                    && (a.starts_with("--op")
+                        || (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))))
+        })
+    {
+        return None;
+    }
     let plain = plain_of(
         args,
         "git",
@@ -978,7 +1009,15 @@ fn git(all: &[String]) -> Option<Step> {
             )))
         }
         "switch" => {
-            if let Some(made) = value_of(args, &["-c", "-C", "--create"]) {
+            if let Some(answer) = moves_branch(
+                args,
+                &plain,
+                &["-c", "--create"],
+                &["-C", "--force-create"],
+            ) {
+                return answer;
+            }
+            if let Some(made) = value_of(args, &["-c", "--create"]) {
                 return Some(Step::new(format!(
                     "Makes a new branch, {made}, and switches to it."
                 )));
@@ -1011,6 +1050,18 @@ fn git(all: &[String]) -> Option<Step> {
                 };
                 return Some(Step::amber(format!(
                     "Throws away every change not committed, in every file Git tracks{move_to}. It cannot be undone."
+                )));
+            }
+            if !knows(
+                args,
+                &["--soft", "--mixed", "--keep", "--merge", "-q", "--quiet"],
+            ) {
+                return None;
+            }
+            if has(&["--keep", "--merge"]) {
+                let to = plain.first().map_or("the last commit", |p| p.as_str());
+                return Some(Step::amber(format!(
+                    "Moves this branch back to {to} and puts the files as they were there. Commits after it leave this branch."
                 )));
             }
             let files: Vec<String> = if let Some(i) = args.iter().position(|a| a == "--") {
@@ -1129,12 +1180,43 @@ fn git(all: &[String]) -> Option<Step> {
             }
         }
         "tag" => {
+            const LISTS: &[&str] = &[
+                "-l",
+                "--list",
+                "-n",
+                "--points-at",
+                "--contains",
+                "--no-contains",
+                "--merged",
+                "--no-merged",
+                "--sort",
+                "--format",
+            ];
+            if has(LISTS) && knows(args, LISTS) {
+                return Some(Step::looking("Lists the tags."));
+            }
+            if !knows(
+                args,
+                &[
+                    "-a",
+                    "--annotate",
+                    "-s",
+                    "--sign",
+                    "-m",
+                    "--message",
+                    "-d",
+                    "--delete",
+                ],
+            ) {
+                return None;
+            }
             if plain.is_empty() || has(&["-l", "--list"]) {
                 Some(Step::looking("Lists the tags."))
             } else if has(&["-d", "--delete"]) {
                 Some(Step::new(format!(
-                    "Deletes the tag {} on this computer.",
-                    plain[0]
+                    "Deletes the tag{} {} on this computer.",
+                    plural(&plain),
+                    join(&plain)
                 )))
             } else {
                 Some(Step::new(format!(
@@ -1178,6 +1260,60 @@ fn git(all: &[String]) -> Option<Step> {
     }
 }
 
+/// Every option before `--` is one of `known`; `--name=value` counts as `--name`. An option nobody here knows could turn
+/// the sentence into a false one, so the command gets none.
+fn knows(args: &[String], known: &[&str]) -> bool {
+    args.iter()
+        .take_while(|a| *a != "--")
+        .filter(|a| a.len() > 1 && a.starts_with('-'))
+        .all(|a| known.contains(&a.split('=').next().unwrap_or(a)))
+}
+
+/// What `switch` and `checkout` share: a branch made again over an old one, and changes thrown away on the way. `None`
+/// when it is neither, `Some(None)` when an option is not known.
+fn moves_branch(
+    args: &[String],
+    plain: &[String],
+    makes: &[&str],
+    remakes: &[&str],
+) -> Option<Option<Step>> {
+    let mut known = vec![
+        "-f",
+        "--force",
+        "--discard-changes",
+        "-q",
+        "--quiet",
+        "-t",
+        "--track",
+        "--no-track",
+        "--detach",
+        "-d",
+    ];
+    known.extend(makes);
+    known.extend(remakes);
+    if !knows(args, &known) {
+        return Some(None);
+    }
+    if let Some(name) = value_of(args, remakes) {
+        return Some(Some(Step::amber(format!(
+            "Makes the branch {name} and switches to it. If there is one by that name it is moved, and commits only on it can be lost."
+        ))));
+    }
+    let forced = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "-f" | "--force" | "--discard-changes"));
+    if forced && !args.iter().any(|a| a == "--") {
+        let to = match plain.first() {
+            None => String::new(),
+            Some(p) => format!(", and switches to {p}"),
+        };
+        return Some(Some(Step::amber(format!(
+            "Throws away every change not committed{to}. It cannot be undone."
+        ))));
+    }
+    None
+}
+
 fn push(args: &[String]) -> Option<Step> {
     let plain = plain_of(args, "git", &["-o", "--push-option", "--repo"]);
     let remote = plain.first().map(|s| s.as_str());
@@ -1187,6 +1323,67 @@ fn push(args: &[String]) -> Option<Step> {
         &[][..]
     };
     let where_ = remote.unwrap_or("the repository this branch is linked to");
+    if args.iter().any(|a| a == "--mirror" || a == "--prune") {
+        return Some(Step::amber(format!(
+            "Makes {where_} match this computer: branches there that are not on this computer are deleted."
+        )));
+    }
+    let short_ones_known = args
+        .iter()
+        .filter(|a| a.starts_with('-') && !a.starts_with("--"))
+        .all(|a| crate::invariants::regex(r"^-[ufqvdo]+$").is_match(a));
+    let long_ones: Vec<String> = args
+        .iter()
+        .filter(|a| a.starts_with("--"))
+        .cloned()
+        .collect();
+    if !short_ones_known
+        || !knows(
+            &long_ones,
+            &[
+                "--set-upstream",
+                "--force",
+                "--force-with-lease",
+                "--delete",
+                "--tags",
+                "--follow-tags",
+                "--quiet",
+                "--verbose",
+                "--no-verify",
+                "--porcelain",
+                "--progress",
+                "--push-option",
+                "--repo",
+            ],
+        )
+    {
+        return None;
+    }
+    // Each one in its own words: only one of them may be forced or deleted.
+    if refs.len() > 1 {
+        let mut shared: Vec<String> = args
+            .iter()
+            .filter(|a| {
+                a.starts_with('-') && !matches!(a.as_str(), "-o" | "--push-option" | "--repo")
+            })
+            .cloned()
+            .collect();
+        shared.push(where_.to_owned());
+        let mut said = Vec::new();
+        let mut careful = false;
+        for one in refs {
+            let mut alone = shared.clone();
+            alone.push(one.clone());
+            let step = push(&alone)?;
+            careful |= step.careful;
+            said.push(step.said);
+        }
+        return Some(Step {
+            said: said.join(" "),
+            looks: false,
+            careful,
+        });
+    }
     let branch_of = |r: &str| -> String {
         r.trim_start_matches('+')
             .split(':')
@@ -1237,7 +1434,10 @@ fn push(args: &[String]) -> Option<Step> {
 }
 
 fn checkout(args: &[String], plain: &[String]) -> Option<Step> {
-    if let Some(made) = value_of(args, &["-b", "-B"]) {
+    if let Some(answer) = moves_branch(args, plain, &["-b"], &["-B"]) {
+        return answer;
+    }
+    if let Some(made) = value_of(args, &["-b"]) {
         return Some(Step::new(format!(
             "Makes a new branch, {made}, and switches to it."
         )));
@@ -1271,6 +1471,53 @@ fn checkout(args: &[String], plain: &[String]) -> Option<Step> {
 }
 
 fn branch(args: &[String]) -> Option<Step> {
+    const LISTS: &[&str] = &[
+        "--merged",
+        "--no-merged",
+        "--contains",
+        "--no-contains",
+        "--points-at",
+        "--sort",
+        "--format",
+        "-a",
+        "--all",
+        "-r",
+        "--remotes",
+        "-v",
+        "-vv",
+        "-l",
+        "--list",
+    ];
+    let lists = args
+        .iter()
+        .any(|a| LISTS.contains(&a.split('=').next().unwrap_or(a)));
+    if lists && knows(args, LISTS) {
+        return Some(Step::looking("Lists the branches."));
+    }
+    if args
+        .iter()
+        .any(|a| a == "--unset-upstream" || a == "-u" || a.starts_with("--set-upstream-to"))
+    {
+        return Some(Step::new(
+            "Changes which branch elsewhere this branch is linked to.",
+        ));
+    }
+    if !knows(
+        args,
+        &[
+            "--show-current",
+            "-D",
+            "-d",
+            "--delete",
+            "--force",
+            "-m",
+            "-M",
+            "-q",
+            "--quiet",
+        ],
+    ) {
+        return None;
+    }
     let plain: Vec<String> = args
         .iter()
         .filter(|arg| !arg.starts_with('-'))
@@ -1644,13 +1891,32 @@ fn pip(args: &[String]) -> Option<Step> {
     }
 }
 
+/// How many words belong to the program itself: its options, and the values of those that take one. What follows the
+/// script's name is the script's own.
+fn own_options(args: &[String], takes_value: &[&str]) -> usize {
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if takes_value.contains(&args[at].as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    at.min(args.len())
+}
+
 fn python(args: &[String]) -> Option<Step> {
-    if args.iter().any(|a| a == "-c") {
+    let at = own_options(args, &["-W", "-X"]);
+    let own = &args[..at];
+    // Code in the words themselves, or a module's name run on to the letter: `-c`, `-Bc`, `-mpip`.
+    if own.iter().any(|a| {
+        a != "-m" && a.starts_with('-') && !a.starts_with("--") && a.contains(['c', 'm'])
+    }) {
         return None;
     }
-    if let Some(module) = value_of(args, &["-m"]) {
-        let m_at = args.iter().position(|a| a == "-m").unwrap();
-        let after = &args[m_at + 2..];
+    if own.last().is_some_and(|a| a == "-m") {
+        let module = args.get(at)?;
+        let after = &args[at + 1..];
         if module == "pip" {
             return pip(after);
         }
@@ -1669,24 +1935,39 @@ fn python(args: &[String]) -> Option<Step> {
         }
         return Some(Step::new(format!("Runs the Python module {module}.")));
     }
-    script(args)
+    let file = args.get(at)?;
+    Some(Step::new(format!("Runs the script {file}.")))
+}
+
+fn deno(args: &[String]) -> Option<Step> {
+    if args.first().map(|s| s.as_str()) != Some("run") {
+        return None;
+    }
+    let after = &args[1..];
+    let file = after.get(own_options(after, &["-c", "--config", "--import-map"]))?;
+    Some(Step::new(format!("Runs the script {file}.")))
 }
 
 fn script(args: &[String]) -> Option<Step> {
-    if args
-        .iter()
-        .any(|arg| arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print")
-    {
+    let at = own_options(args, &["-r", "--require", "--import", "-C", "--conditions"]);
+    let own = &args[..at];
+    if own.iter().any(|a| {
+        matches!(
+            a.split('=').next(),
+            Some("-e" | "--eval" | "-p" | "--print" | "-pe")
+        )
+    }) {
         return None;
     }
-    let file = args.iter().find(|arg| !arg.starts_with('-'))?;
-    if args.iter().any(|a| a == "--check" || a == "-c") {
+    let file = args.get(at)?;
+    // Alone: with `-r file` beside it, that file is run first.
+    if own.len() == 1 && (own[0] == "--check" || own[0] == "-c") {
         return Some(Step::looking(format!(
             "Checks {file} for mistakes in how it is written, without running it."
         )));
     }
-    if args.iter().any(|a| a == "--test") {
-        let files: Vec<String> = args
+    if own.iter().any(|a| a == "--test") {
+        let files: Vec<String> = args[at..]
             .iter()
             .filter(|arg| !arg.starts_with('-'))
             .cloned()
@@ -1704,6 +1985,9 @@ fn cargo(args: &[String]) -> Option<Step> {
         ))),
         Some("build") => Some(Step::new("Builds this Rust project.")),
         Some("run") => Some(Step::new("Builds this Rust project and runs it.")),
+        Some("check" | "clippy") if args.iter().any(|a| a == "--fix") => Some(Step::new(
+            "Checks this Rust project for mistakes and changes its files to put right what it can.",
+        )),
         Some("check" | "clippy") => Some(Step::looking("Checks this Rust project for mistakes.")),
         _ => None,
     }
@@ -1716,6 +2000,14 @@ fn go_tool(args: &[String]) -> Option<Step> {
             AP = '\u{2019}'
         ))),
         Some("build") => Some(Step::new("Builds this Go project.")),
+        // Runs the program it names, or changes the files.
+        Some("vet")
+            if args
+                .iter()
+                .any(|a| a.starts_with('-') && (a.contains("vettool") || a.contains("fix"))) =>
+        {
+            None
+        }
         Some("vet") => Some(Step::looking("Checks this Go project for mistakes.")),
         Some("run") => {
             let file = args.get(1)?;
@@ -1957,6 +2249,10 @@ fn new_item(args: &[String]) -> Option<Step> {
 }
 
 fn listing(verb: &str, args: &[String]) -> Option<Step> {
+    // `tree -o` writes the file it names.
+    if verb == "tree" && args.iter().any(|a| a == "-o") {
+        return None;
+    }
     let mut where_ = values_of(args, &["-path", "-literalpath"]);
     where_.extend(plain_of(args, verb, &[]));
     let where_ = where_.into_iter().next();
@@ -1984,6 +2280,15 @@ fn listing(verb: &str, args: &[String]) -> Option<Step> {
 }
 
 fn search(verb: &str, args: &[String]) -> Option<Step> {
+    // Runs the program it names on every file.
+    if verb == "rg"
+        && args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--pre" || a.starts_with("--pre=") || a.starts_with("--hostname-bin"))
+    {
+        return None;
+    }
     let takes_value = [
         "-e",
         "-f",
@@ -2393,7 +2698,9 @@ fn looks(step: Option<Step>) -> Option<Step> {
 fn looks_like_a_file(word: &str) -> bool {
     word == "."
         || (crate::invariants::regex(r"(?i)\.[a-z0-9]{1,6}$").is_match(word)
-            && !crate::invariants::regex(r"^\.\.?$").is_match(word))
+            && !crate::invariants::regex(r"^\.\.?$").is_match(word)
+            // A version, as tags are named: `v1.2.3` is not a file.
+            && !crate::invariants::regex(r"^v?\d+(\.\d+)+([-+][\w.]+)?$").is_match(word))
 }
 
 fn place(path: Option<&str>) -> String {

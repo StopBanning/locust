@@ -2244,6 +2244,9 @@ fn save_pending_rule(
         return Err(reach_note);
     }
     let draft = match effect {
+        crate::approval_rules::RuleEffect::Allow if was_cut(card) => {
+            return Err("This is too long to save as a rule, so it was not saved. Answer the card as usual.".into());
+        }
         crate::approval_rules::RuleEffect::Allow => {
             crate::approval_rules::rule_candidate_of(&action, &context).ok_or_else(|| {
                 "This one cannot be saved as a rule exactly, so it was not saved. Answer the card as usual.".to_owned()
