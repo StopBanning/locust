@@ -60,11 +60,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(held) => ask_card(shown, held, &p, cx.system_dark()),
         None => bubble(shown, &p, cx.system_dark()),
     });
-    // The pet's slot has room above it for a hop (`PET_HEADROOM`); the same room above the bubble keeps it level.
-    let bubble = bubble.map(|b| if pet.is_some() { col().pt(PET_HEADROOM).child(b) } else { b });
+    let desk = s.desk_now().map(|desk| crate::buddy_desk::draw(s, &desk, right, !cx.system_dark()));
     let mut line = row().key("buddy-line").gap(GAP);
-    // The glass line sits level with the ghost's middle, as a word said beside it.
-    line = line.center_y();
+    let bubble = match (desk, bubble) {
+        // Over the desk; at a top corner under it. Either way the pet and the desk stand on one ground.
+        (Some(desk), Some(bubble)) => {
+            line = if bottom { line.items_end() } else { line.items_start() };
+            let both = col().gap(GAP);
+            let both = if right { both.items_end() } else { both.items_start() };
+            Some(if bottom { both.child(bubble).child(desk) } else { both.child(crate::buddy_desk::on_the_ground(desk)).child(bubble) })
+        }
+        (Some(desk), None) => {
+            line = line.items_end();
+            Some(desk)
+        }
+        // The pet's slot has room above it for a hop (`PET_HEADROOM`); the same room above the bubble keeps it level
+        // with the ghost's middle, as a word said beside it.
+        (None, bubble) => {
+            line = line.center_y();
+            bubble.map(|b| if pet.is_some() { col().pt(PET_HEADROOM).child(b) } else { b })
+        }
+    };
     let parts = if right { [bubble, pet] } else { [pet, bubble] };
     let mut has_line = false;
     for part in parts.into_iter().flatten() {
@@ -105,11 +121,12 @@ pub(crate) const FLOAT_CURVE: &[[f32; 2]] = &[
 fn pet(s: &State, light_theme: bool) -> El {
     let buddy = match &s.sheet {
         PetSheet::Buddy(poses) => s.buddy_stance_now().map(|stance| crate::buddy_pixel::draw(poses, &stance)),
+        PetSheet::Ascii(id) => s.buddy_stance_now().and_then(|stance| crate::buddy_ascii::draw(id, &stance)),
         _ => None,
     };
     let drawing = buddy.unwrap_or_else(|| match (s.pet_image(), s.ghost_activity()) {
-        (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        (None, Some(activity)) => ghost(s, activity, light_theme),
+        (Some(image), _) => hung(s, el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)),
+        (None, Some(activity)) => hung(s, ghost(s, activity, light_theme)),
         (None, None) => el().size(PET, PET),
     });
     // The ghost hops and flips up into the room above it; only the pet itself is pressed, so a click on the empty
@@ -117,8 +134,13 @@ fn pet(s: &State, light_theme: bool) -> El {
     // The ghost moves a fraction of a pixel a frame (the float, the rig's bob and tilt): snapped to whole device pixels
     // it stepped one pixel every six or seven frames, which read as ~9 frames a second (Colin, 2 Dec: "it doesn't even
     // look like it's at 15 frames"). Unsnapped it glides, as Electron's canvas draws it.
-    let slot = col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_clicked).on_drag(buddy::pet_dragged));
+    let slot = col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_clicked).on_drag(buddy::pet_dragged).on_hover_change(buddy::pet_hovered).on_pointer_move_local(buddy::pet_pointed_at));
     slot.children(hearts(s)).children(zs(s))
+}
+
+/// `drawing`, swinging from its head as it is carried.
+fn hung(s: &State, drawing: El) -> El {
+    el().size(PET, PET).origin(0.5, 0.2).rotate((s.hand_tilt_now() as f32).to_radians()).instant_changes().child(drawing)
 }
 
 /// The z's of a dozing pixel buddy, rising from beside its head.
@@ -386,7 +408,7 @@ fn list(s: &State, p: &Palette, dark: bool) -> El {
     }
     let setup_label = match s.hooks {
         Status::Present { .. } => "Remove from Claude Code…",
-        Status::Outdated { .. } => "Update Claude Code…",
+        Status::Outdated { .. } => "Reconnect to Claude Code…",
         _ => "Set up Claude Code…",
     };
     let setup_row = row()
@@ -415,12 +437,12 @@ fn setup(s: &State, p: &Palette) -> El {
         None => hook_setup::header_file_is_usable(&s.paths.header_file),
     };
     let shown = match &usable {
-        Ok(()) => text(hook_setup::shown_to_the_person(s.settings.port, &s.paths.header_file)).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true),
+        Ok(()) => text(hook_setup::shown_to_the_person(&s.paths.header_file)).font(MONO).color(p.secondary).w_full().wrap_anywhere().selectable(true),
         Err(error) => text(error.clone()).font(type_::LABEL).color(p.red).w_full().wrap(),
     };
     // An older buddy's lines are replaced whole by Add: the new ones let the bubble answer an everyday ask.
     let outdated = matches!(s.hooks, Status::Outdated { .. });
-    let title = if present { "Remove from Claude Code" } else if outdated { "Update Claude Code's lines" } else { "Set up Claude Code" };
+    let title = if present { "Remove from Claude Code" } else if outdated { "Reconnect to Claude Code" } else { "Set up Claude Code" };
     let mut panel = panel("buddy-setup", p)
         .h(SETUP_H)
         .gap(8.0)
@@ -436,7 +458,7 @@ fn setup(s: &State, p: &Palette) -> El {
     if present {
         buttons = buttons.child(plain_button(p, "buddy-setup-remove", if s.setup_busy { "Removing…" } else { "Remove them" }).disabled(s.setup_busy).on_press(buddy::remove_pressed));
     } else if usable.is_ok() {
-        buttons = buttons.child(plain_button(p, "buddy-setup-add", if s.setup_busy { "Saving…" } else if outdated { "Replace with these lines" } else { "Add these lines" }).disabled(s.setup_busy).on_press(buddy::add_pressed));
+        buttons = buttons.child(plain_button(p, "buddy-setup-add", if s.setup_busy { "Saving…" } else if outdated { "Reconnect" } else { "Add these lines" }).disabled(s.setup_busy).on_press(buddy::add_pressed));
     }
     panel.child(buttons)
 }

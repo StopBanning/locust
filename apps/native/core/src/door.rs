@@ -162,7 +162,32 @@ impl Request {
     }
 }
 
-pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
+/// What a request comes in on: a TCP connection, or a Unix socket's (the buddy's private line).
+pub(crate) trait Wire: Read + Write {
+    fn wait_at_most(&self, time: Duration);
+    fn end_writing(&self);
+}
+
+impl Wire for TcpStream {
+    fn wait_at_most(&self, time: Duration) {
+        let _ = self.set_read_timeout(Some(time));
+    }
+    fn end_writing(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+#[cfg(unix)]
+impl Wire for std::os::unix::net::UnixStream {
+    fn wait_at_most(&self, time: Duration) {
+        let _ = self.set_read_timeout(Some(time));
+    }
+    fn end_writing(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+pub(crate) fn read_head(stream: &mut impl Read) -> Option<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -190,7 +215,7 @@ pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
     Some(Request { method, path, headers, rest: buffer[end + 4..].to_vec() })
 }
 
-pub(crate) fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
+pub(crate) fn respond(stream: &mut impl Write, status: &str, body: Option<&Value>) {
     let text = body.map(|b| b.to_string()).unwrap_or_default();
     let kind = if body.is_some() { "content-type: application/json\r\n" } else { "" };
     let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
@@ -200,10 +225,10 @@ pub(crate) fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>
 /// A refusal that leaves the rest of the request unread would make the close a reset, and a reset can throw away the
 /// refusal the client was about to read ("the connection ended" instead of "refused"). Like Node's server under
 /// Electron, read out what is still arriving, a bounded amount for a bounded time, then close.
-pub(crate) fn refuse(stream: &mut TcpStream, status: &str) {
+pub(crate) fn refuse(stream: &mut impl Wire, status: &str) {
     respond(stream, status, None);
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    stream.end_writing();
+    stream.wait_at_most(Duration::from_millis(500));
     let mut sink = [0u8; 16 * 1024];
     let mut left: usize = 1 << 20;
     while left > 0 {
@@ -231,7 +256,7 @@ pub(crate) fn body_length(request: &Request, limit: usize) -> Option<usize> {
 
 /// Reads the rest of a body of `length` bytes (`rest` is what came with the headers). None when the stream ends or
 /// errors first, or `started` is over 30 s old.
-pub(crate) fn read_body(stream: &mut TcpStream, rest: Vec<u8>, length: usize, started: Instant) -> Option<Vec<u8>> {
+pub(crate) fn read_body(stream: &mut impl Read, rest: Vec<u8>, length: usize, started: Instant) -> Option<Vec<u8>> {
     let mut body = rest;
     let mut chunk = [0u8; 8192];
     while body.len() < length {
