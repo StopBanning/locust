@@ -4314,7 +4314,7 @@ fn another_account_is_added_signed_in_renamed_and_removed_from_settings() {
     assert!(signed.contains("Signed in.") && signed.contains("Sign in again"), "{signed}");
 
     click(&mut rt, &format!("account-rename-{short}"));
-    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Client"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).edit_name.replace_text("Client"));
     click(&mut rt, "account-save-name");
     rt.update(|s, _| crate::agent_accounts_card::complete_in_test(s, Agent::Codex));
     settle(&mut rt);

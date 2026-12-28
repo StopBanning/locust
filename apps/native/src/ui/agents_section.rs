@@ -171,8 +171,9 @@ pub(super) const RECHECK: std::time::Duration = std::time::Duration::from_secs(1
 /// Sweeps before the window stops asking an agent that will not answer (App.tsx `SWEEPS_BEFORE_GIVING_UP`).
 pub(super) const SWEEPS_BEFORE_GIVING_UP: u8 = 4;
 
-/// Check again: ask now, with the give-up budget back in full (App.tsx `resetDiscoveryBudget`).
+/// Check again: ask now, npm as well, with the give-up budget back in full (App.tsx `resetDiscoveryBudget`).
 fn check_again(s: &mut State) {
+    forget_npm();
     s.settings_panel.agent_sweeps = 0;
     s.settings_panel.agents_gave_up = false;
     s.settings_panel.agents_recheck.cancel();
@@ -915,7 +916,8 @@ fn nodejs_missing_note(l: &crate::look::controls::Look, waiting: &[String]) -> E
                 .key("agents-get-nodejs")
                 .role("button")
                 .label("Get Node.js")
-                .on_press(|s: &mut State| crate::published_cards::open_outbound_link(s, locust_core::published_links::NODE_LINK)),
+                // Coming back from its page asks again, npm too, as for an agent's own page.
+                .on_press(|s: &mut State| open_vendor(s, locust_core::published_links::NODE_LINK)),
         )
 }
 
@@ -1243,7 +1245,6 @@ fn check_vendor_return(s: &mut State) -> bool {
         return false;
     }
     s.agents_install.vendor_visit = VendorVisit::Idle;
-    forget_npm();
     check_again(s);
     true
 }
@@ -1256,7 +1257,9 @@ pub(super) fn window_focused(s: &mut State, now: std::time::Instant) {
         s.agents_install.vendor_visit = VendorVisit::Returned;
     }
     let before = s.agents_sign_in_rows.len();
-    s.agents_sign_in_rows.retain(|_, row| !matches!(row, SignInRow::Opened { at, .. } if now.saturating_duration_since(*at) >= std::time::Duration::from_secs(1)));
+    // A refusal's words stay until the person has been away and back; then the button is offered again.
+    s.agents_sign_in_rows.retain(|_, row| !matches!(row, SignInRow::Failed { .. })
+        && !matches!(row, SignInRow::Opened { at, .. } if now.saturating_duration_since(*at) >= std::time::Duration::from_secs(1)));
     if !check_vendor_return(s) && s.agents_sign_in_rows.len() < before {
         check_again(s);
     }

@@ -20,6 +20,8 @@ pub(super) struct Form {
     pub adding: bool,
     pub name: TextEdit,
     pub editing: Option<String>,
+    /// The new name for the account being renamed: Add's own name can be open at the same time.
+    pub edit_name: TextEdit,
     pub removing: Option<Account>,
     pub message: Option<String>,
     add_key: u64,
@@ -530,8 +532,9 @@ fn state_words(l: &crate::look::controls::Look, said: &str) -> El {
     text(said.to_owned()).font(type_::BODY).color(l.c("text-muted")).wrap()
 }
 
-fn name_field(s: &State, l: &crate::look::controls::Look, agent: Agent, placeholder: &str, submit: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    text_input(&s.agent_accounts.form(agent).name, l.ty.control)
+fn name_field(s: &State, l: &crate::look::controls::Look, agent: Agent, editing: bool, placeholder: &str, submit: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let form = s.agent_accounts.form(agent);
+    text_input(if editing { &form.edit_name } else { &form.name }, l.ty.control)
         .key("account-name")
         .label("Account name")
         .placeholder(placeholder, l.c("text-muted"))
@@ -546,7 +549,10 @@ fn name_field(s: &State, l: &crate::look::controls::Look, agent: Agent, placehol
         .focus_within_glow(3.0, l.c("focus-glow"))
         .fill(l.c("bg-raised"))
         .color(l.c("text-primary"))
-        .on_edit(move |s: &mut State| &mut s.agent_accounts.form_mut(agent).name)
+        .on_edit(move |s: &mut State| {
+            let form = s.agent_accounts.form_mut(agent);
+            if editing { &mut form.edit_name } else { &mut form.name }
+        })
         .on_submit(submit)
 }
 
@@ -565,7 +571,7 @@ fn rename_submit(s: &mut State, tx: &mut Tx, drawn: &Account, key: u64) {
     if !same_account(s, drawn) || blocked() || form.edit_key != key || form.editing.as_deref() != Some(&drawn.id) {
         return;
     }
-    let name = form.name.text.clone();
+    let name = form.edit_name.text.clone();
     let id = drawn.id.clone();
     act(s, tx, drawn.agent, ChangesForm::Rename(key), move |a| a.rename(&id, &name));
 }
@@ -628,7 +634,7 @@ pub(super) fn confirm_edge(l: &crate::look::controls::Look) -> rune::Color {
 fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Account) -> El {
     let agent = removing.agent;
     let key = s.agent_accounts.form(agent).remove_key;
-    let busy = s.agent_accounts.busy(agent);
+    let busy = s.agent_accounts.busy(agent) || removing.state == AccountState::Waiting;
     let asked_for = removing.clone();
     let kept = removing.clone();
     let home = accounts(s).map(|a| a.home_for(&removing.id).display().to_string());
@@ -667,9 +673,11 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
                 .child({
                     let delete = sized(crate::look::controls::button(l, "Delete this account", crate::look::controls::Tone::Danger, busy)).key("account-delete");
                     if busy { delete } else { delete.on_press_tx(move |s: &mut State, tx| {
+                        // By its id: its state or name can have changed since Remove was pressed.
                         let form = s.agent_accounts.form(agent);
-                        if same_account(s, &asked_for) && asked_for.state != AccountState::Waiting
-                            && form.remove_key == key && form.removing.as_ref() == Some(&asked_for)
+                        if active(s, agent)
+                            && s.agent_accounts.accounts.iter().any(|x| x.id == asked_for.id && x.state != AccountState::Waiting)
+                            && form.remove_key == key && form.removing.as_ref().is_some_and(|picked| picked.id == asked_for.id)
                         {
                             let id = asked_for.id.clone();
                             act(s, tx, agent, ChangesForm::Remove(key), move |a| a.remove(&id));
@@ -678,7 +686,7 @@ fn remove_confirmation(s: &State, l: &crate::look::controls::Look, removing: &Ac
                 })
                 .child(button(l, "Keep account", "account-keep".into()).on_press(move |s: &mut State| {
                     let form = s.agent_accounts.form_mut(agent);
-                    if form.remove_key == key && form.removing.as_ref() == Some(&kept) {
+                    if form.remove_key == key && form.removing.as_ref().is_some_and(|picked| picked.id == kept.id) {
                         form.removing = None;
                     }
                 })),
@@ -730,7 +738,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
                         .py(8.0)
                         .center_y()
                         .flex_wrap().key(format!("account-edit-form-{a}"))
-                        .child(name_field(s, l, agent, "", move |s, tx| rename_submit(s, tx, &enter, key)))
+                        .child(name_field(s, l, agent, true, "", move |s, tx| rename_submit(s, tx, &enter, key)))
                         .child({
                             let save = sized(crate::look::controls::button(l, "Save name", crate::look::controls::Tone::Neutral, locked)).key("account-save-name");
                             if locked { save } else { save.on_press_tx(move |s: &mut State, tx| rename_submit(s, tx, &save_for, key)) }
@@ -778,8 +786,8 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
                 let form = s.agent_accounts.form_mut(agent);
                 form.edit_key = key;
                 form.editing = Some(asked.id.clone());
-                form.name = TextEdit::new(&asked.name).html_input_max_length(80);
-                form.name.focused = true;
+                form.edit_name = TextEdit::new(&asked.name).html_input_max_length(80);
+                form.edit_name.focused = true;
             }));
         }
         {
@@ -802,8 +810,8 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
             .gap(6.0)
             .py(8.0)
             .child(row().w_full().gaps(6.0, 8.0).center_y().flex_wrap().key(format!("account-{short}")).child(who(l, &account.name, state, true)).child(actions));
-        if let Some(removing) = form.removing.as_ref().filter(|picked| picked.id == account.id) {
-            one = one.child(remove_confirmation(s, l, removing));
+        if form.removing.as_ref().is_some_and(|picked| picked.id == account.id) {
+            one = one.child(remove_confirmation(s, l, account));
         }
         // `.lc-agentaccounts__usage`: the account's own plan, when its windows are known (accountUsageKey).
         if let Some(said) = s.usage_readings.get(&locust_core::agent_accounts::usage_key(a, Some(&account.id))) {
@@ -827,7 +835,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
                         .gap(4.0)
                         .center_y()
                         .flex_wrap()
-                        .child(name_field(s, l, agent, "Name it, like Work", move |s, tx| add_submit(s, tx, agent, key)))
+                        .child(name_field(s, l, agent, false, "Name it, like Work", move |s, tx| add_submit(s, tx, agent, key)))
                         .child({
                             let refused = locked || form.name.text.trim().is_empty();
                             let add = sized(crate::look::controls::button(l, "Add account", crate::look::controls::Tone::Neutral, refused)).key("account-add");
