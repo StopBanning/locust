@@ -90,6 +90,7 @@ fn job251_local_file_picture_urls_are_platform_independent_but_never_name_a_shar
     for refused in [
         "file://server/share/shot.png","file://user@localhost/shot.png","file://localhost:9/shot.png",
         "file:///C:/made-up/shot.png#x","file:///C:/made-up/shot.png?x",
+        "file:///C:/made-up/no.txt?pretend.png","file:///C:/made-up/no.txt#pretend.png",
         "file:///%2Fserver/share/shot.png","file:///%5Cserver/share/shot.png",
         "file:///%5C%5Cserver/share/shot.png","file:///C:/made-up/%00shot.png",
         "file:///C:/made-up/%7Fshot.png","file:///C:/made-up/%FFshot.png",
