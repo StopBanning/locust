@@ -1091,3 +1091,25 @@ fn job217_account_transport_never_echoes_credentials_or_turns_malformed_list_int
     assert!(remote.copies().unwrap().is_empty(),"valid empty list means nothing remains");
     assert!(remote.copies().unwrap_err().message.contains("bad-file"),"known relay words remain");
 }
+
+/// With two other computers keeping a copy, the code opens the one that synced last, so the newest work comes here.
+#[test]
+fn with_two_other_computers_the_code_opens_the_one_synced_last() {
+    let (relay, code, mac_profile, mac, _restores) = two_computers("newest");
+    let laptop_profile = TempDir::new("newest-laptop");
+    fs::write(
+        laptop_profile.0.join("teammates.json"),
+        format!("{}\n", json!({ "schemaVersion": 15, "teammates": [{ "name": "Kestrel" }] })),
+    )
+    .unwrap();
+    let laptop = an_account(&laptop_profile.0, Some(link_as(7, "colin")), Some(Arc::clone(&relay)), true, "Colin's Laptop", None, None);
+    assert_eq!(laptop.account.bring_here(&code), BringHereResult::Ok { computer: "Colin's PC".into() }, "the laptop takes the key");
+    laptop.account.turn_on();
+    assert!(laptop.account.status().last_synced.is_some());
+    laptop.account.stop();
+
+    assert_eq!(mac.account.bring_here(&code), BringHereResult::Ok { computer: "Colin's Laptop".into() });
+    assert!(apply_pending_restore(&mac_profile.0, "0.845.0", Local::now()).unwrap().ok);
+    let teammates = fs::read_to_string(mac_profile.0.join("teammates.json")).unwrap();
+    assert!(teammates.contains("Kestrel"), "{teammates}");
+}
