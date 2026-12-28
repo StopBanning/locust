@@ -20,9 +20,10 @@ use locust_core::buddy::{
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
 use locust_core::pets::PetState;
 use locust_core::pet_motion::{pet_cell_on, pet_next_change_on, pet_state_for, PetCell};
+use crate::buddy_desk::{self, Desk};
 use crate::buddy_open;
 use crate::look::bot_stage::BotStage;
-use crate::buddy_dot::{dot_colour, dot_menu_named, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
+use crate::buddy_dot::{session_of, ROW, dot_colour, dot_menu_named, dot_picked, dot_tooltip, DotEffect, DotHost, DotItem};
 use rune::{
     App, AppSpec, ImageCache, KeyPolicy, Latest, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, ScreenEdge, Tx, Waker,
     WindowSpec,
@@ -292,6 +293,12 @@ pub struct State {
     swung_ms: u64,
     held_x: f32,
     landed_ms: Option<u64>,
+    /// When the desk came (`buddy_desk`); how it last looked and when it was cleared.
+    pub(crate) desk_since: Option<u64>,
+    pub(crate) desk_was: Option<(Desk, u64)>,
+    desk_drawn: Option<Desk>,
+    /// The chosen pixel buddy as the helpers wear it.
+    pub(crate) minis: crate::buddy_pixel::Minis,
 }
 
 /// A drag of the pet: where on the pet it was grabbed (from its middle), where the pointer was pressed, and where the
@@ -358,6 +365,10 @@ impl State {
             swung_ms: 0,
             held_x: 0.0,
             landed_ms: None,
+            desk_since: None,
+            desk_was: None,
+            desk_drawn: None,
+            minis: crate::buddy_pixel::Minis::default(),
         }
     }
 
@@ -395,7 +406,7 @@ impl State {
         if let Some(doing) = self.in_hand(now_ms).or_else(|| self.play.doing(now_ms)) {
             return Some(doing);
         }
-        let top = self.board.top();
+        let top = self.mood(now_ms);
         let mood = match top {
             BuddyState::NeedsYou => Doing::Asking,
             BuddyState::Blocked => Doing::Stuck,
@@ -410,6 +421,35 @@ impl State {
         let stance = self.buddy_doing(now_ms).map(|(doing, t)| moves::stance(doing, t, self.still()))?;
         let tilt = self.hand_tilt(now_ms);
         Some(if tilt == 0.0 { stance } else { Stance { tilt, hung: true, ..stance } })
+    }
+
+    /// What the pet acts out: the board's most urgent state, but work goes on before a finish it has already been happy
+    /// about.
+    pub(crate) fn mood(&self, now_ms: u64) -> BuddyState {
+        self.board.mood(now_ms, DONE_SHOW_MS)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_now(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
+    /// The desk as the view draws it now.
+    pub(crate) fn desk_now(&self) -> Option<Desk> {
+        Desk::at(self, self.now_ms)
+    }
+
+    /// An installed pet's picture for a helper in `pose`; `None` when the pet is not one.
+    pub(crate) fn mini_image(&self, pose: moves::Pose) -> Option<rune::Image> {
+        let PetSheet::Ready { cells, rows, tweens } = &self.sheet else { return None };
+        let state = match pose {
+            moves::Pose::Joy => PetState::Jumping,
+            moves::Pose::WaveLow | moves::Pose::WaveHigh => PetState::Waving,
+            _ => PetState::Running,
+        };
+        let step = self.now_ms - self.now_ms % locust_core::buddy::desk_art::STEP_MS;
+        let cell = pet_cell_on(state, (step % 60_000) as f64, *rows, *tweens, self.still());
+        cells.get(&(cell.row, cell.column)).or_else(|| cells.get(&(0, 0))).cloned()
     }
 
     /// The z's over a dozing pixel buddy at `now_ms`.
@@ -431,7 +471,7 @@ impl State {
 
     /// Whether a pixel buddy has nothing to do, so it may doze off.
     fn buddy_rests(&self, now_ms: u64) -> bool {
-        self.settings.look == Look::Pet && self.sheet.moves() && match self.board.top() {
+        self.settings.look == Look::Pet && self.sheet.moves() && match self.mood(now_ms) {
             BuddyState::Idle => true,
             top @ BuddyState::Ready => self.pet_since.0 == top && now_ms.saturating_sub(self.pet_since.1) >= DONE_SHOW_MS,
             _ => false,
@@ -455,7 +495,7 @@ impl State {
     /// The cell the pet shows now, when a pet sheet is ready.
     fn drawn_cell(&self) -> Option<PetCell> {
         let PetSheet::Ready { rows, tweens, .. } = &self.sheet else { return None };
-        let top = self.board.top();
+        let top = self.mood(self.now_ms);
         // Petted, it waves, or jumps for the trick; then it is back at what it was doing.
         if let Some((since, trick)) = self.play.petted(self.now_ms).filter(|_| !self.still()) {
             let state = if trick { PetState::Jumping } else { PetState::Waving };
@@ -473,7 +513,7 @@ impl State {
         if self.settings.look != Look::Pet || self.drawn_cell().is_some() || self.sheet.moves() {
             return None;
         }
-        let top = self.board.top();
+        let top = self.mood(now_ms);
         Some(match top {
             BuddyState::Ready if self.pet_since.0 == top && now_ms.saturating_sub(self.pet_since.1) >= DONE_SHOW_MS => FaceActivity::Idle,
             _ => face_for(top),
@@ -647,7 +687,11 @@ pub fn on_event_held(s: &mut State, body: Value, pid: Option<i32>, at: &Moment, 
     if let Some(Held { key, buttons: Buttons::Choose { question, .. }, .. }) = &held {
         changes.push(Change::Asked { key: key.clone(), ask: Ask { kind: AskKind::Question, what: question.clone() } });
     }
+    let desk_key = body.get("session_id").and_then(Value::as_str).map(|id| Key { source: locust_core::buddy::Source::ClaudeCode, id: id.to_owned() });
     let effects = on_changes(s, changes, pid, at);
+    if let Some(key) = desk_key {
+        s.board.at_desk(&key, &body, at.now_ms);
+    }
     let working = s.board.top() == BuddyState::Working;
     s.play.heard(&body, working, at.now_ms);
     if let Some(new) = &mut held {
@@ -662,11 +706,12 @@ pub fn on_event_held(s: &mut State, body: Value, pid: Option<i32>, at: &Moment, 
 }
 
 /// Lets go of every hold whose session no longer waits on that very ask: it was answered in Claude Code, refused, a
-/// newer ask or turn took its place, or the session ended. What counts as an answer is the board's call (another tool
+/// newer ask or turn took its place, or the session ended; and of one whose bubble gave way to another session's, since
+/// its buttons are nowhere then and Claude Code would wait for them until the hook gave up. What counts as an answer is the board's call (another tool
 /// finishing, or the question's second hook, is not one); Claude Code then asks as it always does.
 fn let_go_of_finished_asks(s: &mut State) {
-    let board = &s.board;
-    s.holds.retain(|held| board.get(&held.key).is_some_and(|session| session.state == BuddyState::NeedsYou && session.ask == held.ask));
+    let (board, bubble) = (&s.board, &s.bubble);
+    s.holds.retain(|held| bubble.as_ref().is_some_and(|shown| shown.key == held.key) && board.get(&held.key).is_some_and(|session| session.state == BuddyState::NeedsYou && session.ask == held.ask));
 }
 
 fn on_changes(s: &mut State, changes: Vec<Change>, pid: Option<i32>, at: &Moment) -> Effects {
@@ -786,8 +831,27 @@ pub(crate) fn step_play(s: &mut State, now_ms: u64) -> bool {
     // nobody looks whether you are there.
     let resting = (s.ghost_activity_at(now_ms) == Some(FaceActivity::Idle) || s.buddy_rests(now_ms)) && !s.still();
     let idle_ms = if resting { (s.idle_ms)() } else { None };
-    s.play.step(now_ms, Around { working: s.board.top() == BuddyState::Working, resting, idle_ms });
+    s.play.step(now_ms, Around { working: s.mood(now_ms) == BuddyState::Working, resting, idle_ms });
     listed || flying || !s.play.hearts(now_ms, !s.still()).is_empty()
+}
+
+/// Steps the desk to `now`: helpers that have left are let go, and it is noted when the desk came and went. True when it
+/// looks different.
+pub(crate) fn step_desk(s: &mut State, now: u64) -> bool {
+    let before = s.desk_drawn.take();
+    s.board.prune(now);
+    let busy = s.settings.desk && s.settings.look == Look::Pet && s.board.screen(s.mood(now), now, DONE_SHOW_MS).is_some();
+    if busy {
+        s.desk_since.get_or_insert(now);
+        s.desk_was = None;
+    } else if s.desk_since.take().is_some() {
+        s.desk_was = before.clone().map(|desk| (desk, now));
+    }
+    s.desk_drawn = Desk::at(s, now);
+    if s.desk_drawn.is_none() {
+        s.desk_was = None;
+    }
+    s.desk_drawn != before
 }
 
 /// A lone click on the pet opens or closes the list; opening it checks for sessions that ended unannounced.
@@ -1209,14 +1273,22 @@ pub fn overlay_shown(s: &State) -> bool {
 pub fn overlay_size(s: &State) -> (f32, f32) {
     let pet = s.settings.look == Look::Pet;
     let bubble = s.bubble.is_some();
-    let line_w = if pet { PET + 2.0 * PET_SIDE_ROOM } else { 0.0 } + if bubble { PILL_W + if pet { GAP } else { 0.0 } } else { 0.0 };
+    let desk = s.desk_now().map(|desk| desk.room());
+    let beside = desk.map_or(0.0, |(w, _)| w).max(if bubble { PILL_W } else { 0.0 });
+    let line_w = if pet { PET + 2.0 * PET_SIDE_ROOM } else { 0.0 } + if beside > 0.0 { beside + if pet { GAP } else { 0.0 } } else { 0.0 };
     let bubble_h = match s.bubble.as_ref().and_then(|shown| held(s, &shown.key)).map(|held| &held.buttons) {
         Some(Buttons::Approve) => APPROVE_CARD_H,
         Some(Buttons::Choose { options, .. }) => choose_card_h(options.len()),
         None => BUBBLE_H,
     };
     let room = if pet { PET_HEADROOM } else { 0.0 };
-    let line_h = if bubble { bubble_h + room } else { 0.0 }.max(if pet { PET + room } else { 0.0 });
+    let bottom = matches!(s.settings.corner, Corner::BottomRight | Corner::BottomLeft);
+    let line_h = match desk {
+        // The bubble goes over the desk; at a top corner under it, so the pet stays where it is.
+        Some((_, h)) if bubble && bottom => (h + GAP + bubble_h).max(PET + room),
+        Some(_) if bubble => PET + room + GAP + bubble_h,
+        _ => if bubble { bubble_h + room } else { 0.0 }.max(if pet { PET + room } else { 0.0 }),
+    };
     let panel_h = match s.panel {
         Panel::None => 0.0,
         // Every session, the empty-list line when there are none, and the setup row.
@@ -1234,7 +1306,7 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     let sweep = s.board.live().then(|| s.sweep_due_ms.unwrap_or(now_ms + SWEEP_EVERY_MS));
     let tweens = if let PetSheet::Ready { tweens, .. } = &s.sheet { *tweens } else { 1 };
     let pet = s.drawn_cell().filter(|_| s.settings.look == Look::Pet).and_then(|_| {
-        let top = s.board.top();
+        let top = s.mood(now_ms);
         let elapsed = now_ms.saturating_sub(s.pet_since.1);
         pet_next_change_on(pet_state_for(face_for(top)), elapsed as f64, tweens, s.still()).map(|ms| now_ms + (ms.ceil() as u64).max(1))
     });
@@ -1252,7 +1324,10 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     let buddy = s.buddy_stance(now_ms).and_then(|stance| stance.holds_ms).map(|ms| now_ms + ms.max(GHOST_STEP_MS));
     // Any pet swings while it is carried and gives as it lands.
     let hand = s.in_hand(now_ms).filter(|_| !s.still()).map(|_| now_ms + GHOST_STEP_MS);
-    [sweep, pet, ghost, done, play, waving, buddy, hand].into_iter().flatten().min()
+    // With no desk, only a finish that gives way to another session's work changes anything by itself.
+    let working = || s.board.rows().iter().any(|session| session.state == BuddyState::Working);
+    let desk = buddy_desk::next_change(s, now_ms).or_else(|| s.board.next_change(now_ms, DONE_SHOW_MS).filter(|_| working()));
+    [sweep, pet, ghost, done, play, waving, buddy, hand, desk].into_iter().flatten().min()
 }
 
 /// Where the overlay sits for a corner: the screen's top or bottom edge, at its start or end.
@@ -1352,6 +1427,64 @@ fn list_scene(s: &mut State) {
     s.panel = Panel::List;
 }
 
+/// A turn running a command, with `helpers` sent off; the last of `asking` of them wait for a yes.
+fn desk_scene(s: &mut State, tool: &str, helpers: usize, asking: usize) {
+    scene_event(s, "UserPromptSubmit", json!({}), 1_000);
+    for n in 0..helpers {
+        scene_event(s, "SubagentStart", json!({ "agent_id": format!("h{n}"), "agent_type": "general-purpose" }), 2_000);
+    }
+    for n in helpers - asking..helpers {
+        scene_event(s, "PermissionRequest", json!({ "tool_name": "Bash", "tool_input": { "command": "npm test" }, "agent_id": format!("h{n}") }), 3_000);
+    }
+    scene_event(s, "PreToolUse", json!({ "tool_name": tool, "tool_use_id": "t", "tool_input": {} }), 3_100);
+    let now = 7_060;
+    (s.now_ms, s.desk_since) = (now, Some(1_000));
+    s.pet_since = (s.mood(now), 1_000);
+}
+
+fn wear(s: &mut State, id: &str, ascii: bool) {
+    s.settings.pet = (id != crate::buddy_ascii::FURRY).then(|| (crate::buddy_pixel::SOURCE.to_owned(), id.to_owned()));
+    s.settings.ascii = ascii;
+    pet_changed(s, None);
+}
+
+fn desk_command_scene(s: &mut State) {
+    desk_scene(s, "Bash", 0, 0);
+}
+
+fn desk_team_scene(s: &mut State) {
+    desk_scene(s, "Agent", 3, 0);
+}
+
+fn desk_asks_scene(s: &mut State) {
+    desk_scene(s, "Edit", 2, 1);
+}
+
+fn desk_crowd_scene(s: &mut State) {
+    desk_scene(s, "Agent", 8, 0);
+}
+
+fn desk_pixel_scene(s: &mut State) {
+    wear(s, "cat", false);
+    desk_scene(s, "Edit", 4, 0);
+}
+
+fn desk_pixel_asks_scene(s: &mut State) {
+    wear(s, "robot", false);
+    desk_scene(s, "Edit", 3, 1);
+}
+
+fn desk_ascii_scene(s: &mut State) {
+    wear(s, crate::buddy_ascii::FURRY, true);
+    desk_scene(s, "Bash", 3, 0);
+}
+
+fn desk_finished_scene(s: &mut State) {
+    finished_scene(s);
+    let now = 1_000 + 4 * 60_000 + 1_500;
+    (s.now_ms, s.desk_since, s.pet_since) = (now, Some(1_000), (BuddyState::Ready, now - 1_500));
+}
+
 fn setup_scene(s: &mut State) {
     s.paths = SetupPaths {
         settings: PathBuf::from("/Users/you/.claude/settings.json"),
@@ -1373,6 +1506,14 @@ pub fn scenes() -> AppSpec<State> {
             ("buddy-finished", finished_scene),
             ("buddy-list", list_scene),
             ("buddy-setup", setup_scene),
+            ("buddy-desk", desk_command_scene),
+            ("buddy-desk-team", desk_team_scene),
+            ("buddy-desk-asks", desk_asks_scene),
+            ("buddy-desk-crowd", desk_crowd_scene),
+            ("buddy-desk-pixel", desk_pixel_scene),
+            ("buddy-desk-pixel-asks", desk_pixel_asks_scene),
+            ("buddy-desk-ascii", desk_ascii_scene),
+            ("buddy-desk-finished", desk_finished_scene),
         ],
         fonts: crate::look::BASE_FONTS,
         families: crate::look::FAMILIES,
@@ -1441,6 +1582,7 @@ pub(crate) fn pet_changed(s: &mut State, library: Option<locust_core::pet_librar
     }
     // A pixel buddy is in the app and small, so it is there at once.
     if let Some((_, id)) = s.settings.pet.as_ref().filter(|(source, _)| source == crate::buddy_pixel::SOURCE) {
+        s.minis = crate::buddy_pixel::Minis::of(id);
         s.sheet = crate::buddy_pixel::poses(id).map_or(PetSheet::None, PetSheet::Buddy);
         return;
     }
@@ -1544,7 +1686,7 @@ fn apply_window(s: &mut State) {
 /// whole layer moves, so with the bubble or a panel showing the view floats the ghost instead.
 fn sync_float_layer(s: &mut State) {
     let window = s.overlay.as_ref().and_then(|overlay| overlay.window_number());
-    let alone = s.bubble.is_none() && s.panel == Panel::None;
+    let alone = s.bubble.is_none() && s.panel == Panel::None && s.desk_drawn.is_none();
     let want = window.filter(|_| alone && s.ghost_floats());
     if want == s.float_layer {
         return;
@@ -1601,8 +1743,8 @@ fn stop_listening() {
 /// A pick from the dot's menu, on the UI thread.
 fn dot_pick(s: &mut State, id: &str) {
     // A session's row brings its own app forward; the menu's logic alone only marks it seen.
-    if let Some(i) = id.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok()) {
-        if let Some(key) = s.board.rows().get(i).map(|session| session.key.clone()) {
+    if id.starts_with(ROW) {
+        if let Some(key) = session_of(s, id) {
             open_session(s, &key);
         }
         keep_bubble_current(s);
@@ -1709,10 +1851,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     s.swung_ms = now;
     s.now_ms = now;
-    let top = s.board.top();
+    let top = s.mood(now);
     if s.pet_since.0 != top {
         s.pet_since = (top, now);
     }
+    changed |= step_desk(s, now);
     changed |= (s.drawn_cell(), s.ghost_activity()) != before;
     changed |= match (&stance, &s.buddy_stance(now)) {
         (Some(before), Some(after)) => !before.looks_like(after),

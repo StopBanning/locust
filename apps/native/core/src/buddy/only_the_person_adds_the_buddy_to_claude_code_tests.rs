@@ -62,6 +62,19 @@ fn an_older_buddys_lines_read_as_outdated_until_added_again() {
 }
 
 #[test]
+fn an_install_from_before_the_desk_is_offered_an_update_and_not_only_removal() {
+    let mut old = with_ours(&json!({}), 47_615, Path::new("/tmp/h"));
+    for newer in ["Interrupt", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact"] {
+        assert!(old["hooks"].as_object_mut().unwrap().remove(newer).is_some(), "{newer}");
+    }
+    assert_eq!(status(&old), Status::Outdated { port: 47_615 });
+    assert_eq!(status(&with_ours(&old, 47_615, Path::new("/tmp/h"))), Status::Present { port: 47_615 });
+    // Control: one of the first events gone is a broken install.
+    old["hooks"].as_object_mut().unwrap().remove("Stop");
+    assert_eq!(status(&old), Status::Partly);
+}
+
+#[test]
 fn the_persons_own_hooks_stay_where_they_are() {
     let before = persons_own();
     let after = with_ours(&before, 47_615, Path::new("/tmp/h"));
@@ -71,8 +84,8 @@ fn the_persons_own_hooks_stay_where_they_are() {
     assert!(ours_in(&stop[1]) == 1);
     assert_eq!(without_ours(&after), before);
     // Control: a group of theirs on an event we do not use is untouched too.
-    let odd = json!({"hooks": {"SubagentStop": [{"matcher": "x", "hooks": []}]}});
-    assert_eq!(with_ours(&odd, 1, Path::new("/tmp/h"))["hooks"]["SubagentStop"], odd["hooks"]["SubagentStop"]);
+    let odd = json!({"hooks": {"TeammateIdle": [{"matcher": "x", "hooks": []}]}});
+    assert_eq!(with_ours(&odd, 1, Path::new("/tmp/h"))["hooks"]["TeammateIdle"], odd["hooks"]["TeammateIdle"]);
 }
 
 #[test]
@@ -176,7 +189,7 @@ fn the_person_is_shown_exactly_what_is_added() {
         assert!(shown.contains(event), "{event}");
     }
     // Control: nothing is claimed for an event we do not use, and the token is not mentioned.
-    assert!(!shown.contains("SubagentStop"));
+    assert!(!shown.contains("TeammateIdle"));
     assert!(!shown.contains("Bearer"));
 }
 

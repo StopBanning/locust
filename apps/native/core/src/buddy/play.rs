@@ -179,7 +179,7 @@ impl Play {
                 }
             }
             // A refused tool says nothing more, so whatever a session was running ends with its turn.
-            "UserPromptSubmit" | "Stop" | "StopFailure" | "SessionEnd" => self.tools.retain(|_, (of, _)| of != session),
+            "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionEnd" => self.tools.retain(|_, (of, _)| of != session),
             _ => {}
         }
     }

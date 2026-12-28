@@ -16,7 +16,9 @@ pub fn changes_from_hook(body: &Value, pid: Option<i32>) -> Vec<Change> {
     }];
     // `Some(None)`: a known event that adds nothing. `None`: an event this does not know, which changes nothing at all.
     let then = match text(body, "hook_event_name").unwrap_or_default() {
-        "SessionStart" => Some(None),
+        // The last four say something for the desk only (`desk`).
+        "SessionStart" | "SubagentStart" | "SubagentStop" | "PreCompact" | "PostCompact" => Some(None),
+        "Interrupt" => Some(Some(Change::Stopped { key })),
         "UserPromptSubmit" => Some(Some(Change::TurnBegan { key })),
         "PreToolUse" => Some(Some(Change::Active { key })),
         "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Some(Some(Change::Answered { ask: answered(body), key })),

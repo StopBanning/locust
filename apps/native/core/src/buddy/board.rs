@@ -1,5 +1,7 @@
 //! The board: every session the buddy knows of, what state each is in, and which changes earn a bubble. Pure logic,
 //! no clock and no I/O: callers pass `now_ms` in.
+use super::desk::{Desk, Helper, Screen};
+use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +57,8 @@ pub struct Session {
     pub transcript: Option<PathBuf>,
     /// When the last hook event from this session arrived: a transcript written with it is explained by it.
     pub heard_ms: u64,
+    /// What it is doing right now, and its helpers.
+    pub desk: Desk,
 }
 
 /// Whether a finished tool's ask is the one waiting. A question is answered by its own tool; a waiting reminder (no tool
@@ -78,6 +82,8 @@ pub enum Change {
     Answered { key: Key, ask: Option<Ask> },
     /// The turn was refused or cancelled at a prompt: Claude Code says nothing more, so the sweep infers it.
     Interrupted { key: Key },
+    /// The person pressed Esc and Claude Code said so (`Interrupt`): the turn is over.
+    Stopped { key: Key },
     /// Claude Code says it is waiting for the person (`idle_prompt`). On a Working session that means the turn ended
     /// with no `Stop` (Esc in the middle of a turn); on any other state it is the usual reminder after a turn.
     WaitingForInput { key: Key },
@@ -95,6 +101,7 @@ impl Change {
             | Change::Asked { key, .. }
             | Change::Answered { key, .. }
             | Change::Interrupted { key }
+            | Change::Stopped { key }
             | Change::WaitingForInput { key }
             | Change::Finished { key, .. }
             | Change::Failed { key, .. }
@@ -152,6 +159,7 @@ impl Board {
                 pid: None,
                 transcript: None,
                 heard_ms: now_ms,
+                desk: Desk::default(),
             },
             over: false,
         });
@@ -159,6 +167,23 @@ impl Board {
     }
 
     pub fn apply(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
+        let key = change.key().clone();
+        let pop = self.change(change, now_ms);
+        self.settle(&key);
+        pop
+    }
+
+    /// A session that no longer needs the person has no helper with its hand up: a yes given in the bubble or in the
+    /// chat is only heard of from the helper itself once what it asked for is done.
+    fn settle(&mut self, key: &Key) {
+        if let Some(i) = self.position(key)
+            && self.entries[i].session.state != BuddyState::NeedsYou
+        {
+            self.entries[i].session.desk.answered();
+        }
+    }
+
+    fn change(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
         let key = change.key().clone();
         if matches!(change, Change::Ended { .. }) {
             if let Some(i) = self.position(&key) {
@@ -228,6 +253,16 @@ impl Board {
                 }
                 None
             }
+            Change::Stopped { .. } => {
+                // Over, so a tool that was still ending does not wake it. A finish or a failure already said stays.
+                entry.over = true;
+                session.turn_began_ms = None;
+                if matches!(session.state, BuddyState::Working | BuddyState::NeedsYou) {
+                    session.ask = None;
+                    set_state(session, BuddyState::Idle);
+                }
+                None
+            }
             Change::WaitingForInput { .. } => {
                 // Never an ask and never a bubble: it comes after every turn. Only a session still shown Working falls
                 // back to Idle. The turn is not marked over, so a tool event that does follow wakes it again.
@@ -281,6 +316,60 @@ impl Board {
         self.entries.iter().map(|e| e.session.state).min().unwrap_or(BuddyState::Idle)
     }
 
+    /// Tells the session's desk what its hook said. A session the board does not know has none.
+    pub fn at_desk(&mut self, key: &Key, body: &Value, now_ms: u64) {
+        if let Some(i) = self.position(key) {
+            self.entries[i].session.desk.heard(body, now_ms);
+        }
+        self.settle(key);
+    }
+
+    /// Lets go of every helper that has had its hop.
+    pub fn prune(&mut self, now_ms: u64) {
+        for entry in &mut self.entries {
+            entry.session.desk.prune(now_ms);
+        }
+    }
+
+    /// What the pet acts out, and since when: the most urgent state, except that a finish older than `finish_ms` gives
+    /// way to a session that is still working. Before, one finished chat hid all the work in the others.
+    pub fn mood(&self, now_ms: u64, finish_ms: u64) -> BuddyState {
+        let top = self.top();
+        let is = |state: BuddyState| self.entries.iter().map(|e| &e.session).filter(move |s| s.state == state);
+        let fresh = is(BuddyState::Ready).any(|s| now_ms.saturating_sub(s.since_ms) < finish_ms);
+        if top == BuddyState::Ready && !fresh && is(BuddyState::Working).next().is_some() { BuddyState::Working } else { top }
+    }
+
+    /// What the computer's screen shows for `mood`, and since when; `None` with nothing going on. Of several sessions at
+    /// work it is the one whose turn began last, so it does not flick between them.
+    pub fn screen(&self, mood: BuddyState, now_ms: u64, finish_ms: u64) -> Option<(Screen, u64)> {
+        let in_mood = || self.entries.iter().map(|e| &e.session).filter(|s| s.state == mood);
+        let newest = || in_mood().map(|s| s.since_ms).max();
+        let shown = match mood {
+            BuddyState::NeedsYou => newest().map(|since| (Screen::Asking, since)),
+            BuddyState::Blocked => newest().map(|since| (Screen::Stuck, since)),
+            BuddyState::Ready => newest().filter(|since| now_ms.saturating_sub(*since) < finish_ms).map(|since| (Screen::Done, since)),
+            BuddyState::Working => in_mood().max_by_key(|s| s.turn_began_ms.unwrap_or(s.since_ms)).map(|s| s.desk.working(now_ms)),
+            BuddyState::Idle => None,
+        };
+        shown.or_else(|| self.entries.iter().find_map(|e| e.session.desk.between_turns()))
+    }
+
+    /// When `mood`, `screen` or `helpers` next changes with nothing heard: a finish has been shown, a tool's screen gives
+    /// way, a helper leaves.
+    pub fn next_change(&self, now_ms: u64, finish_ms: u64) -> Option<u64> {
+        let sessions = || self.entries.iter().map(|e| &e.session);
+        let finishes = sessions().filter(|s| s.state == BuddyState::Ready).map(|s| s.since_ms + finish_ms).filter(|at| *at > now_ms);
+        finishes.chain(sessions().filter_map(|s| s.desk.next_change(now_ms))).min()
+    }
+
+    /// Every session's helpers, the ones asking first, then as they came.
+    pub fn helpers(&self) -> Vec<&Helper> {
+        let mut all: Vec<&Helper> = self.entries.iter().flat_map(|e| &e.session.desk.helpers).collect();
+        all.sort_by_key(|h| (!h.asks, h.began_ms));
+        all
+    }
+
     pub fn get(&self, key: &Key) -> Option<&Session> {
         self.position(key).map(|i| &self.entries[i].session)
     }
@@ -298,7 +387,7 @@ impl Board {
 
     /// Whether anything is happening that the helper must keep watching.
     pub fn live(&self) -> bool {
-        self.entries.iter().any(|e| matches!(e.session.state, BuddyState::NeedsYou | BuddyState::Working))
+        self.entries.iter().any(|e| matches!(e.session.state, BuddyState::NeedsYou | BuddyState::Working) || e.session.desk.busy())
     }
 }
 

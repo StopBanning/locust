@@ -37,6 +37,11 @@ fn new_state() -> State {
     State::new(BuddySettings::default())
 }
 
+/// The desk switched off: the pet by itself.
+fn pet_alone() -> State {
+    State::new(BuddySettings { desk: false, ..BuddySettings::default() })
+}
+
 /// A turn of `took_ms` from the fixture session, which Claude Code reported from pid 4242.
 fn finished_after(s: &mut State, took_ms: u64) -> Effects {
     on_event(s, fixture(PROMPT), Some(4242), &at(T0, NOON));
@@ -280,7 +285,7 @@ fn an_idle_buddy_schedules_nothing() {
 
 #[test]
 fn a_settled_pet_schedules_nothing_and_a_moving_one_does() {
-    let mut s = new_state();
+    let mut s = pet_alone();
     s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9, tweens: 1 };
     on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
     on_event(&mut s, fixture(STOP), Some(4242), &at(T0 + 5_000, NOON));
@@ -301,7 +306,7 @@ fn a_settled_pet_schedules_nothing_and_a_moving_one_does() {
 // and wakes for each smaller step.
 #[test]
 fn a_pet_sheet_with_in_betweens_plays_them_and_wakes_for_each() {
-    let mut s = new_state();
+    let mut s = pet_alone();
     s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 11, tweens: 3 };
     on_event(&mut s, fixture(PROMPT), Some(4242), &at(T0, NOON));
     assert_eq!(s.board.top(), BuddyState::Working);
@@ -553,10 +558,10 @@ fn a_row_pick_acts_like_open_on_that_session() {
     let mut s = new_state();
     finished_after(&mut s, 5 * 60_000);
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Ready));
-    assert_eq!(dot_picked(&mut s, "row:0", None), DotEffect::Nothing);
+    assert_eq!(dot_picked(&mut s, &format!("row:{SESSION}"), None), DotEffect::Nothing);
     assert_eq!(state_of(&s, SESSION), Some(BuddyState::Idle));
     // Control: a row that is not there changes nothing.
-    assert_eq!(dot_picked(&mut s, "row:9", None), DotEffect::Nothing);
+    assert_eq!(dot_picked(&mut s, "row:gone", None), DotEffect::Nothing);
     // Voice volume steps a level each pick, never above the file as recorded, and comes round again.
     let start = s.settings.volume;
     let mut heard = vec![];
@@ -570,11 +575,24 @@ fn a_row_pick_acts_like_open_on_that_session() {
     assert_eq!(s.panel, Panel::Setup);
 }
 
+/// 27 Dec: rows were named by their place, so one picked after the board changed under the open menu opened another chat.
+#[test]
+fn a_row_picked_after_the_board_changed_is_still_the_same_session() {
+    let mut s = new_state();
+    on_event(&mut s, as_session(PROMPT, "first", "/w/first"), None, &at(T0, NOON));
+    let picked = dot_menu(&s.board, &s.settings, None, &Status::Absent)[0].id.clone();
+    on_event(&mut s, as_session(PERMISSION, "second", "/w/second"), None, &at(T0 + 100, NOON));
+    assert_eq!(s.board.rows()[0].key, key("second"), "the one that asks goes above it");
+    assert_eq!(crate::buddy_dot::session_of(&s, &picked), Some(key("first")));
+}
+
 #[test]
 fn the_menu_lists_each_session_then_the_switches() {
     let s = busy_state(1);
     let menu = dot_menu(&s.board, &s.settings, Some(false), &Status::Absent);
-    assert_eq!(ids(&menu), ["row:0", "row:1", "pet", "avatar", "avatar:furry", "ascii", "corner", "speak", "volume", "quiet", "login", "setup", "quit"]);
+    let rows: Vec<String> = s.board.rows().iter().map(|session| format!("row:{}", session.key.id)).collect();
+    assert_eq!(ids(&menu)[..2], rows);
+    assert_eq!(ids(&menu)[2..], ["pet", "avatar", "avatar:furry", "ascii", "desk", "corner", "speak", "volume", "quiet", "login", "setup", "quit"]);
     let checked = |id: &str| menu.iter().find(|item| item.id == id).unwrap().checked;
     assert!(checked("pet"));
     let label = |menu: &[DotItem], id: &str| menu.iter().find(|item| item.id == id).unwrap().label.clone();
@@ -1102,8 +1120,9 @@ fn the_window_has_room_above_the_pet_for_its_hops() {
     rt.frame(0.0);
     let pet = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(PET_KEY)).expect("the pet");
     assert_eq!(pet.rect, [PET_SIDE_ROOM, PET_HEADROOM, PET, PET], "the pet sits at the bottom, room above it and beside it");
-    // With a bubble beside it, the bubble keeps level with the pet's middle.
-    let mut s = new_state();
+    // With a bubble beside it, the bubble keeps level with the pet's middle (with a desk there, it goes above that:
+    // `the_desk_stands_beside_the_buddy_tests`).
+    let mut s = pet_alone();
     on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
     let size = overlay_size(&s);
     let mut rt = rune::Runtime::new(s, |s, cx| crate::buddy_view::view(s, cx), size, rune::Env::new(true, 1.0));
