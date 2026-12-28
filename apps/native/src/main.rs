@@ -3826,6 +3826,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= pet_picks::poll(s);
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);
+    terminal_panel::wake_for_endings(s, tx);
     changed |= side_chat::poll(s);
     changed |= beside::poll(s, now, tx);
     changed |= review_changes::poll(s, now, tx);

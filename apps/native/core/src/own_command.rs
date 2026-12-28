@@ -57,6 +57,7 @@ pub struct Running {
     raw: Arc<Mutex<Vec<u8>>>,
     dropped: Arc<std::sync::atomic::AtomicUsize>,
     done: Arc<std::sync::atomic::AtomicUsize>,
+    wake: crate::terminal::Wake,
     reaped: bool,
     pub stopped: bool,
     began: Instant,
@@ -151,6 +152,7 @@ impl Running {
         let raw = Arc::new(Mutex::new(Vec::new()));
         let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake = crate::terminal::Wake::default();
         for pipe in [
             child
                 .stdout
@@ -167,6 +169,7 @@ impl Running {
             let raw = raw.clone();
             let dropped = dropped.clone();
             let done = done.clone();
+            let wake = wake.clone();
             std::thread::spawn(move || {
                 let mut pipe = pipe;
                 let mut buf = [0; 8192];
@@ -183,6 +186,7 @@ impl Running {
                     }
                 }
                 done.fetch_add(1, std::sync::atomic::Ordering::Release);
+                wake.now();
             });
         }
         Ok(Self {
@@ -190,6 +194,7 @@ impl Running {
             raw,
             dropped,
             done,
+            wake,
             reaped: false,
             stopped: false,
             began: Instant::now(),
@@ -210,6 +215,10 @@ impl Running {
             {let _=self.child.kill();}
         }
     }
+    /// `wake` is called when the command's output ends. Look at it once after this: it may have ended before.
+    pub fn wake_with(&self, wake: Arc<dyn Fn() + Send + Sync>) { self.wake.tell(wake); }
+    /// Its output has ended and it has not been seen to end yet: worth another look soon.
+    pub fn ending(&self) -> bool { !self.reaped && self.done.load(std::sync::atomic::Ordering::Acquire) >= 2 }
     pub fn poll(&mut self) -> Result<Option<ResultRow>, String> {
         if self.reaped || self.done.load(std::sync::atomic::Ordering::Acquire) < 2 {
             return Ok(None);

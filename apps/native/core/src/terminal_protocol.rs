@@ -193,14 +193,17 @@ pub(super) fn send_key(spoken: &Mutex<Spoken>, pipe: &InputPipe, bytes: &[u8], e
 pub struct LiveParser {
     inner:vt100::Parser<Responses>, scan:ModeScan,
     observer: vte::Parser, spoken: Arc<Mutex<Spoken>>,
+    changes: u64,
 }
 impl LiveParser {
     pub(super) fn new(responses:Responses)->Self{
-        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default(),observer:vte::Parser::new(),spoken:Arc::new(Mutex::new(Spoken::default()))}
+        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default(),observer:vte::Parser::new(),spoken:Arc::new(Mutex::new(Spoken::default())),changes:0}
     }
     pub fn screen(&self)->&vt100::Screen{self.inner.screen()}
     pub fn screen_mut(&mut self)->&mut vt100::Screen{self.inner.screen_mut()}
-    pub fn set_size(&mut self,rows:std::num::NonZeroU16,cols:std::num::NonZeroU16){self.inner.set_size(rows,cols);}
+    pub fn set_size(&mut self,rows:std::num::NonZeroU16,cols:std::num::NonZeroU16){self.changes=self.changes.wrapping_add(1);self.inner.set_size(rows,cols);}
+    /// A pair that differs once there is something new to draw or to say aloud.
+    pub fn changes(&self)->(u64,u64){(self.changes,crate::invariants::lock(&self.spoken).revision)}
     pub fn mouse_mode(&self)->MouseMode{self.inner.callbacks().mouse}
     pub fn announcement(&self) -> String { crate::invariants::lock(&self.spoken).text.clone() }
     pub fn clear_announcement(&self) {
@@ -221,6 +224,7 @@ impl LiveParser {
         (speech.echo.len(), speech.echo_excess)
     }
     pub fn process(&mut self,bytes:&[u8]){
+        self.changes=self.changes.wrapping_add(1);
         // Tab events need the actual cursor delta. Split only at TAB bytes;
         // VTE decides if the byte is a handled tab or part of a string.
         for chunk in bytes.split_inclusive(|&b| b == 9) {
