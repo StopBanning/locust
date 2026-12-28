@@ -1053,7 +1053,7 @@ apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is the
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	works the same for a run that belongs to nobody	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is trusted only for a turn that resumes a session that did not compact	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is set aside every few turns regardless, so the whole brief comes back	yes
-apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	keeps what the session held, with this brief's paragraphs newest	yes
+apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	keeps what the session held, with this brief's paragraphs newest	no
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	reads a compaction from any runtime that reports one	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is read back by the next start of the app	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is no record at all when it cannot be read, so the turn is briefed in full	yes
