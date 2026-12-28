@@ -673,7 +673,7 @@ impl Normalizer {
                             .or(v["windowMinutes"].as_f64())
                             .or(v["window_minutes"].as_f64());
                         let name = match minutes {
-                            Some(n) if n >= 10080. => "weekly".into(),
+                            Some(n) if n == 10080. => "weekly".into(),
                             Some(n) if n >= 1440. => format!("{}-day", (n / 1440.).round()),
                             Some(n) if n >= 60. && n % 60. == 0. => format!("{}-hour", n / 60.),
                             Some(n) => format!("{n}-minute"),

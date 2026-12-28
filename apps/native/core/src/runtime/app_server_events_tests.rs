@@ -527,6 +527,17 @@ fn calls_the_seven_day_window_weekly() {
 }
 
 #[test]
+fn job254_a_longer_limit_window_is_not_called_weekly() {
+    let snapshot=json!({"primary":{"usedPercent":15,"windowDurationMins":10080},
+        "secondary":{"usedPercent":99,"windowDurationMins":43200}});
+    assert_eq!(usage_window_from_snapshot(snapshot.clone()).unwrap(),
+        "30-day window 99% used · weekly window 15% used");
+    let (_,message)=limit_from_snapshot(snapshot).unwrap();
+    assert!(message.contains("30-day"),"{message}");
+    assert!(!message.contains("weekly"),"the warning names only the fullest window: {message}");
+}
+
+#[test]
 fn falls_back_to_the_raw_key_when_no_window_is_given() {
     // case: falls back to the raw key when no window is given
     let (_, message) = limit_from_snapshot(json!({"primary":{"usedPercent":95}})).unwrap();
