@@ -204,6 +204,17 @@ fn an_apps_queued_message_is_read_from_its_file_and_discard_takes_it_out() {
     drop(scene);
 }
 
+/// Only messages that go together are counted as one: a second one with a file is sent by itself afterwards.
+#[test]
+fn a_queue_says_sent_as_one_only_of_the_messages_that_are() {
+    for (file, said) in [(None, "2 messages, sent as one · Sends when Ash finishes"), (Some("notes.md"), "Sends when Ash finishes")] {
+        let (_scene, mut s) = scene(false, Some("First this."));
+        s.queue_rows.push(queued_row("q2", "Then this.", file.into_iter().map(str::to_owned).collect()));
+        let rt = window(s);
+        assert!(drawn(&rt, said).is_some(), "{said}");
+    }
+}
+
 /// Gone from the file before the press: it is not said to be discarded, for it may have been sent.
 #[test]
 fn discarding_an_apps_message_that_has_already_gone_says_so() {

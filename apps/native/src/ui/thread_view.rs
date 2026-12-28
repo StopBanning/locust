@@ -906,7 +906,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(front) = queued_front { composer_stack = apart(|| {
             let key = front.key.clone();
             let queued_id = front.id.clone();
-            let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
+            // Only the ones that really go together: one with files, or from an app, goes on its own after them.
+            let own: Vec<_> = composer::queued_in(&s.queue_rows, Some(&key)).into_iter().cloned().collect();
+            let count = (own.len() + 1).saturating_sub(composer::queue::combine_queued(&own).len());
             let (waiting_run, verdict) = queue_verdict_for(s, &front);
             let note = composer::queue_note(&verdict, &working_name(s), count);
             // Composer.tsx:1918–1977 and shell.css:17869–17952.
