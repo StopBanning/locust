@@ -2423,3 +2423,51 @@ fn job250_history_walks_real_attempted_messages_and_editing_leaves_the_walk() {
     assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && e.focused));
     assert!(seen.try_recv().is_err(),"walking or editing history never dispatches a message");
 }
+
+// Job253: a note on a diff is itself a message (Composer.tsx:1239).
+#[test]
+fn job253_a_notes_only_message_is_sent_by_the_real_button() {
+    let mut rt = Box::new(refusal_fixture());
+    rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "Keep this note".into()
+    }];
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    rt.state.draft.clear();
+    let (sent, seen) = mpsc::channel();
+    rt.state.test_send = Some(Arc::new(move |_, prompt| {
+        sent.send(prompt).unwrap();
+        Err(REFUSAL.into())
+    }));
+    rt.frame(0.05);
+    assert!(rt.find("diff-notes-tile").is_some());
+    assert!(can_send(&rt.state));
+    press(&mut rt, "send");
+    assert!(rt.state.flight.is_some(), "the enabled Send must actually start the notes-only packet");
+    assert!(seen.recv_timeout(ARRIVES).unwrap().contains("Keep this note"));
+}
+
+// A note-only follow-up is neither an accidental Stop nor a blank queued row.
+// It must leave the actual box only after the queue accepts the full note.
+#[test]
+fn job254_notes_only_follow_up_waits_on_its_starting_row() {
+    let TwoStarts { mut rt, first, second, landed, fresh: _ } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    let key = composer_wiring::queue_key_now(&rt.state).unwrap();
+    rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "A note for the next turn".into()
+    }];
+    rt.state.draft.clear();
+    rt.frame(0.05);
+    assert!(can_queue(&rt.state));
+    press(&mut rt, "send");
+    let row = composer_wiring::queue_front(&rt.state).expect("the notes-only packet is queued");
+    assert_eq!(row.key, key);
+    assert!(row.text.contains("A note for the next turn"));
+    assert!(rt.state.diff_notes.waiting.is_empty(), "the saved row, not the next draft, owns those notes");
+    assert!(rt.state.stop_when_named.is_none(), "queueing notes never presses Stop");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+}
