@@ -733,6 +733,9 @@ pub(super) fn section_at(
                         .map(|st| st.notes.join("\n"))
                         .unwrap_or_default()
                 });
+            if s.scout.notes_draft.is_none() {
+                s.scout.notes_opened = Some(saved.clone());
+            }
             s.scout
                 .notes_draft
                 .get_or_insert_with(|| TextEdit::new(&saved))
@@ -1306,6 +1309,7 @@ mod tests {
         rt.key(Key::Text("kept note".into()).into());
         rt.frame(0.0);
         assert_eq!(words(&rt), "kept note");
+        assert_eq!(rt.state.scout.notes_opened.as_deref(), Some(""), "the notes as they were when typing began");
         rt.update(|_, tx| tx.scroll_into_view("scout-notes-save"));
         rt.frame(0.0);
         click_key(&mut rt, "scout-notes-save");

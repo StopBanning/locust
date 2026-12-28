@@ -83,6 +83,8 @@ pub(super) struct Panel {
     pub notes_resize: TextEdit,
     pub goal_pending: Option<String>,
     pub notes_draft: Option<TextEdit>,
+    /// The saved notes as they were when this draft was begun.
+    pub notes_opened: Option<String>,
     pub notes_pending: Option<String>,
     #[cfg(test)]
     pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
@@ -145,6 +147,7 @@ impl Default for Panel {
             notes_resize: scout_textarea_resize(),
             goal_pending: None,
             notes_draft: None,
+            notes_opened: None,
             notes_pending: None,
             #[cfg(test)]
             notes_work_for_test: None,
@@ -631,8 +634,9 @@ pub(super) fn save_notes(s: &mut State, text: String) {
     let Some(host) = ensure_host(s) else { return };
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
+    let opened = s.scout.notes_opened.clone();
     s.scout.action_job.request((), move |()| {
-        match host.scout.save_notes_checked(&text){
+        match host.scout.save_edited_notes(&text, opened.as_deref()){
             Ok(state)=>ActionOutcome::State(state),Err(_)=>ActionOutcome::SettingFailed,
         }
     });

@@ -2913,13 +2913,27 @@ impl Scout {
         if let Some(before)=before{self.settings_effects(before,state)}else{Ok(state)}
     }
 
-    fn notes_kept(latest:&Kept, text:&str)->Kept {
+    /// `opened` is what the editor showed when the person began. A note Scout added since was never in front of
+    /// them, so saving does not take it away.
+    fn notes_kept(latest:&Kept, text:&str, opened:Option<&str>)->Kept {
         let mut next=latest.clone();
         next.notes=notes_from(text);
+        if let Some(opened)=opened {
+            let shown=notes_from(opened);
+            for note in &latest.notes {
+                if !notes_from(note).iter().all(|line|shown.contains(line)||next.notes.contains(line)) {
+                    next.notes.push(note.clone());
+                }
+            }
+            if next.notes.len()>MAX_SCOUT_NOTES {
+                let start=next.notes.len()-MAX_SCOUT_NOTES;
+                next.notes.drain(..start);
+            }
+        }
         next
     }
     pub fn save_notes(&self, text: &str) -> ScoutState {
-        self.mutate(|latest| Self::notes_kept(latest,text))
+        self.mutate(|latest| Self::notes_kept(latest,text,None))
     }
 
     /// Browser and Settings writes share the existing kept state and file
@@ -2958,8 +2972,12 @@ impl Scout {
     }
 
     pub fn save_notes_checked(&self,text:&str)->Result<ScoutState,String>{
+        self.save_edited_notes(text,None)
+    }
+
+    pub fn save_edited_notes(&self,text:&str,opened:Option<&str>)->Result<ScoutState,String>{
         self.state_checked()?;
-        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
+        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text,opened)),true)
     }
 
     fn pending_event(&self,mission_id:&str,kept:&Kept)->bool{
