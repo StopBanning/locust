@@ -85,6 +85,7 @@ struct FakeComputers {
     find_failure: RefCell<Option<CloudComputerError>>,
     make_failure: RefCell<Option<CloudComputerError>>,
     settle_failures: std::cell::Cell<usize>,
+    carry_refused: std::cell::Cell<bool>,
 }
 
 impl FakeComputers {
@@ -101,6 +102,7 @@ impl FakeComputers {
             find_failure: RefCell::new(None),
             make_failure: RefCell::new(None),
             settle_failures: std::cell::Cell::new(0),
+            carry_refused: std::cell::Cell::new(false),
         }
     }
 }
@@ -223,7 +225,7 @@ impl CloudComputers for FakeComputers {
             .collect::<Vec<_>>()
             .join(",");
         self.calls.borrow_mut().push(format!("carry:{joined}"));
-        Ok(())
+        if self.carry_refused.get() { Err("fixture refused".into()) } else { Ok(()) }
     }
 
     fn push_change(
@@ -1274,5 +1276,25 @@ fn a_follow_up_from_another_folder_brings_that_folder_and_does_not_carry_on_in_t
         let brings = computers.calls.borrow().iter().filter(|c| c.starts_with("bring:")).count();
         assert_eq!(brings, 2, "{:?}", computers.calls.borrow());
         assert_ne!(turns.of("mission_2").map(|t| t.0), turns.of("mission_1").map(|t| t.0));
+    });
+}
+
+#[test]
+fn job258_cloud_carry_reports_each_failed_file_without_retrying() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, _, _| {
+        assert!(matches!(turns.prepare(PrepareInput {
+            mission_id:"mission_1", folder, follows:None, open_code_version:Some("1.18.27"), agent:None, set_up:false,
+        }, &mut |_| {}), CloudPrepared::Ok { .. }));
+        let dir=folder.join(".locust/attachments");
+        fs::create_dir_all(&dir).unwrap();
+        fs::File::create(dir.join("big.png")).unwrap().set_len(crate::cloud_computer::MAX_CARRY_BYTES as u64+1).unwrap();
+        fs::write(dir.join("small.txt"),"fixture").unwrap();
+        let files=[".locust/attachments/big.png",".locust/attachments/missing.pdf",".locust/attachments/small.txt"];
+        computers.carry_refused.set(true);
+        let refused=turns.carry("mission_1",folder,&files);
+        assert_eq!(refused.iter().map(|f| (f.path.as_str(),f.reason)).collect::<Vec<_>>(), [
+            (files[0],"is too large"),(files[1],"could not be read"),(files[2],"was not confirmed by the cloud computer"),
+        ]);
+        assert_eq!(computers.calls.borrow().iter().filter(|c|c.starts_with("carry:")).map(String::as_str).collect::<Vec<_>>(),["carry:.locust/attachments/small.txt"]);
     });
 }

@@ -371,7 +371,7 @@ impl DispatchRuntime for NoDispatch {
         }
         self.refusal.as_ref().map_or(Ok(()), |message| Err(CloudDispatchError::RuntimeStartFailed { message: message.clone() }))
     }
-    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str) -> Result<(), String> {
+    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str, _warning: Option<&str>) -> Result<(), String> {
         panic!("a refused dispatch must not record a mission")
     }
     fn brief_hint(&self, _: Option<&str>) {

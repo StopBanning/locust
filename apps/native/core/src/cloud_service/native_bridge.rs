@@ -7,7 +7,7 @@ use crate::runtime::{codex::Codex, claude::Claude, opencode_serve::Serve};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 enum Notice {
-    Prepared(CloudTarget),
+    Prepared(CloudTarget, Option<String>),
     Changed,
 }
 
@@ -44,11 +44,11 @@ impl DispatchRuntime for NativeRuntime {
     }
     fn requested_stop(&self) -> bool { self.stop.load(Ordering::Acquire) }
     fn settlement_started(&self) { let _ = self.settling.send(()); }
-    fn record_mission(&self, mission: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+    fn record_mission(&self, mission: &str, target: &CloudTarget, prompt: &str, warning: Option<&str>) -> Result<(), String> {
         if mission != self.exact.mission_id || prompt != self.exact.prompt {
             return Err("That is not the prepared cloud mission.".into());
         }
-        self.notices.send(Notice::Prepared(target.clone())).map_err(|_| CLOSED)?;
+        self.notices.send(Notice::Prepared(target.clone(), warning.map(str::to_owned))).map_err(|_| CLOSED)?;
         // Native's ordinary ledger writer must confirm the record first.
         // There is no provider launch if the local write fails or disappears.
         let admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,6 +92,7 @@ impl NativeRuntime {
 
 pub(crate) struct PreparedNativeCloud {
     pub(crate) target: CloudTarget,
+    pub(crate) carry_warning: Option<String>,
     admission: Option<Sender<bool>>,
     driver: Receiver<Result<NativeDriver, String>>,
     ended: Option<Sender<bool>>,
@@ -229,7 +230,7 @@ pub(crate) fn begin_on_driver(
     ticket.on_answer(Arc::new(move || { let _ = notices.send(Notice::Changed); }));
     while let Ok(notice) = receive.recv() {
         match notice {
-            Notice::Prepared(target) => return Ok(PreparedNativeCloud { target, admission:Some(admit), driver:runtime, ended:Some(end), settling:settled, ticket }),
+            Notice::Prepared(target, carry_warning) => return Ok(PreparedNativeCloud { target, carry_warning, admission:Some(admit), driver:runtime, ended:Some(end), settling:settled, ticket }),
             Notice::Changed => {
                 if let Some(Progress::Prepare(phase)) = ticket.progress() { say(phase); }
                 if let Some(answer) = ticket.poll() {

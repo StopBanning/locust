@@ -51,15 +51,16 @@ impl CloudTurnHooks for FakeHooks {
         self.prepared.clone()
     }
 
-    fn carry(&self, _mission_id: &str, _folder: &Path, files: &[String]) {
+    fn carry(&self, _mission_id: &str, _folder: &Path, files: &[String]) -> Vec<crate::cloud_turns::CarryFailure> {
         self.carry_calls.borrow_mut().push(files.to_vec());
+        Vec::new()
     }
 
     fn settled(&self, mission_id: &str) {
         self.settled_calls.borrow_mut().push(mission_id.to_string());
     }
 
-    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str, _warning: Option<&str>) -> Result<(), String> {
         // The fixture's old assertions stay; now the record must also name
         // the prepared mission and target, never a local or unprepared one.
         assert_eq!(self.prepare_calls.borrow().last().unwrap().mission_id, mission_id);

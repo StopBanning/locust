@@ -74,9 +74,9 @@ pub trait CloudTurnHooks {
         req: CloudPrepareRequest,
         say: &mut dyn FnMut(CloudStartPhase),
     ) -> CloudPrepared;
-    fn carry(&self, mission_id: &str, folder: &Path, files: &[String]);
+    fn carry(&self, mission_id: &str, folder: &Path, files: &[String]) -> Vec<crate::cloud_turns::CarryFailure>;
     fn settled(&self, mission_id: &str);
-    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String>;
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str, warning: Option<&str>) -> Result<(), String>;
     fn brief_hint(&self, own_folder: Option<&str>);
     fn spawn_cloud_claude(&self, target: &CloudTarget, call: CloudSpawnCall);
     fn spawn_cloud_codex(&self, target: &CloudTarget, bin: &str, args: &[String]);
@@ -191,9 +191,9 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     }
 
     // Carry the message's own files before the agent starts; nothing sent if none.
-    if !input.files.is_empty() {
-        hooks.carry(input.mission_id, input.folder, input.files);
-    }
+    let failures = if input.files.is_empty() { Vec::new() }
+        else { hooks.carry(input.mission_id, input.folder, input.files) };
+    let warning = crate::cloud_turns::carry_warning(&failures);
 
     // Brief stands in the cloud copy, never this computer's folder.
     hooks.brief_hint(Some(&dir));
@@ -205,7 +205,7 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     // a persistence failure returns before the provider launch. The cloud
     // receipt already exists; keep it for reconciliation rather than
     // presenting this as a known-unsent draft that can be sent twice.
-    if hooks.record_mission(input.mission_id, &target, input.prompt).is_err() {
+    if hooks.record_mission(input.mission_id, &target, input.prompt, warning.as_deref()).is_err() {
         return Err(CloudDispatchError::AdmissionUncertain {
             message: "Locust could not confirm the cloud mission in the durable local ledger. It was not started again.".into(),
         });
