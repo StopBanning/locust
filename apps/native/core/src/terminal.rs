@@ -440,12 +440,11 @@ mod tests {
     #[test]
     fn pty_printf_ansi_and_exit() {
         let dir = std::env::temp_dir();
-        let mut terminal = Terminal::open(
-            &dir,
-            Path::new("/bin/sh"),
-            &["-c", r"printf '\033[31mhello\033[0m\n'"],
-        )
-        .unwrap();
+        #[cfg(not(windows))]
+        let (program, script) = ("/bin/sh", r"printf '\033[31mhello\033[0m\n'");
+        #[cfg(windows)]
+        let (program, script) = ("python3", r"import sys; sys.stdout.buffer.write(b'\x1b[31mhello\x1b[0m\n'); sys.stdout.buffer.flush()");
+        let mut terminal = Terminal::open(&dir, Path::new(program), &["-c", script]).unwrap();
         terminal.resize(40, 10).unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while terminal.exit.is_none() {
@@ -465,7 +464,11 @@ mod tests {
     /// while its tab stays open.
     #[test]
     fn a_program_that_ends_lets_its_writer_go() {
-        let terminal = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &["-c", "exit 0"]).unwrap();
+        #[cfg(not(windows))]
+        let (program, script) = ("/bin/sh", "exit 0");
+        #[cfg(windows)]
+        let (program, script) = ("python3", "raise SystemExit(0)");
+        let terminal = Terminal::open(&std::env::temp_dir(), Path::new(program), &["-c", script]).unwrap();
         crate::load_waits::wait_for("the program to end", || terminal.eof.load(Ordering::Acquire));
         assert_eq!(terminal.writer.input(b"x").unwrap_err(), "The terminal is closed. Those keys were not sent.");
     }
@@ -511,25 +514,47 @@ mod tests {
     #[test]
     fn drop_kills_and_reaps_pty_shell() {
         let dir = std::env::temp_dir();
-        let marker = dir.join(format!("pty-drop-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let marker = dir.join(format!("pty-drop-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_file(&marker);
-        let script = format!("echo $$ > {}; exec sleep 120", marker.display());
         let start = std::time::Instant::now();
-        let terminal = Terminal::open(&dir, Path::new("/bin/sh"), &["-c", &script]).unwrap();
+        #[cfg(not(windows))]
+        let terminal = Terminal::open(&dir, Path::new("/bin/sh"), &["-c", "echo $$ > \"$1\"; exec sleep 120", "marker", marker.to_str().unwrap()]).unwrap();
+        #[cfg(windows)]
+        let terminal = Terminal::open(&dir, Path::new("python3"), &["-c", "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(120)", marker.to_str().unwrap()]).unwrap();
         // The shell writes its pid once it is scheduled: two seconds was not always enough on a loaded machine.
         let mut pid = 0;
         crate::load_waits::wait_for("the pty shell to publish its pid", || {
             pid = std::fs::read_to_string(&marker).ok().and_then(|body| body.trim().parse().ok()).unwrap_or(0);
             pid != 0
         });
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            #[link(name="kernel32")]
+            unsafe extern "system" { fn OpenProcess(access: u32, inherit: i32, pid: u32) -> std::os::windows::io::RawHandle; }
+            assert_eq!(terminal.child.process_id(), Some(pid));
+            let handle = unsafe { OpenProcess(0x0010_0000, 0, pid) }; // SYNCHRONIZE
+            assert!(!handle.is_null(), "hold the actual PTY child before dropping it");
+            unsafe { OwnedHandle::from_raw_handle(handle) }
+        };
         // Drop kills the shell and waits for it, so it is gone the moment drop returns: no wait here.
         drop(terminal);
         crate::load_waits::note_time("drop_kills_and_reaps_pty_shell", start.elapsed());
+        #[cfg(not(windows))]
         let listed = std::process::Command::new("/bin/ps")
             .args(["-p", &pid.to_string(), "-o", "pid="])
             .output()
             .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
             .unwrap_or(true);
+        #[cfg(windows)]
+        let listed = {
+            use std::os::windows::io::AsRawHandle;
+            #[link(name="kernel32")]
+            unsafe extern "system" { fn WaitForSingleObject(handle: std::os::windows::io::RawHandle, timeout: u32) -> u32; }
+            // A retained handle cannot refer to a later process with the same PID.
+            unsafe { WaitForSingleObject(held.as_raw_handle(), 0) != 0 }
+        };
         let _ = std::fs::remove_file(&marker);
         assert!(!listed, "pty shell {pid} still listed after drop");
     }
