@@ -213,26 +213,26 @@ fn this_mac() -> OpenCodeFirstStart {
 fn run_bounded(command: SetupCommand) -> Option<SetupResult> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(&command.executable_path)
-        .args(&command.args)
-        .envs(&command.env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let (mut out, mut err) = (child.stdout.take()?, child.stderr.take()?);
+    let mut line = Command::new(&command.executable_path);
+    // Nothing reads what it complains of, and a pipe nobody reads can fill and hold it up.
+    line.args(&command.args).envs(&command.env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        line.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = line.spawn().ok()?;
+    let mut out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (mut o, mut e) = (String::new(), String::new());
-        let _ = out.read_to_string(&mut o);
-        let _ = err.read_to_string(&mut e);
-        let _ = tx.send((o, e));
+        let mut said = String::new();
+        let _ = out.read_to_string(&mut said);
+        let _ = tx.send(said);
     });
     match rx.recv_timeout(command.timeout) {
-        Ok((stdout, stderr)) => {
+        Ok(stdout) => {
             let exit_code = child.wait().ok().and_then(|s| s.code());
-            Some(SetupResult { exit_code, timed_out: false, stdout, stderr })
+            Some(SetupResult { exit_code, timed_out: false, stdout, stderr: String::new() })
         }
         Err(_) => {
             let _ = child.kill();

@@ -259,3 +259,17 @@ fn after_discovery_runs_the_set_up_in_the_background() {
 fn launch_some() -> Option<SetupLaunch> {
     Some(launch())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_set_up_that_complains_at_length_is_not_held_up() {
+    let ran = run_bounded(SetupCommand {
+        purpose: "readiness",
+        executable_path: "/bin/sh".into(),
+        args: vec!["-c".into(), "head -c 200000 /dev/zero >&2; echo ok".into()],
+        timeout: Duration::from_secs(20),
+        env: BTreeMap::new(),
+    })
+    .unwrap();
+    assert_eq!((ran.exit_code, ran.timed_out, ran.stdout.trim()), (Some(0), false, "ok"));
+}
