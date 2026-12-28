@@ -172,6 +172,20 @@ fn updates_disclosure_stays_muted_and_the_version_link_changes_ink_on_hover() {
 }
 
 #[test]
+fn whats_new_opens_from_a_search_too() {
+    let mut s = general();
+    s.settings_panel.page = Some(SettingsPageId::App);
+    s.settings_panel.search.replace_text("updates");
+    let mut rt = drawn(s);
+    assert_eq!(shown_page(&rt.state), Some(SettingsPageId::App));
+    let (x, y) = rt.find("settings-update-whats-new").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    assert_eq!(shown_page(&rt.state), Some(SettingsPageId::WhatsNew));
+}
+
+#[test]
 fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
     let css = include_str!("../../../desktop/src/renderer/src/shell.css");
     let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line {";
