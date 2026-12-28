@@ -59,9 +59,9 @@ pub(super) struct ChatAppsState {
     opened_for_test: Vec<String>,
     pub busy: bool,
     // TelegramSettings.tsx:20 and useChatApp: each row owns its in-flight change.
-    telegram_job: Option<(u64, Latest<Option<ChatAppSettings>>)>,
+    changing: HashMap<ChatAppId, (u64, Latest<Option<ChatAppSettings>>)>,
     #[cfg(test)]
-    telegram_work_for_test: Option<std::sync::Arc<dyn Fn(Change) -> Option<ChatAppSettings> + Send + Sync>>,
+    work_for_test: Option<(ChatAppId, std::sync::Arc<dyn Fn(Change) -> Option<ChatAppSettings> + Send + Sync>)>,
     pub managed: bool,
     failures: HashMap<ChatAppId, &'static str>,
     #[cfg(test)]
@@ -185,7 +185,7 @@ fn finish_read_test(s:&mut State){
 }
 
 fn busy_for(s: &State, app: ChatAppId) -> bool {
-    s.chat_apps.busy || (app == ChatAppId::Telegram && s.chat_apps.telegram_job.is_some())
+    s.chat_apps.busy || s.chat_apps.changing.contains_key(&app)
 }
 
 fn editable(s: &State, app: ChatAppId) -> bool {
@@ -206,33 +206,33 @@ fn has_input(s: &State, app: ChatAppId) -> bool {
     }
 }
 
-/// Call the host only after the current control context was checked. Leave the displayed app alone on failure.
+/// Call the host only after the current control context was checked, and never on the window's own thread: it asks
+/// the app's servers. Leave the displayed app alone on failure.
 fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
     if !editable(s, app) {
         return;
     }
     s.chat_apps.read_revision=s.chat_apps.read_revision.wrapping_add(1);
     s.chat_apps.failures.remove(&app);
-    if app == ChatAppId::Telegram {
-        #[cfg(test)]
-        if let Some(work) = s.chat_apps.telegram_work_for_test.clone() {
-            start_telegram_change(s, move || work(change));
-            return;
-        }
-        #[cfg(not(test))]
-        {
-            let current = s.chat_apps.settings_for(app).clone();
-            let input = if change == Change::Connect {
-                let mut edit = std::mem::take(&mut s.chat_apps.telegram_token);
-                Some(TokenInput::Single(std::mem::take(&mut edit.text)))
-            } else {
-                None
-            };
-            start_telegram_change(s, move || run_telegram_change(change, current, input));
-            return;
-        }
+    #[cfg(not(test))]
+    {
+        let current = s.chat_apps.settings_for(app).clone();
+        let input = if change == Change::Connect { Some(take_input(s, app)) } else { None };
+        start_change(s, app, move || run_change(app, change, current, input));
     }
     #[cfg(test)]
+    change_settings_test(s, app, change);
+}
+
+/// A test's own answer: held on a worker as the real one is, or at once.
+#[cfg(test)]
+fn change_settings_test(s: &mut State, app: ChatAppId, change: Change) {
+    if let Some((held, work)) = s.chat_apps.work_for_test.clone()
+        && held == app
+    {
+        start_change(s, app, move || work(change));
+        return;
+    }
     let answer = if let Some(fake) = s.chat_apps.change_for_test {
         fake(change, app)
     } else if change == Change::Remove {
@@ -240,8 +240,6 @@ fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
     } else {
         execute_change(s, app, change)
     };
-    #[cfg(not(test))]
-    let answer = execute_change(s, app, change);
     if let Some(next) = answer {
         s.chat_apps.set_settings(app, next);
     } else {
@@ -251,17 +249,16 @@ fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
     }
 }
 
-fn start_telegram_change(s: &mut State, work: impl FnOnce() -> Option<ChatAppSettings> + Send + 'static) {
+fn start_change(s: &mut State, app: ChatAppId, work: impl FnOnce() -> Option<ChatAppSettings> + Send + 'static) {
     // This already has the live window's waker (main.rs window setup). Pending remains set until
     // poll takes the result, so two presses from the same painted frame cannot dispatch twice.
     let job = s.settings_panel.agents_job.sibling();
     job.request((), move |()| work());
-    s.chat_apps.telegram_job = Some((s.chat_apps.press_generation, job));
+    s.chat_apps.changing.insert(app, (s.chat_apps.press_generation, job));
 }
 
 #[cfg(not(test))]
-fn run_telegram_change(change: Change, drawn: ChatAppSettings, input: Option<TokenInput>) -> Option<ChatAppSettings> {
-    let app = ChatAppId::Telegram;
+fn run_change(app: ChatAppId, change: Change, drawn: ChatAppSettings, input: Option<TokenInput>) -> Option<ChatAppSettings> {
     if chat_host::managed_refusal().is_some() { return None; }
     // The owner may have heard a pairing or changed policy after the press, while queued.
     let current = chat_host::request(app, ChatChange::Read).ok()?;
@@ -279,26 +276,49 @@ fn run_telegram_change(change: Change, drawn: ChatAppSettings, input: Option<Tok
     }).ok()
 }
 
-fn finish_telegram_change(s: &mut State) -> bool {
-    let Some((generation, job)) = &s.chat_apps.telegram_job else { return false };
-    if job.is_pending() {
-        return false;
+fn finish_changes(s: &mut State) -> bool {
+    let mut finished = false;
+    for app in APPS {
+        if s.chat_apps.changing.get(&app).is_none_or(|(_, job)| job.is_pending()) {
+            continue;
+        }
+        let Some((generation, job)) = s.chat_apps.changing.remove(&app) else { continue };
+        finished = true;
+        let outcome = job.take();
+        if generation != s.chat_apps.press_generation || s.chat_apps.managed {
+            // Left and opened again meanwhile: what the row was read as may be from before this change.
+            if crate::settings_panel::app_section_mounted(s) { reload(s); }
+            continue;
+        }
+        if let Some(next) = outcome.flatten() {
+            s.chat_apps.set_settings(app, next);
+        } else {
+            s.chat_apps.failures.insert(app, CHANGE_FAILED);
+            reload(s);
+        }
     }
-    let outcome = job.take();
-    let generation = *generation;
-    s.chat_apps.telegram_job = None;
-    if generation != s.chat_apps.press_generation || s.chat_apps.managed {
-        return true;
-    }
-    if let Some(next) = outcome.flatten() {
-        s.chat_apps.set_settings(ChatAppId::Telegram, next);
-    } else {
-        s.chat_apps.failures.insert(ChatAppId::Telegram, CHANGE_FAILED);
-        reload(s);
-    }
-    true
+    finished
 }
 
+/// What was typed for `app`, taken out of its fields: Electron clears the password inputs after submission even when
+/// the host refuses.
+fn take_input(s: &mut State, app: ChatAppId) -> TokenInput {
+    let take = |value: &mut TextEdit| {
+        let mut submitted = std::mem::take(value);
+        std::mem::take(&mut submitted.text)
+    };
+    let a = &mut s.chat_apps;
+    match app {
+        ChatAppId::Discord => TokenInput::Single(take(&mut a.discord_token)),
+        ChatAppId::Slack => TokenInput::Slack(SlackTokens {
+            bot: take(&mut a.slack_bot_token),
+            app: take(&mut a.slack_app_token),
+        }),
+        ChatAppId::Telegram => TokenInput::Single(take(&mut a.telegram_token)),
+    }
+}
+
+#[cfg(test)]
 fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatAppSettings> {
     // The native host remains the authority if policy changed after the Settings snapshot was read.
     let allowed = chat_host::managed_refusal().is_none();
@@ -306,24 +326,12 @@ fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatA
 }
 
 /// `execute_change` once the host has answered whether a change is allowed now.
+#[cfg(test)]
 fn execute_change_with(s: &mut State, app: ChatAppId, change: Change, allowed: bool) -> Option<ChatAppSettings> {
     let allowed = || allowed;
     let request = match change {
         Change::Connect => {
-            let take = |value: &mut TextEdit| {
-                let mut submitted = std::mem::take(value);
-                std::mem::take(&mut submitted.text)
-            };
-            let a = &mut s.chat_apps;
-            let input = match app {
-                ChatAppId::Discord => TokenInput::Single(take(&mut a.discord_token)),
-                ChatAppId::Slack => TokenInput::Slack(SlackTokens {
-                    bot: take(&mut a.slack_bot_token),
-                    app: take(&mut a.slack_app_token),
-                }),
-                ChatAppId::Telegram => TokenInput::Single(take(&mut a.telegram_token)),
-            };
-            // Electron clears the password inputs after submission even when the host refuses.
+            let input = take_input(s, app);
             return if allowed() { chat_host::request(app, ChatChange::Token(input)).ok() } else { None };
         }
         Change::Pair if allowed() => ChatChange::Pair,
@@ -499,7 +507,7 @@ const COPIED_FOR: std::time::Duration = crate::look::motion::CHAT_PAIR_COPY_RECE
 /// reports a change, asks once per mount for a pairing link when a bot with no chat has none, and asks for a fresh
 /// one when it runs out, no sooner than a second from now.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let completed = finish_telegram_change(s) | finish_read(s);
+    let completed = finish_changes(s) | finish_read(s);
     if !crate::settings_panel::app_section_mounted(s) {
         return completed;
     }
