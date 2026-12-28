@@ -1007,20 +1007,7 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
         ));
     }
     #[cfg(windows)]
-    {
-        // Old native single-turn copies are stored under the exact
-        // canonical folder hash but did not carry these two fields.
-        // Typed/read roads remain strict; an explicit legacy direct
-        // Undo still checks every path and both record digests.
-        if !typed && value.get("workspace").is_none() && value.get("shared").is_none(){
-            let mut legacy=value.clone();
-            legacy["workspace"]=json!(workspace);
-            legacy["shared"]=json!(false);
-            validate_undo_record(&legacy,workspace)?;
-        }else{
-            validate_undo_record(&value,workspace)?;
-        }
-    }
+    validate_undo_record(&value,workspace)?;
     let before: Files = serde_json::from_value(value["before"].clone())?;
     let after: Files = serde_json::from_value(value["after"].clone())?;
     // Claim before any filesystem mutation. A legacy claim cannot be
@@ -1352,7 +1339,7 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
         let result=authority.restore(&step.path,step.expected.as_ref(),step.target.as_deref(),None,|identity|{
             journal.begin(&step.path,identity,step.expected.as_deref().ok_or_else(||io::Error::other(retention::CLAIMED))?,
                 step.target_hash.as_deref().ok_or_else(||io::Error::other(retention::CLAIMED))?)
-        }).and_then(|()|journal.clear_pending(&step.path));
+        }).and_then(|()|journal.clear_pending(&step.path).map_err(|_|io::Error::other(crate::store_windows::WorkspaceUndoUncertain)));
         #[cfg(not(windows))]
         let result=restore(workspace, &step.path, step.expected.as_ref(), step.target.as_deref());
         if let Err(error)=result {
@@ -1387,6 +1374,8 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
                 })
             });
             if restored&&original{for id in &claims{let _=retention::release_claim(store,&dir,id);}}
+            #[cfg(windows)]
+            if !restored || !original{return Err(io::Error::other(retention::CLAIMED));}
             let others: Vec<&String> = plan.files.iter().filter(|p| **p != step.path).collect();
             return Ok(json!({"putBack": [], "leftAlone": [{"path": step.path, "why": format!("it could not be written ({error})")}], "heldBack": others}));
         }
@@ -1405,7 +1394,7 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
         }
     }
     #[cfg(windows)]
-    if receipts_saved{journal.remove_completed(&[]);}
+    if receipts_saved{journal.remove_completed(&[]);}else{return Err(io::Error::other(retention::CLAIMED));}
     Ok(json!({"putBack": plan.files, "leftAlone": [], "heldBack": []}))
 }
 
