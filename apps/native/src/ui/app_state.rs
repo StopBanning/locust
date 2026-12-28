@@ -417,6 +417,7 @@ pub(super) struct State {
     pub(super) skills_job: Latest<crate::skills_from_github::Answer>,
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
+    pub(super) review_pair_receipt: Option<crate::review_action::PairReceipt>,
     #[cfg(test)]
     pub(super) review_send_hook: Option<crate::review_action::SendHook>,
     pub(super) review_settling: Option<crate::review_changes::Settlement>,
@@ -1021,6 +1022,7 @@ impl Default for State {
             skills_job: Latest::default(),
             claude_app_job: Latest::default(),
             review_job: Latest::default(),
+            review_pair_receipt: None,
             #[cfg(test)]
             review_send_hook: None,
             review_settling: None,

@@ -241,6 +241,33 @@ fn choosing_the_pair_from_the_submenu_starts_two_reviews_on_two_agents_and_selec
 }
 
 #[test]
+fn job254_a_refused_first_review_never_takes_the_second_reviewers_receipt() {
+    let sent=Arc::new(Mutex::new(Vec::new()));
+    let sink=sent.clone();
+    let hook=Captured { sent, hook: Arc::new(Mutex::new(Box::new(move |job: native::Send, origin: native::Origin| {
+        sink.lock().unwrap().push(RecordedSend {
+            teammate_id:job.teammate.id.clone(),conversation:job.conversation.clone(),prompt:job.prompt,
+            model:job.model,mode:origin.mode,runtime:origin.runtime,
+        });
+        if job.teammate.id=="booty" { Err("First reviewer could not start".into()) }
+        else { Ok(engine::Started{conversation_id:"second_review".into(),mode:"ask".into(),turn:None}) }
+    }))) };
+    let mut rt=review_window(
+        vec![teammate("booty","Booty","claude",None,"ask"),teammate("vale","Vale","opencode",None,"ask")],
+        vec![ledger::Item::User("Review this.".into()),ledger::Item::Assistant{item_id:"a1".into(),text:"Answer.".into(),r#final:true}],
+        vec![ledger::Metadata{mission_id:"m1".into(),prompt:"Review this.".into(),runtime:"codex".into(),..Default::default()}],&hook);
+    press(&mut rt,"thread-header-more");
+    press(&mut rt,"row-menu-item-ask-for-a-review");
+    press(&mut rt,"row-menu-sub-item-booty-claude-code-and-vale-opencode");
+    wait_for_sends(&mut rt,&hook.sent,2);
+    assert_eq!(rt.state.flight.as_ref().unwrap().teammate_id,"booty");
+    let result=rt.state.sending.take().unwrap();
+    assert_eq!(result.unwrap_err(),"First reviewer could not start");
+    assert!(crate::review_action::poll_pair(&mut rt.state));
+    let second=rt.state.send_admitted_rows.iter().find(|r|r.conversation=="second_review").expect("the second review has its own row");
+    assert_eq!(second.flight.teammate_id,"vale");
+}
+#[test]
 fn host_started_turn_uses_root_ask_as_request_and_answer_only_turn_carries_earlier_edits() {
     // case: carries earlier work into a turn that only answered -- where it matters most
     let _hook = capture_sends();

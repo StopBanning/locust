@@ -4028,6 +4028,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         detach(s);
     }
     changed |= send_away::poll(s);
+    changed |= review_action::poll_pair(s);
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
         // A follow-up has no mark for the sidebar; its record still carries the press's own id.
