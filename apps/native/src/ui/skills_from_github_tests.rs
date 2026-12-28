@@ -501,3 +501,25 @@ fn job248_skill_pasted_repository_individual_choices_and_look_again_reach_fresh_
     assert!(words(&after).contains("inspect")&&words(&after).contains("review"));
 }
 fn rt_settle_skill_choices(rt:&mut Runtime<State>){ for _ in 0..10 {rt.frame(0.05);} }
+
+#[test]
+fn job253_a_damaged_kept_skill_sha_does_not_take_down_settings() {
+    let (_dir, mut s) = with_store();
+    let library = s.data.as_ref().unwrap().root().join("skill-library");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("library.json"), json!({
+        "version": 1, "sources": [{
+            "source": "madeup/sample", "ref": "main", "sha": "abcdef🦀",
+            "keptAt": "2026-11-01T10:00:00Z", "skills": []
+        }]
+    }).to_string()).unwrap();
+    // Open the real Settings page, take its ordinary stored-list worker
+    // receipt, and draw. A valid JSON but malformed SHA must not panic.
+    crate::settings_panel::open(&mut s);
+    s.settings_panel.page = Some(SettingsPageId::Teammates);
+    wait_for_skill_list_test(&mut s);
+    let mut rt = Box::new(page(s));
+    rt.frame(0.0);
+    assert!(words(&rt).contains("Skills from GitHub"));
+    assert!(rt.find("settings-nav-app").is_some(), "Settings stays usable with damaged library metadata");
+}
