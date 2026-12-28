@@ -453,6 +453,22 @@ fn pull_request_cache_does_not_drop_unexpired_folder_early() {
     assert_eq!(hot_views(), 1, "unexpired folder entry must not be evicted before one minute");
 }
 
+#[test]
+fn a_file_shown_as_changed_and_deleted_since_is_not_committed_as_deleted() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    let (c, _) = commits();
+    let FolderChanges::Changes { files: shown, .. } = c.changes(&folder.0) else { panic!("nothing to commit") };
+    fs::remove_file(folder.0.join("cart.py")).expect("delete");
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    let CommitResult::Refused(why) = c.commit_shown(&folder.0, "Fix the cart total", Then::Commit, &shown, None) else { panic!("it was made") };
+    assert!(why.starts_with("The folder changed since this was opened"), "{why}");
+    assert_eq!(sh(&["rev-parse", "HEAD"], &folder.0), before);
+    // The list read again is the one that is taken.
+    let FolderChanges::Changes { files: shown, .. } = c.changes(&folder.0) else { panic!("nothing to commit") };
+    assert!(matches!(c.commit_shown(&folder.0, "Drop the cart", Then::Commit, &shown, None), CommitResult::Done { .. }));
+}
+
 #[cfg(unix)]
 fn hook(folder: &Path, name: &str, body: &str) {
     use std::os::unix::fs::PermissionsExt;

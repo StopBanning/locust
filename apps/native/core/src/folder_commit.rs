@@ -552,6 +552,16 @@ fn is_top(folder: &Path) -> bool {
     }
 }
 
+/// The same names under the same letters: a file shown as changed and deleted since is not the one that was seen.
+fn same_letters(left: &[ChangedFile], right: &[ChangedFile]) -> bool {
+    let by_path = |files: &[ChangedFile]| {
+        let mut files = files.to_vec();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    };
+    by_path(left) == by_path(right)
+}
+
 fn same_files(left: &[String], right: &[String]) -> bool {
     let mut a = left.to_vec();
     let mut b = right.to_vec();
@@ -735,16 +745,24 @@ impl FolderCommits {
     /// Commit what was shown, then push or open a pull request if asked (`commit`). `shown` binds the commit to the
     /// list the person saw: a file that changed or appeared since is not taken unseen.
     pub fn commit(&self, folder: &Path, message: &str, then: Then, shown: Option<&[String]>, fixes: Option<u32>) -> CommitResult {
+        self.commit_seen(folder, message, then, fixes, |now| {
+            shown.is_none_or(|shown| same_files(shown, &now.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
+        })
+    }
+
+    /// `commit`, bound to each file's letter too, for a list that showed them (the commit panel).
+    pub fn commit_shown(&self, folder: &Path, message: &str, then: Then, shown: &[ChangedFile], fixes: Option<u32>) -> CommitResult {
+        self.commit_seen(folder, message, then, fixes, |now| same_letters(shown, now))
+    }
+
+    fn commit_seen(&self, folder: &Path, message: &str, then: Then, fixes: Option<u32>, seen: impl Fn(&[ChangedFile]) -> bool) -> CommitResult {
         let mut stage_paths=Vec::new();
         let (branch_now, files_now, remote) = match self.changes_for_commit(folder,&mut stage_paths) {
             FolderChanges::Changes { branch, files, remote } => (branch, files, remote),
             FolderChanges::None(_) => return CommitResult::Refused("There is nothing to commit in this folder now.".into()),
             FolderChanges::Blocked { why, .. } => return CommitResult::Refused(blocked_sentence(why).into()),
         };
-        let paths: Vec<String> = files_now.iter().map(|f| f.path.clone()).collect();
-        if let Some(shown) = shown
-            && !same_files(shown, &paths)
-        {
+        if !seen(&files_now) {
             return CommitResult::Refused(
                 "The folder changed since this was opened, so nothing was committed. Look at the list again, then commit.".into(),
             );
