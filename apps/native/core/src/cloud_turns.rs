@@ -1790,7 +1790,22 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             latest.state = if files.is_empty() { CloudTurnState::None } else { CloudTurnState::There };
             latest.files = Some(files);
             latest.at = (self.now)();
+            // As `settled` does: the newest turn's change is the copy's whole change, so the earlier card stops
+            // offering it.
+            let mut carried_ids = Vec::new();
+            for other in current.turns.values_mut() {
+                if other.task_id == turn.task_id
+                    && other.mission_id != turn.mission_id
+                    && other.state == CloudTurnState::There
+                {
+                    other.state = CloudTurnState::Carried;
+                    carried_ids.push(other.mission_id.clone());
+                }
+            }
             if self.write_store(&current, true).is_ok() {
+                for other_id in &carried_ids {
+                    self.tell(&current, other_id);
+                }
                 self.tell(&current, &turn.mission_id);
             }
         }
@@ -1868,8 +1883,12 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             Ok(c) => c,
             Err(message) => return CloudTurnAction::Err { message },
         };
-        if let Err(message) = apply_here(Path::new(&task.folder), &found.patch, self.git_run) {
-            return CloudTurnAction::Err { message };
+        if turn.applied_at.is_none() {
+            if let Err(message) = apply_here(Path::new(&task.folder), &found.patch, self.git_run) {
+                return CloudTurnAction::Err { message };
+            }
+            // It is in the folder now: when the last step fails, the next press must not bring it in twice.
+            self.note_turn(mission_id, |_, stored| stored.applied_at = Some((self.now)()));
         }
         let new_base = match self.on_computer(&task.codespace, || {
             self.computers.settle(&task.codespace, &task.task_id, SettleTarget::Here)
@@ -1975,64 +1994,26 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let rest_body = lines.collect::<Vec<_>>().join("\n");
         let body = rest_body.trim();
 
-        let open = match &task.pull_request {
-            Some(pr) => match self.computers.pull_request_open(&task.repo, pr.number) {
-                Ok(true) => Some(pr.clone()),
-                Ok(false) => None,
+        // Pushed and opened by an earlier press whose last step failed: only that step is left.
+        let sent = turn.pull_request.as_ref().and_then(|sent| {
+            task.pull_request.as_ref().filter(|pr| pr.number == sent.number).cloned()
+        });
+        let (request, added) = match sent {
+            Some(pr) => (pr, false),
+            None => match self.send_pull_request(&task, subject, body, text) {
+                Ok(done) => done,
                 Err(message) => return CloudPullRequestAction::Err { message },
             },
-            None => None,
         };
-        let from = task
-            .branch
-            .as_deref()
-            .filter(|b| safe_branch_name(b))
-            .map(str::to_string);
-        let target = match &open {
-            None => PullRequestTarget::New {
-                from,
-                wanted: branch_from_subject(subject),
-            },
-            Some(pr) => PullRequestTarget::Add {
-                branch: pr.branch.clone(),
-            },
-        };
-        let pushed = match self.on_computer(&task.codespace, || self.computers.push_change(
-            &task.codespace,
-            &task.repo,
-            &task.task_id,
-            &task.base,
-            &target,
-            text,
-        )) {
-            Ok(p) => p,
-            Err(message) => return CloudPullRequestAction::Err { message },
-        };
-
-        let request = match open {
-            Some(ref pr) => pr.clone(),
-            None => {
-                let pr_body = if body.is_empty() { subject } else { body };
-                match self.computers.open_pull_request(
-                    &task.repo,
-                    &pushed.branch,
-                    &pushed.into,
-                    subject,
-                    pr_body,
-                ) {
-                    Ok(opened) => StoredPr {
-                        number: opened.number,
-                        url: opened.url,
-                        branch: pushed.branch,
-                        into: pushed.into,
-                    },
-                    Err(message) => {
-                        let _ = self.computers.drop_branch(&task.repo, &pushed.branch);
-                        return CloudPullRequestAction::Err { message };
-                    }
-                }
-            }
-        };
+        // GitHub has it now: when the last step fails, the next press must not open a second one.
+        self.note_turn(mission_id, |stored_task, stored| {
+            stored_task.pull_request = Some(request.clone());
+            stored.pull_request = Some(CloudPullRequest {
+                number: request.number,
+                url: request.url.clone(),
+                into: Some(request.into.clone()),
+            });
+        });
 
         let new_base = match self.on_computer(&task.codespace, || {
             self.computers.settle(&task.codespace, &task.task_id, SettleTarget::PullRequest)
@@ -2067,9 +2048,77 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }
         self.tell(&current, mission_id);
         let shown = public_turn(&current, &current.turns[mission_id]).expect("turn exists");
-        CloudPullRequestAction::Ok {
-            turn: shown,
-            added: open.is_some(),
+        CloudPullRequestAction::Ok { turn: shown, added }
+    }
+
+    /// Writes down what a press has already done, before its last step is tried.
+    fn note_turn(&self, mission_id: &str, note: impl FnOnce(&mut StoredTask, &mut StoredTurn)) {
+        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut current) = read_for_admission(&self.file) else { return };
+        let Some(turn) = current.turns.get_mut(mission_id) else { return };
+        let Some(task) = current.tasks.get_mut(&turn.task_id) else { return };
+        note(task, turn);
+        let _ = self.write_store(&current, true);
+    }
+
+    /// Pushes the change and opens its pull request, or adds it to the conversation's open one (then `true`).
+    fn send_pull_request(
+        &self,
+        task: &StoredTask,
+        subject: &str,
+        body: &str,
+        text: &str,
+    ) -> Result<(StoredPr, bool), String> {
+        let open = match &task.pull_request {
+            Some(pr) => self.computers.pull_request_open(&task.repo, pr.number)?.then(|| pr.clone()),
+            None => None,
+        };
+        let from = task
+            .branch
+            .as_deref()
+            .filter(|b| safe_branch_name(b))
+            .map(str::to_string);
+        let target = match &open {
+            None => PullRequestTarget::New {
+                from,
+                wanted: branch_from_subject(subject),
+            },
+            Some(pr) => PullRequestTarget::Add {
+                branch: pr.branch.clone(),
+            },
+        };
+        let pushed = self.on_computer(&task.codespace, || self.computers.push_change(
+            &task.codespace,
+            &task.repo,
+            &task.task_id,
+            &task.base,
+            &target,
+            text,
+        ))?;
+
+        match open {
+            Some(pr) => Ok((pr, true)),
+            None => {
+                let pr_body = if body.is_empty() { subject } else { body };
+                match self.computers.open_pull_request(
+                    &task.repo,
+                    &pushed.branch,
+                    &pushed.into,
+                    subject,
+                    pr_body,
+                ) {
+                    Ok(opened) => Ok((StoredPr {
+                        number: opened.number,
+                        url: opened.url,
+                        branch: pushed.branch,
+                        into: pushed.into,
+                    }, false)),
+                    Err(message) => {
+                        let _ = self.computers.drop_branch(&task.repo, &pushed.branch);
+                        Err(message)
+                    }
+                }
+            }
         }
     }
 
