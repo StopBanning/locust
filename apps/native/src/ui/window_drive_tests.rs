@@ -36,7 +36,8 @@ fn window() -> (Dirs, Store, Runtime<State>) {
     window_in("ask")
 }
 
-fn window_in(mode: &str) -> (Dirs, Store, Runtime<State>) {
+#[inline(never)]
+fn window_state(mode: &str) -> (Dirs, Store, State) {
     let root = std::env::temp_dir().join(format!(
         "locust-drive-{}-{}",
         std::process::id(),
@@ -53,9 +54,23 @@ fn window_in(mode: &str) -> (Dirs, Store, Runtime<State>) {
     s.engine = Some(Kind::Native);
     s.data = Some(store.clone());
     apply_team(&mut s, vec![teammate(&root, mode)]);
+    (Dirs(root), store, s)
+}
+
+fn window_in(mode: &str) -> (Dirs, Store, Runtime<State>) {
+    let (dirs, store, s) = window_state(mode);
     let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    (Dirs(root), store, rt)
+    (dirs, store, rt)
+}
+
+#[inline(never)]
+fn boxed_version_window() -> (Dirs, Store, Box<Runtime<State>>) {
+    let (dirs, store, mut s) = window_state("ask");
+    s.browser.initialized = true;
+    let mut rt = Box::new(Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0)));
+    rt.frame(0.0);
+    (dirs, store, rt)
 }
 
 /// This headless fixture has no browser surface. Leave its process-wide browser bridge uninstalled.
@@ -5801,15 +5816,21 @@ fn two_turns() -> (Dirs, Store, Runtime<State>, native::hooks::Guard, String, St
 }
 
 fn two_turns_in((dirs, store, mut rt): (Dirs, Store, Runtime<State>)) -> (Dirs, Store, Runtime<State>, native::hooks::Guard, String, String) {
+    let (guard, first, second) = play_two_turns(&store, &mut rt);
+    (dirs, store, rt, guard, first, second)
+}
+
+#[inline(never)]
+fn play_two_turns(store: &Store, rt: &mut Runtime<State>) -> (native::hooks::Guard, String, String) {
     let guard = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
-    type_and_send(&mut rt, "Synthetic prompt");
-    pump(&mut rt, "the first answer", answered);
-    let guard = scenario(&store, guard, "resume");
-    type_and_send(&mut rt, "Synthetic follow-up");
-    pump(&mut rt, "the second turn", |s| s.flight.is_none() && s.ledger.as_ref().is_some_and(|p| !p.loading && !p.snapshot.running && p.snapshot.turn_metas.len() == 2));
-    settle(&mut rt);
+    type_and_send(rt, "Synthetic prompt");
+    pump(rt, "the first answer", answered);
+    let guard = scenario(store, guard, "resume");
+    type_and_send(rt, "Synthetic follow-up");
+    pump(rt, "the second turn", |s| s.flight.is_none() && s.ledger.as_ref().is_some_and(|p| !p.loading && !p.snapshot.running && p.snapshot.turn_metas.len() == 2));
+    settle(rt);
     let ids: Vec<String> = rt.state.ledger.as_ref().unwrap().snapshot.turn_metas.iter().map(|m| m.mission_id.clone()).collect();
-    (dirs, store, rt, guard, ids[0].clone(), ids[1].clone())
+    (guard, ids[0].clone(), ids[1].clone())
 }
 
 fn edit_buttons(rt: &Runtime<State>, turns: &[&str]) -> usize {
@@ -5868,7 +5889,8 @@ fn editing_puts_the_words_in_the_box_under_a_line_that_says_what_sending_does_an
 
 #[test]
 fn sending_an_edit_starts_again_from_the_turn_before_says_so_above_it_and_both_versions_stay_reachable() {
-    let (_dirs, store, mut rt, g, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    let (_dirs, store, mut rt) = boxed_version_window();
+    let (g, first, second) = play_two_turns(&store, &mut rt);
     click(&mut rt, &format!("edit-message-{second}"));
     pump(&mut rt, "the records read", |s| !s.edit.offer_job.is_pending());
     let _g = scenario(&store, g, "rewind");
