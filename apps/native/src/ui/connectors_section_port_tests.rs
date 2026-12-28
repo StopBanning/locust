@@ -160,7 +160,7 @@ fn complete(rt: &mut Runtime<State>, wake: &mpsc::Receiver<()>) {
 }
 
 #[test]
-fn check_again_keeps_the_recent_reading_and_asks_again_when_it_is_old() {
+fn automatic_health_reads_keep_the_recent_reading_and_ask_again_when_it_is_old() {
     let mut rt = draw(None);
     let count = Arc::new(AtomicUsize::new(0));
     let clock = Arc::new(AtomicI64::new(NOW));
@@ -181,12 +181,14 @@ fn check_again_keeps_the_recent_reading_and_asks_again_when_it_is_old() {
     assert!(words(&rt).contains(&"Checking…".into()));
     complete(&mut rt, &wake);
     assert!(rt.find("connector-before").is_some());
-    press(&mut rt, "connectors-check-again");
+    rt.update(|s, _| request_health(s, false));
+    rt.frame(0.0);
     complete(&mut rt, &wake);
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert!(rt.find("connector-before").is_some());
     clock.store(NOW + 5 * 60_000, Ordering::SeqCst);
-    press(&mut rt, "connectors-check-again");
+    rt.update(|s, _| request_health(s, false));
+    rt.frame(0.0);
     complete(&mut rt, &wake);
     assert_eq!(count.load(Ordering::SeqCst), 2);
     assert!(rt.find("connector-after").is_some());
