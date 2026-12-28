@@ -160,6 +160,13 @@ fn becomes_a_one_sheet_workbook_with_its_numbers_set_right() {
 }
 
 #[test]
+fn a_long_csv_counts_no_row_for_the_newline_it_ends_with() {
+    let rows = |n: usize| "a,b\n".repeat(n);
+    assert_eq!(read_csv("a.csv", &rows(600), false).sheets[0].more_rows, 100);
+    assert_eq!(read_csv("a.csv", rows(600).trim_end(), false).sheets[0].more_rows, 100);
+}
+
+#[test]
 fn reads_a_tsv_the_same_way() {
     let book = read_csv("a.tsv", "x\ty\n1\t2", true);
     assert_eq!(book.sheets[0].rows[1].iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["1", "2"]);

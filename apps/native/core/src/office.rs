@@ -989,7 +989,9 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Workbook, String> {
 /// break).
 pub fn read_csv(name: &str, text: &str, tsv: bool) -> Workbook {
     let parsed = parse_csv(text, if tsv { '\t' } else { ',' }, MAX_SHEET_ROWS + 1);
-    let more_lines = if parsed.len() > MAX_SHEET_ROWS { text.split('\n').count().saturating_sub(parsed.len()) } else { 0 };
+    // The newline that ends the last line starts no other.
+    let lines = text.strip_suffix('\n').unwrap_or(text).split('\n').count();
+    let more_lines = if parsed.len() > MAX_SHEET_ROWS { lines.saturating_sub(parsed.len()) } else { 0 };
     let known = parsed.len() + more_lines;
     let grid = parsed
         .into_iter()

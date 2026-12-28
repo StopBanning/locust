@@ -260,7 +260,7 @@ pub fn issue_age(created_at: &str, now_ms: i64) -> String {
     if months < 12 {
         return plural(months, "month");
     }
-    plural(days / 365, "year")
+    plural((days / 365).max(1), "year")
 }
 
 /// A picture URL Locust may fetch: GitHub's own attachment hosts, and nothing else.
