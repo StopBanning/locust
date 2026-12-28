@@ -90,6 +90,10 @@ pub fn decode_file_path(raw:&str)->Option<String>{
 /// search caches (`static_regex!`), not handed out as fresh clones with empty ones (optimisation sweep O38); so are
 /// [`local_image_path`]'s, which runs once per link.
 pub fn reply_picture_links(body: &str) -> Vec<ReplyPictureLink> {
+    // A link is `](` in the words, or the two parted by a code span, which is taken out below. Most replies have neither.
+    if !body.contains("](") && !body.contains("]`") {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let fence = crate::static_regex!(r"^[ \t]{0,3}(`{3,}|~{3,})");

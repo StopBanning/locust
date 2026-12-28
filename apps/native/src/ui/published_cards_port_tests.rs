@@ -210,3 +210,18 @@ fn job242_published_card_keeps_its_detection_while_other_replies_fill_the_cache(
     assert_eq!(element(&mounted, "published-title").text.as_deref(), Some("Kept local report"));
     assert_eq!(FINDS.with(|n| n.get()), before_hot);
 }
+
+/// The kept answers hold 256 replies. The ones that name no address take none of those places.
+#[test]
+fn replies_that_name_nothing_do_not_push_out_the_ones_that_do() {
+    const KEPT: &str = "[Quiet report](https://docs.google.com/document/d/quiet_replies_report/edit)";
+    let s = State::default();
+    let p = Palette::new(true);
+    assert!(cards(&s, KEPT, &p).is_some());
+    let before = FINDS.with(|n| n.get());
+    for index in 0..300 {
+        assert!(cards(&s, &format!("Step {index} is done, nothing to open."), &p).is_none());
+    }
+    assert!(cards(&s, KEPT, &p).is_some());
+    assert_eq!(FINDS.with(|n| n.get()), before);
+}

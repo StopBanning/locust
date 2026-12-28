@@ -99,3 +99,13 @@ fn job251_local_file_picture_urls_are_platform_independent_but_never_name_a_shar
         "https://localhost/shot.png","C:/made-up/shot.svg",
     ]{assert_eq!(local_image_path(refused),None,"{refused}");}
 }
+
+/// Most replies are asked nothing (`reply_picture_links` stops at once). One whose link is parted by a code span is still
+/// read, because the span is taken out before the link is looked for.
+#[test]
+fn a_reply_with_no_link_is_not_searched_and_one_parted_by_code_still_is() {
+    let paths = |words: &str| reply_picture_links(words).into_iter().map(|l| l.path).collect::<Vec<_>>();
+    assert_eq!(paths("Plain words [in brackets] (and these), `code`, no link."), [""; 0]);
+    assert_eq!(paths("See [the shot](/tmp/a.png)."), ["/tmp/a.png"]);
+    assert_eq!(paths("See [the shot]`x`(/tmp/a.png)."), ["/tmp/a.png"]);
+}

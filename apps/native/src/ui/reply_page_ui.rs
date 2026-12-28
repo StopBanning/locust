@@ -36,7 +36,8 @@ pub(super) type Stages = std::collections::HashMap<usize, ReplyStage>;
 
 /// The frames of the whole pages in a reply, by their code block's place in it; none where no page can run in a reply.
 pub(super) fn stages(s: &State, prepared: &str, p: &Palette) -> Stages {
-    if !crate::page_card_ui::runs_in_replies(s) { return Default::default(); }
+    // A whole page opens with a tag (`is_whole_page`).
+    if !prepared.contains('<') || !crate::page_card_ui::runs_in_replies(s) { return Default::default(); }
     crate::diagram::framed_code(prepared, |code| is_whole_page(code, None)).into_iter()
         .filter_map(|(index, code)| Some((index, stage(s, code, p)?))).collect()
 }
