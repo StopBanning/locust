@@ -587,3 +587,10 @@ fn job224_a_watch_read_panicking_does_not_leave_its_next_look_reserved() {
     assert!(!watch.watching(&url));
     assert!(!watch.timer_armed());
 }
+
+#[test]
+fn a_link_whose_words_are_written_as_code_shows_its_words() {
+    let pieces = conversation_pieces("See [`parse_all`](https://example.com/docs) and `[not a link](https://example.com)`.");
+    let shown: Vec<_> = pieces.iter().filter_map(|p| match p { ConversationPiece::Link { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert_eq!(shown, vec!["parse_all"]);
+}

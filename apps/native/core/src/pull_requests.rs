@@ -714,7 +714,9 @@ pub fn conversation_pieces_with_ranges(text: &str) -> Vec<(std::ops::Range<usize
 
     for caps in md_link_re.captures_iter(&scan) {
         let Some(full) = caps.get(0) else { continue };
-        let label = caps.get(1).map_or("", |m| m.as_str());
+        // From the words themselves: a label written as code is blanked in `scan`.
+        let label = caps.get(1).and_then(|m| text.get(m.range())).map(|label| label.replace('`', "")).unwrap_or_default();
+        let label = label.as_str();
         let href = caps.get(2).map_or("", |m| m.as_str());
         if !web_href(href) {
             continue;
