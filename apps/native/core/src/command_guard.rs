@@ -1042,9 +1042,14 @@ pub fn other_codex_hooks(codex_home: &std::path::Path, folder: &std::path::Path)
         match std::fs::read_dir(folder) {
             Ok(entries) => entries
                 .flatten()
-                .filter_map(|e| {
-                    let kind = e.file_type().ok()?;
-                    Some((e.file_name().to_string_lossy().into_owned(), kind.is_file(), kind.is_dir()))
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    // What a link leads to, as Codex opens it. One that leads nowhere counts as a file, so a hooks.json
+                    // or a .toml that cannot be read is still found below.
+                    match std::fs::metadata(e.path()) {
+                        Ok(kind) => (name, kind.is_file(), kind.is_dir()),
+                        Err(_) => (name, true, false),
+                    }
                 })
                 .collect(),
             Err(e) => {
@@ -1057,7 +1062,7 @@ pub fn other_codex_hooks(codex_home: &std::path::Path, folder: &std::path::Path)
     };
     let names_hooks = |path: &Path, found: &mut Vec<String>| -> bool {
         match std::fs::read_to_string(path) {
-            Ok(text) => crate::invariants::regex(r#"(?m)^\s*\[\s*"?hooks\b|^\s*"?hooks"?\s*[.=]"#).is_match(&text),
+            Ok(text) => crate::invariants::regex(r#"(?m)^\s*\[{1,2}\s*["']?hooks\b|^\s*["']?hooks["']?\s*[.=]"#).is_match(&text),
             Err(_) => {
                 found.push(format!("{} (could not be read)", path.display()));
                 false
@@ -1078,10 +1083,14 @@ pub fn other_codex_hooks(codex_home: &std::path::Path, folder: &std::path::Path)
         }
     }
     let plugins = codex_home.join("plugins");
-    let bundled = plugins.join("cache").join("openai-bundled");
+    let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let bundled = real(&plugins.join("cache").join("openai-bundled"));
+    // Each folder once, by its real place: links can lead round in a circle.
+    let mut walked = std::collections::HashSet::new();
     let mut stack = vec![(plugins, 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        if depth > 8 || dir == bundled {
+        let place = real(&dir);
+        if depth > 8 || place.starts_with(&bundled) || !walked.insert(place) {
             continue;
         }
         for (name, file, is_dir) in names(&dir, &mut found) {
@@ -1317,6 +1326,34 @@ mod tests {
         std::fs::create_dir_all(root.join("work/.codex")).unwrap();
         std::fs::write(root.join("work/.codex/hooks.json"), "{}").unwrap();
         assert_eq!(other_codex_hooks(&home, &work).len(), 1);
+        std::fs::remove_file(root.join("work/.codex/hooks.json")).unwrap();
+        // The usual way to write one, and the other ways TOML takes the name.
+        for text in ["[[hooks.PreToolUse]]\nmatcher = \"Bash\"\n", "[['hooks'.Stop]]\n", "['hooks']\n", "'hooks'.Stop = []\n"] {
+            std::fs::write(home.join("config.toml"), text).unwrap();
+            assert_eq!(other_codex_hooks(&home, &work).len(), 1, "{text}");
+        }
+        std::fs::write(home.join("config.toml"), "model = \"x\"\nwebhooks = 1\n[[mcp_hooks]]\n").unwrap();
+        assert!(other_codex_hooks(&home, &work).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // A hooks file, a config and a plugin's folder that are links are read as what they lead to.
+            std::fs::create_dir_all(root.join("dotfiles/plugin")).unwrap();
+            std::fs::write(root.join("dotfiles/hooks.json"), "{}").unwrap();
+            std::fs::write(root.join("dotfiles/codex.toml"), "[[hooks.Stop]]\n").unwrap();
+            std::fs::write(root.join("dotfiles/plugin/hooks.json"), "{}").unwrap();
+            let kept = home.join("plugins/linked");
+            for (from, to) in [("hooks.json", home.join("hooks.json")), ("codex.toml", root.join("work/.codex/config.toml")), ("plugin", kept.clone())] {
+                symlink(root.join("dotfiles").join(from), &to).unwrap();
+                assert_eq!(other_codex_hooks(&home, &work).len(), 1, "{from}");
+                std::fs::remove_file(&to).unwrap();
+            }
+            // A link round to where it is ends, and one that leads nowhere is not taken for harmless.
+            symlink(home.join("plugins"), &kept).unwrap();
+            assert!(other_codex_hooks(&home, &work).is_empty());
+            symlink(root.join("gone.json"), home.join("hooks.json")).unwrap();
+            assert_eq!(other_codex_hooks(&home, &work).len(), 1);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
