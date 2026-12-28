@@ -26,12 +26,19 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # One caught fault can send its whole group back to be planted alone, so a big group is one machine's whole day.
 GROUP = 6
 WIDE = ("src/look/", "src/main.rs", "vendor/rune", "core/src/ledger.rs")
 RUN_LIMIT = 40 * 60
+# The window's test tooling, without the line tables only a backtrace reads (linux-tests.sh).
+WINDOW = ("--features", "locust-native/tooling",
+          "--config", "profile.test.package.locust-native.debug=false", "--config", "profile.test.package.locust-core.debug=false")
+# The window crate's tests that are not the window's own: the command's, and the files in tests/.
+AROUND = ("--bin", "locust", "--test", "*")
 
 
 class Fault:
@@ -99,26 +106,53 @@ def skips():
     return [arg for name in names if name for arg in ("--skip", name)] if sys.platform == "linux" else []
 
 
+def builds(package, programs):
+    """The commands that build a package's tests. The window's own go in parts, as linux-tests.sh builds them: whole they
+    need 15 to 17 GB, and GitHub lost its 16 GB machine under two planted builds (28 Dec 2026)."""
+    if package != "locust-native":
+        return [["cargo", "test", "-p", package, "--no-run"]]
+    return [["cargo", "test", "-p", package, *AROUND, *WINDOW, "--no-run"],
+            [sys.executable, "scripts/window-tests-in-parts.py", os.environ.get("LINUX_TESTS_PARTS", "3"), str(programs), *WINDOW]]
+
+
+def runs(package, programs):
+    """The commands that run what `builds` built."""
+    only = ["--exact", *skips()]
+    if package != "locust-native":
+        return [["cargo", "test", "-p", package, "--no-fail-fast", "--", *only]]
+    return [["cargo", "test", "-p", package, *AROUND, *WINDOW, "--no-fail-fast", "--", *only],
+            *([sys.executable, "scripts/isolated-test-runner.py", str(program), *only] for program in sorted(programs.iterdir()))]
+
+
 def run_tests(package, log_path):
     """("ran" | "NOT BUILT" | "TIMED OUT" | "DIED", failing names)"""
-    features = ["--features", "locust-native/tooling"] if package == "locust-native" else []
-    build = ["cargo", "test", "-p", package, *features]
-    with open(log_path, "w", encoding="utf-8") as sink:
-        if subprocess.run([*build, "--no-run"], cwd=ROOT, stdout=sink, stderr=subprocess.STDOUT).returncode:
-            return "NOT BUILT", set()
-        sink.flush()
-        child = subprocess.Popen([*build, "--no-fail-fast", "--", "--exact", *skips()], cwd=ROOT, stdout=sink,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            code = child.wait(RUN_LIMIT)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-            code = None
-    failed = failures_in(pathlib.Path(log_path).read_text(encoding="utf-8", errors="replace"))
-    if code is None:
-        return "TIMED OUT", failed
-    return ("ran" if code == 0 or failed else "DIED"), failed
+    env = dict(os.environ, CARGO_INCREMENTAL="0")
+    failed = set()
+    with tempfile.TemporaryDirectory() as kept, open(log_path, "w", encoding="utf-8") as sink:
+        programs = pathlib.Path(kept, "out")
+        for command in builds(package, programs):
+            if subprocess.run(command, cwd=ROOT, env=env, stdout=sink, stderr=subprocess.STDOUT).returncode:
+                return "NOT BUILT", set()
+        until = time.monotonic() + RUN_LIMIT
+        for command in runs(package, programs):
+            sink.flush()
+            read_from = os.path.getsize(log_path)
+            child = subprocess.Popen(command, cwd=ROOT, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code = child.wait(max(1, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+                code = None
+            said = pathlib.Path(log_path).read_bytes()[read_from:].decode("utf-8", errors="replace")
+            here = failures_in(said)
+            failed |= here
+            if code is None:
+                return "TIMED OUT", failed
+            # Each program answers for itself: one that ended early is not covered by another's failure.
+            if code != 0 and not here:
+                return "DIED", failed
+    return "ran", failed
 
 
 def planted(group, log_path):
