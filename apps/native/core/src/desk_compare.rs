@@ -71,6 +71,15 @@ pub fn checked_project(store:&Store,chosen:Option<&Path>,cmp:&crate::compare::Co
     if !proved{return Err(WRONG_PROJECT.into());}
     Ok(folder)
 }
+/// The window's own check before a Keep: refused when any column was asked in another folder. One whose record cannot be
+/// read says nothing about where it was asked.
+pub fn not_another_project(store:&Store,chosen:Option<&Path>,cmp:&crate::compare::Compare)->Result<(),String>{
+    let here=chosen.and_then(|chosen|folder(Some(chosen)).ok()).map(|folder|crate::people::workspace_id(&folder));
+    let elsewhere=cmp.slots.iter().flat_map(|col|col.mission_ids.iter().chain(col.retried.iter()))
+        .any(|id|recorded_workspace(store,id).is_ok_and(|asked_in|Some(asked_in)!=here));
+    if elsewhere{return Err("This comparison was asked in another folder. Open that folder, then keep it.".into());}
+    Ok(())
+}
 /// A historical column's own copy must not be a redirected folder. Its
 /// admitted working directory and the current computed copy must agree.
 pub fn checked_copy(store:&Store,cmp:&crate::compare::Compare,col:&crate::compare::CompareSlot)->Result<(),String>{

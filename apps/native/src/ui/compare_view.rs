@@ -1405,6 +1405,10 @@ fn keep_files_with_engine(
     if from_desk {
         folder=Some(locust_core::desk_compare::checked_project(&store,folder.as_deref(),&cmp)?);
         for col in &cmp.slots{locust_core::desk_compare::checked_copy(&store,&cmp,col)?;}
+    } else if keep_needs_bring_in(&cmp) {
+        // The folder on screen is not the comparison's when it was opened from the history: its files belong where they
+        // were asked for.
+        locust_core::desk_compare::not_another_project(&store,folder.as_deref(),&cmp)?;
     }
     // App.tsx:5190–5196, at 3f8b2e0b2: only the other columns' named,
     // active runs. Await each request, even a refusal, before touching the

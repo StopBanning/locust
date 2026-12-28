@@ -500,6 +500,64 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
     );
 }
 
+/// Opened from the history while another project is on screen, a comparison is not kept into that project.
+#[test]
+fn a_comparison_is_never_kept_into_another_project() {
+    use locust_core::compare::{ChangesIn, CompareRoute, CompareSlotId, CompareStore, CreateCompareInput};
+    let (dirs, store, mut rt) = window();
+    let (asked_in, on_screen) = (dirs.0.join("asked-in"), dirs.0.join("on-screen"));
+    std::fs::create_dir_all(&asked_in).unwrap();
+    std::fs::create_dir_all(&on_screen).unwrap();
+    let cmp_store = CompareStore::from_store(&store).unwrap();
+    let cmp = cmp_store
+        .create(CreateCompareInput {
+            teammate_id: None,
+            prompt: "Add result.txt".into(),
+            routes: vec![CompareRoute::new("codex", "gpt-6"), CompareRoute::new("codex", "sonnet")],
+            changes: true,
+            changes_in: Some(ChangesIn::Copy),
+            blind: false,
+            base: None,
+            rerun_of: None,
+        })
+        .unwrap();
+    let copy_root = locust_core::compare_copies::compare_root(&store);
+    let ledger_dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    let workspace = locust_core::people::workspace_id(&asked_in.canonicalize().unwrap());
+    let mut copies = Vec::new();
+    for (slot, mid) in [(CompareSlotId::A, "m_other_a"), (CompareSlotId::B, "m_other_b")] {
+        let copy = locust_core::compare_copies::make_compare_copy(&asked_in, &cmp.compare_id, slot, &copy_root, None).unwrap();
+        std::fs::write(copy.join("result.txt"), mid).unwrap();
+        copies.push(copy);
+        let l1 = json!({"schemaVersion":27,"recordType":"mission.created","ledgerSequence":1,"occurredAt":"2026-11-13T00:00:00.000Z","metadata":{"missionId":mid,"teammateId":"nobody","workspaceId":workspace,"runtime":"codex","model":"gpt-6","prompt":"Add result.txt","createdAt":"2026-11-13T00:00:00.000Z"}});
+        let l2 = json!({"schemaVersion":27,"recordType":"mission.event","ledgerSequence":2,"event":{"sequence":1,"occurredAt":"2026-11-13T00:00:02.000Z","type":"run.completed","payload":{}}});
+        std::fs::write(ledger_dir.join(format!("{mid}.jsonl")), format!("{l1}\n{l2}\n")).unwrap();
+        cmp_store.add_turn(&cmp.compare_id, slot, mid).unwrap();
+    }
+    let mut keep_from = |rt: &mut _, folder: &std::path::Path| {
+        let rt: &mut rune::Runtime<State> = rt;
+        rt.update(|s, tx| {
+            s.home.folder_path = Some(folder.to_string_lossy().into());
+            crate::pages::show(s, crate::pages::Page::Compare);
+            s.compare.active_id = Some(cmp.compare_id.clone());
+            crate::compare_view::reload_compares(s);
+            crate::compare_view::wait_for_compares(s);
+            poll(s, 1.0, tx);
+            compare_view::await_display_ledgers(s);
+        });
+        settle(rt);
+        click(rt, "compare-keep-a");
+        wait_for_compare_file_work(rt);
+    };
+    keep_from(&mut rt, &on_screen);
+    assert!(rt.state.compare.problem.as_deref().is_some_and(|why| why.contains("asked in another folder")), "{:?}", rt.state.compare.problem);
+    assert!(!on_screen.join("result.txt").exists() && copies[0].join("result.txt").exists());
+    assert!(cmp_store.get(&cmp.compare_id).unwrap().unwrap().kept.is_none());
+    keep_from(&mut rt, &asked_in);
+    assert_eq!(std::fs::read_to_string(asked_in.join("result.txt")).unwrap(), "m_other_a");
+}
+
 #[test]
 fn a_column_run_again_answers_again() {
     let (_dirs, store, mut rt) = window();
