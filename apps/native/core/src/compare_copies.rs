@@ -924,7 +924,10 @@ mod tests {
         assert_eq!(compare_page_path("site/index.html", &copy), Some("site/index.html".into()));
         assert_eq!(
             compare_page_path(&copy.join("site").join("index.html").to_string_lossy(), &copy),
-            Some("site/index.html".into())
+            // Electron a-kept-page-forgets-its-removed-copy.test.ts:22
+            // expects path.join("site", "index.html"), not a URL slash.
+            // The first (already-relative) case above must still keep its original words.
+            Some(Path::new("site").join("index.html").to_string_lossy().into_owned())
         );
         assert_eq!(compare_page_path(&root.join("index.html").to_string_lossy(), &copy), None);
         assert_eq!(
@@ -1286,6 +1289,23 @@ mod removed_page_cases {
         let seen = host.read_preview(tab, &address, &address);
         assert_eq!(seen.status, 200);
         assert_eq!(seen.body, b"<h1>kept</h1>");
+
+        // Browser preview is a URL; native path.join may contain a
+        // backslash on Windows, but the visible URL path uses slashes.
+        fs::create_dir(folder.join("site")).unwrap();
+        fs::write(folder.join("site").join("index.html"),"<h1>nested kept</h1>").unwrap();
+        let member=copies.join("cmp_kept-a").join("site").join("index.html");
+        let page=resolve_compare_page_path(&member.to_string_lossy(),&folder,&compare,CompareSlotId::A,&copies).unwrap();
+        assert_eq!(page,folder.join("site").join("index.html"));
+        host.open_page(tab,&page,&folder).unwrap();
+        let Command::Load(address)=host.tabs[0].commands.pop_back().unwrap() else { panic!("the nested page must load"); };
+        // page-preview.ts:131 tokens the parent, then the URL contains
+        // only the basename even for a nested file.
+        assert!(address.ends_with("/index.html"),"{address}");
+        assert!(!address.contains('\\'),"{address}");
+        let seen=host.read_preview(tab,&address,&address);
+        assert_eq!(seen.status,200);
+        assert_eq!(seen.body,b"<h1>nested kept</h1>");
     }
 }
 
