@@ -2265,7 +2265,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
             .border_layout()
             .radius(l.t.px("radius-card"))
             .fill(l.c("bg-raised"));
-        for item in &s.routines.savable {
+        for (at, item) in s.routines.savable.iter().enumerate() {
             let id = item.row.id.clone();
             let draft = item.saved.as_ref().and_then(|saved| saved.draft.as_ref());
             let turns = item.saved.as_ref().map_or(1, |saved| saved.turns);
