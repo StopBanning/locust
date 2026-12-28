@@ -155,15 +155,33 @@ if [ "$MODE" = release ]; then
   # The image's root: Locust.app (the one thing Electron's updater looks for) and, for a person's drag-install, a link
   # to /Applications. ditto keeps the app's signature as it is.
   STAGE="$(mktemp -d)"
+  IMAGE="$STAGE.dmg"
+  # `hdiutil create` attaches the image while it fills it. With others being made at the same moment macOS can leave it
+  # attached and still say it worked (28 Dec: 12 of 30, ten at once). Nothing shows it, and each one holds 30 MB of
+  # memory until the Mac restarts, even once its file is gone. Only this image's own disk is let go, never another's.
+  let_go_of_image() {
+    for TRY_DETACH in 1 2 3; do
+      DISK="$(hdiutil info 2>/dev/null | awk -v name="/${IMAGE##*/}" '
+        /^image-path/ { at = length($0) - length(name); ours = at > 0 && substr($0, at + 1) == name }
+        ours && /^\/dev\/disk[0-9]+[ \t]/ { print $1; exit }')"
+      [ -n "$DISK" ] || return 0
+      hdiutil detach "$DISK" -force >/dev/null 2>&1 || sleep 1
+    done
+    echo "bundle-mac.sh: macOS may still hold the disk image it made ($IMAGE); see hdiutil info" >&2
+  }
+  # Stopped part-way counts too.
+  trap 'let_go_of_image; rm -rf "$STAGE" "$IMAGE"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   ditto "$APP" "$STAGE/Locust.app"
   ln -s /Applications "$STAGE/Applications"
   # Made in the system's temp folder and moved, not made where it ends up: on 26 Nov a destination on the big drive made
   # hdiutil answer "No space left on device" (with 89 GB free), and -quiet hid it, so the script just stopped.
-  IMAGE="$STAGE.dmg"
   # "Directory not empty" is macOS tidying up after another image made at the same moment (27 Dec: 7 of 340, ten at once):
   # the same command goes through when asked again. Any other refusal stops here, and so does a fifth of these.
   TRY=1
   until SAID="$(hdiutil create -volname Locust -srcfolder "$STAGE" -format UDZO -ov "$IMAGE" 2>&1)"; do
+    let_go_of_image
     if [ "$TRY" -lt 5 ] && [ "${SAID%Directory not empty*}" != "$SAID" ]; then
       TRY=$((TRY + 1))
       continue
@@ -172,6 +190,7 @@ if [ "$MODE" = release ]; then
     rm -rf "$STAGE" "$IMAGE"
     exit 1
   done
+  let_go_of_image
   # This script built the Rust app above. Bind its release receipt to the
   # finished image bytes, not to a publish flag or an image's shared name.
   if ! CHECKSUM="$(shasum -a 256 < "$IMAGE")"; then

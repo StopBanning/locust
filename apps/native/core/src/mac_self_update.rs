@@ -440,7 +440,13 @@ impl MacUpdater {
             Ok(())
         })();
 
-        let _ = self.run_cmd("hdiutil", &["detach", &mount_str, "-force"]);
+        // Asked again when macOS says the disk is busy: an image left attached holds memory until the Mac restarts.
+        for tries_left in (0..3).rev() {
+            if self.run_cmd("hdiutil", &["detach", &mount_str, "-force"]).code == Some(0) || tries_left == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
         let _ = std::fs::remove_dir_all(&mount);
 
         stage_result?;

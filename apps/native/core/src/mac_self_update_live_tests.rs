@@ -65,6 +65,30 @@ fn write_executable(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// macOS can leave an image attached after making it (scripts/bundle-mac.sh `let_go_of_image`), and it then holds memory
+/// until the Mac restarts. This one's own disk is let go, and nobody else's.
+fn let_go_of(image: &Path) {
+    let hdiutil = |args: &[&str]| Command::new("/usr/bin/hdiutil").args(args).output().unwrap();
+    let ours = || {
+        let said = String::from_utf8_lossy(&hdiutil(&["info"]).stdout).into_owned();
+        let mut mine = false;
+        said.lines().find_map(|line| {
+            if let Some(path) = line.strip_prefix("image-path") {
+                let path = Path::new(path.trim_start_matches([' ', ':']));
+                mine = path == image || path.canonicalize().ok().is_some_and(|path| image.canonicalize().ok() == Some(path));
+            }
+            (mine && line.starts_with("/dev/disk")).then(|| line.split_whitespace().next().unwrap_or_default().to_owned())
+        })
+    };
+    for _ in 0..3 {
+        let Some(disk) = ours() else { return };
+        if !hdiutil(&["detach", &disk, "-force"]).status.success() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    assert_eq!(ours(), None, "{} is still attached", image.display());
+}
+
 /// A disk image holding a `Locust.app` whose executable says `marker`, as a release's would: the Rust app's own, which
 /// says so in its Info.plist as scripts/bundle-mac.sh has it say, or Electron's, which has no such key.
 fn release_image(root: &Path, marker: &str, rust: bool) -> PathBuf {
@@ -93,6 +117,7 @@ fn release_image(root: &Path, marker: &str, rust: bool) -> PathBuf {
             .arg(&image)
             .output()
             .unwrap();
+        let_go_of(&image);
         if made.status.success() {
             break;
         }
