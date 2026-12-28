@@ -320,6 +320,8 @@ mod draw_cache;
 mod turn_undo;
 #[path = "ui/header_menu.rs"]
 mod header_menu;
+#[path = "ui/desktop_open_ui.rs"]
+mod desktop_open_ui;
 #[path = "ui/row_notices.rs"]
 mod row_notices;
 #[path = "ui/review_action.rs"]
@@ -1213,7 +1215,7 @@ fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, V
     }?;
     if choose {
         if kind == Kind::Native {
-            join_engine(true);
+            join_engine(true)?;
             open_door();
             open_phone();
         } else {
@@ -1260,10 +1262,45 @@ fn join_engine_with(window: bool, headless: bool,
     finish_engine_join(window, answer())
 }
 
+// On Windows, no separate engine transport exists yet. Reserve this native
+// profile before setup, restore, or a Quick Ask fallback can open a local
+// owner. Static ownership lasts through the final shutdown receipt.
+#[cfg(all(windows, not(test)))]
+static WINDOWS_OWNER: std::sync::LazyLock<locust_core::engine_process::LocalOwnerGate> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(all(windows, not(test)))]
+fn claim_windows_owner() -> Result<(), String> {
+    let store = native::store().ok_or("Native data folder could not be determined.")?;
+    WINDOWS_OWNER.claim(&store)
+}
+
+#[cfg(all(windows, not(test)))]
+fn refuse_second_window(why: &str) -> ! {
+    // A Windows GUI launch may have no console. Say the same refusal as the
+    // engine server, before opening a second window or touching its profile.
+    #[link(name="user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(window: *mut std::ffi::c_void, text: *const u16, title: *const u16, flags: u32) -> i32;
+    }
+    eprintln!("{why}");
+    let text: Vec<u16> = why.encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "Locust".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: both UTF-16 strings are terminated and live for the synchronous call.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10); }
+    std::process::exit(1);
+}
+
 #[cfg(not(test))]
 /// `window`: the window alone joins the engine's feed of admitted starts; Quick Ask (`--quick`) joins for its turns only.
-pub(crate) fn join_engine(window: bool) {
+pub(crate) fn join_engine(window: bool) -> Result<(), String> {
     let headless = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(windows)]
+    if !headless {
+        // The ordinary window already holds this lease from startup.
+        // Tooling Quick Ask may reach this road without a window.
+        claim_windows_owner()?;
+    }
     let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
         (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
         _ => Err("Locust's engine could not be reached.".into()),
@@ -1275,11 +1312,12 @@ pub(crate) fn join_engine(window: bool) {
                 .spawn(|| locust_core::engine_api::api().chat_startup());
         }
     }
+    Ok(())
 }
 
 /// Tests keep the engine in their own process, with its fakes.
 #[cfg(test)]
-pub(crate) fn join_engine(_window: bool) { locust_core::engine_api::choose_local_after_join(); }
+pub(crate) fn join_engine(_window: bool) -> Result<(), String> { locust_core::engine_api::choose_local_after_join(); Ok(()) }
 
 fn load_team(s: &mut State) {
     load_team_for(s, None);
@@ -1446,6 +1484,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.people_panel.skill_job.set_waker(waker.clone());
     s.routines.shelf_job.set_waker(waker.clone());
     s.routines.write_job.set_waker(waker.clone());
+    s.routines.copy_open_job.set_waker(waker.clone());
+    desktop_open_ui::setup(s, waker.clone());
     s.tune_ledger.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
@@ -2545,7 +2585,7 @@ fn request_reply(s: &mut State, teammate_id: &str, delay: Duration) {
 }
 
 fn read_claude_connector_names() -> Vec<String> {
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+    let Some(home) = locust_core::home_folder::path() else {
         return Vec::new();
     };
     let path = std::path::PathBuf::from(home).join(".claude.json");
@@ -3625,7 +3665,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let _answering = locust_core::diagnostic_log::answering();
     let rail_flash = prompt_rail::poll(s, now, tx);
     let exchange_stopped = exchange_strip::poll(s);
-    let folder_opened = header_menu::poll_folder_open(s);
+    let folder_opened = header_menu::poll_folder_open(s) | desktop_open_ui::poll(s);
     let terminal_resumed = terminal_panel::poll_resume(s, tx) | terminal_panel::poll_workers(s);
     let deleted = sidebar::poll_deleting(s);
     let closing = quit_guard_dialog::poll_close(s, tx);
@@ -5655,6 +5695,7 @@ fn refuse_tooling(args: &[String]) {
 }
 
 fn main() {
+    locust_core::runtime::records::refuse_executables_from_the_working_folder();
     // `--startup-times` counts from here, the first thing this process does (startup_times.rs).
     #[cfg(any(test, feature = "tooling"))]
     {
@@ -5863,9 +5904,19 @@ fn main() {
     HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
     SCENE_RUN.store(args.iter().any(|a| a == "--scene"), std::sync::atomic::Ordering::Relaxed);
     prepare_window_engine(headless);
+    #[cfg(all(windows, not(test)))]
+    if !headless {
+        if let Err(why) = claim_windows_owner() { refuse_second_window(&why); }
+    }
 
     if !headless && let Some(store) = locust_core::native::store() {
         // Only while no engine has the stores; an engine still exiting from the last Restore and restart gets a moment.
+        // Windows already holds the engine lease; do not take it recursively.
+        #[cfg(all(windows, not(test)))]
+        let _ = locust_core::profile_backup::apply_pending_restore(
+            store.root(), env!("CARGO_PKG_VERSION"), chrono::Local::now(),
+        );
+        #[cfg(any(not(windows), test))]
         let _ = locust_core::profile_backup::apply_pending_restore_alone(
             store.root(),
             env!("CARGO_PKG_VERSION"),

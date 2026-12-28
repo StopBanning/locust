@@ -8,7 +8,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         Mutex,
@@ -26,7 +26,7 @@ enum StdinMsg {
 }
 
 pub struct Antigravity {
-    child: Child,
+    child: super::process::OwnedChild,
     input: SyncSender<StdinMsg>,
     control: Arc<Control>,
     /// Each line agy printed, as text: the normalizer reads it, so one that is not JSON is a warning, not the end.
@@ -232,8 +232,7 @@ impl Antigravity {
             // Invariant: spawn configured this pipe and it has not been taken.
             .expect("spawn configured this pipe and it has not been taken");
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         let (input, writes) = mpsc::sync_channel::<StdinMsg>(256);
         let writer_control = control.clone();
         std::thread::spawn(move || {
@@ -367,16 +366,25 @@ impl Antigravity {
         self.normal.keep_stderr(said, truncated);
         self.normal.finish(cancelled, self.exit_code)
     }
-    fn await_exit(&mut self, budget: Duration) {
-        let deadline = Instant::now() + budget;
-        while !self.exited && Instant::now() < deadline {
-            self.poll_exit();
-            if self.exited {
-                break;
+    #[cfg(test)]
+    pub(super) fn terminal_road_for_test(&mut self, road:&str) {
+        match road {
+            "force" => {
+                self.stop().unwrap();
+                self.stopping=Some(Instant::now()-Duration::from_secs(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            "transport" => self.control.fail("fixture transport failed"),
+            _ => {}
         }
-        self.poll_exit();
+    }
+    fn await_exit(&mut self, budget: Duration) {
+        let result=self.control.await_tree(&mut self.child,budget);
+        if let Some(status)=result.root {
+            self.exited=true;
+            self.exit_code=status.code();
+            self.close_stdin();
+        }
+        self.normal.termination_unconfirmed=!result.confirmed;
     }
 }
 
@@ -402,6 +410,7 @@ impl Runtime for Antigravity {
         }
         if let Some(message) = self.control.failure() {
             self.queued.clear();
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             let ending = self.finish(self.stopping.is_some() || self.cancelled());
             self.queued.extend(ending);
             return Ok(Some(self.normal.diagnostic(
@@ -415,7 +424,8 @@ impl Runtime for Antigravity {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             let ending = self.finish(true);
             self.queued.extend(ending);
             return Ok(self.queued.pop_front());
@@ -454,7 +464,7 @@ impl Runtime for Antigravity {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         self.close_stdin();
         Ok(())
     }

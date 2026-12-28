@@ -2126,3 +2126,75 @@ fn job229_home_press_parks_held_stop_then_refusal_clears_its_mark(){
     if ran_in_its_own_process("job229_home_press_parks_held_stop_then_refusal_clears_its_mark"){return;}
     job229_parked_refused_stop(false);
 }
+
+// Composer.tsx:715–719,1297–1303,1573–1598: the actual up/down
+// history is ephemeral and must not eat text edited after a recall.
+#[test]
+fn job250_history_walks_real_attempted_messages_and_editing_leaves_the_walk() {
+    #[inline(never)]
+    fn history_window() -> Box<Runtime<State>> {
+        let mut s = State::default();
+        ledger_transcript_scene(&mut s);
+        seed_picture_agents(&mut s);
+        s.demo = false;
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.browser.initialized = true;
+        pages::show(&mut s, pages::Page::Conversation);
+        sync_draft_key(&mut s);
+        Box::new(Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0)))
+    }
+    let mut rt = history_window();
+    let (sent, seen) = mpsc::channel();
+    let (woke, wakes) = mpsc::channel();
+    rt.update(|s, _| {
+        s.test_send = Some(Arc::new(move |target, prompt| {
+            sent.send((target,prompt)).unwrap();
+            Err(REFUSAL.to_owned())
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = woke.send(()); }));
+    });
+    fn key(rt: &mut Runtime<State>, key: Key) {
+        rt.key(key.into());
+        rt.frame(0.016);
+    }
+    fn clear_box(rt: &mut Runtime<State>) {
+        press(rt, "composer");
+        rt.key(rune::KeyEvent { key: Key::Command('a'),
+            mods: rune::Mods { cmd: true, ctrl: !cfg!(target_os="macos"), ..Default::default() } });
+        rt.frame(0.016);
+        key(rt, Key::Backspace);
+        assert!(rt.state.draft.text.is_empty());
+    }
+
+    for text in ["First made-up line", "Second made-up line"] {
+        press(&mut rt,"composer");
+        rt.paste(text);
+        rt.frame(0.016);
+        press(&mut rt,"send");
+        assert_eq!(seen.recv_timeout(ARRIVES).unwrap(),(Some(ORIGINAL.into()),text.into()));
+        let until = std::time::Instant::now()+ARRIVES;
+        loop {
+            rt.update_if(|s,tx| poll(s,0.0,tx));
+            rt.frame(0.016);
+            if rt.state.draft.text == text { break; }
+            wakes.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).unwrap();
+        }
+        assert!(rt.elements().iter().any(|e|!e.exiting && e.text.as_deref()==Some(REFUSAL)));
+        clear_box(&mut rt);
+    }
+    key(&mut rt, Key::Up); assert_eq!(rt.state.draft.text,"Second made-up line");
+    key(&mut rt, Key::Up); assert_eq!(rt.state.draft.text,"First made-up line");
+    key(&mut rt, Key::Up); assert_eq!(rt.state.draft.text,"First made-up line");
+    key(&mut rt, Key::Down); assert_eq!(rt.state.draft.text,"Second made-up line");
+    key(&mut rt, Key::Down); assert!(rt.state.draft.text.is_empty());
+    key(&mut rt, Key::Up);
+    rt.paste(" plus my edit");
+    rt.frame(0.016);
+    let edited = rt.state.draft.text.clone();
+    assert!(edited.contains("plus my edit"));
+    key(&mut rt,Key::Up);
+    assert_eq!(rt.state.draft.text,edited,"the real Up must move the caret, not discard a recalled edit");
+    assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && e.focused));
+    assert!(seen.try_recv().is_err(),"walking or editing history never dispatches a message");
+}

@@ -1,12 +1,12 @@
 //! Agent Client Protocol over stdio: acp-run.ts, with no filesystem or terminal offer.
-use super::process::kill;
+use super::process::{signal,kill_owned_reap,await_owned_tree};
 use super::{Event, Runtime, Turn, acp_events::AcpNormalizer};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     io::{self, BufReader, Read, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -169,11 +169,15 @@ impl Default for Profile {
 #[cfg(test)]
 thread_local! {
     /// A test's stand-in for a thread that cannot be started, on its own thread only.
+    pub(crate) static EXIT_CONFIRM_UNKNOWN:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    pub(crate) static EXIT_CONFIRMED:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};
+    pub(crate) static LISTEN_CONFIRM_UNKNOWN:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    pub(crate) static LISTEN_STOPPED:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};
     pub(crate) static LISTENING_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Starts a thread that carries one of the agent's pipes. One that cannot start leaves no process behind: the agent is
 /// stopped and waited for, and the run fails to start (opencode-acp-run.ts:234-238, listener registration).
-fn listen(child: &mut Child, carry: impl FnOnce() + Send + 'static) -> io::Result<()> {
+fn listen(child: &mut super::process::OwnedChild, carry: impl FnOnce() + Send + 'static) -> io::Result<()> {
     #[cfg(test)]
     let started = if LISTENING_FAILS.with(std::cell::Cell::get) {
         Err(io::Error::other("Cannot subscribe to transport"))
@@ -182,9 +186,17 @@ fn listen(child: &mut Child, carry: impl FnOnce() + Send + 'static) -> io::Resul
     };
     #[cfg(not(test))]
     let started = std::thread::Builder::new().spawn(carry).map(drop);
-    started.inspect_err(|_| {
-        kill(child.id());
-        let _ = child.wait();
+    started.map_err(|error|{
+        signal(child).group();
+        #[cfg(windows)]
+        let confirmed=kill_owned_reap(child);
+        #[cfg(not(windows))]
+        let confirmed=child.wait().is_ok();
+        #[cfg(test)]
+        LISTEN_STOPPED.with(|v|v.set(Some(confirmed)));
+        #[cfg(test)]
+        let confirmed=confirmed&&!LISTEN_CONFIRM_UNKNOWN.with(std::cell::Cell::get);
+        super::process::startup_error(error,confirmed)
     })
 }
 pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
@@ -208,7 +220,7 @@ fn record_from(read: io::Result<usize>, line: &[u8]) -> Option<io::Result<Value>
 }
 
 pub struct Acp {
-    child: Child,
+    child: super::process::OwnedChild,
     profile: Profile,
     admitted: bool,
     reaped: bool,
@@ -277,12 +289,12 @@ impl Acp {
             .expect("spawn configured this pipe and it has not been taken");
         let (input, writes) = mpsc::sync_channel::<Vec<u8>>(256);
         let fail = failure.clone();
-        let pid = child.id();
+        let target=signal(&child);
         listen(&mut child, move || {
             for bytes in writes {
                 if let Err(e) = stdin.write_all(&bytes).and_then(|_| stdin.flush()) {
                     *crate::invariants::lock(&fail) = Some(format!("ACP stdin failed: {e}"));
-                    kill(pid);
+                    target.group();
                     break;
                 }
             }
@@ -299,6 +311,7 @@ impl Acp {
         let (tx, lines) = mpsc::sync_channel(DEFAULT_MAX_QUEUED_RECORDS);
         let fail = failure.clone();
         let dead = gone.clone();
+        let target=signal(&child);
         listen(&mut child, move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -322,7 +335,7 @@ impl Acp {
                     Err(mpsc::TrySendError::Full(_)) => {
                         *crate::invariants::lock(&fail) = Some(OVERFLOW_MESSAGE.into());
                         dead.store(true, Ordering::Relaxed);
-                        kill(pid);
+                        target.group();
                         break;
                     }
                     Err(_) => break,
@@ -390,13 +403,20 @@ impl Acp {
     pub fn confirm_exit(&mut self, timeout: Duration) -> bool {
         let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
-        if self.reaped {
-            return true;
+        if !self.reaped {
+            signal(&self.child).group();
+            let _ = self.child.kill();
         }
-        kill(self.child.id());
-        let _ = self.child.kill();
-        self.reaped = super::process::confirm_exit(&mut self.child, timeout);
-        self.reaped
+        let result=await_owned_tree(&mut self.child,timeout);
+        self.reaped|=result.root.is_some();
+        #[cfg(test)]
+        {EXIT_CONFIRMED.with(|v|v.set(Some(result.confirmed)));result.confirmed&&!EXIT_CONFIRM_UNKNOWN.with(std::cell::Cell::get)}
+        #[cfg(not(test))]
+        result.confirmed
+    }
+    #[cfg(all(test,windows))]
+    pub(super) fn owned_exited_for_test(&mut self)->bool{
+        self.child.try_wait().is_ok_and(|status|status.is_some())
     }
     pub fn startup(&mut self, t: &Turn) -> io::Result<()> {
         self.begin(t)
@@ -614,7 +634,7 @@ impl Acp {
                     && self.normal.records >= DEFAULT_MAX_QUEUED_RECORDS as u64
                 {
                     *crate::invariants::lock(&self.failure) = Some(OVERFLOW_MESSAGE.into());
-                    kill(self.child.id());
+                    signal(&self.child).group();
                     return Err(err(OVERFLOW_MESSAGE));
                 }
                 self.normal.decline(tool);
@@ -686,6 +706,10 @@ impl Acp {
         }
     }
     fn finish(&mut self, stop: &str, usage: Value, failure: Option<&str>) {
+        // This final receipt follows (not precedes) the bounded owned-tree
+        // check. The reap lock closes the old watchdog before releasing the
+        // root PID, including when descendants remain.
+        self.normal.termination_unconfirmed=!self.confirm_exit(super::process::TERMINAL_CONFIRM_BUDGET);
         self.queued.extend(self.normal.finish(
             stop,
             usage,
@@ -693,12 +717,6 @@ impl Acp {
             failure,
             self.declined,
         ));
-        self.closed.store(true, Ordering::Relaxed);
-        if !self.reaped {
-            kill(self.child.id());
-            let _ = self.child.kill();
-        }
-        // Keep the child unreaped until Drop: its PID cannot be reused by the stop watchdog.
         if let Some(t) = &self.turn
             && let Some(ch) = &t.approvals
         {
@@ -921,7 +939,7 @@ impl Runtime for Acp {
         }
         // Bound termination independently of the stdout/stdin reader threads.
         super::process::watch_group(
-            self.child.id(),
+            signal(&self.child),
             self.closed.clone(),
             self.reap_lock.clone(),
             self.cancel_grace,
@@ -934,8 +952,8 @@ impl Drop for Acp {
         let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
         if !self.reaped {
-            kill(self.child.id());
-            super::process::kill_reap(&mut self.child);
+            signal(&self.child).group();
+            kill_owned_reap(&mut self.child);
         }
         if let Some(t) = &self.turn
             && let Some(ch) = &t.approvals

@@ -4,7 +4,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-fn resolved(path: &Path) -> io::Result<PathBuf> {
+#[cfg(not(windows))]
+pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -23,6 +24,36 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
                     out = out.canonicalize()?;
                 }
             }
+        }
+    }
+    Ok(out)
+}
+
+// Resolve the absolute Windows volume before walking its components, never
+// a drive-relative intermediate "C:". Preserve the existing dot-dot semantics. The handle writer
+// independently checks the resulting volume and held ancestor identities.
+#[cfg(windows)]
+pub(crate) fn resolved(path:&Path)->io::Result<PathBuf>{
+    let absolute=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir()?.join(path)};
+    let mut parts=absolute.components();
+    let Some(Component::Prefix(prefix))=parts.next() else{return Err(io::Error::other("Data path has no Windows volume"));};
+    if !matches!(parts.next(),Some(Component::RootDir)){return Err(io::Error::other("Data path is not absolute"));}
+    let mut out=PathBuf::from(prefix.as_os_str());
+    out.push(std::path::MAIN_SEPARATOR_STR);
+    out=out.canonicalize()?;
+    for part in parts{
+        match part{
+            Component::ParentDir=>{out.pop();}
+            Component::CurDir=>{}
+            Component::Normal(name)=>{
+                out.push(name);
+                match out.symlink_metadata(){
+                    Ok(_)=>out=out.canonicalize()?,
+                    Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+                    Err(e)=>return Err(e),
+                }
+            }
+            _=>return Err(io::Error::other("Invalid Windows data path component")),
         }
     }
     Ok(out)
@@ -95,6 +126,14 @@ impl Store {
     }
     pub fn new(root: PathBuf, electron: PathBuf) -> io::Result<Self> {
         let codex = codex_homes(std::env::var_os("HOME"), std::env::var_os("CODEX_HOME"));
+        #[cfg(windows)]
+        let codex = {
+            let mut all = codex;
+            for home in codex_homes(std::env::var_os("USERPROFILE"), None) {
+                if !all.contains(&home) { all.push(home); }
+            }
+            all
+        };
         Self::with_codex(root, electron, codex)
     }
     pub fn with_codex(root: PathBuf, electron: PathBuf, codex: Vec<PathBuf>) -> io::Result<Self> {
@@ -172,7 +211,11 @@ impl Store {
             }
             Ok(())
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        {
+            crate::store_windows::check_open(self, file)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = file;
             Err(io::Error::other(
@@ -180,6 +223,36 @@ impl Store {
             ))
         }
     }
+    #[cfg(windows)]
+    pub(crate) fn protected_folders(&self) -> impl Iterator<Item=&Path> {
+        std::iter::once(self.electron.as_path()).chain(self.codex.iter().map(PathBuf::as_path))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn write_checked_replacement(
+        &self, dir:&Path, name:&str, temporary:&str, replace:bool,
+        write:impl FnOnce(&mut std::fs::File)->io::Result<()>,
+    )->io::Result<()> {
+        let mut held=crate::store_windows::create(self,dir,temporary,true)?;
+        let outcome=write(&mut held).and_then(|()|crate::store_windows::publish(&held,std::ffi::OsStr::new(name),replace));
+        if outcome.is_err(){crate::store_windows::cleanup(&held);}
+        outcome
+    }
+
+    /// An exclusive, direct file write. Unlike the legacy File-only
+    /// creator, the Windows path retains all checked parent and protected
+    /// identities throughout the callback. The result is not a handle that
+    /// callers can use for a later unchecked publication.
+    pub(crate) fn write_new_file_in(
+        &self, dir: &Path, name: &str,
+        write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        #[cfg(windows)]
+        { crate::store_windows::write_new(self, dir, name, write) }
+        #[cfg(not(windows))]
+        { write(&mut self.create_new_file_in(dir, name)?) }
+    }
+
     pub fn electron(&self) -> &Path {
         &self.electron
     }
@@ -275,21 +348,36 @@ impl Store {
             // Written whole under a temporary name first, then linked to its own name, which fails if another seeding
             // got there first (its copy is the same). The name never exists empty, so a crash cannot leave it so.
             let tmp = format!("{name}.{}.tmp", crate::native::uuid_v4().map_err(|e| e.to_string())?);
-            let mut file = self.create_new_file_in(&self.root, &tmp).map_err(|e| e.to_string())?;
-            let placed = (|| {
-                file.write_all(&body)?;
-                file.sync_all()?;
-                self.check(&path)?;
-                if empty_left {
-                    return std::fs::rename(self.root.join(&tmp), &path);
+            #[cfg(windows)]
+            {
+                let placed=self.write_checked_replacement(&self.root,name,&tmp,empty_left,|file|{
+                    file.write_all(&body)?;
+                    file.sync_all()
+                });
+                match placed{
+                    Err(e) if !empty_left && e.kind()==io::ErrorKind::AlreadyExists=>{},
+                    Err(e)=>return Err(e.to_string()),
+                    Ok(())=>{},
                 }
-                match std::fs::hard_link(self.root.join(&tmp), &path) {
-                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
-                    _ => Ok(()),
-                }
-            })();
-            let _ = std::fs::remove_file(self.root.join(&tmp));
-            placed.map_err(|e| e.to_string())?;
+            }
+            #[cfg(not(windows))]
+            {
+                let mut file = self.create_new_file_in(&self.root, &tmp).map_err(|e| e.to_string())?;
+                let placed = (|| {
+                    file.write_all(&body)?;
+                    file.sync_all()?;
+                    self.check(&path)?;
+                    if empty_left {
+                        return std::fs::rename(self.root.join(&tmp), &path);
+                    }
+                    match std::fs::hard_link(self.root.join(&tmp), &path) {
+                        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+                        _ => Ok(()),
+                    }
+                })();
+                let _ = std::fs::remove_file(self.root.join(&tmp));
+                placed.map_err(|e| e.to_string())?;
+            }
         }
         let mut text = String::new();
         std::fs::File::open(path)
@@ -313,19 +401,30 @@ impl Store {
             "{name}.{}.tmp",
             crate::native::uuid_v4().map_err(|e| e.to_string())?
         );
-        let mut file = self
-            .create_new_file_in(&self.root, &tmp)
-            .map_err(|e| e.to_string())?;
-        let result = (|| {
-            file.write_all(value.to_string().as_bytes())?;
-            file.sync_all()?;
-            self.check(&path)?;
-            std::fs::rename(self.root.join(&tmp), path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(self.root.join(tmp));
+        #[cfg(windows)]
+        {
+            let _=path;
+            self.write_checked_replacement(&self.root,name,&tmp,true,|file|{
+                file.write_all(value.to_string().as_bytes())?;
+                file.sync_all()
+            }).map_err(|e|e.to_string())
         }
-        result.map_err(|e: io::Error| e.to_string())
+        #[cfg(not(windows))]
+        {
+            let mut file = self
+                .create_new_file_in(&self.root, &tmp)
+                .map_err(|e| e.to_string())?;
+            let result = (|| {
+                file.write_all(value.to_string().as_bytes())?;
+                file.sync_all()?;
+                self.check(&path)?;
+                std::fs::rename(self.root.join(&tmp), path)
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(self.root.join(tmp));
+            }
+            result.map_err(|e: io::Error| e.to_string())
+        }
     }
     /// Projects / groups — Electron shape (`groups.json`), native folder only.
     pub fn groups_json_path(&self) -> io::Result<PathBuf> {
@@ -462,6 +561,9 @@ impl Store {
         }
         Ok(unsafe { std::fs::File::from_raw_fd(fd) })
     }
+    // Callers of this legacy File-only API may close the handle and publish
+    // by pathname. Keep it refused on Windows; LedgerWriter, save/seed and
+    // checked locks instead use their held Windows authority directly.
     #[cfg(not(unix))]
     pub fn create_new_file_in(&self, _dir: &Path, _name: &str) -> io::Result<std::fs::File> {
         Err(io::Error::other(
@@ -515,6 +617,13 @@ impl Store {
     /// chose) are carried the same way, a whole pet at a time, each held to the rules a pet read here is held to.
     /// Electron's folder is only read. Refused while an engine holds this data folder,
     /// which would write its own copies back over these.
+    #[cfg(windows)]
+    pub fn reseed_from_electron(&self, _stamp:&str)->Result<Reseeded,String>{
+        // The multi-file aside move and pet directory replacement have not
+        // received a held-handle road. Do not even open their old path lock.
+        Err("Seeding again requires checked data replacement on Windows. Nothing was changed.".into())
+    }
+    #[cfg(not(windows))]
     pub fn reseed_from_electron(&self, stamp: &str) -> Result<Reseeded, String> {
         use std::io::{Read, Write};
         const LIMIT: usize = 2 * 1024 * 1024;
@@ -607,6 +716,7 @@ impl Store {
     /// The pets Electron's `pets/` folder holds, copied into this one's: one that reads (its pet.json and its sheet are
     /// checked by `PetLibrary`, links and oversize refused) and differs from the Rust copy replaces it, the Rust pet
     /// moved into `<aside>/pets/<id>`; one already the same is left alone. A pet only Rust has stays.
+    #[cfg(not(windows))]
     fn reseed_pets(&self, stamp: &str, done: &mut Reseeded) {
         use crate::bot_spec::PetSource;
         use crate::pet_library::{PET_JSON_MAX, PetLibrary};

@@ -699,22 +699,17 @@ fn app_body(
     }
 }
 
-fn open_url(url: &str) {
+fn open_url(s: &mut State, url: &str) {
     if cfg!(test) || !url.starts_with("https://") {
         return;
     }
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
-    #[cfg(not(target_os = "macos"))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    crate::desktop_open_ui::external(s, url.to_owned(), |_, _| {});
 }
 
 fn launch(s: &mut State, url: &str) {
-    #[cfg(not(test))]
-    let _ = s;
     #[cfg(test)]
     s.chat_apps.opened_for_test.push(url.to_owned());
-    open_url(url);
+    open_url(s, url);
 }
 
 fn setup_link(s: &State, l: &crate::look::controls::Look, label: &str, app: ChatAppId, url: String) -> El {

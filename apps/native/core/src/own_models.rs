@@ -619,7 +619,7 @@ static PRICES: std::sync::OnceLock<Arc<PriceList>> = std::sync::OnceLock::new();
 pub fn opencode_prices() -> Arc<PriceList> {
     PRICES
         .get_or_init(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let home = crate::home_folder::path().unwrap_or_default();
             Arc::new(PriceList::new(opencode_price_list_path(std::env::var("XDG_CACHE_HOME").ok().as_deref(), &home)))
         })
         .clone()

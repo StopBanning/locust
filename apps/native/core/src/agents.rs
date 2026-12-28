@@ -1254,7 +1254,7 @@ impl Machine {
             find: std::sync::Arc::new(|c: &str| crate::runtime::discovery::find_named(c).ok()),
             run: std::sync::Arc::new(|p: &std::path::Path, a: &[&str]| run_bounded(p, a, PROBE_TIMEOUT)),
             exists: std::sync::Arc::new(|p: &std::path::Path| p.exists()),
-            home: std::env::var_os("HOME").map(std::path::PathBuf::from),
+            home: crate::home_folder::path(),
             xdg_config_home: std::env::var("XDG_CONFIG_HOME").ok(),
             facts: crate::runtime_facts::shared().map(|s| std::sync::Arc::new(s) as std::sync::Arc<dyn FactsCache>),
             stat: std::sync::Arc::new(stamp_of),

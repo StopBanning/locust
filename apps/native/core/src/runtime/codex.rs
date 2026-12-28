@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{self, BufReader, Write},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -60,7 +60,7 @@ struct CloudWire {
 
 pub struct Codex {
     cloud: Option<CloudWire>,
-    child: Child,
+    child: super::process::OwnedChild,
     /// The end of the server's stderr (app-server-process.ts, N10): always drained, its last 4,096 characters kept.
     stderr: Arc<Mutex<String>>,
     stderr_reader: Option<std::thread::JoinHandle<()>>,
@@ -190,8 +190,7 @@ impl Codex {
             // Invariant: spawn configured this pipe and it has not been taken.
             .expect("spawn configured this pipe and it has not been taken");
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         let (input, writes) = mpsc::sync_channel::<Vec<u8>>(256);
         let writer_control = control.clone();
         std::thread::spawn(move || {
@@ -389,6 +388,25 @@ impl Codex {
             }
         }
     }
+    /// A cancelled local turn would drop its same owned server immediately.
+    /// Move that stop before the receipt and wait only a bounded moment for
+    /// the actual tree, without changing successful protocol completion.
+    #[cfg(test)]
+    pub(super) fn terminal_road_for_test(&mut self,road:&str) {
+        self.normal.thread=Some("fixture-thread".into());
+        self.normal.turn=Some("fixture-turn".into());
+        self.queued.extend(self.normal.accept("turn/started",&json!({"threadId":"fixture-thread","turn":{"id":"fixture-turn"}})));
+        self.stop().unwrap();
+        if road=="force" {self.stopping=Some(Instant::now()-Duration::from_secs(5));}
+        if road=="transport" {self.control.fail("fixture transport failed");}
+    }
+    fn confirm_cancelled_tree(&mut self,event:&mut Event) {
+        if self.cloud.is_none()&&event.kind=="run.cancelled" {
+            self.control.force(&self.child);
+            let result=self.control.await_tree(&mut self.child,super::process::TERMINAL_CONFIRM_BUDGET);
+            event.payload["process"]["terminationUnconfirmed"]=json!(!result.confirmed);
+        }
+    }
     fn transport_failure(&mut self, message: &str) -> Event {
         let message = if self.cloud.is_some() {
             if self.stopping.is_some() { "Your cloud computer did not confirm Stop." }
@@ -398,6 +416,7 @@ impl Codex {
         let diagnostic = self.normal.diagnostic("native.transport", message);
         let cancelled = self.stopping.is_some() && self.cloud.is_none();
         let mut terminal = self.normal.finish(cancelled, message);
+        self.confirm_cancelled_tree(&mut terminal);
         if !cancelled {
             // codex-app-server-run.ts `lose`: the server's own last words after ours, so the card's "last word" is its
             // (N10). A cause Locust saw itself is said alone.
@@ -550,7 +569,8 @@ impl Codex {
         } else {
             // A fileChange row carries its change (withFileChanges), and a call the person declined reads as
             // declined, however Codex put it (0.374).
-            let events = self.normal.accept(method, &v["params"]);
+            let mut events = self.normal.accept(method, &v["params"]);
+            for event in &mut events {self.confirm_cancelled_tree(event);}
             let events = crate::approval::with_file_changes(events, &crate::invariants::lock(&self.changes_by_item), &self.folder);
             self.queued.extend(crate::approval::with_declines(events, &self.declined));
         }
@@ -1045,7 +1065,9 @@ impl Runtime for Codex {
             return Ok(Some(if self.cloud.is_some() {
                 self.normal.finish(false, "Your cloud computer did not confirm Stop.")
             } else {
-                self.normal.finish(true, "Codex cancellation timed out; process killed")
+                let mut terminal=self.normal.finish(true, "Codex cancellation timed out; process killed");
+                self.confirm_cancelled_tree(&mut terminal);
+                terminal
             }));
         }
         if self.stopping.is_some() {
@@ -1310,7 +1332,7 @@ mod tests {
         let pid = child.id();
         assert_ne!(unsafe { libc::getpgid(pid as i32) }, pid as i32);
         let control = Arc::new(Control::default());
-        control.watch(pid);
+        control.watch_with(pid,super::super::process::kill_process);
         control.cancel_at(Instant::now());
         let exited = super::super::process::confirm_exit(&mut child, Duration::from_secs(3));
         if !exited {

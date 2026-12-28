@@ -26,7 +26,7 @@ pub struct TeamExtras {
 }
 impl TeamExtras {
     pub fn new(store: Store)->Self {
-        let home=std::env::var_os("HOME").or_else(||std::env::var_os("USERPROFILE")).map(PathBuf::from);
+        let home=crate::home_folder::path();
         Self::with(store,home,SessionPlaces::from_env(),Box::new(SystemOpenCodeRunner),Box::new(PlainHttp::new()),Box::new(UreqFetch))
     }
     pub fn with(store:Store,home:Option<PathBuf>,places:Option<SessionPlaces>,sessions:Box<dyn OpenCodeRunner+Send+Sync>,http:Box<dyn HttpClient>,pet_fetch:Box<dyn PetFetch>)->Self {

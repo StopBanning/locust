@@ -93,7 +93,7 @@ pub(crate) fn removal_report(done: &Removal) -> (String, bool) {
 /// pets read where they are.
 pub(crate) fn library_for(store: &locust_core::store::Store) -> PetLibrary {
     let root = store.root();
-    let codex = std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".codex").join("pets"));
+    let codex = locust_core::home_folder::path().map(|home| home.join(".codex").join("pets"));
     PetLibrary::new(root.join("pets"), root.join("pets-bundled"), codex, None)
 }
 
@@ -229,16 +229,8 @@ fn launch_credit_link(url: &str) -> Result<(), String> {
     return Ok(());
     #[cfg(not(test))]
     {
-        #[cfg(target_os = "macos")]
-        let mut command = std::process::Command::new("open");
-        #[cfg(target_os = "windows")]
-        let mut command = std::process::Command::new("rundll32.exe");
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let mut command = std::process::Command::new("xdg-open");
-        #[cfg(target_os = "windows")]
-        command.arg("url.dll,FileProtocolHandler");
-        command.arg(url).status().ok().filter(|status| status.success()).map(|_| ())
-            .ok_or_else(|| "Your browser could not be opened.".into())
+        locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Answer)
+            .map_err(|_| "Your browser could not be opened.".into())
     }
 }
 

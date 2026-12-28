@@ -9,6 +9,68 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(any(windows,test))]
+pub(crate) const WINDOWS_NO_WINDOW:u32=0x0800_0000;
+#[cfg(windows)]
+pub use super::process_windows::OwnedChild;
+#[cfg(not(windows))]
+pub type OwnedChild=Child;
+
+#[cfg(any(windows,test))]
+pub(super) fn assign_then_resume(assign:impl FnOnce()->io::Result<()>,resume:impl FnOnce()->io::Result<()>)->io::Result<()>{
+    assign()?;
+    resume()
+}
+
+#[cfg(any(windows,test))]
+pub(super) fn ended_only_when_job_empty<T>(root:Option<T>,empty:impl FnOnce()->io::Result<bool>)->io::Result<Option<T>>{
+    if root.is_some()&&!empty()?{return Ok(None);}
+    Ok(root)
+}
+
+/// A delayed signal belongs to the exact owned child. On Windows it has
+/// only a weak reference to the actual job, never a numeric lookup.
+#[derive(Clone)]
+pub(crate) struct Signal{
+    #[cfg(windows)]
+    job:std::sync::Weak<super::process_windows::Job>,
+    #[cfg(not(windows))]
+    pid:u32,
+}
+pub(crate) fn signal(child:&OwnedChild)->Signal{
+    Signal{
+        #[cfg(windows)]
+        job:child.signal(),
+        #[cfg(not(windows))]
+        pid:child.id(),
+    }
+}
+impl Signal{
+    pub(crate) fn group(&self){
+        #[cfg(windows)]
+        if let Some(job)=self.job.upgrade(){let _=job.terminate();}
+        #[cfg(not(windows))]
+        kill(self.pid);
+    }
+    pub(crate) fn force(&self){
+        #[cfg(windows)]
+        self.group();
+        #[cfg(not(windows))]
+        kill_process(self.pid);
+    }
+    fn interrupt(&self){
+        #[cfg(windows)]
+        self.group();
+        #[cfg(not(windows))]
+        interrupt_process(self.pid);
+    }
+    pub(crate) fn terminal(&self){
+        #[cfg(windows)]
+        self.group();
+        #[cfg(not(windows))]
+        end_terminal_tree(self.pid);
+    }
+}
 pub fn copy_command(c: &Command) -> Command {
     let mut out = Command::new(c.get_program());
     out.args(c.get_args());
@@ -26,7 +88,7 @@ pub fn copy_command(c: &Command) -> Command {
 }
 
 pub struct Process {
-    pub child: Child,
+    pub child: OwnedChild,
     pub lines: Receiver<String>,
     pub stderr: Arc<Mutex<String>>,
     pub overflow: Arc<AtomicBool>,
@@ -42,7 +104,7 @@ impl Process {
         let closed = Arc::new(AtomicBool::new(false));
         let lock = Arc::new(Mutex::new(()));
         let overflow = Arc::new(AtomicBool::new(false));
-        let pid = child.id();
+        let target = signal(&child);
         let (stderr, stderr_reader) = drain(
             child
                 .stderr
@@ -84,7 +146,7 @@ impl Process {
             if full.load(Ordering::Relaxed) {
                 let _g = crate::invariants::gate(&guard);
                 if !done.load(Ordering::Relaxed) {
-                    kill(pid);
+                    target.group();
                 }
             }
         });
@@ -126,37 +188,45 @@ impl Process {
     pub fn stop(&mut self) -> bool {
         let _g = crate::invariants::gate(&self.lock);
         self.closed.store(true, Ordering::Relaxed);
-        if self.reaped {
-            return true;
-        }
-        kill_process(self.child.id());
-        let _ = self.child.kill();
-        self.reaped = confirm_exit(&mut self.child, Duration::from_secs(1));
-        self.reaped
+        let budget=if self.reaped {
+            // The root no longer belongs to the signal capability. Query,
+            // but don't signal it again or spend another Drop grace period.
+            Duration::ZERO
+        } else {
+            signal(&self.child).force();
+            let _ = self.child.kill();
+            Duration::from_secs(1)
+        };
+        let result=await_owned_tree(&mut self.child,budget);
+        self.reaped|=result.root.is_some();
+        result.confirmed
     }
 }
 impl Drop for Process {
     fn drop(&mut self) {
         self.stop();
-        if !self.reaped {
-            let _ = self.child.wait();
-        }
+        #[cfg(not(windows))]
+        if !self.reaped {let _=self.child.wait();}
     }
 }
 
 /// Kill the owned process group. ACP/OpenCode intentionally signal only the group.
 pub fn kill(pid: u32) {
+    #[cfg(not(unix))]
+    let _=pid;
     #[cfg(unix)]
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 pub fn kill_process(pid: u32) {
+    #[cfg(not(unix))]
+    let _=pid;
     // Read detached descendants before signaling the parent: once the parent exits, detached children are reparented.
-    let outside = read_descendants_outside_group(pid);
-    kill(pid);
     #[cfg(unix)]
     unsafe {
+        let outside=read_descendants_outside_group(pid);
+        kill(pid);
         libc::kill(pid as i32, libc::SIGKILL);
         for child in outside {
             libc::kill(child as i32, libc::SIGKILL);
@@ -164,10 +234,12 @@ pub fn kill_process(pid: u32) {
     }
 }
 pub fn interrupt_process(pid: u32) {
+    #[cfg(not(unix))]
+    let _=pid;
     // Read detached descendants before signaling the parent: a CLI that obeys SIGINT exits at once, orphaning them.
-    let outside = read_descendants_outside_group(pid);
     #[cfg(unix)]
     unsafe {
+        let outside=read_descendants_outside_group(pid);
         libc::kill(-(pid as i32), libc::SIGINT);
         libc::kill(pid as i32, libc::SIGINT);
         for child in outside {
@@ -215,7 +287,7 @@ impl Control {
         self.wake.notify_one();
     }
     /// Waitpid releases the PID. Serialize the reap itself, not just the notification after it.
-    pub fn try_wait(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
+    pub fn try_wait(&self, child: &mut OwnedChild) -> io::Result<Option<ExitStatus>> {
         let mut state = crate::invariants::lock(&self.state);
         let status = child.try_wait();
         if Self::no_longer_owned(&status) {
@@ -247,23 +319,33 @@ impl Control {
         }
     }
 
-    pub fn interrupt(&self, pid: u32) {
-        self.signal_if_live(pid, interrupt_process);
+    pub fn interrupt(&self, child: &OwnedChild) {
+        let target=signal(child);
+        self.signal_if_live(child.id(), |_|target.interrupt());
     }
 
-    pub fn force(&self, pid: u32) {
-        self.signal_if_live(pid, kill_process);
+    /// The same wait that closes the signal/watchdog capability on reap also
+    /// proves the owned tree, not merely the root. Never use a numeric PID to
+    /// send a signal after this wait.
+    pub(super) fn await_tree(&self, child:&mut OwnedChild, budget:Duration)->TreeExit {
+        let pid=child.id();
+        await_tree(budget,||self.try_wait(child),||group_empty(pid))
     }
 
-    pub fn close_and_reap(&self, child: &mut Child) {
+    pub fn force(&self, child: &OwnedChild) {
+        let target=signal(child);
+        self.signal_if_live(child.id(), |_|target.force());
+    }
+
+    pub fn close_and_reap(&self, child: &mut OwnedChild) {
         self.close_and_reap_with(child, |child| {
-            kill_process(child.id());
+            signal(child).force();
             // Keep the Child fallback even where the process-group signal is unavailable.
             let _ = child.kill();
         });
     }
 
-    fn close_and_reap_with(&self, child: &mut Child, signal: impl FnOnce(&mut Child)) {
+    fn close_and_reap_with(&self, child: &mut OwnedChild, signal: impl FnOnce(&mut OwnedChild)) {
         let mut state = crate::invariants::lock(&self.state);
         // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
         if !state.closed && !Self::no_longer_owned(&child.try_wait()) {
@@ -272,10 +354,14 @@ impl Control {
         self.close(&mut state);
         // No watchdog or foreground signal can now race a potentially blocking wait.
         drop(state);
+        #[cfg(not(windows))]
         let _ = child.wait();
+        #[cfg(windows)]
+        let _=confirm_owned_exit(child,Duration::from_secs(1));
     }
-    pub fn watch(self: &Arc<Self>, pid: u32) {
-        self.watch_with(pid, kill_process);
+    pub fn watch(self: &Arc<Self>, child:&OwnedChild) {
+        let target=signal(child);
+        self.watch_with(child.id(),move |_|target.force());
     }
     pub(super) fn watch_with(
         self: &Arc<Self>, pid: u32, signal: impl FnOnce(u32) + Send + 'static,
@@ -384,13 +470,160 @@ pub(crate) fn take_whole_characters(pending: &mut Vec<u8>) -> String {
 }
 
 /// Configure each runtime's pipe policy, then isolate the child from the host process group.
-pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<Child> {
+pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<OwnedChild> {
     own_group(command);
-    command
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(stderr)
-        .spawn()
+    command.stdin(stdin).stdout(Stdio::piped()).stderr(stderr);
+    #[cfg(windows)]
+    {OwnedChild::new(command)}
+    #[cfg(not(windows))]
+    {command.spawn()}
+}
+/// Kill an owned child (and its Windows job) and use the existing bounded
+/// confirmation on Windows; never wait forever after a failed signal.
+pub(crate) fn kill_owned_reap(child:&mut OwnedChild)->bool{
+    let _=child.kill();
+    #[cfg(windows)]
+    {confirm_owned_exit(child,Duration::from_secs(1))}
+    #[cfg(not(windows))]
+    {child.wait().is_ok()}
+}
+#[derive(Debug)]
+struct StartupExitUnconfirmed(io::Error);
+impl std::fmt::Display for StartupExitUnconfirmed{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        write!(f,"{}; the runtime did not confirm it ended.",self.0)
+    }
+}
+impl std::error::Error for StartupExitUnconfirmed{}
+pub(crate) fn startup_error(error:io::Error,confirmed:bool)->io::Error{
+    if confirmed{error}else{io::Error::other(StartupExitUnconfirmed(error))}
+}
+pub(crate) fn startup_exit_unconfirmed(error:&io::Error)->bool{
+    error.get_ref().is_some_and(|e|e.is::<StartupExitUnconfirmed>())
+}
+
+/// Proof of the last observed root exit, kept separately from whole-tree
+/// confirmation. A root reaped while another member remains must never be
+/// signalled again.
+pub(super) struct TreeExit {
+    pub root:Option<ExitStatus>,
+    pub confirmed:bool,
+}
+pub(super) const TERMINAL_CONFIRM_BUDGET:Duration=Duration::from_millis(100);
+
+#[cfg(test)]
+thread_local! {
+    static TREE_QUERY_REFUSED: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+#[cfg(test)]
+pub(super) fn refuse_tree_query_for_test(refuse:bool) {
+    TREE_QUERY_REFUSED.with(|v|v.set(refuse));
+}
+
+fn group_empty(pid:u32)->io::Result<bool>{
+    #[cfg(test)]
+    if TREE_QUERY_REFUSED.with(std::cell::Cell::get){return Err(io::Error::other("fixture tree query refused"));}
+    #[cfg(windows)]
+    {
+        // OwnedChild::try_wait has already queried its actual held Job
+        // Object and will not return Some while the job has members.
+        let _=pid;
+        Ok(true)
+    }
+    #[cfg(unix)]
+    {
+        // Query, never signal. ESRCH is the only absence proof. A group that
+        // contains only zombies still exists; report unknown rather than
+        // treating an unobserved process exit as confirmed.
+        let group=i32::try_from(pid).ok().filter(|p|*p>0)
+            .ok_or_else(||io::Error::other("Invalid owned process group"))?;
+        if unsafe{libc::kill(-group,0)}==0{return Ok(false);}
+        group_query_error(io::Error::last_os_error())
+    }
+    #[cfg(not(any(unix,windows)))]
+    {let _=pid;Err(io::Error::other("Owned process tree cannot be queried on this platform"))}
+}
+
+#[cfg(unix)]
+fn group_query_error(error:io::Error)->io::Result<bool>{
+    if error.raw_os_error()==Some(libc::ESRCH){Ok(true)}else{Err(error)}
+}
+
+#[cfg(all(test,unix))]
+#[test]
+fn job250_process_group_query_distinguishes_absence_and_permission_failure(){
+    assert!(group_query_error(io::Error::from_raw_os_error(libc::ESRCH)).unwrap());
+    assert!(group_query_error(io::Error::from_raw_os_error(libc::EPERM)).is_err());
+}
+
+#[cfg(all(test,unix))]
+pub(super) fn actual_group_empty_for_test(pid:u32)->io::Result<bool>{group_empty(pid)}
+
+/// Check at least once, even at a spent deadline. A refusal is an immediate
+/// unknown answer, not an empty group. Sleeps consume the original budget.
+fn await_tree(
+    budget:Duration,
+    mut root:impl FnMut()->io::Result<Option<ExitStatus>>,
+    mut empty:impl FnMut()->io::Result<bool>,
+)->TreeExit{
+    let until=Instant::now()+budget;
+    let mut result=TreeExit{root:None,confirmed:false};
+    loop{
+        match root(){
+            Ok(Some(status))=> {
+                result.root=Some(status);
+                match empty(){
+                    Ok(true)=>{result.confirmed=true;return result;}
+                    Ok(false)=>{}
+                    Err(_)=>return result,
+                }
+            }
+            Ok(None)=>{}
+            Err(_)=>return result,
+        }
+        let remaining=until.saturating_duration_since(Instant::now());
+        if remaining.is_zero(){return result;}
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
+#[cfg(all(test,any(unix,windows)))]
+#[test]
+fn job250_tree_confirmation_requires_root_and_a_known_empty_tree(){
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    let root=||Ok(Some(ExitStatus::from_raw(0)));
+    assert!(await_tree(Duration::ZERO,root,||Ok(true)).confirmed);
+    let members=await_tree(Duration::ZERO,root,||Ok(false));
+    assert!(members.root.is_some()&&!members.confirmed);
+    let refused=await_tree(Duration::ZERO,root,||Err(io::Error::other("query refused")));
+    assert!(refused.root.is_some()&&!refused.confirmed);
+    assert!(!await_tree(Duration::ZERO,||Ok(None),||Ok(true)).confirmed);
+    assert!(!await_tree(Duration::ZERO,||Err(io::Error::other("root unknown")),||Ok(true)).confirmed);
+}
+
+/// ACP owns a different lifecycle lock; it calls this only after closing
+/// that lock's watchdog. Do not close or transfer the child capability.
+pub(super) fn await_owned_tree(child:&mut OwnedChild,budget:Duration)->TreeExit{
+    let pid=child.id();
+    await_tree(budget,||child.try_wait(),||group_empty(pid))
+}
+
+#[cfg(windows)]
+pub(crate) fn confirm_owned_exit(child:&mut OwnedChild,timeout:Duration)->bool{
+    {let until=Instant::now()+timeout;
+        loop{
+            match child.try_wait(){
+                Ok(Some(_))=>return true,
+                Err(_)=>return false,
+                Ok(None)=>{}
+            }
+            if Instant::now()>=until{return false;}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 /// Call while holding the driver's lifecycle lock, before the child can be reaped/reused.
 pub fn kill_reap(child: &mut Child) {
@@ -636,8 +869,8 @@ mod tests {
 
 /// ACP's grace period is three seconds, and it signals only the process group.
 /// Its reap lock prevents the delayed signal from reaching a reused PID.
-pub fn watch_group(
-    pid: u32,
+pub(crate) fn watch_group(
+    target: Signal,
     closed: Arc<AtomicBool>,
     reap_lock: Arc<Mutex<()>>,
     delay: Duration,
@@ -646,7 +879,7 @@ pub fn watch_group(
         std::thread::sleep(delay);
         let _guard = crate::invariants::gate(&reap_lock);
         if !closed.load(Ordering::Relaxed) {
-            kill(pid);
+            target.group();
         }
     });
 }
@@ -731,6 +964,7 @@ fn descendants_outside_group(snapshot: &str, root: u32) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(unix)]
 fn read_descendants_outside_group(root: u32) -> Vec<u32> {
     if root <= 1 {
         return Vec::new();
@@ -810,3 +1044,35 @@ mod split_characters_tests;
 #[cfg(all(test, unix))]
 #[path = "process_reap_case_tests.rs"]
 mod reap_case_tests;
+
+#[cfg(test)]
+mod ownership_rules_tests{
+    use super::*;
+    #[test]
+    fn job250_assignment_precedes_resume_and_refusal_never_releases_a_child(){
+        let order=std::cell::RefCell::new(vec![]);
+        assign_then_resume(||{order.borrow_mut().push("assign");Ok(())},
+            ||{order.borrow_mut().push("resume");Ok(())}).unwrap();
+        assert_eq!(*order.borrow(),vec!["assign","resume"]);
+        order.borrow_mut().clear();
+        assert!(assign_then_resume(||{order.borrow_mut().push("assign");Err(io::Error::other("refused"))},
+            ||{order.borrow_mut().push("resume");Ok(())}).is_err());
+        assert_eq!(*order.borrow(),vec!["assign"]);
+    }
+    #[test]
+    fn job250_root_exit_without_a_known_empty_job_is_not_confirmation(){
+        assert_eq!(ended_only_when_job_empty(Some("root ended"),||Ok(true)).unwrap(),Some("root ended"));
+        assert_eq!(ended_only_when_job_empty(Some("root ended"),||Ok(false)).unwrap(),None);
+        assert!(ended_only_when_job_empty(Some("root ended"),||Err(io::Error::other("job unknown"))).is_err());
+        assert_eq!(ended_only_when_job_empty::<u8>(None,||panic!("root still live")).unwrap(),None);
+    }
+    #[test]
+    fn job250_startup_exit_unknown_is_not_an_ordinary_refusal(){
+        let error=startup_error(io::Error::other("listener refused"),true);
+        assert!(!startup_exit_unconfirmed(&error));
+        assert_eq!(error.to_string(),"listener refused");
+        let unknown=startup_error(io::Error::other("listener refused"),false);
+        assert!(startup_exit_unconfirmed(&unknown));
+        assert!(unknown.to_string().contains("did not confirm"));
+    }
+}

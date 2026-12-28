@@ -2,6 +2,7 @@
 """What planted-faults.py may call a catch: python3 scripts/test-planted-faults.py"""
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location("planted_faults", pathlib.Path(__file__).with_name("planted-faults.py"))
@@ -39,6 +40,35 @@ class PlantedFaults(unittest.TestCase):
     def test_a_fault_may_span_lines_and_end_in_nothing(self):
         read = faults.Fault("core/src/x.rs|||one\n    two ==>")
         self.assertEqual((read.old, read.new, read.package), ("one\n    two", "", "locust-core"))
+
+    def test_the_windows_own_tests_are_never_built_in_one_piece(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = pathlib.Path(folder)
+            for n in (1, 2, 3):
+                (out / f"part-{n}").touch()
+            made, run = faults.builds("locust-native", out), faults.runs("locust-native", out)
+        self.assertTrue(any("scripts/window-tests-in-parts.py" in command for command in made))
+        for command in made + run:
+            if command[0] == "cargo":
+                self.assertEqual([command[i + 1] for i, word in enumerate(command) if word == "--bin"], ["locust"], command)
+        self.assertEqual([pathlib.Path(command[2]).name for command in run[1:]], ["part-1", "part-2", "part-3"])
+        self.assertEqual(faults.builds("locust-core", out), [["cargo", "test", "-p", "locust-core", "--no-run"]])
+
+    def answer_of(self, *programs):
+        """run_tests with these shell lines as its test programs."""
+        kept = faults.builds, faults.runs
+        faults.builds, faults.runs = lambda *_: [["true"]], lambda *_: [["sh", "-c", line] for line in programs]
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                return faults.run_tests("locust-native", pathlib.Path(folder, "log"))
+        finally:
+            faults.builds, faults.runs = kept
+
+    def test_every_part_answers_for_itself(self):
+        red = "echo 'test a::one ... FAILED'; exit 101"
+        self.assertEqual(self.answer_of("true", "true"), ("ran", set()))
+        self.assertEqual(self.answer_of(red, "echo 'test b::two ... FAILED'; exit 101"), ("ran", {"a::one", "b::two"}))
+        self.assertEqual(self.answer_of(red, "exit 1"), ("DIED", {"a::one"}))
 
 
 if __name__ == "__main__":

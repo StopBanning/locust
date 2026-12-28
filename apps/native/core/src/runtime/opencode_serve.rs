@@ -68,16 +68,7 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 }
 pub(crate) fn password() -> io::Result<String> {
     let mut bytes = [0u8; 24];
-    #[cfg(unix)]
-    {
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    }
-    #[cfg(not(unix))]
-    {
-        return Err(err(
-            "OpenCode's local server needs an operating-system random source on this platform",
-        ));
-    }
+    crate::secure_random::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 #[derive(Clone)]
@@ -386,6 +377,15 @@ impl Serve {
     }
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed) || self.cloud_closing() || crate::run_cli::interrupted()
+    }
+    #[cfg(test)]
+    pub(super) fn terminal_peer_for_test(&mut self,command:&mut Command) {
+        self.process=Some(Process::spawn(command).unwrap());
+    }
+    #[cfg(test)]
+    pub(super) fn expire_stop_for_test(&mut self) {
+        self.stop().unwrap();
+        self.stopping=Some(Instant::now()-Duration::from_millis(1500));
     }
     fn finish(&mut self, reason: Option<&str>) {
         if self.ended {

@@ -4,7 +4,7 @@
 //! - **Blocked**: the agents discovery found, once it has answered (Settings › AI agents asks it).
 //! - **Waiting on you**: the cards the engine holds for the teammate's runs.
 //! - **Live**: a run of theirs running (the engine's, or this window's own send); what it is doing is read off its
-//!   ledger's events, at most twice a second while anything runs (`LiveFaces`). Electron streams those events; this
+//!   ledger's events, at most twice a second while anything runs, and only what is new in it (`LiveFaces`). Electron streams those events; this
 //!   window reads the file, so a change shows up to half a second later.
 //! - **Just finished**: a run the list last saw running and now sees completed, for `DONE_HOP_MS`.
 //! - **Just received**: a handoff to them is held (`handoff_glances`, `RECEIVED_GLANCE_MS`).
@@ -24,6 +24,8 @@ pub(super) struct LiveFaces {
     /// Newest event timestamp for each live run, by its mission (`live_run_last_at`).
     pub last_at_by_mission: HashMap<String, String>,
     pub job: Latest<HashMap<String, (LiveActivity, Option<String>)>>,
+    /// Each live run's ledger, where the last read of it stopped. Used by one read at a time (`job`).
+    ledgers: std::sync::Arc<std::sync::Mutex<HashMap<String, locust_core::face_status::LiveLedger>>>,
     asked_at: Option<f64>,
     /// Teammates whose run just finished, until when (window clock).
     pub done_until: HashMap<String, f64>,
@@ -60,13 +62,15 @@ pub(super) fn tick(s: &mut State, now: f64) -> bool {
     if due && !s.live_faces.job.is_pending() && let Some(store) = s.data.clone() {
         s.live_faces.asked_at = Some(now);
         let live = s.seen_live.clone();
+        let ledgers = s.live_faces.ledgers.clone();
         s.live_faces.job.request(live, move |live| {
+            let mut ledgers = locust_core::invariants::lock(&ledgers);
+            ledgers.retain(|id, _| live.contains(id));
             live.into_iter()
                 .filter_map(|id| {
                     let path = store.write_path(&id).ok()?;
-                    let activity = locust_core::face_status::live_activity_in_ledger(&path)?;
-                    let last_at = locust_core::face_status::live_last_at_in_ledger(&path, None, None);
-                    Some((id, (activity, last_at)))
+                    let seen = ledgers.entry(id.clone()).or_default().look(&path)?;
+                    Some((id, seen))
                 })
                 .collect()
         });

@@ -1087,7 +1087,7 @@ pub fn folder_for(teammate: &Teammate, electron: &Path) -> Result<PathBuf, Strin
     let candidates = [
         teammate.folder.as_ref().map(PathBuf::from),
         workspace_folder(electron),
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents").join("Locust")),
+        crate::home_folder::path().map(|h| h.join("Documents").join("Locust")),
     ];
     candidates
         .into_iter()
@@ -1538,7 +1538,7 @@ fn claude_context_reader() -> Option<Arc<crate::claude_context::ClaudeContextRea
                     crate::skills::remove_copies(&self.0);
                 }
             }
-            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let home = crate::home_folder::path();
             let plugins = crate::skills::prepare_claude(&store.root().join("claude-skills"), Path::new(&launch.cwd), own, home.as_deref(), auto, &crate::skills::sources_for_store(store, ""));
             let copies = Copies(crate::skills::copies_of(&plugins, None));
             Ok((plugins.iter().map(|p| (p.name.to_owned(), p.dir.to_string_lossy().into_owned())).collect(), Box::new(copies)))
@@ -2247,9 +2247,8 @@ pub fn is_nobody(teammate: &Teammate) -> bool {
 
 /// A random version-4 UUID from the OS's random source: what Copilot accepts for `--session-id`.
 pub fn uuid_v4() -> io::Result<String> {
-    use std::io::Read;
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    crate::secure_random::fill(&mut b)?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -4386,7 +4385,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     };
     // The run's skills (claude-skills.ts, run-skills.ts): Claude Code's plugins, or one folder for the agents that
     // read one. Copied for this run alone, and removed when it ends. Sealed runs get no teammate skills.
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::home_folder::path();
     let (claude_plugins, run_skills): (Vec<crate::skills::Plugin>, _) = if sealed {
         (Vec::new(), None)
     } else {
@@ -4587,6 +4586,13 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
     // or a command outside Accept edits' reach becomes a card instead of a refusal nobody sees.
     let bridge = if runtime_name == "claude" && mode != Mode::Auto {
+        #[cfg(not(windows))]
+        let plans = (mode == Mode::Plan).then(|| crate::runtime::permission_bridge::claude_plans_dir(&launch_env)).flatten();
+        #[cfg(windows)]
+        let plans = if mode == Mode::Plan {
+            Some(crate::runtime::permission_bridge::claude_plans_dir_for_home(&launch_env, home.as_deref())
+                .ok_or("Claude Code's plans folder could not be determined. Nothing was started.")?)
+        } else { None };
         Some(
             crate::runtime::permission_bridge::Bridge::prepare_in(
                 channel.clone(),
@@ -4594,7 +4600,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 &format!("run_{id}"),
                 &folder.to_string_lossy(),
                 flag.clone(),
-                (mode == Mode::Plan).then(|| crate::runtime::permission_bridge::claude_plans_dir(&launch_env)).flatten(),
+                plans,
             )
             .map_err(|e| e.to_string())?,
         )
@@ -4652,6 +4658,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     } else if runtime_name == "codex" {
         crate::auto_compact::codex_flag(&mut command, auto_compact);
+    }
+    if runtime_name=="copilot" && let Some(why)=crate::runtime::copilot::command_length_refusal(&command) {
+        return Err(why);
     }
     let args: Vec<String> = command
         .get_args()
@@ -5834,7 +5843,7 @@ fn run_turn(
         }
         // A read Cursor is refused is explained where it happens (`explainADeniedRead`): its tools say only
         // "permission denied", and the rule in `.cursorignore` that hides the folder is named beside the failure.
-        let mut explained = crate::cursor_ignore::ExplainsDeniedReads::new(&mut runtime, &turn.folder, std::env::var_os("HOME").map(PathBuf::from));
+        let mut explained = crate::cursor_ignore::ExplainsDeniedReads::new(&mut runtime, &turn.folder, crate::home_folder::path());
         drive_runtime(
             &mut explained,
             &mut writer,

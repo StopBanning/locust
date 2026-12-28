@@ -403,7 +403,7 @@ fn app_info(store:&Store,workspace:Option<&Path>,made:bool)->Result<DeskValue,St
         "workspaceName":if path.is_empty(){String::new()}else{locust_core::folders::folder_name(&path)},
         "workspacePath":path,"workspaceMade":made,"workspaceEmpty":empty,"ledgerPath":ledger.to_string_lossy()});
     if !path.is_empty() {
-        let home=std::env::var("HOME").ok().or_else(||std::env::var("USERPROFILE").ok());
+        let home=locust_core::home_folder::text();
         let system=std::env::var("SystemRoot").ok();
         if let Some(why)=locust_core::thread_view::folder_caution(&path,home.as_deref(),cfg!(windows),system.as_deref()) {answer["workspaceCaution"]=json!(why);}
     }
@@ -470,7 +470,7 @@ fn queue(store:&Store)->Result<DeskValue,String>{
 // only names and checked source paths leave it, never settings or keys.
 fn runtime_setup(workspace:Option<&Path>)->Result<DeskValue,String>{
     use locust_core::runtime_setup::{self,SetupOptions};
-    let home=std::env::var_os("HOME").or_else(||std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("Local runtime setup could not be read.")?;
+    let home=locust_core::home_folder::path().ok_or("Local runtime setup could not be read.")?;
     let read=runtime_setup::read_runtime_setup(&SetupOptions{workspace:workspace.map(Path::to_owned),home,read:&runtime_setup::read_from_disk,list:&runtime_setup::list_from_disk});
     let runtimes:serde_json::Map<String,Value>=read.into_iter().map(|(id,r)|(id,json!({"mcpServers":r.mcp_servers,"hooks":r.hooks,"skills":r.skills,"agents":r.agents,"sources":r.sources,"unreadable":r.unreadable}))).collect();
     let brief=workspace.and_then(|p|locust_core::teammate_setup::read_workspace_brief_text(p,None)).map(|b|json!({"lines":b.lines,"truncated":b.truncated})).unwrap_or(Value::Null);

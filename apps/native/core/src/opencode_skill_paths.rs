@@ -144,7 +144,7 @@ pub fn opencode_skill_paths(cwd: &Path, home: &Path, env: &HashMap<String, Strin
 
 /// The paths for a run in `cwd`, read from Locust's own HOME and environment.
 pub fn for_this_process(cwd: &Path) -> Result<Vec<String>, String> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Ok(Vec::new()) };
+    let Some(home) = crate::home_folder::path() else { return Ok(Vec::new()) };
     opencode_skill_paths(cwd, &home, &std::env::vars().collect())
 }
 

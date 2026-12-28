@@ -17,8 +17,11 @@ pub const COMPARE_ROOT_ENV: &str = "LOCUST_COMPARE_ROOT";
 pub const COPY_DIFF_CHARS: usize = 6_000;
 pub const COPY_DIFF_CUT: &str = "[Changes cut here; the rest of this column's diff is not shown.]";
 
-/// Special case (`compare-copies.ts:291, 325`): `/dev/null` on Unix/macOS.
-const EMPTY_FILE: &str = "/dev/null";
+/// Git's empty-file operand (compare-copies.ts:291, 325), not an ordinary project path.
+const fn empty_file(windows: bool) -> &'static str {
+    if windows { "NUL" } else { "/dev/null" }
+}
+const EMPTY_FILE: &str = empty_file(cfg!(windows));
 
 pub fn compare_root_from(default_root: &Path, env_val: Option<&str>) -> PathBuf {
     match env_val.map(str::trim).filter(|s| !s.is_empty()) {
@@ -216,7 +219,7 @@ fn run_git_output(args: &[&str], cwd: &Path) -> Result<(i32, Vec<u8>, String), S
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env(lock_key, lock_value)
-        .current_dir(cwd)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
         .output()
         .map_err(|e| format!("git could not run: {e}"))?;
     let code = out.status.code().unwrap_or(-1);
@@ -271,16 +274,16 @@ pub fn count_copy_line_changes_with(
     for path in &changes.changed {
         let mine = in_folder(folder, path)?;
         let from_str = if mine.exists() {
-            mine.to_string_lossy().into_owned()
+            crate::child_paths::text(&mine).map_err(|e|e.to_string())?
         } else {
             EMPTY_FILE.to_owned()
         };
         let to = in_folder(target, path)?;
-        count(&from_str, &to.to_string_lossy());
+        count(&from_str, &crate::child_paths::text(&to).map_err(|e|e.to_string())?);
     }
     for path in &changes.deleted {
         let mine = in_folder(folder, path)?;
-        count(&mine.to_string_lossy(), EMPTY_FILE);
+        count(&crate::child_paths::text(&mine).map_err(|e|e.to_string())?, EMPTY_FILE);
     }
 
     let files = changes.changed.len() + changes.deleted.len();
@@ -430,12 +433,12 @@ pub fn copy_diff(
             let from_arg = if added {
                 EMPTY_FILE.to_owned()
             } else {
-                source.to_string_lossy().into_owned()
+                crate::child_paths::text(&source).map_err(|e|e.to_string())?
             };
             let to_arg = if deleted {
                 EMPTY_FILE.to_owned()
             } else {
-                file.to_string_lossy().into_owned()
+                crate::child_paths::text(&file).map_err(|e|e.to_string())?
             };
             let mut args = vec!["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "diff"];
             args.extend_from_slice(&flags);
@@ -529,8 +532,8 @@ pub fn ensure_compare_worktree(
     if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
         return Ok(target);
     }
+    let target_str=crate::child_paths::text(&target).map_err(|e|e.to_string())?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let target_str = target.to_string_lossy().into_owned();
     let mut args = vec!["worktree", "add", "--detach", &target_str];
     if let Some(b) = base {
         args.push(b);
@@ -552,13 +555,13 @@ pub fn discard_compare_worktrees(
     for &slot in slots {
         if let Ok(name) = safe_name(compare_id, slot) {
             let target = root.join(&name);
+            let Ok(target_str)=crate::child_paths::text(&target) else{continue;};
             let recorded = crate::worktrees::recorded_branch_of(&porcelain, &target);
             if !recorded.is_empty() {
                 branches.push(recorded);
             } else {
                 branches.push(format!("locust/{name}"));
             }
-            let target_str = target.to_string_lossy().into_owned();
             let _ = run_git_text(&["worktree", "remove", "--force", &target_str], folder);
         }
     }
@@ -716,7 +719,7 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     // A patch file, not a pipe: a big change must not meet a buffer limit.
     let git_dir = PathBuf::from(run_git_text(&["rev-parse", "--absolute-git-dir"], folder)?.trim());
     let patch = git_dir.join(format!("locust-bring-in-{name}.patch"));
-    let patch_str = patch.to_string_lossy().into_owned();
+    let patch_str=crate::child_paths::text(&patch).map_err(|e|e.to_string())?;
     let output = format!("--output={patch_str}");
     let result = (|| {
         let mut diff = vec!["diff"];
@@ -746,6 +749,34 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn job250_git_empty_operand_is_platform_specific() {
+        assert_eq!(empty_file(true), "NUL");
+        assert_eq!(empty_file(false), "/dev/null");
+        assert_eq!(EMPTY_FILE, if cfg!(windows) { "NUL" } else { "/dev/null" });
+    }
+
+    #[test]
+    fn job250_added_and_deleted_copy_files_are_read_by_real_git() {
+        let folder = temp_dir("empty-operand-src");
+        let root = temp_dir("empty-operand-copy");
+        fs::write(folder.join("gone.txt"), "first\nsecond\n").unwrap();
+        let copy = make_compare_copy(&folder, "cmp_empty1", CompareSlotId::B, &root, None).unwrap();
+        fs::remove_file(copy.join("gone.txt")).unwrap();
+        fs::write(copy.join("new.txt"), "one\ntwo\nthree\n").unwrap();
+
+        let patch = copy_diff(&folder, "cmp_empty1", CompareSlotId::B, &root, None).unwrap();
+        assert!(patch.contains("-first") && patch.contains("-second"));
+        assert!(patch.contains("+one") && patch.contains("+two") && patch.contains("+three"));
+        assert_eq!(copy_line_changes(&folder, "cmp_empty1", CompareSlotId::B, &root).unwrap(),
+                   (2, Some(3), Some(2)));
+        assert_eq!(fs::read_to_string(folder.join("gone.txt")).unwrap(), "first\nsecond\n");
+        assert!(!folder.join("new.txt").exists());
+
+        let _ = fs::remove_dir_all(&folder);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -800,7 +831,9 @@ mod tests {
         assert!(column_canon.starts_with(&elsewhere_canon));
         assert!(fs::read_to_string(column.join("index.html")).unwrap().contains("Todo"));
         let listed = run_git_text(&["worktree", "list", "--porcelain"], &project).unwrap();
-        assert!(listed.contains(&*column_canon.to_string_lossy()));
+        // Git lists its child-program spelling; verify the actual recorded directory,
+        // not a raw substring of the retained canonical path.
+        assert!(listed.lines().filter_map(|line|line.strip_prefix("worktree ")).any(|path|Path::new(path).canonicalize().ok().as_ref()==Some(&column_canon)));
 
         discard_compare_worktrees(&project, "cmp_abc123", &[CompareSlotId::B], &elsewhere);
         let _ = fs::remove_dir_all(&project);
@@ -850,7 +883,7 @@ mod tests {
         let git = |args: &[&str]| {
             let status = Command::new("git")
                 .args(args)
-                .current_dir(&folder)
+                .current_dir(crate::child_paths::ordinary(&folder).unwrap())
                 .status()
                 .unwrap();
             assert!(status.success(), "git {args:?} failed");
@@ -989,7 +1022,7 @@ mod worktree_keep_tests {
     }
 
     fn git(args: &[&str], cwd: &Path) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }

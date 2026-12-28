@@ -82,7 +82,7 @@ pub fn note_at(root: &Path, at: DateTime<Utc>, label: &str, detail: &str) {
 pub fn private(detail: &str) -> String {
     let (scrubbed, _) = crate::secrets::scrub_secrets(detail);
     let mut said = scrubbed.replace(['\r', '\n'], " ");
-    if let Some(home) = std::env::var_os("HOME").map(|h| h.to_string_lossy().trim_end_matches('/').to_owned())
+    if let Some(home) = crate::home_folder::path().map(|h| h.to_string_lossy().trim_end_matches(std::path::is_separator).to_owned())
         && home.len() > 1
     {
         said = said.replace(&home, "~");

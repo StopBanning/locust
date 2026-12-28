@@ -344,7 +344,7 @@ fn act(s: &mut State, name: &str, what: Act) {
             // The terminal opens from the window's workspace (index.ts:6223,6296),
             // not a hidden teammate's run-folder resolver on the UI thread.
             let Some(folder) = s.home.folder_path.as_ref().filter(|p| !p.is_empty()).map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from)) else {
+                .or_else(locust_core::home_folder::path) else {
                 s.cloud_computer.said = Some("That terminal could not be opened.".into());
                 return;
             };

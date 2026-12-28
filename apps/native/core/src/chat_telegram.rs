@@ -463,7 +463,7 @@ impl ChatApp for TelegramApp {
             None
         }
     }
-    fn fresh_code(&self) -> String {
+    fn fresh_code(&self) -> Result<String, String> {
         random_base64url(12)
     }
     fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {

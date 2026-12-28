@@ -14,7 +14,6 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -79,9 +78,7 @@ pub(crate) fn base64url_encode(bytes: &[u8]) -> String {
 
 pub(crate) fn random_base64url(num_bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; num_bytes];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf))
-        .map_err(|e| format!("Random bytes unavailable: {e}"))?;
+    crate::secure_random::fill(&mut buf).map_err(|e| e.to_string())?;
     Ok(base64url_encode(&buf))
 }
 

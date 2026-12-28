@@ -262,3 +262,27 @@ fn a_relayed_run_hands_on_its_hop_with_what_it_shares() {
     assert_eq!(relay.hop, 1);
     assert_eq!(relay.last_mission_of, [("tm_wren".to_owned(), "mission_origin".to_owned())]);
 }
+
+// Electron codex-mission.ts:3135 and command-length.ts:70–78: the
+// admitted Send checks the FINAL print argv before a ledger or child.
+#[test]
+fn job249_windows_copilot_overlong_command_refuses_before_a_turn_is_recorded(){
+    let t=Temp::new();
+    let store=t.store();
+    crate::native::set_open_folder(&store,&t.0.join("work")).unwrap();
+    // No executable exists even if the guard is broken. The real native send
+    // receives a final argv from its test seam, not a real provider.
+    let missing=t.0.join("cmd.exe");
+    let _g=hooks::install(store,Some((missing,vec!["-p".into(),"x".repeat(9000)])));
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self){crate::runtime::command_length::WINDOWS_FOR_TEST.with(|v|v.set(false));}
+    }
+    let _platform=Restore;
+    crate::runtime::command_length::WINDOWS_FOR_TEST.with(|v|v.set(true));
+    let mate=Teammate{runtime:Some("copilot".into()),model:None,..codex(&t)};
+    let why=send(Send{teammate:mate,model:None,..job(&t,None,"Synthetic prompt")}).unwrap_err();
+    assert!(why.starts_with("This runtime takes the whole request on the command line, and Windows stops at 8191 characters. This one came to about "),"{why}");
+    assert!(why.ends_with("Shorten the request, or use a runtime that reads it from input — Codex CLI and Claude Code both do."));
+    assert!(ledgers(&t).is_empty(),"refused before ledger admission");
+}

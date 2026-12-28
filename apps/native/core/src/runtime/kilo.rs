@@ -65,13 +65,35 @@ pub fn isolation_env(directory: &Path) -> Vec<(String, String)> {
 
 /// resolveGitOnPath: the `git` this PATH runs, the first one on it.
 fn git_on(paths: &std::ffi::OsStr) -> Option<PathBuf> {
-    std::env::split_paths(paths).filter(|dir| dir.is_absolute()).map(|dir| dir.join("git")).find(|git| git.is_file())
+    #[cfg(not(windows))]
+    { std::env::split_paths(paths).filter(|dir| dir.is_absolute()).map(|dir| dir.join("git")).find(|git| git.is_file()) }
+    #[cfg(windows)]
+    {
+        // kilo-acp-run.ts:150–164: prefer git.exe anywhere, even
+        // if a git.cmd appeared earlier. Never search the working folder.
+        ["git.exe","git.cmd"].into_iter().find_map(|name|
+            std::env::split_paths(paths).filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(name)).find(|git| git.is_file()))
+    }
 }
 
 /// gitPathIsSafe: a path the shim's `exec "..."` line reads as that path and nothing else.
 fn git_is_safe(git: &Path) -> bool {
-    let path = git.to_string_lossy();
-    path.starts_with('/') && !path.chars().any(|c| matches!(c, '\0' | '\r' | '\n' | '"' | '\'' | '`' | '$' | '\\'))
+    #[cfg(not(windows))]
+    { let path=git.to_string_lossy(); path.starts_with('/') && !path.chars().any(|c| matches!(c, '\0' | '\r' | '\n' | '"' | '\'' | '`' | '$' | '\\')) }
+    #[cfg(windows)]
+    {
+        let Some(path) = git.to_str() else { return false; };
+        // kilo-acp-run.ts:167–175: an ordinary drive path only, with
+        // no command expansion or metacharacter. Also refuse ! because
+        // a caller may have enabled delayed cmd expansion.
+        let drive = path.as_bytes().get(..3).is_some_and(|p|
+            p[0].is_ascii_alphabetic() && p[1] == b':' && p[2] == b'\\');
+        drive && path.encode_utf16().count() <= 260
+            && !path.chars().any(|c| c.is_control() || matches!(c,'"'|'%'|'&'|'|'|'<'|'>'|'^'|'!'))
+            && git.file_name().and_then(|v|v.to_str()).is_some_and(|name|
+                name.eq_ignore_ascii_case("git.exe") || name.eq_ignore_ascii_case("git.cmd"))
+    }
 }
 
 /// withKiloGitShim: the first `git` on the child's PATH runs the git `path_env` would run, with stdin from /dev/null,
@@ -92,9 +114,22 @@ pub fn write_git_shim(store: &Store, path_env: &std::ffi::OsStr) -> io::Result<O
         crate::invariants::unique_nanos()
     );
     let dir = store.check(&root.join(id))?;
-    let script = format!("#!/bin/sh\nexec \"{}\" \"$@\" </dev/null\n", git.display());
-    let mut file = store.create_new_file_in(&dir, "git")?;
-    file.write_all(script.as_bytes())?;
+    #[cfg(windows)]
+    {
+        let script = format!("@echo off\r\n@\"{}\" %* < NUL\r\n", git.display());
+        // The script is private, complete and synced before publishing
+        // through Store's existing checked Windows staged writer.
+        store.write_checked_replacement(&dir, "git.cmd", "shim.pending", false, |file| {
+            file.write_all(script.as_bytes())?;
+            file.sync_all()
+        })?;
+    }
+    #[cfg(not(windows))]
+    {
+        let script = format!("#!/bin/sh\nexec \"{}\" \"$@\" </dev/null\n", git.display());
+        let mut file = store.create_new_file_in(&dir, "git")?;
+        file.write_all(script.as_bytes())?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -141,6 +176,8 @@ fn command_at(kilo: PathBuf, folder: &Path, store: &Store, home: &Path, path_env
         c.env(k, v);
     }
     if let Some(shim) = write_git_shim(store, path_env)? {
+        #[cfg(windows)]
+        let shim = crate::child_paths::ordinary(&shim)?;
         let mut entries = vec![shim];
         entries.extend(std::env::split_paths(path_env));
         c.env("PATH", std::env::join_paths(entries).map_err(err)?);
@@ -190,6 +227,9 @@ impl Kilo {
         ));
         self.queued
             .extend(normal.finish("", Value::Null, self.cancelled(), Some(message), false));
+        if code=="termination-unconfirmed" && let Some(end)=self.queued.back_mut(){
+            end.payload["process"]["terminationUnconfirmed"]=json!(true);
+        }
     }
 }
 
@@ -223,13 +263,15 @@ impl Runtime for Kilo {
             attempts += 1;
             let mut rt = match Acp::spawn(&mut copy_command(&self.command)) {
                 Ok(rt) => rt.with_cancel(self.cancel.clone()),
-                Err(_) => {
+                Err(error) => {
                     self.failure(
                         "Kilo's ACP process could not start. Check its installed command; no prompt was sent.",
                         "process-start-failed",
                         attempts,
                         "startup",
                     );
+                    if super::process::startup_exit_unconfirmed(&error)
+                        && let Some(end)=self.queued.back_mut(){end.payload["process"]["terminationUnconfirmed"]=json!(true);}
                     break;
                 }
             };
@@ -319,15 +361,18 @@ impl Runtime for Kilo {
                 e.kind.as_str(),
                 "run.completed" | "run.failed" | "run.cancelled"
             )
-        }) && !rt.confirm_exit(Duration::from_secs(1))
-            && let Some(e) = &mut e
+        }) && let Some(e) = &mut e
         {
-            e.kind = "run.failed".into();
-            e.payload["kind"] = json!("process-failed");
-            e.payload["message"] =
-                json!("Kilo's ACP process did not confirm its exit. No prompt was resent.");
-            e.payload["runtimeTerminal"] = json!("missing");
-            e.payload["process"]["terminationUnconfirmed"] = json!(true);
+            if rt.confirm_exit(Duration::from_secs(1)){
+                e.payload["process"]["terminationUnconfirmed"]=json!(false);
+            } else {
+                e.kind = "run.failed".into();
+                e.payload["kind"] = json!("process-failed");
+                e.payload["message"] =
+                    json!("Kilo's ACP process did not confirm its exit. No prompt was resent.");
+                e.payload["runtimeTerminal"] = json!("missing");
+                e.payload["process"]["terminationUnconfirmed"] = json!(true);
+            }
         }
         Ok(e)
     }

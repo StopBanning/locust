@@ -6,6 +6,9 @@ use crate::approval_rules::{ApprovalRuleDraft, RuleEffect, RuleKind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+const FOLDER: &str = "C:/work/shop";
+#[cfg(not(windows))]
 const FOLDER: &str = "/work/shop";
 
 struct TempRules {

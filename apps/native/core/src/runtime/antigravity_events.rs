@@ -497,6 +497,8 @@ impl TranscriptNormalizer {
             "signal": null, "stderr": stderr, "stderrTruncated": false,
             "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
+            // Historical transcript normalizer only: no owned runtime or Stop receipt.
+            // The live agy driver supplies real process evidence in agy_events.rs.
             "terminationUnconfirmed": false,
             "startedAt": crate::ledger_write::now(), "finishedAt": crate::ledger_write::now()
         })

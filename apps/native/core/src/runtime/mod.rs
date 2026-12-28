@@ -12,6 +12,7 @@ pub mod claude_commands;
 pub mod claude_events;
 pub mod codex;
 pub mod codex_voice;
+pub(crate) mod command_length;
 pub mod copilot;
 pub mod copilot_events;
 pub mod cursor;
@@ -31,6 +32,8 @@ pub mod opencode_commands;
 #[cfg(test)]
 mod opencode_serve_queue_tests;
 pub mod process;
+#[cfg(windows)]
+mod process_windows;
 pub mod records;
 pub mod safety;
 pub mod version;
@@ -215,3 +218,12 @@ pub mod permission_bridge;
 mod test_support;
 
 pub use discovery::find_named as find_executable;
+
+#[cfg(test)]
+mod termination_receipts_tests;
+
+#[cfg(windows)]
+mod windows_pipe;
+
+#[cfg(any(windows, test))]
+mod permission_wire;

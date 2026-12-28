@@ -93,19 +93,22 @@ pub const TITLE_MAX: usize = 80;
 
 /// [`chat_titles_in`] in the Claude app's own folder.
 pub fn chat_titles(ids: &[String]) -> std::collections::HashMap<String, String> {
-    let Some(home) = std::env::var_os("HOME") else { return Default::default() };
-    chat_titles_in(&std::path::Path::new(&home).join("Library/Application Support/Claude/claude-code-sessions"), ids)
+    let Some(home) = locust_core::home_folder::path() else { return Default::default() };
+    chat_titles_in(&home.join("Library/Application Support/Claude/claude-code-sessions"), ids)
 }
 
 /// [`chat_link_in`] in the Claude app's own folder.
 pub fn chat_link(cli_session_id: &str) -> Option<String> {
-    let home = std::env::var_os("HOME")?;
-    chat_link_in(&std::path::Path::new(&home).join("Library/Application Support/Claude/claude-code-sessions"), cli_session_id)
+    let home = locust_core::home_folder::path()?;
+    chat_link_in(&home.join("Library/Application Support/Claude/claude-code-sessions"), cli_session_id)
 }
 
 /// Opens a link the Claude app answers (`claude://`), with the system's `open`, the link one argument, no shell.
 pub fn open_link(link: &str) -> bool {
-    link.starts_with("claude://") && std::process::Command::new("/usr/bin/open").arg(link).status().is_ok_and(|s| s.success())
+    #[cfg(target_os = "macos")]
+    { link.starts_with("claude://") && std::process::Command::new("/usr/bin/open").arg(link).status().is_ok_and(|s| s.success()) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = link; false }
 }
 
 /// [`owner_app`] with the real process table and the real list of running applications.

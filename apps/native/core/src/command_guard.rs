@@ -1129,7 +1129,7 @@ pub fn codex_config_for_home(folder: &std::path::Path, codex_home: Option<&std::
     let home = codex_home
         .map(std::path::Path::to_path_buf)
         .or_else(|| std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".codex")))?;
+        .or_else(|| crate::home_folder::path().map(|h| h.join(".codex")))?;
     if !other_codex_hooks(&home, folder).is_empty() {
         return None;
     }

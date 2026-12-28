@@ -5,18 +5,22 @@
 //! own LaunchAgents folder that opens the app with `--background`; only a copy of the app from its bundle registers,
 //! never a development build. Tests use the core's stand-ins and touch neither.
 
+#[cfg(target_os = "macos")]
 use locust_core::keep_awake::PowerBlocker;
 use locust_core::login_item::{HostLoginItemSettings, LoginItemHost, LoginItemQuery};
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub struct Caffeinate {
     next: u64,
     held: HashMap<u64, std::process::Child>,
 }
 
+#[cfg(target_os = "macos")]
 impl PowerBlocker for Caffeinate {
     fn start(&mut self) -> Result<u64, String> {
         let child = std::process::Command::new("/usr/bin/caffeinate")
@@ -38,7 +42,29 @@ impl PowerBlocker for Caffeinate {
     }
 }
 
-type Awake = locust_core::keep_awake::KeepAwake<Caffeinate>;
+#[cfg(target_os = "macos")]
+type PlatformBlocker = Caffeinate;
+#[cfg(windows)]
+type PlatformBlocker = locust_core::keep_awake::ThreadExecutionBlocker;
+#[cfg(not(any(target_os = "macos", windows)))]
+type PlatformBlocker = locust_core::keep_awake::UnwiredPowerBlocker;
+
+fn platform_blocker() -> PlatformBlocker {
+    #[cfg(target_os = "macos")]
+    {
+        Caffeinate::default()
+    }
+    #[cfg(windows)]
+    {
+        locust_core::keep_awake::ThreadExecutionBlocker::windows()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        locust_core::keep_awake::UnwiredPowerBlocker
+    }
+}
+
+type Awake = locust_core::keep_awake::KeepAwake<PlatformBlocker>;
 static AWAKE: Mutex<Option<Awake>> = Mutex::new(None);
 
 // Electron main/index.ts:3214–3224: sample the power providing the system, not
@@ -86,19 +112,36 @@ fn plugged_in() -> bool {
     ac
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn plugged_in() -> bool {
-    // This Native host has no OS power blocker on the other platforms.
+    use std::time::{Duration, Instant};
+
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((sampled, ac)) = *last
+        && now.duration_since(sampled) < Duration::from_millis(locust_core::keep_awake::KEEP_AWAKE_BEAT_MS)
+    {
+        return ac;
+    }
+    let ac = locust_core::keep_awake::windows_plugged_in();
+    *last = Some((now, ac));
+    ac
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn plugged_in() -> bool {
+    // Linux D-Bus power-save inhibition is not implemented yet.
     false
 }
 
-/// Hold the Mac awake during a live run, or on external power when asked.
+/// Hold the computer awake during a live run, or on external power when asked.
 pub fn keep_awake(live_runs: usize, stay_awake: bool) {
     if cfg!(test) {
         return;
     }
     let mut held = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
-    held.get_or_insert_with(|| Awake::new(Caffeinate::default())).update_for_supply(live_runs, stay_awake, plugged_in);
+    held.get_or_insert_with(|| Awake::new(platform_blocker())).update_for_supply(live_runs, stay_awake, plugged_in);
 }
 
 /// Locust is quitting: the hold goes with it (caffeinate would end with the process anyway).
@@ -122,7 +165,7 @@ impl LaunchAgent {
 
     /// The agent called `label` in the person's folder: its file is `<label>.plist`. `None` with no home folder.
     pub fn named(label: &str) -> Option<Self> {
-        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        let home = locust_core::home_folder::path()?;
         Some(Self { file: home.join("Library").join("LaunchAgents").join(format!("{label}.plist")) })
     }
 

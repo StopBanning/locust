@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +19,7 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 pub const EXCLUDED_TOOLS: &str = "--excluded-tools=session_store_sql";
 
 pub struct PrintCopilot {
-    child: Child,
+    child: super::process::OwnedChild,
     control: Arc<Control>,
     /// Each line the CLI printed, as text: the normalizer reads it, and says so when it cannot (copilot-events.ts).
     lines: Receiver<io::Result<String>>,
@@ -156,7 +156,7 @@ fn mcp_home() -> Option<std::path::PathBuf> {
     if let Some(home) = FAKE_MCP_HOME.with(|f| f.borrow().clone()) {
         return Some(home);
     }
-    std::env::var_os("HOME").map(Into::into)
+    crate::home_folder::path()
 }
 
 pub fn command(
@@ -195,8 +195,7 @@ impl PrintCopilot {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         // Capture stderr for policy/model refusals.
         // Successful spawn configured stderr and no previous take occurs.
         let (stderr_buf, stderr_read) =
@@ -288,6 +287,7 @@ impl PrintCopilot {
     }
     fn transport_failure(&mut self, message: &str) -> Event {
         self.queued.clear();
+        self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
         let diagnostic = self.normal.diagnostic("error", "native.transport", message);
         let terminal = self
             .normal
@@ -304,16 +304,24 @@ impl PrintCopilot {
             self.exit_code = status.code();
         }
     }
-    fn await_exit(&mut self, budget: Duration) {
-        let deadline = Instant::now() + budget;
-        while !self.exited && Instant::now() < deadline {
-            self.poll_exit();
-            if self.exited {
-                break;
+    #[cfg(test)]
+    pub(super) fn terminal_road_for_test(&mut self, road:&str) {
+        match road {
+            "force" => {
+                self.stop().unwrap();
+                self.stopping=Some(Instant::now()-Duration::from_secs(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            "transport" => self.control.fail("fixture transport failed"),
+            _ => {}
         }
-        self.poll_exit();
+    }
+    fn await_exit(&mut self, budget: Duration) {
+        let result=self.control.await_tree(&mut self.child,budget);
+        if let Some(status)=result.root {
+            self.exited=true;
+            self.exit_code=status.code();
+        }
+        self.normal.termination_unconfirmed=!result.confirmed;
     }
 }
 
@@ -345,7 +353,8 @@ impl Runtime for PrintCopilot {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             return Ok(Some(self.normal.finish(true, self.exit_code)));
         }
         if let Some(e) = self.queued.pop_front() {
@@ -382,7 +391,7 @@ impl Runtime for PrintCopilot {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         Ok(())
     }
 }
@@ -425,6 +434,15 @@ mod unit_tests {
 
 fn uses_acp(command: &Command) -> bool {
     command.get_args().any(|arg| arg == "--acp")
+}
+
+/// Check the actual final print command (including the guard and browser
+/// flags), before the engine writes its admission. ACP sends the prompt
+/// through its input protocol and is exempt.
+pub(crate) fn command_length_refusal(command:&Command)->Option<String>{
+    super::command_length::windows_for_check().then(||
+        super::command_length::command_too_long(command,uses_acp(command))
+    ).flatten()
 }
 
 /// ACP receives the browser through the session request. Print receives its config path on argv.

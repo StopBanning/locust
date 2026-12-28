@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -25,7 +25,7 @@ enum StdinMsg {
 }
 
 pub struct Cursor {
-    child: Child,
+    child: super::process::OwnedChild,
     input: SyncSender<StdinMsg>,
     control: Arc<Control>,
     lines: Receiver<io::Result<Line>>,
@@ -398,8 +398,7 @@ impl Cursor {
             // Invariant: spawn configured this pipe and it has not been taken.
             .expect("spawn configured this pipe and it has not been taken");
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         let (input, writes) = mpsc::sync_channel::<StdinMsg>(256);
         let writer_control = control.clone();
         std::thread::spawn(move || {
@@ -539,6 +538,7 @@ impl Cursor {
 
     fn transport_failure(&mut self, message: &str) -> Event {
         self.queued.clear();
+        self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
         let diagnostic = self.normal.diagnostic("error", "native.transport", message);
         let terminal = self
             .normal
@@ -585,16 +585,25 @@ impl Cursor {
     }
 
     /// Stdout can close a beat before waitpid; give the child a moment to exit.
-    fn await_exit(&mut self, budget: Duration) {
-        let deadline = Instant::now() + budget;
-        while !self.exited && Instant::now() < deadline {
-            self.poll_exit();
-            if self.exited {
-                break;
+    #[cfg(test)]
+    pub(super) fn terminal_road_for_test(&mut self, road:&str) {
+        match road {
+            "force" => {
+                self.stop().unwrap();
+                self.stopping=Some(Instant::now()-Duration::from_secs(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            "transport" => self.control.fail("fixture transport failed"),
+            _ => {}
         }
-        self.poll_exit();
+    }
+    fn await_exit(&mut self, budget: Duration) {
+        let result=self.control.await_tree(&mut self.child,budget);
+        if let Some(status)=result.root {
+            self.exited=true;
+            self.exit_code=status.code();
+            self.close_stdin();
+        }
+        self.normal.termination_unconfirmed=!result.confirmed;
     }
 }
 
@@ -625,7 +634,8 @@ impl Runtime for Cursor {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             return Ok(Some(self.normal.finish(true, self.exit_code)));
         }
         if let Some(e) = self.queued.pop_front() {
@@ -668,7 +678,7 @@ impl Runtime for Cursor {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         self.close_stdin();
         Ok(())
     }

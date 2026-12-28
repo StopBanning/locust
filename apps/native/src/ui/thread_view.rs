@@ -464,11 +464,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             placeholder_for_target(s, Some(&target))
         };
-        let field = apart(|| text_input(&s.draft, type_::COMPOSER_INPUT)
+        let composer_disabled = composer_running(s) && has_queued;
+        // Rune's focus reconciliation also honors a mounted input's own
+        // TextEdit::focused request. A disabled textarea cannot retain that
+        // request from the last frame, even with its accessor removed.
+        let disabled_edit = composer_disabled.then(|| {
+            let mut edit = s.draft.clone();
+            edit.focused = false;
+            edit
+        });
+        let field = apart(|| text_input(disabled_edit.as_ref().unwrap_or(&s.draft), type_::COMPOSER_INPUT)
             .key("composer")
             .label("Message")
             .tab_index(1)
-            .disabled(composer_running(s) && has_queued)
+            .disabled(composer_disabled)
             .placeholder(placeholder, p.muted)
             // shell.css:8765 `field-sizing: content`: a hint that wraps in a narrow box is shown whole.
             .fits_placeholder()
@@ -476,7 +485,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
             .py(12.0)
-            .on_edit_field(|s: &mut State| &mut s.draft)
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(|s: &mut State, event, tx| {
                 let text_key = event.mods == rune::Mods::default()
@@ -502,12 +510,32 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 if let Some(image) = content.image()
                     && let Some(path) = save_pasted_image(s, image.png())
                 {
-                    attach_files(s, &[path]);
+                    // Electron main/index.ts:7147–7168 puts clipboard
+                    // images in the project just as it does clipboard files.
+                    // The temporary input is not preview authority.
+                    crate::composer_wiring::attach_pasted_paths(s, &[std::path::PathBuf::from(path)]);
                     return true;
                 }
                 // An oversized clipboard file was handled even when not attached.
                 !files.is_empty()
             }));
+        // Composer.tsx:2242 disables the textarea while a run has a queued
+        // message. Rune's can_focus also checks an input's editable accessor:
+        // the disabled text field must not publish one.
+        let field = if composer_disabled { field } else {
+            field.on_edit_field(|s: &mut State| &mut s.draft)
+        };
+        // Composer.tsx:715–719: editing a recalled message leaves the history.
+        // Keep the ordinary typing path's certified memo edit unchanged while
+        // there is no recall; the callback observes actual edits (including
+        // paste/undo) only while the person is walking the history.
+        let field = if s.recall_at >= 0 || s.off_the_queue {
+            field.on_input_change(|s: &mut State, _| {
+                s.recall_at = -1;
+                // Composer.tsx:700–702: once emptied, it is just the box again.
+                if s.draft.text.trim().is_empty() { s.off_the_queue = false; }
+            })
+        } else { field };
         let l = crate::look::controls::Look::of(p);
         let composer = apart(|| rune::auto_grow(
             field,
@@ -1196,7 +1224,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // KNOWN-DIFFERENCES (Big Brother, 2 Dec): when the conversation runs elsewhere than a new one would start, the
         // hover names both; Electron's chip names only the window's folder.
         let new_folder = chip_folder(&for_new).0.filter(|new| Some(new.as_str()) != folder);
-        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
+        let home = locust_core::home_folder::text();
         let system = std::env::var("SystemRoot").ok();
         // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
         // (`.lc-control:disabled`, shell.css:9153-9156).

@@ -5455,23 +5455,27 @@ impl ColumnFiles {
     }
 
     fn file_at(&self, root: &Path, path: &str) -> Result<PathBuf, ColumnFileRefusal> {
-        let wanted = self.folder().unwrap_or(root).join(path);
-        match wanted.canonicalize() {
-            Ok(resolved) if resolved.is_file() && resolved.starts_with(root) => Ok(resolved),
-            // Only a missing file in a retained, authorized worktree gets the ordinary reader refusal.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound
-                && (crate::file_menu::contains(root, &wanted)
-                    || self.folder().is_some_and(|folder| crate::file_menu::contains(folder, &wanted))) => Err(ColumnFileRefusal::Missing),
-            _ => Err(ColumnFileRefusal::Outside),
+        let folder=self.folder().unwrap_or(root);
+        let wanted=folder.join(path);
+        use locust_core::file_authority::{checked_regular_file,ReadRefusal};
+        match checked_regular_file(&wanted,&[folder.to_path_buf(),root.to_path_buf()]) {
+            Ok(resolved) if resolved.starts_with(root)=>Ok(resolved),
+            Err(ReadRefusal::Missing)=>Err(ColumnFileRefusal::Missing),
+            _=>Err(ColumnFileRefusal::Outside),
         }
     }
 
-    pub(super) fn file_for_copy(&self, s: &State, path: &str) -> Result<PathBuf, Option<&'static str>> {
+    pub(super) fn file_for_copy_with_root(&self, s: &State, path: &str) -> Result<(PathBuf,PathBuf), Option<&'static str>> {
         let root = self.current_folder(s).ok_or(None)?;
-        self.file_at(&root, path).map_err(|why| match why {
+        self.file_at(&root, path).map(|file|(file,root)).map_err(|why| match why {
             ColumnFileRefusal::Missing => Some(locust_core::text_files::NOT_THERE),
             ColumnFileRefusal::Outside => None,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_for_copy(&self,s:&State,path:&str)->Result<PathBuf,Option<&'static str>>{
+        self.file_for_copy_with_root(s,path).map(|(file,_)|file)
     }
 
     pub(super) fn open(&self, s: &mut State, path: &str) {
@@ -5503,7 +5507,17 @@ impl ColumnFiles {
         };
         #[cfg(test)]
         if compare_column_files_tests::capture_reveal(&file) { return; }
-        s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| (key.to_owned(), err));
+        let owner = self.clone();
+        let checked_owner = owner.clone();
+        let path = path.to_owned();
+        let key = key.to_owned();
+        crate::desktop_open_ui::request(s, move || {
+            let current = checked_owner.file_at(&root, &path).ok().filter(|current| current == &file)
+                .ok_or_else(|| "Locust could not reach that file.".to_owned())?;
+            crate::file_menu::reveal_checked(&current)
+        }, move |s, result| {
+            if owner.active(s) { s.handed_file_refusal = result.err().map(|err| (key, err)); }
+        });
     }
 }
 
@@ -5692,7 +5706,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                             .link_image(move |url| names_files.then(|| crate::reply_actions::file_label_icon(url, dark)).flatten())
                             .on_link(|s: &mut State, url| {
                                 if url.starts_with("https://") || url.starts_with("http://") {
-                                    crate::published_cards::open_web_link(s, url);
+                                    crate::published_cards::open_web_link_later(s, url);
                                 }
                             })
                             .link_help(crate::markdown_prep::link_host)

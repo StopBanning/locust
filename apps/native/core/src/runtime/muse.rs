@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,7 +29,7 @@ pub const MUSE_EFFORTS: &[&str] = &[
 ];
 
 pub struct Muse {
-    child: Child,
+    child: super::process::OwnedChild,
     control: Arc<Control>,
     /// Each line Muse Code printed, as text: the normalizer reads it, so one that is not JSON is a warning, not the end.
     lines: Receiver<io::Result<String>>,
@@ -159,8 +159,7 @@ impl Muse {
         let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         // spawn configured a piped stdout; no prior take occurs.
         let output = child
             .stdout
@@ -258,16 +257,24 @@ impl Muse {
             self.exit_code = status.code();
         }
     }
-    fn await_exit(&mut self, budget: Duration) {
-        let deadline = Instant::now() + budget;
-        while !self.exited && Instant::now() < deadline {
-            self.poll_exit();
-            if self.exited {
-                break;
+    #[cfg(test)]
+    pub(super) fn terminal_road_for_test(&mut self, road:&str) {
+        match road {
+            "force" => {
+                self.stop().unwrap();
+                self.stopping=Some(Instant::now()-Duration::from_secs(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            "transport" => self.control.fail("fixture transport failed"),
+            _ => {}
         }
-        self.poll_exit();
+    }
+    fn await_exit(&mut self, budget: Duration) {
+        let result=self.control.await_tree(&mut self.child,budget);
+        if let Some(status)=result.root {
+            self.exited=true;
+            self.exit_code=status.code();
+        }
+        self.normal.termination_unconfirmed=!result.confirmed;
     }
 }
 
@@ -295,6 +302,7 @@ impl Runtime for Muse {
         }
         if let Some(message) = self.control.failure() {
             self.queued.clear();
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             if message == OVERFLOW {
                 self.normal.note_output_limit_exceeded();
             }
@@ -312,7 +320,8 @@ impl Runtime for Muse {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             self.queued.extend(self.normal.finish(true, self.exit_code));
             return Ok(self.queued.pop_front());
         }
@@ -352,7 +361,7 @@ impl Runtime for Muse {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         Ok(())
     }
 }
@@ -381,9 +390,7 @@ pub fn prepare_prompt_file(
             crate::invariants::unique_nanos()
         ));
     let path = dir.join("prompt.txt");
-    store
-        .create_new_file_in(&dir, "prompt.txt")?
-        .write_all(prompt.as_bytes())?;
+    store.write_new_file_in(&dir, "prompt.txt", |file| file.write_all(prompt.as_bytes()))?;
     let args: Vec<_> = command
         .get_args()
         .map(|a| {

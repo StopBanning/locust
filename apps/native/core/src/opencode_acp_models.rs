@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -151,7 +151,7 @@ pub struct OpenCodeAcpModelsOptions<'a> {
 }
 
 struct RealProbeProcess {
-    child: Child,
+    child: crate::runtime::process::OwnedChild,
     stdin: Option<ChildStdin>,
 }
 
@@ -167,9 +167,8 @@ impl AcpProbeProcess for RealProbeProcess {
 
     fn kill(&mut self) -> io::Result<()> {
         self.stdin.take();
-        crate::runtime::process::kill(self.child.id());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::runtime::process::signal(&self.child).group();
+        crate::runtime::process::kill_owned_reap(&mut self.child);
         Ok(())
     }
 }

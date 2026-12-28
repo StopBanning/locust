@@ -290,18 +290,7 @@ pub(super) fn open_github_url(s: &mut State, url: &str) {
         s.pr.opened_urls.push(url.to_owned());
         return;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = std::process::Command::new("/usr/bin/open");
-        cmd.arg(url);
-        let _ = cmd.spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut cmd = std::process::Command::new("xdg-open");
-        cmd.arg(url);
-        let _ = cmd.spawn();
-    }
+    crate::desktop_open_ui::external(s, url.to_owned(), |_, _| {});
 }
 
 fn start_folder_read(s: &mut State, folder: PathBuf) {
@@ -1013,7 +1002,7 @@ fn linked_words_in(s:Option<&State>,body:&str,style:rune::TextStyle,p:&Palette)-
     let source=body.to_owned();
     let visible=words.clone();
     let mut drawn = text(words).font(style).color(p.text).shrink().wrap_anywhere().selectable(true)
-        .spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url))
+        .spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link_later(s, url))
         .selection_copy(move |sel|{
             let picked=sel.texts().iter().find(|t|t.is_selected())?.range();
             let mut copied=String::new();

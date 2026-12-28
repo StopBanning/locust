@@ -341,6 +341,7 @@ pub(super) struct State {
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
     /// The reply link last refused, and why (said beside it).
     pub(super) link_refusal: Option<(String, String)>,
+    pub(super) desktop_link_request: u64,
     pub(super) reply_link_refusal: Option<crate::reply_actions::ReplyLinkRefusal>,
     /// Web links a test pressed, kept instead of opened.
     pub(super) opened_links: Vec<String>,
@@ -864,6 +865,7 @@ pub(super) struct State {
     pub(super) own_copy_list: Option<crate::own_copies::CopyListJob>,
     pub(super) own_copy_removals: HashMap<(String, String), Latest<Result<(), crate::own_copies::Answer>>>,
     pub(super) folder_open: crate::header_menu::FolderOpen,
+    pub(super) desktop_open_ui: crate::desktop_open_ui::Lane,
     pub(super) earlier_turn_budgets: HashMap<String, usize>,
     pub(super) peer_thread_open: HashMap<String, bool>,
     /// A Stop pressed while the run was still starting, remembered against its key until the start names it.
@@ -955,6 +957,7 @@ impl Default for State {
             remote_mcp_read: Default::default(),
             agent_accounts: Default::default(),
             link_refusal: None,
+            desktop_link_request: 0,
             reply_link_refusal: None,
             opened_links: Vec::new(),
             side_question_answers: Default::default(),
@@ -1318,6 +1321,7 @@ impl Default for State {
             own_copy_list: None,
             own_copy_removals: HashMap::new(),
             folder_open: Default::default(),
+            desktop_open_ui: Default::default(),
             earlier_turn_budgets: HashMap::new(),
             peer_thread_open: HashMap::new(),
             scout: crate::scout_cards::Panel::default(),

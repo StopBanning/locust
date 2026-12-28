@@ -7,7 +7,7 @@
 use super::*;
 use locust_core::claude_app::{self, Connection, Connector, Entry};
 #[cfg(not(test))]
-use std::{path::PathBuf, sync::Mutex};
+use std::sync::Mutex;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -49,7 +49,7 @@ fn platform() -> &'static str {
 #[cfg(not(test))]
 fn real_connector() -> Option<Connector> {
     let store = locust_core::store::Store::local().ok()?;
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+    let home = locust_core::home_folder::path()?;
     let exe = std::env::current_exe().ok()?.display().to_string();
     let connection = store.root().join(locust_core::door::CONNECTION_FILE).display().to_string();
     let mac = platform() == "darwin";

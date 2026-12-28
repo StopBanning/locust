@@ -408,6 +408,78 @@ pub fn processes_using_bytes(dir: &str, process_table: &[u8]) -> bool {
     String::from_utf8_lossy(process_table).to_lowercase().contains(&dir.to_lowercase())
 }
 
+fn normalize_windows_slashes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut slash = false;
+    for ch in text.to_lowercase().chars() {
+        if ch == '/' || ch == '\\' {
+            if !slash {
+                out.push('\\');
+                slash = true;
+            }
+        } else {
+            out.push(ch);
+            slash = false;
+        }
+    }
+    out
+}
+
+/// Platform-aware substring check matching Electron `main/runtime-updates.ts:534-548`: normalizes runs of `/` and `\`
+/// to `\` on Windows before matching, and leaves macOS/Linux matching unchanged.
+pub fn processes_using_for(platform: &str, dir: &str, process_table: &[u8]) -> bool {
+    if platform == "win32" {
+        let needle = normalize_windows_slashes(dir);
+        let haystack = normalize_windows_slashes(&String::from_utf8_lossy(process_table));
+        haystack.contains(&needle)
+    } else {
+        processes_using_bytes(dir, process_table)
+    }
+}
+
+/// Process-list probe command, arguments, and timeout for each platform (Electron `main/runtime-updates.ts:534-547`).
+pub fn in_use_command_for(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> (String, Vec<String>, std::time::Duration) {
+    if platform == "win32" {
+        let fixed = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        let program = if exists(fixed) {
+            fixed.to_owned()
+        } else {
+            let root = env("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            format!(
+                "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                root.trim_end_matches(['\\', '/'])
+            )
+        };
+        // UTF-8 out (L13) and terminating errors so a failed WMI/CIM query never reads as "nobody is using it".
+        let script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ExecutablePath)|$($_.CommandLine)\" }";
+        return (
+            program,
+            ["-NoProfile", "-NonInteractive", "-Command", script]
+                .map(str::to_owned)
+                .to_vec(),
+            std::time::Duration::from_secs(30),
+        );
+    }
+    (
+        "ps".into(),
+        vec!["-eo".into(), "command".into()],
+        std::time::Duration::from_secs(20),
+    )
+}
+
+/// Interprets a process-list probe result: any probe error or empty output fails closed (`Err`), never `Ok(false)`.
+pub fn in_use_from(platform: &str, dir: &str, captured: Result<&[u8], &str>) -> Result<bool, String> {
+    let bytes = captured.map_err(str::to_owned)?;
+    if String::from_utf8_lossy(bytes).trim().is_empty() {
+        return Err("Process list was empty.".into());
+    }
+    Ok(processes_using_for(platform, dir, bytes))
+}
+
 /// One view of one agent's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
@@ -746,19 +818,40 @@ impl Updates {
 
 // ---- the real effects ----
 
-/// One command, no shell, its output, and a time limit. Refuses under test.
-fn capture(command: &str, args: &[&str], limit: std::time::Duration) -> Result<Vec<u8>, String> {
+/// One command, no shell, its output, optional stdin, and a time limit. Refuses under test.
+fn capture_with_input(
+    command: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, String> {
     use std::io::Read;
     if cfg!(test) {
         return Err("no process runs in a test".into());
     }
-    let mut child = std::process::Command::new(command)
-        .args(args)
-        .stdin(std::process::Stdio::null())
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let mut cmd = crate::agent_install::install_process(command, &owned)?;
+    cmd
+        .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("{command} could not be started: {e}"))?;
+    if let Some(bytes) = input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let owned = bytes.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&owned);
+        });
+    }
     let mut out = child.stdout.take().ok_or("no output")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -778,6 +871,29 @@ fn capture(command: &str, args: &[&str], limit: std::time::Duration) -> Result<V
             Err(format!("{command} took longer than {} s", limit.as_secs()))
         }
     }
+}
+
+/// One command, no shell, its output, and a time limit. Refuses under test.
+fn capture(command: &str, args: &[&str], limit: std::time::Duration) -> Result<Vec<u8>, String> {
+    capture_with_input(command, args, None, limit)
+}
+
+/// Command, arguments, and stdin config for fetching the canary verdicts: System32's full-path `curl.exe` on Windows,
+/// and the URL on standard input (`-K -`) rather than on the command line.
+pub fn canary_curl_invocation(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> (String, Vec<String>, String) {
+    let program = if platform == "win32" {
+        crate::endpoint_test::curl_path_for("win32", env, exists)
+    } else if exists("/usr/bin/curl") {
+        "/usr/bin/curl".into()
+    } else {
+        "curl".into()
+    };
+    let stdin = format!("url = \"{}\"\nsilent\nfail\nmax-time = 10\n", CANARY_VERDICTS_URL);
+    (program, vec!["-K".into(), "-".into()], stdin)
 }
 
 /// This machine: discovery, npm, the network, the process table, the installer, one file, the clock.
@@ -823,15 +939,34 @@ impl Effects for Machine {
     }
 
     fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
-        // curl with the one address and no credential: nothing about this person is sent.
-        let curl = if std::path::Path::new("/usr/bin/curl").exists() { "/usr/bin/curl" } else { "curl" };
-        let text = capture(curl, &["--silent", "--fail", "--max-time", "10", CANARY_VERDICTS_URL], std::time::Duration::from_secs(12)).ok()?;
+        // curl with the one address on stdin and no credential: nothing about this person is sent.
+        let platform = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+        let (curl, args, config) = canary_curl_invocation(
+            platform,
+            &|k| std::env::var(k).ok(),
+            &|p| std::path::Path::new(p).exists(),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let text = capture_with_input(&curl, &arg_refs, Some(config.as_bytes()), std::time::Duration::from_secs(12)).ok()?;
         Some(held_from(&serde_json::from_slice(&text).ok()?))
     }
 
     fn in_use(&self, dir: &str) -> Result<bool, String> {
-        let table = capture("ps", &["-eo", "command"], std::time::Duration::from_secs(20))?;
-        Ok(processes_using_bytes(dir, &table))
+        let platform = if cfg!(windows) {
+            "win32"
+        } else if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let (program, args, timeout) = in_use_command_for(
+            platform,
+            &|k| std::env::var(k).ok(),
+            &|p| std::path::Path::new(p).exists(),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let table = capture(&program, &arg_refs, timeout);
+        in_use_from(platform, dir, table.as_deref().map_err(String::as_str))
     }
 
     fn install(&self, runtime: &str, version: &str) -> Result<(), String> {

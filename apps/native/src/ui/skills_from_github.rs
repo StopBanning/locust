@@ -349,19 +349,15 @@ fn open(s: &mut State, url: String) {
         s.skills_from_github.opened.push(url.clone());
         !s.skills_from_github.browser_refuses
     };
+    #[cfg(test)]
+    { s.skills_from_github.said = (!opened).then(|| ("Your browser could not be opened.".into(), false)); }
     #[cfg(not(test))]
-    let opened = {
-        #[cfg(target_os = "windows")]
-        let mut command = {
-            let mut command = std::process::Command::new("rundll32.exe");
-            command.arg("url.dll,FileProtocolHandler");
-            command
-        };
-        #[cfg(not(target_os = "windows"))]
-        let mut command = std::process::Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" });
-        command.arg(url).spawn().is_ok()
-    };
-    s.skills_from_github.said = (!opened).then(|| ("Your browser could not be opened.".into(), false));
+    {
+        let visit = s.page_visit;
+        crate::desktop_open_ui::external(s, url, move |s, result| {
+            if s.page_visit == visit { s.skills_from_github.said = result.err().map(|_| ("Your browser could not be opened.".into(), false)); }
+        });
+    }
 }
 
 fn card_rule(p: &Palette) -> Color {

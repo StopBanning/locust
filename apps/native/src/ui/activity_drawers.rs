@@ -677,12 +677,12 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
 /// reads it (`text_files::read_for_copy`); a file that cannot be read says why.
 fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority, key: &str) {
     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
-    let file = if let Some(side)=&authority.beside {
+    let (file,roots) = if let Some(side)=&authority.beside {
         super::handed_files::copy_beside_file(s,side,key,path);
         return;
     }else if let Some(column) = &authority.column {
-        match column.file_for_copy(s, path) {
-            Ok(file) => file,
+        match column.file_for_copy_with_root(s, path) {
+            Ok((file,root)) => (file,vec![root]),
             Err(Some(why)) => return refuse_foot_copy(s, tx, key, why),
             Err(None) => return,
         }
@@ -692,14 +692,14 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
             None => std::path::PathBuf::from(path),
         };
         let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
-        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) {
+        if roots.is_empty() || !crate::file_menu::inside_on_disk(&file, &roots) {
             return refuse_foot_copy(s, tx, key, UNREACHABLE_FILE);
         }
-        file
+        (file,roots)
     };
     // ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50:
     // the row owns the receipt, not the words read from the file.
-    match locust_core::text_files::read_for_copy(path, &file) {
+    match locust_core::text_files::read_for_copy_checked(path, &file,&roots) {
         Ok(text) => crate::reply_actions::request_copy_for(tx, text, key.to_owned()),
         Err(why) => refuse_foot_copy(s, tx, key, &why),
     }
@@ -1700,9 +1700,8 @@ impl FilesPress {
 
 /// Resolve the recorded path on disk. A display alias for a cloud or compare copy is not file authority.
 fn foot_file(root: &str, path: &str) -> Option<PathBuf> {
-    let root = Path::new(root).canonicalize().ok()?;
-    let resolved = Path::new(root.as_path()).join(path).canonicalize().ok()?;
-    resolved.starts_with(&root).then_some(resolved)
+    let root=PathBuf::from(root);
+    locust_core::file_authority::checked_regular_file(&root.join(path),&[root]).ok()
 }
 
 fn files_chevron(l: &crate::look::controls::Look, open: bool, key: &str) -> El {
@@ -1803,7 +1802,21 @@ fn foot_reveal(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut Stat
 
 fn reveal_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
     let Some(file) = root.and_then(|root| foot_file(root, path)) else { return refuse_unreachable(s, scope) };
-    s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.to_owned(), err));
+    #[cfg(test)]
+    { s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.to_owned(), err)); }
+    #[cfg(not(test))]
+    {
+        let visit = s.page_visit;
+        let scope = scope.to_owned();
+        let root = root.unwrap_or_default().to_owned();
+        let path = path.to_owned();
+        crate::desktop_open_ui::request(s, move || {
+            let current = foot_file(&root, &path).filter(|current| current == &file).ok_or_else(|| UNREACHABLE_FILE.to_owned())?;
+            reveal_finished_file(&current)
+        }, move |s, result| {
+            if s.page_visit == visit { s.handed_file_refusal = result.err().map(|err| (scope, err)); }
+        });
+    }
 }
 
 fn finished_file_row(
@@ -1910,7 +1923,7 @@ pub(super) fn reveal_finished_file(file: &Path) -> Result<(), String> {
     #[cfg(test)]
     return Err(file.to_string_lossy().into_owned());
     #[cfg(not(test))]
-    crate::file_menu::reveal_path(file)
+    crate::file_menu::reveal_checked(file)
 }
 
 /// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure. `runtime` is the

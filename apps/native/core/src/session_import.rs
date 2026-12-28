@@ -89,9 +89,7 @@ pub struct SessionPlaces {
 impl SessionPlaces {
     /// Real user home folders for the live window launch. Never called in tests.
     pub fn from_env() -> Option<Self> {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)?;
+        let home = crate::home_folder::path()?;
         let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -1299,7 +1297,7 @@ const OPENCODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<std::process::Output> {
     use std::process::Stdio;
     let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped()).ok()?;
-    let pid = child.id();
+    let target=crate::runtime::process::signal(&child);
     let (done, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(child.wait_with_output());
@@ -1307,7 +1305,7 @@ fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<st
     match said.recv_timeout(limit) {
         Ok(output) => output.ok(),
         Err(_) => {
-            crate::runtime::process::end_terminal_tree(pid);
+            target.terminal();
             None
         }
     }
@@ -1716,14 +1714,12 @@ pub fn import_session_with_id(
 
         let dir = store.ledger_dir().map_err(|e| e.to_string())?;
         let pending = format!(".{mission_id}.tmp");
-        let mut f = store
-            .create_new_file_in(&dir, &pending)
-            .map_err(|e| e.to_string())?;
-        for record in records {
-            writeln!(f, "{record}").map_err(|e| e.to_string())?;
-        }
-        f.sync_all().map_err(|e| e.to_string())?;
-        drop(f);
+        store.write_new_file_in(&dir, &pending, |file| {
+            for record in records {
+                writeln!(file, "{record}")?;
+            }
+            file.sync_all()
+        }).map_err(|e|e.to_string())?;
         let sha = transaction::digest_file(store, &dir.join(&pending))?;
         staged.push(transaction::StagedTurn { mission: mission_id.clone(), digest: sha });
         last_finished = exchange.finished;

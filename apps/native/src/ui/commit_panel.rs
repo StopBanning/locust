@@ -337,14 +337,25 @@ fn open_pull_request_link(s: &mut State, folder: &PathBuf, result: &CommitResult
         s.commit.link_refusal = open(s, url).err();
         return;
     }
-    let previous = s.link_refusal.take();
-    crate::published_cards::open_web_link(s, url);
-    s.commit.link_refusal = s.link_refusal.take().map(|(_, why)| {
-        if why == locust_core::published_links::NO_BROWSER {
-            "That link could not be opened. Nothing on this machine changed.".into()
-        } else { why }
-    });
-    s.link_refusal = previous;
+    if !locust_core::published_links::is_web_link(url) {
+        s.commit.link_refusal = Some(locust_core::published_links::NOT_OPENED.into());
+        return;
+    }
+    s.commit.link_refusal = None;
+    #[cfg(test)]
+    if !crate::desktop_open_ui::has_test_external() {
+        s.opened_links.push(url.to_owned());
+        return;
+    }
+    {
+        let folder = folder.clone();
+        let result = result.clone();
+        crate::desktop_open_ui::external(s, url.to_owned(), move |s, answer| {
+            if s.commit.open && s.commit.folder == folder && s.commit.result.as_ref() == Some(&result) {
+                s.commit.link_refusal = answer.err().map(|_| "That link could not be opened. Nothing on this machine changed.".into());
+            }
+        });
+    }
 }
 
 /// The panel under the header (the dialog Electron opens below its Commit button).
@@ -982,6 +993,57 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn job249_commit_link_worker_refusal_belongs_only_to_the_shown_result() {
+        use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicUsize, Ordering}};
+        let mut rt = Box::new(panel(true));
+        rt.update(|s, _| done_scene(s));
+        rt.frame(0.016);
+        let (entered, entries) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Arc::new(Mutex::new(held));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::new(move |url| {
+                entered.send(url.to_owned()).unwrap();
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                if n == 0 { held.lock().unwrap().recv().unwrap(); }
+                if n < 2 { Err("made-up refusal".into()) } else { Ok(()) }
+            }));
+        });
+        let (woke, wakes) = mpsc::channel();
+        crate::desktop_open_ui::setup(&rt.state, Arc::new(move || { let _ = woke.send(()); }));
+        press(&mut rt, "commit-pr-link");
+        assert!(entries.recv_timeout(Duration::from_secs(8)).unwrap().starts_with("https://"));
+        assert!(rt.state.commit.link_refusal.is_none());
+        // This is no longer that result. A late browser refusal must not
+        // appear on the newly shown outcome.
+        rt.update(|s, _| s.commit.result = Some(CommitResult::Refused("A different outcome.".into())));
+        rt.frame(0.016);
+        release.send(()).unwrap();
+        let land = |rt: &mut Runtime<State>| {
+            loop {
+                if rt.update_if(|s, _| crate::desktop_open_ui::poll(s)) { break; }
+                wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+            }
+            rt.frame(0.016);
+        };
+        land(&mut rt);
+        assert!(rt.state.commit.link_refusal.is_none());
+        rt.update(|s, _| done_scene(s));
+        rt.frame(0.016);
+        press(&mut rt, "commit-pr-link");
+        entries.recv_timeout(Duration::from_secs(8)).unwrap();
+        land(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("That link could not be opened. Nothing on this machine changed.")));
+        press(&mut rt, "commit-pr-link");
+        entries.recv_timeout(Duration::from_secs(8)).unwrap();
+        land(&mut rt);
+        assert!(rt.state.commit.link_refusal.is_none());
+        crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
+    }
+
 }
 
 #[cfg(test)]

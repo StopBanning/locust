@@ -26,7 +26,15 @@ pub struct Bridge {
     channel: Arc<Channel>,
     mission: String,
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub struct Bridge {
+    _config_file: super::windows_pipe::Config,
+    config: String,
+    stopped: super::windows_pipe::Stop,
+    channel: Arc<Channel>,
+    mission: String,
+}
+#[cfg(not(any(unix, windows)))]
 pub struct Bridge {
     config: String,
 }
@@ -113,7 +121,15 @@ impl Bridge {
         })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn prepare_in(
+        channel: Arc<Channel>, mission: &str, run: &str, cwd: &str,
+        cancel: Arc<AtomicBool>, plans: Option<PathBuf>,
+    ) -> io::Result<Self> {
+        windows::prepare(channel, mission, run, cwd, cancel, plans)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub fn prepare_in(
         _channel: Arc<Channel>,
         _mission: &str,
@@ -141,6 +157,19 @@ impl Drop for Bridge {
     }
 }
 
+#[cfg(windows)]
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.stopped.signal();
+        self.channel.release(&self.mission);
+        // Config's own Drop removes only its fresh private file and directory.
+    }
+}
+
+#[cfg(windows)]
+#[path = "permission_bridge_windows.rs"]
+mod windows;
+
 /// What Claude Code is told when, in Plan, it tries to write anywhere but its plan file.
 pub const PLAN_WRITE_REFUSED: &str = "Plan mode changes nothing but the plan file. That write was refused and nothing was changed: put the change in the plan instead, and the person decides.";
 
@@ -151,12 +180,26 @@ pub fn claude_plans_dir(launch_env: &[(&str, String)]) -> Option<PathBuf> {
         .find(|(k, v)| *k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
         .map(|(_, v)| PathBuf::from(v))
         .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".claude")))?;
+        .or_else(|| crate::home_folder::path().map(|h| h.join(".claude")))?;
     Some(config.join("plans"))
 }
 
+/// Use the caller's already resolved home. A named account's launch config
+/// takes precedence. Do not discover another account/home in the bridge.
+pub fn claude_plans_dir_for_home(launch_env: &[(&str, String)], home: Option<&Path>) -> Option<PathBuf> {
+    let config = launch_env
+        .iter()
+        .find(|(k, v)| *k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| home.filter(|h| !h.as_os_str().is_empty()).map(|h| h.join(".claude")))?;
+    Some(config.join("plans"))
+}
+
+
 /// A path made absolute against `cwd` with `.` and `..` taken out by their names, then with every part that exists
 /// resolved through its links, so a link out of a folder is seen for where it leads.
+#[cfg(not(windows))]
 fn resolved(path: &Path, cwd: &Path) -> PathBuf {
     let joined = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
     let mut lexical = PathBuf::new();
@@ -185,6 +228,92 @@ fn resolved(path: &Path, cwd: &Path) -> PathBuf {
     lexical
 }
 
+#[cfg(windows)]
+fn open_windows_plan_root(plans: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    let local = crate::store_windows::preview_local_spelling(plans)?;
+    let held = crate::store_windows::open_preview_root(&local)?;
+    let actual = crate::store_windows::preview_final_path(&held)?;
+    if !crate::store_windows::preview_path_matches(&local, &actual) {
+        return Err(io::Error::other("Claude Code's plans folder could not be checked."));
+    }
+    Ok((local, held))
+}
+
+#[cfg(windows)]
+fn checked_windows_plan_root(plans: &Path) -> bool {
+    open_windows_plan_root(plans).is_ok()
+}
+
+#[cfg(all(windows,test))]
+thread_local! {
+    static PLAN_DESCENTS: std::cell::RefCell<Vec<std::ffi::OsString>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(windows)]
+fn windows_plan_relative(plans: &Path, path: &Path, cwd: &Path) -> Option<PathBuf> {
+    use std::path::Prefix;
+    let absolute = path.is_absolute();
+    // Reject a drive-relative or root-relative name before joining it to cwd.
+    if !absolute && path.components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
+        return None;
+    }
+    let joined = if absolute { path.to_path_buf() } else { cwd.join(path) };
+    if !joined.is_absolute() { return None; }
+    let mut lexical = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::Prefix(p) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => return None,
+            Component::Normal(n) if !crate::store_windows_rules::valid_leaf(n) => return None,
+            Component::ParentDir => {
+                // A lexical climb through the already checked plan root or
+                // its ancestors is safe (plans/../plans/file). Never erase
+                // an untrusted child which could itself be a junction.
+                let before = crate::store_windows::preview_local_spelling(&lexical).ok()?;
+                if !plans.starts_with(&before) { return None; }
+                if !lexical.pop() { return None; }
+            }
+            Component::CurDir => {}
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+    let normalized = crate::store_windows::preview_local_spelling(&lexical).ok()?;
+    let relative = normalized.strip_prefix(plans).ok()?;
+    (!relative.as_os_str().is_empty()).then(|| relative.to_path_buf())
+}
+
+#[cfg(windows)]
+fn windows_plan_target(plans: &Path, path: &Path, cwd: &Path) -> bool {
+    // Containment by ordinary local names before any untrusted disk lookup.
+    let Ok(local) = crate::store_windows::preview_local_spelling(plans) else { return false; };
+    let Some(relative) = windows_plan_relative(&local,path,cwd) else { return false; };
+    let Ok((local,root)) = open_windows_plan_root(&local) else { return false; };
+    let mut held = vec![root];
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return false; };
+        #[cfg(test)]
+        PLAN_DESCENTS.with(|seen|seen.borrow_mut().push(name.to_owned()));
+        // The same checked-root primitive used by a local page. On Windows
+        // it opens only this one name from a held directory, OPEN_REPARSE /
+        // OBJ_DONT_REPARSE, rejects the tag and checks the actual opened name.
+        match crate::page_preview::open_beneath(held.last().unwrap(),Path::new(name)) {
+            Ok(next) => {
+                let Ok(meta) = next.metadata() else {return false;};
+                if (parts.peek().is_some() && !meta.is_dir()) || (parts.peek().is_none() && !meta.is_file()) {
+                    return false;
+                }
+                held.push(next);
+            }
+            // A genuinely missing ordinary name under the checked held
+            // parent is safe to propose. All remaining names were validated
+            // above; do not look beneath a missing component.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => return false,
+        }
+    }
+    crate::store_windows::preview_root_matches(&local,&held[0])
+}
+
 /// In Plan, Locust's answer to a file-writing tool with no card: allowed inside the plans folder, refused anywhere
 /// else. `None` for every other tool, which is asked as usual.
 pub fn plan_write_answer(plans: &Path, cwd: &str, tool: &str, input: &Value) -> Option<Value> {
@@ -194,9 +323,14 @@ pub fn plan_write_answer(plans: &Path, cwd: &str, tool: &str, input: &Value) -> 
     let refused = json!({"behavior": "deny", "message": PLAN_WRITE_REFUSED});
     let target = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()).filter(|p| !p.is_empty());
     let Some(target) = target else { return Some(refused) };
-    let plans = resolved(plans, Path::new("/"));
-    let target = resolved(Path::new(target), Path::new(cwd));
-    if target != plans && target.starts_with(&plans) {
+    #[cfg(not(windows))]
+    let allowed = {
+        let (plans,target) = (resolved(plans, Path::new("/")), resolved(Path::new(target), Path::new(cwd)));
+        target != plans && target.starts_with(&plans)
+    };
+    #[cfg(windows)]
+    let allowed = windows_plan_target(plans, Path::new(target), Path::new(cwd));
+    if allowed {
         Some(json!({"behavior": "allow", "updatedInput": input}))
     } else {
         Some(refused)
@@ -213,7 +347,7 @@ pub fn bridge_executable() -> io::Result<PathBuf> {
         .parent()
         .and_then(|p| p.parent())
         .ok_or_else(|| io::Error::other("Missing release directory"))?
-        .join("locust-native");
+        .join(if cfg!(windows) { "locust-native.exe" } else { "locust-native" });
     Ok(executable)
 }
 
@@ -238,7 +372,32 @@ pub fn serve(socket: &str) -> io::Result<()> {
 /// The bridge's MCP side over any reader and writer: each request is one whole line, decoded only once it is all
 /// there, so a character split across two reads arrives whole (Electron's L11).
 pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io::Result<()> {
-    for line in input.lines() {
+    serve_from_with(input, out, |arguments| {
+        #[cfg(unix)]
+        {
+            let mut stream = UnixStream::connect(socket)?;
+            stream.set_read_timeout(Some(Duration::from_secs(600)))?;
+            writeln!(stream, "{}", arguments)?;
+            let mut answer = String::new(); BufReader::new(stream).take(262145).read_line(&mut answer)?;
+            Ok(serde_json::from_str(&answer)?)
+        }
+        #[cfg(windows)]
+        { windows::ask(socket, arguments) }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (socket, arguments);
+            Err(io::Error::other("Claude's permission bridge is unavailable on this platform."))
+        }
+    })
+}
+
+fn serve_from_with(input: impl BufRead, out: &mut impl Write,
+    mut ask: impl FnMut(&Value) -> io::Result<Value>) -> io::Result<()> {
+    #[cfg(windows)]
+    let lines = windows::bounded_lines(input);
+    #[cfg(not(windows))]
+    let lines = input.lines();
+    for line in lines {
         let v: Value = serde_json::from_str(&line?)?;
         if v.get("id").is_none() {
             continue;
@@ -253,19 +412,7 @@ pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io
             "tools/call" => {
                 let answer = (|| -> io::Result<Value> {
                     if v["params"]["name"] != "approve" { return Err(io::Error::other("Unknown tool")); }
-                    #[cfg(unix)]
-                    {
-                        let mut stream = UnixStream::connect(socket)?;
-                        stream.set_read_timeout(Some(Duration::from_secs(600)))?;
-                        writeln!(stream, "{}", v["params"]["arguments"])?;
-                        let mut answer = String::new(); BufReader::new(stream).take(262145).read_line(&mut answer)?;
-                        Ok(serde_json::from_str(&answer)?)
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = socket;
-                        Err(io::Error::other("Claude's permission bridge is unavailable on this platform."))
-                    }
+                    ask(&v["params"]["arguments"])
                 })().unwrap_or_else(|_| json!({"behavior":"deny","message":"Locust could not ask you: the window is not reachable."}));
                 json!({"content":[{"type":"text","text":answer.to_string()}]})
             }

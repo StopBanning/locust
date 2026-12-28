@@ -756,3 +756,84 @@ fn and_a_run_in_its_own_copy_still_hears_neither() {
     assert!(!crate::people::folder_sentences(Some(&b), true, folder).join("\n").contains(folder));
 }
 
+
+// Electron a-folder-given-by-its-short-name-is-still-the-root.test.ts:43–65.
+// Rust's canonical DOS spelling has a verbatim prefix that git's listing
+// need not carry. Exercise real list/branch parsing on every test platform.
+#[test]
+fn job249_windows_verbatim_and_git_worktree_spellings_share_only_the_same_root() {
+    for (root,git_root) in [
+        (r"\\?\C:\fixture\project","C:/fixture/project"),
+        (r"\\?\UNC\fixture\share\project","//fixture/share/project"),
+        // Uppercase dotted I expands when lowercased; a folded byte offset
+        // cannot safely slice the original UTF-8 porcelain name.
+        (r"\\?\C:\fixture\İproject","C:/fixture/İproject"),
+    ] {
+        assert_eq!(git_path_argument_for_platform(Path::new(root),true),git_root);
+        let tree=format!("{git_root}/.locust/worktrees/tm_fixture");
+        let elsewhere=format!("{git_root}-elsewhere/.locust/worktrees/tm_fixture");
+        let output=format!("worktree {git_root}\nHEAD abc\nbranch refs/heads/main\n\nworktree {tree}\nHEAD def\nbranch refs/heads/locust/fixture\n\nworktree {elsewhere}\nHEAD xyz\nbranch refs/heads/elsewhere\n");
+        let listed=parse_worktree_list_for_platform(&output,Path::new(root),WORKTREE_DIR,true);
+        assert_eq!(listed,vec![WorktreeInfo{teammate_id:"tm_fixture".into(),path:tree,branch:"locust/fixture".into()}]);
+        let full=Path::new(root).join(WORKTREE_DIR).join("tm_fixture");
+        assert_eq!(recorded_branch_of_for_platform(&output,&full,true),"locust/fixture");
+        assert!(recorded_branch_of_for_platform(&output,&Path::new(root).join("other"),true).is_empty());
+        assert!(parse_worktree_list_for_platform(&output,Path::new(root),WORKTREE_DIR,false).is_empty());
+    }
+    // A device, volume GUID or nonabsolute prefix is not a DOS spelling.
+    for path in [r"\\?\Volume{fixture}\project",r"\\.\C:\fixture",r"\\?\C:relative"] {
+        assert_eq!(windows_git_spelling(path),path.replace('\\',"/"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn job249_real_repository_alias_is_one_root_one_tree_and_one_listed_branch(){
+    let repo=repository();
+    let holder=temp("locust-job249-worktree-alias");
+    let alias=holder.0.join("alternate-folder");
+    std::os::unix::fs::symlink(&repo.0,&alias).unwrap();
+    let manager=Manager::new(&alias);
+    assert!(manager.probe().repository);
+    let first=manager.ensure("tm_fixture","Fixture",None).unwrap();
+    assert_eq!(first,repo.0.join(WORKTREE_DIR).join("tm_fixture"));
+    assert!(first.join("cart.py").is_file());
+    assert_eq!(manager.ensure("tm_fixture","Fixture",None).unwrap(),first);
+    assert_eq!(Manager::new(&repo.0).ensure("tm_fixture","Fixture",None).unwrap(),first);
+    let listed=manager.list();
+    assert_eq!(listed.len(),1);
+    assert_eq!((listed[0].teammate_id.as_str(),listed[0].branch.as_str()),("tm_fixture","locust/fixture"));
+}
+
+#[cfg(windows)]
+#[test]
+fn job249_real_windows_short_repository_name_is_one_root_one_tree_when_volume_supports_it(){
+    use std::os::windows::ffi::{OsStrExt,OsStringExt};
+    #[link(name="kernel32")]
+    unsafe extern "system" {
+        fn GetShortPathNameW(long:*const u16,short:*mut u16,cap:u32)->u32;
+    }
+    let repo=repository();
+    let mut input:Vec<u16>=repo.0.as_os_str().encode_wide().collect();
+    input.push(0);
+    // SAFETY: nul-terminated owned input; query length then supply that
+    // many writable u16s, and only read the returned initialized prefix.
+    let cap=unsafe{GetShortPathNameW(input.as_ptr(),std::ptr::null_mut(),0)};
+    if cap==0 {eprintln!("volume did not supply short names");return;}
+    let mut output=vec![0u16;cap as usize];
+    let used=unsafe{GetShortPathNameW(input.as_ptr(),output.as_mut_ptr(),cap)};
+    if used==0||used>=cap {eprintln!("volume did not supply short names");return;}
+    let short=PathBuf::from(std::ffi::OsString::from_wide(&output[..used as usize]));
+    if windows_git_spelling(&short.to_string_lossy()).eq_ignore_ascii_case(&windows_git_spelling(&repo.0.to_string_lossy())) {
+        eprintln!("volume has no different 8.3 spelling");return;
+    }
+    let manager=Manager::new(&short);
+    assert!(manager.probe().repository);
+    let tree=manager.ensure("tm_fixture","Fixture",None).unwrap();
+    assert_eq!(std::fs::canonicalize(&tree).unwrap(),std::fs::canonicalize(repo.0.join(WORKTREE_DIR).join("tm_fixture")).unwrap());
+    assert!(tree.join("cart.py").is_file());
+    assert_eq!(manager.ensure("tm_fixture","Fixture",None).unwrap(),tree);
+    let listed=manager.list();
+    assert_eq!(listed.len(),1);
+    assert_eq!((listed[0].teammate_id.as_str(),listed[0].branch.as_str()),("tm_fixture","locust/fixture"));
+}

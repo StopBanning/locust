@@ -49,23 +49,80 @@ pub(super) fn staged_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!(".{id}.tmp"))
 }
 
-pub(super) fn digest_file(store: &Store, path: &Path) -> Result<String, String> {
-    if store.check(path).map_err(|_| UNFINISHED)? != path
-        || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-    {
-        return Err(UNFINISHED.into());
-    }
-    let mut file = File::open(path).map_err(|_| UNFINISHED)?;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    store.check_open_file(&file).map_err(|_| UNFINISHED)?;
-    let mut digest = Sha256::new();
-    let mut bytes = [0u8; 8192];
-    loop {
-        let n = file.read(&mut bytes).map_err(|_| UNFINISHED)?;
-        if n == 0 { break; }
+fn digest_reader(mut file:impl Read)->Result<String,String>{
+    let mut digest=Sha256::new();
+    let mut bytes=[0u8;8192];
+    loop{
+        let n=file.read(&mut bytes).map_err(|_|UNFINISHED)?;
+        if n==0{break;}
         digest.update(&bytes[..n]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(format!("{:x}",digest.finalize()))
+}
+
+#[cfg(windows)]
+fn checked_import_source(store:&Store,path:&Path,publish:bool)->Result<crate::store_windows::Held,String>{
+    if store.check(path).map_err(|_|UNFINISHED)?!=path{return Err(UNFINISHED.into());}
+    let dir=path.parent().ok_or(UNFINISHED)?;
+    let name=path.file_name().and_then(|name|name.to_str()).ok_or(UNFINISHED)?;
+    crate::store_windows::open_import_source(store,dir,name,publish).map_err(|_|UNFINISHED.into())
+}
+
+pub(super) fn digest_file(store: &Store, path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let mut file=checked_import_source(store,path,false)?;
+        return digest_reader(&mut *file);
+    }
+    #[cfg(not(windows))]
+    {
+        if store.check(path).map_err(|_| UNFINISHED)? != path
+            || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        {
+            return Err(UNFINISHED.into());
+        }
+        let file = File::open(path).map_err(|_| UNFINISHED)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        store.check_open_file(&file).map_err(|_| UNFINISHED)?;
+        digest_reader(file)
+    }
+}
+
+fn first_records(file:impl Read)->Result<(Value,Value),String>{
+    let mut records=BufReader::new(file).lines();
+    let mut next=||->Result<Value,String>{
+        let line=records.next().ok_or(UNFINISHED)?.map_err(|_|UNFINISHED)?;
+        serde_json::from_str(&line).map_err(|_|UNFINISHED.into())
+    };
+    Ok((next()?,next()?))
+}
+
+fn verify_turn_file(store:&Store,path:&Path,digest:&str)->Result<(Value,Value),String>{
+    #[cfg(windows)]
+    {
+        use std::io::{Seek,SeekFrom};
+        // Keep verification and the header inspection on one checked,
+        // unshared-for-write source. A replaced file cannot qualify by
+        // supplying a different header in a second path-based open.
+        let mut file=checked_import_source(store,path,false)?;
+        if digest_reader(&mut *file)?!=digest{return Err(UNFINISHED.into());}
+        file.seek(SeekFrom::Start(0)).map_err(|_|UNFINISHED)?;
+        return first_records(&mut *file);
+    }
+    #[cfg(not(windows))]
+    {
+        if digest_file(store,path)?!=digest{return Err(UNFINISHED.into());}
+        first_records(File::open(path).map_err(|_|UNFINISHED)?)
+    }
+}
+
+fn final_turn_path(store:&Store,dir:&Path,id:&str)->Result<PathBuf,String>{
+    let path=store.write_path(id).map_err(|_|UNFINISHED)?;
+    #[cfg(windows)]
+    if path!=dir.join(format!("{id}.jsonl")){return Err(UNFINISHED.into());}
+    #[cfg(not(windows))]
+    let _=dir;
+    Ok(path)
 }
 
 /// Presence is distinguished from an ordinary completed receipt. Invalid
@@ -103,25 +160,16 @@ fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuc
         {
             return Err(UNFINISHED.into());
         }
-        let final_path = store.write_path(&turn.mission).map_err(|_| UNFINISHED)?;
+        let final_path = final_turn_path(store,&dir,&turn.mission)?;
         let file = match fs::symlink_metadata(&final_path) {
             Ok(_) => final_path,
             Err(e) if e.kind() == io::ErrorKind::NotFound => staged_path(&dir, &turn.mission),
             Err(_) => return Err(UNFINISHED.into()),
         };
-        if digest_file(store, &file)? != turn.digest {
-            return Err(UNFINISHED.into());
-        }
         // Even a syntactically valid receipt may not name an unrelated
         // mission, runtime or source. These are the first two records the
         // initial importer writes, never a running or hand-off mission.
-        let mut records = BufReader::new(File::open(&file).map_err(|_| UNFINISHED)?).lines();
-        let mut next = || -> Result<Value, String> {
-            let line = records.next().ok_or(UNFINISHED)?.map_err(|_| UNFINISHED)?;
-            serde_json::from_str(&line).map_err(|_| UNFINISHED.into())
-        };
-        let header = next()?;
-        let started = next()?;
+        let (header,started)=verify_turn_file(store,&file,&turn.digest)?;
         if header["recordType"] != "mission.created" || header["metadata"]["startedBy"]["kind"] != "terminal"
             || header["metadata"]["missionId"] != turn.mission || header["metadata"]["runtime"] != pending.runtime
             || header["metadata"]["continuesFrom"]["missionId"].as_str() != previous
@@ -133,13 +181,29 @@ fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuc
         previous = Some(&turn.mission);
     }
     for turn in &pending.turns {
-        let final_path = store.write_path(&turn.mission).map_err(|_| UNFINISHED)?;
+        let final_path = final_turn_path(store,&dir,&turn.mission)?;
         let staged = staged_path(&dir, &turn.mission);
         match fs::symlink_metadata(&final_path) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // A link is a no-replace publication on the same filesystem.
-                fs::hard_link(&staged, &final_path).map_err(|_| UNFINISHED)?;
+                #[cfg(windows)]
+                {
+                    // A restart cannot keep an old handle, so reopen the
+                    // staged source and recheck its exact journal digest
+                    // before moving that handle (never a pathname hard link).
+                    let mut source=checked_import_source(store,&staged,true)?;
+                    if digest_reader(&mut *source)?!=turn.digest{return Err(UNFINISHED.into());}
+                    let name=final_path.file_name().ok_or(UNFINISHED)?;
+                    crate::store_windows::publish(&source,name,false).map_err(|_|UNFINISHED)?;
+                    // The journal remains pending on every failed/unknown
+                    // result; an already moved exact final name settles on
+                    // the next deliberate recovery without a new ID.
+                }
+                #[cfg(not(windows))]
+                {
+                    // A link is a no-replace publication on the same filesystem.
+                    fs::hard_link(&staged, &final_path).map_err(|_| UNFINISHED)?;
+                }
                 #[cfg(test)]
                 tell_import_published();
             }
@@ -149,6 +213,15 @@ fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuc
             return Err(UNFINISHED.into());
         }
         // A restart can have both names for a single complete ledger.
+        #[cfg(windows)]
+        if let Ok(mut source)=checked_import_source(store,&staged,true) {
+            // The final exact file is already verified. Delete only the
+            // exact now-redundant held staging object, never a changed path.
+            if digest_reader(&mut *source).is_ok_and(|sha|sha==turn.digest){
+                crate::store_windows::cleanup(&source);
+            }
+        }
+        #[cfg(not(windows))]
         if digest_file(store, &staged).is_ok_and(|sha| sha == turn.digest) {
             let _ = fs::remove_file(staged);
         }

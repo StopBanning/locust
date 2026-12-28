@@ -51,7 +51,7 @@ pub(crate) fn choose_after_restore(s:&mut State,tx:&mut Tx,folder:Option<String>
     let Some(root) = s.data.as_ref().map(|store| store.root().to_path_buf()) else { return };
     let options = rune::FileDialogOptions {
         title: PICK.into(),
-        directory: folder.as_deref().map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
+        directory: folder.as_deref().map(PathBuf::from).or_else(locust_core::home_folder::path),
         ..Default::default()
     }.accept_label("Work here");
     tx.open_folder(options, move |s: &mut State, answer, tx| {

@@ -3,7 +3,7 @@
 //! `facePresenceFor`, with its file named above it and its values. faceState's two CSS-animation cases
 //! (`FACE_MOTION`'s names and `done`'s single hop) are about the stylesheet and do not apply here.
 use super::*;
-use crate::bot_rig::{bot_motion, face_label, face_motion, is_motionless, BotAvatarState, BotMotionLevel};
+use crate::bot_rig::{bot_motion, face_label, face_motion, is_motionless, live_activity_of, BotAvatarState, BotMotionLevel};
 use serde_json::json;
 
 fn event(kind: &str, payload: Value) -> Value {
@@ -585,7 +585,7 @@ fn last_worked_just_now_her_conversation_is_dated_by_its_newest_event_not_by_whe
     let ledger = std::env::temp_dir().join(format!("locust-face-status-last-at-{}.jsonl", std::process::id()));
     let body = events.iter().map(|at| serde_json::json!({"event": {"occurredAt": at}}).to_string()).collect::<Vec<_>>().join("\n");
     std::fs::write(&ledger, body).unwrap();
-    let got = live_last_at_in_ledger(&ledger, Some(sent), None);
+    let got = LiveLedger::default().look(&ledger).and_then(|(_, at)| at);
     let _ = std::fs::remove_file(&ledger);
     assert_eq!(got.as_deref(), Some(ended));
 }
@@ -598,4 +598,114 @@ fn is_dated_by_when_it_was_sent_before_anything_has_happened_and_by_the_ledger_f
     assert_eq!(live_run_last_at(&[], Some(sent), None), Some(sent));
     assert_eq!(live_run_last_at(&[], None, Some(ended)), Some(ended));
     assert_eq!(live_run_last_at(&[], None, None), None);
+}
+
+// --- a live run's ledger, followed as it grows ---
+
+struct Followed(std::path::PathBuf);
+impl Drop for Followed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn followed() -> (Followed, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("locust-live-ledger-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ledger = dir.join("run.jsonl");
+    (Followed(dir), ledger)
+}
+
+fn line(kind: &str, payload: Value, at: &str) -> String {
+    serde_json::json!({"event": {"type": kind, "payload": payload, "occurredAt": at}}).to_string() + "\n"
+}
+
+fn append(ledger: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).create(true).open(ledger).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+fn a_live_ledger_followed_line_by_line_says_what_one_read_whole_says() {
+    let (_dir, ledger) = followed();
+    let tool = |id: &str| serde_json::json!({"itemId": id, "name": "Task"});
+    let steps = [
+        line("step.started", serde_json::json!({"stepKind": "turn"}), "1"),
+        line("step.started", serde_json::json!({"stepKind": "reasoning"}), "2"),
+        line("tool.started", tool("a"), "3"),
+        line("message.delta", serde_json::json!({"final": false}), "4"),
+        line("tool.completed", tool("a"), "5"),
+        line("message.delta", serde_json::json!({"final": false}), "6"),
+        line("message.delta", serde_json::json!({"final": true}), "7"),
+        "not a record\n".to_owned(),
+        "{\"kind\":\"no event\"}\n".to_owned(),
+        line("step.completed", serde_json::json!({"stepKind": "turn"}), "8"),
+    ];
+    let mut following = LiveLedger::default();
+    let mut said = Vec::new();
+    for step in &steps {
+        append(&ledger, step);
+        let now = following.look(&ledger).unwrap();
+        assert_eq!(Some(&now), LiveLedger::default().look(&ledger).as_ref(), "after {step}");
+        assert_eq!(Some(&now), following.look(&ledger).as_ref(), "a second look at an unchanged file");
+        said.push((now.0, now.1.unwrap()));
+    }
+    use LiveActivity::*;
+    let activity: Vec<_> = said.iter().map(|(activity, _)| *activity).collect();
+    assert_eq!(activity, [Working, Thinking, Delegating, Delegating, Working, Responding, Working, Working, Working, Thinking]);
+    let at: String = said.iter().map(|(_, at)| at.as_str()).collect();
+    assert_eq!(at, "1234567778");
+}
+
+/// The bytes already taken in are spoiled in place: a look that went back to them would lose the open tool.
+#[test]
+fn a_live_ledger_is_never_read_twice() {
+    use std::io::{Seek, Write};
+    let (_dir, ledger) = followed();
+    append(&ledger, &line("tool.started", serde_json::json!({"itemId": "a", "name": "Bash"}), "1"));
+    let mut following = LiveLedger::default();
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Working, Some("1".into()))));
+    let taken = std::fs::metadata(&ledger).unwrap().len();
+    let mut file = std::fs::OpenOptions::new().write(true).open(&ledger).unwrap();
+    file.seek(std::io::SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![b'x'; taken as usize - 1]).unwrap();
+    drop(file);
+    append(&ledger, &line("message.delta", serde_json::json!({"final": true}), "2"));
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Working, Some("2".into()))));
+    assert_eq!(LiveLedger::default().look(&ledger), Some((LiveActivity::Thinking, Some("2".into()))), "the spoiled part is really gone");
+}
+
+#[test]
+fn a_half_written_last_line_waits_and_then_counts_once() {
+    let (_dir, ledger) = followed();
+    append(&ledger, &line("step.started", serde_json::json!({"stepKind": "turn"}), "1"));
+    let next = line("tool.started", serde_json::json!({"itemId": "a", "name": "Task"}), "2");
+    let (first, rest) = next.split_at(next.len() / 2);
+    let mut following = LiveLedger::default();
+    append(&ledger, first);
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Working, Some("1".into()))));
+    // Whole, but for the end of its line.
+    append(&ledger, rest.trim_end());
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Delegating, Some("2".into()))));
+    append(&ledger, "\n");
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Delegating, Some("2".into()))));
+}
+
+#[test]
+fn another_ledger_under_the_same_name_is_read_from_its_start_and_a_missing_one_says_nothing() {
+    let (dir, ledger) = followed();
+    let mut following = LiveLedger::default();
+    assert_eq!(following.look(&ledger), None);
+    append(&ledger, &line("tool.started", serde_json::json!({"itemId": "a", "name": "Bash"}), "1"));
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Working, Some("1".into()))));
+    // Cut shorter in place.
+    std::fs::write(&ledger, "\n").unwrap();
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Thinking, None)));
+    // Another file, longer than what was read.
+    let other = dir.0.join("other.jsonl");
+    append(&other, &line("message.delta", serde_json::json!({"final": false}), "3"));
+    std::fs::rename(&other, &ledger).unwrap();
+    assert_eq!(following.look(&ledger), Some((LiveActivity::Responding, Some("3".into()))));
 }

@@ -94,8 +94,8 @@ pub enum StartError {
 }
 
 /// A new bearer token: 64 lowercase hex characters.
-pub fn new_token() -> String {
-    crate::door::random_hex(32).expect("the system's random source")
+pub fn new_token() -> Result<String, String> {
+    crate::door::random_hex(32).map_err(|_| "Locust Buddy could not make a secure key. Nothing was started or changed.".into())
 }
 
 /// Where the private line is, from the hooks' header file: a folder of its own beside it.

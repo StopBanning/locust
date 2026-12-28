@@ -819,3 +819,58 @@ fn job231_routine_cards_and_editor_name_both_remembered_duplicate_folders_by_id(
     rt.frame(0.016);
     assert_eq!(info(&rt,"routine-schedule-folder").text.as_deref(),Some(" On a schedule it runs in Shared (Second)."));
 }
+
+// case: main/index.ts:9126–9128; the actual Open the copy button targets its
+// own folder, and the OS answer never blocks the window.
+#[test]
+fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
+    use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!("routine-open-copy-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _cleanup = Folder(root.clone());
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut r = routine(None);
+    r["routineId"] = json!("rt_inbox");
+    r["inCopy"] = json!(true);
+    r["staged"] = json!({"attemptId":"made_up","finishedAt":"2026-10-01T10:00:00.000Z","folder":root.join("work"),"changed":["notes.md"],"deleted":[]});
+    let mut s = screen(vec![r], None);
+    s.data = Some(store);
+    let path = super::engine(&mut s).unwrap().host.routine_copies().path("rt_inbox").unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    let (started, starts) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let held = Arc::new(Mutex::new(released));
+    crate::header_menu::TEST_FOLDER_OPENER.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(move |actual| {
+            started.send(actual.to_path_buf()).unwrap();
+            held.lock().unwrap().recv().unwrap();
+            Err("made-up desktop refusal".into())
+        }));
+    });
+    // Headless Runtime still mounts the actual Routines card and its press.
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1200.0, 1200.0), Env::new(true, 1.0)));
+    rt.frame(0.016);
+    let (woke, wake) = mpsc::channel();
+    rt.state.routines.copy_open_job.set_waker(Arc::new(move || { let _ = woke.send(()); }));
+    let (x,y) = rt.find("routine-open-copy-rt_inbox").expect("actual drawn copy button");
+    rt.pointer_down(x,y); rt.pointer_up(x,y);
+    rt.frame(0.032);
+    let actual = starts.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(actual.canonicalize().unwrap(), path.canonicalize().unwrap());
+    assert!(rt.state.routines.error.is_empty(), "no early refusal while desktop opens");
+    // Another real press while the worker waits does not send a second open.
+    rt.pointer_down(x,y); rt.pointer_up(x,y);
+    rt.frame(0.048);
+    assert!(!super::land_copy_open(&mut rt.state));
+    assert!(starts.try_recv().is_err());
+    release.send(()).unwrap();
+    if !rt.update_if(|s, _| super::land_copy_open(s)) {
+        wake.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert!(rt.update_if(|s, _| super::land_copy_open(s)));
+    }
+    rt.frame(0.064);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("The copy could not be opened: made-up desktop refusal"))));
+    assert!(starts.try_recv().is_err());
+    crate::header_menu::TEST_FOLDER_OPENER.with(|slot| { slot.borrow_mut().take(); });
+}

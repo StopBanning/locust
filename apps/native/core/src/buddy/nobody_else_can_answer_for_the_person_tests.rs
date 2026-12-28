@@ -60,7 +60,7 @@ fn answer_of(hook: &Value, home: &Path, port: u16) -> String {
 
 #[test]
 fn a_program_on_a_port_is_never_asked_and_never_heard() {
-    let token = new_token();
+    let token = new_token().unwrap();
     let (home, header) = home(&token);
     let (port, came) = stranger();
     // No buddy runs: the hook says nothing, so Claude Code asks the person itself.
@@ -87,7 +87,7 @@ fn a_program_on_a_port_is_never_asked_and_never_heard() {
 
 #[test]
 fn the_line_is_the_persons_alone_and_one_buddys_at_a_time() {
-    let token = new_token();
+    let token = new_token().unwrap();
     let (home, header) = home(&token);
     let socket = socket_beside(&header);
     let folder = socket.parent().unwrap();
@@ -114,10 +114,10 @@ fn the_line_is_the_persons_alone_and_one_buddys_at_a_time() {
 
 #[test]
 fn the_wrong_token_is_refused_on_the_private_line_too() {
-    let (home, header) = home(&new_token());
+    let (home, header) = home(&new_token().unwrap());
     let seen = Arc::new(AtomicUsize::new(0));
     let count = seen.clone();
-    let listening = start_private(&socket_beside(&header), &new_token(), move |_, _, _| {
+    let listening = start_private(&socket_beside(&header), &new_token().unwrap(), move |_, _, _| {
         count.fetch_add(1, Ordering::SeqCst);
     })
     .unwrap();

@@ -255,14 +255,15 @@ fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'s
         known_folders.iter().find(|folder| folder.id == id).map(|folder| folder.path.as_str())
     }).map(Path::new).filter(|path| path.is_absolute());
 
+    use locust_core::file_authority::{rooted_file,checked_regular_file,ReadRefusal};
+    let refusal=|why:ReadRefusal|match why {
+        ReadRefusal::Outside|ReadRefusal::LinkedOut=>FILE_OUTSIDE,
+        _=>FILE_GONE,
+    };
     let disk_root = |cwd: &Path, known: &[PathBuf]| -> Result<PathBuf, &'static str> {
-        let lexical: Vec<_> = known.iter().filter(|root| root.is_absolute()
-            && crate::file_menu::contains(root, cwd)).collect();
-        if lexical.is_empty() { return Err(FILE_OUTSIDE); }
-        let real = cwd.canonicalize().map_err(|_| FILE_GONE)?;
-        if !lexical.into_iter().filter_map(|root| root.canonicalize().ok())
-            .any(|root| crate::file_menu::contains(&root, &real)) { return Err(FILE_OUTSIDE); }
-        Ok(real)
+        let held=rooted_file(cwd,known).map_err(refusal)?;
+        if !held.file.metadata().map_err(|_|FILE_GONE)?.is_dir(){return Err(FILE_GONE);}
+        Ok(held.path)
     };
     let wanted = Path::new(path);
     let real = if wanted.is_relative() {
@@ -272,7 +273,7 @@ fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'s
         let root = disk_root(cwd, &known)?;
         let requested = cwd.join(wanted);
         if !crate::file_menu::contains(cwd, &requested) { return Err(FILE_OUTSIDE); }
-        let real = requested.canonicalize().map_err(|_| FILE_GONE)?;
+        let real = checked_regular_file(&requested,&known).map_err(refusal)?;
         if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
         real
     } else if let Some(copy) = &copy_root
@@ -281,15 +282,14 @@ fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'s
         let cwd = cwd.ok_or(FILE_UNREACHABLE)?;
         let root = disk_root(cwd, std::slice::from_ref(copy))?;
         if !crate::file_menu::contains(cwd, wanted) { return Err(FILE_OUTSIDE); }
-        let real = wanted.canonicalize().map_err(|_| FILE_GONE)?;
+        let real = checked_regular_file(wanted,std::slice::from_ref(copy)).map_err(refusal)?;
         if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
         real
     } else {
         // Electron's host also accepts an absolute named file in another
         // known workspace. No current conversation folder is guessed.
-        disk_root(wanted, &allowed)?
+        checked_regular_file(wanted,&allowed).map_err(refusal)?
     };
-    if !real.is_file() { return Err(FILE_GONE); }
     Ok(real)
 }
 
@@ -305,9 +305,23 @@ fn show_artifact(s: &mut State, dir: &Path, mission: &str, path: &str) {
         .min(reports.len().saturating_sub(1));
     if reports.get(index).is_none_or(|report| report.mission_id != mission
         || !report.artifacts.iter().any(|art| art.path == path)) { return; }
-    let answer = artifact_on_disk(s, mission, path).map_err(str::to_owned)
-        .and_then(|file| crate::activity_drawers::reveal_finished_file(&file));
-    s.inspector_artifact_refusal = answer.err().map(|why| (dir.to_owned(), mission.to_owned(), why));
+    let file = match artifact_on_disk(s, mission, path) {
+        Ok(file) => file,
+        Err(why) => { s.inspector_artifact_refusal = Some((dir.to_owned(), mission.to_owned(), why.to_owned())); return; }
+    };
+    #[cfg(test)]
+    { s.inspector_artifact_refusal = crate::activity_drawers::reveal_finished_file(&file).err().map(|why| (dir.to_owned(), mission.to_owned(), why)); }
+    #[cfg(not(test))]
+    {
+        let dir = dir.to_owned();
+        let mission = mission.to_owned();
+        let visit = s.page_visit;
+        crate::desktop_open_ui::request(s, move || crate::activity_drawers::reveal_finished_file(&file), move |s, result| {
+            if s.page_visit == visit && s.ledger.as_ref().is_some_and(|pane| pane.dir == dir) {
+                s.inspector_artifact_refusal = result.err().map(|why| (dir, mission, why));
+            }
+        });
+    }
 }
 
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> { panel_with_tabs(s,p,false) }

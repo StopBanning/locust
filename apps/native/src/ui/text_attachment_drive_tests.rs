@@ -254,7 +254,10 @@ fn moved_away_while_copying(replace_the_project: bool) -> (Dirs, Box<Runtime<Sta
     rt.update(|s, _| apply_team(s, vec![teammate(&root, "ask"), pip]));
     rt.update(|s, tx| select_teammate(s, "tm_codec", tx));
     settle(&mut rt);
-    let (text, sheet) = (root.join("kept.txt"), root.join("chart.png"));
+    // This fixture compares a copied relative path to the remaining
+    // whole-path intake. Pictures now use the checked copy as well, so a
+    // non-picture sheet preserves the original two different path cases.
+    let (text, sheet) = (root.join("kept.txt"), root.join("chart.csv"));
     std::fs::write(&text, TEXT).unwrap();
     std::fs::write(&sheet, b"not opened here").unwrap();
     let (release, held) = mpsc::channel::<()>();
@@ -340,3 +343,65 @@ fn job234_actual_copies_keep_the_fact_on_the_tile_and_the_name_yields() {
     assert_eq!(rt.state.attached,[".locust/attachments/already-there.txt"]);
     assert!(!rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("copied in")));
 }
+
+// The picture copy added in Job250 B1 uses the same addressed placement as
+// text. Both real drop files must retain their captured folder even when a
+// different teammate is drawn before either worker answer can land.
+fn two_images_drop_while_moving(replace_project:bool) {
+    use std::sync::{Arc,Mutex,mpsc};
+    use std::time::Duration;
+    let (dirs,mut rt)=boxed_window();
+    let root=dirs.0.clone();let elsewhere=root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let pip=Teammate{id:"tm_pip".into(),name:"Pip".into(),folder:Some(elsewhere.to_string_lossy().into()),..teammate(&root,"ask")};
+    rt.update(|s,_|apply_team(s,vec![teammate(&root,"ask"),pip]));
+    rt.update(|s,tx|select_teammate(s,"tm_codec",tx));settle(&mut rt);
+    let paths=[root.join("first.png"),root.join("second.png")];
+    for (i,path) in paths.iter().enumerate() {
+        ::image::RgbaImage::from_pixel(3,2,::image::Rgba([210,20+i as u8,60,255])).save(path).unwrap();
+    }
+    let (entered,starts)=mpsc::channel();
+    let (release,held)=mpsc::channel::<()>();let held=Mutex::new(held);
+    let stand_in:crate::composer_wiring::TestTextAttachment=Arc::new(move|folder,source,pasted|{
+        entered.send((folder.to_owned(),source.to_owned(),pasted)).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        locust_core::attachments_for_run::take_text_attachment(folder,source,pasted)
+    });
+    struct Reset;
+    impl Drop for Reset{fn drop(&mut self){crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot|{slot.borrow_mut().take();});}}
+    let _reset=Reset;
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot|*slot.borrow_mut()=Some(stand_in));
+    click(&mut rt,"composer");
+    rt.drop_files(paths.to_vec(),rt.find("composer"));rt.frame(0.016);
+    let (folder,source,pasted)=starts.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(folder.canonicalize().unwrap(),root.join("work").canonicalize().unwrap());
+    assert_eq!(source,paths[0]);assert!(!pasted);
+    rt.update(|s,tx|select_teammate(s,"tm_pip",tx));settle(&mut rt);
+    if replace_project {rt.update(|s,_|s.home.folder_path=Some(elsewhere.to_string_lossy().into_owned()));}
+    release.send(()).unwrap();
+    let (folder,source,pasted)=starts.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(folder.canonicalize().unwrap(),root.join("work").canonicalize().unwrap());
+    assert_eq!(source,paths[1]);assert!(!pasted);
+    release.send(()).unwrap();
+    pump(&mut rt,"both held pictures report",|s|!s.attaching);settle(&mut rt);
+    assert!(rt.state.attached.is_empty(),"neither picture follows the new teammate");
+    rt.update(|s,tx|select_teammate(s,"tm_codec",tx));settle(&mut rt);
+    let expected=[".locust/attachments/first.png",".locust/attachments/second.png"];
+    for (name,source) in expected.iter().zip(&paths) {
+        assert_eq!(std::fs::read(root.join("work").join(name)).unwrap(),std::fs::read(source).unwrap());
+        assert!(!elsewhere.join(name).exists(),"the other project never gets the picture");
+    }
+    if replace_project {
+        assert!(rt.state.attached.is_empty(),"the two old relative names cannot be retargeted");
+        assert_eq!(rt.state.draft_return_note.as_deref(),Some("Those files could not be attached. Your message is untouched."));
+    } else {
+        assert_eq!(rt.state.attached,expected);
+        assert_eq!(rt.state.draft_return_note,None);
+        for name in expected {assert!(rt.find(&format!("attachment-tile-{name}")).is_some());}
+    }
+}
+
+#[test]
+fn job250_dropped_images_wait_with_their_own_conversation() {two_images_drop_while_moving(false);}
+#[test]
+fn job250_dropped_images_cannot_name_the_replacement_project() {two_images_drop_while_moving(true);}

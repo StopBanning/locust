@@ -270,6 +270,355 @@ pub fn mac_script_with_env(
             .join(" ")
     )
 }
+/// A Linux terminal emulator candidate and its launch arguments (Electron `main/linux-terminal.ts:19-26`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinuxTerminal {
+    pub command: String,
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+fn linux_known_terminal(base: &str, script: &str, cwd: &str) -> Option<(&'static str, Vec<String>)> {
+    let w = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    Some(match base {
+        "ptyxis" => ("Ptyxis", vec!["--new-window".into(), format!("--working-directory={cwd}"), "--".into(), script.into()]),
+        "gnome-terminal" => ("GNOME Terminal", vec![format!("--working-directory={cwd}"), "--".into(), script.into()]),
+        "kgx" => ("Console", vec![format!("--working-directory={cwd}"), "--".into(), script.into()]),
+        "konsole" => ("Konsole", w(&["--workdir", cwd, "-e", script])),
+        "xfce4-terminal" => ("Xfce Terminal", vec![format!("--working-directory={cwd}"), "-x".into(), script.into()]),
+        "mate-terminal" => ("MATE Terminal", vec![format!("--working-directory={cwd}"), "-x".into(), script.into()]),
+        "tilix" => ("Tilix", w(&["-w", cwd, "-e", script])),
+        "terminator" => ("Terminator", vec![format!("--working-directory={cwd}"), "-x".into(), script.into()]),
+        "kitty" => ("kitty", w(&["--directory", cwd, script])),
+        "alacritty" => ("Alacritty", w(&["--working-directory", cwd, "-e", script])),
+        "wezterm" => ("WezTerm", w(&["start", "--cwd", cwd, "--", script])),
+        "foot" => ("foot", vec![format!("--working-directory={cwd}"), script.into()]),
+        "x-terminal-emulator" => ("the terminal", w(&["-e", script])),
+        "xterm" => ("xterm", w(&["-e", script])),
+        _ => return None,
+    })
+}
+
+fn posix_basename(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    trimmed.rsplit('/').next().unwrap_or(trimmed)
+}
+
+fn posix_join(dir: &str, name: &str) -> String {
+    if dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{name}", dir.trim_end_matches('/'))
+    }
+}
+
+/// The first executable called `name` on POSIX `PATH`, or `None` (Electron `linux-terminal.ts:58-66`).
+pub fn on_path_linux(name: &str, path: Option<&str>, is_executable: &dyn Fn(&str) -> bool) -> Option<String> {
+    if name.contains('/') {
+        return is_executable(name).then(|| name.to_owned());
+    }
+    for dir in path.unwrap_or("").split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let file = posix_join(dir, name);
+        if is_executable(&file) {
+            return Some(file);
+        }
+    }
+    None
+}
+
+/// Linux terminals to try, in Electron's order: `$TERMINAL`, desktop's own, `x-terminal-emulator`, any other
+/// (`linux-terminal.ts:78-110`).
+pub fn linux_terminals(
+    script: &str,
+    cwd: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    is_executable: &dyn Fn(&str) -> bool,
+) -> Vec<LinuxTerminal> {
+    const ANY_OTHER: &[&str] = &[
+        "gnome-terminal", "ptyxis", "kgx", "konsole", "xfce4-terminal", "mate-terminal",
+        "tilix", "terminator", "kitty", "alacritty", "wezterm", "foot", "xterm",
+    ];
+    let mut names: Vec<&str> = Vec::new();
+    let desktop_raw = env("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    for desktop in desktop_raw.split(':').map(str::trim).filter(|s| !s.is_empty()) {
+        match desktop.to_ascii_lowercase().as_str() {
+            "gnome" | "ubuntu" | "unity" | "pop" | "budgie" => names.extend(["ptyxis", "gnome-terminal", "kgx"]),
+            "kde" => names.push("konsole"),
+            "xfce" => names.push("xfce4-terminal"),
+            "mate" => names.push("mate-terminal"),
+            "x-cinnamon" | "cinnamon" => names.push("gnome-terminal"),
+            _ => {}
+        }
+    }
+    names.push("x-terminal-emulator");
+    names.extend(ANY_OTHER);
+
+    let path = env("PATH");
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(chosen) = env("TERMINAL").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+        && let Some(command) = on_path_linux(&chosen, path.as_deref(), is_executable)
+    {
+        let base = posix_basename(&chosen);
+        let (name, args) = linux_known_terminal(base, script, cwd)
+            .map(|(n, a)| (n.to_owned(), a))
+            .unwrap_or_else(|| (base.to_owned(), vec!["-e".into(), script.into()]));
+        seen.insert(command.clone());
+        out.push(LinuxTerminal { command, name, args });
+    }
+    for name in names {
+        let Some(command) = on_path_linux(name, path.as_deref(), is_executable) else {
+            continue;
+        };
+        if !seen.insert(command.clone()) {
+            continue;
+        }
+        if let Some((display, args)) = linux_known_terminal(name, script, cwd) {
+            out.push(LinuxTerminal { command, name: display.to_owned(), args });
+        }
+    }
+    out
+}
+
+/// The script a Linux terminal runs: folder, environment, program, and hold on error (Electron `linux-terminal.ts:113-129`).
+pub fn linux_terminal_script(
+    file: &Path,
+    args: &[String],
+    folder: &Path,
+    env: &[(&str, &str)],
+) -> String {
+    let mut exports = String::new();
+    for (name, value) in env {
+        if valid_env_name(name) {
+            exports.push_str(&format!("export {}={}\n", name, quote(value)));
+        }
+    }
+    let command = std::iter::once(file.to_string_lossy().into_owned())
+        .chain(args.iter().cloned())
+        .map(|s| quote(&s))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "#!/bin/sh\nrm -f -- \"$0\"\ncd {} || exit 1\n{}{}\nstatus=$?\nif [ \"$status\" -ne 0 ]; then\n  printf '\\n%s' 'It ended with an error. Press Enter to close this window.'\n  read -r _\nfi\nexit \"$status\"\n",
+        quote(&folder.to_string_lossy()),
+        exports,
+        command,
+    )
+}
+
+/// Outcome of trying one Linux terminal emulator (`linux-terminal.ts:166-191`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinuxSpawnOutcome {
+    Stays,
+    Exited(Option<i32>),
+    Error(String),
+}
+
+fn linux_carried_env(process_path: Option<&str>, env: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut carried = Vec::new();
+    if let Some(path) = process_path
+        && !env.iter().any(|(k, _)| *k == "PATH")
+    {
+        carried.push(("PATH".to_owned(), path.to_owned()));
+    }
+    for (k, v) in env {
+        carried.push(((*k).to_owned(), (*v).to_owned()));
+    }
+    carried
+}
+
+/// Opens a program in the first working Linux terminal (Electron `linux-terminal.ts:142-194`).
+pub fn open_in_linux_with(
+    file: &Path,
+    args: &[String],
+    folder: &Path,
+    script: &str,
+    env: &[(&str, &str)],
+    host_env: &dyn Fn(&str) -> Option<String>,
+    is_executable: &dyn Fn(&str) -> bool,
+    write_script: &mut dyn FnMut(&str) -> Result<(), String>,
+    remove_script: &mut dyn FnMut(),
+    spawn: &mut dyn FnMut(&LinuxTerminal) -> LinuxSpawnOutcome,
+) -> Result<String, String> {
+    let cwd = folder.to_string_lossy();
+    let terminals = linux_terminals(script, &cwd, host_env, is_executable);
+    if terminals.is_empty() {
+        return Err("No terminal app was found on this computer. Install one, such as GNOME Terminal, Konsole or xterm, and try again.".into());
+    }
+    let carried = linux_carried_env(host_env("PATH").as_deref(), env);
+    let pairs: Vec<(&str, &str)> = carried.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let body = linux_terminal_script(file, args, folder, &pairs);
+    if let Err(err) = write_script(&body) {
+        return Err(format!("The terminal could not be opened ({err}). The conversation is here, as it was."));
+    }
+    let mut last = String::new();
+    for terminal in &terminals {
+        match spawn(terminal) {
+            LinuxSpawnOutcome::Stays | LinuxSpawnOutcome::Exited(None | Some(0)) => {
+                return Ok(terminal.name.clone());
+            }
+            LinuxSpawnOutcome::Exited(Some(code)) => {
+                last = format!("{} exited with {code}", terminal.name);
+            }
+            LinuxSpawnOutcome::Error(err) => {
+                last = err;
+            }
+        }
+    }
+    remove_script();
+    Err(format!("The terminal could not be opened ({last}). The conversation is here, as it was."))
+}
+
+fn is_plain_cmd_token(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-=/\\".contains(&b))
+}
+
+/// Quotes one argument for Win32 `CommandLineToArgvW` so it stays a single separate argument.
+fn win32_argv_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut slashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => slashes += 1,
+            '"' => {
+                for _ in 0..slashes * 2 + 1 {
+                    out.push('\\');
+                }
+                out.push('"');
+                slashes = 0;
+            }
+            other => {
+                for _ in 0..slashes {
+                    out.push('\\');
+                }
+                slashes = 0;
+                out.push(other);
+            }
+        }
+    }
+    for _ in 0..slashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Escapes an already Win32-argv-quoted command line so `cmd.exe` inside a `.cmd` script with
+/// `setlocal DisableDelayedExpansion` delivers the exact bytes to the child without expanding `%` or splitting on `&`/`^`.
+fn cmd_batch_escape(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut in_quotes = false;
+    for ch in line.chars() {
+        match ch {
+            '%' => out.push_str("%%"),
+            '"' => {
+                in_quotes = !in_quotes;
+                out.push('"');
+            }
+            '&' | '|' | '<' | '>' | '(' | ')' | '^' if !in_quotes => {
+                out.push('^');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn needs_windows_cmd_script(file: &str, args: &[String]) -> bool {
+    std::iter::once(file)
+        .chain(args.iter().map(String::as_str))
+        .any(|part| part.contains(['"', '%']))
+}
+
+/// Console `cmd.exe` line for general arguments without `"` or `%`: every non-plain word is wrapped in quotes.
+pub fn windows_console_line(file: &str, args: &[String]) -> String {
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| if is_plain_cmd_token(arg) { arg.clone() } else { format!("\"{arg}\"") })
+        .collect();
+    console_command_line(file, &words)
+}
+
+/// A `.cmd` batch script for Windows console fallback when `file` or `args` contain `"` or `%`.
+pub fn windows_cmd_script(file: &str, args: &[String], folder: &str) -> String {
+    let cd_target = cmd_batch_escape(&win32_argv_quote(folder));
+    let raw_cmd = std::iter::once(file)
+        .chain(args.iter().map(String::as_str))
+        .map(win32_argv_quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let escaped_cmd = cmd_batch_escape(&raw_cmd);
+    format!("@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d {cd_target} || exit /b 1\r\n{escaped_cmd}\r\n")
+}
+
+/// Opens a program in a Windows terminal (Electron `open-in-terminal.ts:207-249`): Windows Terminal when `env` is empty
+/// and `;` does not appear, else a console window (`cmd.exe`), using a `.cmd` script when `file` or `args` carry `"` or `%`.
+pub fn open_in_windows_with(
+    file: &Path,
+    args: &[String],
+    folder: &Path,
+    title: &str,
+    env: &[(&str, &str)],
+    local_app_data: Option<&str>,
+    write_cmd_script: &mut dyn FnMut(&str) -> Result<String, String>,
+    spawn: &mut dyn FnMut(&TerminalSpawn) -> Result<(), String>,
+) -> Result<&'static str, String> {
+    let file_str = file.to_string_lossy().into_owned();
+    let cwd = folder.to_string_lossy().into_owned();
+    if std::iter::once(file_str.as_str())
+        .chain(args.iter().map(String::as_str))
+        .any(|part| part.contains(['\r', '\n', '\0']))
+    {
+        return Err("The terminal could not be opened (control character in arguments). The conversation is here, as it was.".into());
+    }
+    let program = TerminalProgram { file: file_str.clone(), args: args.to_vec() };
+    if env.is_empty()
+        && let Some(wt_args) = windows_terminal_args(&program, &cwd, title)
+    {
+        let wt = match local_app_data {
+            Some(local) => format!("{}\\Microsoft\\WindowsApps\\wt.exe", local.trim_end_matches(['\\', '/'])),
+            None => "wt.exe".to_owned(),
+        };
+        let ask = TerminalSpawn { file: wt, args: wt_args, detached: true, windows_hide: false, ..TerminalSpawn::default() };
+        if spawn(&ask).is_ok() {
+            return Ok("Windows Terminal");
+        }
+    }
+    let cmd_line = if needs_windows_cmd_script(&file_str, args) {
+        let body = windows_cmd_script(&file_str, args, &cwd);
+        let script_path = write_cmd_script(&body)
+            .map_err(|e| format!("The terminal could not be opened ({e}). The conversation is here, as it was."))?;
+        console_command_line(&script_path, &[])
+    } else {
+        windows_console_line(&file_str, args)
+    };
+    let owned_env: Option<Vec<(String, String)>> = (!env.is_empty()).then(|| {
+        env.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    });
+    let ask = TerminalSpawn {
+        file: "cmd.exe".into(),
+        args: vec![cmd_line],
+        cwd: Some(cwd),
+        detached: true,
+        windows_hide: false,
+        windows_verbatim_arguments: true,
+        env: owned_env,
+    };
+    spawn(&ask)
+        .map(|()| "a console window")
+        .map_err(|e| format!("The terminal could not be opened ({e}). The conversation is here, as it was."))
+}
+
 pub fn open(
     file: &Path,
     args: &[String],
@@ -288,38 +637,170 @@ pub fn open_with_env(
     env: &[(&str, &str)],
 ) -> Result<(), String> {
     crate::terminal::check_policy()?;
-    if !cfg!(target_os = "macos") {
-        return Err(
-            "Opening a conversation in a terminal works on Windows, macOS and Linux.".into(),
-        );
-    }
-    use std::io::Write;
-    let mut f = store
-        .create_new_file_in(
-            script.parent().ok_or("Terminal script has no folder")?,
-            script
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("Invalid terminal script name")?,
-        )
-        .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     {
+        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
+        let mut f = store
+            .create_new_file_in(
+                script.parent().ok_or("Terminal script has no folder")?,
+                script
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("Invalid terminal script name")?,
+            )
+            .map_err(|e| e.to_string())?;
         f.set_permissions(std::fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
+        f.write_all(mac_script_with_env(file, args, folder, env).as_bytes())
+            .map_err(|e| e.to_string())?;
+        drop(f);
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.args(["-a", "Terminal"]).arg(script);
+        crate::runtime::process::own_group(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        // Reap only the opener: the external terminal belongs to the person.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
-    f.write_all(mac_script_with_env(file, args, folder, env).as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new("/usr/bin/open");
-    cmd.args(["-a", "Terminal"]).arg(script);
-    crate::runtime::process::own_group(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    // Reap only the opener: the external terminal belongs to the person.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let script_str = script.to_string_lossy().into_owned();
+        let is_executable = |p: &str| {
+            let Ok(cstr) = std::ffi::CString::new(p) else {
+                return false;
+            };
+            std::fs::metadata(p).is_ok_and(|m| m.is_file())
+                && unsafe { libc::access(cstr.as_ptr(), libc::X_OK) == 0 }
+        };
+        open_in_linux_with(
+            file,
+            args,
+            folder,
+            &script_str,
+            env,
+            &|key| std::env::var(key).ok(),
+            &is_executable,
+            &mut |body| {
+                let mut f = store
+                    .create_new_file_in(
+                        script.parent().ok_or("Terminal script has no folder")?,
+                        script
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .ok_or("Invalid terminal script name")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                f.set_permissions(std::fs::Permissions::from_mode(0o700))
+                    .map_err(|e| e.to_string())?;
+                f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+                // Close the writable fd before spawning so execve does not return ETXTBSY.
+                drop(f);
+                Ok(())
+            },
+            &mut || {
+                let _ = std::fs::remove_file(script);
+            },
+            &mut |terminal| {
+                let mut cmd = std::process::Command::new(&terminal.command);
+                cmd.args(&terminal.args)
+                    .current_dir(folder)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                crate::runtime::process::own_group(&mut cmd);
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => return LinuxSpawnOutcome::Error(e.to_string()),
+                };
+                // Wait briefly for a launcher that rejects its flags (linux-terminal.ts:134 SETTLE_MS).
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => return LinuxSpawnOutcome::Exited(status.code()),
+                        Ok(None) if std::time::Instant::now() >= deadline => {
+                            std::thread::spawn(move || {
+                                let _ = child.wait();
+                            });
+                            return LinuxSpawnOutcome::Stays;
+                        }
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                        Err(e) => return LinuxSpawnOutcome::Error(e.to_string()),
+                    }
+                }
+            },
+        )
+        .map(|_| ())
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let local_app_data = std::env::var("LOCALAPPDATA").ok();
+        let cmd_script = script.with_extension("cmd");
+        open_in_windows_with(
+            file,
+            args,
+            folder,
+            "Locust",
+            env,
+            local_app_data.as_deref(),
+            &mut |body| {
+                let mut f = store
+                    .create_new_file_in(
+                        cmd_script.parent().ok_or("Terminal script has no folder")?,
+                        cmd_script
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .ok_or("Invalid terminal script name")?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+                drop(f);
+                Ok(cmd_script.to_string_lossy().into_owned())
+            },
+            &mut |ask| {
+                let mut cmd = std::process::Command::new(&ask.file);
+                cmd.stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Some(cwd) = &ask.cwd {
+                    cmd.current_dir(cwd);
+                }
+                if let Some(vars) = &ask.env {
+                    for (k, v) in vars {
+                        cmd.env(k, v);
+                    }
+                }
+                if ask.windows_verbatim_arguments {
+                    cmd.creation_flags(CREATE_NEW_CONSOLE);
+                    if let Some(line) = ask.args.first() {
+                        cmd.raw_arg(line);
+                    }
+                } else {
+                    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+                    cmd.args(&ask.args);
+                }
+                let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(())
+            },
+        )
+        .map(|_| ())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = (file, args, folder, script, store, env);
+        Err("Opening a conversation in a terminal works on Windows, macOS and Linux.".into())
+    }
 }
 #[derive(Debug, Default, PartialEq)]
 pub struct Exchange {
@@ -632,7 +1113,7 @@ impl TranscriptReader {
 
     /// The person's own homes, as the terminal that ran the session used them.
     pub fn from_env() -> Self {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = crate::home_folder::path();
         let codex = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".codex")));
         Self::new(home.map(|h| h.join(".claude")), codex)
     }

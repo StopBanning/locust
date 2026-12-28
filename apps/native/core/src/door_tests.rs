@@ -769,3 +769,17 @@ fn an_apps_accepted_start_through_the_door_reaches_the_windows_list() {
     assert!(crate::engine_api::take_conversation_starts(), "the door's accepted start tells the window to refresh its list");
     crate::soak_tests::finished(&begun.mission_id);
 }
+
+#[test]
+fn job249_c0_door_entropy_failure_keeps_the_listener_off_with_no_connection_file() {
+    let dir = temp("entropy");
+    let door = echo_door(&dir);
+    let state = crate::secure_random::failing(|| door.set_enabled(true));
+    assert!(!state.settings.enabled);
+    assert_eq!(state.message.as_deref(), Some("The local server setting could not be saved. The server is off; no conversation was started."));
+    assert!(state.claude_command.is_none() && state.openclaw_command.is_none());
+    assert!(!door.connection_path().exists());
+    assert!(!dir.join(SETTINGS_FILE).exists());
+    assert!(door.listening.lock().unwrap().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

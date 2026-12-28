@@ -216,6 +216,9 @@ impl OpenCode {
         }
         self.queued
             .extend(normal.finish("", Value::Null, self.cancelled(), Some(message), false));
+        if code=="termination-unconfirmed" && let Some(end)=self.queued.back_mut(){
+            end.payload["process"]["terminationUnconfirmed"]=json!(true);
+        }
         // opencode-acp-run.ts:139: a run that overflowed says so in its completion, whatever its words.
         if code == "output-limit"
             && let Some(last) = self.queued.back_mut()
@@ -339,8 +342,10 @@ impl Runtime for OpenCode {
                     };
                     rt
                 }
-                Err(_) => {
+                Err(error) => {
                     self.failure("OpenCode's ACP process could not start. Check its installed command; no prompt was sent.","process-start-failed",attempts,"startup");
+                    if super::process::startup_exit_unconfirmed(&error)
+                        && let Some(end)=self.queued.back_mut(){end.payload["process"]["terminationUnconfirmed"]=json!(true);}
                     break;
                 }
             };
@@ -436,16 +441,19 @@ impl Runtime for OpenCode {
                         e.kind.as_str(),
                         "run.completed" | "run.failed" | "run.cancelled"
                     )
-                }) && !rt.confirm_exit(Duration::from_secs(1))
-                    && let Some(e) = &mut e
+                }) && let Some(e) = &mut e
                 {
-                    e.kind = "run.failed".into();
-                    e.payload["kind"] = json!("process-failed");
-                    e.payload["message"] = json!(
-                        "OpenCode's ACP process did not confirm its exit. No prompt was resent."
-                    );
-                    e.payload["runtimeTerminal"] = json!("missing");
-                    e.payload["process"]["terminationUnconfirmed"] = json!(true);
+                    if rt.confirm_exit(Duration::from_secs(1)){
+                        e.payload["process"]["terminationUnconfirmed"]=json!(false);
+                    } else {
+                        e.kind = "run.failed".into();
+                        e.payload["kind"] = json!("process-failed");
+                        e.payload["message"] = json!(
+                            "OpenCode's ACP process did not confirm its exit. No prompt was resent."
+                        );
+                        e.payload["runtimeTerminal"] = json!("missing");
+                        e.payload["process"]["terminationUnconfirmed"] = json!(true);
+                    }
                 }
                 // A run its own output outran is not retried, said in OpenCode's words (opencode-acp-run.ts:259).
                 if let Some(e) = &mut e

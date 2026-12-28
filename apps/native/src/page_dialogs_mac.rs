@@ -77,7 +77,7 @@ pub(super) fn choose(view: &WKWebView, name: &str, tell: impl FnOnce(Option<Path
     let panel = NSSavePanel::savePanel(view.mtm());
     panel.setNameFieldStringValue(&NSString::from_str(name));
     panel.setCanCreateDirectories(true);
-    let downloads = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join("Downloads"));
+    let downloads = locust_core::home_folder::path().map(|home| home.join("Downloads"));
     if let Some(downloads) = downloads.filter(|folder| folder.is_dir()) {
         panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&downloads.to_string_lossy()))));
     }

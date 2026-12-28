@@ -201,3 +201,29 @@ fn a_backslash_in_a_name_does_not_hide_a_secret() {
     }
     assert!(!never_served(Path::new("notes\\prices.json")));
 }
+
+#[cfg(windows)]
+#[test]
+fn job250_page_root_reparse_is_not_a_selected_folder_after_replacement(){
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let root=std::env::temp_dir().join(format!("page-root-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    let actual=root.join("real");
+    let alias=root.join("alias");
+    std::fs::create_dir_all(&actual).unwrap();
+    std::fs::write(actual.join("index.html"),"made-up page").unwrap();
+    match std::os::windows::fs::symlink_dir(&actual,&alias){
+        Err(why) if why.raw_os_error()==Some(1314)=>{eprintln!("Windows account has no symbolic-link privilege; no live root reparse fixture.");return;}
+        answer=>answer.unwrap(),
+    }
+    let mut pages=Pages::default();
+    let address=pages.url_for(Path::new("index.html"),Some(&actual)).unwrap();
+    assert_eq!(pages.read(&address,Some(&actual)).body,b"made-up page");
+    assert!(pages.url_for(Path::new("index.html"),Some(&alias)).is_err());
+    assert!(MountedPage::open(Path::new("index.html"),&alias).is_err());
+    assert!(!pages.belongs_to(&address,&alias));
+    assert_eq!(pages.read(&address,Some(&alias)).status,403);
+}
