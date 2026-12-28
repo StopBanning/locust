@@ -291,6 +291,8 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         let name = r.name.clone();
                         let files = if files.is_empty() { "the files that conflict".to_owned() } else { files.join(", ") };
                         let asked = ask_teammate(s, tx, resolve_prompt(&onto, &files));
+                        // Read again first: that takes away what the panel said before.
+                        reread(s);
                         if let Some(r) = &mut s.review {
                             if asked {
                                 r.note = Some(format!("Asked {name} to resolve {files}. Land it when that turn ends."));
@@ -298,7 +300,6 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                                 r.problem = Some(format!("{name} could not be asked just now, so nothing was sent. Ask again to resolve {files}."));
                             }
                         }
-                        reread(s);
                     }
                     Err(why) => r.problem = Some(why),
                 }
