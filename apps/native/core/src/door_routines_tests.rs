@@ -94,8 +94,8 @@ impl Locust for Routined {
     fn carry_on(&self, _: &str, _: &str, _: Option<&str>, _: &crate::carry_on::CarryOnAlso) -> Result<(String, Option<String>), String> {
         Err("no".into())
     }
-    fn routines(&self) -> Option<Vec<Value>> {
-        Some(self.saved.clone())
+    fn routines(&self) -> Result<Vec<Value>, String> {
+        Ok(self.saved.clone())
     }
     fn run_routine(&self, routine_id: &str, values: Option<&Value>) -> Result<String, String> {
         if let Some(why) = self.refuses {
