@@ -1603,6 +1603,8 @@ impl ScoutAway {
                         next.update = Some(pr);
                         st.message = None;
                         self.persist_inner(&mut st, Some(next));
+                    } else {
+                        st.message = Some("The update could not be opened. Try again in a minute.".into());
                     }
                 }
             }
