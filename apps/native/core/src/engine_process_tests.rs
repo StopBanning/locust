@@ -119,6 +119,13 @@ fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     let o = origin_from(&origin_json(&origin)).unwrap();
     assert_eq!(o.mode.map(Mode::as_str), Some("plan"));
     assert_eq!((o.folder, o.started_by, o.runtime, o.account, o.reference_ids), (origin.folder, origin.started_by, origin.runtime, origin.account, origin.reference_ids));
+    // A comparison that tests a skill runs with it: the engine is told what the window was.
+    let skill = crate::tune::TuneSkill { name: "sample".into(), description: "What it is for".into(), body: "How to do it".into() };
+    let testing = Origin {
+        slot: Some(native::SlotOrigin { key: "slot:cmp_1:a".into(), cwd: None, instructions: None, skill: Some(skill.clone()), sealed: false }),
+        ..Default::default()
+    };
+    assert_eq!(origin_from(&origin_json(&testing)).unwrap().slot.unwrap().skill, Some(skill));
     // Left out stays left out: a window's plain send must not arrive as a door's.
     let plain = origin_from(&origin_json(&Origin::default())).unwrap();
     assert!(plain.mode.is_none() && plain.started_by.is_none() && plain.reference_ids.is_none());

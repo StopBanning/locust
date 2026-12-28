@@ -180,6 +180,9 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
             "instructions": slot.instructions,
             "sealed": slot.sealed,
         });
+        if let Some(skill) = &slot.skill {
+            obj["slot"]["skill"] = skill.to_json();
+        }
     }
     obj
 }
@@ -192,9 +195,6 @@ fn cloud_origin_json(origin: &Origin) -> Value {
     if let Some(after) = &origin.cloud_after { json["cloudAfter"] = Value::String(after.clone()); }
     if !origin.picked_files.is_empty() { json["pickedFiles"] = json!(origin.picked_files); }
     if origin.allow_cut_off { json["allowCutOff"] = Value::Bool(true); }
-    if let Some(skill) = origin.slot.as_ref().and_then(|slot| slot.skill.as_ref()) {
-        json["slot"]["skill"] = skill.to_json();
-    }
     json
 }
 
@@ -206,12 +206,6 @@ fn cloud_origin_from(value: &Value) -> Result<Origin, String> {
     }
     if let Some(files) = value.get("pickedFiles") {
         origin.picked_files = serde_json::from_value(files.clone()).map_err(|_| "Unreadable picked files.")?;
-    }
-    if let Some(skill) = value["slot"].get("skill") {
-        let slot = origin.slot.as_mut().ok_or("Unreadable cloud slot.")?;
-        slot.skill = Some(crate::tune::TuneSkill {
-            name: needed(skill, "name")?, description: needed(skill, "description")?, body: needed(skill, "body")?,
-        });
     }
     Ok(origin)
 }
@@ -316,7 +310,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         before: r["before"].as_str().map(str::to_owned),
         set_aside: r["setAside"].as_array().map(|ids| ids.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
     });
-    let slot = v.get("slot").filter(|s| s.is_object()).and_then(|s| {
+    let mut slot = v.get("slot").filter(|s| s.is_object()).and_then(|s| {
         Some(crate::native::SlotOrigin {
             key: s.get("key")?.as_str()?.to_owned(),
             cwd: text(s, "cwd").map(PathBuf::from),
@@ -325,6 +319,12 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
             sealed: s.get("sealed").and_then(Value::as_bool) == Some(true),
         })
     });
+    if let Some(skill) = v["slot"].get("skill") {
+        let slot = slot.as_mut().ok_or("Unreadable slot.")?;
+        slot.skill = Some(crate::tune::TuneSkill {
+            name: needed(skill, "name")?, description: needed(skill, "description")?, body: needed(skill, "body")?,
+        });
+    }
     Ok(Origin {
         mode,
         folder: text(v, "folder").map(PathBuf::from),
