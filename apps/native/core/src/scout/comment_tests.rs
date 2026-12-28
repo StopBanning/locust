@@ -1531,22 +1531,20 @@ fn host_reads_comments_posts_via_gh_input_hook_and_reads_last_teammate_and_comme
         ),
     )
     .unwrap();
-    let m_lin = dir.join("m-lin.jsonl");
     std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(
-        &m_lin,
-        concat!(
-            r#"{"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":"m-lin","runtime":"opencode","prompt":"hi"}}"#,
-            "\n",
-            r#"{"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"type":"message.delta","payload":{"itemId":"m1","text":"Done","final":true}}}"#,
-            "\n",
-            r#"{"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"type":"run.completed","payload":{}}}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
+    let turn_in = |id: &str, folder: &Path| {
+        let workspace_id = crate::workspace_settings::workspace_id_for(folder);
+        let created = json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {"missionId": id, "runtime": "opencode", "prompt": "hi", "workspaceId": workspace_id}});
+        let ended = json!({"schemaVersion": 27, "recordType": "mission.event", "event": {"sequence": 1, "type": "run.completed", "payload": {}}});
+        fs::write(dir.join(format!("{id}.jsonl")), format!("{created}\n{ended}\n")).unwrap();
+    };
+    turn_in("m-lin", &workspace);
+    // Newer still, and in another project: not who a comment on this one goes to.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    turn_in("m-ada-elsewhere", &tmp.path().join("other"));
     crate::people::record_owner(&store, "m-ada", "ada").unwrap();
     crate::people::record_owner(&store, "m-lin", "lin").unwrap();
+    crate::people::record_owner(&store, "m-ada-elsewhere", "ada").unwrap();
 
     let deps = ScoutHostDeps::new(store);
     deps.set_folder(Some(workspace));

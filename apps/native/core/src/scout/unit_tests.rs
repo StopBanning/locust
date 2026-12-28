@@ -926,6 +926,14 @@ fn unreadable_or_corrupt_scout_file_is_never_overwritten() {
     assert_eq!(backups.len(), 1);
     assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), "{ not valid json");
 
+    // Someone who only reads it leaves the damaged file where it is.
+    let dir_read = TempDir::new("corrupt-read");
+    let file_read = dir_read.0.join("scout.json");
+    fs::write(&file_read, "{ not valid json").unwrap();
+    let files_read = ScoutFiles::Paths { file: file_read.clone(), log_file: None };
+    assert!(!read_kept_with(&files_read, |p| fs::read_to_string(p), |_| {}).settings.on);
+    assert_eq!(fs::read_to_string(&file_read).unwrap(), "{ not valid json");
+
     // 3. Directory at scout.json (cannot be read or renamed over cleanly on Unix -> actually rename succeeds on dir unless non-empty, wait: reader fails with IsADirectory, retried 3 times -> save_to_disk = false!).
     let dir3 = TempDir::new("isdir");
     let file3 = dir3.0.join("scout.json");
