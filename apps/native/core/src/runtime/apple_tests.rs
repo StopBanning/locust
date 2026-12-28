@@ -592,12 +592,14 @@ fn a_teammate_on_apple_answers_and_a_follow_up_is_told_what_was_said() {
     let store = Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
     std::fs::create_dir_all(store.electron()).unwrap();
     let saw = t.0.join("saw.jsonl");
-    // `env` hands the fake where to write what it was sent; the hook replaces the program the run would start.
+    // The fixture learns where to write what it was sent; the hook replaces the program the run would start.
     let _guard = crate::native::hooks::install(
         store.clone(),
         Some((
-            "/usr/bin/env".into(),
-            vec![format!("LOCUST_FAKE_APPLE_SAW={}", saw.display()), "python3".into(), fake().to_string_lossy().into_owned(), "echo".into()],
+            "python3".into(),
+            // The fixture sees the same private log path without requiring a
+            // Unix env executable. Arguments stay separate on every platform.
+            vec!["-c".into(), "import os,runpy,sys; os.environ['LOCUST_FAKE_APPLE_SAW']=sys.argv[1]; sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')".into(), saw.to_string_lossy().into_owned(), fake().to_string_lossy().into_owned(), "echo".into()],
         )),
     );
     let roster = json!({"schemaVersion":1,"teammates":[{"teammateId":"a1","name":"Pippin","role":"Custom","roleTitle":"Test","hue":"lime","createdAt":"2026-11-17T12:00:00Z","instructions":"Answer in one sentence.","folder":t.0,"route":{"runtime":"apple","model":"apple-on-device","mode":"ask"}}],"missionOwners":{},"settings":{}}).to_string();
@@ -656,8 +658,10 @@ fn refuses_a_mode_with_tools_before_anything_is_sent_or_written() {
     let _guard = crate::native::hooks::install(
         store.clone(),
         Some((
-            "/usr/bin/env".into(),
-            vec![format!("LOCUST_FAKE_APPLE_SAW={}", saw.display()), "python3".into(), fake().to_string_lossy().into_owned(), "echo".into()],
+            "python3".into(),
+            // The fixture sees the same private log path without requiring a
+            // Unix env executable. Arguments stay separate on every platform.
+            vec!["-c".into(), "import os,runpy,sys; os.environ['LOCUST_FAKE_APPLE_SAW']=sys.argv[1]; sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')".into(), saw.to_string_lossy().into_owned(), fake().to_string_lossy().into_owned(), "echo".into()],
         )),
     );
     // Auto is on, so what refuses Auto is the model, not the switch in Settings.
@@ -695,8 +699,10 @@ fn a_conversation_with_no_teammate_is_briefed_as_locust() {
     let _guard = crate::native::hooks::install(
         store.clone(),
         Some((
-            "/usr/bin/env".into(),
-            vec![format!("LOCUST_FAKE_APPLE_SAW={}", saw.display()), "python3".into(), fake().to_string_lossy().into_owned(), "echo".into()],
+            "python3".into(),
+            // The fixture sees the same private log path without requiring a
+            // Unix env executable. Arguments stay separate on every platform.
+            vec!["-c".into(), "import os,runpy,sys; os.environ['LOCUST_FAKE_APPLE_SAW']=sys.argv[1]; sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')".into(), saw.to_string_lossy().into_owned(), fake().to_string_lossy().into_owned(), "echo".into()],
         )),
     );
     let mut teammate = crate::native::nobody(Some("apple".into()), Some("apple-on-device".into()));
