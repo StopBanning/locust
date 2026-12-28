@@ -432,6 +432,15 @@ pub fn fingerprint_of(found: &std::path::Path, recall: &Recall) -> Option<String
     (!parts.is_empty()).then(|| parts.join("|"))
 }
 
+/// Whether the command found is a version manager's stand-in (asdf, mise, pyenv, scoop, Volta): one small file that
+/// starts whichever version is picked now, and stays the same through every upgrade.
+fn behind_a_shim(found: &std::path::Path) -> bool {
+    found.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(part.as_str(), "shims" | ".volta" | "volta")
+    })
+}
+
 /// One agent's discovery definition (IntegrationDefinition).
 struct Definition {
     id: &'static str,
@@ -644,7 +653,8 @@ pub fn discover_one(id: &str, seams: &Seams) -> Option<Found> {
     let run = |args: &[&str]| (seams.run)(&path, args);
     // What this binary already said, if it is the same binary: only version and help, the two answers that are a
     // function of the file. Readiness is always asked, because signing in changes nothing on disk.
-    let fingerprint = seams.recall.as_ref().and_then(|r| fingerprint_of(&path, r));
+    // A version manager's shim says nothing about the program behind it, so that one is asked every time.
+    let fingerprint = seams.recall.as_ref().filter(|_| !behind_a_shim(&path)).and_then(|r| fingerprint_of(&path, r));
     let remembered = seams.recall.as_ref().zip(fingerprint.as_ref()).and_then(|(r, fp)| r.facts.get(fp));
     let said = |text: &str| Some(Answer { exit: Some(0), stdout: text.to_owned(), stderr: String::new(), timed_out: false });
     // discovery.ts: OpenCode's version is asked first, because its major picks how it is checked (openCodeUsesAcp).
