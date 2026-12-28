@@ -430,18 +430,13 @@ pub(super) fn compact(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.runtime_commands.ring_open = false;
-    let kept = s.draft.text.clone();
     match offer {
         CompactOffer::Refused(_) => {}
         CompactOffer::AfterTurn => {
             crate::composer_wiring::enqueue_follow_up(s, "/compact".into(), Vec::new());
         }
         CompactOffer::Ready => {
-            s.draft.replace_text("/compact");
-            crate::send(s, tx);
-            if !kept.is_empty() {
-                s.draft.replace_text(kept);
-            }
+            crate::composer_wiring::submit_card_packet(s, tx, "/compact".into(), Vec::new(), false);
         }
     }
 }

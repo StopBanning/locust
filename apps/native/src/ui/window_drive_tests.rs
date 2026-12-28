@@ -6118,6 +6118,34 @@ fn compact_now_from_the_ring_sends_compact_and_keeps_the_box() {
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+#[test]
+fn c702_compact_from_the_real_ring_does_not_consume_the_pending_review_note() {
+    let (_dirs, store, mut rt) = window();
+    let _hook = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "main reply", answered);
+    pump(&mut rt, "the runtime's commands are read", |s| s.runtime_commands.by_runtime.contains_key("codex"));
+    let note = locust_core::diff_notes::DiffNote {
+        key: "src/generic.txt:add::1".into(), path: "src/generic.txt".into(), line: Some(1),
+        kind: '+', code: "sample".into(), text: "Keep this review for my next message.".into(),
+    };
+    let sent_note = note.clone();
+    rt.update(move |s, _| {
+        s.ledger.as_mut().unwrap().snapshot.context = Some(locust_core::context_usage::Reading { used: 164_000, window: 200_000, percent: 82 });
+        s.draft.replace_text("Later words");
+        s.diff_notes.waiting.push(sent_note);
+    });
+    settle(&mut rt);
+    assert!(rt.find("diff-notes-tile").is_some(), "the review is waiting in the real composer");
+    click(&mut rt, "context-ring");
+    click(&mut rt, "compact-now");
+    assert_eq!(rt.state.flight.as_ref().and_then(|f| f.message.as_deref()), Some("/compact"));
+    assert_eq!(rt.state.diff_notes.waiting, vec![note]);
+    assert_eq!(rt.state.draft.text, "Later words");
+    assert!(rt.find("diff-notes-tile").is_some());
+    on_quit(&mut rt.state, &mut Tx::default());
+}
+
 // ---- project groups, standing instructions, Project settings, and thread join/leaving lines
 
 fn write_prompt_capture_wrapper(
