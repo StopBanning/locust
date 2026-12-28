@@ -356,6 +356,8 @@ struct GatherResult {
     next_comments: Option<CommentWatch>,
     repeated: Vec<String>,
     aside: Vec<ScoutLogAside>,
+    /// The failed turns this look read, by conversation: let go only once the look is saved.
+    failed_read: Vec<String>,
 }
 
 pub struct Scout {
@@ -896,6 +898,14 @@ impl Scout {
             && !(scheduled && in_quiet_hours(k.settings.quiet,now)))
     }
 
+    fn failed_told(&self, missions: &[String]) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .failed_since
+            .retain(|f| !missions.contains(&f.mission_id));
+    }
+
     fn gather(&self, from: &Kept, look_stamp: &str) -> GatherResult {
         let mut facts = Vec::new();
         let mut aside = Vec::new();
@@ -963,8 +973,9 @@ impl Scout {
         }
 
         let recent_failed: Vec<FailedTurn> = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut st.failed_since)
+            // Kept until this look is saved: one that stops half way, or cannot be saved, has told nobody.
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.failed_since.clone()
         };
         if from.settings.watches.teammates {
             let waiting = self.deps.waiting().unwrap_or_default();
@@ -1038,6 +1049,7 @@ impl Scout {
             next_comments,
             repeated,
             aside,
+            failed_read: recent_failed.iter().map(|f| f.mission_id.clone()).collect(),
         }
     }
 
@@ -1385,6 +1397,7 @@ impl Scout {
                 Ok(next)
             },false);
             let Ok(quiet)=quiet else{return self.state();};
+            self.failed_told(&gathered.failed_read);
             write_log(&[]);
             return quiet;
         }
@@ -1502,6 +1515,7 @@ impl Scout {
             Ok(next)
         },false);
         let Ok(state)=state else{return self.state();};
+        self.failed_told(&gathered.failed_read);
         self.let_go_of(&outdated_cards,"The check passes again, so the fix stopped.");
         drop(action);
         let cards:Vec<_>=cards.into_iter().filter(|c|state.cards.iter().any(|saved|saved.card_id==c.card_id)).collect();
