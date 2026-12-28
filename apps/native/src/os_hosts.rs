@@ -5,18 +5,22 @@
 //! own LaunchAgents folder that opens the app with `--background`; only a copy of the app from its bundle registers,
 //! never a development build. Tests use the core's stand-ins and touch neither.
 
+#[cfg(target_os = "macos")]
 use locust_core::keep_awake::PowerBlocker;
 use locust_core::login_item::{HostLoginItemSettings, LoginItemHost, LoginItemQuery};
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub struct Caffeinate {
     next: u64,
     held: HashMap<u64, std::process::Child>,
 }
 
+#[cfg(target_os = "macos")]
 impl PowerBlocker for Caffeinate {
     fn start(&mut self) -> Result<u64, String> {
         let child = std::process::Command::new("/usr/bin/caffeinate")
