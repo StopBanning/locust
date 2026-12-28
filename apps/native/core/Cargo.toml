@@ -48,6 +48,11 @@ zip = { version = "2", default-features = false, features = ["deflate", "deflate
 tract-onnx = { version = "0.23.12", default-features = false }
 unicode-normalization = "0.1"
 
+[target.'cfg(windows)'.dependencies]
+# Cursor's local store is read-only SQLite. Windows does not ship sqlite3.exe;
+# compile its bundled SQLite in only on Windows (no loadable extensions).
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
 [target.'cfg(unix)'.dependencies]
 # Terminate app-server's process group when the turn ends, including its child programs.
 libc = "0.2"
