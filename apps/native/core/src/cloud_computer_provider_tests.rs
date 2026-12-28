@@ -863,3 +863,18 @@ fn pull_request_address_rejects_a_signed_number() {
         "GitHub did not open the pull request: It did not say why."
     );
 }
+
+/// A shell that ends well but never says the files were unpacked has not carried them: the turn is told they did not go.
+#[test]
+fn files_the_cloud_computer_did_not_confirm_are_said_not_to_have_gone() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let gh = |_: GhRequest<'_>| {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        answer("")
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    let file = CarriedFile { path: ".locust/attachments/shot.png".into(), bytes: b"png".to_vec() };
+    let refused = host.carry(NAME, TASK, &[file]).unwrap_err();
+    assert!(refused.contains("could not be sent to your cloud computer"), "{refused}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
