@@ -864,7 +864,12 @@ pub const PHONE_ANSWER: &str = r####"
       if (item) {
         endPara();
         var ordered = /\d/.test(item[1]);
-        if (list === null || list.ordered !== ordered) { endList(); list = { ordered: ordered, node: el(ordered ? 'ol' : 'ul') }; }
+        if (list === null || list.ordered !== ordered) {
+          endList();
+          var start = ordered ? parseInt(item[1], 10) : 1;
+          var attrs = { start: ordered && Number.isInteger(start) && start >= 0 && start <= 2147483647 && start !== 1 ? start : null };
+          list = { ordered: ordered, node: el(ordered ? 'ol' : 'ul', attrs) };
+        }
         list.node.append(el('li', null, inlineOf(item[2])));
         return;
       }
@@ -898,6 +903,9 @@ const UI: &str = r####"
   var open = null;       // the conversation shown, by its newest turn's id
   var openTitle = '';
   var state = null;
+  var readTrouble = '';
+  var GONE = 'That conversation is not in Locust any more.';
+  var UNREACHED = 'Your computer could not be reached. Check that it is on and awake, and that Locust is open.';
   var timer = null;
   var refreshId = 0;
   // A draft follows only addresses that an actual turns read has joined.
@@ -918,6 +926,7 @@ const UI: &str = r####"
     visit += 1;
     open = c.missionId;
     openTitle = c.title;
+    readTrouble = '';
     draft = draftFor(open);
     composer = null;
     turns = null;
@@ -928,6 +937,7 @@ const UI: &str = r####"
     visit += 1;
     open = null;
     turns = null;
+    readTrouble = '';
     draft = null;
     render();
     refresh();
@@ -1047,7 +1057,7 @@ const UI: &str = r####"
       var off = transport.offline && transport.offline();
       main.append(el('div', { class: 'note', 'data-off': off, text: off && kept
         ? 'Your computer is off. This is what your phone last saw, at ' + clock(kept.at) + '. A message you write now waits, and Locust sends it when your computer is back.'
-        : transport.problem() || 'Reaching Locust…' }));
+        : readTrouble || transport.problem() || 'Reaching Locust…' }));
       var waits = notesSection(null);
       if (waits) main.append(waits);
       if (kept && kept.conversations.length > 0) main.append(conversationsSection(kept.conversations, true));
@@ -1262,7 +1272,8 @@ const UI: &str = r####"
     var kept = turns === null && transport.kept ? transport.kept() : null;
     var shown = turns !== null ? turns : kept && kept.turns && kept.turns[open] ? kept.turns[open] : null;
     if (turns === null && shown !== null) list.append(el('div', { class: 'note', 'data-off': off, text: (off ? 'Your computer is off. ' : '') + 'This is the conversation as your phone last saw it, at ' + clock(kept.at) + '.' }));
-    if (shown === null) list.append(el('div', { class: 'note', text: transport.problem() || 'Opening…' }));
+    if (readTrouble) list.append(el('div', { class: 'note', text: readTrouble }));
+    if (shown === null) { if (!readTrouble) list.append(el('div', { class: 'note', text: transport.problem() || 'Opening…' })); }
     else shown.forEach(function (turn) {
       if (turn.asked) list.append(el('div', { class: 'asked', text: turn.asked }));
       var said = el('div', null, [el('div', { class: 'by', text: turn.agent })]);
@@ -1292,6 +1303,7 @@ const UI: &str = r####"
       composer.resize();
     }
     composer.off = off;
+    composer.unreadable = readTrouble === GONE || (!!readTrouble && !off);
     composer.running = running;
     composer.controls();
   }
@@ -1307,7 +1319,7 @@ const UI: &str = r####"
     one.controls = function () {
       box.placeholder = one.running ? 'Wait for this turn to finish' : one.off ? 'Leave a message for later' : 'Send the next message';
       send.textContent = one.off ? 'Leave' : 'Send';
-      send.disabled = one.running || one.draft.pending;
+      send.disabled = one.running || one.draft.pending || one.unreadable;
     };
     box.addEventListener('input', function () { if (!currentComposer()) return; one.draft.words = box.value; one.draft.edited += 1; one.resize(); });
     box.addEventListener('compositionstart', function () { one.composing = true; });
@@ -1324,7 +1336,7 @@ const UI: &str = r####"
     }
     one.form = el('form', { class: 'compose', on: { submit: function (event) {
       event.preventDefault();
-      if (!currentComposer() || one.draft.pending || one.running || one.composing) return;
+      if (!currentComposer() || one.draft.pending || one.running || one.composing || one.unreadable) return;
       var text = box.value.trim(); if (!text) return;
       var sentDraft = one.draft, edited = sentDraft.edited;
       function failed(e) {
@@ -1365,6 +1377,7 @@ const UI: &str = r####"
       ? transport.api('/api/turns?id=' + encodeURIComponent(asked)).then(function (r) {
           if (open !== asked || !currentRead()) return;
           var before = turns === null ? 0 : turns.length;
+          readTrouble = '';
           turns = r.turns;
           followDraft(asked, turns);
           // A message sent from here starts a newer turn: follow it.
@@ -1376,15 +1389,18 @@ const UI: &str = r####"
         })
       : transport.api('/api/state').then(function (r) {
           if (!currentRead()) return;
+          readTrouble = '';
           state = r; if (transport.keepState) transport.keepState(r); render();
         });
     work.catch(function (e) {
       if (!currentRead() || e.message === 'unpaired') return;
       // Seen again, the line is still opening: what was on screen stays until it answers (0.827).
       if (e.message === 'Reaching Locust…') return;
+      var off = !!(transport.offline && transport.offline());
+      readTrouble = asked && e.message === GONE ? GONE : off ? transport.problem() || UNREACHED : UNREACHED;
       if (!asked) { state = null; render(); }
       // The computer went off with a conversation open: it shows as the phone last saw it, with a way to leave a message.
-      else if (open === asked && turns !== null && transport.offline && transport.offline()) { turns = null; render(); }
+      else if (open === asked) { if (off) turns = null; render(); }
     }).then(function () {
       if (currentRead() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
     });
@@ -1401,7 +1417,7 @@ const UI: &str = r####"
   transport.start(function (reset) {
     if (reset) {
       visit += 1; pairingVisit += 1;
-      open = null; turns = null; state = null; draft = null; composer = null;
+      open = null; turns = null; state = null; readTrouble = ''; draft = null; composer = null;
       drafts.clear(); noteSendReceipts.clear();
     }
     render(); refresh();

@@ -543,3 +543,13 @@ fn f501_a_phone_question_has_no_approval_buttons_and_keeps_ordinary_approvals() 
 fn f501_an_older_phone_decision_receipt_says_the_question_still_waits_on_the_computer() {
     phone_ui_case("olderPhoneDecisionReceiptNamesTheStillWaitingQuestion");
 }
+
+#[test]
+fn job257_phone_says_a_read_failed_or_the_conversation_is_gone() {
+    phone_ui_case("job257PhoneReadErrors");
+}
+
+#[test]
+fn job257_phone_keeps_the_start_number_of_separated_ordered_steps() {
+    phone_ui_case("job257PhoneOrderedSteps");
+}

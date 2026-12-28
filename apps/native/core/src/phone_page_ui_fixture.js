@@ -75,6 +75,7 @@ function phoneFixture(source) {
   const transport = {
     paired: () => true, problem: () => '',
     off: false, offline() { return this.off; },
+    turnFailure: null, stateFailure: null,
     holdTurns: false, holdStates: false,
     heldNotes: [], removed: [], removalFails: false, waitingCards: [], decideReply: { ok: true },
     notes() { return this.heldNotes.slice(); },
@@ -88,11 +89,13 @@ function phoneFixture(source) {
     api(path, body) {
       reads.push({ path, body });
       if (path === '/api/state') {
+        if (this.stateFailure) return Promise.reject(new Error(this.stateFailure));
         const result = { conversations: conversations.slice(), waiting: this.waitingCards.slice(), scout: [] };
         if (this.holdStates) return new Promise((resolve,reject) => heldStates.push({ok:()=>resolve(result),fail:()=>reject(new Error('Local older read unavailable'))}));
         return Promise.resolve(result);
       }
       if (path.startsWith('/api/turns?id=')) {
+        if (this.turnFailure) return Promise.reject(new Error(this.turnFailure));
         if (this.off) return Promise.reject(new Error('Local read unavailable'));
         const result = { turns: turns[decodeURIComponent(path.split('=')[1])].slice() };
         if (this.holdTurns) return new Promise(resolve => heldTurns.push(() => resolve(result)));
@@ -104,7 +107,7 @@ function phoneFixture(source) {
     }
   };
   const page = new Function('document', 'window', 'navigator', 'transport', 'setTimeout', 'clearTimeout',
-    source + '\nreturn { refresh, render };')(document, window, {}, transport,
+    source + '\nreturn { refresh, render, answerOf };')(document, window, {}, transport,
       (fn, delay) => { const id = ++timerId; timers.set(id, delay); return id; }, id => timers.delete(id));
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const box = () => root.querySelector('textarea');
@@ -452,4 +455,39 @@ async function olderPhoneDecisionReceiptNamesTheStillWaitingQuestion(source) {
   const card = f.root.querySelector('.card');
   assert.equal(card.querySelector('.what').textContent, question.summary);
   assert.equal(card.querySelectorAll('button').length, 0);
+}
+
+async function job257PhoneReadErrors(source) {
+  const f = phoneFixture(source);
+  const words = () => f.root.querySelectorAll('.note').map(n => n.textContent || '').join(' ');
+  f.transport.stateFailure = 'Failed to fetch';
+  f.page.refresh(); await f.flush();
+  assert.match(words(), /Your computer could not be reached/);
+  f.transport.stateFailure = null;
+  f.page.refresh(); await f.flush();
+  assert(!words().includes('could not be reached'));
+  await f.open('a');
+  f.input('My words stay here');
+  f.transport.turnFailure = 'That conversation is not in Locust any more.';
+  f.page.refresh(); await f.flush();
+  assert.match(words(), /That conversation is not in Locust any more/);
+  assert.equal(f.box().value, 'My words stay here');
+  assert(f.send().disabled);
+  const before = f.reads.length;
+  f.submit(); await f.flush();
+  assert.equal(f.reads.length, before, 'a known-gone conversation cannot send');
+  f.transport.turnFailure = null;
+  f.page.refresh(); await f.flush();
+  assert(!words().includes('not in Locust any more'));
+  assert.equal(f.box().value, 'My words stay here');
+  assert(!f.send().disabled);
+}
+
+async function job257PhoneOrderedSteps(source) {
+  const f = phoneFixture(source);
+  const reply = f.page.answerOf('1. First\n\n2. Second\n\n3. Third\n\n7. Seventh\n8. Eighth');
+  const lists = reply.querySelectorAll('ol');
+  assert.equal(lists.length, 4);
+  assert.deepEqual(lists.map(list => Number(list.attrs.start || 1)), [1, 2, 3, 7]);
+  assert.equal(lists[3].querySelectorAll('li').length, 2);
 }
