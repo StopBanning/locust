@@ -2117,9 +2117,18 @@ pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
     })
 }
 
+/// What Reveal opens, named as the file menu names it.
+fn reveals_in(platform: &str) -> &'static str {
+    match platform {
+        "darwin" => "the Finder",
+        "linux" => "the file manager",
+        _ => "Windows",
+    }
+}
+
 fn viewer_register(l: &crate::look::controls::Look, platform: &str, running: bool) -> El {
     // FileViewer.tsx:387–395, shell.css:21677–21684.
-    let manager = if platform == "darwin" { "the Finder" } else { "Windows" };
+    let manager = reveals_in(platform);
     let words = if running { crate::file_view_page::register().to_owned() } else { format!("Shown here only: Locust never runs a file a teammate made, or opens it in another app. Reveal shows where it is in {manager}.") };
     text(words)
         .key("file-reader/register").w_full().wrap().font(type_::BODY).color(l.c("text-muted"))
@@ -2313,6 +2322,10 @@ mod tests {
         assert!(file_target("src/main.rs%00:1").is_none());
         assert!(file_target("https://example.com/a.rs").is_none());
         assert!(file_target("hello").is_none());
+    }
+    #[test]
+    fn reveal_names_this_computers_own_file_manager() {
+        assert_eq!(["darwin", "win32", "linux"].map(reveals_in), ["the Finder", "Windows", "the file manager"]);
     }
     #[test]
     fn code_preserves_unicode_and_has_bounded_colouring() {
