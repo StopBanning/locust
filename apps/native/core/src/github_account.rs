@@ -73,6 +73,8 @@ pub struct CliVersions {
     pub latest: Option<String>,
 }
 
+const STATUS_UNKNOWN: &str = "The GitHub CLI could not confirm your sign-in. Check again.";
+
 const UNREADABLE: &str = "The GitHub CLI answered in a way Locust could not read.";
 
 /// A GitHub login: letters, digits and single hyphens, as GitHub allows (at most 39 characters).
@@ -102,6 +104,9 @@ pub fn account_of(json: &str) -> GithubAccount {
     let Some(&first) = accounts.first() else { return GithubAccount::SignedOut };
     let active = accounts.iter().copied().find(|e| e["active"] == true).unwrap_or(first);
     let login = active["login"].as_str().filter(|l| is_login(l)).map(str::to_owned);
+    if active["state"] == "timeout" {
+        return GithubAccount::Unknown { message: STATUS_UNKNOWN.into() };
+    }
     if active["state"] != "success" || login.is_none() {
         return GithubAccount::Expired { login };
     }
@@ -109,11 +114,14 @@ pub fn account_of(json: &str) -> GithubAccount {
     GithubAccount::SignedIn { login: login.unwrap_or_default(), scopes }
 }
 
-/// gh's plain `auth status`, for a gh too old for `--json`: its exit says whether anyone is signed in, and its first
+/// gh's plain `auth status`, for a gh too old for `--json`: an unsuccessful exit is not proof of sign-out, and its first
 /// account line names who.
 pub fn account_of_text(text: &str, signed_in: bool) -> GithubAccount {
     if !signed_in {
-        return GithubAccount::SignedOut;
+        if text.contains("You are not logged into any GitHub hosts.") {
+            return GithubAccount::SignedOut;
+        }
+        return GithubAccount::Unknown { message: STATUS_UNKNOWN.into() };
     }
     let login = ["Logged in to github.com account ", "Logged in to github.com as "].iter().find_map(|marker| {
         let at = text.find(marker)? + marker.len();

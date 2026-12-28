@@ -142,6 +142,23 @@ fn asks_gh_by_json_and_says_when_gh_is_not_installed() {
 }
 
 #[test]
+fn a_timed_out_status_and_an_unreachable_older_cli_do_not_claim_the_sign_in_expired() {
+    let timed = r#"{"hosts":{"github.com":[{"state":"timeout","active":true,"login":"octo-cat"}]}}"#;
+    let gh = fake(vec![GhAnswer::code(0, timed)]);
+    let account = Account::new(gh.clone()).read();
+    assert!(matches!(account, GithubAccount::Unknown { .. }));
+    assert_eq!(account_line(&account), "The GitHub CLI could not confirm your sign-in. Check again.");
+    assert_eq!(gh.asked.lock().unwrap().len(), 1);
+
+    let unavailable = GhAnswer { exit: Exit::Code(1), stdout: String::new(), stderr: "error connecting to github.com".into() };
+    let gh = fake(vec![GhAnswer::code(1, "unknown flag: --json"), unavailable]);
+    let account = Account::new(gh.clone()).read();
+    assert!(matches!(account, GithubAccount::Unknown { .. }));
+    assert_eq!(account_line(&account), "The GitHub CLI could not confirm your sign-in. Check again.");
+    assert_eq!(gh.asked.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn shows_the_code_gh_prints_even_split_across_two_writes_and_answers_with_the_account_once_github_says_yes() {
     let gh = fake(vec![GhAnswer::code(0, SIGNED_IN)]);
     let handle = FakeLoginHandle::new();
