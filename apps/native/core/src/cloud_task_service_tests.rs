@@ -236,6 +236,28 @@ fn from_runners_reports_codex_readiness_and_environment() {
     assert_eq!(svc.environment("acme/missing", &dir.path), CloudEnvironment::Missing);
 }
 
+/// A damaged history is not an empty one: the new task goes on in the cloud, and the old rows stay to be repaired.
+#[test]
+fn a_history_that_cannot_be_read_is_never_written_over() {
+    let dir = TempDir::new("locust-cloud-kept");
+    let file = dir.path.join("cloud-tasks.json");
+    std::fs::write(&file, "[{\"taskId\":\"task_e_old\"").unwrap();
+    let codex = |_: &[&str], _: &Path| -> Result<Ran, String> { Ok(ran("https://chatgpt.com/codex/tasks/task_e_new\n", 0, "")) };
+    let git = |args: &[&str], _: &Path| -> Result<Ran, String> {
+        Ok(match args.first().copied().unwrap_or("") {
+            "remote" => ran("https://github.com/acme/widgets.git\n", 0, ""),
+            "rev-parse" => ran("main\n", 0, ""),
+            "rev-list" => ran("0\n", 0, ""),
+            _ => ran("", 0, ""),
+        })
+    };
+    let service = CloudTaskService::new(file.clone(), &codex, &git);
+    let started = service.start(CloudStartInput { folder: "/w".into(), prompt: "x".into(), teammate_id: None });
+    let CloudStartResult::Ok { notes, .. } = started else { panic!("it started") };
+    assert!(notes.contains(&"Locust could not save this Cloud task to its history.".to_owned()), "{notes:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"taskId\":\"task_e_old\"");
+}
+
 fn refusing_service<R>(exec: Ran, body: impl FnOnce(&CloudTaskService<'_>, &RefCell<Vec<Vec<String>>>) -> R) -> R {
     let dir = TempDir::new("locust-cloud-svc-refused");
     let calls: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
