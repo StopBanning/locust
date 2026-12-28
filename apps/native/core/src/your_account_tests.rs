@@ -73,6 +73,7 @@ struct FakeRelay {
     full: bool,
     held: Mutex<HashMap<String, (Vec<u8>, u64)>>,
     gets: Mutex<Vec<String>>,
+    listed: AtomicUsize,
     removed_all: AtomicUsize,
     clock_ms: AtomicI64,
 }
@@ -84,6 +85,7 @@ impl FakeRelay {
             full,
             held: Mutex::new(HashMap::new()),
             gets: Mutex::new(Vec::new()),
+            listed: AtomicUsize::new(0),
             removed_all: AtomicUsize::new(0),
             clock_ms: AtomicI64::new(1_761_933_600_000),
         })
@@ -187,6 +189,7 @@ impl SyncAccountRemote for FakeRemote {
     }
 
     fn copies(&self) -> Result<Vec<ListedCopy>, SyncRefused> {
+        self.relay.listed.fetch_add(1, Ordering::SeqCst);
         let prefix = format!("u/{}/", self.relay.user);
         let mut by_room: HashMap<String, (u64, u64, Vec<String>)> = HashMap::new();
         for (k, (b, at)) in self.relay.held.lock().unwrap().iter() {
@@ -1112,4 +1115,16 @@ fn with_two_other_computers_the_code_opens_the_one_synced_last() {
     assert!(apply_pending_restore(&mac_profile.0, "0.845.0", Local::now()).unwrap().ok);
     let teammates = fs::read_to_string(mac_profile.0.join("teammates.json")).unwrap();
     assert!(teammates.contains("Kestrel"), "{teammates}");
+}
+
+/// A code copied wrong is refused before the relay is asked anything: no list of copies, no copy read.
+#[test]
+fn a_code_copied_wrong_asks_the_relay_nothing() {
+    let (relay, code, _mac_profile, mac, _restores) = two_computers("bad-code-quiet");
+    let ch = if &code[2..3] == "0" { "1" } else { "0" };
+    let bad = format!("{}{ch}{}", &code[..2], &code[3..]);
+    let (listed, read) = (relay.listed.load(Ordering::SeqCst), relay.gets.lock().unwrap().len());
+    assert!(matches!(mac.account.bring_here(&bad), BringHereResult::Err { .. }));
+    assert_eq!(relay.listed.load(Ordering::SeqCst), listed, "no list of copies was asked for");
+    assert_eq!(relay.gets.lock().unwrap().len(), read, "no copy was read");
 }
