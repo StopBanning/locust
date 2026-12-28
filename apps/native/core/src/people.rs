@@ -461,6 +461,46 @@ pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
     save_teammate_id_locked(store, entry)
 }
 
+/// The teammate form's save: only what was changed since `opened`, the record the form opened on, is written onto the
+/// record as it is saved now. The rest may have been changed meanwhile, and is not put back.
+pub fn save_teammate_edit(store: &Store, opened: &Value, entry: &Value) -> Result<String, String> {
+    // An empty box and a field the record never had say the same.
+    fn plain(value: &Value) -> Value {
+        match value {
+            Value::String(words) if words.is_empty() => Value::Null,
+            Value::Object(fields) => Value::Object(
+                fields.iter().map(|(key, value)| (key.clone(), plain(value))).filter(|(_, value)| !value.is_null()).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let _lock = hold_writes_for(store)?;
+    let file = team_locked(store)?;
+    let mut now = file["teammates"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["teammateId"] == entry["teammateId"]))
+        .cloned()
+        .ok_or("Unknown teammate")?;
+    let keys: std::collections::BTreeSet<String> =
+        [opened, entry].into_iter().filter_map(Value::as_object).flat_map(|fields| fields.keys().cloned()).collect();
+    for key in keys {
+        if plain(&opened[key.as_str()]) == plain(&entry[key.as_str()]) {
+            continue;
+        }
+        match entry.get(key.as_str()) {
+            Some(value) => now[key.as_str()] = value.clone(),
+            // A voice left out is carried from the record; only a null says it was taken away.
+            None if key == "voice" => now["voice"] = Value::Null,
+            None => {
+                if let Some(fields) = now.as_object_mut() {
+                    fields.remove(key.as_str());
+                }
+            }
+        }
+    }
+    save_teammate_id_locked(store, now)
+}
+
 fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, String> {
     let mut file = team_locked(store)?;
     let name = entry["name"].as_str().unwrap_or("").trim().to_owned();

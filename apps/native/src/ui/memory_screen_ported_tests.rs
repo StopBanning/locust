@@ -606,3 +606,20 @@ fn a_half_written_about_you_stays_through_every_other_save_on_the_page() {
     assert_eq!(saved(&rt), "Keep answers short\nPrefers diffs.");
     let _ = std::fs::remove_dir_all(root);
 }
+
+// people.rs `keep`: a suggestion whose memory has gone is dropped as it is refused.
+#[test]
+fn a_suggestion_dropped_as_it_was_refused_leaves_the_page_and_says_why() {
+    let (mut s, root) = on_disk(|store| {
+        let mut stale = proposed("mem_1", "Deploys go out on Fridays.");
+        stale["replaces"] = json!("mem_gone");
+        stale["basis"] = json!("from before");
+        store.save_json("memories.json", &json!({"schemaVersion": 1, "memories": [stale], "forgotten": []})).unwrap();
+    });
+    assert_eq!(s.people_panel.memories["memories"].as_array().unwrap().len(), 1);
+    action(&mut s, "mem_1", "keep");
+    wait_for_profile_test(&mut s);
+    assert!(s.people_panel.memory_error.as_deref().is_some_and(|why| why.contains("it was dropped")), "{:?}", s.people_panel.memory_error);
+    assert!(s.people_panel.memories["memories"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}

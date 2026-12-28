@@ -271,6 +271,9 @@ fn job217_team_remove_keeps_the_roster_and_typing_while_the_one_worker_is_held()
     // the first receipt cannot start a second mutation.
     press(&mut rt,"team-remove-tm_codec");
     rt.update(|s,_|request_remove(s,"tm_wren"));
+    assert!(rt.state.people_panel.error.is_empty(),"the same Remove again is not a refusal");
+    rt.update(|s,_|request_remove(s,"tm_codec"));
+    assert!(rt.state.people_panel.error.starts_with("Another teammate is still being removed."),"a second one says why nothing happened");
     assert!(rt.state.people_panel.remove_hold.is_some());
     rt.update(|s,_|s.people_panel.remove_hold=None);
     press(&mut rt,"remove-typing");

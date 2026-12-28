@@ -552,6 +552,16 @@ fn job218_p191_a_picker_for_another_profile_and_a_cancel_never_import() {
     assert_eq!(people::team(&other).unwrap(),empty);
 }
 #[test]
+fn a_picture_chosen_after_the_project_changed_says_no_one_was_added() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let before=people::team(&dest).unwrap();
+    press(&mut rt,"team-import-image");
+    rt.update(|s,_|s.home.folder_path=Some("/tmp/another-project".into()));
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    assert_eq!(people::team(&dest).unwrap(),before);
+    assert!(rt.state.people_panel.team_notice.as_deref().is_some_and(|words|words.contains("no one was added")));
+}
+#[test]
 fn job218_p191_an_accepted_import_answers_only_its_profile_not_a_new_one() {
     let (dir,dest,path,mut rt)=job218_import_fixture();
     let other=store::Store::new(dir.0.join("other"),dir.0.join("other-electron")).unwrap();
