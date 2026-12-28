@@ -1834,8 +1834,14 @@ mod job240_mixed_drawing_beat_tests {
                 let now = f64::from(n) / 60.0;
                 stage.begin_frame();
                 stage.snapshot_bot("side", "wren", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
+                let before = stage.inner.borrow().wake_count;
                 let (_, asks) = Tx::audit_wakes(|| stage.poll_with_band(now, false, true, band, &mut Tx::default()));
-                asked += asks.iter().filter(|(_, _, paint, _)| *paint).count();
+                let counted = stage.inner.borrow().wake_count - before;
+                // Rune records the asks in a debug build only; the Mac's tests are built as a release is.
+                if cfg!(debug_assertions) {
+                    assert_eq!(asks.iter().filter(|(_, _, paint, _)| *paint).count() as u64, counted);
+                }
+                asked += counted;
                 let at = stage.inner.borrow().bots["side"].cached.s_seconds;
                 steps += usize::from(at != last);
                 last = at;
