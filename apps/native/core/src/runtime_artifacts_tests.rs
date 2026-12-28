@@ -179,3 +179,9 @@ fn carries_the_path_so_the_app_can_say_where_to_go_and_change_it() {
     assert!(found[0].path.to_string_lossy().contains(".claude"));
     assert_eq!(found[0].path, home.0.join(".claude/agents/seo-scout.md"));
 }
+
+#[test]
+fn an_empty_description_is_none_and_not_the_line_after_it() {
+    assert_eq!(parse_artifact("x.md", "---\nname: x\ndescription:\nmodel: opus\n---\nbody"), parsed("x", None));
+    assert_eq!(parse_artifact("x.md", "---\r\nname: x\r\ndescription: \r\nmodel: opus\r\n---\r\nbody"), parsed("x", None));
+}
