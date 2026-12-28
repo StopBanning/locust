@@ -28,7 +28,7 @@ fn a_new_buddy_is_the_furry_ghost_and_it_heads_the_menu() {
     assert_eq!((menu[0].id.as_str(), menu[0].label.as_str()), ("avatar", "Buddy: Furry ghost"));
     assert_eq!((menu[1].label.as_str(), menu[1].checked), ("Furry ghost", true));
     let names: Vec<&str> = menu[2..].iter().map(|item| item.label.as_str()).collect();
-    assert_eq!(names, ["Duckling", "Cat", "Robot", "Frog", "Ladybug", "Hamster", "Axolotl", "Pixel ghost"]);
+    assert_eq!(names, ["Duckling", "Cat", "Robot", "Frog", "Ladybug", "Hamster", "Axolotl", "Crab", "Pixel ghost"]);
     assert!(menu[2..].iter().all(|item| !item.checked));
 }
 
