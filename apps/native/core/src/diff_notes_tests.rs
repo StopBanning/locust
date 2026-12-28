@@ -311,7 +311,7 @@ fn only_a_removed_row_on_the_notes_line_is_the_line_changing_never_a_context_row
 #[test]
 fn a_note_is_judged_by_its_own_file_and_not_by_another_of_the_same_name() {
     let edited = changes::parse(
-        "--- a/src/index.ts\n+++ b/src/index.ts\n@@ -5 +5 @@\n-old\n+new\n--- a/index.ts\n+++ b/index.ts\n@@ -1 +1 @@\n-old\n+new\n",
+        "diff --git a/src/index.ts b/src/index.ts\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -5 +5 @@\n-old\n+new\ndiff --git a/index.ts b/index.ts\n--- a/index.ts\n+++ b/index.ts\n@@ -1 +1 @@\n-old\n+new\n",
     );
     assert_eq!(edited.len(), 2);
     assert_eq!(note_outcome(&sent_note("index.ts", Some(1), false), &edited), NoteOutcome::Line);
