@@ -87,6 +87,34 @@ impl Network for Fake {
     }
 }
 
+// A local branch movement during a real commit admission, after its
+// initial branch read. No network is used by this stand-in.
+struct MoveDuringAdmission;
+impl Network for MoveDuringAdmission {
+    fn run(&self, program: &str, args: &[String], cwd: &Path) -> Result<String, String> {
+        assert_eq!(program, "gh");
+        assert_eq!(args.first().map(String::as_str), Some("auth"));
+        sh(&["switch", "-q", "other"], cwd);
+        Ok("fixture".into())
+    }
+}
+
+#[test]
+fn job256_commit_refuses_when_the_reviewed_branch_moves_during_admission() {
+    let (folder, _bare) = repository();
+    sh(&["branch", "other"], &folder.0);
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    fs::write(folder.0.join("cart.py"), "made-up edit\n").unwrap();
+    let c = FolderCommits::new(Box::new(MoveDuringAdmission));
+    let result = c.commit(&folder.0, "Sample commit", Then::Commit, None, None);
+    let CommitResult::Refused(words) = result else { panic!("unexpected commit: {result:?}") };
+    assert!(words.contains("main") && words.contains("other"), "{words}");
+    assert_eq!(sh(&["rev-parse", "main"], &folder.0), before);
+    assert_eq!(sh(&["rev-parse", "other"], &folder.0), before);
+    assert_eq!(sh(&["branch", "--show-current"], &folder.0).trim(), "other");
+    assert_eq!(fs::read(folder.0.join("cart.py")).unwrap(), b"made-up edit\n");
+}
+
 fn commits() -> (FolderCommits, Arc<Mutex<Vec<Vec<String>>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     (FolderCommits::new(Box::new(Fake(calls.clone()))), calls)
@@ -488,6 +516,26 @@ fn hook(folder: &Path, name: &str, body: &str) {
 
 #[cfg(unix)]
 #[test]
+fn job256_commit_reports_a_post_commit_branch_move_without_a_wrong_sha() {
+    let (folder, _bare) = repository();
+    sh(&["branch", "other"], &folder.0);
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    fs::write(folder.0.join("cart.py"), "made-up edit\n").unwrap();
+    hook(&folder.0, "post-commit", "git switch -q other");
+    let (c, _) = commits();
+    let result = c.commit(&folder.0, "Sample commit", Then::Commit, None, None);
+    let committed = sh(&["rev-parse", "main"], &folder.0);
+    assert_ne!(committed, before, "the actual commit happened");
+    assert_eq!(sh(&["rev-parse", "other"], &folder.0), before);
+    assert_eq!(sh(&["branch", "--show-current"], &folder.0).trim(), "other");
+    let CommitResult::Done { sha, branch, after: Some(words), .. } = result else { panic!("missing commit and branch move receipt: {result:?}") };
+    assert_eq!(sha, committed.trim());
+    assert_eq!(branch, "main");
+    assert!(words.contains("main") && words.contains("other"), "{words}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_commit_that_was_made_before_a_slow_hook_ran_out_of_time_is_done_and_keeps_its_branch() {
     let (folder, _bare) = repository();
     fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
@@ -525,4 +573,21 @@ fn a_commit_that_could_not_be_signed_is_not_blamed_on_a_hook() {
     let (c, _) = commits();
     let CommitResult::Refused(why) = c.commit(&folder.0, "Fix the cart total", Then::Commit, None, None) else { panic!("it was made") };
     assert!(why.starts_with("git could not sign the commit: "), "{why}");
+}
+
+#[test]
+fn job256_commit_refuses_the_panel_branch_that_is_no_longer_current() {
+    let (folder, _bare) = repository();
+    sh(&["branch", "other"], &folder.0);
+    fs::write(folder.0.join("cart.py"), "made-up edit\n").unwrap();
+    let (c, _) = commits();
+    let FolderChanges::Changes { branch, files, .. } = c.changes(&folder.0) else { panic!("reviewed files") };
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    sh(&["switch", "-q", "other"], &folder.0);
+    let CommitResult::Refused(words) = c.commit_shown_on_branch(&folder.0, "Sample commit", Then::Commit, &files, &branch, None)
+        else { panic!("the old branch review was not refused") };
+    assert!(words.contains("main") && words.contains("other"));
+    assert_eq!(sh(&["rev-parse", "main"], &folder.0), before);
+    assert_eq!(sh(&["rev-parse", "other"], &folder.0), before);
+    assert_eq!(fs::read(folder.0.join("cart.py")).unwrap(), b"made-up edit\n");
 }

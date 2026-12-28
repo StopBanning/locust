@@ -304,7 +304,7 @@ fn draft(s: &mut State) {
     });
 }
 
-fn go(s: &mut State, then: Then, shown_files: &[String]) {
+fn go(s: &mut State, then: Then, shown_files: &[String], shown_branch: &str) {
     // CommitChanges.tsx:189–202 disables each action while work is live or the draft is empty. Recheck at dispatch:
     // a hit target from the last frame can outlive its folder, draft or offered actions. An already open panel remains
     // usable during a turn (CommitChanges.tsx:99,190–201); the commit host still verifies the shown files.
@@ -330,6 +330,7 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
         return;
     }
     let shown = files.clone();
+    let shown_branch = shown_branch.to_owned();
     let message = s.commit.message.text.clone();
     let folder = s.commit.folder.clone();
     s.commit.working = Some(then);
@@ -340,7 +341,7 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
         if let Some(test_commit) = test_commit {
             return (folder, test_commit(then));
         }
-        let result = commits().commit_shown(&folder, &message, then, &shown, None);
+        let result = commits().commit_shown_on_branch(&folder, &message, then, &shown, &shown_branch, None);
         (folder, result)
     });
 }
@@ -538,12 +539,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .border_layout().key(action_key(then));
                 let shown_folder = s.commit.folder.clone();
                 let shown_files = shown_files.clone();
+                let shown_branch = branch.clone();
                 if disabled {
                     b
                 } else {
                     b.on_press(move |s: &mut State| {
                         if s.commit.folder == shown_folder {
-                            go(s, then, &shown_files);
+                            go(s, then, &shown_files, &shown_branch);
                         }
                     })
                 }
@@ -915,6 +917,54 @@ mod tests {
         // The primary is the filled one: its fill differs from the outlined buttons beside it.
         assert_ne!(buttons[0].fill, buttons[1].fill);
         assert_eq!(buttons[1].fill, buttons[2].fill);
+    }
+
+    #[test]
+    fn job256_c602_a_pressed_commit_keeps_the_branch_printed_on_its_form() {
+        use std::{fs, process::Command};
+        let folder = std::env::temp_dir().join(format!("locust-commit-branch-{}", locust_core::invariants::unique_nanos()));
+        fs::create_dir_all(&folder).unwrap();
+        let folder=folder.canonicalize().unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(folder.clone());
+        let git = |args: &[&str]| {
+            let result = Command::new("git").args(args).current_dir(&folder).output().unwrap();
+            assert!(result.status.success(), "local fixture git {args:?}");
+            String::from_utf8_lossy(&result.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Fixture"]); git(&["config", "user.email", "fixture@example.test"]);
+        git(&["config", "commit.gpgsign", "false"]); git(&["config", "core.autocrlf", "false"]);
+        fs::write(folder.join("sample.txt"), "old\n").unwrap(); git(&["add", "."]); git(&["commit", "-qm", "first"]);
+        git(&["branch", "other"]); let before=git(&["rev-parse", "HEAD"]);
+        fs::write(folder.join("sample.txt"), "new\n").unwrap();
+        #[inline(never)]
+        fn drawn(folder: &std::path::Path) -> Box<Runtime<State>> {
+            let mut s=State::default(); scene(&mut s);
+            s.teammates[s.selected].folder=Some(folder.to_string_lossy().into_owned());
+            s.commit.folder=folder.to_path_buf();
+            s.commit.changes=Some((folder.to_path_buf(), commits().changes(folder)));
+            s.commit.message=TextEdit::new("Fixture commit");
+            Box::new(Runtime::new(s, |s,_| view(s,&Palette::new(true)).unwrap_or_else(el), (640.0,700.0),Env::new(true,1.0)))
+        }
+        let mut rt=drawn(&folder); rt.frame(0.0);
+        let (x,y)=rt.find("commit-action-commit").unwrap(); rt.pointer_down(x,y);
+        git(&["switch", "-q", "other"]);
+        // The newer folder read has answered during the press, before it is redrawn.
+        rt.state.commit.changes=Some((folder.clone(), commits().changes(&folder)));
+        rt.pointer_up(x,y); rt.frame(0.0);
+        let until=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        loop {
+            rt.update(|s,_|{poll(s);}); rt.invalidate(); rt.frame(0.0);
+            if rt.state.commit.result.is_some(){break;}
+            assert!(std::time::Instant::now()<until,"the actual commit worker answers");
+            std::thread::yield_now();
+        }
+        let Some(CommitResult::Refused(words))=&rt.state.commit.result else {panic!("old branch consent was not refused");};
+        assert!(words.contains("main")&&words.contains("other"));
+        assert_eq!(git(&["rev-parse","main"]),before); assert_eq!(git(&["rev-parse","other"]),before);
+        assert_eq!(fs::read(folder.join("sample.txt")).unwrap(),b"new\n");
     }
 
     #[test]
