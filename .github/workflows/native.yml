@@ -154,6 +154,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # vendor/rune draws the whole window, and its own tests ran nowhere before 28 Dec.
+  drawing-library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Linux system libraries
+        run: |
+          for try in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'dpkg --configure -a; apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y libasound2-dev libxkbcommon-dev mesa-vulkan-drivers libvulkan1' && exit 0
+            echo "::warning::system libraries: try $try did not finish"
+          done
+          exit 1
+      - name: Its tests
+        run: bash scripts/drawing-library-tests.sh
+
   elsewhere:
     strategy:
       fail-fast: false
