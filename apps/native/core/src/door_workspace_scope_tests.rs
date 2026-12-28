@@ -85,6 +85,12 @@ fn the_live_door_lists_only_the_open_projects_newest_turns() {
     let remote_rows: Value = serde_json::from_str(&remote("list_conversations", &json!({})).text).unwrap();
     assert_eq!(ids(&remote_rows), ["cc_b1", "mission_b"], "the same boundary applies to the remote door");
 
+    // `locust status` names the open project, and lists that project's turns alone.
+    let shown = client.call("cli/status", json!({})).unwrap();
+    let mut turns: Vec<_> = shown["turns"].as_array().unwrap().iter().map(|t| t["missionId"].as_str().unwrap()).collect();
+    turns.sort_unstable();
+    assert_eq!(turns, ["mission_b"]);
+
     assert!(!door.set_conversations(false).settings.conversations);
     let off = bridge_call(&door.connection_path(), "list_conversations", &json!({}));
     assert!(off["content"][0]["text"].as_str().unwrap().starts_with("Off: this app sees only"));

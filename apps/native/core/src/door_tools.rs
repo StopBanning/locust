@@ -121,6 +121,7 @@ pub struct Turn {
     pub sandbox: Option<String>,
     pub started_by: Value,
     pub cwd: Option<String>,
+    pub effort: Option<String>,
     /// The account its route recorded (`resolvedRouteId`), None for the machine's own sign-in.
     pub account: Option<String>,
     pub events: Vec<Value>,
@@ -155,6 +156,7 @@ impl Turn {
             sandbox: text(&meta["sandbox"]),
             started_by: meta["startedBy"].clone(),
             cwd: text(&meta["command"]["cwd"]),
+            effort: text(&meta["effort"]),
             account: meta["resolvedRouteId"].as_str().and_then(crate::agent_accounts::account_from_route).map(str::to_owned),
             events: events.into_iter().map(|(_, e)| e).collect(),
             host_failure_message,
@@ -1498,7 +1500,13 @@ impl<L: Locust> Tools<L> {
                 crate::invariants::lock(&self.routines_started).insert(id.to_owned());
                 ToolResult::ok(json!({"routine_id": id, "steps": modes.len(), "first_conversation_id": first}).to_string())
             }
-            Err(why) => ToolResult::refused(why),
+            Err(why) => {
+                // It may have started: routine_status then looks, instead of saying this server never started it.
+                if why == crate::door_routines::UNKNOWN {
+                    crate::invariants::lock(&self.routines_started).insert(id.to_owned());
+                }
+                ToolResult::refused(why)
+            }
         }
     }
 
