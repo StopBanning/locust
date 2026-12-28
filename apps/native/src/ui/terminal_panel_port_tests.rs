@@ -261,6 +261,30 @@ fn at_eight_tabs_new_terminal_is_disabled() {
     }
 }
 
+/// A tab that closed after the strip was drawn moves the rest along; the press still opens the tab it was on.
+#[test]
+fn a_press_opens_the_tab_it_was_on_after_one_before_it_closed() {
+    let mut dirs = vec![];
+    let mut rt = panel(1600.0, true, |s| {
+        for _ in 0..3 {
+            let (t, dir) = shell("sleep 30");
+            s.terminal.tabs.push(t.into());
+            dirs.push(dir);
+        }
+    });
+    let middle = rt.state.terminal.tabs[1].screen.clone();
+    let (x, y) = rt.find("terminal-tab-1").expect("the middle tab");
+    rt.state.terminal.tabs.remove(0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let open = &rt.state.terminal.tabs[rt.state.terminal.active];
+    assert!(std::sync::Arc::ptr_eq(&open.screen, &middle));
+    rt.state.terminal.tabs.clear();
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// TerminalPanel.tsx:85-96: each tab reads "[shell] · [folder's last name]", hovers the shell and the whole folder; its
 /// close is a 12 glyph named "Close [shell] terminal" that hovers "Close terminal and end its shell". The strip is a
 /// tablist named Terminals, the open tab is selected, and the screen is its tabpanel.

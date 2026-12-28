@@ -297,7 +297,8 @@ fn add_shell(s: &mut State, id: Option<&str>) {
         return;
     }
     if s.terminal.shells.is_empty() {
-        s.terminal.shells = login_shells();
+        // What the panel drew already asked for, unless that found none.
+        s.terminal.shells = s.terminal.drawn_shells.get().filter(|known| !known.is_empty()).cloned().unwrap_or_else(login_shells);
     }
     let shell = match id {
         Some(id) => s.terminal.shells.iter().find(|one| one.id == id),
@@ -1258,6 +1259,8 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
         let leaf = t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
         let on = i == s.terminal.active;
         let words = format!("{shell} · {leaf}");
+        // The tab itself, not its place: one before it may have closed since this was drawn.
+        let pressed = t.screen.clone();
         let tab = row()
             .key(format!("terminal-tab-{i}"))
             .padding(8.)
@@ -1270,6 +1273,7 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| {
+                let Some(i) = s.terminal.tabs.iter().position(|tab| std::sync::Arc::ptr_eq(&tab.screen, &pressed)) else { return };
                 if s.terminal.active != i && let Some(old) = s.terminal.tabs.get(s.terminal.active) {
                     crate::invariants::lock(&old.screen).clear_announcement();
                 }
