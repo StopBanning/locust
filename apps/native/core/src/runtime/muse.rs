@@ -68,7 +68,7 @@ pub fn exec_args(
         "--prompt-file".into(),
         PROMPT_FILE_PLACEHOLDER.into(),
         "--workspace".into(),
-        workspace.to_string_lossy().into_owned(),
+        crate::child_paths::text(workspace)?,
     ];
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         args.push("--model".into());

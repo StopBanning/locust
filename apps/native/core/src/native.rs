@@ -4439,10 +4439,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     {
         reader.before_start();
     }
-    let child_folder = crate::child_paths::ordinary(&folder).map_err(|e| e.to_string())?;
     let mut command = command_for_turn(
         runtime_name,
-        &child_folder,
+        &folder,
         model.as_deref(),
         mode,
         resume.as_deref(),

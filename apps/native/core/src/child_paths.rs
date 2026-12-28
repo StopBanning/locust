@@ -122,6 +122,27 @@ mod tests{
 
     #[cfg(windows)]
     #[test]
+    fn job251_the_cursor_and_muse_launch_arguments_name_the_ordinary_checked_workspace() {
+        use std::{fs,sync::atomic::{AtomicU64,Ordering}};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let folder=std::env::temp_dir().join(format!("job251-cli-cwd-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&folder).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _guard=Temp(folder.clone());
+        let root=folder.canonicalize().unwrap();
+        assert!(root.to_string_lossy().starts_with(r"\\?\"));
+        let mode=crate::approval::Mode::Ask;
+        let cursor=crate::runtime::cursor::print_args(&root,mode,None,None,None).unwrap();
+        let muse=crate::runtime::muse::exec_args(&root,mode,None,None,None).unwrap();
+        for args in [&cursor,&muse] {
+            let at=args.iter().position(|arg|arg=="--workspace").unwrap();
+            assert_eq!(&args[at+1],folder.to_str().unwrap());
+        }
+        assert_eq!(folder.canonicalize().unwrap(),root);
+    }
+    #[cfg(windows)]
+    #[test]
     fn job250_child_path_does_not_replace_an_unrepresentable_windows_name(){
         use std::os::windows::ffi::OsStringExt;
         let name=std::ffi::OsString::from_wide(&[67,58,92,0xd800]); // unpaired UTF-16 surrogate
