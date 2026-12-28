@@ -164,8 +164,7 @@ must be contiguous; a file that changed between two appends is noticed
 (`index.ts`). On read every record is revalidated strictly, a truncated tail is
 recovered rather than fatal, and a mission that cannot be read says so with its
 issues rather than disappearing. What it is not: tamper evidence at rest. An
-edit made with the app closed reads back clean (`PROJECT.md` has said so since
-2026-08-31, and it is still so).
+edit made with the app closed reads back clean.
 
 Streaming text is held for up to 50 ms from the first fragment of a batch
 (`main/streamed-event-batches.ts`). Activity and process exit flush it
@@ -394,6 +393,5 @@ mostly did not ship, and the reasons are on record:
 - **The runner abstraction and a cloud runner** were not built. Execution is
   local, and the record says so.
 
-`docs/ROADMAP.md` and `docs/REMAINING-PLAN.md` are that period's plans and are
-kept as history. `CHANGELOG.md` is the running record of what shipped, in the
+`CHANGELOG.md` is the running record of what shipped, in the
 app's own words.
