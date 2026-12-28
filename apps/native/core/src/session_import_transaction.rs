@@ -264,6 +264,11 @@ pub(super) fn recover_interrupted_imports(store: &Store) -> Vec<String> {
     let mut warnings = Vec::new();
     for id in pending {
         let result = finish(store, &mut imports, &id);
+        if let Ok(done) = &result {
+            // The window names a conversation after a whole import; nobody else will name this one.
+            let named = crate::conversation_names::Named { name: Some(done.title.clone()), tried: 1 };
+            let _ = crate::conversation_names::keep(store, &done.first_mission_id, &named);
+        }
         let words = if result.is_ok() {
             "An interrupted import was finished. Its conversation is already in Locust."
         } else {
