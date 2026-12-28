@@ -601,7 +601,7 @@ fn only_the_boxs_own_press_is_the_edit_that_is_open() {
             s.route_can_run = true;
             s.edit.editing = Some(crate::edit_message::Editing {
                 conversation: ORIGINAL.into(), tip: "tip".into(), turn: "turn".into(), before: None,
-                set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false,
+                set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false, key: None, kept: Default::default(),
             });
             s.draft.replace_text(WORDS);
             if own { submit_composer(s, tx, false) } else { crate::send(s, tx) }
@@ -622,7 +622,7 @@ fn an_edit_pressed_while_a_turn_runs_stays_in_the_box() {
         s.route_can_run = true;
         s.edit.editing = Some(crate::edit_message::Editing {
             conversation: ORIGINAL.into(), tip: "tip".into(), turn: "turn".into(), before: None,
-            set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false,
+            set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false, key: None, kept: Default::default(),
         });
         s.seen_live = vec![ORIGINAL.into()];
         s.draft.replace_text(WORDS);
@@ -1844,11 +1844,12 @@ fn is_on_screen_after_receipt(rt: &Runtime<State>, words: &str) {
 
 // Electron App.tsx:6335–6341,6112–6127: Stop belongs to the exact starting
 // run. Native can still name its first start when the reply was lost.
-fn stop_without_a_start_reply(detached: bool) {
+fn stop_without_a_start_reply(detached: bool, follow_up: bool) {
     let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
     let TwoStarts { mut rt, first, second, landed, .. } = starts;
-    const MARK: &str = "window_fixture_stopped_send";
-    rt.update(|s, _| s.window_send_id = Some(MARK.into()));
+    // A follow-up leaves no mark for the sidebar, so its Stop is kept under the id its record carries.
+    let mark = if follow_up { send_away::phase_id(&rt.state).unwrap().to_owned() } else { "window_fixture_stopped_send".to_owned() };
+    rt.update(|s, _| s.window_send_id = (!follow_up).then(|| mark.clone()));
     if detached { press(&mut rt, "sidebar-home-button"); }
     answer(&mut rt, &second, &landed, Err(LOST.into()));
     assert!(turns.stops().is_empty(), "no named turn yet");
@@ -1865,7 +1866,7 @@ fn stop_without_a_start_reply(detached: bool) {
         // Each poll may ask for the list again, and a fast disk answers before the next: keep delivering this fixture.
         s.recents.cancel();
         s.ledger_summaries.insert("second-start".into(), ledger::Summary {
-            mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
+            mission_id: "second-start".into(), window_send_id: Some(mark.clone()),
             ..Default::default()
         });
         poll(s, tx);
@@ -1884,13 +1885,25 @@ fn stop_without_a_start_reply(detached: bool) {
 #[test]
 fn a_stop_survives_the_loss_of_its_on_screen_start_reply() {
     if ran_in_its_own_process("a_stop_survives_the_loss_of_its_on_screen_start_reply") { return; }
-    stop_without_a_start_reply(false);
+    stop_without_a_start_reply(false, false);
 }
 
 #[test]
 fn a_stop_survives_the_loss_of_its_detached_start_reply() {
     if ran_in_its_own_process("a_stop_survives_the_loss_of_its_detached_start_reply") { return; }
-    stop_without_a_start_reply(true);
+    stop_without_a_start_reply(true, false);
+}
+
+#[test]
+fn a_stop_survives_the_loss_of_its_follow_ups_on_screen_reply() {
+    if ran_in_its_own_process("a_stop_survives_the_loss_of_its_follow_ups_on_screen_reply") { return; }
+    stop_without_a_start_reply(false, true);
+}
+
+#[test]
+fn a_stop_survives_the_loss_of_its_follow_ups_detached_reply() {
+    if ran_in_its_own_process("a_stop_survives_the_loss_of_its_follow_ups_detached_reply") { return; }
+    stop_without_a_start_reply(true, true);
 }
 
 // Electron App.tsx:6344–6361: the IPC request and cancelling phase are

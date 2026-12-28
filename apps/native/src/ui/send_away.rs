@@ -496,7 +496,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 queue_refused(s, &send.origin, unconfirmed);
                 let key = &send.origin.draft_key;
                 if unconfirmed {
-                    remember_unconfirmed_stop(s, send.window_send_id.take(), send.stop_when_named.take().is_some());
+                    // A follow-up has no mark for the sidebar; its record still carries the press's own id.
+                    let mark = send.window_send_id.take().or_else(|| send.start.phase_id.clone());
+                    remember_unconfirmed_stop(s, mark, send.stop_when_named.take().is_some());
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
                     if !held && !kept_elsewhere { hold_unanswered(s, &send.origin); }

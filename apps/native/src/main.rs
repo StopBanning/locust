@@ -3990,8 +3990,10 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= send_away::poll(s);
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
+        // A follow-up has no mark for the sidebar; its record still carries the press's own id.
+        let phase = send_away::phase_id(s).map(str::to_owned);
         let origin = s.send_origin.take();
-        let window_send_id = s.window_send_id.take();
+        let window_send_id = s.window_send_id.take().or(phase);
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight
