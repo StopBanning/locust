@@ -68,6 +68,7 @@ pub struct Tx {
     pub(crate) window_step: bool,
     pub(crate) copy: Option<crate::ClipboardWrite>,
     pub(crate) paste: bool,
+    pub(crate) field_paste: Option<crate::runtime::field_menu::FieldSeat>,
     pub(crate) clipboard_reads: Vec<ClipboardRead>,
     pub(crate) pick_reads: Vec<PickRead>,
     pub(crate) clear_secret: bool,

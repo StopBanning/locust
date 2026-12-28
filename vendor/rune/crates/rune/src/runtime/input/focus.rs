@@ -150,6 +150,8 @@ impl<S: 'static> Runtime<S> {
 
     pub(super) fn can_focus(&self, i: usize) -> bool {
         let n = &self.nodes[i];
+        if n.input.is_none() && n.handlers.on_press.is_none() && n.focus.key.is_none()
+            && self.elided_links_only(i) { return false; }
         (n.focus.enabled || n.input.as_ref().is_some_and(|s| s.access.is_some())) && self.reachable(i)
     }
     /// Shown, sized, not exiting and not behind a modal.

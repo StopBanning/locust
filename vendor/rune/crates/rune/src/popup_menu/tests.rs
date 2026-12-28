@@ -272,3 +272,61 @@ fn job245_native_menu_anchor_tracks_the_zoomed_control_in_window_points() {
     rt.resolve_popup(Some("a")).unwrap();
     assert!(rt.state.picks.iter().any(|p|p.as_deref()==Some("a")));
 }
+
+#[test]
+fn job256_a_field_menu_does_not_cut_another_field_after_its_own_field_is_gone() {
+    struct Fields { first: crate::TextEdit, second: crate::TextEdit, show_first: bool }
+    fn fields(s: &Fields, _: &mut Cx<Fields>) -> El {
+        crate::col().w_full().children(s.show_first.then(|| crate::text_input(&s.first, crate::TextStyle::new(14.0,400.0))
+            .key("first").w_full().h(30.0).on_edit(|s:&mut Fields| &mut s.first)))
+            .child(crate::text_input(&s.second, crate::TextStyle::new(14.0,400.0)).key("second").w_full().h(30.0).on_edit(|s:&mut Fields| &mut s.second))
+    }
+    for removed in [false,true] {
+        let mut rt = Runtime::new(Fields { first: crate::TextEdit::new("First words"), second: crate::TextEdit::new("Other words"), show_first:true }, fields, (300.0,100.0), Env::new(true,1.0));
+        rt.frame(0.0);
+        rt.update(|s,tx| { s.first.set_selection(0,s.first.text.len()); tx.focus_key("first"); });
+        rt.frame(0.0);
+        let (x,y)=rt.find("first").unwrap();
+        rt.secondary_down(x,y);rt.secondary_up(x,y);rt.frame(0.0);
+        assert!(rt.popup_menu().is_some());
+        rt.update(|s,tx| { s.show_first=!removed; s.second.set_selection(0,s.second.text.len()); tx.focus_key("second"); });
+        rt.frame(0.0);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref()==Some("second") && e.focused));
+        rt.resolve_popup(Some("cut")).unwrap();rt.frame(0.0);
+        assert_eq!(rt.state.second.text,"Other words");
+        assert_eq!(rt.state.first.text,if removed {"First words"} else {""});
+    }
+}
+
+fn job256_rebound_field_menu(picked: &str){
+    fn field(e:&crate::TextEdit,_:&mut Cx<crate::TextEdit>)->El{
+        crate::text_input(e,crate::TextStyle::new(14.0,400.0)).key("field").w_full().h(30.0).on_edit(|e:&mut crate::TextEdit|e)
+    }
+    {
+        let mut rt=Runtime::new(crate::TextEdit::new("Original words"),field,(300.0,100.0),Env::new(true,1.0));
+        let clipboard=crate::clipboard::memory(); rt.use_clipboard(&clipboard);
+        rt.update(|e,tx|{e.set_selection(0,e.text.len());tx.focus_key("field");tx.copy("Clipboard words");});rt.frame(0.0);
+        let (x,y)=rt.find("field").unwrap();rt.secondary_down(x,y);rt.secondary_up(x,y);rt.frame(0.0);
+        assert!(rt.popup_menu().is_some());
+        if picked=="paste" {
+            rt.resolve_popup(Some(picked)).unwrap();
+            // The clipboard worker's answer has not landed. The path and
+            // TextEdit storage remain the same, but now own a different draft.
+            rt.update(|e,_|e.replace_text("New draft"));rt.frame(0.0);rt.frame(0.0);
+        }else{
+            rt.update(|e,_|{e.replace_text("New draft");e.set_selection(0,e.text.len());});rt.frame(0.0);
+            rt.resolve_popup(Some(picked)).unwrap();rt.frame(0.0);
+        }
+        assert_eq!(rt.state.text,"New draft");
+    }
+}
+
+#[test]
+fn job256_field_menu_cannot_cut_a_rebound_edit_at_the_same_path(){
+    job256_rebound_field_menu("cut");
+}
+
+#[test]
+fn job256_field_menu_paste_receipt_cannot_enter_a_rebound_edit_at_the_same_path(){
+    job256_rebound_field_menu("paste");
+}

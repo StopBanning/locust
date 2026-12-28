@@ -717,6 +717,7 @@ pub struct Runtime<S: 'static> {
     pub copy_request: Option<crate::ClipboardWrite>,
     // Outer None: no read; inner None: app-level paste rather than a focused editor.
     pub(crate) paste_request: Option<Option<String>>,
+    pub(crate) field_paste_request: Option<crate::runtime::field_menu::FieldSeat>,
     /// `Tx::read_clipboard` reads for the shell to start, by id.
     pub(crate) read_requests: Vec<crate::clipboard::Purpose>,
     /// Their callbacks, until the clipboard answers.
@@ -1071,6 +1072,7 @@ impl<S: 'static> Runtime<S> {
             ime_reset: false,
             copy_request: None,
             paste_request: None,
+            field_paste_request: None,
             read_requests: Vec::new(),
             clipboard_reads: Vec::new(),
             pill_copy: None,

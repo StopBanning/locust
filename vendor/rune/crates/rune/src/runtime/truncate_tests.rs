@@ -240,3 +240,27 @@ fn elision_cache_reuses_cut_evicts_superseded_and_bypasses_secure() {
     assert!(sec.nodes.iter().find(|n| n.key.as_deref() == Some("t")).unwrap().elided.is_some());
     assert_eq!(sec.text.cached_elision_count(), 0, "redacted text bypasses elision cache");
 }
+
+#[test]
+fn job256_an_elided_link_does_not_take_tab_or_enter_until_it_is_drawn() {
+    fn view(_: &usize, _: &mut Cx<usize>) -> El {
+        col().w_full().child(rich("See the docs", Vec::new()).key("t").font(style())
+            .link(Link::new(8..12, "local-link"))
+            .on_link(|s: &mut usize, _, _| *s += 1).truncate())
+    }
+    let mut rt = Runtime::new(0usize, view, (20.0, 40.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(!rt.elements().iter().any(|e| e.path.ends_with("#link-0")));
+    rt.key(Key::Tab.into()); rt.frame(0.0);
+    rt.key(Key::Enter.into()); rt.frame(0.0);
+    assert_eq!(rt.state, 0, "the hidden words are not a keyboard action");
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("t") && e.focused));
+    rt.set_viewport((300.0,40.0), 2.0); rt.frame(0.0);
+    rt.key(Key::Tab.into()); rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.path.ends_with("#link-0") && e.focused));
+    rt.key(Key::Enter.into()); rt.frame(0.0);
+    assert_eq!(rt.state,1);
+    rt.set_viewport((20.0,40.0), 2.0);rt.frame(0.0);
+    rt.key(Key::Enter.into());rt.frame(0.0);
+    assert_eq!(rt.state,1, "a previously focused link cannot act after it is cut");
+}

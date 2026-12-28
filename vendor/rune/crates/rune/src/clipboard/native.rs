@@ -16,6 +16,7 @@ impl Client {
             let _ = worker.send(Request::Write(copy, Some(Notify { changed: self.changed.clone(), wake: self.wake.clone() })));
         }
         if let Some(target) = rt.paste_request.take() { self.read_for(Purpose::paste(rt, target)); }
+        if let Some(seat)=rt.field_paste_request.take(){self.read_for(Purpose::field_paste(rt,seat));}
         for purpose in std::mem::take(&mut rt.read_requests) { self.read_for(purpose); }
     }
 }

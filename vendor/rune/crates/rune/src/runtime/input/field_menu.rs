@@ -10,9 +10,17 @@ use crate::labels::label;
 use crate::popup_menu::{PopupAnchor, Request};
 use crate::{Key, Label, Mods, PopupItem, PopupMenu};
 
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(crate) struct FieldSeat {
+    pub(crate) path:String,
+    node:rune_motion::NodeId,
+    edit:usize,
+    stamp:u64,
+}
+
 /// What a field menu's items act on once one is picked.
 pub(crate) struct FieldMenu {
-    path: String,
+    seat: FieldSeat,
     /// The misspelled word the menu offers suggestions for: its byte range and text.
     word: Option<(usize, usize, String)>,
     suggestions: Vec<String>,
@@ -38,7 +46,12 @@ impl<S: 'static> Runtime<S> {
         if self.focused.as_deref() != Some(path.as_str()) {
             self.set_focus(Some(path.clone()), false);
         }
+        let node = self.nodes[i].id;
         let e = access(states!(self));
+        // This address is an ephemeral binding identity, not the field's
+        // contents. A moved/replaced edit cannot receive the old menu.
+        let edit = e as *mut crate::TextEdit as usize;
+        let stamp = e.field_menu_stamp();
         e.set_single_line(single);
         if let (Some((x, y)), Some(l)) = (local, layout.as_deref())
             && e.preedit.is_none()
@@ -108,16 +121,25 @@ impl<S: 'static> Runtime<S> {
             menu,
             anchor: PopupAnchor::Point(at.0, at.1),
             on_pick: Box::new(|_, _, _| {}),
-            field: Some(Box::new(FieldMenu { path, word, suggestions, toggle, languages })),
+            field: Some(Box::new(FieldMenu { seat:FieldSeat{path,node,edit,stamp}, word, suggestions, toggle, languages })),
         });
         true
     }
 
+    pub(crate) fn field_seat_live(&mut self, seat:&FieldSeat)->bool {
+        let Some(i)=self.live(&seat.path) else{return false;};
+        if self.nodes[i].id!=seat.node{return false;}
+        let Some(access)=self.nodes[i].input.as_ref().and_then(|input|input.access.clone()) else{return false;};
+        let edit=access(states!(self));
+        edit.has_field_menu_stamp(seat.stamp) && edit as *mut crate::TextEdit as usize==seat.edit
+    }
+
     /// Does what `picked` in field menu `menu` asks, on its field.
     pub(super) fn field_menu_pick(&mut self, menu: FieldMenu, picked: &str, one: &mut Tx) {
-        if self.focused.as_deref() != Some(menu.path.as_str()) && self.live(&menu.path).is_some() {
-            self.set_focus(Some(menu.path.clone()), false);
-        }
+        if !self.field_seat_live(&menu.seat){return;}
+        if self.focused.as_deref()!=Some(menu.seat.path.as_str()){self.set_focus(Some(menu.seat.path.clone()),false);}
+        // A focus callback may have rebound this editing seat.
+        if self.focused.as_deref()!=Some(menu.seat.path.as_str()) || !self.field_seat_live(&menu.seat){return;}
         let command = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() } };
         match picked {
             "cut" | "copy" | "select-all" => {
@@ -129,7 +151,7 @@ impl<S: 'static> Runtime<S> {
                 let layout = self.focused_layout();
                 self.with_focused(|e| e.key(&ev, layout.as_deref()), one);
             }
-            "paste" => one.request_paste(),
+            "paste" => one.field_paste=Some(menu.seat),
             "learn-spelling" => {
                 if let Some((_, _, word)) = &menu.word {
                     crate::spell::learn(word);
@@ -154,9 +176,10 @@ impl<S: 'static> Runtime<S> {
             }
             id => {
                 let n = id.strip_prefix("suggestion-").and_then(|n| n.parse::<usize>().ok());
-                if let (Some((a, b, _)), Some(suggestion)) = (menu.word, n.and_then(|n| menu.suggestions.get(n).cloned())) {
+                if let (Some((a, b, word)), Some(suggestion)) = (menu.word, n.and_then(|n| menu.suggestions.get(n).cloned())) {
                     self.with_focused(
                         |e| {
+                            if e.text.get(a..b)!=Some(word.as_str()){return crate::edit::EditOutcome::default();}
                             e.set_selection(a, b);
                             e.paste(&suggestion)
                         },

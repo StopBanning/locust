@@ -48,6 +48,12 @@ enum LengthLimit {
     HtmlInput(usize),
 }
 
+// An ephemeral ownership receipt, not a text fingerprint. It is not
+// part of drawing equality or the hash used by memoized fields.
+#[derive(Clone, Copy, Default)]
+struct FieldStamp(Option<u64>);
+impl PartialEq for FieldStamp { fn eq(&self,_:&Self)->bool {true} }
+
 #[derive(Clone, Default, PartialEq)]
 pub struct TextEdit {
     /// Use `replace_text` to replace a secret without leaving its old allocation behind.
@@ -81,6 +87,7 @@ pub struct TextEdit {
     allowed_blocks: Option<u8>,
     /// Whether a user has edited the value since `replace_text`.
     edited_tag: EditedTag,
+    field_stamp: FieldStamp,
 }
 
 impl std::fmt::Debug for TextEdit {
@@ -178,6 +185,7 @@ impl TextEdit {
             allowed_marks: None,
             allowed_blocks: None,
             edited_tag: EditedTag::default(),
+            field_stamp: FieldStamp::default(),
         }
     }
 
@@ -441,11 +449,18 @@ impl TextEdit {
         self.pending = None;
         self.clear_preedit();
         self.edited_tag = EditedTag(false);
+        self.field_stamp = FieldStamp::default();
         self.history = Arc::default();
         if self.group.0.is_some() {
             self.group.0 = Some((!self.secure).then(|| self.snapshot_now()));
         }
     }
+
+    pub(crate) fn field_menu_stamp(&mut self)->u64 {
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        *self.field_stamp.0.get_or_insert_with(||NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))
+    }
+    pub(crate) fn has_field_menu_stamp(&self,stamp:u64)->bool {self.field_stamp.0==Some(stamp)}
 
     /// Whether `self.text` is non-empty and still holds the value the app last set, with no user
     /// edit since [`TextEdit::new`] or [`Self::replace_text`]. An empty field is never pristine.
