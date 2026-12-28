@@ -98,8 +98,9 @@ class H(BaseHTTPRequestHandler):
             prompted.set()
             return self.answer({'info': {}, 'parts': []})
         if '/permission/' in path:
-            reply_to(path.split('/permission/')[1].split('/')[0]).set()
-            return self.answer(True)
+            id = path.split('/permission/')[1].split('/')[0]
+            reply_to(id).set()
+            return self.answer(None, 404) if id in S.get('gone', []) else self.answer(True)
         self.answer(None, 404)
 
 class Server(ThreadingHTTPServer):
@@ -139,6 +140,10 @@ impl Server {
     }
     /// A server whose stream does not wait for `unanswered`'s replies (requests that are not the run's).
     fn unanswered(events: &[String], unanswered: &[&str]) -> Self {
+        Self::with_gone(events, unanswered, &[])
+    }
+    /// The same, with requests the server settled by itself: a reply to one of `gone` is answered 404.
+    fn with_gone(events: &[String], unanswered: &[&str], gone: &[&str]) -> Self {
         let t = Temp(std::env::temp_dir().join(format!("locust-oc-serve-run-{}", crate::invariants::unique_nanos())));
         for dir in ["bin", "pebble"] {
             std::fs::create_dir_all(t.0.join(dir)).unwrap();
@@ -147,7 +152,7 @@ impl Server {
         std::fs::write(&exe, SERVER).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         // As a server's turn takes a moment (Electron's every-mode stand-in waits 30 ms before its events).
-        let script = json!({"events": events, "unanswered": unanswered, "delay": 0.03});
+        let script = json!({"events": events, "unanswered": unanswered, "gone": gone, "delay": 0.03});
         std::fs::write(t.0.join("bin/script.json"), script.to_string()).unwrap();
         let store = Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
         std::fs::create_dir_all(store.electron()).unwrap();
@@ -551,3 +556,19 @@ mod commands_run;
 #[cfg(test)]
 #[path = "opencode_plan_agent_tests.rs"]
 mod plan_agent;
+
+/// A model that asks for two commands at once, in a mode that refuses both: the first refusal settles the second.
+#[test]
+fn a_request_the_server_already_settled_does_not_end_the_turn() {
+    let asked = |id: &str, command: &str| {
+        json!({"type": "permission.asked", "properties": {"id": id, "sessionID": SESSION, "permission": "bash", "patterns": [command],
+            "metadata": {"command": command}, "always": []}})
+        .to_string()
+    };
+    let mut events = vec![asked("per_first", "echo one"), asked("per_second", "echo two")];
+    events.extend(recorded());
+    let ran = run_on(Server::with_gone(&events, &[], &["per_second"]), Mode::Ask, None, |_, rt| rt);
+    let ids: Vec<String> = replies(&ran.server).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids[..2], ["per_first/reply", "per_second/reply"]);
+    assert_eq!(ran.events.last().unwrap().kind, "run.completed", "{:?}", ran.events.last());
+}

@@ -822,11 +822,17 @@ impl Serve {
         } else {
             reply
         };
-        self.api
+        // OpenCode settles a session's other requests with a refusal: one of them is gone by the time it is answered
+        // here, and nothing is owed.
+        match self
+            .api
             .as_ref()
             .ok_or_else(|| err("OpenCode API is unavailable"))?
-            .request(&format!("/permission/{}/reply", encoded(id)), Some(&body))?;
-        Ok(())
+            .request(&format!("/permission/{}/reply", encoded(id)), Some(&body))
+        {
+            Err(why) if !why.to_string().contains("status code 404") => Err(why),
+            _ => Ok(()),
+        }
     }
     fn accept(&mut self, v: &Value) -> io::Result<()> {
         let kind = v["type"].as_str().unwrap_or("");
