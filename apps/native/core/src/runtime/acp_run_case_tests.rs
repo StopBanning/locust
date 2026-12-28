@@ -546,3 +546,19 @@ fn holds_the_session_to_the_mode_that_asks_with_allow_all_off_by_copilots_own_id
     assert!(!agent.methods().iter().any(|m| m == "session/set_mode"));
     assert_eq!(AGENT_MODE, "https://agentclientprotocol.com/protocol/session-modes#agent");
 }
+
+#[cfg(windows)]
+#[test]
+fn job251_the_acp_session_gets_ordinary_cwd_and_still_ends_on_its_real_agent() {
+    let agent=agent_with("update(dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Done.')))\nended(m)");
+    let canonical=agent.dir.canonicalize().unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let mut acp=agent.spawn(copilot());
+    acp.start(&turn(&canonical,Mode::Ask,None,None)).unwrap();
+    let events=events_until_end(&mut acp,|_,_|{});
+    assert_eq!(said(&events),["Done."]);
+    let sent=agent.sent();
+    let new=sent.iter().find(|m|m["method"]=="session/new").unwrap();
+    assert_eq!(new["params"]["cwd"],agent.dir.to_str().unwrap());
+    assert_eq!(agent.dir.canonicalize().unwrap(),canonical);
+}

@@ -754,7 +754,8 @@ impl Acp {
         }
         // What it can do is shown in Settings > AI agents; keeping it never stops the turn (acp-run.ts).
         crate::acp_capabilities::record_said(&self.profile.runtime, &init["agentCapabilities"]);
-        let mut params = json!({"cwd":t.folder,"mcpServers":[]});
+        let child_cwd = crate::child_paths::text(&t.folder)?;
+        let mut params = json!({"cwd":child_cwd,"mcpServers":[]});
         if let Some(browser) = crate::browser_tools::config(&t.mission_id) {
             params["mcpServers"] = json!([{"name":"locust_browser","command":browser["command"],"args":browser["args"],"env":[]}]);
         }

@@ -82,7 +82,14 @@ fn changes_and_the_folder_button_are_about_the_folder_the_conversation_ran_in() 
     assert!(ran.ends_with("Codex"), "{ran:?}");
     let help = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("thread-header-folder"))
         .expect("the Folder button").help.unwrap_or_default();
-    assert_eq!(help, format!("Open the folder: {}", ran.display()));
+    // App.tsx:10419–10429 names the ordinary folder, while the
+    // checked recorded root must still drive the Changes button below.
+    let raw=ran.to_string_lossy();
+    #[cfg(windows)]
+    let displayed=raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    #[cfg(not(windows))]
+    let displayed=raw.as_ref();
+    assert_eq!(help, format!("Open the folder: {displayed}"));
 
     let (x, y) = rt.find("thread-header-changes").expect("the Changes button");
     rt.pointer_down(x, y);

@@ -279,7 +279,7 @@ pub(super) fn folder_control(s: &State, p: &Palette) -> Option<El> {
     // App.tsx:10419-10429 at 3f8b2e0b2: .lc-headicon with 15px folder glyph.
     // Hold the request while it waits (no duplicate open), retaining its existing label.
     let busy = s.folder_open.busy;
-    let help = s.folder_open.problem.clone().unwrap_or_else(|| format!("Open the folder: {path}"));
+    let help = s.folder_open.problem.clone().unwrap_or_else(|| format!("Open the folder: {}", locust_core::child_paths::shown(&path)));
     let mut icon = crate::look::controls::head_glyph(&l, &crate::look::icons::FOLDER, folder_label(&path), help, false, busy)
         .key("thread-header-folder");
     if !busy {

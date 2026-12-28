@@ -75,7 +75,10 @@ pub fn relative_path(path: &str, workspace: Option<&str>) -> String {
 /// The text a row shows for a path (`displayPath`): the relative path inside the folder; outside it, an absolute path
 /// as its last two parts behind an ellipsis (the row keeps the whole path on hover).
 pub fn display_path(path: &str, workspace: Option<&str>) -> String {
-    let relative = relative_path(path, workspace);
+    let path = crate::child_paths::shown(path);
+    let workspace = workspace.map(crate::child_paths::shown);
+    let path = path.as_str();
+    let relative = relative_path(path, workspace.as_deref());
     if relative != path || !crate::static_regex!(r"(?i)^(?:[a-z]:)?[\\/]").is_match(path) {
         return relative;
     }
@@ -87,6 +90,17 @@ pub fn display_path(path: &str, workspace: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn job251_a_card_names_a_file_inside_its_canonical_workspace_without_the_extended_prefix() {
+        let root=r"\\?\C:\fixture\project";
+        let path=r"C:\fixture\project\src\index.js";
+        assert_eq!(display_path(path,Some(root)),"src/index.js");
+        assert_eq!(display_path(r"\\?\C:\fixture\project\src\index.js",Some(r"C:\fixture\project")),"src/index.js");
+        assert_eq!(display_path(r"\\?\C:\fixture\file.js",None),r"C:\fixture\file.js");
+        // Keep the addresses in the record; this routine returns only a label.
+        assert_eq!(root,r"\\?\C:\fixture\project");
+    }
     // Electron's missionView.test.ts, "how a path is written in a row".
     const WS: &str = r"C:\Users\x\projects\streaks";
     fn rel(path: &str) -> String {

@@ -4187,7 +4187,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         .filter(|item| crate::references::access(runtime_name, mode.as_str(), &item.path, Some(&folder_text), false).0)
         .map(|item| item.path.clone())
         .collect();
-    let references: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let child_references = shared.iter().map(|path| crate::child_paths::text(Path::new(path)))
+        .collect::<io::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    let references: Vec<&str> = child_references.iter().map(String::as_str).collect();
     let mut delivered: Vec<crate::workroom::Message> = Vec::new();
     // codex-mission.ts `peerDeliveryFailed`: the workroom could not be read, so the run went on shown nothing.
     let mut workroom_unreadable = false;
@@ -4378,7 +4380,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         };
         (cp, rs)
     };
-    let claude_skill_dirs: Vec<String> = claude_plugins.iter().map(|p| p.dir.to_string_lossy().into_owned()).collect();
+    let claude_skill_dirs: Vec<String> = claude_plugins.iter().map(|p| crate::child_paths::text(&p.dir))
+        .collect::<io::Result<_>>().map_err(|e| e.to_string())?;
     let claude_skills: Vec<&str> = claude_skill_dirs.iter().map(String::as_str).collect();
     let run_dir = run_skills.as_ref().map(|r| r.dir.to_string_lossy().into_owned());
     let run_skills_dir = run_skills.as_ref().map(|r| r.skills_dir.to_string_lossy().into_owned());
@@ -4389,10 +4392,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     }
     // OpenCode reads the skills folder itself; Copilot, Cursor and Antigravity read the folder around it.
     let agent_skills = match runtime_name {
-        "opencode" => run_skills_dir.clone(),
-        "copilot" | "cursor" | "antigravity" => run_dir.clone(),
+        "opencode" => run_skills_dir.as_deref(),
+        "copilot" | "cursor" | "antigravity" => run_dir.as_deref(),
         _ => None,
-    };
+    }.map(|path| crate::child_paths::text(Path::new(path))).transpose().map_err(|e| e.to_string())?;
     // The copies and the Codex root go when this start ends, run or refused: the guard is made before the setup below
     // that can still refuse (a ledger that cannot be written, a command that cannot be built) and moved into the worker,
     // which lets it go when the run ends. Without it a refused start left the run's skills on disk.
@@ -4436,9 +4439,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     {
         reader.before_start();
     }
+    let child_folder = crate::child_paths::ordinary(&folder).map_err(|e| e.to_string())?;
     let mut command = command_for_turn(
         runtime_name,
-        &folder,
+        &child_folder,
         model.as_deref(),
         mode,
         resume.as_deref(),
@@ -4466,8 +4470,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             .as_ref()
             .and(std::env::current_exe().ok())
             .map(|exe| vec![exe.to_string_lossy().into_owned(), "--git-reads".to_owned()]);
-        let root = repository_root.as_deref().map(|r| r.to_string_lossy().into_owned());
-        let at = folder.to_string_lossy().into_owned();
+        let root = repository_root.as_deref().map(crate::child_paths::text).transpose().map_err(|e| e.to_string())?;
+        let at = crate::child_paths::text(&folder).map_err(|e| e.to_string())?;
         crate::runtime::opencode_config::rewrite_config(&mut command, |config| {
             let config = crate::runtime::opencode_config::for_run(config, mode, sealed, root.as_deref(), git_reads.as_deref(), &at);
             match told_of_it.as_deref().filter(|_| config["mcp"]["locust_git"].is_object()) {

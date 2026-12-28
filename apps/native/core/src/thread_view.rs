@@ -727,7 +727,7 @@ mod renderer_newest_tests {
 /// start in (a continuing turn runs where it ran before). KNOWN-DIFFERENCES, Big Brother 2 Dec: Electron's chip names
 /// only the window's folder.
 pub fn conversation_folder_help(run: &str, new_folder: &str) -> String {
-    format!("This conversation works in {run}. New conversations work in {new_folder}.")
+    format!("This conversation works in {}. New conversations work in {}.", crate::child_paths::shown(run), crate::child_paths::shown(new_folder))
 }
 
 pub fn folder_help(
@@ -740,7 +740,7 @@ pub fn folder_help(
         return "No folder chosen. Every teammate works inside one project folder.".into();
     };
     let caution = folder_caution(folder, home, windows, system);
-    let mut help = format!("New conversations work in {folder}");
+    let mut help = format!("New conversations work in {}", crate::child_paths::shown(folder));
     if let Some(why) = caution {
         help.push_str(&format!(". This is {why}: a teammate here reads it as its project, sign-in files included. A project folder of its own is the safer place."));
     }

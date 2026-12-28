@@ -87,6 +87,14 @@ pub fn ordinary(path:&Path)->io::Result<PathBuf>{
     }
 }
 
+/// For words only, never for a file operation or an authority comparison.
+pub fn shown(value:&str)->String {
+    #[cfg(windows)]
+    { ordinary_windows(value).unwrap_or_else(|_|value.to_owned()) }
+    #[cfg(not(windows))]
+    { value.to_owned() }
+}
+
 pub fn text(path:&Path)->io::Result<String>{
     let candidate=ordinary(path)?;
     #[cfg(windows)]
