@@ -29,7 +29,7 @@ fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "locust-runner-{name}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        crate::invariants::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -691,5 +691,14 @@ fn job251_actual_runtime_launches_name_the_missing_program_without_paths(){
     actual!(super::super::antigravity::Antigravity);
     actual!(super::super::muse::Muse);
     actual!(super::super::acp::Acp);
+    actual!(super::super::apple::Apple);
+    let mut serve=super::super::opencode_serve::Serve::new(Command::new(&missing),std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    serve.start(&turn("Made-up launch witness",dir.clone())).unwrap();
+    let mut last=None;
+    while let Some(e)=serve.next_event().unwrap(){last=Some(e);}
+    let failure=last.expect("local serve wrote its failed start");
+    assert_eq!(failure.kind,"run.failed");
+    assert_eq!(failure.payload["message"],"Runtime process failed to start (ENOENT)");
+
     let _=std::fs::remove_dir_all(dir);
 }
