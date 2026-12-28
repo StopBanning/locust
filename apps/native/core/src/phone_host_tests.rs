@@ -1045,3 +1045,22 @@ fn a_key_of_the_wrong_length_or_none_is_counted_as_wrong() {
     assert_eq!(listener.request(get_req(port, "/api/state", Some(&key))).status, 429);
     host.dispose();
 }
+
+/// A conversation two teammates answered names the one who answered last, and each turn names its own.
+#[test]
+fn a_conversation_two_teammates_answered_names_each_turns_own() {
+    let first = mission("a1", "2026-10-15T10:00:00.000Z", "Fix the login bug");
+    let mut reply = mission("a2", "2026-10-15T10:05:00.000Z", "and add a test");
+    reply.continues_from_mission_id = Some("a1".into());
+    reply.continues_from_reason = Some("follow-up".into());
+    let names = |id: &str| match id {
+        "a1" => Some("Mira".to_owned()),
+        "a2" => Some("Wren".to_owned()),
+        _ => None,
+    };
+    let (list, chains) = phone_conversations(&[first, reply], &[], Some(&names));
+    assert_eq!(list[0].agent, "Wren");
+    let agents: Vec<String> =
+        phone_turns(&chains, "a1", &[], Some(&names)).unwrap().into_iter().map(|t| t.agent).collect();
+    assert_eq!(agents, vec!["Mira", "Wren"]);
+}
