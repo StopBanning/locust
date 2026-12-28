@@ -13,7 +13,7 @@ class CopyTests(unittest.TestCase):
     def setUp(self):
         self.parent = tempfile.TemporaryDirectory()
         self.addCleanup(self.parent.cleanup)
-        self.root = pathlib.Path(self.parent.name)
+        self.root = pathlib.Path(self.parent.name).resolve()  # a Mac's temporary folder is reached through a link
         self.home = self.root / "home"
         self.source = self.home / "work/scratch/dogfood/subject-data"
         self.source.mkdir(parents=True)

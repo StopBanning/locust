@@ -6,9 +6,21 @@ Also usable for synthetic CLI checks and headless snapshots. No real turns.
 import ntpath
 import os
 import pathlib
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+# Held locked by the runner for as long as it lives. Only a folder with this file is ever swept.
+MARK = '.locust-test-run'
+LEFT_BEHIND_AFTER = 6 * 3600
 
 
 def base_for(windows, command, env, windows_temp):
@@ -77,18 +89,44 @@ def child_environment(root, inherited, windows):
     return env
 
 
+def hold(root):
+    """Marks a folder as this runner's own, and keeps the mark locked until the runner is gone."""
+    mark = open(root / MARK, 'x')
+    if fcntl:
+        fcntl.flock(mark, fcntl.LOCK_EX)
+    return mark
+
+
+def sweep(base):
+    """Removes what stopped runners left: folders with a runner's own mark, hours old, that no runner still holds."""
+    if not fcntl:
+        return
+    for left in pathlib.Path(base).glob('locust-native-*'):
+        try:
+            if not stat.S_ISDIR(left.lstat().st_mode):
+                continue
+            seen = (left / MARK).lstat()
+            if not stat.S_ISREG(seen.st_mode) or time.time() - seen.st_mtime <= LEFT_BEHIND_AFTER:
+                continue
+            with open(left / MARK, 'r+') as mark:
+                fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(left, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def main(command):
     windows = os.name == 'nt'
     base = base_for(windows, command, os.environ, tempfile.gettempdir() if windows else None)
     os.makedirs(base, exist_ok=True)
-    # A name and an old modification time prove neither ownership nor
-    # liveness. Only remove the directory this invocation creates. A
-    # killed runner may leave a directory for inspection and manual cleanup.
+    # A stopped runner leaves its folder, and thousands of them once filled a drive.
+    sweep(base)
     # cargo-nextest removes each folder as soon as a test ends. Its child
     # may still be writing (window_drive_tests::install_runs_the_rows_line_and_says_how_it_ended).
     with tempfile.TemporaryDirectory(prefix='locust-native-', dir=base, ignore_cleanup_errors=True) as directory:
         root = pathlib.Path(directory).resolve()
-        result = subprocess.run(command, env=child_environment(root, os.environ, windows))
+        with hold(root):
+            result = subprocess.run(command, env=child_environment(root, os.environ, windows))
         return result.returncode
 
 
