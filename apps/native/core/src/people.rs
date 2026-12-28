@@ -1349,50 +1349,70 @@ fn owner_path_stamp(path: &Path) -> Option<(u64, Option<OwnerStamp>)> {
 /// The cache is only a presentation shortcut. Unknown or changing
 /// metadata cannot publish a memo; read at most the existing 2 MiB
 /// bound from the same descriptor used to establish the stamp.
-fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync::Arc<Value>> {
+fn kept_json_if(path: &Path, mut allowed: impl FnMut() -> bool) -> Option<std::sync::Arc<Value>> {
     use std::io::Read;
     type Kept = std::collections::HashMap<std::path::PathBuf, (OwnerStamp, std::sync::Arc<Value>)>;
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    let (len, observed) = owner_path_stamp(path)?;
-    if len > MAX_KEPT_JSON { return None; }
-    if let Some(stamp) = observed.as_ref()
-        && let Some((was, file)) = crate::invariants::lock(&KEPT).as_ref().and_then(|kept| kept.get(path))
-        && was == stamp
-    { return Some(file.clone()); }
-    if !allowed() { return None; }
-    #[cfg(test)]
-    KEPT_BEFORE_OPEN.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
-    let mut opened = std::fs::File::open(path).ok()?;
-    let before = opened.metadata().ok()?;
-    if !before.is_file() || before.len() > MAX_KEPT_JSON { return None; }
-    let stamp = owner_opened_stamp(&opened, &before);
-    if observed.is_some() && observed != stamp { return None; }
-    #[cfg(test)]
-    KEPT_READS.with(|n| n.set(n.get() + 1));
-    let mut bytes = Vec::new();
-    Read::by_ref(&mut opened).take(MAX_KEPT_JSON + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_KEPT_JSON { return None; }
-    #[cfg(test)]
-    KEPT_AFTER_BYTES.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
-    let after = owner_opened_stamp(&opened, &opened.metadata().ok()?);
-    #[cfg(test)]
-    let after = if KEPT_AFTER_STAMP_UNKNOWN.with(|slot| slot.replace(false)) {
-        None
-    } else {
-        after
-    };
-    if stamp.is_some() && stamp != after { return None; }
-    let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).ok()?);
-    if let Some(stamp) = stamp {
+    // Up to three complete observations, not three waits. Only known
+    // changes while reading cause another attempt; unreadability is never
+    // treated as an empty record or permission to publish a stale answer.
+    for _ in 0..3 {
+        let (len, observed) = owner_path_stamp(path)?;
+        if len > MAX_KEPT_JSON { return None; }
+        if let Some(stamp) = observed.as_ref()
+            && let Some((was, file)) = crate::invariants::lock(&KEPT).as_ref().and_then(|kept| kept.get(path))
+            && was == stamp
+        { return Some(file.clone()); }
+        if !allowed() { return None; }
         #[cfg(test)]
-        KEPT_BEFORE_MEMO.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
-        // A replaced path cannot publish the previous descriptor's row.
-        if !owner_path_stamp(path).is_some_and(|(_, current)| current.as_ref() == Some(&stamp)) {
+        KEPT_BEFORE_OPEN.with(|hook| { let f = hook.borrow_mut().take(); if let Some(f) = f { f(); } });
+        let mut opened = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if observed.is_some() && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let before = opened.metadata().ok()?;
+        if !before.is_file() || before.len() > MAX_KEPT_JSON { return None; }
+        let stamp = owner_opened_stamp(&opened, &before);
+        if observed.is_some() && observed != stamp {
+            // A known replacement is not absence. Ask the same pathname again;
+            // an unobservable opened file still cannot certify an answer.
+            if stamp.is_some() { continue; }
             return None;
         }
-        crate::invariants::lock(&KEPT).get_or_insert_with(Default::default).insert(path.to_owned(), (stamp, file.clone()));
+        #[cfg(test)]
+        KEPT_READS.with(|n| n.set(n.get() + 1));
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut opened).take(MAX_KEPT_JSON + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_KEPT_JSON { return None; }
+        #[cfg(test)]
+        KEPT_AFTER_BYTES.with(|hook| { let f = hook.borrow_mut().take(); if let Some(f) = f { f(); } });
+        let after = owner_opened_stamp(&opened, &opened.metadata().ok()?);
+        #[cfg(test)]
+        let after = if KEPT_AFTER_STAMP_UNKNOWN.with(|slot| slot.replace(false)) {
+            None
+        } else {
+            after
+        };
+        if stamp.is_some() && stamp != after {
+            if after.is_some() { continue; }
+            return None;
+        }
+        let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).ok()?);
+        if let Some(stamp) = stamp {
+            #[cfg(test)]
+            KEPT_BEFORE_MEMO.with(|hook| { let f = hook.borrow_mut().take(); if let Some(f) = f { f(); } });
+            // A replaced path cannot publish the previous descriptor's row.
+            match owner_path_stamp(path) {
+                Some((_, Some(current))) if current == stamp => {},
+                Some((_, Some(_))) => continue,
+                _ => return None,
+            }
+            crate::invariants::lock(&KEPT).get_or_insert_with(Default::default).insert(path.to_owned(), (stamp, file.clone()));
+        }
+        return Some(file);
     }
-    Some(file)
+    None
 }
 
 #[cfg(test)]
