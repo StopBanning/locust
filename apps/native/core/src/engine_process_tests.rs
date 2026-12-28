@@ -393,6 +393,25 @@ fn a_client_starts_the_engine_again_once_when_it_finds_it_gone_and_says_so() {
     assert_eq!(starts.load(Ordering::Relaxed), 1);
 }
 
+/// Opening Locust with no engine running starts one: that is an ordinary launch, not an engine that had stopped.
+#[cfg(unix)]
+#[test]
+fn an_engine_started_by_opening_locust_is_not_told_as_one_that_had_stopped() {
+    let t = Temp::new();
+    let dir = t.0.join("native");
+    let running: Arc<std::sync::Mutex<Option<Server>>> = Arc::new(std::sync::Mutex::new(None));
+    let (slot, at) = (running.clone(), dir.clone());
+    let restart: Restart = Arc::new(move || {
+        *slot.lock().unwrap() = Some(Server::start(&at)?);
+        Ok(())
+    });
+    let window = Client::restarting(dir.join(SOCKET), restart);
+    assert!(joined(&window), "the one it started answers");
+    assert!(running.lock().unwrap().is_some());
+    assert_eq!(window.notice(), None);
+    drop(running.lock().unwrap().take());
+}
+
 /// The editors' switch and whether an editor was seen cross the socket, both ways.
 #[test]
 fn the_door_s_editor_switches_cross_the_socket() {

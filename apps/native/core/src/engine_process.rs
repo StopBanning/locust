@@ -924,6 +924,9 @@ impl Server {
                             serve(engine.as_ref(), stream, &root, id);
                             crate::invariants::lock(&open).remove(&id);
                         });
+                    } else {
+                        // Out of open files, most likely, and it will be for a moment: never as fast as it can fail.
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             })
@@ -1974,13 +1977,19 @@ pub fn join_or_start(dir: &Path, exe: &Path) -> Result<Arc<dyn EngineApi>, Strin
     let (dir_for, exe_for) = (dir.to_path_buf(), exe.to_path_buf());
     let restart: Restart = Arc::new(move || start_engine(&dir_for, &exe_for));
     let client = Client::restarting(dir.join(SOCKET), restart);
-    if client.answers() {
-        return Ok(Arc::new(client));
+    if !joined(&client) {
+        start_engine(dir, exe)?;
     }
-    start_engine(dir, exe)?;
-    // Started by joining, not found gone: nothing to tell the window.
-    client.inner.restarted.store(false, Ordering::Relaxed);
     Ok(Arc::new(client))
+}
+
+/// Whether an engine answers `client`, which starts one itself when none does. One started by joining was not found
+/// gone: there is nothing to tell the window.
+#[cfg(unix)]
+fn joined(client: &Client) -> bool {
+    let answered = client.answers();
+    client.inner.restarted.store(false, Ordering::Relaxed);
+    answered
 }
 
 #[cfg(not(unix))]
