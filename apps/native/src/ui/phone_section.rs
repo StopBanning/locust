@@ -1367,10 +1367,7 @@ impl PhoneCalls for PhoneScoutCalls {
         let visible = phone_scout_cards(&scout.state().cards);
         let mut matching = visible.iter().filter(|card| phone_scout_id(&card.card_id) == card_id);
         match (matching.next(), matching.next()) {
-            (Some(card), None) => {
-                scout.dismiss(&card.card_id, None);
-                Some(true)
-            }
+            (Some(card), None) => Some(scout.dismiss_checked(&card.card_id, None).is_ok()),
             // No card, or an ambiguous alias: don't dismiss another card.
             _ => Some(false),
         }
@@ -4009,6 +4006,28 @@ mod tests {
         assert_eq!(dismissed.data["ok"], true);
         assert_eq!(get().data["scout"], serde_json::json!([]));
         assert!(rt.state.scout.host.as_ref().unwrap().scout.state().cards.is_empty());
+    }
+
+    #[test]
+    fn job253_phone_cannot_confirm_dismissing_a_scout_card_if_the_record_is_unreadable() {
+        use locust_core::phone_host::answer_phone;
+        use locust_core::scout::store::SCOUT_FILE;
+        let (_root,store) = temp_store("job253-phone-scout-receipt");
+        let path = store.root().join(SCOUT_FILE);
+        let id = "card_0123456789ab";
+        let original = serde_json::json!({"cards":[{"cardId":id,"key":"example","said":"Read this card","at":"2026-01-01T12:00:00.000Z"}]}).to_string();
+        std::fs::write(&path,original).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        let calls = phone_calls_with_scout(&mut s,store,Arc::new(||0));
+        let state = answer_phone(calls.as_ref(),"GET","/api/state",None).unwrap().data;
+        assert_eq!(state["scout"][0]["cardId"], id);
+        let broken = b"{";
+        std::fs::write(&path,broken).unwrap();
+        let dismissed = answer_phone(calls.as_ref(),"POST","/api/scout/dismiss",
+            Some(&serde_json::json!({"cardId":id}))).unwrap();
+        assert_eq!(dismissed.data["ok"], false, "the phone was told the card was dismissed without a saved change");
+        assert_eq!(std::fs::read(&path).unwrap(), broken,"an unreadable record must remain untouched");
     }
 
     #[test]
