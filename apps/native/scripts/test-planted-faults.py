@@ -41,6 +41,21 @@ class PlantedFaults(unittest.TestCase):
         read = faults.Fault("core/src/x.rs|||one\n    two ==>")
         self.assertEqual((read.old, read.new, read.package), ("one\n    two", "", "locust-core"))
 
+    def test_an_edit_made_while_a_fault_is_in_stays_and_only_the_fault_goes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder) / "a.rs"
+            one = faults.Fault(f"{file}|||old ==> new")
+            for meanwhile, after in ((lambda t: t, "one old two"), (lambda t: t + " three", "one old two three")):
+                file.write_text("one old two")
+                kept = {file: "one old two"}
+                file.write_text(meanwhile("one new two"))
+                faults.put_back(kept, [one])
+                self.assertEqual(file.read_text(), after)
+            file.write_text("somebody took both words out")
+            with self.assertRaises(SystemExit):
+                faults.put_back({file: "one old two"}, [one])
+            self.assertEqual(file.read_text(), "somebody took both words out")
+
     def test_the_windows_own_tests_are_never_built_in_one_piece(self):
         with tempfile.TemporaryDirectory() as folder:
             out = pathlib.Path(folder)

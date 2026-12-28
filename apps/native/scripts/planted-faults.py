@@ -155,6 +155,28 @@ def run_tests(package, log_path):
     return "ran", failed
 
 
+def put_back(kept, group):
+    """The files as they were. One that somebody edited meanwhile keeps the edit and only loses the fault."""
+    lost = []
+    for file, text in kept.items():
+        mine = [f for f in group if ROOT / f.path == file]
+        planted_text = text
+        for fault in mine:
+            planted_text = planted_text.replace(fault.old, fault.new, 1)
+        now = file.read_text(encoding="utf-8")
+        if now != planted_text and now != text:
+            text = now
+            for fault in reversed(mine):
+                if fault.new and text.count(fault.new) == 1:
+                    text = text.replace(fault.new, fault.old, 1)
+                else:
+                    lost.append(f"{file}: {fault.old!r} became {fault.new!r}")
+        file.write_text(text, encoding="utf-8")
+    if lost:
+        raise SystemExit("edited while a fault was in it, and the fault could not be found again; take it out by hand:\n"
+                         + "\n".join(lost))
+
+
 def planted(group, log_path):
     kept = {}
     try:
@@ -164,8 +186,7 @@ def planted(group, log_path):
             file.write_text(text.replace(fault.old, fault.new, 1), encoding="utf-8")
         return run_tests(group[0].package, log_path)
     finally:
-        for file, text in kept.items():
-            file.write_text(text, encoding="utf-8")
+        put_back(kept, group)
 
 
 def main():
