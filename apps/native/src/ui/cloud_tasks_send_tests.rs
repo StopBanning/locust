@@ -366,6 +366,7 @@ fn cloud_receipt_owner(pending_alias: bool) {
     if pending_alias {
         assert_eq!(rt.state.draft.text,"Same words","the unresolved pending key does not prove the parked draft is in the submitted project");
         assert_eq!(rt.state.attached,["fixture.md"]);
+        assert!(crate::send_away::refusal(&rt.state).is_some_and(|note|note.contains("The cloud task started")));
     } else {
         assert!(rt.state.draft.text.is_empty(),"the sent packet must not remain in its actual draft");
         assert!(rt.state.attached.is_empty());

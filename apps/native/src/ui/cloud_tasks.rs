@@ -628,7 +628,14 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                     && let Some(key) = &owner
                     && current.as_ref() != Some(key)
                 {
-                    s.drafts.consume_exact(key, &draft, &attached);
+                    // An unresolved pending alias can name a different
+                    // project's parked packet. A named (including promoted)
+                    // record has the exact identity; an unnamed one does not.
+                    if key.starts_with("pending:") {
+                        s.send_refusals.insert(key.clone(), "The cloud task started, but this draft could not be matched to it. Check before sending again.".into());
+                    } else {
+                        s.drafts.consume_exact(key, &draft, &attached);
+                    }
                 }
                 if same_box {
                     let clear_draft = s.draft.text == draft && s.attached == attached;
