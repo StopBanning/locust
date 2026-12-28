@@ -554,6 +554,7 @@ fn job237_b_notes_only_and_many_files_share_one_wrapping_tray() {
     rt.update(|s, _| s.attached.clear());
     rt.settle_all();
     rt.frame(0.0);
+    assert_eq!(node(&rt, "composer-attachments").label.as_deref(), Some("Notes on changes attached"), "no files are not counted");
     let tray = node(&rt, "composer-attachments").rect;
     let tile = node(&rt, "diff-notes-tile").rect;
     let shell = node(&rt, "composer-box").rect;

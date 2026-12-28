@@ -1910,8 +1910,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         return;
     }
     let picked_mode = target.picked_mode(s).map(str::to_owned);
-    let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
-        .unwrap_or_else(|| default_composer_runtime(s));
+    // The agent the chip names: with nothing picked, a conversation goes on with its last turn's, not its teammate's.
+    let (runtime, ..) = thread_view::route_on_the_chip(s, &target);
+    let runtime = runtime.as_str();
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
     let fresh_model = target.fresh_account_default(runtime);
     // A queued message has the choices it was queued with, not what the chip says now.

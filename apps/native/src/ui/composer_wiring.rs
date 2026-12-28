@@ -1111,10 +1111,12 @@ pub(super) fn cycle_mode(s: &mut State) {
     let target = composer_target(s);
     let Some(teammate) = target.as_ref().map(|target| target.teammate).or_else(|| s.teammates.get(s.selected))
         else { return };
-    let runtime = composer_pick_for(s, &teammate.id)
-        .and_then(|pick| pick.runtime.as_deref())
-        .or(teammate.runtime.as_deref())
-        .unwrap_or_else(|| default_composer_runtime(s));
+    let runtime = match target.as_ref() {
+        // The agent the chip names, whose modes the menu lists.
+        Some(target) => crate::thread_view::route_on_the_chip(s, target).0,
+        None => teammate.runtime.clone().unwrap_or_else(|| default_composer_runtime(s).to_owned()),
+    };
+    let runtime = runtime.as_str();
     let current = target.as_ref().map(|target| target.mode(s, runtime))
         .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
     // Composer.tsx:1558–1559 uses the same policy ceiling for keyboard cycling.

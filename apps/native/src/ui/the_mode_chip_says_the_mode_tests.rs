@@ -87,6 +87,25 @@ fn a_teammate_whose_mode_is_set_reads_its_own_mode() {
     assert_eq!(mode_chip(open_on(teammate("tm_1", "approve-each"), &[None])).0, "Approve");
 }
 
+/// A Claude teammate's conversation whose last turn ran on Cursor goes on with Cursor, which cannot stop and ask: the
+/// chip, and the turn itself, take Cursor's modes. A Claude model picked for the next message brings Claude's back.
+#[test]
+fn the_mode_is_one_the_conversations_own_agent_runs() {
+    let on_cursor = || {
+        let mut s = open_on(teammate("tm_1", "approve-each"), &[None]);
+        let snapshot = &mut s.ledger.as_mut().unwrap().snapshot;
+        snapshot.turn_metas[0].runtime = "cursor".into();
+        snapshot.tip = "mission_0".into();
+        s
+    };
+    let s = on_cursor();
+    assert_eq!(crate::thread_view::route_on_the_chip(&s, &composer_target(&s).unwrap()).0, "cursor");
+    assert_ne!(mode_chip(s).0, "Approve");
+    let mut s = on_cursor();
+    s.picks.insert("tm_1".into(), TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
+    assert_eq!(mode_chip(s).0, "Approve");
+}
+
 // (c) App.tsx `useState<MissionMode>('accept-edits')`: a new conversation with no teammate that nothing has given a
 // mode reads `Edit` (status.ts `modeChipLabel('accept-edits')`), not Ask.
 #[test]

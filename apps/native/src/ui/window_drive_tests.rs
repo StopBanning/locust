@@ -3286,6 +3286,38 @@ fn a_dropped_free_model_is_said_before_the_send() {
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+/// The dropped model is this conversation's, not the teammate's: the press changes the next message, never the teammate.
+#[test]
+fn a_conversations_dropped_model_is_not_saved_on_a_teammate_of_another_agent() {
+    let saved = Teammate {
+        id: "tm_pip".into(), name: "Pip".into(), role: "Docs".into(), runtime: Some("claude".into()), model: Some("opus".into()),
+        account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
+    };
+    let header = Teammate { runtime: Some("opencode".into()), model: Some("opencode/longcat-2.5-preview-free".into()), ..saved.clone() };
+    let mut s = State::default();
+    s.browser.initialized = true;
+    s.teammates = vec![saved];
+    s.selected = 0;
+    s.models.insert("tm_pip".into(), vec![engine::Models {
+        teammate: None, runtime: "opencode".into(), model: None, effort: None,
+        models: vec![engine::Model { id: "opencode/deepseek-v4.1-flash-free".into(), name: "DeepSeek V4.1 Flash Free".into(), efforts: vec![] }],
+    }]);
+    s.ledger = Some(LedgerPane {
+        cold_tip: None, header,
+        conversation: Conversation { conversation_id: Some("mission_pip".into()), turns: Vec::new() },
+        items: vec![ledger::Item::User("Hello".into())], dir: Default::default(), worker: None, snapshot: Default::default(),
+        due: f64::INFINITY, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    let offer = text_in(&rt, "model-dropped-offer").join(" ");
+    assert!(offer.contains("Switch to Deepseek V4.1 Flash Free"), "{offer}");
+    click(&mut rt, "model-dropped-switch");
+    assert_eq!(rt.state.picks.get("tm_pip").and_then(|pick| pick.runtime.as_deref()), Some("opencode"));
+    assert_eq!(rt.state.teammates[0].model.as_deref(), Some("opus"), "the teammate is as it was");
+}
+
 /// a-new-teammate-interviews-you.test.tsx, "draws no card outside an interview, nor while the turn is still going":
 /// an instructions block in an ordinary conversation is only words, and an interview's card waits for its turn to end.
 #[test]

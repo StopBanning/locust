@@ -1101,9 +1101,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 &std::collections::HashSet::new(),
             )
         {
-            let on_teammate = id != LEDGER_TARGET
-                && teammate.runtime.as_deref() == Some(effective_runtime)
-                && teammate.model.as_deref() == Some(dropped_id);
+            // The saved teammate, not this conversation's header, which names its last run's model: the switch writes
+            // the teammate's own route.
+            let on_teammate = id != LEDGER_TARGET && s.teammates.iter().find(|mate| mate.id == id).is_some_and(|mate|
+                mate.runtime.as_deref() == Some(effective_runtime) && mate.model.as_deref() == Some(dropped_id));
             let next_display = locust_core::connectors_off::opencode_model_display_name(&next_id);
             let banner_text = s
                 .dropped_problem
@@ -1219,10 +1220,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
         // `.lc-composer__box` and its footer row).
-        let mode_runtime = target.pick(s)
-            .and_then(|pick| pick.runtime.as_deref())
-            .or(teammate.runtime.as_deref())
-            .unwrap_or_else(|| default_composer_runtime(s));
+        let mode_runtime = runtime;
         let mode_now = target.mode(s, mode_runtime);
         // Your own agent's chip says the mode it was set to from its own (Composer.tsx:2624 says the mode in force).
         let own_mode = own_mode_chosen(mode_runtime);
@@ -1379,7 +1377,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if !s.attached.is_empty() || !s.diff_notes.waiting.is_empty() { composer_stack = apart(|| {
             let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
                 .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
-                .label(format!("{} attached", composer::attachment_label(s.attached.len())))
+                .label(if s.attached.is_empty() { "Notes on changes attached".to_owned() }
+                    else { format!("{} attached", composer::attachment_label(s.attached.len())) })
                 .children(crate::diff_notes_ui::tile(s, p));
             for (at, path) in s.attached.iter().enumerate() {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
@@ -1791,8 +1790,13 @@ pub(super) fn model_picker_for(
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
+    // With nothing picked, the box is on its conversation's last agent, which is not always the teammate's own.
+    let on_the_chip = (purpose == PickerFor::Turn).then(|| composer_target(s)).flatten()
+        .filter(|target| target.teammate.id == id)
+        .map(|target| composer_route(s, &target).runtime);
     let active_runtime = handoff_source.map(|source| source.runtime.as_str())
         .or_else(|| picked.and_then(|p| p.runtime.as_deref()))
+        .or(on_the_chip)
         .or(teammate.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
     let active_account: Option<&str> = if let Some(source) = handoff_source {
@@ -1851,7 +1855,7 @@ pub(super) fn model_picker_for(
         let detail = if s.limited_runtimes.contains_key(&agent.runtime) { "AT LIMIT".to_owned() } else { s.resolved_model_names.get(&key).cloned().unwrap_or_default() };
         let active = active_runtime == agent.runtime && active_account.is_none() && (picked.is_some() || comparing.is_some()) && model == m.id;
         let (target, choice, levels) = (id.to_owned(),m.id.clone(),m.efforts.clone());
-        let runtime = (teammate.runtime.as_deref()!=Some(agent.runtime.as_str())).then(||agent.runtime.clone());
+        let runtime = Some(agent.runtime.clone());
         let keep = effort.map(str::to_owned);
         let runtime_default = agent.effort.clone();
         let drawn_source = handoff_source.cloned();
@@ -2036,8 +2040,8 @@ pub(super) fn model_picker_for(
             let (key, choice, levels) = (id.to_owned(), m.id.clone(), m.efforts.clone());
             let keep = effort.map(str::to_owned);
             let runtime_default = agent.effort.clone();
-            // A model of another agent than the teammate's own moves this reply there.
-            let runtime = (teammate.runtime.as_deref() != Some(agent.runtime.as_str())).then(|| agent.runtime.clone());
+            // Always named, the teammate's own agent too: unnamed, the reply goes on with the conversation's last one.
+            let runtime = Some(agent.runtime.clone());
             let account_pick = Some(acc.map(|a| a.id.clone()));
             let (row_label, row_key) = match acc {
                 Some(a) => (format!("{} · {}", label_of(m), a.name), format!("model-{}-{}:{}", agent.runtime, m.id, a.id)),
@@ -2139,7 +2143,7 @@ pub(super) fn model_picker_for(
     let mut foot = col().w_full().gap(l.t.px("space-4"));
     if !levels.is_empty() && purpose == PickerFor::Turn {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
-        let pick_runtime = picked.and_then(|p| p.runtime.clone());
+        let pick_runtime = Some(active_runtime.to_owned());
         let pick_account = picked.and_then(|p| p.account.clone());
         let drawn_source = handoff_source.cloned();
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
@@ -2152,7 +2156,7 @@ pub(super) fn model_picker_for(
                 apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team, None);
             }
         });
-        let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
+        let shown_runtime = active_runtime;
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         // The fixed standalone slider leaves nearly half the 420-point picker unused.
         // The footer has one point of card border and its own horizontal padding on each side.
@@ -2492,8 +2496,11 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
     menu
 }
 
-/// The agent the mode menu reads its modes for: the one picked for this turn, else the teammate's.
+/// The agent the mode menu reads its modes for: the one the chip names, which the message goes to.
 fn mode_menu_runtime(s: &State, teammate: &Teammate) -> String {
+    if let Some(target) = composer_target(s).filter(|target| target.teammate.id == teammate.id) {
+        return composer_route(s, &target).runtime.to_owned();
+    }
     composer_pick_for(s, &teammate.id)
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())
