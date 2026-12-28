@@ -1,5 +1,5 @@
 #![cfg(feature = "markdown")]
-//! While a reply arrives, its finished blocks are kept as built instead of being built again with every few words. That
+//! A reply's finished blocks are kept as built instead of being built again with every few words that arrive. That
 //! must never show: at every step the picture is the one a reply that keeps nothing draws, and a block the app has a say
 //! in (a link, a file name, a tick box, a code card) still asks it each time.
 use std::rc::Rc;
@@ -17,6 +17,7 @@ See [the pull request](https://example.com/pull/7) and `src/main.rs` for more.\n
 #[derive(Clone, Default)]
 struct Reply {
     src: String,
+    done: bool,
     merged: bool,
     light: bool,
     /// The spacing Locust's replies use, where the last block has no bottom margin.
@@ -33,7 +34,7 @@ fn view(s: &Reply, _: &mut Cx<Reply>) -> El {
     col().w_full().child(
         Markdown::new(s.src.clone())
             .prose_lines()
-            .streaming(true)
+            .streaming(!s.done)
             .streaming_tail_rule(Some((7.0, 2.0, 1.5, Color { r: 0.6, g: 0.9, b: 0.2, a: 1.0 })))
             .selectable(true)
             .on_inline_code_secondary(|words| words.contains('/').then(|| words.to_owned()), |_: &mut Reply, _, _, _| {})
@@ -64,6 +65,11 @@ fn arrive(keep: bool, flow: bool) -> (Vec<String>, usize) {
         look(&mut rt);
     }
     rt.update(|s, _| s.merged = true);
+    look(&mut rt);
+    rt.update(|s, _| s.done = true);
+    look(&mut rt);
+    look(&mut rt);
+    rt.update(|s, _| s.merged = false);
     look(&mut rt);
     rt.update(|s, _| s.light = true);
     look(&mut rt);
@@ -97,6 +103,20 @@ fn a_finished_block_is_built_once_however_long_the_reply_goes_on() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(take_finished_blocks_built(), 0, "forty more words built a finished block again");
+}
+
+#[test]
+fn a_finished_reply_builds_nothing_again_while_the_window_changes_around_it() {
+    keep_finished_blocks(true);
+    let mut rt = Runtime::new(Reply { src: "One paragraph.\n\n- a list\n- of two\n\nThe last one.".into(), done: true, ..Reply::default() }, view, (420.0, 800.0), Env::new(true, 1.0));
+    take_finished_blocks_built();
+    rt.frame(0.0);
+    assert_eq!(take_finished_blocks_built(), 3, "the last block of a finished reply is kept as well");
+    for k in 0..10 {
+        rt.update(move |s, _| s.merged = k % 2 == 0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(take_finished_blocks_built(), 0);
 }
 
 #[test]

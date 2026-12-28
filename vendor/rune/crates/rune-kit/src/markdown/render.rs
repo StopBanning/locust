@@ -64,7 +64,7 @@ thread_local! {
     static FINISHED_BUILT: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Whether an arriving reply keeps its finished blocks, on this thread. For tests, which compare the two.
+/// Whether a reply keeps its finished blocks, on this thread. For tests, which compare the two.
 #[doc(hidden)]
 pub fn keep_finished_blocks(on: bool) { KEEP_FINISHED.with(|keep| keep.set(on)); }
 
@@ -411,8 +411,8 @@ impl Renderer {
         if let Some(f) = flow { c = c.gap(f.gap); }
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
-        // While a reply arrives its finished blocks are drawn again with every few words (`keep`).
-        let look = (top_level && self.keeps()).then(|| rune::memo::digest(&(&self.s, self.selectable, self.reveal.to_bits())));
+        // While a reply arrives, its finished blocks and every reply above it are drawn again with every few words.
+        let look = (top_level && self.keeps()).then(|| rune::memo::digest(&(&self.s, self.selectable, self.streaming, self.reveal.to_bits())));
         if top_level && blocks.is_empty() && let Some((w,gap,h,ink))=self.tail_rule {
             let above = self.s.body.line_px() - rune::text::line_descent(self.s.body) - h;
             return c.child(row().w_full().h(self.s.body.line_px())
@@ -466,7 +466,7 @@ impl Renderer {
                 let shown = shown.key(key.clone()).mt(top);
                 if flow.is_some() { shown.mb(mb) } else { shown }
             };
-            if let Some(look) = look.filter(|_| i + 1 < blocks.len()) && let Some(items) = self.own_words(b) {
+            if let Some(look) = look.filter(|_| !self.streaming || i + 1 < blocks.len()) && let Some(items) = self.own_words(b) {
                 let seat = (&key, top.to_bits(), flow.map(|_| mb.to_bits()));
                 let words = rune::memo::digest(&(look, seat, Words(b)));
                 c = c.child(rune::memo::cached(words, || {
@@ -501,10 +501,10 @@ impl Renderer {
         c
     }
 
-    /// Whether finished blocks are kept between the renders of an arriving reply. A highlight (find in page) is drawn into
-    /// the text it is in, so nothing is kept while there is one.
+    /// Whether finished blocks are kept between renders. A highlight (find in page) is drawn into the text it is in, so
+    /// nothing is kept while there is one.
     fn keeps(&self) -> bool {
-        self.streaming && self.highlights.is_empty() && KEEP_FINISHED.with(Cell::get)
+        self.highlights.is_empty() && KEEP_FINISHED.with(Cell::get)
     }
 
     /// The list items in `b` when its look comes from its words and the style alone: no link, no code the app has a menu
