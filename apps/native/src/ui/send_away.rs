@@ -462,7 +462,6 @@ pub(super) fn poll(s: &mut State) -> bool {
                 thread_view::forget_run_folders();
                 let unconfirmed = unconfirmed(&error);
                 let named_project=send.start.named_project.take();
-                let was_named_project=named_project.is_some();
                 if let Some(moved)=named_project {
                     crate::named_project_send::land_move(s,&moved,Some(&error));
                     if unconfirmed {crate::named_project_send::hold_unknown(s,moved,&send.origin);}
@@ -483,7 +482,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
                 } else if !held && !send.from_card {
-                    return_draft_with_merge(s, &send.origin, &error, send.start.cloud.is_some()||was_named_project);
+                    return_draft(s, &send.origin, &error);
                 } else {
                     s.send_refusals.insert(key.clone(), error.clone());
                 }
@@ -715,23 +714,16 @@ pub(super) const RETURNED_ELSEWHERE: &str =
 
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
-    let merge = s.send_start.cloud.is_some()||s.send_start.named_project.is_some();
-    return_draft_with_merge(s, origin, why, merge);
-}
-
-fn return_draft_with_merge(s: &mut State, origin: &Origin, why: &str, merge: bool) {
     // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
     let later_start = on_a_starting_row(s, &origin.draft_key);
     if !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
-        // The live box gets the same attachment list that was cleared on Send.
+        // The files cleared on Send, before the ones attached since. Electron drops those (Composer.tsx:1324).
         if let Some(files) = &origin.files {
-            if merge {
-                let mut original = files.clone();
-                composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
-                s.attached = original;
-            } else { s.attached.clone_from(files); }
+            let mut original = files.clone();
+            composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
+            s.attached = original;
         }
         s.draft_return_note = Some(why.to_owned());
     } else {

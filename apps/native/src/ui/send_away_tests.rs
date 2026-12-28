@@ -334,7 +334,7 @@ fn job142_refused_dispatch_returns_to_its_visible_existing_or_new_box() {
         rt.state.attached = vec!["newer.md".into()];
         finish_refusal(&mut rt, receipt);
         assert_eq!(rt.state.draft.text, format!("{WORDS}\n\nand another thought"));
-        assert_eq!(rt.state.attached, ["notes.md"], "the live box restores the attachment list that was cleared");
+        assert_eq!(rt.state.attached, ["notes.md", "newer.md"], "the sent file comes back beside the one attached since");
         assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
     }
 }
@@ -416,11 +416,12 @@ fn job142_refusal_prepends_original_words_to_a_newer_offscreen_draft() {
         let mut rt = refusal_fixture();
         let receipt = schedule_refusal(&mut rt, original, REFUSED_FILES);
         rt.state.draft.replace_text(newer);
+        rt.state.attached = vec!["newer.md".into()];
         move_box(&mut rt, pages::Page::Home);
         finish_refusal(&mut rt, receipt);
         move_box(&mut rt, pages::Page::Conversation);
         assert_eq!(rt.state.draft.text, expected);
-        assert_eq!(rt.state.attached, ["notes.md"]);
+        assert_eq!(rt.state.attached, ["newer.md", "notes.md"]);
     }
 }
 
