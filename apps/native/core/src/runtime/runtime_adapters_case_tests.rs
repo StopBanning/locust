@@ -1116,7 +1116,16 @@ fn caps_captured_output_and_never_uses_a_shell() {
     assert_eq!(n, 8 * 1024 * 1024 + 1);
 
     // Direct exec without a shell: metacharacters in argv stay literal.
+    #[cfg(not(windows))]
     let mut cmd = Command::new("/bin/echo");
+    #[cfg(windows)]
+    let mut cmd = {
+        // An executable, not PowerShell/cmd or a script shim: argv is
+        // observed by the actual invoked program.
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", "import sys; print(sys.argv[1])"]);
+        cmd
+    };
     cmd.arg("$(echo nope)");
     let mut child = process::spawn(&mut cmd, std::process::Stdio::null(), std::process::Stdio::piped()).unwrap();
     let mut out = String::new();
