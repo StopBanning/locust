@@ -207,10 +207,15 @@ pub fn own_file(address: &str, answer: Response) -> Option<(String, Vec<u8>)> {
 /// itself, so what it downloads waits in `waiting` until it is whole.
 pub fn keep_download(waiting: &Path, chosen: &Path) -> std::io::Result<()> {
     if std::fs::rename(waiting, chosen).is_ok() { return Ok(()); }
-    // Another disk: copied, then the waiting one removed, whatever became of the copy.
-    let copied = std::fs::copy(waiting, chosen).map(|_| ());
+    // Another disk: copied whole beside the chosen file, then put over it. A copy that fails (the drive is full, or gone)
+    // leaves the file they had, and the download still waiting.
+    let beside = chosen.with_file_name(format!(".locust-download-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    if let Err(e) = std::fs::copy(waiting, &beside).and_then(|_| std::fs::rename(&beside, chosen)) {
+        let _ = std::fs::remove_file(&beside);
+        return Err(e);
+    }
     let _ = std::fs::remove_file(waiting);
-    copied
+    Ok(())
 }
 
 #[cfg(test)]

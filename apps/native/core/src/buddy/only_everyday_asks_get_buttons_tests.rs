@@ -157,3 +157,16 @@ fn a_drive_path_outside_the_ask_folder_gets_only_open() {
         assert!(!approvable(&run(command)), "{command}");
     }
 }
+
+#[test]
+fn a_place_inside_an_option_or_spelled_in_capitals_gets_only_open() {
+    for command in [
+        "git diff --output=/Users/you/notes.md", "git diff --output=.git/hooks/pre-commit", "git diff --output=notes.md",
+        "cargo test --manifest-path=../other/Cargo.toml", "ls -I/etc", "touch .Git/hooks/pre-commit", "cat .ENV",
+    ] {
+        assert!(!approvable(&run(command)), "{command:?} is risky");
+    }
+    assert!(!approvable(&change("Write", &format!("{HERE}/.Claude/settings.json"))));
+    assert!(!approvable(&change("Write", &format!("{HERE}/{}/main.rs", "deep/".repeat(SHOWN_MAX / 5)))), "a path too long to show");
+    assert!(approvable(&run("cargo test --package=core")));
+}

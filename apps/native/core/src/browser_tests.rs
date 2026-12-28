@@ -902,3 +902,84 @@ fn webview_late_load_and_history_cannot_use_a_replacement_mount_or_revoke_it() {
     assert!(!h.preview_response_allowed(tab, None, &second), "an ordinary view has no local grant");
     assert!(!h.observed_page_url(tab, None, &second), "an ordinary view cannot show an expired local history entry");
 }
+
+/// The page script on a page made of plain objects: `page` makes `e`, the element the ref names, and says what happened.
+fn on_a_page(page: &str, args: serde_json::Value) -> (serde_json::Value, Vec<String>) {
+    let probe = dom(json!({"action": "probe", "ref": "@e1"}));
+    let script = format!(r#"
+        const did = [];
+        const make = (tagName, more = {{}}) => ({{ tagName, isConnected: true, type: '', attrs: {{}}, options: [], form: null, parent: null,
+            getAttribute(n) {{ return this.attrs[n] ?? null }}, hasAttribute(n) {{ return n in this.attrs }}, focus() {{}},
+            closest(list) {{ for (let at = this; at; at = at.parent) if (list.toUpperCase().split(',').includes(at.tagName)) return at; return null }},
+            dispatchEvent(ev) {{ did.push(ev.type + (ev.key ? ':' + ev.key : '')); return !(ev.cancelable && this.takes) }},
+            click() {{ did.push('click ' + tagName) }}, ...more }});
+        globalThis.Event = class {{ constructor(type, o) {{ Object.assign(this, o, {{ type }}) }} }};
+        globalThis.KeyboardEvent = globalThis.Event;
+        globalThis.document = {{ getElementById: () => null }};
+        const form = {{ action: 'https://a.example/', requestSubmit() {{ did.push('submit') }} }};
+        {page}
+        globalThis.__locustRefs = [e];
+        const meta = JSON.parse({probe});
+        const args = {args};
+        args.expected = meta;
+        let failed = null;
+        try {{ {act} }} catch (why) {{ failed = why.message }}
+        console.log(JSON.stringify({{ meta, did, failed, value: e.value ?? null }}));
+    "#, act = include_str!("browser_dom.js").replace("ARGUMENT", "args"));
+    let out = std::process::Command::new("node").arg("-e").arg(script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let did = said["did"].as_array().unwrap().iter().map(|one| one.as_str().unwrap().to_owned()).collect();
+    (said, did)
+}
+
+// A chat box that sends from its own key handler says so; submitting its form as well would send the message twice.
+#[test]
+fn enter_a_page_handles_itself_is_not_also_a_submit() {
+    let press = |key: &str| json!({"action": "press", "ref": "@e1", "key": key});
+    let (_, did) = on_a_page("const e = make('TEXTAREA', { form, takes: true });", press("Enter"));
+    assert_eq!(did, ["keydown:Enter", "keyup:Enter"]);
+    // One that leaves it to the browser is submitted once, whichever name the key was given.
+    for key in ["Enter", "Return", "enter"] {
+        let (_, did) = on_a_page("const e = make('INPUT', { form, type: 'text' });", press(key));
+        assert_eq!(did, ["keydown:Enter", "submit", "keyup:Enter"], "{key}");
+    }
+    let (_, did) = on_a_page("const e = make('BUTTON', { form, type: 'button' });", press("Enter"));
+    assert_eq!(did, ["keydown:Enter", "click BUTTON", "keyup:Enter"], "a plain button in a form never submits it");
+}
+
+// Enter on "Delete account" does what a click on it does, so it asks what a click asks.
+#[test]
+fn enter_on_a_button_asks_what_a_click_on_it_asks() {
+    let none = std::collections::HashSet::new();
+    let here = "https://a.example/settings";
+    let asks = |action: &str, element: serde_json::Value, key: &str| crate::browser::actions::gate(action, &element, key, here, &none).map(|(kind, title, _)| (kind, title));
+    let button = json!({"tag": "button", "role": "button", "name": "Delete account", "type": "button"});
+    assert_eq!(asks("press", button.clone(), "Enter"), asks("click", button.clone(), ""));
+    assert_eq!(asks("press", button.clone(), " return "), Some(("submit", "Submit \"Delete account\" on a.example?".to_owned())));
+    assert_eq!(asks("press", button, "Tab"), None);
+    let away = json!({"tag": "a", "role": "link", "name": "More", "href": "https://b.example/"});
+    assert_eq!(asks("press", away, "Enter").map(|(kind, _)| kind), Some("leave-origin"));
+}
+
+#[test]
+fn a_list_is_chosen_from_by_what_it_shows_and_never_blanked() {
+    let page = "const e = make('SELECT', { value: 'US', options: [{ value: 'US', text: 'United States' }, { value: 'CA', text: ' Canada ' }] });";
+    let choose = |value: &str| on_a_page(page, json!({"action": "select", "ref": "@e1", "value": value}));
+    for shown in ["CA", "Canada"] {
+        let (said, did) = choose(shown);
+        assert_eq!((said["value"].as_str(), did), (Some("CA"), vec!["input".to_owned(), "change".to_owned()]));
+    }
+    let (said, did) = choose("Kanada");
+    assert_eq!((said["value"].as_str(), did.len()), (Some("US"), 0));
+    assert_eq!(said["failed"], "That option is not in this list. Nothing was changed.");
+}
+
+// The picture inside a submit button is that button.
+#[test]
+fn what_is_inside_a_button_asks_as_the_button_does() {
+    let page = "const button = make('BUTTON', { form, type: 'submit', innerText: '' }); const e = make('SPAN', { attrs: { role: 'img', 'aria-label': 'Continue' }, parent: button });";
+    let (said, _) = on_a_page(page, json!({"action": "click", "ref": "@e1"}));
+    assert_eq!((&said["meta"]["tag"], &said["meta"]["submit"], &said["meta"]["name"]), (&json!("button"), &json!(true), &json!("Continue")));
+    assert!(crate::browser::actions::gate("click", &said["meta"], "", "https://a.example/", &Default::default()).is_some());
+}

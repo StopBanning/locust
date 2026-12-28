@@ -553,7 +553,7 @@ fn execute_in(
         if value.len() > 16000 {
             return Err("Browser input is too long. Nothing was changed.".into());
         }
-        if action == "click"
+        if crate::browser::actions::comes_to(action, &element, key) == "click"
             && let Some(href) = element["href"].as_str().filter(|s| !s.is_empty())
         {
             let target = url::Url::parse(&current)

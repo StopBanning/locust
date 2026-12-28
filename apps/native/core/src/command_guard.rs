@@ -152,7 +152,7 @@ const ENDS: &[EndEntry] = &[
         agent: false,
     },
     EndEntry {
-        names: &["locust"],
+        names: &["locust", "locust native", "locust-native"],
         what: "Locust",
         harm: Harm::Work,
         browser: false,
@@ -840,7 +840,7 @@ pub fn stopped_because_with(
                 continue;
             };
             if *pid == agent
-                || (table.above.contains(pid) && matches!(normal_name(&one.name).as_str(), "locust" | "electron"))
+                || (table.above.contains(pid) && matches!(normal_name(&one.name).as_str(), "locust" | "locust native" | "locust-native" | "electron"))
             {
                 let what = if *pid == agent { "the agent this run is" } else { "Locust itself" };
                 return Some(format!(

@@ -56,7 +56,7 @@ fn permission_ask(body: &Value) -> Ask {
     let input = |field: &str| body.get("tool_input").and_then(|input| text(input, field)).unwrap_or_default().to_owned();
     match tool {
         "Bash" => Ask { kind: AskKind::Run, what: input("command") },
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Ask { kind: AskKind::Change, what: input("file_path") },
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Ask { kind: AskKind::Change, what: Some(input("file_path")).filter(|file| !file.is_empty()).unwrap_or_else(|| input("notebook_path")) },
         other => Ask { kind: AskKind::Use, what: other.to_owned() },
     }
 }

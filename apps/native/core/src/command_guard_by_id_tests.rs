@@ -48,3 +48,23 @@ fn a_loop_ending_its_braced_variable_is_read() {
     let reason = stopped_because_with("for p in 100 50; do kill -9 ${p}; done", &ctx(), Some(&look)).unwrap_or_default();
     assert!(reason.contains("process 50 is Chrome, which no teammate started"), "{reason:?}");
 }
+
+// This app's own program is called `locust-native`: by name, by id, and in the copy OpenCode runs.
+#[test]
+fn locust_is_known_by_this_apps_own_name() {
+    let native = || look().map(|mut seen| {
+        seen.table.insert(900, row(1, "locust-native", "", 100));
+        seen.table.insert(77, row(1, "Locust Native", "", 10));
+        seen
+    });
+    for (command, said) in [
+        ("kill 900", "Locust itself"), ("kill 77", "process 77 is Locust, which no teammate started"),
+        ("pkill locust-native", "Locust"), ("killall 'Locust Native'", "Locust"),
+    ] {
+        let reason = stopped_because_with(command, &ctx(), Some(&native)).unwrap_or_default();
+        assert!(reason.contains(said), "{command:?}: {reason:?}");
+    }
+    assert_eq!(stopped_because_with("pkill locust-scratch", &ctx(), Some(&native)), None);
+    let script = include_str!("runtime/resources/locust-command-guard.mjs");
+    assert!(script.contains("names: ['locust', 'locust native', 'locust-native']"));
+}

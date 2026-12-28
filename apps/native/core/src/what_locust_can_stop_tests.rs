@@ -70,9 +70,12 @@ fn claude_code_asks_in_every_mode_but_auto_and_has_a_shell_only_in_edit() {
     assert!(tools(Mode::AcceptEdits).contains(&"Bash".into()));
     let each = args(Mode::ApproveEach);
     assert_eq!(each[each.iter().position(|x| x == "--permission-mode").unwrap() + 1], "default");
-    // No account connectors are loaded, which is why the row says none is called.
+    // The account's connectors are loaded for a teammate that was given one, and the row says what asks then.
     assert!(args(Mode::AcceptEdits).contains(&"--strict-mcp-config".into()));
-    assert!(the("claude").without.contains("connectors are not loaded here"));
+    let given = crate::native::claude_args_for_turn(crate::runtime::claude::PrintOptions { mode: Mode::AcceptEdits, connectors: &["claude.ai Notion"], ..Default::default() }, false).unwrap();
+    assert!(!given.contains(&"--strict-mcp-config".into()));
+    assert!(the("claude").without.contains("connectors are loaded only for a teammate you gave one"));
+    assert!(the("claude").asks.contains("In Ask and Plan, every connector call."));
     // The command guard rides in every mode, Auto included.
     assert!(args(Mode::Auto).contains(&"--settings".into()));
     assert_eq!(the("claude").reach, StopReach::EachAction);
