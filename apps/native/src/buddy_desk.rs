@@ -26,6 +26,7 @@ const MINI_ROOM: f32 = 18.0;
 /// The most small buddies drawn; more are a number.
 pub(crate) const MINIS: usize = 5;
 const MORE_W: f32 = 24.0;
+const MORE_H: f32 = 16.0;
 const BESIDE: f32 = 6.0;
 /// How long the desk and each small buddy take to come and to go.
 pub(crate) const COMES_MS: u64 = 220;
@@ -278,7 +279,7 @@ pub(crate) fn draw(s: &State, desk: &Desk, pet_on_right: bool, light_theme: bool
     }
     if desk.helpers > MINIS && !desk.minis.is_empty() {
         let more = text(format!("+{}", desk.helpers - MINIS)).font(type_::BUDDY_ASCII).color(Color::WHITE);
-        let pill = row().size(MORE_W, 16.0).center().radius(shape::disc_radius(16.0)).fill(Color::BLACK.alpha(0.6)).child(more);
+        let pill = row().size(MORE_W, MORE_H).center().radius(shape::disc_radius(MORE_H)).fill(Color::BLACK.alpha(0.6)).child(more);
         all = all.child(pill.absolute(place(w - MORE_W, MORE_W), h - 20.0));
     }
     all
