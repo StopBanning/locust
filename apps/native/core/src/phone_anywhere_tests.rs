@@ -3975,3 +3975,58 @@ fn never_sends_a_note_twice_when_the_relay_hands_it_back_after_a_restart_and_wri
     again.dispose();
     assert_eq!(deliver.1.lock().unwrap().len(), 1, "sent again after a restart");
 }
+
+#[test]
+// case: a removed phone stays removed after a restart
+fn a_removed_phone_is_gone_from_the_file_at_once_and_does_not_come_back_after_a_restart() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-remove-kept");
+    let pc = make_pc(&relay, dir.path().clone(), FakeCalls::new(), None, None, None, None);
+    let on = pc.set_enabled(true);
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    assert!(std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap().contains(&phone.device));
+
+    pc.remove(&phone.device);
+    let saved = std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap();
+    assert!(!saved.contains(&phone.device), "the removed phone and its keys are still on disk");
+    pc.dispose();
+
+    let again = make_pc(&relay, dir.path().clone(), FakeCalls::new(), None, None, None, None);
+    assert!(again.load().devices.is_empty());
+    again.dispose();
+}
+
+#[cfg(unix)]
+#[test]
+// case: keeps the phone link's file readable by this user alone
+fn keeps_the_phone_links_file_readable_by_this_user_alone_with_no_other_protection() {
+    use std::os::unix::fs::PermissionsExt;
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-phone-mode");
+    // The window gives no protect_file of its own, so the file's own mode is all there is.
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()),
+        refusal: None,
+        changed: None,
+        connect: relay.connector(),
+        now: None,
+        protect_file: None,
+        retry_ms: Some(Arc::new(|_| 20)),
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    pc.set_enabled(true);
+    let file = dir.path().join(PHONE_ANYWHERE_FILE);
+    assert!(file.exists());
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    pc.dispose();
+}
