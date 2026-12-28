@@ -150,8 +150,9 @@ fn delete_still_works_when_the_account_changed_under_the_question() {
 fn delete_this_account_removes_just_the_account_it_named() {
     // AgentAccountsSettings.tsx:85–93: the positive Delete press belongs to this account.
     let (mut fresh, store, _, _) = fixture();
-    let only = store.add("codex", "Personal").unwrap();
+    // The one asked about is not the first in the list, so taking the first away instead is seen.
     let kept = store.add("codex", "Keep me").unwrap();
+    let only = store.add("codex", "Personal").unwrap();
     fresh.update(|s, _| reload(s));
     fresh.frame(0.02);
     press(&mut fresh, &format!("account-remove-{}", &only.id[8..16]));
