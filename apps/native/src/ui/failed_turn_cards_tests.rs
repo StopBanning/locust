@@ -129,6 +129,22 @@ fn carrying_on_is_a_button_inside_the_card_not_a_second_card_beside_it() {
     assert!(w.iter().any(|x| x.starts_with("What it did is kept")), "what carrying on keeps is still said: {w:?}");
 }
 
+/// Claude's plan ran out, Codex carried the work on and then failed for a reason of its own: each says what is its own.
+#[test]
+fn after_a_carry_on_each_agents_stop_is_its_own() {
+    let claude = meta();
+    let codex = ledger::Metadata { mission_id: "mission_carried".into(), runtime: "codex".into(), ..Default::default() };
+    let mut items = limited_items();
+    items.truncate(3);
+    items.push(Item::Handoff { from: Box::new(claude), to: Box::new(codex.clone()) });
+    items.push(Item::Note { level: "error".into(), text: "Codex could not start: spawn ENOENT".into() });
+    let said = words(&drawn(items, |snapshot| { snapshot.turn_metas = vec![codex]; snapshot.tip = "mission_carried".into(); }));
+    assert!(said.iter().any(|line| line.starts_with("Claude Code reached its 5-hour limit")), "{said:?}");
+    assert!(!said.iter().any(|line| line.starts_with("Codex reached")), "{said:?}");
+    assert!(said.iter().any(|line| line.contains("Codex could not start")), "its own failure is not folded away: {said:?}");
+    assert!(!said.iter().any(|line| line == SAID), "Claude's limit is still said once");
+}
+
 #[test]
 fn a_limit_turn_that_is_still_going_offers_no_carry_on() {
     let d = window(limited_items(), |snapshot, s| {

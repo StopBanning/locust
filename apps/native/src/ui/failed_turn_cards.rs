@@ -7,10 +7,16 @@ use super::*;
 use locust_core::ledger::Item;
 use locust_core::inspector::{checkpoint_label, ledger_verification_label, short_mission_id};
 
-/// The turn an item belongs to: from the person's words before it to the next person's words.
+/// What a turn begins with: the person's words, a failed check sent back, or, where another agent carried the work on
+/// with no words of its own, the row that says so.
+fn starts_a_turn(item: &Item) -> bool {
+    matches!(item, Item::User(_) | Item::CheckFix { .. } | Item::Handoff { .. })
+}
+
+/// The turn an item belongs to: from what began it to what begins the next.
 fn turn_of(items: &[Item], index: usize) -> std::ops::Range<usize> {
-    let from = items[..index].iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
-    let to = items[index..].iter().position(|i| matches!(i, Item::User(_))).map_or(items.len(), |n| index + n);
+    let from = items[..index].iter().rposition(starts_a_turn).map_or(0, |at| at + 1);
+    let to = items[index..].iter().position(starts_a_turn).map_or(items.len(), |n| index + n);
     from..to
 }
 
@@ -35,7 +41,16 @@ pub(super) fn said_by_the_limit_card(s: &State, items: &[Item], index: usize) ->
 }
 
 /// The agent the turn this item is in ran on, as Locust names it in a sentence.
-fn runtime_of<'a>(s: &'a State, items: &[Item], index: usize) -> Option<&'a str> {
+fn runtime_of<'a>(s: &'a State, items: &'a [Item], index: usize) -> Option<&'a str> {
+    // A carried-on turn stands in the list of turns in place of the one it carried on, so only the row between them
+    // still names both agents.
+    let span = turn_of(items, index);
+    let named = match (items.get(span.end), span.start.checked_sub(1).and_then(|at| items.get(at))) {
+        (Some(Item::Handoff { from, .. }), _) => Some(from.runtime.as_str()),
+        (_, Some(Item::Handoff { to, .. })) => Some(to.runtime.as_str()),
+        _ => None,
+    };
+    if let Some(named) = named.filter(|runtime| !runtime.is_empty()) { return Some(named); }
     let metas = s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.as_slice()).unwrap_or(&[]);
     let person_turns = items[..index].iter().filter(|i| matches!(i, Item::User(_))).count();
     let meta = person_turns
@@ -566,7 +581,7 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     let routine = r.routine;
     let cancelled = r.tone == "muted";
     let card = receipt_card(s, p, r)?;
-    let newest = items.iter().rposition(|i| matches!(i, Item::User(_))).map_or(0, |at| at + 1);
+    let newest = items.iter().rposition(starts_a_turn).map_or(0, |at| at + 1);
     let limit = !cancelled && (newest..items.len()).any(|at| is_the_limit(&items[at]) && !recorded_limit(s, items, at));
     if !routine && !limit {
         return Some(card);
