@@ -42,12 +42,25 @@ pub(super) fn road() -> u8 {
     }
 }
 
-/// What the pass writes down for one element: `drawn`, `drawn_scale` and what its children inherit.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// What the pass writes down for one element: `drawn`, `drawn_scale`, and where what its children inherit differs from
+/// what every plain child of the same parent hands down ([`Under`]). `Inh` is some 400 bytes, so it is copied once, into
+/// its place.
+#[derive(Clone, Copy)]
 pub(super) struct Unseen {
-    pub(super) drawn: [f32; 4],
-    pub(super) scale: f32,
-    pub(super) inh: Inh,
+    drawn: [f32; 4],
+    scale: f32,
+    dy: f32,
+    mark: u32,
+    no_pixel_snap: bool,
+}
+
+impl Unseen {
+    fn put(&self, inh: &mut Inh) {
+        inh.dy += self.dy;
+        inh.snap.rigid[1] += self.dy;
+        if self.mark != 0 { inh.mark = self.mark; }
+        inh.snap.off |= self.no_pixel_snap;
+    }
 }
 
 /// A parent whose plain children can take the short road, with what each of them inherits before its own shift.
@@ -125,34 +138,46 @@ impl<S: 'static> Runtime<S> {
             *under = Some(Under { parent, child: inherited(&self.inh_scratch[parent]) });
         }
         let up = &self.inh_scratch[parent];
-        let mut inh = under.as_ref()?.child?;
-        let s = self.env.scale;
-        inh.dy += self.row_dy[i];
-        inh.snap.rigid[1] += self.row_dy[i];
-        let p = self.scene.presented(n.id)?;
+        let inh = under.as_ref()?.child.as_ref()?;
+        let (s, dy) = (self.env.scale, inh.dy + self.row_dy[i]);
+        let p = self.scene.presented_ref(n.id)?;
         if p.opacity != 1.0 || p.blur != 0.0 || p.transform.scale.x != 1.0 || p.transform.rotate != 0.0 || !p.mask.is_none() { return None; }
         let mut raw = p.rect.edges();
         raw[0] += inh.dx;
         raw[2] += inh.dx;
-        raw[1] += inh.dy;
-        raw[3] += inh.dy;
+        raw[1] += dy;
+        raw[3] += dy;
         let r = edges_under(raw, (inh.scale, inh.anchor, inh.anchor_to), [n.local.w, n.local.h], s).map(|v| grid(v, s) * s);
         if near(r, up.paint_clip, vp, inh.blur * s * 3.0 + 2.0) { return None; }
         // A track with no picture yet, or a scale of its own still settling.
         if self.loops.contains_key(&n.id) || self.static_scales.contains_key(&n.id) { return None; }
         let store = self.scene.store();
         if store.running() && (store.is_animating(n.id, prop::SCALE) || store.is_animating(n.id, prop::PRESENCE)) { return None; }
-        if n.vis.mark != 0 { inh.mark = n.vis.mark; }
-        inh.snap.off |= n.vis.no_pixel_snap;
         let shown = [r[0], r[1], r[2].max(r[0]), r[3].max(r[1])];
-        Some(Unseen { drawn: [shown[0] / s, shown[1] / s, (shown[2] - shown[0]) / s, (shown[3] - shown[1]) / s], scale: inh.scale, inh })
+        Some(Unseen {
+            drawn: [shown[0] / s, shown[1] / s, (shown[2] - shown[0]) / s, (shown[3] - shown[1]) / s],
+            scale: inh.scale,
+            dy: self.row_dy[i],
+            mark: n.vis.mark,
+            no_pixel_snap: n.vis.no_pixel_snap,
+        })
+    }
+
+    /// Writes the short road's answer for element `i`, a child of `under`.
+    pub(super) fn write_unseen(&mut self, i: usize, short: &Unseen, under: &Option<Under>) {
+        let Some(child) = under.as_ref().and_then(|u| u.child.as_ref()) else { return };
+        (self.drawn[i], self.drawn_scale[i]) = (short.drawn, short.scale);
+        self.inh_scratch[i] = *child;
+        short.put(&mut self.inh_scratch[i]);
     }
 
     /// Holds the short road's answer for element `i` against what the long one wrote.
-    pub(super) fn check_unseen(&self, i: usize, short: &Unseen) {
-        let long = Unseen { drawn: self.drawn[i], scale: self.drawn_scale[i], inh: self.inh_scratch[i] };
+    pub(super) fn check_unseen(&mut self, i: usize, short: &Unseen, under: &Option<Under>) {
         assert!(!self.seen[i], "the short road took {}, which can be seen", self.nodes[i].path);
-        assert!(*short == long, "the two roads differ for {}:\n short {short:?}\n long {long:?}", self.nodes[i].path);
+        let long = (self.drawn[i], self.drawn_scale[i], self.inh_scratch[i]);
+        self.write_unseen(i, short, under);
+        let short = (self.drawn[i], self.drawn_scale[i], self.inh_scratch[i]);
+        assert!(short == long, "the two roads differ for {}:\n short {short:?}\n long {long:?}", self.nodes[i].path);
     }
 }
 

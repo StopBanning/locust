@@ -124,7 +124,7 @@ impl<S: 'static> Runtime<S> {
             }
             let short = if road == unseen::UNSEEN_OFF { None } else { self.unseen(i, vp, &mut under) };
             if road == unseen::UNSEEN_ON && let Some(short) = &short {
-                (self.drawn[i], self.drawn_scale[i], self.inh_scratch[i]) = (short.drawn, short.scale, short.inh);
+                self.write_unseen(i, short, &under);
                 self.unseen_rows += 1;
                 continue;
             }
@@ -1296,7 +1296,7 @@ impl<S: 'static> Runtime<S> {
                 self.fade_below_header(i, s);
             }
             if let Some(short) = &short {
-                self.check_unseen(i, short);
+                self.check_unseen(i, short, &under);
                 assert_eq!((self.hits.len(), self.instances.len(), self.surfaces.len(), layers.len()), before, "a row out of sight draws nothing and takes no press");
                 self.unseen_rows += 1;
             }
