@@ -15,7 +15,7 @@ pub fn attach_paths(current: &[String], added: &[String]) -> (Vec<String>, Optio
     let note = if left > 0 {
         let names = all[MAX_ATTACHMENTS..]
             .iter()
-            .map(|p| p.rsplit('/').next().unwrap_or(p.as_str()))
+            .map(|p| p.rsplit(|c| c == '/' || (cfg!(windows) && c == '\\')).next().unwrap_or(p.as_str()))
             .collect::<Vec<_>>()
             .join(", ");
         Some(format!(
@@ -44,5 +44,13 @@ mod tests {
         let (kept, note) = attach_paths(&current, &added);
         assert_eq!(kept.len(), 8);
         assert!(note.unwrap().contains("not attached"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_left_out_is_named_without_its_folders() {
+        let current: Vec<String> = (0..8).map(|i| format!("f{i}.txt")).collect();
+        let (_, note) = attach_paths(&current, &[r"C:\Users\me\plan.txt".to_owned()]);
+        assert!(note.unwrap().ends_with("not attached: plan.txt."));
     }
 }
