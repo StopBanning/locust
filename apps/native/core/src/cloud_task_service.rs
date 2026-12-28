@@ -711,9 +711,10 @@ impl<'a> CloudTaskService<'a> {
     }
 
     /// The folder's uncommitted changes, whole, to tell whether a failed apply left something there.
+    /// Read by git alone: a folder's own settings can name another program to show them.
     fn folder_reading(&self, folder: &Path) -> Option<(String, String)> {
         let status = (self.git)(&["status", "--porcelain"], folder).ok().filter(|ran| ran.code == 0)?;
-        let diff = (self.git)(&["diff", "HEAD"], folder).ok().filter(|ran| ran.code == 0)?;
+        let diff = (self.git)(&["diff", "--no-ext-diff", "--no-textconv", "HEAD"], folder).ok().filter(|ran| ran.code == 0)?;
         Some((status.stdout, diff.stdout))
     }
 

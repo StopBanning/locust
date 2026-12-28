@@ -703,6 +703,11 @@ fn note_restoring(profile: &Path, aside: &Path, copying: bool) -> io::Result<()>
     write_whole(&profile.join(RESTORING_FILE), json!({"aside": name, "copying": copying}).to_string().as_bytes())
 }
 
+/// Some of what was here is still set aside: the person is told where, since the app opens without it.
+fn not_all_back(folder: String, at: String, aside: &Path) -> RestoreOutcome {
+    RestoreOutcome { ok: false, folder, at, aside: Some(aside.to_string_lossy().into_owned()), counts: None, reason: None }
+}
+
 /// A restore that was cut off, by a crash or a force quit: everything goes back to how it was, and the person is told.
 /// `None` when there is none, or when not all of it could go back; then the note stays and the next start tries again.
 fn undo_cut_off_restore(profile: &Path, now: DateTime<Local>) -> Option<RestoreOutcome> {
@@ -719,6 +724,8 @@ fn undo_cut_off_restore(profile: &Path, now: DateTime<Local>) -> Option<RestoreO
         let _ = fs::remove_file(&note);
         return None;
     }
+    let at = now.with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let say_not_all_back = || write_last_restore(profile, &not_all_back(String::new(), at.clone(), &aside));
     let names = || BACKED_UP_FILES.iter().chain(BACKED_UP_FOLDERS.iter()).copied();
     if val["copying"] == true {
         // Not set aside, so it was not here before the restore: the unfinished copy brought it.
@@ -726,7 +733,10 @@ fn undo_cut_off_restore(profile: &Path, now: DateTime<Local>) -> Option<RestoreO
             remove_any(&profile.join(name));
         }
         // From here on a file put back is no longer set aside. A second cut-off must not take it for the copy's.
-        note_restoring(profile, &aside, false).ok()?;
+        if note_restoring(profile, &aside, false).is_err() {
+            say_not_all_back();
+            return None;
+        }
     }
     let mut left = false;
     for name in names().filter(|name| aside.join(name).exists()) {
@@ -734,6 +744,7 @@ fn undo_cut_off_restore(profile: &Path, now: DateTime<Local>) -> Option<RestoreO
         left |= fs::rename(aside.join(name), profile.join(name)).is_err();
     }
     if left {
+        say_not_all_back();
         return None;
     }
     let _ = fs::remove_dir(&aside);
@@ -741,7 +752,7 @@ fn undo_cut_off_restore(profile: &Path, now: DateTime<Local>) -> Option<RestoreO
     let outcome = RestoreOutcome {
         ok: false,
         folder: String::new(),
-        at: now.with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        at,
         aside: None,
         counts: None,
         reason: Some("Locust closed before the restore finished. Restore it again.".into()),
@@ -941,9 +952,12 @@ where
                 left |= fs::rename(aside.join(name), profile.join(name)).is_err();
             }
             let _ = fs::remove_dir(&aside);
-            if !left {
-                let _ = fs::remove_file(profile.join(RESTORING_FILE));
+            if left {
+                let outcome = not_all_back(folder_str, at_iso, &aside);
+                write_last_restore(profile, &outcome);
+                return Some(outcome);
             }
+            let _ = fs::remove_file(profile.join(RESTORING_FILE));
             let outcome = RestoreOutcome {
                 ok: false,
                 folder: folder_str,
@@ -1014,6 +1028,12 @@ pub fn backed_up_line(folder: &str, counts: &BackupCounts, size: &str) -> String
 
 /// What the last restore did, said once after the restart it needed.
 pub fn restore_notice_line(outcome: &RestoreOutcome) -> String {
+    if let (false, Some(aside)) = (outcome.ok, outcome.aside.as_deref()) {
+        return format!(
+            "The restore was cut off, and not all of your files could be put back yet. They are safe in \"{}\", in Locust's profile folder. Quit Locust and open it again before you go on.",
+            folder_name(aside)
+        );
+    }
     if !outcome.ok {
         return format!(
             "The restore was not applied, and nothing here changed. {}",
@@ -1737,6 +1757,34 @@ mod tests {
         note_restoring(&here, &aside, true).unwrap();
         assert!(apply_pending_restore(&here, "0.614.0", at()).is_none());
         assert_eq!(read("teammates.json"), before);
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_a_cut_off_restore_could_not_put_back_are_named_and_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let here = make_profile(&["Juno"]);
+        let before = fs::read(here.join("teammates.json")).unwrap();
+        let aside = here.join("before-restore-20261004-201500");
+        fs::create_dir(&aside).unwrap();
+        fs::rename(here.join("teammates.json"), aside.join("teammates.json")).unwrap();
+        note_restoring(&here, &aside, false).unwrap();
+        let allow = |mode: u32| fs::set_permissions(&aside, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o555);
+        let first = apply_pending_restore(&here, "0.614.0", at());
+        let said = take_last_restore(&here);
+        allow(0o755);
+        assert!(first.is_none());
+        assert_eq!(
+            restore_notice_line(&said.expect("the person is told")),
+            "The restore was cut off, and not all of your files could be put back yet. They are safe in \"before-restore-20261004-201500\", in Locust's profile folder. Quit Locust and open it again before you go on."
+        );
+        assert_eq!(fs::read(aside.join("teammates.json")).unwrap(), before);
+
+        assert!(!apply_pending_restore(&here, "0.614.0", at()).unwrap().ok);
+        assert_eq!(fs::read(here.join("teammates.json")).unwrap(), before);
+        assert!(!here.join(RESTORING_FILE).exists() && !aside.exists());
         let _ = fs::remove_dir_all(&here);
     }
 
