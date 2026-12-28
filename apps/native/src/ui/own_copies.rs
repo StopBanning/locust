@@ -34,57 +34,173 @@ pub(super) fn with_live_missions(live: Vec<String>) -> OwnCopies {
     OwnCopies { live_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(live))), ..Default::default() }
 }
 
-/// Read the folder's copies again (git's own list; a few bounded git calls).
+/// The engine's answer to a check made right now, over what the window last drew (nothing running).
+#[cfg(test)]
+pub(super) fn with_fresh_answer(fresh: Result<Vec<String>, String>) -> OwnCopies {
+    OwnCopies { fresh_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(fresh))), ..with_live_missions(Vec::new()) }
+}
+
+/// A git probe may give a plain reason when this folder cannot make own
+/// copies. A failed listing is not a successful answer of zero rows.
+struct CopyListReading {
+    reason: Option<String>,
+    list: Result<Vec<WorktreeInfo>, String>,
+}
+
+pub(super) struct CopyListJob {
+    folder: String,
+    job: Latest<CopyListReading>,
+}
+
+#[cfg(test)]
+type HeldList = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+#[cfg(test)]
+thread_local! { static TEST_COPY_LIST: std::cell::RefCell<Option<HeldList>> = const { std::cell::RefCell::new(None) }; }
+
+/// App.tsx:3105–3110,3998–4008 and index.ts:9707–9732. Refresh on the
+/// existing request, but leave the last successful answer drawn meanwhile.
 pub(super) fn reload(s: &mut State, folder: Option<String>) {
-    s.settings_panel.own_copies = folder.map(|folder| {
+    let Some(folder) = folder else {
+        s.own_copy_list = None;
+        s.own_copy_list_after_remove = None;
+        s.settings_panel.own_copies = None;
+        return;
+    };
+    // A list made before a removal completes cannot put the deleted row
+    // back. Removal already owns a worker and will land its own receipt.
+    if s.settings_panel.own_copies.as_ref().is_some_and(|old| old.folder != folder) {
+        s.settings_panel.own_copies = None;
+    }
+    if s.own_copy_removals.keys().any(|(from, _)| from == &folder) {
+        s.own_copy_list_after_remove = Some(folder);
+        return;
+    }
+    s.own_copy_list_after_remove = None;
+    if s.own_copy_list.as_ref().is_some_and(|read| read.folder == folder) { return; }
+    let job = s.waiting.sibling().own_workers();
+    let queried = folder.clone();
+    #[cfg(test)]
+    let hold = TEST_COPY_LIST.with(|slot| slot.borrow().clone());
+    job.request(queried, move |folder| {
         let manager = Manager::new(std::path::Path::new(&folder));
         let probe = manager.probe();
-        OwnCopies {
-            reason: probe.reason,
-            list: manager.list(),
-            answers: Default::default(),
-            folder,
-            #[cfg(test)]
-            live_fixture: None,
-            #[cfg(test)]
-            fresh_fixture: None,
-        }
+        let reading = CopyListReading { reason: probe.reason, list: manager.list_checked() };
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(&folder); }
+        reading
     });
+    s.own_copy_list = Some(CopyListJob { folder, job });
+}
+
+fn poll_list(s: &mut State) -> bool {
+    let Some(read) = s.own_copy_list.as_ref() else { return false };
+    if read.job.is_pending() { return false; }
+    let read = s.own_copy_list.take().unwrap();
+    let Some(answer) = read.job.take() else { return false };
+    if s.home.folder_path.as_deref() != Some(read.folder.as_str()) { return false; }
+    match answer.list {
+        Ok(list) => {
+            s.settings_panel.own_copies = Some(OwnCopies {
+                reason: answer.reason, list, folder: read.folder, ..Default::default()
+            });
+            true
+        }
+        // The initial probe can say why this is not a usable repository.
+        // Draw that reason (never "None yet"), but not a fake empty list if
+        // a usable repository stopped answering, or while a prior list exists.
+        Err(_) if s.settings_panel.own_copies.is_none() && answer.reason.is_some() => {
+            s.settings_panel.own_copies = Some(OwnCopies {
+                reason: answer.reason, folder: read.folder, ..Default::default()
+            });
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
-    // Like WORKTREE_REMOVE_CHANNEL (index.ts:9768–9778), ask again at the destructive press.
-    // The shared engine's rendering snapshot can still be missing a turn admitted in another process.
-    let refusal = match running_missions(s, true) {
-        Ok(missions) if owns_running_mission(s, teammate_id, &missions) =>
-            Some("A run is live in that worktree. Stop it first.".into()),
-        Ok(_) => None,
-        Err(_) => Some("That worktree could not be removed.".into()),
-    };
-    if let Some(message) = refusal {
-        if let Some(copies) = &mut s.settings_panel.own_copies {
-            copies.answers.insert(teammate_id.to_owned(), Answer { message, changes: None });
-        }
-        return;
-    }
     let Some(copies) = &s.settings_panel.own_copies else { return };
-    let folder = copies.folder.clone();
-    let manager = Manager::new(std::path::Path::new(&folder));
-    match manager.remove(teammate_id, discard.as_deref()) {
-        Ok(()) => reload(s, Some(folder)),
-        Err(message) => {
-            // Uncommitted work: named, so the person can keep it or delete exactly that. Only the refusal that says so is
-            // that answer (index.ts:9745-9747 `WorktreeHasChangesError`); any other failure on a copy that happens to have
-            // changes is shown as itself (index.ts:9749).
-            let changes = manager
-                .uncommitted(teammate_id)
-                .ok()
+    let key = (copies.folder.clone(), teammate_id.to_owned());
+    if s.own_copy_removals.contains_key(&key) { return; }
+    // A listing already in flight describes the repo before this removal.
+    if s.own_copy_list.as_ref().is_some_and(|read| read.folder == key.0) { s.own_copy_list = None; }
+    let store = s.data.clone();
+    #[cfg(test)]
+    let fresh = copies.fresh_fixture.clone();
+    #[cfg(test)]
+    let live = copies.live_fixture.clone();
+    let job = Latest::default().own_workers();
+    if let Some(wake) = &s.send_waker { job.set_waker(wake.clone()); }
+    let (folder, id) = key.clone();
+    job.request((folder, id, discard, store), move |(folder, id, discard, store)| {
+        // WorktreeRow.tsx:37–45,53–65; index.ts:9768–9778. The row
+        // stays disabled until its own fresh engine and git answer.
+        #[cfg(test)]
+        let running = if let Some(fresh) = fresh {
+            fresh.lock().unwrap().clone()
+        } else if let Some(live) = live {
+            Ok(live.lock().unwrap().clone())
+        } else { locust_core::engine_api::api().running_now() };
+        #[cfg(not(test))]
+        let running = locust_core::engine_api::api().running_now();
+        let refusal = match running {
+            Ok(missions) if missions.is_empty() => None,
+            Ok(missions) => match store.as_ref().and_then(|store| locust_core::people::presentation_owners(store).ok()) {
+                // index.ts:9711,9738–9748: the roster and owner answer
+                // must both read before removing. An unreadable profile
+                // is not evidence a running turn belongs to nobody.
+                Some((owners, _)) if missions.iter().any(|mission| owners.get(mission) == Some(&id)) =>
+                    Some("A run is live in that worktree. Stop it first.".into()),
+                Some(_) => None,
+                None => Some("That worktree could not be removed.".into()),
+            },
+            Err(_) => Some("That worktree could not be removed.".into()),
+        };
+        if let Some(message) = refusal { return Err(Answer { message, changes: None }); }
+        let manager = Manager::new(std::path::Path::new(&folder));
+        manager.remove(&id, discard.as_deref()).map_err(|message| {
+            let changes = manager.uncommitted(&id).ok()
                 .filter(|c| !c.is_empty() && message == locust_core::worktrees::has_changes_message(c));
-            if let Some(copies) = &mut s.settings_panel.own_copies {
-                copies.answers.insert(teammate_id.to_owned(), Answer { message, changes });
+            Answer { message, changes }
+        })
+    });
+    s.own_copy_removals.insert(key, job);
+}
+
+pub(super) fn poll_remove(s: &mut State) -> bool {
+    let listed = poll_list(s);
+    let answers: Vec<_> = s.own_copy_removals.iter().filter_map(|(key, job)| {
+        // Check settlement before taking the answer. A worker can land
+        // between separate take() and is_pending() calls; it is not a refusal.
+        if job.is_pending() { return None; }
+        let answer = job.take().unwrap_or_else(|| Err(Answer {
+            message: "That worktree could not be removed.".into(), changes: None,
+        }));
+        Some((key.clone(), answer))
+    }).collect();
+    let changed = listed || !answers.is_empty();
+    for ((folder, id), answer) in answers {
+        s.own_copy_removals.remove(&(folder.clone(), id.clone()));
+        // A late receipt cannot overwrite the list for a newly opened folder.
+        if let Some(copies) = s.settings_panel.own_copies.as_mut().filter(|copies| copies.folder == folder) {
+            match answer {
+                Ok(()) => {
+                    copies.list.retain(|tree| tree.teammate_id != id);
+                    copies.answers.remove(&id);
+                }
+                Err(answer) => { copies.answers.insert(id, answer); }
             }
         }
     }
+    if let Some(folder) = s.own_copy_list_after_remove.clone()
+        && !s.own_copy_removals.keys().any(|(from, _)| from == &folder)
+    {
+        s.own_copy_list_after_remove = None;
+        if s.home.folder_path.as_deref() == Some(folder.as_str()) {
+            reload(s, Some(folder));
+        }
+    }
+    changed
 }
 
 /// Like an unmounted or disabled WorktreeRow (WorktreeRow.tsx:49-70), a row from the old folder
@@ -92,6 +208,7 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
 fn still_shown(s: &State, folder: &str, id: &str, discard: Option<&[String]>) -> bool {
     let Some(copies) = &s.settings_panel.own_copies else { return false };
     copies.folder == folder
+        && !s.own_copy_removals.contains_key(&(folder.to_owned(), id.to_owned()))
         && copies.list.iter().any(|tree| tree.teammate_id == id)
         && copies.answers.get(id).and_then(|answer| answer.changes.as_deref()) == discard
 }
@@ -101,13 +218,24 @@ fn name_of(s: &State, teammate_id: &str) -> String {
 }
 
 /// A run is live in this copy: its teammate owns a running turn.
+fn known_busy(s: &State, teammate_id: &str) -> Option<bool> {
+    running_missions(s, false).ok().map(|missions| owns_running_mission(s, teammate_id, &missions))
+}
 pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
-    running_missions(s, false).is_ok_and(|missions| owns_running_mission(s, teammate_id, &missions))
+    known_busy(s, teammate_id).unwrap_or(true)
 }
 
 fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bool {
-    let Some(store) = &s.data else { return false };
-    missions.iter().any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
+    // Use the same already-landed owners that draw the roster, not another
+    // metadata/stat/JSON read for each owner of each row on every paint.
+    missions.iter().any(|mission| crate::sidebar::known_owner(s, mission) == Some(teammate_id))
+}
+
+/// The running turns asked of the engine now, for a press that deletes or replaces what they write. The list the window
+/// draws from can still be missing a turn another window or the phone just started.
+#[cfg(test)]
+pub(super) fn running_now(s: &State) -> Result<Vec<String>, String> {
+    running_missions(s, true)
 }
 
 fn running_missions(_s: &State, fresh: bool) -> Result<Vec<String>, String> {
@@ -121,7 +249,10 @@ fn running_missions(_s: &State, fresh: bool) -> Result<Vec<String>, String> {
         }
     }
     let engine = locust_core::engine_api::api();
-    if fresh { engine.running_now() } else { Ok(engine.running()) }
+    if fresh { engine.running_now() } else {
+        crate::drawn_engine_presentation(_s).map(|answer| answer.running.clone())
+            .ok_or_else(|| "The engine has not answered yet.".to_owned())
+    }
 }
 
 /// The note under a row whose Remove found uncommitted work (Electron's WorktreeRow, word for word).
@@ -157,7 +288,7 @@ fn ghost(l: &crate::look::controls::Look, key: String, words: &str, danger: bool
         .border(1.0, l.c("border-strong"))
         .hover(l.c("hover-surface-strong"))
         .hover_border(l.c("hover-border"))
-        .cursor(rune::Cursor::Pointer)
+        .cursor(if disabled { rune::Cursor::Default } else { rune::Cursor::Pointer })
         .role("button")
         .label(words.to_owned())
         .focusable(!disabled)
@@ -206,7 +337,9 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let id = tree.teammate_id.clone();
         let who = name_of(s, &id);
         let answer = copies.answers.get(&id);
-        let in_use = busy(s, &id);
+        let known = known_busy(s, &id);
+        let in_use = known == Some(true);
+        let working = s.own_copy_removals.contains_key(&(copies.folder.clone(), id.clone()));
         // `.lc-worktreerow` (shell.css:3989-3994): the name, the branch and the actions on 1 : 1.4 : their own width, 6
         // apart; the name in primary at the body's 13.5, the branch muted at 11 in the code font, on one line, its
         // folder on hover (WorktreeRow.tsx:51).
@@ -229,16 +362,18 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             None => {
                 let remove_id = id.clone();
                 let folder = copies.folder.clone();
-                let mut button = ghost(&l, format!("own-copy-remove-{id}"), if in_use { "In use" } else { "Remove" }, false, in_use)
-                    .help(if in_use { "A run is live in this worktree".to_owned() } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
-                if !in_use {
+                let mut button = ghost(&l, format!("own-copy-remove-{id}"), if in_use { "In use" } else { "Remove" }, false, known != Some(false) || working)
+                    .help(if in_use { "A run is live in this worktree".to_owned() } else if known.is_none() {
+                        "The engine has not answered yet.".into()
+                    } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
+                if known == Some(false) && !working {
                     button = button.on_press(move |s: &mut State| {
                         if still_shown(s, &folder, &remove_id, None) {
                             remove(s, &remove_id, None);
                         }
                     });
                 }
-                line = line.child(button);
+                line = line.child(if known == Some(false) && !working { button } else { button.hit() });
             }
             Some(changes) => {
                 let keep_id = id.clone();
@@ -246,29 +381,19 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 let keep_folder = copies.folder.clone();
                 let drop_folder = copies.folder.clone();
                 let kept = changes.clone();
-                // `.lc-worktreerow__confirm` (shell.css:4013-4016): the two answers 4 apart, a group named for whose copy.
-                line = line.child(
-                    row()
-                        .key(format!("own-copy-confirm-{id}"))
-                        .gap(l.t.px("space-2"))
-                        .role("group")
-                        .label(format!("Remove {who}'s copy"))
-                        .child(ghost(&l, format!("own-copy-keep-{id}"), "Keep it", false, false).on_press(move |s: &mut State| {
-                            if still_shown(s, &keep_folder, &keep_id, Some(&kept)) {
-                                if let Some(c) = &mut s.settings_panel.own_copies {
-                                    c.answers.remove(&keep_id);
-                                }
-                            }
-                        }))
-                        .child(
-                            ghost(&l, format!("own-copy-delete-{id}"), "Delete the changes and remove", true, false)
-                                .on_press(move |s: &mut State| {
-                                    if still_shown(s, &drop_folder, &drop_id, Some(&changes)) {
-                                        remove(s, &drop_id, Some(changes.clone()));
-                                    }
-                                }),
-                        ),
-                );
+                // WorktreeRow.tsx:63–67 disables both answers while this exact row works.
+                let keep = ghost(&l, format!("own-copy-keep-{id}"), "Keep it", false, working);
+                let drop = ghost(&l, format!("own-copy-delete-{id}"), "Delete the changes and remove", true, working);
+                let keep = if working { keep.hit() } else { keep.on_press(move |s: &mut State| {
+                    if still_shown(s, &keep_folder, &keep_id, Some(&kept)) {
+                        if let Some(c) = &mut s.settings_panel.own_copies { c.answers.remove(&keep_id); }
+                    }
+                }) };
+                let drop = if working { drop.hit() } else { drop.on_press(move |s: &mut State| {
+                    if still_shown(s, &drop_folder, &drop_id, Some(&changes)) { remove(s, &drop_id, Some(changes.clone())); }
+                }) };
+                line = line.child(row().key(format!("own-copy-confirm-{id}")).gap(l.t.px("space-2"))
+                    .role("group").label(format!("Remove {who}'s copy")).child(keep).child(drop));
             }
         }
         // In Settings the card has no edge and the control fill (`.lc-settingcard .lc-worktreerow`, shell.css:12549-
@@ -314,3 +439,23 @@ mod live_tests;
 #[cfg(test)]
 #[path = "own_copies_row_tests.rs"]
 mod row_tests;
+
+#[cfg(test)]
+pub(crate) fn wait_for_remove_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !s.own_copy_removals.is_empty() {
+        poll_remove(s);
+        assert!(std::time::Instant::now() < deadline, "copy removal did not answer");
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_list_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.own_copy_list.is_some() {
+        poll_list(s);
+        assert!(std::time::Instant::now() < deadline, "copy listing did not answer");
+        std::thread::yield_now();
+    }
+}

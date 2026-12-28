@@ -113,7 +113,7 @@ fn pill_chips_keep_room_and_never_overlap_at_wraps() {
         .enumerate()
         .map(|(k, label)| {
             let start = content.find(label).unwrap() as u32;
-            PillChip { start, end: start + label.len() as u32, icon: (k == 1).then_some(&DOT), bg: None, fg: None, bare: None }
+            PillChip { start, end: start + label.len() as u32, icon: (k == 1).then_some(&DOT), bg: None, fg: None, bare: None, status: None }
         })
         .collect();
     let scale = 2.0;
@@ -197,7 +197,7 @@ fn a_pill_wider_than_its_line_wraps_inside_it() {
     let label = "@Migrate config loader to the new schema";
     let content = format!("as in {label} did");
     let start = content.find(label).unwrap() as u32;
-    let pills = [PillChip { start, end: start + label.len() as u32, icon: None, bg: None, fg: None, bare: None }];
+    let pills = [PillChip { start, end: start + label.len() as u32, icon: None, bg: None, fg: None, bare: None, status: None }];
     let scale = 2.0;
     for width in (90..=200).step_by(7) {
         let max = width as f32 * scale;
@@ -719,4 +719,20 @@ fn underlined_words_in_a_row_meet_without_gaps() {
     for w in lines.windows(2) {
         assert_eq!(w[0].1, w[1].0, "each line meets the next: {lines:?}");
     }
+}
+
+#[test]
+fn job232_continued_inline_code_background_stays_inside_text_left_edge() {
+    let mut text = TextSystem::default();
+    let content = "one two three four five six seven eight nine ten";
+    let spans = [Span { mono: true, ..Span::new(0, content.len()).bg(Color::BLACK.alpha(0.08), 4.0) }];
+    let layout = text.layout_rich(content, &spans, TextStyle::new(13.0, 400.0), 1.0, Some(92.0));
+    let mut decorations = Vec::new();
+    text.decorations(&layout, &spans, 1.0, [15.0, 0.0], &mut decorations);
+    assert!(decorations.len() >= 2, "the code wrapped");
+    let first_y = decorations[0].rect[1];
+    assert_eq!(decorations[0].rect[0], 11.0, "the original first-line padding is unchanged");
+    assert!(decorations.iter().any(|d| d.rect[1] > first_y));
+    assert!(decorations.iter().filter(|d| d.rect[1] > first_y).all(|d| d.rect[0] >= 15.0),
+        "the actual background rectangles do not stick out on the continuation");
 }

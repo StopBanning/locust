@@ -1,5 +1,7 @@
 //! Busy-turn follow-up queue — port of `steering.ts` + `conversationQueue.ts` rules.
 
+pub const QUEUE_UNCERTAIN_NOTE: &str = "may already have been sent — check the conversation before pressing Send";
+pub const QUEUE_EDIT_RECOVERY_NOTE: &str = "edit was not confirmed — press Edit to recover the saved words";
 pub const QUEUE_RESTORED_NOTE: &str = "saved before Locust closed — press Send to continue";
 pub const QUEUE_SEPARATOR: &str = "\n\n";
 
@@ -26,6 +28,8 @@ pub struct QueuedRow {
     pub retry_at: Option<u64>,
     /// How many times the host has refused it as busy.
     pub tries: Option<u32>,
+    pub cloud_runtime: Option<String>,
+    pub cloud_after: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +104,17 @@ pub fn retried_after_busy(row: &QueuedRow, key: &str, now: u64) -> QueuedRow {
     QueuedRow { key: key.to_owned(), tries: Some(tries), retry_at: Some(now.saturating_add(wait)), ..row.clone() }
 }
 
+/// For the displayed queue and its Edit/Discard press, a different cloud
+/// address is not part of the same message.
+pub fn same_queue_destination(a: &QueuedRow, b: &QueuedRow) -> bool {
+    a.cloud_runtime == b.cloud_runtime && a.cloud_after == b.cloud_after
+}
+
+pub fn displayed_queue<'a>(rows: &[&'a QueuedRow]) -> Vec<&'a QueuedRow> {
+    let Some(front) = rows.first() else { return Vec::new(); };
+    rows.iter().copied().take_while(|r| same_queue_destination(front, r)).collect()
+}
+
 pub fn can_merge_front(row: &QueuedRow) -> bool {
     row.origin == Origin::Person && !row.text.trim().is_empty()
 }
@@ -120,6 +135,8 @@ pub fn combine_queued(rows: &[QueuedRow]) -> Vec<QueuedRow> {
         let next = &rows[taken];
         if next.key != front.key
             || next.wait_for != front.wait_for
+            || next.cloud_runtime != front.cloud_runtime
+            || next.cloud_after != front.cloud_after
             || next.restored != front.restored
             || next.held != front.held
             || !can_merge_follower(next)
@@ -172,6 +189,7 @@ pub fn take_next(rows: &[QueuedRow], key: &str) -> (Option<QueuedRow>, Vec<Queue
     (Some(going), rest)
 }
 
+#[cfg(test)]
 pub fn without_queue_of(rows: &[QueuedRow], key: Option<&str>) -> Vec<QueuedRow> {
     let Some(key) = key else {
         return rows.to_vec();
@@ -183,14 +201,18 @@ pub fn without_queue_of(rows: &[QueuedRow], key: Option<&str>) -> Vec<QueuedRow>
 #[cfg(test)]
 pub fn requeued_rows(rows: &[QueuedRow], from_key: &str, to_key: &str) -> Vec<QueuedRow> {
     let mut rows = rows.to_vec();
-    rekey_start_rows(&mut rows, from_key, to_key, false);
+    rekey_start_rows(&mut rows, from_key, to_key, false, None);
     rows
 }
 
 /// A queue whose start receipt is inconclusive stays held even if a later,
 /// unrelated start consumes its old origin address. Never send it on a guess.
-pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool) {
+pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
     for row in rows.iter_mut().filter(|row| row.key == from) {
+        if !hold && row.cloud_runtime.is_some() && row.cloud_after.is_none()
+            && from.starts_with("pending-start:") && let Some(mission) = cloud_mission {
+            row.cloud_after = Some(mission.to_owned());
+        }
         row.key = to.to_owned();
         row.restored |= hold;
     }
@@ -235,7 +257,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         }
     }
 
@@ -300,10 +322,23 @@ mod renderer_conversation_tests {
     use super::*;
     fn row(id: &str, key: &str) -> QueuedRow {
         QueuedRow { id: id.into(), key: key.into(), text: format!("{key}: {id}"), origin: Origin::Person,
-            attachments: vec![], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None }
+            attachments: vec![], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None }
     }
     fn said(id: &str, key: &str, text: &str) -> QueuedRow { QueuedRow { text: text.into(), ..row(id, key) } }
     fn ids(rows: &[QueuedRow]) -> Vec<&str> { rows.iter().map(|r| r.id.as_str()).collect() }
+    // The rule's own answers. The window hands it only the run on screen (App.tsx:7355-7362, 0.551), so nobody waits for a
+    // run elsewhere; that is held in src/ui/queue_io_tests.rs.
+    // case: waits in the conversation it was typed in, for the busy run
+    #[test]
+    fn waits_in_the_conversation_it_was_typed_in_for_the_busy_run() {
+        assert_eq!(queue_home(None, Some("run_h"), Some("run_x"), true), (Some("run_x"), Some("run_h")));
+    }
+    // case: goes to their busy run when the thread on screen is not theirs, or there is none
+    #[test]
+    fn goes_to_their_busy_run_when_the_thread_on_screen_is_not_theirs_or_there_is_none() {
+        assert_eq!(queue_home(None, Some("run_h"), Some("run_gem"), false), (Some("run_h"), None));
+        assert_eq!(queue_home(None, Some("run_h"), None, false), (Some("run_h"), None));
+    }
     // case: is its own rows, in the order they were typed
     #[test]
     fn is_its_own_rows_in_the_order_they_were_typed() {

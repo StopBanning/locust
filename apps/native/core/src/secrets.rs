@@ -87,30 +87,43 @@ fn shape_res() -> &'static [Regex] {
     RES.get_or_init(|| {
         SHAPES
             .iter()
-            .map(|s| invariants::regex(s.pattern))
+            .map(|s| invariants::regex(s.pattern).clone())
             .collect()
     })
 }
 
-/// AWS secret access key: 40 base64 chars near the word that names it (no lookaround).
-fn aws_secret_key_in(text: &str) -> bool {
-    static NEAR: OnceLock<Regex> = OnceLock::new();
-    let near = NEAR.get_or_init(|| {
-        invariants::regex(r"(?i)(?-u:\b)(?:secret|aws)(?-u:\b)[^\n]{0,60}?([A-Za-z0-9/+]{40})")
-    });
-    for caps in near.captures_iter(text) {
-        let Some(m) = caps.get(1) else { continue };
-        let s = m.as_str();
-        let has_digit = s
-            .chars()
-            .any(|c| c.is_ascii_digit() || c == '/' || c == '+');
-        let has_lower = s.chars().any(|c| c.is_ascii_lowercase());
-        let has_upper = s.chars().any(|c| c.is_ascii_uppercase());
-        if has_digit && has_lower && has_upper {
-            return true;
+/// Where an AWS secret access key stands from `from` on, the word that names it included: exactly 40 characters of base64
+/// at most 60 after "secret" or "aws". Electron's pattern (secrets.ts:43,148) ignores case, so its two letter checks ask
+/// for a letter of either case and a key in small letters only is one too.
+fn aws_secret_key_from(text: &str, from: usize) -> Option<std::ops::Range<usize>> {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word_re = WORD.get_or_init(|| invariants::regex(r"(?i)(?-u:\b)(?:secret|aws)(?-u:\b)").clone());
+    let bytes = text.as_bytes();
+    let base64 = |b: u8| b.is_ascii_alphanumeric() || b == b'/' || b == b'+';
+    let mut at = from;
+    while let Some(word) = word_re.find_at(text, at) {
+        at = word.end();
+        let mut gap = 0;
+        for (i, c) in text[word.end()..].char_indices() {
+            if gap > 60 || c == '\n' {
+                break;
+            }
+            let start = word.end() + i;
+            if base64(bytes[start]) && !base64(bytes[start - 1]) {
+                let run = bytes[start..].iter().take(41).take_while(|b| base64(**b)).count();
+                let key = &bytes[start..start + run];
+                if run == 40
+                    && bytes.get(start + run) != Some(&b'=')
+                    && key.iter().any(|b| !b.is_ascii_alphabetic())
+                    && key.iter().any(u8::is_ascii_alphabetic)
+                {
+                    return Some(word.start()..start + run);
+                }
+            }
+            gap += c.len_utf16();
         }
     }
-    false
+    None
 }
 
 fn looks_like_a_password(value: &str) -> bool {
@@ -129,10 +142,10 @@ fn password_said(text: &str) -> bool {
         vec![
             invariants::regex(
                 r#"(?i)(?-u:\b)(?:password|passwd|pwd|pin)(?-u:\b)[^.\n]{0,30}?(?-u:\b)(?:is|was)\s+['"`]?([^\s'"`]+)"#,
-            ),
+            ).clone(),
             invariants::regex(
                 r#"(?i)(?-u:\b)(?:login|logins|credentials?|username)(?-u:\b)[^\n]{0,40}?\S+\s*[/:]\s*([^\s'"`]+)"#,
-            ),
+            ).clone(),
         ]
     });
     for re in spoken {
@@ -176,7 +189,7 @@ fn looks_like_a_card(digits: &str) -> bool {
 fn card_number_in(text: &str) -> bool {
     static CARD_RUN: OnceLock<Regex> = OnceLock::new();
     let re = CARD_RUN
-        .get_or_init(|| invariants::regex(r"(?:^|[^0-9])([0-9](?:[ -]?[0-9]){12,18})(?:[^0-9]|$)"));
+        .get_or_init(|| invariants::regex(r"(?:^|[^0-9])([0-9](?:[ -]?[0-9]){12,18})(?:[^0-9]|$)").clone());
     for caps in re.captures_iter(text) {
         let Some(m) = caps.get(1) else { continue };
         let digits: String = m.as_str().chars().filter(|c| c.is_ascii_digit()).collect();
@@ -194,7 +207,7 @@ pub fn secret_in(text: &str) -> Option<&'static str> {
             return Some(shape.kind);
         }
     }
-    if aws_secret_key_in(text) {
+    if aws_secret_key_from(text, 0).is_some() {
         return Some("an AWS secret key");
     }
     if password_said(text) {
@@ -241,7 +254,7 @@ pub fn sensitive_key(key: &str) -> bool {
     RE.get_or_init(|| {
         invariants::regex(
             r"(?i)^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization)?|password|passwd|secret|cookie|set-cookie|credential|session[_-]?token)$",
-        )
+        ).clone()
     })
     .is_match(key)
 }
@@ -298,7 +311,7 @@ pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
             (r"(?-u:\b)sk-ant-[A-Za-z0-9_-]{12,}", "[redacted]"),
         ]
         .into_iter()
-        .map(|(p, r)| (invariants::regex(p), r))
+        .map(|(p, r)| (invariants::regex(p).clone(), r))
         .collect()
     });
     let mut safe = if text.contains('\0') {
@@ -322,33 +335,13 @@ pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
 pub const SECRET_SHAPED_TEXT_REMOVED: &str = "[secret-shaped text removed]";
 
 fn scrub_aws_secret_keys(text: &str, replaced: &mut usize) -> String {
-    static NEAR: OnceLock<Regex> = OnceLock::new();
-    let near = NEAR.get_or_init(|| {
-        invariants::regex(r"(?i)(?-u:\b)(?:secret|aws)(?-u:\b)[^\n]{0,60}?([A-Za-z0-9/+]{40})")
-    });
-    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for caps in near.captures_iter(text) {
-        let Some(full) = caps.get(0) else { continue };
-        let Some(key) = caps.get(1) else { continue };
-        if full.start() < last {
-            continue;
-        }
-        let prev_ok = key.start() == 0
-            || !matches!(bytes[key.start() - 1], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'+');
-        let next_ok = key.end() >= bytes.len()
-            || !matches!(bytes[key.end()], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'+' | b'=');
-        let s = key.as_str();
-        let has_digit = s.chars().any(|c| c.is_ascii_digit() || c == '/' || c == '+');
-        let has_lower = s.chars().any(|c| c.is_ascii_lowercase());
-        let has_upper = s.chars().any(|c| c.is_ascii_uppercase());
-        if prev_ok && next_ok && has_digit && has_lower && has_upper {
-            out.push_str(&text[last..full.start()]);
-            out.push_str(SECRET_SHAPED_TEXT_REMOVED);
-            last = full.end();
-            *replaced += 1;
-        }
+    while let Some(found) = aws_secret_key_from(text, last) {
+        out.push_str(&text[last..found.start]);
+        out.push_str(SECRET_SHAPED_TEXT_REMOVED);
+        last = found.end;
+        *replaced += 1;
     }
     out.push_str(&text[last..]);
     out
@@ -356,7 +349,7 @@ fn scrub_aws_secret_keys(text: &str, replaced: &mut usize) -> String {
 
 fn scrub_card_numbers(text: &str, replaced: &mut usize) -> String {
     static CARD_RE: OnceLock<Regex> = OnceLock::new();
-    let re = CARD_RE.get_or_init(|| invariants::regex(r"[0-9](?:[ -]?[0-9]){12,18}"));
+    let re = CARD_RE.get_or_init(|| invariants::regex(r"[0-9](?:[ -]?[0-9]){12,18}").clone());
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -407,7 +400,7 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
             r"(?i)(?-u:\b)passphrase(?-u:\b)[^.\n]{0,30}?(?-u:\b)(?:is|was)\s*[:=]?\s*\S{3,}|(?-u:\b)passphrase\s*[:=]\s*\S{3,}",
         ]
         .into_iter()
-        .map(invariants::regex)
+        .map(|p| invariants::regex(p).clone())
         .collect()
     });
     let spoken = SPOKEN.get_or_init(|| {
@@ -416,7 +409,7 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
             r#"(?i)(?-u:\b)(?:login|logins|credentials?|username)(?-u:\b)[^\n]{0,40}?\S+\s*[/:]\s*([^\s"'`]+)"#,
         ]
         .into_iter()
-        .map(invariants::regex)
+        .map(|p| invariants::regex(p).clone())
         .collect()
     });
 
@@ -548,6 +541,42 @@ mod tests {
 }
 
 #[cfg(test)]
+mod aws_secret_key_tests {
+    use super::*;
+
+    // case: apps/desktop/src/shared/secrets.ts:43,148 — the AWS shape ignores case, wants exactly 40 characters of base64
+    // with a letter and a digit or symbol, and looks past a longer run for one. Every answer is what Electron's own
+    // pattern gave for the same text.
+    #[test]
+    fn an_aws_secret_key_is_found_as_electrons_pattern_finds_it() {
+        let lower = "0123456789abcdef".repeat(3)[..40].to_owned();
+        let mixed = "aB3/".repeat(10);
+        let long = "aB3/".repeat(13);
+        let gone = SECRET_SHAPED_TEXT_REMOVED;
+        for (text, scrubbed) in [
+            (format!("the secret {lower} is live"), format!("the {gone} is live")),
+            (format!("AWS {}", lower.to_uppercase()), gone.to_owned()),
+            (format!("aws {mixed}, then more"), format!("{gone}, then more")),
+            (format!("secret {long} {mixed}"), gone.to_owned()),
+            (format!("secret {lower}\naws {mixed}"), format!("{gone}\n{gone}")),
+            (format!("secret {}{lower}", "\u{e9} ".repeat(29)), gone.to_owned()),
+            // Not one: too long, base64 with an ending, letters or digits alone, on another line, too far, no such word.
+            (format!("secret {long}"), format!("secret {long}")),
+            (format!("secret {mixed}="), format!("secret {mixed}=")),
+            (format!("secret {}", "ab".repeat(20)), format!("secret {}", "ab".repeat(20))),
+            (format!("secret {}", "12".repeat(20)), format!("secret {}", "12".repeat(20))),
+            (format!("secret\n{lower}"), format!("secret\n{lower}")),
+            (format!("secret {}{lower}", ". ".repeat(30)), format!("secret {}{lower}", ". ".repeat(30))),
+            (format!("secretly {lower}"), format!("secretly {lower}")),
+        ] {
+            let pieces = scrubbed.matches(gone).count();
+            assert_eq!(scrub_secrets(&text), (scrubbed, pieces), "{text}");
+            assert_eq!(secret_in(&text), (pieces > 0).then_some("an AWS secret key"), "{text}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod streaming_scrub_tests {
     use super::*;
     use crate::ledger::{Item, Transcript};
@@ -585,3 +614,7 @@ mod streaming_scrub_tests {
         assert_eq!(crate::ledger::scrub(text), "A Bearer [redacted] ; \"refreshToken\":\"[redacted]\" ; Z");
     }
 }
+
+#[cfg(test)]
+#[path = "secrets_electron_cases_tests.rs"]
+mod secrets_electron_cases_tests;

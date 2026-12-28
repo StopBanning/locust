@@ -130,11 +130,30 @@ fn runs_electron_never_lists_are_not_on_the_board() {
 }
 
 #[test]
-fn a_request_keeps_its_words_and_buttons_under_its_card() {
+fn a_request_and_its_buttons_are_one_card_with_its_conversation() {
+    // BoardScreen.tsx:153-182 `.lc-boardwait`; shell.css:12055-12130.
     let all = elements(&runtime(busy_board(), 1400.0));
-    let (card, allow) = (rect(&all, "board-card-asks"), rect(&all, "board-allow-asks"));
-    assert!(allow[1] >= card[1] + card[3] - 1.0, "the buttons are under the card: {card:?} {allow:?}");
-    assert_eq!(words(&all, "board-request-ap_asks").as_deref(), Some("wants to run"));
+    let l = crate::look::controls::Look::new(true);
+    let find = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
+    let card = find("board-request-ap_asks");
+    assert_eq!((card.fill, card.border, card.border_width), (l.c("bg-raised"), l.c("amber-tint"), 1.0));
+    let open = find("board-card-asks");
+    assert_eq!(open.border_width, 0.0, "the conversation has no box of its own inside the card");
+    let inside = |r: [f32; 4]| r[0] >= card.rect[0] + 17.0 - 0.5 && r[0] + r[2] <= card.rect[0] + card.rect[2] - 17.0 + 0.5
+        && r[1] >= card.rect[1] + 13.0 - 0.5 && r[1] + r[3] <= card.rect[1] + card.rect[3] - 13.0 + 0.5;
+    let command = find("board-command-box-ap_asks");
+    let (allow, deny) = (find("board-allow-asks"), find("board-deny-asks"));
+    for part in [open, command, allow, deny] {
+        assert!(inside(part.rect), "{:?} sits inside {:?}", part.key, card.rect);
+    }
+    assert!((command.rect[1] - open.rect[1] - open.rect[3] - l.t.px("space-4")).abs() < 0.6);
+    assert_eq!(command.fill, l.c("bg-terminal"));
+    assert_eq!((allow.rect[3], deny.rect[3]), (32.0, 32.0));
+    assert!(allow.rect[1] >= command.rect[1] + command.rect[3], "the answers come after what it asks");
+    assert_eq!(allow.fill, l.c("primary-bg"), "Allow once is the filled button");
+    assert_eq!(allow.label.as_deref(), Some("Allow Wren to run this once"));
+    assert_eq!(deny.label.as_deref(), Some("Deny Wren this command"));
+    assert_eq!(words(&all, "board-card-meta-state-asks").as_deref(), Some("wants to run"));
     // That Allow once answers the request is `request_answered_on_board_tests`, on this same view.
 }
 
@@ -171,6 +190,7 @@ fn posted_room(id: &str, name: &str, post_missions: &[&[(&str, &str)]]) -> locus
             at: ago(50 - i as i64),
             missions: missions.iter().map(|(mate, id)| (mate.to_string(), id.to_string())).collect(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: Default::default(),
             to: Vec::new(),
         }).collect(),
@@ -330,4 +350,77 @@ fn job182_a47_done_only_board_leads_with_the_inline_columns_note() {
     job182_a47_near(glyph[1] + glyph[3] / 2.0, detail.rect[1] + detail.rect[3] / 2.0);
     job182_a47_near(detail.rect[0] - glyph[0] - glyph[2], l.t.px("space-3"));
     job182_a47_near(done[1] - note[1] - note[3], 13.0);
+}
+
+// App.tsx:10758 mounts the keychain note beside, not around, the current screen.
+#[test]
+fn a_keychain_notice_does_not_replace_the_conversations_scroller() {
+    // Done on Board is capped at twelve cards in a wrapping grid and may
+    // all fit. Conversations has a bounded viewport and one row per entry.
+    let rows = (0..40).map(|i| conversation(&format!("done-{i}"), &format!("Done conversation {i}"), "completed", i)).collect();
+    let mut s = state(rows, |_| {});
+    crate::pages::show(&mut s, crate::pages::Page::Missions);
+    s.demo = true;
+    s.reduced_motion.set(true);
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 600.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let position = |rt: &rune::Runtime<State>| {
+        let all = elements(rt);
+        rect(&all, "missions-rows")[1] - rect(&all, "missions-scroll")[1]
+    };
+    let at_top = position(&rt);
+    let [x,y,w,h] = rect(&elements(&rt), "missions-scroll");
+    assert!(rect(&elements(&rt), "missions-rows")[3] > h + 230.0, "fixture has more than one viewport of rows");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -230.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let scrolled = position(&rt);
+    assert!(scrolled < at_top - 20.0, "fixture must really have scrolled: {scrolled} vs {at_top}");
+    for asking in [true, false] {
+        rt.update(|s, _| s.keychain_asking = asking);
+        rt.settle_all();
+        rt.frame(0.016);
+        assert_eq!(rt.find("keychain-note").is_some(), asking);
+        assert!((position(&rt) - scrolled).abs() < 1.0, "the existing reader stays at the same scroll offset");
+    }
+}
+
+/// shell.css:12113-12124 `.lc-boardwait__command { max-height: 9.5em; overflow: auto }`: a long command scrolls in its box.
+#[test]
+fn a_long_command_scrolls_inside_nine_and_a_half_lines_of_its_own_size() {
+    let long = (0..40).map(|n| format!("step {n}")).collect::<Vec<_>>().join("\n");
+    for (command, scrolls) in [(long.as_str(), true), ("pnpm test", false)] {
+        let mut s = busy_board();
+        s.home.asks.insert("asks".into(), ask("asks", Some(command)));
+        let all = elements(&runtime(s, 1400.0));
+        let boxed = rect(&all, "board-command-box-ap_asks")[3];
+        let most = 9.5 * crate::look::type_::BOARD_COMMAND.size;
+        assert!(if scrolls { (boxed - most).abs() < 0.6 } else { boxed < most / 2.0 }, "{boxed} of {most}");
+    }
+}
+
+// BoardScreen.tsx:185,329 — every Done card is keyed by its conversation.
+#[test]
+fn a_new_done_card_does_not_replace_the_focused_existing_done_card() {
+    let mut rt = runtime(state(vec![
+        conversation("done-a", "First older conversation", "completed", 2),
+        conversation("done-b", "Second older conversation", "completed", 3),
+    ], |_| {}), 1100.0);
+    let get = |rt: &rune::Runtime<State>| elements(rt).into_iter().find(|e| e.key.as_deref() == Some("board-card-done-b")).expect("the existing Done card");
+    for _ in 0..6 {
+        if get(&rt).focused { break; }
+        rt.key(Key::Tab.into());
+        rt.frame(0.016);
+    }
+    assert!(get(&rt).focused, "the keyboard reached the existing card");
+    let before = get(&rt).path;
+    rt.update(|s, _| s.recent.insert(0, conversation("new-done", "A just-finished conversation", "completed", 0)));
+    rt.frame(0.016);
+    assert!(has_card(&elements(&rt), "new-done"));
+    assert_eq!(get(&rt).path, before, "inserting another Done card must not replace the mounted card");
+    assert!(get(&rt).focused, "the previous card retains keyboard focus");
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("done-b"));
 }

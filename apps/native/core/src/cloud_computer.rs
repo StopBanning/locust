@@ -5,6 +5,8 @@
 mod lines;
 mod reconcile;
 #[cfg(unix)]
+pub mod transport;
+#[cfg(unix)]
 pub mod runner;
 
 pub use lines::{
@@ -19,13 +21,14 @@ use crate::cloud_turns::{
     cloud_task_dir, safe_branch_name,
 };
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAX_BUNDLE_BYTES: usize = 100 * 1024 * 1024;
-const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
+pub(crate) const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
 pub(crate) const MISSING_PERMISSION: &str = "GitHub has not let Locust make codespaces yet. Allow it once in your browser, then send again.";
 
 pub struct GhRequest<'a> {
@@ -127,7 +130,7 @@ impl<'a> CloudComputerHost<'a> {
         Ok(())
     }
 
-    fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
+    pub(crate) fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
         if valid_name(name)
             && self
                 .receipts
@@ -484,6 +487,7 @@ impl<'a> CloudComputerHost<'a> {
             .map_err(|_| error.to_owned())?;
         lock.try_lock()
             .map_err(|_| "Another cloud send is preparing this repository.".to_owned())?;
+        let _lock = crate::shared_write::Locked::new(lock);
         const CLAIM: &str = "Locust cloud bundle: temporary ref";
         let found = self.git(
             folder,
@@ -1317,9 +1321,7 @@ fn dictionary_prose(word: &str) -> bool {
 }
 
 fn error_text(error: CloudComputerError) -> String {
-    match error {
-        CloudComputerError::Permission(s) | CloudComputerError::Other(s) => s,
-    }
+    error.words()
 }
 
 fn checked(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {
@@ -1406,7 +1408,9 @@ fn agent_status_line(agent: CloudAgent) -> String {
 
 struct ScratchIndex(PathBuf);
 impl ScratchIndex {
+    #[cfg(unix)]
     fn new() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
         for _ in 0..8 {
             let mut entropy = [0u8; 8];
             getrandom::fill(&mut entropy)
@@ -1414,11 +1418,7 @@ impl ScratchIndex {
             let id = u64::from_ne_bytes(entropy);
             let path = std::env::temp_dir().join(format!("locust-cloud-index-{id:016x}"));
             let mut make = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                make.mode(0o700);
-            }
+            make.mode(0o700);
             match make.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1426,6 +1426,10 @@ impl ScratchIndex {
             }
         }
         Err("This folder could not be sent.".into())
+    }
+    #[cfg(not(unix))]
+    fn new() -> Result<Self, String> {
+        Err("Cloud computers are unavailable on this platform.".into())
     }
 }
 

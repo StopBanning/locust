@@ -492,7 +492,7 @@ impl<S: 'static> Host<S> {
         let macos_window = std::mem::take(&mut app.macos_window);
         // Before the menu guard, so custom items in Edit or Window join these menus.
         #[cfg(target_os = "macos")]
-        crate::native_menu::install_standard_menus(app.standard_menus);
+        crate::native_menu::install_standard_menus(app.standard_menus, app.standard_close_in_file);
         native_handle.bind(proxy.clone(), slot);
         let live_proxy = proxy.clone();
         #[cfg(target_os = "macos")]

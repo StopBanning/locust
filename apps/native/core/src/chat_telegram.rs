@@ -13,7 +13,7 @@ use crate::chat_telegram_fmt::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const TELEGRAM_FILE: &str = "telegram.json";
@@ -133,15 +133,52 @@ struct TelegramTransport {
     options: TelegramOptions,
     events: Arc<dyn ChatEvents>,
     stop_flag: Arc<AtomicBool>,
+    stop_state: Mutex<bool>,
+    stop_wake: Condvar,
+    #[cfg(test)]
+    wait_wakes: std::sync::atomic::AtomicUsize,
 }
 
 impl TelegramTransport {
     fn start(token: String, options: TelegramOptions, events: Arc<dyn ChatEvents>) -> Arc<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let transport = Arc::new(Self { token, options, events, stop_flag });
+        let transport = Arc::new(Self {
+            token,
+            options,
+            events,
+            stop_flag,
+            stop_state: Mutex::new(false),
+            stop_wake: Condvar::new(),
+            #[cfg(test)]
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
         let t = transport.clone();
         std::thread::spawn(move || t.poll_loop());
         transport
+    }
+
+    /// Sleep for `ms` unless stopped; returns `true` when stopped early.
+    fn wait_backoff(&self, ms: u64) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+        let mut stopped = self.stop_state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            #[cfg(test)]
+            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
+            if *stopped || self.stop_flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            if left.is_zero() {
+                return false;
+            }
+            stopped = self
+                .stop_wake
+                .wait_timeout(stopped, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     fn poll_loop(&self) {
@@ -150,78 +187,92 @@ impl TelegramTransport {
         let mut first = true;
 
         while !self.stop_flag.load(Ordering::SeqCst) {
-            let mut body = json!({
-                "timeout": if first { 0 } else { poll_seconds },
-                "allowed_updates": ["message", "callback_query"],
-            });
-            if let Some(offset) = self.events.offset() {
-                body["offset"] = json!(offset);
-            }
-            match telegram_call(&self.options, &self.token, "getUpdates", body, poll_seconds + 20) {
-                Ok(updates_val) => {
-                    if self.stop_flag.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    first = false;
-                    self.events.connected();
-                    backoff_ms = 2_000;
-                    if let Some(updates) = updates_val.as_array() {
-                        if !updates.is_empty() {
-                            let max_id = updates.iter().filter_map(|u| u["update_id"].as_i64()).max().unwrap_or(0);
-                            self.events.set_offset(max_id + 1);
-                            for one in updates {
-                                if self.stop_flag.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                if one["message"].is_object() {
-                                    self.events.message(incoming_of(&one["message"]));
-                                } else if one["callback_query"].is_object() {
-                                    let q = &one["callback_query"];
-                                    let qid = q["id"].as_str().unwrap_or("").to_owned();
-                                    let opts = self.options.clone();
-                                    let tok = self.token.clone();
-                                    self.events.press(ChatPress {
-                                        from: q["from"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                        place: q["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                        message: q["message"]["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                        data: q["data"].as_str().unwrap_or("").to_owned(),
-                                        answer: Arc::new(move |text| {
-                                            let mut b = json!({"callback_query_id": qid});
-                                            if let Some(t) = text {
-                                                b["text"] = json!(t);
-                                            }
-                                            let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
-                                        }),
-                                    });
+            let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut body = json!({
+                    "timeout": if first { 0 } else { poll_seconds },
+                    "allowed_updates": ["message", "callback_query"],
+                });
+                if let Some(offset) = self.events.offset() {
+                    body["offset"] = json!(offset);
+                }
+                match telegram_call(&self.options, &self.token, "getUpdates", body, poll_seconds + 20) {
+                    Ok(updates_val) => {
+                        if self.stop_flag.load(Ordering::SeqCst) {
+                            return true;
+                        }
+                        first = false;
+                        self.events.connected();
+                        backoff_ms = 2_000;
+                        if let Some(updates) = updates_val.as_array() {
+                            if !updates.is_empty() {
+                                let max_id = updates.iter().filter_map(|u| u["update_id"].as_i64()).max().unwrap_or(0);
+                                self.events.set_offset(max_id + 1);
+                                for one in updates {
+                                    if self.stop_flag.load(Ordering::SeqCst) {
+                                        return true;
+                                    }
+                                    // Offset already moved past this batch, so a panic handling one update
+                                    // costs only that update and never replays it or stops later messages.
+                                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        if one["message"].is_object() {
+                                            self.events.message(incoming_of(&one["message"]));
+                                        } else if one["callback_query"].is_object() {
+                                            let q = &one["callback_query"];
+                                            let qid = q["id"].as_str().unwrap_or("").to_owned();
+                                            let opts = self.options.clone();
+                                            let tok = self.token.clone();
+                                            self.events.press(ChatPress {
+                                                from: q["from"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                                                place: q["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                                                message: q["message"]["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                                                data: q["data"].as_str().unwrap_or("").to_owned(),
+                                                answer: Arc::new(move |text| {
+                                                    let mut b = json!({"callback_query_id": qid});
+                                                    if let Some(t) = text {
+                                                        b["text"] = json!(t);
+                                                    }
+                                                    let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
+                                                }),
+                                            });
+                                        }
+                                    }));
                                 }
                             }
                         }
+                        false
+                    }
+                    Err(err) => {
+                        if self.stop_flag.load(Ordering::SeqCst) {
+                            return true;
+                        }
+                        if err.code == 401 || err.code == 404 {
+                            self.events.trouble(
+                                "Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.",
+                                true,
+                            );
+                            return true;
+                        }
+                        let msg = if err.code == 409 {
+                            "Another program is reading this bot\u{2019}s messages. Give Locust a bot of its own, made with @BotFather."
+                        } else {
+                            "Telegram could not be reached. Locust keeps trying."
+                        };
+                        self.events.trouble(msg, false);
+                        let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
+                        if self.wait_backoff(wait_ms) {
+                            return true;
+                        }
+                        backoff_ms = (backoff_ms * 2).min(60_000);
+                        false
                     }
                 }
-                Err(err) => {
-                    if self.stop_flag.load(Ordering::SeqCst) {
+            }));
+            match step {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(_) => {
+                    if self.wait_backoff(backoff_ms) {
                         return;
-                    }
-                    if err.code == 401 || err.code == 404 {
-                        self.events.trouble(
-                            "Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.",
-                            true,
-                        );
-                        return;
-                    }
-                    let msg = if err.code == 409 {
-                        "Another program is reading this bot\u{2019}s messages. Give Locust a bot of its own, made with @BotFather."
-                    } else {
-                        "Telegram could not be reached. Locust keeps trying."
-                    };
-                    self.events.trouble(msg, false);
-                    let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
-                    let steps = (wait_ms / 100).max(1);
-                    for _ in 0..steps {
-                        if self.stop_flag.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
                     }
                     backoff_ms = (backoff_ms * 2).min(60_000);
                 }
@@ -233,6 +284,9 @@ impl TelegramTransport {
 impl ChatTransport for TelegramTransport {
     fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        let mut stopped = self.stop_state.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        self.stop_wake.notify_all();
     }
 
     fn send(&self, place: &str, html: &str, extra: &ChatSendExtra) -> Option<String> {
@@ -678,6 +732,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(started.load(Ordering::SeqCst), "turn was not started");
+        // `started` is set inside the start itself; this turn ends once that start is recorded (chat_link_tests.rs has
+        // the end that comes sooner).
+        for _ in 0..100 {
+            if !link.is_opening() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!link.is_opening(), "the start was not recorded");
         missions.lock().unwrap().insert("m_1".into(), ChatMission {
             mission_id: "m_1".into(),
             phase: "completed".into(),
@@ -723,5 +786,51 @@ mod tests {
     #[test]
     fn sk_ant_123456789012345678901234567890_is_not_a_telegram_bot() {
         assert_eq!(telegram_for_shape_case().keeps(&format!("sk-ant-{}", "1234567890".repeat(3))), false, "telegram bot shape refuses another service key");
+    }
+
+    #[test]
+    fn telegram_backoff_wait_does_not_poll_and_stops_immediately() {
+        use std::sync::mpsc;
+
+        struct NoopEvents;
+        impl ChatEvents for NoopEvents {
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, _: bool) {}
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn message(&self, _: ChatIncoming) {}
+            fn press(&self, _: ChatPress) {}
+            fn offset(&self) -> Option<i64> { None }
+            fn set_offset(&self, _: i64) {}
+        }
+
+        let transport = Arc::new(TelegramTransport {
+            token: "123:abc".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: None },
+            events: Arc::new(NoopEvents),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_state: Mutex::new(false),
+            stop_wake: Condvar::new(),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let t_bg = transport.clone();
+        let h = std::thread::spawn(move || {
+            let stopped = t_bg.wait_backoff(30_000);
+            let _ = done_tx.send(stopped);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(350)).is_err(), "backoff wait must not finish early");
+        let wakes = transport.wait_wakes.load(Ordering::Relaxed);
+        assert!(wakes >= 1, "telegram backoff wait must have begun before checking wake-ups");
+        assert!(wakes <= 2, "telegram backoff wait woke {wakes} times in 350 ms instead of sleeping");
+
+        transport.stop();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(true),
+            "stop() must end a 30 s Telegram backoff wait immediately"
+        );
+        h.join().unwrap();
     }
 }

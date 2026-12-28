@@ -19,26 +19,13 @@ pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
     }
     let (runtime, model) = route(s)?;
     let l = crate::look::controls::Look::of(p);
-    // The free-model offer is unchanged; this pass is the Thread sign-in note.
-    let line = |key: &'static str, sentence: String, press: El| {
-        row()
-            .key(key)
-            .w_full()
-            .max_w(720.0)
-            .px(24.0)
-            .pb(12.0)
-            .gap(12.0)
-            .center_y()
-            .child(text(sentence).font(l.ty.body).color(l.c("text-muted")).grow(1.0).shrink().wrap())
-            .child(press)
-    };
     if pane.snapshot.next_model {
         let models = s.models.get(&pane.header.id).into_iter().flatten().find(|a| a.runtime == runtime).map(|a| a.models.clone()).unwrap_or_default();
         let next = locust_core::route_rows::next_free_model(&runtime, Some(&model), &models, &[])?;
         let label = format!("Switch to {}", locust_core::teammate_tooltip::model_display_name(&runtime, &next.id));
         let (teammate, next_id) = (pane.header.id.clone(), next.id.clone());
         let prompt = pane.snapshot.turn_metas.last().map(|m| m.prompt.clone()).unwrap_or_default();
-        let press = crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral, false)
+        let press = crate::rerun_note::press(&l, None, &label, false)
             .key("next-model-action")
             .on_press(move |s: &mut State| switch_model(s, &teammate, &runtime, &next_id, &prompt));
         let sentence = if pane.snapshot.next_model_down {
@@ -46,30 +33,13 @@ pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
         } else {
             locust_core::failure_words::AT_ITS_LIMIT_SENTENCE
         };
-        return Some(line("next-model", sentence.to_owned(), press));
+        return Some(crate::rerun_note::in_column(crate::rerun_note::view(&l, Some(sentence.to_owned()), press).key("next-model"), column_width));
     }
     // Thread.tsx:2150–2154 mounts SignInButton, not a separate thread button.
     let turn = pane.snapshot.turn_metas.last().map_or("", |meta| meta.mission_id.as_str());
     let press = crate::agents_section::sign_in_part(s, &l, &runtime, "", false, crate::agents_section::SignInSurface::Failure(turn))?;
-    Some(sign_in_note(&l, column_width, locust_core::failure_words::signed_out_sentence(&runtime), press))
-}
-
-/// Thread.tsx:2150–2154, shell.css:742–746 and 16494–16529. This is a square,
-/// left-ruled note on the thread's existing ground, not a filled card.
-fn sign_in_note(l: &crate::look::controls::Look, column_width: f32, sentence: String, press: El) -> El {
-    use crate::look::shape::{
-        THREAD_FAILURE_NOTE_GUTTER, THREAD_FAILURE_NOTE_INDENT, THREAD_FAILURE_NOTE_LEFT_PAD,
-        THREAD_FAILURE_NOTE_RULE,
-    };
-    col().key("sign-in-column").w_full().max_w(column_width + 2.0 * THREAD_FAILURE_NOTE_GUTTER)
-        .px(THREAD_FAILURE_NOTE_GUTTER)
-        .child(row().key("sign-in")
-            .ml(THREAD_FAILURE_NOTE_INDENT).pl(THREAD_FAILURE_NOTE_LEFT_PAD)
-            .py(l.t.px("space-3")).gap(l.t.px("space-5"))
-            .center_y().flex_wrap()
-            .border_sides([0.0, 0.0, 0.0, THREAD_FAILURE_NOTE_RULE], l.c("green-border")).border_layout()
-            .child(text(sentence).font(type_::BODY).color(l.c("text-muted")).grow(1.0).min_w(0.0).shrink().pretty_lines())
-            .child(press))
+    let note = crate::rerun_note::view(&l, Some(locust_core::failure_words::signed_out_sentence(&runtime)), press).flex_wrap();
+    Some(crate::rerun_note::in_column(note.key("sign-in"), column_width).key("sign-in-column"))
 }
 
 /// Switch to the next model: the teammate's next turn goes there, and the person's words go back in the chat box, to

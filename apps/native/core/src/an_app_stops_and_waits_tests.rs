@@ -93,6 +93,8 @@ fn is_not_offered_by_a_server_without_the_windows_stop_and_the_windows_stop_is_w
     let window = std::fs::read_to_string(here.join("../src/main.rs")).unwrap();
     let stop = "crate::engine_api::api().stop(mission)";
     assert!(door.contains(&format!("fn cancel(&self, mission: &str) -> bool {{\n        {stop}.is_ok()")), "the door's Stop is the engine's");
-    assert!(window.contains("locust_core::engine_api::api().stop(&id)"), "the window's Stop is the engine's too");
+    let press = std::fs::read_to_string(here.join("../src/ui/stop_press_ui.rs")).unwrap();
+    assert!(window.contains("s.stopping.request(key, |id| {") && window.contains("stop_press_ui::stop_by_id(true, &id)"), "the window's Stop names the run it drew");
+    assert!(press.contains("let api = locust_core::engine_api::api();") && press.contains("return api.stop(id);"), "and it is the engine's too");
     assert!(Tools::new(Fake::default()).call("stop_turn", &json!({})).is_error, "stop_turn is offered, and asks for an id");
 }

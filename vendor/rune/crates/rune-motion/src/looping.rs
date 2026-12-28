@@ -178,6 +178,40 @@ impl LoopTrack {
         let slot = (wall / step + 1e-9).floor();
         Some((slot + 1.0) * step - wall)
     }
+    /// A pure staircase translation has no new pose between its authored
+    /// discontinuities. Return the next discontinuity on the node's clock,
+    /// not a display-rate approximation. A single sloping segment, an
+    /// unsettled amplitude or a capped loop keeps its existing clock policy.
+    pub fn stepped_offset_wake_in(&self, now: f64) -> Option<f64> {
+        let LoopKind::SlideEased { easing: Easing::Piecewise(stops), .. } = self.spec.kind else { return None };
+        if self.spec.max_fps.is_some() || !self.active(now) || !self.amplitude.is_settled(now)
+            || stops.len() < 2 || stops.first()?[0] != 0.0 || stops.last()?[0] != 1.0
+            || stops.iter().any(|p| !p[0].is_finite() || !p[1].is_finite())
+            || stops.windows(2).any(|w| w[1][0] < w[0][0] || (w[1][0] > w[0][0] && w[1][1] != w[0][1]))
+        {
+            return None;
+        }
+        let phase = self.phase(now);
+        let sampled = phase as f32;
+        let jumps = || stops.windows(2).filter(|w| w[0][0] == w[1][0] && w[0][1] != w[1][1] && w[0][0] < 1.0);
+        let next = jumps().find(|w| w[0][0] > sampled).map(|w| f64::from(w[0][0]));
+        // At the cycle edge the sampled phase wraps to zero. Include a
+        // change there, even when the last keyframe closes the curve.
+        let before_wrap = f32::from_bits(1.0_f32.to_bits() - 1);
+        let ease = Easing::Piecewise(stops);
+        let next = next.or_else(|| {
+            if ease.eval(before_wrap) != ease.eval(0.0) || ease.eval(1.0) != ease.eval(0.0) {
+                Some(1.0)
+            } else {
+                jumps().next().map(|w| 1.0 + f64::from(w[0][0]))
+            }
+        })?;
+        // The arithmetic sampling the phase is f64, then the authored curve
+        // receives f32. A nanosecond past the edge prevents a zero-delay
+        // repeat if the clock lands infinitesimally before its own edge.
+        Some(((next - phase).max(0.0) * self.spec.period).max(1e-9))
+    }
+
     /// Wall-clock cycles retain their cadence even when animation time is paused.
     pub fn frame_interval(&self) -> Option<f64> {
         match self.spec.kind {
@@ -379,5 +413,43 @@ mod tests {
         let capped = LoopTrack::new(slide.max_fps(30.0), 0.0);
         assert!((capped.frame_interval().unwrap() - 1.0 / 30.0).abs() < 1e-6);
         assert_eq!(capped.offset(1.0, false), LoopTrack::new(slide, 0.0).offset(1.0, false));
+    }
+}
+
+#[cfg(test)]
+mod job237_step_clock_tests {
+    use super::*;
+
+    #[test]
+    fn job237_staircase_guard_keeps_envelope_and_explicit_cap_on_their_own_clocks() {
+        // Real translation positions are retained while only its scheduling
+        // is classified. A cooling envelope is continuous, even in a flat
+        // piecewise offset interval; an explicit cap remains authoritative.
+        let spec = LoopSpec::slide(1.0, [0.0, 0.0], [0.0, 1.0])
+            .easing(Easing::Piecewise(&[[0.0, 0.0], [0.25, 0.0], [0.25, 0.5], [1.0, 0.5], [1.0, 0.0]]));
+        let mut track = LoopTrack::new(spec, 0.0);
+        assert_eq!(track.stepped_offset_wake_in(0.0), Some(0.25));
+        assert_eq!(track.stepped_offset_wake_in(0.30), Some(0.70));
+        let delayed = LoopTrack::new(LoopSpec { delay: 0.50, ..spec }, 0.0);
+        assert_eq!(delayed.stepped_offset_wake_in(0.0), None);
+        let capped = LoopTrack::new(spec.max_fps(10.0), 0.0);
+        assert_eq!(capped.stepped_offset_wake_in(0.0), None);
+        assert!(capped.frame_interval().is_some());
+        track.enabled(false, 0.30);
+        assert!(track.active(0.31));
+        assert_eq!(track.stepped_offset_wake_in(0.31), None);
+        assert_ne!(track.offset(0.31, false), track.offset(0.40, false));
+    }
+
+    #[test]
+    fn job237_only_valid_staircases_can_offer_a_discrete_deadline() {
+        let curve = |points: &'static [[f32; 2]]| LoopTrack::new(
+            LoopSpec::slide(1.0, [0.0,0.0], [0.0,1.0]).easing(Easing::Piecewise(points)), 0.0);
+        // These all have a plausible first jump, but aren't a valid
+        // authored staircase across the complete period.
+        assert_eq!(curve(&[[0.1,0.0],[0.25,0.0],[0.25,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[0.9,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[f32::NAN,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[0.2,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
     }
 }

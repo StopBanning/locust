@@ -43,6 +43,7 @@ fn read_stub(id: &str) -> Option<Saved> {
             learned_from: vec!["mission_1".into()],
             truncated: false,
         }),
+        route: None,
     })
 }
 

@@ -2,6 +2,8 @@
 use super::process::Control;
 use super::{Event, Runtime, Turn, muse_events::MuseNormalizer};
 use crate::approval::Mode;
+// The tests beside this file read records as JSON values.
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -29,7 +31,8 @@ pub const MUSE_EFFORTS: &[&str] = &[
 pub struct Muse {
     child: Child,
     control: Arc<Control>,
-    lines: Receiver<io::Result<Value>>,
+    /// Each line Muse Code printed, as text: the normalizer reads it, so one that is not JSON is a warning, not the end.
+    lines: Receiver<io::Result<String>>,
     normal: MuseNormalizer,
     queued: VecDeque<Event>,
     stopping: Option<Instant>,
@@ -153,7 +156,8 @@ impl Muse {
         command: &mut Command,
         prompt_file: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::null(), Stdio::null())?;
+        let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
+        let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         let pid = child.id();
         control.watch(pid);
@@ -195,9 +199,7 @@ impl Muse {
                         } else {
                             trimmed
                         };
-                        let value = serde_json::from_slice::<Value>(trimmed)
-                            .map_err(|_| err("Muse sent malformed json"));
-                        match tx.try_send(value) {
+                        match tx.try_send(Ok(String::from_utf8_lossy(trimmed).into_owned())) {
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
                                 reader_control.fail(OVERFLOW);
@@ -217,7 +219,7 @@ impl Muse {
             child,
             control,
             lines,
-            normal: MuseNormalizer::default(),
+            normal: MuseNormalizer::default().with_stderr(stderr),
             queued: VecDeque::new(),
             stopping: None,
             cancel: None,
@@ -237,7 +239,7 @@ impl Muse {
                 .as_ref()
                 .is_some_and(|f| f.load(Ordering::Relaxed))
     }
-    fn receive(&self) -> io::Result<Option<Value>> {
+    fn receive(&self) -> io::Result<Option<String>> {
         if let Some(message) = self.control.failure() {
             return Err(err(message));
         }
@@ -282,7 +284,9 @@ impl Runtime for Muse {
         // Prompt already substituted by the host when using hooks; for real launches the
         // command was built with a placeholder the host must rewrite before spawn.
         // Synthetic fakes ignore argv. Keep a prompt file for cleanliness when present.
-        let _ = turn;
+        if let Some(stderr) = &mut self.normal.stderr {
+            stderr.hide(&turn.prompt);
+        }
         Ok(())
     }
     fn next_event(&mut self) -> io::Result<Option<Event>> {
@@ -317,8 +321,8 @@ impl Runtime for Muse {
         }
         self.poll_exit();
         match self.receive() {
-            Ok(Some(v)) => {
-                self.queued.extend(self.normal.accept(&v));
+            Ok(Some(raw)) => {
+                self.queued.extend(self.normal.accept_line(&raw));
                 Ok(self.queued.pop_front())
             }
             Ok(None) => Ok(None),
@@ -326,8 +330,8 @@ impl Runtime for Muse {
                 if e.to_string() == LINE_TOO_LONG {
                     self.normal.note_output_limit_exceeded();
                 }
-                while let Ok(Ok(v)) = self.lines.try_recv() {
-                    self.queued.extend(self.normal.accept(&v));
+                while let Ok(Ok(raw)) = self.lines.try_recv() {
+                    self.queued.extend(self.normal.accept_line(&raw));
                 }
                 if let Some(e) = self.queued.pop_front() {
                     return Ok(Some(e));

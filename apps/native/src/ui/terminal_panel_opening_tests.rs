@@ -157,6 +157,7 @@ fn reshown_terminal_stays_empty_after_the_last_tab_is_closed() {
     assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None),
         "the drawn Close button exposes its real press");
     rt.frame(0.016);
+    receive(&mut rt, &ready);
     assert!(rt.state.terminal.tabs.is_empty(), "Close ends the last tab");
     press(&mut rt, "terminal-hide");
     assert!(rt.find("terminal-panel").is_none());
@@ -174,7 +175,7 @@ fn refused_selection_copy_announces_the_error_and_leaves_the_shell_alone() {
     s.terminal.open = true;
     let term = fixture_shell();
     let screen = term.screen.clone();
-    s.terminal.tabs.push(term);
+    s.terminal.tabs.push(term.into());
     let mut rt = render(s);
     let board = rune::clipboard::memory();
     board.set_text("held");
@@ -197,4 +198,167 @@ fn refused_selection_copy_announces_the_error_and_leaves_the_shell_alone() {
     rt.frame(0.016);
     rt.frame(0.016);
     assert_eq!(board.text().map(|s| s.to_string()), Some("abc".into()));
+}
+
+// Electron TerminalPanel.tsx:161–165 focuses the tab's terminal after
+// it becomes visible. Exercise the actual shell input, not a focus flag.
+#[cfg(unix)]
+mod keyboard_handoff {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("locust-terminal-focus-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Scratch { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    fn shell(dir: &Path) -> terminal::Terminal {
+        std::fs::create_dir_all(dir).unwrap();
+        terminal::Terminal::open(dir, Path::new("/bin/sh"), &["-c",
+            "stty raw -echo; printf ready; head -c 1 > typed; while [ ! -f release ]; do sleep 0.02; done; printf late-output; cat >/dev/null"])
+            .expect("a real scratch terminal")
+    }
+
+    fn window(s: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(s, crate::view, (1500.0, 900.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+    fn until(mut ready: impl FnMut() -> bool, reason: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "{reason}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn focus(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.focused)
+    }
+    fn key(rt: &mut rune::Runtime<State>, value: &str) {
+        rt.key(KeyEvent { key: Key::Text(value.into()), mods: rune::Mods::default() });
+        rt.frame(0.016);
+    }
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..6 { rt.frame(0.05); }
+    }
+
+    #[test]
+    fn opening_the_terminal_gives_its_real_first_shell_the_keyboard_without_an_extra_click() {
+        let root = Scratch::new();
+        let mut s = State::default();
+        crate::composer_base_scene(&mut s, false);
+        s.terminal.shells = fake_shells();
+        let folder = root.0.clone();
+        s.terminal.test_open = Some(Arc::new(move |_, _| Ok(shell(&folder))));
+        let mut rt = window(s);
+        press(&mut rt, "composer");
+        assert!(focus(&rt, "composer"));
+        press(&mut rt, "terminal-toggle");
+        until(|| {
+            rt.update(|s, _| { poll(s); });
+            rt.frame(0.016);
+            rt.state.terminal.tabs.len() == 1
+                && crate::invariants::lock(&rt.state.terminal.tabs[0].screen).screen().contents().contains("ready")
+        }, "the created shell never became ready");
+        settle(&mut rt);
+        assert!(focus(&rt, "terminal-screen"), "opening must transfer actual keyboard focus from the composer");
+        key(&mut rt, "a");
+        until(|| std::fs::read(root.0.join("typed")).ok().as_deref() == Some(b"a"), "the first key never reached the shell");
+        assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn changing_terminal_tabs_transfers_keyboard_and_output_never_takes_it_back() {
+        let root = Scratch::new();
+        let first = root.0.join("first");
+        let second = root.0.join("second");
+        let mut s = State::default();
+        crate::composer_base_scene(&mut s, false);
+        s.terminal.open = true;
+        s.terminal.tabs = vec![shell(&first).into(), shell(&second).into()];
+        let mut rt = window(s);
+        until(|| rt.state.terminal.tabs.iter().all(|t| crate::invariants::lock(&t.screen).screen().contents().contains("ready")),
+            "both shell inputs are ready");
+        settle(&mut rt);
+        press(&mut rt, "composer");
+        assert!(focus(&rt, "composer"));
+        press(&mut rt, "terminal-tab-1");
+        settle(&mut rt);
+        assert!(focus(&rt, "terminal-screen"), "changing tab gives the new tab keyboard focus");
+        key(&mut rt, "b");
+        until(|| std::fs::read(second.join("typed")).ok().as_deref() == Some(b"b"), "new active shell never received its key");
+        assert!(std::fs::read(first.join("typed")).unwrap_or_default().is_empty(), "the inactive shell did not get the key");
+        press(&mut rt, "composer");
+        assert!(focus(&rt, "composer"));
+        std::fs::write(second.join("release"), "").unwrap();
+        until(|| {
+            rt.update(|s, _| { poll(s); });
+            rt.frame(0.016);
+            crate::invariants::lock(&rt.state.terminal.tabs[1].screen).screen().contents().contains("late-output")
+        }, "shell output was never delivered");
+        // The PTY reader can publish between the view's commit and our direct
+        // screen observation. Commit once *after* observing those new bytes,
+        // just as the window does on its next terminal poll.
+        rt.update(|s, _| { assert!(poll(s)); });
+        rt.frame(0.016);
+        settle(&mut rt);
+        assert!(focus(&rt, "composer"), "terminal output is not a focus request");
+        key(&mut rt, "c");
+        assert_eq!(rt.state.draft.text, "c");
+        assert_eq!(std::fs::read(second.join("typed")).unwrap(), b"b");
+    }
+}
+
+// TerminalPanel.tsx:88–94: the tab stays mounted until the host has ended
+// its shell. Ending the shell never waits in the close button's handler.
+#[cfg(unix)]
+#[test]
+fn job211_close_tab_keeps_the_window_alive_and_retires_after_the_worker_answers() {
+    use std::sync::Mutex;
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.terminal.open = true;
+    s.terminal.tabs.push(fixture_shell().into());
+    s.terminal.test_close = Some(Arc::new(move || {
+        let thread = std::thread::current().id();
+        started.send(thread).unwrap();
+        if thread == here { return; }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let woke = set_waker(&mut s);
+    let mut rt = rune::Runtime::new(s, |s, _| {
+        row().w_full().h_full()
+            .child(view_in(s, &Palette::new(true), Some(1000.0)))
+            .child(rune::text_input(&s.draft, type_::BODY).key("close-tab-draft").w(320.0).on_edit(|s: &mut State| &mut s.draft))
+    }, (1200.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None));
+    rt.frame(0.02);
+    assert_ne!(observed.recv_timeout(Duration::from_secs(30)).unwrap(), here);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("terminal-tab-0")));
+    assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None));
+    rt.frame(0.02);
+    assert!(observed.try_recv().is_err());
+    press(&mut rt, "close-tab-draft");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the shell's end wakes the window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(rt.find("terminal-tab-0").is_none());
+    assert!(says(&rt, "Open a terminal with +. New tabs use the conversation’s folder."));
+    assert_eq!(rt.state.draft.text, "still typing");
 }

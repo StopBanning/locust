@@ -253,6 +253,28 @@ pub fn antigravity_usage_text(answer: &Value) -> Option<String> {
 
 static USAGE_CACHE: OnceLock<Mutex<Option<(Instant, String)>>> = OnceLock::new();
 
+// The catalog can finish after its own bounded wait (model-catalog.ts:642,
+// main/index.ts:3367). The window needs one wake, not a new model probe.
+static LATE_USAGE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+type UsageWake = std::sync::Arc<dyn Fn() + Send + Sync>;
+static LATE_USAGE_WAKE: Mutex<Option<UsageWake>> = Mutex::new(None);
+
+pub fn set_late_usage_waker(wake: UsageWake) {
+    *crate::invariants::lock(&LATE_USAGE_WAKE) = Some(wake);
+}
+
+pub fn late_usage_revision() -> u64 {
+    LATE_USAGE_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn announce_late_usage(cache: &UsageCache) {
+    if !std::ptr::eq(cache, usage_cache()) { return; }
+    LATE_USAGE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    let waker = crate::invariants::lock(&LATE_USAGE_WAKE).clone();
+    if let Some(wake) = waker { wake(); }
+}
+
+
 /// Where a reading is kept between catalog reads, and when it was read.
 pub type UsageCache = Mutex<Option<(Instant, String)>>;
 
@@ -286,7 +308,7 @@ where
     F: FnOnce() -> Option<String> + Send + 'static,
     L: FnOnce(String) + Send + 'static,
 {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(1);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(0);
     std::thread::spawn(move || {
         let result = read_fn();
         if tx.send(result.clone()).is_err()
@@ -345,7 +367,7 @@ where
             *crate::invariants::lock(cache) = Some((Instant::now(), reading.clone()));
             Some(reading)
         },
-        |_| {},
+        move |_| announce_late_usage(cache),
     )
 }
 

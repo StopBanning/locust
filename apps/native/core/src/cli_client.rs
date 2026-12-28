@@ -101,7 +101,15 @@ fn connection_of(raw: &str) -> Option<(String, String)> {
 
 /// Stops what it was given to (Electron's `AbortController`): every listener runs once, when it is aborted.
 #[derive(Clone, Default)]
-pub struct Abort(Arc<Mutex<AbortState>>);
+pub struct Abort(Arc<AbortInner>);
+
+#[derive(Default)]
+struct AbortInner {
+    state: Mutex<AbortState>,
+    wake: Condvar,
+    #[cfg(test)]
+    sleep_wakes: std::sync::atomic::AtomicUsize,
+}
 
 #[derive(Default)]
 struct AbortState {
@@ -116,7 +124,7 @@ impl Abort {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, AbortState> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn abort(&self) {
@@ -126,6 +134,7 @@ impl Abort {
                 return;
             }
             state.aborted = true;
+            self.0.wake.notify_all();
             std::mem::take(&mut state.listeners)
         };
         for (_, listener) in listeners {
@@ -156,12 +165,20 @@ impl Abort {
     /// Sleep that ends early when this is aborted.
     pub(crate) fn sleep(&self, how_long: Duration) {
         let until = Instant::now() + how_long;
-        while !self.aborted() {
-            let now = Instant::now();
-            if now >= until {
+        let mut state = self.state();
+        loop {
+            #[cfg(test)]
+            self.0.sleep_wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if state.aborted {
                 return;
             }
-            std::thread::sleep((until - now).min(Duration::from_millis(5)));
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            if left.is_zero() {
+                return;
+            }
+            state = self.0.wake.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 }
@@ -244,23 +261,27 @@ fn unreadable() -> LocalError {
 enum Sent {
     None,
     Running(std::thread::JoinHandle<Result<Value, LocalError>>),
+    Settling,
     Done(Result<(), LocalError>),
 }
 
+/// Waits for the cancel that was sent, if one was, without holding the lock: whoever aborts must not wait on Locust.
 fn settle(sent: &Mutex<Sent>) -> Result<(), LocalError> {
-    let mut held = sent.lock().unwrap_or_else(|e| e.into_inner());
-    match std::mem::replace(&mut *held, Sent::None) {
-        Sent::None => Ok(()),
-        Sent::Running(handle) => {
-            let done = handle.join().unwrap_or_else(|_| Err(local("Locust could not finish. Check the conversation in Locust."))).map(|_| ());
-            *held = Sent::Done(done.clone());
-            done
+    let lock = || sent.lock().unwrap_or_else(|e| e.into_inner());
+    let handle = {
+        let mut held = lock();
+        match std::mem::replace(&mut *held, Sent::Settling) {
+            Sent::Running(handle) => handle,
+            other => {
+                let done = if let Sent::Done(done) = &other { done.clone() } else { Ok(()) };
+                *held = other;
+                return done;
+            }
         }
-        Sent::Done(done) => {
-            *held = Sent::Done(done.clone());
-            done
-        }
-    }
+    };
+    let done = handle.join().unwrap_or_else(|_| Err(local("Locust could not finish. Check the conversation in Locust."))).map(|_| ());
+    *lock() = Sent::Done(done.clone());
+    done
 }
 
 /// The command's connection to Locust.
@@ -489,6 +510,7 @@ impl LocustClient {
             let mut cursor = 0u64;
             loop {
                 if aborted() {
+                    stop(); // the abort is seen before its listener has run: "cancelled" is never said with nothing sent
                     settle(&sent)?;
                     return Ok(Ended::Cancelled);
                 }
@@ -496,6 +518,7 @@ impl LocustClient {
                 args["after"] = json!(cursor);
                 let answer = self.call("cli/poll", args)?;
                 if aborted() {
+                    stop(); // the abort is seen before its listener has run: "cancelled" is never said with nothing sent
                     settle(&sent)?;
                     return Ok(Ended::Cancelled);
                 }
@@ -870,3 +893,36 @@ mod cli_terminal_tests;
 #[cfg(test)]
 #[path = "cli_approval_default_tests.rs"]
 mod cli_approval_default_tests;
+
+#[cfg(test)]
+mod abort_sleep_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn abort_sleep_does_not_poll_and_wakes_immediately_on_abort() {
+        let abort = Abort::new();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let wait_abort = abort.clone();
+        let worker = std::thread::spawn(move || {
+            wait_abort.sleep(Duration::from_secs(10));
+            let _ = done_tx.send(());
+        });
+
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "Abort::sleep must stay asleep before its deadline"
+        );
+        let wakes = abort.0.sleep_wakes.load(Ordering::Relaxed);
+        assert!(
+            wakes <= 2,
+            "Abort::sleep woke {wakes} times in 200 ms instead of sleeping until aborted or due"
+        );
+
+        abort.abort();
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("abort() must end a 10 s Abort::sleep immediately");
+        worker.join().unwrap();
+    }
+}

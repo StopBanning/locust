@@ -20,7 +20,7 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
     col()
         .padding(20.0)
         .gap(12.0)
-        .child(switch(&l, s.on, "Scout", s.disabled).key("switch").on_press(|_: &mut S| {}))
+        .child(switch(&l, s.on, "Scout", s.disabled).key("switch").on_press(|s: &mut S| s.on = !s.on))
         .child(button(&l, "Save", Tone::Neutral, s.disabled).key("button").on_press(|_: &mut S| {}))
         .child(primary_button(&l, "Send", s.disabled).key("primary").on_press(|_: &mut S| {}))
         // What Electron paints under the pointer, drawn plainly to read back in the same blend.
@@ -250,6 +250,26 @@ fn an_ordinary_button_does_not_tween_its_active_transform() {
     assert_eq!(info(&rt, "button").scale, 1.0);
 }
 
+// `.lc-ghostbutton:hover` lifts its border too (shell.css:11285–11288); `.lc-denybutton:hover` does not (:15260).
+#[test]
+fn the_ghost_button_lifts_its_border_and_the_deny_button_keeps_its_red_one() {
+    for dark in [true, false] {
+        let l = Look::new(dark);
+        let mut rt = window(S { dark, on: false, disabled: false });
+        for (key, rest, lit) in [("ghost", "border-strong", "hover-border"), ("deny", "red-border", "red-border")] {
+            let edge = |rt: &Runtime<S>| {
+                let r = info(rt, key).rect;
+                rt.instances.iter().find(|i| (0..4).all(|k| (i.rect[k] - r[k]).abs() < 0.75) && i.border[3] > 0.0)
+                    .unwrap_or_else(|| panic!("{key} has a border")).border
+            };
+            assert!(near(edge(&rt), l.c(rest).premul(1.0)), "dark {dark}: {key} at rest");
+            point_at(&mut rt, key);
+            run(&mut rt, 0.3);
+            assert!(near(edge(&rt), l.c(lit).premul(1.0)), "dark {dark}: {key} under the pointer");
+        }
+    }
+}
+
 // .lc-ghostbutton (shell.css:11272–11288) and .lc-denybutton
 // (:15248–15265) fade backgrounds, neither authors an active transform.
 #[test]
@@ -273,4 +293,77 @@ fn the_ghost_and_deny_buttons_fade_their_wash_without_an_active_scale() {
             run(&mut rt, seconds("motion-hover"));
         }
     }
+}
+
+#[test]
+fn switch_track_crossfades_both_ways_and_keeps_its_ring_and_checked_value() {
+    use rune::accesskit::{Role, Toggled};
+    let look = Look::new(true);
+    let mut rt = window(S { dark: true, on: false, disabled: false });
+    let draw = |rt: &Runtime<S>, on| {
+        let switch = info(rt, "switch");
+        let ink = info(rt, "switch-track-on-ink");
+        // shell.css:18802–18819 and tokens.css:1007–1015.
+        assert_eq!(switch.rect[2..], [32.0, 18.0]);
+        assert_eq!(ink.rect, switch.rect);
+        assert_eq!(ink.radius, switch.radius);
+        let ring = rt.presented_pose("switch-track-ring").unwrap();
+        assert!(ring.shadows().iter().any(|s| s.inset && s.spread == 0.5 && s.color == look.c("border-hairline")));
+        let tree = rt.accessibility_tree();
+        let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Scout")).unwrap();
+        assert_eq!(node.toggled(), Some(if on { Toggled::True } else { Toggled::False }));
+        ink.opacity
+    };
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(draw(&rt, false), 0.0);
+    for on in [true, false] {
+        let (x, y) = rt.find("switch").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.08);
+        let halfway = draw(&rt, on);
+        assert!(halfway > 0.0 && halfway < 1.0, "{halfway}");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(draw(&rt, on), if on { 1.0 } else { 0.0 });
+    }
+}
+
+#[test]
+fn job231_the_primary_has_the_transparent_layout_edge_and_point_38_disabled_ink(){
+    for dark in [true,false] {
+        let mut rt=window(S{dark,on:false,disabled:false});
+        let button=info(&rt,"primary");
+        let words=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Send")).unwrap();
+        assert_eq!(button.border,Color::TRANSPARENT);
+        assert_eq!(button.border_width,1.0);
+        assert_eq!(button.rect[3],32.0);
+        assert!((words.rect[0]-button.rect[0]-17.0).abs()<0.6,"the invisible edge is in the layout");
+        rt.update(|s,_|s.disabled=true);rt.settle_all();rt.frame(0.016);
+        assert!((info(&rt,"primary").opacity-0.38).abs()<0.001);
+        assert!(!info(&rt,"primary").focusable);
+    }
+}
+
+#[test]
+fn job231_board_controls_grow_only_when_their_own_words_need_to_wrap(){
+    let mut rt=Runtime::new((),|_,_|{
+        let l=Look::new(true);
+        // Rune fills the root with the window; measure the actual narrow
+        // card nested inside it, not a nominal width applied to the root.
+        row().child(col().key("board-card").w(125.0).gap(5.0)
+            .child(primary_button_wrapped(&l,"A very long unbrokenlabelwhichmustwrap",false).key("board-primary"))
+            .child(ghost_button_wrapped(&l,"A very long unbrokenlabelwhichmustwrap").key("board-ghost"))
+            .child(primary_button_wrapped(&l,"OK",false).key("board-short")))
+    },(300.0,500.0),Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let find=|key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    assert_eq!(find("board-card").rect[2],125.0);
+    for key in ["board-primary","board-ghost"] {
+        let b=find(key);
+        assert!(b.rect[2]<=125.5&&b.rect[3]>32.5,"{key} {:?}",b.rect);
+    }
+    assert_eq!(find("board-short").rect[3],32.0);
 }

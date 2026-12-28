@@ -166,11 +166,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             format!("{count} deleted conversation{suffix}, kept until you empty this.")
         }
     };
-    let mut body = col().gap(8.0).child(note(&l, explanation).my(12.0));
+    let mut body = col().w_full().min_w(0.0).items_start().gap(8.0).child(note(&l, explanation).my(12.0));
 
     if let Some(Ok(list)) = &state.held && !list.is_empty() {
         // shell.css:6116–6153: unboxed rows on a shared first baseline, ellipsis and quiet mono date.
-        let mut rows = col().key("trash-list").gap(8.0).mt(12.0).mb(12.0);
+        let mut rows = col().key("trash-list").w_full().min_w(0.0).gap(8.0).mt(12.0).mb(12.0);
         for entry in list {
             let id = entry.mission_id.clone();
             let what = mission_label(entry);
@@ -180,8 +180,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let pointer_root = drawn_root.clone();
             let keyboard_root = drawn_root.clone();
             rows = rows.child(
-                row().key(format!("trash-row-{id}")).items_baseline().min_w(0.0).gap(12.0)
-                    .child(text(what).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).shrink().min_w(0.0).truncate())
+                row().key(format!("trash-row-{id}")).w_full().items_baseline().min_w(0.0).gap(12.0)
+                    .child(text(what).key(format!("trash-title-{id}")).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).shrink().min_w(0.0).truncate())
                     .child(text(when).key(format!("trash-date-{id}")).font(type_::BODY.mono()).color(p.muted))
                     .child(button(&l, "Put back", Tone::Neutral, false)
                         .key(format!("trash-restore-{id}")).px(13.0)
@@ -204,11 +204,13 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let label_key = if confirm { "trash-empty-confirm" } else { "trash-empty" };
         // Keep one button identity as its child label changes: DOM click detail is counted
         // against a single target for both halves. Existing window drives click the child keys.
-        body = body.child(row().key("trash-empty-action").role("button").label(label.clone())
+        let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        body = body.child(row().key("trash-empty-action").role("button").label(label.clone()).self_start()
             .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).center_y()
             .h(30.0).px(13.0).radius(l.t.px("radius-control"))
             .fill(l.c("red-tint")).border(1.0, l.c("red-border"))
-            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).press_scale(0.98)
+            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(hover, hover)
+            .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE).press_motion(rune::Anim::INSTANT)
             .child(text(label).key(label_key).font(type_::BODY).color(l.c("red-text")))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| empty_all(s, tx.press_clicks(), &reviewed, drawn_root.as_deref(), confirm))
             .on_key(move |s: &mut State, key, tx| {

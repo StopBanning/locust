@@ -50,7 +50,13 @@ struct EditedMsg {
     text: String,
 }
 
+type DuringStart = Box<dyn FnOnce(&str) + Send>;
+type DuringPost = Box<dyn FnOnce() + Send>;
+type StartReceipt = Box<dyn FnOnce(String) -> ChatStart + Send>;
+
 struct FakeTransport {
+    during_post: Mutex<Option<DuringPost>>,
+    lose_receipt: std::sync::atomic::AtomicBool,
     sent: Mutex<Vec<SentMsg>>,
     edited: Mutex<Vec<EditedMsg>>,
     commands: Mutex<Vec<Vec<ChatCommand>>>,
@@ -61,6 +67,8 @@ struct FakeTransport {
 impl FakeTransport {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            during_post: Mutex::new(None),
+            lose_receipt: std::sync::atomic::AtomicBool::new(false),
             sent: Mutex::new(Vec::new()),
             edited: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
@@ -81,7 +89,9 @@ impl ChatTransport for FakeTransport {
             text: text.to_owned(),
             extra: extra.clone(),
         });
-        Some(id)
+        let hook = self.during_post.lock().unwrap().take();
+        if let Some(hook) = hook { hook(); }
+        if self.lose_receipt.swap(false, Ordering::SeqCst) { None } else { Some(id) }
     }
     fn edit(&self, place: &str, message: &str, text: &str) {
         self.edited.lock().unwrap().push(EditedMsg {
@@ -203,6 +213,8 @@ impl ChatApp for FakeApp {
 
 #[allow(dead_code)]
 struct Harness {
+    during_start: Arc<Mutex<Option<DuringStart>>>,
+    start_receipt: Arc<Mutex<Option<StartReceipt>>>,
     dir: PathBuf,
     app: Arc<FakeApp>,
     link: Arc<ChatLink>,
@@ -246,6 +258,8 @@ fn make_harness(label: &str, team_list: Vec<ChatTeammate>) -> Harness {
     let changes = Arc::new(Mutex::new(Vec::new()));
     let team_arc = Arc::new(team_list);
     let seq = Arc::new(AtomicU64::new(1));
+    let during_start = Arc::new(Mutex::new(None::<DuringStart>));
+    let start_receipt = Arc::new(Mutex::new(None::<StartReceipt>));
 
     let link = create_chat_link(
         app.clone(),
@@ -265,11 +279,16 @@ fn make_harness(label: &str, team_list: Vec<ChatTeammate>) -> Harness {
                 let st = started.clone();
                 let lv = live.clone();
                 let sq = seq.clone();
+                let during = during_start.clone();
+                let receipt = start_receipt.clone();
                 Arc::new(move |tid, text, follow| {
                     st.lock().unwrap().push((tid.to_owned(), text.to_owned(), follow.map(str::to_owned)));
                     let id = format!("m_{}", sq.fetch_add(1, Ordering::SeqCst));
                     lv.lock().unwrap().insert(id.clone());
-                    ChatStart::Ok { mission_id: id }
+                    let hook = during.lock().unwrap().take();
+                    if let Some(hook) = hook { hook(&id); }
+                    let receipt = receipt.lock().unwrap().take();
+                    receipt.map_or_else(|| ChatStart::Ok { mission_id: id.clone() }, |make| make(id.clone()))
                 })
             },
             read: {
@@ -313,7 +332,7 @@ fn make_harness(label: &str, team_list: Vec<ChatTeammate>) -> Harness {
         },
     );
 
-    Harness { dir, app, link, clock, started, missions, live, carried, decided, waiting, refusal, changes }
+    Harness { dir, app, link, clock, started, missions, live, carried, decided, waiting, refusal, changes, during_start, start_receipt }
 }
 
 fn two_mates() -> Vec<ChatTeammate> {
@@ -693,4 +712,404 @@ fn a_pairing_code_is_exactly_eight_digits() {
     assert_eq!(pairing_code_in("4729 1836").as_deref(), Some("47291836"));
     assert_eq!(pairing_code_in("4729 18365"), None);
     assert_eq!(pairing_code_in("4729 183"), None);
+}
+
+#[test]
+fn linked_chat_delivers_an_answer_when_the_run_ends_inside_admission() {
+    let h = make_harness("ends-during-admission", two_mates());
+    pair_chat(&h);
+    let link = h.link.clone();
+    let missions = h.missions.clone();
+    let live = h.live.clone();
+    *h.during_start.lock().unwrap() = Some(Box::new(move |id| {
+        assert!(live.lock().unwrap().remove(id));
+        missions.lock().unwrap().insert(id.into(), ChatMission {
+            mission_id: id.into(),
+            phase: "completed".into(),
+            events: vec![json!({"type": "message.delta", "payload": {"itemId": "x", "operation": "append", "text": "Ready in the linked chat.", "final": true}})],
+            started_by_kind: None,
+            continues_from_mission_id: None,
+            host_failure_message: None,
+        });
+        link.on_run_ended(id);
+    }));
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "60", Some("/ada check"), now));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("Ready in the linked chat.")).count(), 1);
+    // Duplicate end notification and retried chat delivery cannot send a second answer.
+    h.link.on_run_ended("m_1");
+    h.link.handle_message(incoming("user_1", "chat_1", "60", Some("/ada check"), now));
+    let sent = h.app.transport.sent.lock().unwrap();
+    let answers: Vec<_> = sent.iter().filter(|m| m.text.contains("Ready in the linked chat.")).collect();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].extra.answer_to.as_deref(), Some("60"));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+}
+
+// Electron chat-link.ts:526-545 saves the admitted missionId, not a prior turn.
+#[test]
+fn linked_chat_follow_up_uses_the_admitted_turn_for_ends_and_the_anchor_to_continue() {
+    let h = make_harness("admitted-turn", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    let finish_inside_start = |words: &'static str| {
+        let link = h.link.clone();
+        let missions = h.missions.clone();
+        let live = h.live.clone();
+        *h.during_start.lock().unwrap() = Some(Box::new(move |id| {
+            assert!(live.lock().unwrap().remove(id));
+            missions.lock().unwrap().insert(id.into(), ChatMission {
+                mission_id: id.into(),
+                phase: "completed".into(),
+                events: vec![json!({"type": "message.delta", "payload": {"itemId": "x", "operation": "append", "text": words, "final": true}})],
+                started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+            });
+            link.on_run_ended(id);
+        }));
+    };
+    finish_inside_start("First answer.");
+    h.link.handle_message(incoming("user_1", "chat_1", "70", Some("/ada check"), now));
+    finish_inside_start("Second answer.");
+    *h.start_receipt.lock().unwrap() = Some(Box::new(|id| ChatStart::admitted("m_1".into(), Some(id))));
+    h.link.handle_message(incoming("user_1", "chat_1", "71", Some("/ada more"), now));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("Second answer.")).count(), 1);
+    h.link.handle_message(incoming("user_1", "chat_1", "72", Some("/ada again"), now));
+    assert_eq!(h.started.lock().unwrap().last().unwrap().2.as_deref(), Some("m_1"));
+}
+
+#[test]
+fn linked_answer_receipt_is_consumed_before_a_post_with_unknown_result() {
+    let h = make_harness("answer-no-receipt", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "73", Some("/ada check"), now));
+    h.live.lock().unwrap().remove("m_1");
+    let path = h.dir.join("fake-chat.json");
+    let link = h.link.clone();
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(move || {
+        // This is the file a reopened link reads. A lost network response cannot
+        // leave its turn available to resend, even during the send.
+        let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(kept["turns"].as_array().is_none_or(|a| a.is_empty()));
+        assert!(kept["answered"].as_array().unwrap().iter().any(|a| a["missionId"] == "m_1"));
+        link.on_run_ended("m_1");
+    }));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.on_run_ended("m_1");
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("answer could not be read")).count(), 1);
+}
+
+#[test]
+fn a_linked_chat_card_posting_at_the_turn_end_is_closed_when_it_lands() {
+    let h = make_harness("ends-during-card", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "61", Some("/ada check"), now));
+    let req = Request {
+        approval_id: "appr_1".into(),
+        mission_id: "m_1".into(),
+        runtime: "claude".into(),
+        kind: Kind::Command,
+        summary: "Run a command".into(),
+        detail: "cargo test".into(),
+        cwd: None,
+        requested_at: "2026-11-17T00:00:00Z".into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        skippable: false, answer_in: None, claude_input: None,
+        questions: vec![],
+    };
+    let live = h.live.clone();
+    let link = h.link.clone();
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(move || {
+        assert!(live.lock().unwrap().remove("m_1"));
+        link.on_run_ended("m_1");
+    }));
+    h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+    h.link.card_raised(&req, Some("Ada"));
+    assert_eq!(h.app.transport.edited.lock().unwrap().iter().filter(|m| m.text.contains("The turn ended before this was answered.")).count(), 1);
+    // A re-delivered end or stale alert must not edit or post the same card twice.
+    h.link.on_run_ended("m_1");
+    h.link.set_alerts(true);
+    h.link.alert(ChatAlert { cards: vec![(req, Some("Ada".into()))], lines: vec![] });
+    let edited = h.app.transport.edited.lock().unwrap();
+    assert_eq!(edited.iter().filter(|m| m.text.contains("The turn ended before this was answered.")).count(), 1);
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 1);
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert!(kept["cards"].as_array().is_none_or(|a| a.is_empty()));
+}
+
+#[test]
+fn an_unknown_linked_card_post_is_not_retried_by_itself_but_is_shown_when_asked_for() {
+    let h = make_harness("card-no-receipt", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "74", Some("/ada check"), now));
+    let req = Request {
+        approval_id: "appr_uncertain".into(), mission_id: "m_1".into(), runtime: "claude".into(),
+        kind: Kind::Command, summary: "Run a command".into(), detail: "cargo test".into(),
+        cwd: None, requested_at: "2026-11-17T00:00:00Z".into(),
+        always_covers: None, always_key: None, data_sent_says: None, reversible_says: None,
+        patch: None, skippable: false, answer_in: None, claude_input: None, questions: vec![],
+    };
+    h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.card_raised(&req, Some("Ada"));
+    h.link.set_alerts(true);
+    h.link.alert(ChatAlert { cards: vec![(req.clone(), Some("Ada".into()))], lines: vec![] });
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 1);
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert!(kept["cardPosts"].as_array().unwrap().iter().any(|id| id == "appr_uncertain"));
+    assert!(kept["cards"].as_array().is_none_or(|a| a.is_empty()));
+    // Reopen the saved link; a new waiting event still cannot make a second post.
+    h.link.load();
+    h.link.card_raised(&req, Some("Ada"));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 1);
+    // The person asks what waits: the card they never got is shown (chat-link.ts:707), and only once.
+    h.app.transport.lose_receipt.store(false, Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "75", Some("/waiting"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "76", Some("/waiting"), now));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 2);
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!(kept["cards"].as_array().unwrap().iter().filter(|c| c["approvalId"] == "appr_uncertain").count(), 1);
+}
+
+#[test]
+fn an_unrecordable_card_attempt_sends_nothing_and_can_be_tried_after_the_disk_is_fixed() {
+    let h = make_harness("card-no-disk", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "76", Some("/ada check"), now));
+    let req = Request {
+        approval_id: "appr_disk".into(), mission_id: "m_1".into(), runtime: "claude".into(),
+        kind: Kind::Command, summary: "Run a command".into(), detail: "cargo test".into(),
+        cwd: None, requested_at: "2026-11-17T00:00:00Z".into(),
+        always_covers: None, always_key: None, data_sent_says: None, reversible_says: None,
+        patch: None, skippable: false, answer_in: None, claude_input: None, questions: vec![],
+    };
+    h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+    let path = h.dir.join("fake-chat.json");
+    let backup = h.dir.join("backup");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap(); // atomic file replacement must fail
+    h.link.card_raised(&req, Some("Ada"));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 0);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
+    h.link.card_raised(&req, Some("Ada"));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 1);
+}
+
+#[test]
+fn linked_chat_closing_other_runs_during_admission_replays_only_the_links_own_ends() {
+    let h = make_harness("other-ends", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "77", Some("/ada check"), now));
+    let link = h.link.clone();
+    let missions = h.missions.clone();
+    let live = h.live.clone();
+    *h.during_start.lock().unwrap() = Some(Box::new(move |id| {
+        for (mission, words) in [("m_1", "Older answer."), ("not-ours", "Do not send this."), (id, "Newer answer.")] {
+            live.lock().unwrap().remove(mission);
+            missions.lock().unwrap().insert(mission.into(), ChatMission {
+                mission_id: mission.into(), phase: "completed".into(),
+                events: vec![json!({"type": "message.delta", "payload": {"itemId": "x", "operation": "append", "text": words, "final": true}})],
+                started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+            });
+            link.on_run_ended(mission);
+            link.on_run_ended(mission);
+        }
+    }));
+    h.link.handle_message(incoming("user_1", "chat_1", "78", Some("/wren check"), now));
+    let sent = h.app.transport.sent.lock().unwrap();
+    let own: Vec<_> = sent.iter().filter(|m| m.text.contains("Older answer.") || m.text.contains("Newer answer.")).collect();
+    assert_eq!(own.len(), 2);
+    assert_eq!(own[0].extra.answer_to.as_deref(), Some("77"));
+    assert_eq!(own[1].extra.answer_to.as_deref(), Some("78"));
+    assert!(!sent.iter().any(|m| m.text.contains("Do not send this.")));
+}
+
+#[test]
+fn a_chat_app_still_answers_after_a_panic_under_turn_lock() {
+    let h = make_harness("panic-turn-lock", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(|| {
+        panic!("boom during chat reply");
+    }));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            h.link.handle_message(incoming("user_1", "chat_1", "90", Some("/help"), now));
+        }))
+        .is_err()
+    );
+    let before = h.app.transport.sent.lock().unwrap().len();
+    h.link.handle_message(incoming("user_1", "chat_1", "91", Some("/who"), now));
+    let sent = h.app.transport.sent.lock().unwrap();
+    assert_eq!(sent.len(), before + 1, "chat app should send a new reply after an earlier panic under turn_lock");
+    assert!(
+        sent.last().unwrap().text.contains("Your teammates"),
+        "expected /who reply after panic, got: {}",
+        sent.last().unwrap().text
+    );
+}
+
+fn approval_request(approval_id: &str, mission_id: &str) -> Request {
+    Request {
+        approval_id: approval_id.into(),
+        mission_id: mission_id.into(),
+        runtime: "claude".into(),
+        kind: Kind::Command,
+        summary: format!("Run {approval_id}"),
+        detail: format!("echo {approval_id}"),
+        cwd: None,
+        requested_at: "2026-11-17T00:00:00Z".into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        skippable: false,
+        answer_in: None,
+        claude_input: None,
+        questions: vec![],
+    }
+}
+
+#[test]
+fn card_posts_stops_growing_for_settled_cards_while_keeping_live_and_newest() {
+    let h = make_harness("card-posts-bound", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "100", Some("/ada check"), now));
+
+    // One card whose receipt was lost but is still waiting on the person.
+    let lost = approval_request("appr_still_waiting", "m_1");
+    h.waiting.lock().unwrap().push((lost.clone(), Some("t_ada".into())));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.card_raised(&lost, Some("Ada"));
+    h.app.transport.lose_receipt.store(false, Ordering::SeqCst);
+
+    // One posted card that stays open and unanswered.
+    let open = approval_request("appr_still_open", "m_1");
+    h.waiting.lock().unwrap().push((open.clone(), Some("t_ada".into())));
+    h.link.card_raised(&open, Some("Ada"));
+
+    // 220 other cards are raised and settled through the real road.
+    for i in 0..220 {
+        let req = approval_request(&format!("appr_done_{i:03}"), "m_1");
+        h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+        h.link.card_raised(&req, Some("Ada"));
+        h.waiting.lock().unwrap().retain(|(r, _)| r.approval_id != req.approval_id);
+        h.link.card_settled(&req.approval_id, crate::chat_link::SettledHow::Allowed);
+    }
+
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    let posts: Vec<&str> = kept["cardPosts"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(posts.len(), 200, "cardPosts must stop growing past 200 entries once old cards are settled");
+    assert!(posts.contains(&"appr_still_waiting"), "still-waiting lost-receipt card must be kept");
+    assert!(posts.contains(&"appr_still_open"), "still-open card must be kept");
+    assert!(posts.contains(&"appr_done_219"), "newest card must be kept");
+    assert!(!posts.contains(&"appr_done_000"), "oldest settled card should have been shed");
+}
+
+#[test]
+fn a_still_open_or_waiting_card_is_not_forgotten_before_it_is_answered_or_edited() {
+    let h = make_harness("card-posts-live", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "101", Some("/ada check"), now));
+
+    let lost = approval_request("appr_lost_live", "m_1");
+    h.waiting.lock().unwrap().push((lost.clone(), Some("t_ada".into())));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.card_raised(&lost, Some("Ada"));
+    h.app.transport.lose_receipt.store(false, Ordering::SeqCst);
+
+    let open = approval_request("appr_open_live", "m_1");
+    h.waiting.lock().unwrap().push((open.clone(), Some("t_ada".into())));
+    h.link.card_raised(&open, Some("Ada"));
+
+    for i in 0..210 {
+        let req = approval_request(&format!("appr_other_{i:03}"), "m_1");
+        h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+        h.link.card_raised(&req, Some("Ada"));
+        h.waiting.lock().unwrap().retain(|(r, _)| r.approval_id != req.approval_id);
+        h.link.card_settled(&req.approval_id, crate::chat_link::SettledHow::Denied);
+    }
+
+    // Re-raising the still-waiting lost-receipt card must still be deduplicated (not double-posted).
+    let before_sent = h.app.transport.sent.lock().unwrap().len();
+    h.link.card_raised(&lost, Some("Ada"));
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), before_sent, "still-waiting card must not be double-posted");
+
+    // Settling the still-open card must still edit its original chat message.
+    h.waiting.lock().unwrap().retain(|(r, _)| r.approval_id != open.approval_id);
+    h.link.card_settled(&open.approval_id, crate::chat_link::SettledHow::Allowed);
+    assert!(
+        h.app.transport.edited.lock().unwrap().iter().any(|m| m.text.contains("appr_open_live") && m.text.contains("Allowed in Locust.")),
+        "still-open card must still be editable when settled"
+    );
+}
+
+#[test]
+fn wrong_code_at_prunes_expired_places_while_keeping_active_cooldowns() {
+    let h = make_harness("wrong-code-bound", two_mates());
+    assert!(h.link.set_token(TokenInput::Single("tok_good".into())).connected);
+    let start = h.clock.load(Ordering::SeqCst);
+
+    for i in 0..150 {
+        h.link.handle_message(incoming(
+            &format!("stranger_{i}"),
+            &format!("place_{i:03}"),
+            &format!("m_{i}"),
+            Some("/start wrong"),
+            start,
+        ));
+    }
+
+    // Advance past the 60-second reply cooldown, then send from two active places.
+    let later = start + 60_000;
+    h.clock.store(later, Ordering::SeqCst);
+    h.link.handle_message(incoming("fresh_a", "place_fresh_a", "f_1", Some("/start wrong"), later));
+    h.link.handle_message(incoming("fresh_b", "place_fresh_b", "f_2", Some("/start wrong"), later));
+
+    assert_eq!(
+        h.link.wrong_code_at_len(),
+        2,
+        "expired places must be pruned from wrong_code_at while keeping active cooldowns"
+    );
+}
+
+#[test]
+fn wrong_code_cooldown_is_not_forgotten_early_within_sixty_seconds() {
+    let h = make_harness("wrong-code-window", two_mates());
+    assert!(h.link.set_token(TokenInput::Single("tok_good".into())).connected);
+    let start = h.clock.load(Ordering::SeqCst);
+
+    h.link.handle_message(incoming("stranger", "place_busy", "w_1", Some("/start wrong"), start));
+    let replies_for_busy = || {
+        h.app.transport.sent.lock().unwrap().iter().filter(|m| m.place == "place_busy").count()
+    };
+    assert_eq!(replies_for_busy(), 1);
+
+    // 30s later (< 60s), other places trigger wrong_code, then place_busy tries again: still throttled.
+    let mid = start + 30_000;
+    h.clock.store(mid, Ordering::SeqCst);
+    for i in 0..20 {
+        h.link.handle_message(incoming(&format!("other_{i}"), &format!("other_place_{i}"), &format!("o_{i}"), Some("/start wrong"), mid));
+    }
+    h.link.handle_message(incoming("stranger", "place_busy", "w_2", Some("/start wrong"), mid));
+    assert_eq!(replies_for_busy(), 1, "active 60s wrong-code cooldown must not be forgotten early");
+
+    // Once 60s has elapsed, place_busy gets a reply again.
+    let after = start + 60_000;
+    h.clock.store(after, Ordering::SeqCst);
+    h.link.handle_message(incoming("stranger", "place_busy", "w_3", Some("/start wrong"), after));
+    assert_eq!(replies_for_busy(), 2);
 }

@@ -110,6 +110,41 @@ fn an_old_button_cannot_import_from_a_reopened_dialog() {
     press(&mut rt,"import-session-a");
     assert!(rt.state.import_dialog.problem.is_none());
 }
+/// App.tsx:11654-11662: the dialog's handler outlives it, so an import still under way when it is closed is named and
+/// opened when it lands. One that fails says nothing in a dialog opened since.
+#[test]
+fn closing_the_dialog_does_not_call_off_an_import_under_way() {
+    let mut rt = runtime();
+    let landed = |rt: &mut rune::Runtime<State>, result: Result<ImportSuccess, String>, reopen: bool| {
+        let (done, ready) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        rt.state.import_dialog.import_job.set_waker(std::sync::Arc::new(move || {
+            let _ = done.send(());
+        }));
+        rt.state.import_dialog.open = true;
+        rt.state.import_dialog.importing_for = rt.state.import_dialog.generation;
+        rt.state.import_dialog.importing = Some("a".into());
+        rt.state.import_dialog.import_job.request((), move |()| {
+            wait.recv().unwrap();
+            result
+        });
+        rt.frame(0.0);
+        press(rt, "import-dialog-x");
+        assert!(!rt.state.import_dialog.open);
+        if reopen {
+            open(&mut rt.state);
+            assert_eq!(rt.state.import_dialog.importing.as_deref(), Some("a"), "a second import waits for the first");
+        }
+        go.send(()).unwrap();
+        ready.recv_timeout(std::time::Duration::from_secs(5)).expect("the import still lands");
+        poll(&mut rt.state);
+    };
+    let made = ImportSuccess { mission_id: "mission_b".into(), first_mission_id: "mission_a".into(), title: "Session a".into(), turns: 2, skipped: 0 };
+    landed(&mut rt, Ok(made), false);
+    assert_eq!(rt.state.import_dialog.open_after_import.as_deref(), Some("mission_b"));
+    landed(&mut rt, Err("Its folder is gone.".into()), true);
+    assert!(rt.state.import_dialog.open && rt.state.import_dialog.problem.is_none() && rt.state.import_dialog.importing.is_none());
+}
 #[test]
 fn import_refusal_is_amber_and_close_runs_the_real_handler() {
     let mut rt=runtime();

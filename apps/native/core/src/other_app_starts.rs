@@ -69,17 +69,40 @@ fn stamps(dir: &Path) -> HashMap<String, Stamp> {
 
 static WATCHING: std::sync::Once = std::sync::Once::new();
 
+fn watch_loop(
+    mut seen: Seen,
+    every: Duration,
+    dir: impl Fn() -> Option<PathBuf>,
+    on_change: impl Fn(),
+    stop: impl Fn() -> bool,
+) {
+    while !stop() {
+        std::thread::sleep(every);
+        if stop() {
+            return;
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if seen.look(dir()) {
+                on_change();
+            }
+        }));
+    }
+}
+
 /// Starts the looks, once per process, when a window gives its wake. The first look is taken here, before this
 /// returns, so a conversation written after it is new to the second.
 pub(crate) fn watch() {
     WATCHING.call_once(|| {
         let mut seen = Seen::default();
         seen.look(crate::native::electron_ledger_dir());
-        let _ = std::thread::Builder::new().name("other-app-starts".into()).spawn(move || loop {
-            std::thread::sleep(EVERY);
-            if seen.look(crate::native::electron_ledger_dir()) {
-                crate::engine_api::conversation_starts_changed();
-            }
+        let _ = std::thread::Builder::new().name("other-app-starts".into()).spawn(move || {
+            watch_loop(
+                seen,
+                EVERY,
+                crate::native::electron_ledger_dir,
+                crate::engine_api::conversation_starts_changed,
+                || false,
+            );
         });
     });
 }

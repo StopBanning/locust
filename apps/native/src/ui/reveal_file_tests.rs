@@ -78,6 +78,8 @@ fn press_copy(folder: Option<&Path>, references: &[&Path], path: &str) -> Option
     for _ in 0..6 {
         rt.frame(0.016);
     }
+    rt.update(wait_for_file_actions_test);
+    rt.frame(0.016);
     rt.state.handed_file_refusal.as_ref().map(|(scope, why)| {
         assert_eq!(scope, "r1");
         why.clone()
@@ -282,6 +284,17 @@ fn a_handed_file_that_copies_says_copied_on_its_own_button() {
     let (x, y) = rt.find("handed-file-copy-r1-0").expect("Copy beside the file");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    // Thread.tsx:177–186 awaits the host's Copy answer. The pointer-up
+    // is dispatched in a frame; then await both the file worker and the
+    // clipboard's own receipt before the unchanged assertions.
+    rt.frame(0.016);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.copy_feedback.is_none() || !rt.state.handed_file_actions.is_empty() {
+        rt.update_if(|s, tx| super::poll_copies(s, tx));
+        rt.frame(0.016);
+        assert!(std::time::Instant::now() < until, "the file copy never answered");
+        std::thread::yield_now();
+    }
     for _ in 0..10 {
         rt.frame(0.016);
     }

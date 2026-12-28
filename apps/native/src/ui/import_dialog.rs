@@ -20,6 +20,8 @@ pub(super) struct Panel {
     pub import_job: Latest<Result<ImportSuccess, String>>,
     pub opencode_enabled: bool,
     generation: u64,
+    /// The dialog the running import was pressed in: a later one is not shown its problem.
+    importing_for: u64,
 }
 
 impl Default for Panel {
@@ -35,6 +37,7 @@ impl Default for Panel {
             import_job: Latest::default(),
             opencode_enabled: false,
             generation: 0,
+            importing_for: 0,
         }
     }
 }
@@ -52,7 +55,10 @@ pub(super) fn open(s: &mut State) {
     s.import_dialog.open = true;
     s.import_dialog.sessions = None;
     s.import_dialog.problem = None;
-    s.import_dialog.importing = None;
+    // One still landing from a dialog closed since keeps the buttons busy: a second would take its place unnamed.
+    if !s.import_dialog.import_job.is_pending() {
+        s.import_dialog.importing = None;
+    }
     s.import_dialog.query.clear();
     s.import_dialog.query.focused = true;
 
@@ -74,7 +80,8 @@ pub(super) fn close(s: &mut State) {
     s.import_dialog.open = false;
     s.import_dialog.query.focused = false;
     s.import_dialog.list_job.cancel();
-    s.import_dialog.import_job.cancel();
+    // An import under way is not called off: it is written all the same, and its conversation is named and opened when
+    // it lands (App.tsx:11654-11662, whose handler outlives the dialog).
 }
 
 fn start_import(s: &mut State, generation: u64, session: ImportableSession) {
@@ -94,6 +101,7 @@ fn start_import(s: &mut State, generation: u64, session: ImportableSession) {
     };
     s.import_dialog.importing = Some(session.session_id.clone());
     s.import_dialog.problem = None;
+    s.import_dialog.importing_for = generation;
     s.import_dialog.import_job.request((), move |()| {
         session_import::import_session(&store, &places, &session, None)
     });
@@ -110,6 +118,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     if let Some(result) = s.import_dialog.import_job.take() {
         changed = true;
+        let here = s.import_dialog.importing_for == s.import_dialog.generation;
         s.import_dialog.importing = None;
         match result {
             Ok(outcome) => {
@@ -126,9 +135,10 @@ pub(super) fn poll(s: &mut State) -> bool {
                 s.import_dialog.open_after_import = Some(outcome.mission_id);
                 refresh_recent(s);
             }
-            Err(message) => {
+            Err(message) if here => {
                 s.import_dialog.problem = Some(message);
             }
+            Err(_) => {}
         }
     }
     changed

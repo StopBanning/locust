@@ -47,6 +47,8 @@ jobs:
         run: python3 scripts/recount.py --check
       - name: Every TypeScript test file has a line in parity/tests.tsv
         run: python3 scripts/test-ledger.py --check
+      - name: The planted-fault runner reads its answers right
+        run: python3 scripts/test-planted-faults.py
       - name: The icons and marks match Electron's drawings
         run: python3 scripts/marks.py --check
 
@@ -98,10 +100,11 @@ jobs:
       - name: No build that ships has core's test hooks
         run: sh scripts/test-hooks-check.sh
       # Tests build the window with its test tooling (the `tooling` feature): scenes, pictures and the headless replay.
+      # In parts: the window's 8,000 tests in one program do not fit this machine's memory (scripts/mac-tests.sh).
       - name: Tests
         env:
           LOCUST_TEST_TS_READER: ${{ github.workspace }}/packages/mission-store/dist/index.js
-        run: cargo test --release --workspace --features locust-native/tooling
+        run: bash scripts/mac-tests.sh
       - name: The engine does not depend on the UI toolkit
         run: |
           if cargo tree -p locust-core -e normal,build,dev | grep -i rune; then
@@ -128,7 +131,14 @@ jobs:
       # Rune's headless render ends the whole test process with exit status 2 (tooling/headless.rs), which kept this job
       # red from 27 Nov, when the picture tests came, with no test named.
       - name: Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev sqlite3 mesa-vulkan-drivers libvulkan1
+        # A stuck mirror held this step for the job's whole hour on 23 Dec: four minutes a try, three tries.
+        run: |
+          for try in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'dpkg --configure -a; apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y libasound2-dev libxkbcommon-dev sqlite3 mesa-vulkan-drivers libvulkan1' && exit 0
+            echo "::warning::system libraries: try $try did not finish"
+          done
+          exit 1
       - name: Tests, except the listed ones
         run: bash scripts/linux-tests.sh
       # A picture test that fails on Linux writes its render and a magenta diff beside the locked picture; keep them, so
@@ -160,7 +170,14 @@ jobs:
       # The microphone crate (cpal) builds alsa-sys on Linux, which needs ALSA's headers (red since 24 Nov without them).
       - name: Linux system libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        # A stuck mirror held this step for the job's whole hour on 23 Dec: four minutes a try, three tries.
+        run: |
+          for try in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'dpkg --configure -a; apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y libasound2-dev' && exit 0
+            echo "::warning::system libraries: try $try did not finish"
+          done
+          exit 1
       - name: Compile check
         shell: bash
         run: |

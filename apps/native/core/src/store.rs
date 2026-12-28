@@ -81,6 +81,12 @@ pub fn local_folders(
     Some((PathBuf::from(native), electron))
 }
 
+/// Kept by the window that admitted a durable queue removal. The receipt
+/// survives the lease, but a second window cannot recover a still-live send.
+pub struct QueueDispatchLease {
+    _lock: crate::shared_write::Locked,
+}
+
 impl Store {
     pub fn local() -> io::Result<Self> {
         let (root, electron) = local_folders(|name| std::env::var_os(name), crate::engine::default_data_folder())
@@ -187,6 +193,23 @@ impl Store {
     pub fn queued_messages_path(&self) -> io::Result<PathBuf> {
         self.check(&self.root.join("queued-messages.json"))
     }
+    /// Every Native queue transaction takes the same OS-held data lock.
+    /// The synchronous legacy restore path never waits on a worker/process.
+    pub fn hold_queue_writes(&self, wait: bool) -> Result<crate::shared_write::Locked,String> {
+        if wait { crate::shared_write::lock(self,"queued-messages.json") }
+        else {crate::shared_write::try_lock(self,"queued-messages.json")}
+    }
+    /// A live window's queued Send owns its receipt until an answer, or
+    /// until the operating system releases the descriptor when it dies.
+    pub fn hold_queue_dispatch(&self, key: &str) -> Result<QueueDispatchLease, String> {
+        use sha2::{Digest, Sha256};
+        // Address keys can contain ':' and be long. A stable digest is a
+        // bounded filename on every supported filesystem.
+        let name = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let dir = self.root.join("queue-dispatch");
+        crate::shared_write::try_lock_at(self, &dir, &name).map(|lock| QueueDispatchLease { _lock: lock })
+    }
+
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
     pub fn attachments_dir(&self) -> io::Result<PathBuf> {
         self.check(&self.root.join(".locust").join("attachments"))
@@ -201,13 +224,43 @@ impl Store {
         name: &str,
         empty: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.seeded_json_from(name, empty, false)
+    }
+
+    /// A read within a transaction that already holds this file's shared write lock.
+    pub(crate) fn seeded_json_locked(
+        &self,
+        name: &str,
+        empty: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.seeded_json_from(name, empty, true)
+    }
+
+    fn seeded_json_from(
+        &self,
+        name: &str,
+        empty: serde_json::Value,
+        locked: bool,
+    ) -> Result<serde_json::Value, String> {
         use std::io::{Read, Write};
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
         // A file of no bytes is never one this app wrote (save_json writes JSON whole, through a rename): it is what a
         // crash between creating the name and writing it left before (review 13 Dec, D6), and it is seeded again.
-        let empty_left = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0);
+        let is_empty = || std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0);
+        // Unlike seeding a missing name with a no-replace link, repairing a zero-byte file renames
+        // over an old name. That must share the transaction gate too. A plain read must never wait
+        // for it, including from paint: if busy, the next ordinary read can recover the file.
+        let _repair = if !locked && is_empty() && matches!(
+            name, "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json" | "terminal-imports.json"
+        ) {
+            Some(crate::shared_write::try_lock(self, name)?)
+        } else {
+            None
+        };
+        // Recheck after acquisition, because a writer may already have repaired and changed it.
+        let empty_left = is_empty();
         if !path.exists() || empty_left {
             let source = self.electron.join(name);
             let body = match std::fs::read(&source) {
@@ -251,6 +304,8 @@ impl Store {
     }
     pub fn save_json(&self, name: &str, value: &serde_json::Value) -> Result<(), String> {
         use std::io::Write;
+        #[cfg(test)]
+        crate::shared_write_tests::before_save(self, name);
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
@@ -473,10 +528,11 @@ impl Store {
             .write(true)
             .open(self.check(&self.root.join(crate::engine_process::LOCK)).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` drops.
         if lock.try_lock().is_err() {
             return Err("Locust is running on this data folder. Quit it, then seed again.".into());
         }
+        let lock = crate::shared_write::Locked::new(lock);
         let mut done = Reseeded::default();
         let mut fresh = Vec::new();
         for name in SEEDED_FILES.into_iter().chain(SEEDED_SETTINGS) {

@@ -411,7 +411,7 @@ pub(super) fn composer_queue_scene(s: &mut State) {
         restored: false,
         held: None,
         retry_at: None,
-        wait_for: None, tries: None,
+        wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     }];
     s.draft.replace_text("");
     s.status = "Codec: Working…".into();
@@ -816,7 +816,7 @@ pub(super) fn thread_rich_scene(s: &mut State) {
 #[cfg(any(test, feature = "tooling"))]
 /// A turn shaped like Claude's own app: words, a step that took two screenshots, words, a step with a failed command
 /// and one more screenshot, words. Its pictures are whatever PNGs sit in `<temp>/locust-scene-pictures` as `a.png`,
-/// `b.png` and `c.png`; without them the steps draw as they always did.
+/// `b.png`, `c.png`, `d.png` and `e.png`; without them the steps draw as they always did.
 pub(super) fn thread_pictures_scene(s: &mut State) {
     ledger_scene(s, false, false);
     let folder = std::env::temp_dir().join("locust-scene-pictures");
@@ -834,11 +834,16 @@ pub(super) fn thread_pictures_scene(s: &mut State) {
         tool("t2", "Read", "a.png", false),
         tool("t3", "Read", "b.png", false),
         tool("t4", "Grep", "frame", false),
-        say("a2", "That's the colour photo frame. Confirming the cover."),
+        say("a2", "That's the colour photo frame. I moved the crop into `cover_frame.rs` (`fit_to_frame`), kept `cover.png` as it was, and added a test in `cover_frame_tests.rs`; confirming the cover."),
         tool("t5", "Bash", "osascript confirm-cover.scpt", true),
         tool("t6", "Read", "c.png", false),
         tool("t7", "Bash", "osascript confirm-cover.scpt --retry", false),
-        say("a3", "The cover is set and the caption is in. It is ready to share."),
+        say("a3", "Checking the four sizes it is shared at."),
+        tool("t8", "Read", "c.png", false),
+        tool("t9", "Read", "d.png", false),
+        tool("t10", "Read", "a.png", false),
+        tool("t11", "Read", "e.png", false),
+        say("a4", "The cover is set and the caption is in. It is ready to share."),
     ];
     if let Some(pane) = s.ledger.as_mut() {
         pane.header.folder = Some(folder.to_string_lossy().into_owned());
@@ -979,13 +984,25 @@ pub(super) fn live_event(kind: &str, payload: serde_json::Value) -> serde_json::
     serde_json::json!({ "type": kind, "occurredAt": "2026-11-26T12:00:00.000Z", "payload": payload })
 }
 
+/// Scene constructors and their live clocks use the very same virtual
+/// wall time when a mounted test explicitly pins it. The ordinary picture
+/// tool still uses the real wall clock.
+#[cfg(any(test, feature = "tooling"))]
+fn scene_wall_now() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    if let Some(ms)=crate::messages::TEST_NOW_MS.get() {
+        return chrono::DateTime::from_timestamp_millis(ms).expect("fixture wall time");
+    }
+    chrono::Utc::now()
+}
+
 #[cfg(any(test, feature = "tooling"))]
 /// The live line a running turn shows, read from the runtime's own events by the same projection the real reader
 /// uses (`thread_view::live_line_in`, ledger.rs), the turn started `ago` seconds back so its clock reads as a turn's
 /// does. A scene that set `running` without this draws no live line, so no orb: the gap Big Brother's audit found in
 /// `ledger-live` and `native-live` (REVIEW-visual-live-rust-2026-11-26.md, finding 3).
 pub(super) fn live_from(s: &mut State, events: &[serde_json::Value], ago: i64) {
-    let started = (chrono::Utc::now() - chrono::Duration::seconds(ago)).to_rfc3339();
+    let started = (scene_wall_now() - chrono::Duration::seconds(ago)).to_rfc3339();
     if let Some(pane) = s.ledger.as_mut() {
         pane.snapshot.live = locust_core::thread_view::live_line_in(events, true, &started, false, None, false);
     }
@@ -1063,10 +1080,14 @@ pub(super) fn org_search_light_scene(s: &mut State) {
 pub(super) fn org_find_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
+    if let Some(conversation) = s.conversations.get_mut("codec") {
+        conversation.turns = vec![
+            ("You".into(), "Why did the deploy stop last night?".into()),
+            ("Codec".into(), "The deploy failed at its last step. Deploy again once the disk has room.".into()),
+        ];
+    }
     s.find_open = true;
-    s.find_pieces = vec!["The deploy failed. ".into(), "Deploy again?".into()];
     s.find_query.replace_text("deploy");
-    refresh_find_hits(s);
 }
 
 #[cfg(any(test, feature = "tooling"))]
@@ -1099,8 +1120,11 @@ pub(super) fn org_beside_scene(s: &mut State) {
         mission_id: "sample-2".into(),
         title: "Count from 1 to 150.".into(),
         owner_name: Some("Sable".into()),
-        prompt: "Count from 1 to 150.".into(),
-        reply_lines: vec!["1".into(), "2".into(), "3".into()],
+        items: vec![
+            ledger::Item::User("Count from 1 to 150.".into()),
+            ledger::Item::Assistant { item_id: "count".into(), text: "Counting **one line** at a time, as `count.sh` does:\n\n1. one\n2. two\n3. three".into(), r#final: true },
+        ],
+        ..Default::default()
     });
 }
 
@@ -1119,7 +1143,7 @@ pub(super) fn diagram_scene(s: &mut State) {
             ledger::Item::Assistant {
                 item_id: "diagram-example".into(),
                 r#final: true,
-                text: "Here is how a deploy runs:\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests] --> C[Staging]\n```\n\nStaging goes first.\n\n```mermaid\nkanban\n  Todo\n```\n".into(),
+                text: "Here is how a deploy runs:\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests] --> C[Staging]\n```\n\nStaging goes first.\n\n```mermaid\nkanban\n  todo[Todo]\n    Tag the release\n  doing[In progress]\n    Run the tests\n  done[Done]\n    Merge the fix\n```\n".into(),
             },
         ];
     }
@@ -1128,6 +1152,24 @@ pub(super) fn diagram_scene(s: &mut State) {
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn diagram_light_scene(s: &mut State) {
     diagram_scene(s);
+    s.appearance = Some(false);
+}
+
+/// The kinds that are not boxes and arrows: a tree of files and a packet's fields.
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn diagram_kinds_scene(s: &mut State) {
+    diagram_scene(s);
+    if let Some(pane) = &mut s.ledger {
+        pane.items[0] = ledger::Item::User("Show me the files and the header.".into());
+    }
+    if let Some(ledger::Item::Assistant { text, .. }) = s.ledger.as_mut().and_then(|pane| pane.items.last_mut()) {
+        *text = "The files:\n\n```mermaid\ntreeView-beta\n  src/\n    main.rs ## where it starts\n    ui/\n      list.rs :::highlight ## changed today\n  README.md\n```\n\n```mermaid\npacket-beta\n  title Header\n  0-3: \"Version\"\n  4-7: \"Length\"\n  8-31: \"Data\"\n```\n".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn diagram_kinds_light_scene(s: &mut State) {
+    diagram_kinds_scene(s);
     s.appearance = Some(false);
 }
 
@@ -1273,6 +1315,33 @@ pub(super) fn carry_on_scene(s: &mut State) {
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn carry_on_light_scene(s: &mut State) {
     carry_on_scene(s);
+    s.appearance = Some(false);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+/// The newest turn hit its limit and nobody can carry it on: Codex is the only agent on the computer.
+pub(super) fn limit_alone_scene(s: &mut State) {
+    use locust_core::agents::{Auth, Found, Probe};
+    reply_code_scene(s);
+    if let Some(pane) = &mut s.ledger {
+        pane.items.truncate(2);
+        pane.items.push(ledger::Item::Limit { kind: "quota-exhausted".into(), text: "5-hour window 100% used \u{b7} resets 2026-12-01T03:30:00.000Z".into() });
+        pane.items.push(ledger::Item::CarryOn { conversation_id: "mission_scene".into(), from: "codex".into(), why: "plan".into() });
+        pane.snapshot.turn_metas = vec![ledger::Metadata { mission_id: "mission_scene".into(), runtime: "codex".into(), ..Default::default() }];
+        pane.snapshot.running = false;
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.carry_offer = None;
+    s.scene_live_now_ms = Some(1_796_083_200_000);
+    s.settings_panel.agents = Some(vec![Found {
+        id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: None, auth: Auth::Authenticated, ready: true,
+        status: Probe::Ready, unsupported_note: None, through_cli: true, checking: false,
+    }]);
+}
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn limit_alone_light_scene(s: &mut State) {
+    limit_alone_scene(s);
     s.appearance = Some(false);
 }
 
@@ -1439,7 +1508,7 @@ pub(super) fn missions_scene(s: &mut State) {
     if crate::pages::is(s, crate::pages::Page::Home) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
-    let at = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let at = |minutes: i64| (scene_wall_now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let turns: [(&str, Option<&str>, &str, &str, &str, &str, &str, i64, i64); 7] = [
         ("m_ship", Some("m_signup"), "Good, ship it", "codec", "codex", "account-default", "completed", 41, 40),
         ("m_live", None, "Review the native preview", "argon", "antigravity", "Gemini 3.8 Flash", "running", 9, 2),
@@ -2156,6 +2225,11 @@ pub(super) fn thread_code_path_scene(s: &mut State) {
         ("run.completed", serde_json::json!({"process": {"exitCode": 0}})),
     ];
     finished_picture_turn(s, THREAD_CODE_PATH_PROMPT, rows);
+    // Ask, as Electron's was: an answer that carries code ends with the way to have it done.
+    if let Some(meta) = s.ledger.as_mut().and_then(|pane| pane.snapshot.turn_metas.last_mut()) {
+        meta.mode = Some("ask".into());
+        meta.sandbox = "read-only".into();
+    }
 }
 
 #[cfg(any(test, feature = "tooling"))]
@@ -2189,6 +2263,32 @@ fn gemini_reply_picture(s: &mut State, prompt: &str, item: &str, reply: &str) {
     ];
     finished_picture_turn_on(s, prompt, rows, "antigravity", "gemini-4-neon");
 }
+
+/// One reply with everything a face has to carry, in each pair of Settings, Appearance's fonts: to look at, not locked.
+#[cfg(any(test, feature = "tooling"))]
+fn reading_picture(s: &mut State, reply_font: &str, code_font: &str) {
+    gemini_reply_picture(s, "Why does the list jump when I open a chat?", "reply-reading", READING_REPLY);
+    s.settings_panel.settings.reply_font = reply_font.into();
+    s.settings_panel.settings.code_font = code_font.into();
+}
+
+#[cfg(any(test, feature = "tooling"))]
+const READING_REPLY: &str = "## It was the scroll, not the list\n\nThe list keeps its place by **row number**, and a new chat \
+pushes every row down one. So the row you were reading is *still there*, just 41 points lower. I'll have it follow the \
+chat instead; `keep_anchor` already does this in the file list.\n\n1. Remember the chat at the top, not its number.\n\
+2. After a change, put that chat back where it was.\n\n```rust\nlet top = rows.iter().find(|r| r.id == anchor.id);\n\
+scroll.set(top.map_or(0.0, |r| r.y - anchor.offset)); // 0O 1lI\n```\n\n| Chats | Before | After |\n|---|---|---|\n\
+| 40 | 41 pt | 0 pt |\n| 1,500 | 1,630 pt | 0 pt |\n\n> It only shows while something new arrives. \u{201c}Quiet\u{201d} lists never moved.\n\n*(Nothing else in `lists/` or \
+`cards/` was changed.)*";
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) const READING_SCENES: [(&str, fn(&mut State)); 5] = [
+    ("reading-figtree", |s| reading_picture(s, "figtree", "geist")),
+    ("reading-geist", |s| reading_picture(s, "geist", "paper")),
+    ("reading-inter", |s| reading_picture(s, "inter", "jetbrains")),
+    ("reading-atkinson", |s| reading_picture(s, "atkinson", "atkinson")),
+    ("reading-system", |s| reading_picture(s, "system", "geist")),
+];
 
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_gemini_reply_light_scene(s: &mut State) {
@@ -2374,7 +2474,7 @@ pub(super) fn thread_failed_scene(s: &mut State) {
 /// That core gap is outside this lane; the scene shows what the window draws once core has the step.
 pub(super) fn thread_plan_scene(s: &mut State) {
     thread_rich_scene(s);
-    let began = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    let began = (scene_wall_now() - chrono::Duration::seconds(3)).to_rfc3339();
     let events = [
         serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
         serde_json::json!({"type": "plan.updated", "occurredAt": began, "payload": {"itemId": "plan", "plan": {"plan": [
@@ -2408,7 +2508,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
     // renderer settle (:1129,1150–1153). The paired review frame took its
     // elapsed label at 8m 4s (ThreadItems.tsx:1022–1042). Pin that age here
     // without changing the event order or the 3s/6s offsets in the fixture.
-    let now = chrono::Utc::now();
+    let now = scene_wall_now();
     s.scene_live_now_ms = Some(now.timestamp_millis());
     let ago = |seconds: i64| (now - chrono::Duration::seconds(seconds + 4)).to_rfc3339();
     let began = ago(480);
@@ -2519,6 +2619,8 @@ fn thread_decision_scene_in(s: &mut State, light: bool) {
         pane.items.extend(transcript.items);
         pane.snapshot.items = pane.items.clone();
         pane.snapshot.running = false;
+        // What the ledger reader says of the newest turn; the sidebar's "Needs you" is read from it.
+        pane.snapshot.tip_decision = Some(locust_core::protocol_tags::parse_decision(reply));
         pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
             before_item: 0,
             first_at: Some(at.into()),
@@ -2602,6 +2704,78 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
+/// A turn that stopped on Locust's own side after a first sentence, beside electron-refs.mjs's `host-failure` turn.
+pub(super) fn thread_host_failure_scene(s: &mut State) {
+    thread_attachment_scene(s);
+    let prompt = "Read the notes.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let why = "The connection to Codex dropped before it finished. Nothing it had done was undone.";
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(vec![
+        serde_json::json!({"event": {"sequence": 0, "type": "run.started", "occurredAt": at, "payload": {}}}),
+        serde_json::json!({"event": {"sequence": 1, "type": "message.delta", "occurredAt": at,
+            "payload": {"itemId": "reply-host", "operation": "replace", "text": "Reading the notes now.", "final": true}}}),
+        serde_json::json!({"recordType": "mission.host_failure", "occurredAt": at,
+            "failure": {"code": "runtime-transport-failed", "message": why, "occurredAt": at}}),
+    ]);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.failed = true;
+        pane.snapshot.host_card = Some(why.into());
+        for meta in &mut pane.snapshot.turn_metas {
+            meta.prompt = prompt.into();
+        }
+    }
+    if let Some(row) = s.recent.first_mut() {
+        row.title = prompt.into();
+        row.state = "failed".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
+/// Three files waiting above the message box, beside electron-refs.mjs's `attached-files`: words, a picture, and one
+/// brought in from outside the folder.
+pub(super) fn attached_files_scene(s: &mut State) {
+    attached_files_scene_in(s, false);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn attached_files_light_scene(s: &mut State) {
+    attached_files_scene_in(s, true);
+}
+
+// Keep the displayed basename stable while giving each visit its own files.
+#[cfg(any(test, feature = "tooling"))]
+fn scene_fixture_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join(format!("locust-scene-visit-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()))
+        .join(format!("locust-scene-{name}-{}", std::process::id()))
+}
+
+#[cfg(any(test, feature = "tooling"))]
+fn attached_files_scene_in(s: &mut State, light: bool) {
+    thread_attachment_scene(s);
+    s.appearance = Some(!light);
+    let folder = scene_fixture_dir("attached");
+    let copy = ".locust/attachments/report.txt";
+    let _ = std::fs::create_dir_all(folder.join(".locust/attachments"));
+    let _ = std::fs::write(folder.join("notes.md"), "notes\n");
+    let _ = std::fs::write(folder.join(copy), "report\n");
+    let _ = std::fs::write(folder.join("cover.png"), include_bytes!("../../assets/bots/pill-eyes-pearl.png"));
+    s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = s.home.folder_path.clone();
+    }
+    sync_draft_key(s);
+    s.attached = vec!["notes.md".into(), "cover.png".into(), copy.into()];
+    if let Some(key) = conversation_draft_key(s) {
+        s.drafts.mark_copy(&key, folder, copy.into());
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
 /// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
 /// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
 pub(super) fn thread_folder_scene(s: &mut State) {
@@ -2609,7 +2783,7 @@ pub(super) fn thread_folder_scene(s: &mut State) {
     ledger_scene(s, false, false);
     seed_picture_agents(s);
     s.voice = crate::voice_panel::Panel::picture();
-    let root = std::env::temp_dir().join(format!("locust-scene-folder-{}", std::process::id()));
+    let root = scene_fixture_dir("folder");
     let open = root.join("locust");
     let ran = root.join("Codex");
     let _ = std::fs::create_dir_all(&open);
@@ -2719,3 +2893,37 @@ mod thread_busy_164_shell_tests;
 #[cfg(test)]
 #[path = "thread_busy_164_rail_tests.rs"]
 mod thread_busy_164_rail_tests;
+
+#[cfg(any(test, feature = "tooling"))]
+#[path = "job232_scenes.rs"]
+pub(super) mod job232_scenes;
+
+#[cfg(test)]
+#[test]
+fn job244_picture_visits_keep_their_own_files_and_same_displayed_basenames() {
+    #[inline(never)]
+    fn attached(light: bool) -> std::path::PathBuf {
+        let mut s = Box::new(State::default());
+        attached_files_scene_in(&mut s, light);
+        std::path::PathBuf::from(s.home.folder_path.as_deref().unwrap())
+    }
+    #[inline(never)]
+    fn folder() -> std::path::PathBuf {
+        let mut s = Box::new(State::default());
+        thread_folder_scene(&mut s);
+        std::path::PathBuf::from(s.home.folder_path.as_deref().unwrap())
+    }
+    let a = attached(false);
+    std::fs::write(a.join("notes.md"), "first visit's own edit\n").unwrap();
+    let b = attached(true);
+    assert_ne!(a, b);
+    assert_eq!(a.file_name(),b.file_name());
+    assert_eq!(std::fs::read_to_string(a.join("notes.md")).unwrap(),"first visit's own edit\n");
+    assert_eq!(std::fs::read_to_string(b.join("notes.md")).unwrap(),"notes\n");
+    let c = folder();
+    let d = folder();
+    assert_ne!(c.parent(),d.parent());
+    assert_eq!(c.file_name(),d.file_name());
+    for p in [&a,&b] { let _=std::fs::remove_dir_all(p.parent().unwrap()); }
+    for p in [&c,&d] { let _=std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap()); }
+}

@@ -77,6 +77,15 @@ fn focusable(l: &Look, e: El, label: &str, disabled: bool) -> El {
 
 /// `.lc-button`: 30 high, 12 across, a 1-point border on the control fill, secondary text at 13.
 pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
+    button_led_by(l, None, label, tone, disabled)
+}
+
+/// [`button`] led by a 13-point icon in the words' own ink (`.lc-button` with an `<Icon size={13} />`).
+pub(crate) fn button_with_icon(l: &Look, icon: &'static rune::Icon, label: &str, tone: Tone, disabled: bool) -> El {
+    button_led_by(l, Some(icon), label, tone, disabled)
+}
+
+fn button_led_by(l: &Look, icon: Option<&'static rune::Icon>, label: &str, tone: Tone, disabled: bool) -> El {
     let (border, fill, ink) = match tone {
         Tone::Neutral => ("border-control", "bg-control", "text-secondary"),
         Tone::Active => ("lime-border", "lime-tint", "lime-text"),
@@ -90,6 +99,7 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
         .radius(l.t.px("radius-control"))
         .fill(l.c(fill))
         .border(1.0, l.c(border))
+        .children(icon.map(|icon| rune::icon(icon, 13.0).color(l.c(ink))))
         .child(text(label.to_owned()).font(l.ty.body).color(l.c(ink)));
     if disabled {
         e = e.opacity(0.5);
@@ -126,17 +136,61 @@ pub(crate) fn mix_in(under: Color, ink: Color, t: f32) -> Color {
     Color { r: ch(0), g: ch(1), b: ch(2), a }
 }
 
+/// CSS ch is the zero's unrounded advance in the current face. Rounding
+/// the glyph before multiplying can add tens of points (e.g. 60ch).
+pub(crate) fn ch_width(font: TextStyle,count: f32)->f32 {
+    rune::text::advance("0",font)*count
+}
+
+pub(crate) fn status_tag_style() -> TextStyle { TextStyle { weight: 500.0, ..crate::look::type_::LABEL } }
+
+/// The ordinary `.lc-control` and its boxed variant (shell.css:9095–9131,9149–9156).
+/// Unlike .lc-button they use control text and 4×6 padding, not a fixed 30px box.
+pub(crate) fn quiet_control(l: &Look, label: &str, boxed: bool, disabled: bool) -> El {
+    let mut e = row().px(6.0).py(4.0).center_y().radius(l.t.px("radius-control"))
+        .child(text(label.to_owned()).font(l.ty.control)
+            .color(l.c(if disabled { "text-muted" } else { "text-secondary" })));
+    if boxed {
+        e = e.fill(l.c("bg-control")).border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" })).border_layout();
+        if !disabled { e = e.hover_border(l.c("border-hover")); }
+    }
+    if !disabled { e = e.hover(l.c("hover-surface")); }
+    focusable(l, e, label, disabled)
+}
+
+/// Late .lc-tag: shell.css:26142–26175. Keep the radial dot behind a 12px leading seat.
+pub(crate) fn status_tag(words: &str, ink: Color, dot_key: String, text_key: String) -> El {
+    let ty = status_tag_style();
+    row().center_y()
+        .child(el().key(dot_key).size(12.0, ty.line_px()).a11y_hidden()
+            .radial_gradient([0.25, 0.55], 3.5, [(0.0, ink), (3.0 / 3.5, ink), (1.0, Color::TRANSPARENT)]))
+        .child(text(words.to_owned()).key(text_key).font(ty).color(ink))
+}
+
 /// `.lc-primarybutton`: the one filled control in a dialog, ivory on dark and ink on light, 32 high, semibold 14.
-pub fn primary_button(l: &Look, label: &str, disabled: bool) -> El {
-    let mut e = row()
-        .h(32.0)
+pub fn primary_button(l:&Look,label:&str,disabled:bool)->El{
+    primary_button_kind(l,label,disabled,false)
+}
+
+/// Board actions wrap rather than forcing a long label outside the card
+/// (shell.css:12103–12110).
+pub(crate) fn primary_button_wrapped(l:&Look,label:&str,disabled:bool)->El{
+    primary_button_kind(l,label,disabled,true)
+}
+
+fn primary_button_kind(l: &Look, label: &str, disabled: bool,wrap:bool) -> El {
+    let row=if wrap { row().min_h(32.0).max_w_frac(1.0).min_w(0.0).shrink() }else{row().h(32.0)};
+    let words=text(label.to_owned()).font(TextStyle{weight:600.0,..l.ty.control}).color(l.c("primary-fg"));
+    let words=if wrap{words.wrap_anywhere().shrink().min_w(0.0)}else{words};
+    let mut e = row
         .px(16.0)
         .center_y()
         .radius(l.t.px("radius-button"))
         .fill(l.c("primary-bg"))
-        .child(text(label.to_owned()).font(TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("primary-fg")));
+        .border(1.0, Color::TRANSPARENT).border_layout()
+        .child(words);
     if disabled {
-        e = e.opacity(0.5);
+        e = e.opacity(0.38);
     } else {
         // shell.css:11327–11336: background uses motion-hover; only the
         // primary control also transitions transform on the way in and out.
@@ -158,8 +212,9 @@ pub fn chip(l: &Look, label: &str, on: bool) -> El {
         .center_y()
         .radius(crate::look::shape::CONTROLS_CHIP_PILL)
         .fill(fill)
-        .border(1.0, l.c(border))
-        .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0).mono()).color(l.c(ink)));
+        .border(1.0, l.c(border)).border_layout()
+        .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0)
+            .lh(crate::look::type_::CONTROL_TAG_PX * crate::look::type_::LEADING).mono()).color(l.c(ink)));
     // The equally specific .lc-chip.is-on follows :hover in the cascade.
     // shell.css:16033–16053; only the unselected background can change.
     let e = if on { e } else {
@@ -197,34 +252,55 @@ pub fn card(l: &Look, title: &str, body: &str, tone: CardTone) -> El {
 
 /// `.lc-switch`: a 32 by 18 track with 2 of padding and a 14 knob, off on a faint fill and on in ivory.
 pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
-    let knob = row()
-        .w(14.0)
-        .h(14.0)
-        .radius(crate::look::shape::CONTROLS_SWITCH_KNOB)
-        .fill(l.c(if on { "switch-knob-on" } else { "switch-knob" }))
-        .box_shadow(l.t.shadows("switch-knob-shadow").first().copied().unwrap_or_default());
-    let mut track = row()
+    let ease_out = Easing::cubic(0.22, 0.8, 0.24, 1.0);
+    let ink_motion = Curve::tween(crate::look::motion::SWITCH_HOVER_SECONDS, ease_out);
+    let slide = Curve::tween(crate::look::motion::SWITCH_KNOB_SLIDE_SECONDS, ease_out);
+    let radius = crate::look::shape::CONTROLS_SWITCH_KNOB;
+    let mut knob = row().key("switch-knob").size(14.0, 14.0).radius(radius)
+        .offset(if on { 14.0 } else { 0.0 }, 0.0).offset_motion(slide)
+        .fill(l.c("switch-knob"))
+        .child(el().key("switch-knob-on-ink").size(14.0, 14.0).radius(radius)
+            .fill(l.c("switch-knob-on")).opacity(if on { 1.0 } else { 0.0 })
+            .opacity_motion(ink_motion));
+    for shadow in l.t.shadows("switch-knob-shadow") {
+        knob = knob.box_shadow(shadow);
+    }
+    let track_radius = crate::look::shape::CONTROLS_SWITCH_TRACK;
+    let full_track = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(track_radius).a11y_hidden();
+    let mut e = row()
         .w(32.0)
         .h(18.0)
         .padding(2.0)
         .center_y()
-        .radius(crate::look::shape::CONTROLS_SWITCH_TRACK)
-        .fill(l.c(if on { "switch-on" } else { "switch-off" }))
-        .box_shadow(ring(0.5, l.c("border-hairline")));
-    track = if on { track.justify_end() } else { track.justify_start() };
-    let mut e = track.child(knob);
+        .radius(track_radius)
+        .fill(l.c("switch-off"))
+        .child(full_track().key("switch-track-on-ink").fill(l.c("switch-on"))
+            .opacity(if on { 1.0 } else { 0.0 }).opacity_motion(ink_motion))
+        .child(full_track().key("switch-track-ring").box_shadow(ring(0.5, l.c("border-hairline"))))
+        .child(knob);
     if disabled {
         e = e.opacity(0.45);
     } else if !on {
         // `button.lc-switch:hover:not(:disabled):not(.is-on) { background: var(--lc-switch-off-hover) }`
-        // (shell.css:18926-18928), on `transition: background 160ms var(--lc-ease-out)` (shell.css:18923; the curve is
-        // tokens.css:770).
-        let ease = Curve::tween(crate::look::motion::SWITCH_HOVER_SECONDS, Easing::cubic(0.22, 0.8, 0.24, 1.0));
-        e = e.hover(over_to(l.c("switch-off"), l.c("switch-off-hover"))).hover_motion(ease, ease);
+        // (shell.css:18814–18819; the curve is tokens.css:784).
+        e = e.hover(over_to(l.c("switch-off"), l.c("switch-off-hover"))).hover_motion(ink_motion, ink_motion);
     }
     // Says on or off and whether it can be used, as Electron's `aria-checked` and `disabled` do: a switch that only
     // looked on was silent to a screen reader.
     focusable(l, e, label, disabled).role("switch").checked(on).disabled(disabled)
+}
+
+#[cfg(test)]
+pub(crate) fn switch_track_is_on(nodes: &[rune::ElementInfo], switch: &rune::ElementInfo, l: &Look) -> bool {
+    let path = format!("{}/", switch.path);
+    let ink = nodes.iter().find(|n| n.key.as_deref() == Some("switch-track-on-ink") && n.path.starts_with(&path))
+        .expect("the switch has an on-ink layer");
+    assert_eq!(ink.fill, l.c("switch-on"));
+    assert_eq!(switch.fill, l.c("switch-off"));
+    if (ink.opacity - switch.opacity).abs() < 0.001 { true } else {
+        assert!(ink.opacity < 0.001, "settle the track before reading its final paint");
+        false
+    }
 }
 
 /// `.lc-input`: 34 high, 11 across, radius 8, a card border on the raised fill, primary text at 14. `focused` draws
@@ -304,6 +380,7 @@ pub(crate) fn dialog_frame(
             .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
         .children(foot.map(|foot| col().w_full().pl(20.0).pr(16.0).py(12.0).key("dialog-foot")
             .fill(l.c("bg-raised"))
+            // The frame's rounded layout-border clip owns the inner corner.
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().child(foot)))
         .role("dialog")
 }
@@ -311,6 +388,22 @@ pub(crate) fn dialog_frame(
 #[cfg(test)]
 #[path = "dialog_frame_port_tests.rs"]
 mod dialog_frame_port_tests;
+
+// Chromium checkbox, as in FeedbackDialog.tsx:159; this is not a toggle or a radio.
+// Keep the whole labelled row as the keyboard and pointer target.
+pub(crate) fn form_checkbox(l: &Look, key: &str, words: &str, checked: bool, caption: El) -> El {
+    let mut box_ = row().key(format!("{key}-box")).size(13.0, 13.0).center()
+        .radius(crate::look::shape::FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX)
+        .fill(if checked { rune::color::hex("#0075ff").unwrap() } else { Color::WHITE })
+        .border(1.0, if checked { Color::TRANSPARENT } else { rune::color::hex("#767676").unwrap() })
+        .a11y_hidden();
+    if checked {
+        box_ = box_.child(rune::icon(&crate::look::icons::CHECK, 11.0).color(Color::WHITE));
+    }
+    row().key(key.to_owned()).gap(6.0).center_y().role("checkbox").label(words.to_owned())
+        .checked(checked).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(box_).child(caption)
+}
 
 /// A screen or section title, set as the wordmark: bold capitals spaced wide.
 pub fn title(l: &Look, words: &str) -> El {
@@ -500,7 +593,7 @@ pub(crate) fn composer_folder_chip(l: &Look, lead: El, words: &str, icon_only: b
         .min_w(0.0).shrink();
     if !icon_only {
         let writing = super::type_::COMPOSER_CHIP;
-        let cap = rune::text::advance("0", writing) * 16.0;
+        let cap = ch_width(writing,16.0);
         e = e.child(text(words.to_owned()).key("folder-chip-name").font(writing)
             .color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
     }
@@ -515,7 +608,7 @@ const COMPARE_SLOT_MAX_W: f32 = 190.0;
 pub(crate) fn composer_slot_chip(l: &Look, lead: Option<El>, name: &str, joined: bool, narrow: bool, hovered: bool) -> El {
     let corners = if joined { crate::look::shape::COMPARE_SLOT_JOINED } else { [crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER; 4] };
     let writing = super::type_::COMPOSER_CHIP;
-    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    let cap = ch_width(writing,if narrow { 9.0 } else { 24.0 });
     let mut e = composer_footer_row_cornered(l, lead, 6.0, hovered, corners).min_w(0.0).shrink().max_w(COMPARE_SLOT_MAX_W)
         .child(text(name.to_owned()).font(writing).color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
     if !joined {
@@ -551,7 +644,7 @@ pub(crate) fn composer_route_chip(
             .child(text("/").font(writing).color(l.c("text-faint")));
     }
     // In the footer, .lc-control__mono inherits the UI face. A CSS ch is the advance of 0 in that face.
-    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    let cap = ch_width(writing,if narrow { 9.0 } else { 24.0 });
     // shell.css:9158–9161 and :25210 restore the UI face on the named model but not inherited ink.
     let model_ink = composer_footer_ink(l, hovered && model_inherits_ink);
     e = e.child(text(model.to_owned()).key("model-chip-name").font(writing).color(model_ink)
@@ -615,12 +708,10 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     let inner = match state {
         SendState::Stop => row().key("stop-square").w(STOP_SQUARE_SIZE).h(STOP_SQUARE_SIZE).radius(STOP_SQUARE_RADIUS).fill(ink),
         _ => {
-            let arrow = glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow");
-            if state == SendState::Queue { arrow.group_color(l.c("lime-text")) } else { arrow }
+            glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow")
         }
     };
-    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center();
-    if state != SendState::Queue { e = e.fill(fill); }
+    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center().fill(fill);
     e = match state {
         SendState::Stop => e
             .radius(crate::look::shape::CONTROLS_SEND_CIRCLE_PILL)
@@ -629,14 +720,9 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
             .hover(l.c("red-tint")),
         // Ready wears the same dark disc as the empty button; only its arrow and strength change.
         SendState::Ready => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
-        SendState::Queue => {
-            // CSS replaces the backdrop on hover; don't tint an opaque resting disc.
-            let disc = |bg, border| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(crate::look::shape::disc_radius(SEND_SIZE)).fill(bg).border(SEND_BORDER, border).a11y_hidden();
-            e.radius(crate::look::shape::disc_radius(SEND_SIZE)).hover_group()
-                .child(disc(l.c("circle-bg"), l.c("circle-border")).group_opacity(1.0, 0.0))
-                .child(disc(l.c("lime-tint-strong"), l.c("lime-border-strong")).group_opacity(0.0, 1.0))
-        }
+        // The later controls rule has the same specificity and wins over
+        // .lc-send.is-queue:not(:disabled):hover (shell.css:22147–22151, 8852–8855).
+        SendState::Queue => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
         _ => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
     };
     if state == SendState::Idle {
@@ -674,16 +760,25 @@ pub fn composer_box(l: &Look) -> El {
 }
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.
-pub fn ghost_button(l: &Look, label: &str) -> El {
+pub fn ghost_button(l:&Look,label:&str)->El{
+    ghost_button_kind(l,label,false)
+}
+pub(crate) fn ghost_button_wrapped(l:&Look,label:&str)->El{
+    ghost_button_kind(l,label,true)
+}
+fn ghost_button_kind(l: &Look, label: &str,wrap:bool) -> El {
     let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
-    let e = row()
-        .h(32.0)
+    let row=if wrap{row().min_h(32.0).max_w_frac(1.0).min_w(0.0).shrink()}else{row().h(32.0)};
+    let words=text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary"));
+    let words=if wrap{words.wrap_anywhere().min_w(0.0).shrink()}else{words};
+    let e = row
         .px(15.0)
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("border-strong"))
-        .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
-        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")));
+        // The wash and the border both lift (shell.css:11285–11288).
+        .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border")).hover_motion(hover, hover)
+        .child(words);
     focusable(l, e, label, false)
 }
 

@@ -144,7 +144,7 @@ impl<S: 'static> Runtime<S> {
         let ran = consumed || modifier | match fallback {
             // A release's logical key, for `on_key_up`.
             Some(Fallback { key, base, .. }) if matches!(event, PhysicalInput::Key { pressed: false, .. }) => {
-                let mut one = Tx { physical_key: code, key_base: base, ..self.transaction() };
+                let mut one = Tx { physical_key: code, key_base: base, requested_view_zoom: tx.requested_view_zoom, ..self.transaction() };
                 let ran = self.route_key_up(&key, &mut one);
                 fold_live(&mut live, ran, &one);
                 merge(tx, one);
@@ -157,7 +157,7 @@ impl<S: 'static> Runtime<S> {
                     self.paste_request = Some(self.paste_target());
                     false
                 } else {
-                    let mut one = Tx { physical_key: code, key_base: base, ..self.transaction() };
+                    let mut one = Tx { physical_key: code, key_base: base, requested_view_zoom: tx.requested_view_zoom, ..self.transaction() };
                     let ran = self.route_key(&key, repeat, &mut one);
                     // A held key repeats a menu item, as AppKit's own equivalents do, but closes once.
                     let unhandled = unhandled.filter(|u| !ran && (!repeat || matches!(u, Unhandled::Menu(_))));
@@ -190,6 +190,7 @@ impl<S: 'static> Runtime<S> {
             None => Some(&mut self.state),
         };
         let Some(state) = state else { return false };
+        crate::runtime::cx::non_text_edit();
         f(state, self.mods_heard, &mut one);
         fold_live(live, true, &one);
         merge(tx, one);
@@ -199,7 +200,8 @@ impl<S: 'static> Runtime<S> {
     fn offer_physical(&mut self, event: &PhysicalInput, tx: &mut Tx, live: &mut Option<bool>) -> bool {
         let Some(handler) = self.focused.as_deref().and_then(|p| self.node(p))
             .and_then(|n| n.focus.physical.clone()) else { return false };
-        let mut one = Tx { key_repeat: matches!(event, PhysicalInput::Key { repeat: true, .. }), ..self.transaction() };
+        let mut one = Tx { key_repeat: matches!(event, PhysicalInput::Key { repeat: true, .. }), requested_view_zoom: tx.requested_view_zoom, ..self.transaction() };
+        crate::runtime::cx::non_text_edit();
         let consumed = Tx::took(handler(states!(self), event, &mut one), &mut one);
         fold_live(live, consumed, &one);
         merge(tx, one);
@@ -652,6 +654,32 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(chord(&mut rt, PhysicalKeyCode::KeyA, 'a', false), 2);
         assert_eq!(rt.state.app_keys, 3);
+    }
+
+    #[test]
+    fn full_screen_menu_equivalent_runs_the_window_key_once() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let mut rt = fields_runtime(false);
+        rt.on_key = Some(|s, ev, tx| {
+            if ev.mods.ctrl && ev.is_command('f') {
+                s.app_keys += 1;
+                tx.toggle_full_screen();
+                true
+            } else {
+                false
+            }
+        });
+        let menu_runs = Arc::new(AtomicUsize::new(0));
+        let counter = menu_runs.clone();
+        let fallback = Unhandled::Menu(Arc::new(move || { counter.fetch_add(1, Ordering::Relaxed); }));
+        let mods = Mods { cmd: true, ctrl: true, logo: true, ..Mods::default() };
+        rt.physical_then(PhysicalInput::Key { key: PhysicalKeyCode::KeyF, mods, pressed: true, repeat: false },
+            Some(KeyEvent { key: Key::Command('f'), mods }), None, Some(fallback));
+        rt.frame(0.0);
+        assert_eq!(rt.state.app_keys, 1);
+        assert!(rt.take_toggle_full_screen());
+        assert_eq!(menu_runs.load(Ordering::Relaxed), 0);
     }
 
     #[test]

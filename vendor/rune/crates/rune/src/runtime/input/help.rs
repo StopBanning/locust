@@ -174,7 +174,7 @@ impl<S: 'static> Runtime<S> {
                 let Some(text) = self.help_text(i, link) else { continue };
                 if self.subtree_exiting(i) || !self.allowed(i) { continue; }
                 let words = crate::el::help_words(text);
-                regions.extend(self.unoccluded(i, r, seq).into_iter().map(|p| (p, words.clone().into_owned())));
+                regions.extend(self.unoccluded(i, r, seq).into_iter().map(|p| (self.logical_to_window(p), words.clone().into_owned())));
             }
             self.help.regions = regions;
             self.help.tip = None;
@@ -363,6 +363,15 @@ mod tests {
         let rt = runtime(S { cover: true, ..S::default() }, true);
         let copy: Vec<[f32; 4]> = rt.help_regions().iter().filter(|(_, t)| t == "Copy").map(|(r, _)| *r).collect();
         assert_eq!(copy, [[20.0, 20.0, 40.0, 40.0]], "only the uncovered half of copy");
+    }
+
+    #[test]
+    fn job245_native_help_region_uses_window_points_at_zoom() {
+        let mut rt=runtime(S::default(),true);
+        rt.set_view_zoom(1.5);
+        rt.frame(0.);
+        let copy=rt.help_regions().iter().find(|(_,t)|t=="Copy").unwrap().0;
+        assert_eq!(copy,[30.,30.,90.,60.]);
     }
 
     #[test]

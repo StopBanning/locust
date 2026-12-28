@@ -54,6 +54,7 @@ pub(super) struct Item {
     pub(super) danger: bool,
     pub(super) divider_above: bool,
     pub(super) disabled_reason: Option<String>,
+    pub(super) title: Option<String>,
     /// What choosing it does, handed to `run`.
     pub(super) action: String,
 }
@@ -81,6 +82,10 @@ impl Item {
     }
     pub(super) fn list(mut self, entries: Vec<Item>) -> Item {
         self.submenu = Some(entries);
+        self
+    }
+    pub(super) fn titled(mut self, words: String) -> Item {
+        self.title = Some(words);
         self
     }
     pub(super) fn refused(mut self, why: Option<&str>) -> Item {
@@ -259,6 +264,40 @@ pub(super) fn conversation_menu_at(s: &State, mission_id: &str, title: &str, at:
     MenuState { x: at.0, y: at.1, title: title.to_owned(), target: mission_id.to_owned(), anchor: None, items, armed: None, open_sub: None }
 }
 
+/// The teammate's three shared actions, from App.tsx:966–992.
+pub(super) fn open_teammate_menu(s: &mut State, id: &str, at: (f32, f32)) {
+    let Some(mate) = s.teammates.iter().find(|mate| mate.id == id) else { return };
+    let name = mate.name.clone();
+    let count = s.data.as_ref().and_then(|store| locust_core::routines::list(store).ok())
+        .and_then(|file| file["routines"].as_array().map(|rows| rows.iter().filter(|row| row["teammateId"] == id).count()))
+        .unwrap_or(0);
+    let words = if teammate_active(s, id) {
+        "Remove, and stop what they are running?".to_owned()
+    } else if count == 0 {
+        "Remove for good?".to_owned()
+    } else {
+        format!("Remove, with {count} routine{}?", if count == 1 { "" } else { "s" })
+    };
+    rail::close(s);
+    s.row_menu = Some(MenuState {
+        x: at.0, y: at.1, title: name, target: id.to_owned(), anchor: None,
+        items: vec![
+            Item::new("Message them", "teammate:message").key('m'),
+            Item::new("Edit", "teammate:edit").key('e'),
+            Item::new("Remove teammate", "teammate:remove").divided().danger(&words),
+        ],
+        ..Default::default()
+    });
+}
+
+fn teammate_active(s: &State, id: &str) -> bool {
+    s.teammates.iter().any(|mate| mate.id == id && mate.busy)
+        || s.opening_teammate.as_deref() == Some(id)
+        || s.flight.as_ref().is_some_and(|flight| flight.teammate_id == id)
+        || crate::send_away::starting_for(s, id)
+        || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && locust_core::cover_activity::is_stoppable(&row.phase))
+}
+
 /// Whether the window's menu is currently hung from `anchor`.
 pub(super) fn is_anchored_to(s: &State, anchor: &str) -> bool {
     s.row_menu.as_ref().and_then(|m| m.anchor.as_deref()) == Some(anchor)
@@ -332,6 +371,9 @@ pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
         menu.armed = Some(item.label.clone());
         return;
     }
+    // The second click of one double-click isn't a second decision
+    // (ContextMenu.tsx:255–258).
+    if item.action == "teammate:remove" && tx.press_clicks() > 1 { return; }
     let target = menu.target.clone();
     s.row_menu = None;
     run(s, &target, &item.action, tx);
@@ -341,7 +383,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
     if crate::reply_actions::run_inline_file_choice(s, target, action, tx) {
         return;
     }
-    if crate::header_menu::run(s, action) {
+    if crate::header_menu::run(s, action, tx) {
         return;
     }
     if crate::rail::run_needs_you_action(s, action, tx) {
@@ -357,11 +399,18 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
             }
         }
         action if action.starts_with("assign:") => {
-            assign_conversation(s, target, &action["assign:".len()..]);
+            assign_conversation(s, target, &action["assign:".len()..], tx);
         }
         action if action.starts_with("tidy:") => {
             crate::people_panel::ask_to_tidy(s, &action["tidy:".len()..], tx);
         }
+        "teammate:message" => select_teammate(s, target, tx),
+        "teammate:edit" => {
+            if s.teammates.iter().any(|mate| mate.id == target) {
+                crate::people_panel::open_edit(s, target);
+            }
+        }
+        "teammate:remove" => crate::people_panel::request_remove(s, target),
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
         "add:import-conversation" => crate::import_dialog::open(s),
@@ -376,7 +425,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
 
 /// App.tsx:1051–1083. Persist first; if the shown record is the one
 /// being assigned, keep it open (and keep its route and typed draft).
-fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
+pub(super) fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) {
     if let Some(reason) = blocked(s, id, ASSIGN_RUNNING) {
         s.status = reason.into();
         s.status_tone = StatusTone::Muted;
@@ -398,6 +447,8 @@ fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
         return;
     }
     s.mission_owners.insert(id.to_owned(), teammate_id.to_owned());
+    // A list read before this move knows the old owner, and rows no longer ask the file again: read it afresh instead.
+    crate::refresh_recent(s);
     let name = s.teammates[index].name.clone();
     if let Some(row) = s.recent.iter_mut().find(|row| row.id == id) {
         row.teammate = name.clone();
@@ -421,23 +472,70 @@ fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
             s.selected = index;
         }
     }
-    s.status = format!("Moved to {name}.");
-    s.status_tone = StatusTone::Muted;
+    s.row_notices.success(format!("Moved to {name}."), tx);
 }
 
-/// A letter chooses the top-level row that shows it; Left closes an open list first.
+/// ContextMenu.tsx:264–302. The active panel owns the arrows; a refused
+/// row is not a keyboard destination. Move actual Rune focus, not just the
+/// painted selection. A pointer-opened submenu does not take focus.
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(menu) = s.row_menu.as_ref() else { return false };
-    if matches!(event.key, Key::Left) && menu.open_sub.is_some() {
-        if let Some(m) = s.row_menu.as_mut() {
-            m.open_sub = None;
+    if event.mods.ctrl || event.mods.alt || event.mods.cmd {
+        return false;
+    }
+    let names = row_names(&menu.items);
+    let open = menu.open_sub.as_ref().and_then(|label| menu.items.iter()
+        .rposition(|item| &item.label == label && item.submenu.is_some() && item.disabled_reason.is_none()));
+    if matches!(event.key, Key::Left | Key::Escape) && let Some(i) = open {
+        let trigger = format!("row-menu-item-{}", names[i]);
+        s.row_menu.as_mut().unwrap().open_sub = None;
+        tx.focus_key(trigger);
+        return true;
+    }
+    let focused = tx.focused();
+    if matches!(event.key, Key::Right) {
+        if let Some(i) = names.iter().position(|name| focused == Some(format!("row-menu-item-{name}").as_str()))
+            && let Some(entries) = menu.items[i].submenu.as_ref()
+            && menu.items[i].disabled_reason.is_none()
+        {
+            let first = entries.iter().position(|entry| entry.disabled_reason.is_none())
+                .map(|pos| format!("row-menu-sub-item-{}", row_names(entries)[pos]));
+            let label = menu.items[i].label.clone();
+            s.row_menu.as_mut().unwrap().open_sub = Some(label);
+            if let Some(first) = first {
+                tx.focus_key(first.clone());
+                tx.scroll_into_view(first);
+            }
+            return true;
+        }
+        return false;
+    }
+    if matches!(event.key, Key::Up | Key::Down | Key::Home | Key::End) {
+        let (items, prefix) = if let Some(entries) = open.and_then(|i| menu.items[i].submenu.as_deref())
+            .filter(|_| focused.is_some_and(|key| key.starts_with("row-menu-sub-item-")))
+        {
+            (entries, "row-menu-sub-item-")
+        } else {
+            (menu.items.as_slice(), "row-menu-item-")
+        };
+        let keys: Vec<_> = row_names(items).into_iter().zip(items)
+            .filter(|(_, item)| item.disabled_reason.is_none())
+            .map(|(name, _)| format!("{prefix}{name}")).collect();
+        if !keys.is_empty() {
+            let at = keys.iter().position(|key| focused == Some(key.as_str()));
+            let next = match event.key {
+                Key::Home => 0,
+                Key::End => keys.len() - 1,
+                Key::Down => at.map_or(0, |i| (i + 1) % keys.len()),
+                Key::Up => at.map_or(keys.len() - 1, |i| (i + keys.len() - 1) % keys.len()),
+                _ => unreachable!(),
+            };
+            tx.focus_key(keys[next].clone());
+            tx.scroll_into_view(keys[next].clone());
         }
         return true;
     }
     let Key::Text(typed) = &event.key else { return false };
-    if event.mods.ctrl || event.mods.alt || event.mods.cmd {
-        return false;
-    }
     let mut chars = typed.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return false };
     let Some(item) = menu.items.iter().find(|i| i.shortcut.is_some_and(|k| k.eq_ignore_ascii_case(&c))).cloned() else {
@@ -464,6 +562,7 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, pare
     let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{name}")).role("menu").label(parent.label.clone()))
         .min_w(SUB_MIN_WIDTH)
         .max_h(SUB_MAX_HEIGHT)
+        .focus_group()
         .scroll(ScrollSpec { stick_bottom: false });
     panel = if to_left { panel.pin(None, Some(top), Some(win.0 - (menu_left + 1.0)), None) } else { panel.absolute(at.0, top) };
     let _ = menu;
@@ -472,10 +571,13 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, pare
         let mut r = item_row(l, &format!("row-menu-sub-item-{name}"), &entry.label, false)
             .role("menuitemradio")
             .checked(entry.checked)
-            .on_press_tx(move |s: &mut State, tx| {
-                let Some(menu) = s.row_menu.take() else { return };
-                run(s, &menu.target, &pick.action, tx);
-            });
+            .disabled(entry.disabled_reason.is_some())
+            .focusable(entry.disabled_reason.is_none());
+        if let Some(why) = &entry.disabled_reason {
+            r = r.description(why.clone()).help(why.clone());
+        } else {
+            r = r.on_press_tx(move |s: &mut State, tx| choose(s, &pick, tx));
+        }
         if entry.checked {
             // `.lc-context__tick` (shell.css:20821-20824): lime, at the row's own size.
             r = r.child(text("✓").key(format!("row-menu-tick-{name}")).font(row_face(l)).color(l.c("lime")).a11y_hidden());
@@ -550,7 +652,8 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
         .absolute(left, top)
         .min_w(MIN_WIDTH)
         .max_w(MAX_WIDTH)
-        .on_key(on_key);
+        .focusable(true)
+        .focus_group();
     let width = size.0;
     let mut sub = None;
     for ((i, item), name) in menu.items.iter().enumerate().zip(row_names(&menu.items)) {
@@ -567,6 +670,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             let hovered = item.label.clone();
             let mut r = item_row(&l, &key, &item.label, false)
                 .expanded(open)
+                .focusable(true)
                 // `.lc-context__more` (shell.css:20793-20796): muted, at the row's own size.
                 .child(text("›").key(format!("{key}-more")).font(row_face(&l)).color(l.c("text-muted")).a11y_hidden())
                 .on_hover_change(move |s: &mut State, over, _| {
@@ -598,6 +702,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .role("menuitem")
                 .label(item.label.clone())
                 .description(why.clone())
+                .help(why.clone())
                 .disabled(true)
                 .w_full()
                 .min_h(ROW_H)
@@ -608,11 +713,12 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .child(text(item.label.clone()).key(format!("{key}-label")).font(row_face(&l)).color(l.c("text-muted")).truncate())
                 .child(text(why.clone()).key(format!("{key}-why")).font(l.ty.body.lh(l.ty.body.size * ROW_LEADING)).color(l.c("text-muted")).wrap());
         } else {
+            if let Some(title) = &item.title { r = r.help(title.clone()); }
             r = r.focusable(true).on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
         }
         list = list.child(r);
     }
-    Some(
+    let layer =
         el().key("row-menu-layer")
             .role("none")
             .absolute(0.0, 0.0)
@@ -629,8 +735,10 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             )
             .child(list)
             .children(sub)
-            .modal(false, close),
-    )
+            .on_key(on_key)
+            .modal(false, close)
+            .modal_scroll_anchor("row-menu-scrim");
+    Some(if let Some(anchor) = &menu.anchor { layer.focus_return(anchor.clone()) } else { layer })
 }
 
 #[cfg(test)]

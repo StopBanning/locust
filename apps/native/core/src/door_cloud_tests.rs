@@ -195,6 +195,7 @@ fn the_live_door_starts_lists_and_records_through_its_own_claude_code() {
     )
     .unwrap();
     let store = Store::new(root.join("native"), electron).unwrap();
+    crate::native::set_open_folder(&store, &root.join("work")).unwrap();
     let ran: Arc<Mutex<Vec<PseudoTerminalRun>>> = Arc::default();
     let seen = ran.clone();
     let seams = Seams {

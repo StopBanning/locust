@@ -295,6 +295,7 @@ pub struct BoundedStderr {
     drained: bool,
 }
 impl BoundedStderr {
+    pub(crate) fn ignored() -> Self { Self { drained: true, ..Default::default() } }
     pub fn new(limit: usize) -> Self {
         Self { kept: Vec::new(), total: 0, limit, drained: false }
     }
@@ -333,6 +334,31 @@ pub fn wait_for_stderr(held: &Arc<Mutex<BoundedStderr>>, limit: std::time::Durat
     let deadline = std::time::Instant::now() + limit;
     while !crate::invariants::lock(held).drained && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// A runtime's stderr as its run's last event carries it: drained while it runs, the person's prompt taken out.
+#[derive(Default)]
+pub struct KeptStderr {
+    held: Arc<Mutex<BoundedStderr>>,
+    prompt: String,
+}
+impl KeptStderr {
+    pub fn of(child: &mut std::process::Child) -> Self {
+        let held = match child.stderr.take() {
+            Some(pipe) => capture_stderr(pipe, MAX_STDERR_BYTES),
+            // Spawned without the pipe: there is nothing to wait for.
+            None => Arc::new(Mutex::new(BoundedStderr { drained: true, ..Default::default() })),
+        };
+        Self { held, prompt: String::new() }
+    }
+    pub fn hide(&mut self, prompt: &str) {
+        self.prompt = prompt.to_owned();
+    }
+    /// What it said and whether that was cut, read to the pipe's end: a moment at most.
+    pub fn said(&self) -> (String, bool) {
+        wait_for_stderr(&self.held, Duration::from_secs(2));
+        crate::invariants::lock(&self.held).text(&self.prompt)
     }
 }
 

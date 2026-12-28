@@ -45,7 +45,7 @@ fn draw(body: &str, dark: bool, reply_size: &str) -> Runtime<(State, String, boo
     let mut rt = Runtime::new(
         (s, body.to_owned(), dark),
         |(s, text, dark), _| reply_markdown_for_tests(s, text, &Palette::new(*dark)),
-        (720.0, 900.0),
+        (720.0, 1200.0),
         Env::new(dark, 1.0),
     );
     rt.frame(0.0);
@@ -66,36 +66,33 @@ fn same(a: [f32; 4], b: [f32; 4]) -> bool {
 }
 
 // case: apps/desktop/src/renderer/src/shell.css:1858 `.lc-code--inline` (and its later rule at :16422), used at
-// components/ThreadItems.tsx:283 — a code span is a small `--lc-diff-surface` chip with 4px corners inside a 1px
-// `--lc-border-hairline` border, 5px of room each side, its words in regular-weight mono at 0.92em in
-// `--lc-text-secondary`: never the reply's bright ink at a heavier weight (Big Brother row 43, 7 Dec 2026). Both of a
-// reply's paths draw it: rune-kit's Markdown (`markdown_style`) and a paragraph with inline maths (`inline_markdown_spans`).
+// components/ThreadItems.tsx:283 — a code span is a small chip with 4px corners, its words in regular-weight mono at
+// 0.92em, never at a heavier weight (Big Brother row 43, 7 Dec 2026).
+// Known difference (27 Dec 2026): its words are in the reply's own ink, as Claude's are, where Electron has `--lc-text-secondary`;
+// a client with a colour of its own for them brings it (`Palette::for_client`, client_reply_look_tests.rs).
+// Known difference (Colin, 24 Dec 2026): the chip is a light wash with no border, where Electron fills it with
+// `--lc-diff-surface` inside a hairline. Both of a reply's paths draw it: rune-kit's Markdown (`markdown_style`) and a
+// paragraph with inline maths (`inline_markdown_spans`).
 #[test]
-fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
+fn a_replys_inline_code_is_a_quiet_borderless_chip_in_regular_mono() {
     let sel = ".lc-code--inline";
     assert!(css(sel, "font-family").is_some_and(|f| var(&f) == "font-mono"), "mono");
     assert_eq!(css(sel, "font-weight"), None, "Electron's chip sets no weight: the sentence's 400 stands");
     let scale: f32 = css(sel, "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
-    let padding = css(sel, "padding").unwrap();
-    let pad_y = px(padding.split_whitespace().next().unwrap());
-    let pad_x = px(padding.split_whitespace().nth(1).unwrap());
+    let [pad_x, pad_y] = crate::look::reading_size::CHIP_PAD;
     let radius = px(&css(sel, "border-radius").unwrap());
-    let border = css(sel, "border").unwrap();
-    let [width, solid, ring] = border.split_whitespace().collect::<Vec<_>>()[..] else { panic!("{border}") };
-    assert_eq!(solid, "solid");
-    let ring_w = px(width);
     for dark in [true, false] {
         let t = crate::look::tokens(dark);
-        let (fill, ink, ring_c) = (t.color(var(&css(sel, "background").unwrap())), t.color(var(&css(sel, "color").unwrap())), t.color(var(ring)));
+        let (fill, ink) = (crate::look::reading_size::chip(dark), t.color("text-primary"));
         let p = Palette::new(dark);
         for size in ["standard", "large", "largest"] {
             let font = type_::prose(size);
             let want = rune::Span { mono: true, weight: Some(400.0), size: Some(font.size * scale), color: Some(ink), ..rune::Span::new(5, 12) }
-                .bg(fill, pad_x + ring_w)
-                .bg_font_box(pad_y + ring_w);
+                .bg(fill, pad_x)
+                .bg_font_box(pad_y);
             let style = reply_style(&p, size);
             assert_eq!(style.inline_code_span_drawn(5, 12, font.size), want, "Markdown's code span, dark={dark} {size}");
-            assert_eq!(style.inline_code_ring_drawn(), Some((ring_c, ring_w)), "Markdown's chip border, dark={dark}");
+            assert_eq!(style.inline_code_ring_drawn(), None, "no border on Markdown's chip, dark={dark}");
             // The same code in a paragraph that holds inline maths.
             let parsed = rune_kit::markdown::parse("Open `main.rs` now");
             let Some(rune_kit::markdown::Block::Para(inl)) = parsed.first() else { panic!("{parsed:?}") };
@@ -103,33 +100,32 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
             let spans = inline_markdown_spans(inl, &p, font);
             let code = spans.iter().find(|s| (s.start, s.end) == (a as u32, b as u32)).expect("code span");
             assert_eq!(code, &rune::Span { start: a as u32, end: b as u32, ..want.clone() }, "maths paragraph's code, dark={dark} {size}");
-            assert_eq!(inline_code_rings(inl, &p), [(a, b, ring_c, ring_w)], "maths paragraph's chip border, dark={dark}");
+            assert_eq!(inline_code_rings(inl, &p), [], "nor on the maths paragraph's, dark={dark}");
         }
-        // Drawn: the chip is painted with its fill, its corners and its hairline ring, and the words in the quiet ink.
+        // Drawn: the chip is painted with its fill and its corners, and the words in the reply's ink.
         let rt = draw("Open `main.rs` now.", dark, "standard");
         let chip = rt
             .instances
             .iter()
             .find(|i| i.params[1] == rune::render::KIND_RECT && painted(fill).into_iter().any(|f| same(i.fill, f)))
-            .unwrap_or_else(|| panic!("no chip painted in --lc-diff-surface, dark={dark}"));
+            .unwrap_or_else(|| panic!("no chip painted, dark={dark}"));
         assert_eq!(chip.radii, [radius; 4], "chip corners, dark={dark}");
-        assert_eq!(chip.params[0], ring_w, "chip border width, dark={dark}");
-        assert!(painted(ring_c).into_iter().any(|c| same(chip.border, c)), "chip border colour {:?}, dark={dark}", chip.border);
+        assert_eq!(chip.params[0], 0.0, "no border, dark={dark}");
         let inside = |i: &&rune::render::Instance| {
             i.params[1] == rune::render::KIND_GLYPH && i.rect[0] >= chip.rect[0] && i.rect[0] + i.rect[2] <= chip.rect[0] + chip.rect[2]
         };
         let glyphs: Vec<_> = rt.instances.iter().filter(inside).collect();
         assert!(glyphs.len() >= 7, "main.rs drawn inside its chip, dark={dark}");
-        assert!(glyphs.iter().all(|g| painted(ink).into_iter().any(|c| same(g.fill, c))), "code words in --lc-text-secondary, dark={dark}");
-        // Drawn the same in a paragraph that holds inline maths (its own path, prose_flex_items): the chip keeps its ring.
+        assert!(glyphs.iter().all(|g| painted(ink).into_iter().any(|c| same(g.fill, c))), "code words in the reply's ink, dark={dark}");
+        // Drawn the same in a paragraph that holds inline maths (its own path, prose_flex_items).
         let rt = draw("Open `main.rs` when $c_1 = y$ holds.", dark, "standard");
-        let ringed = rt.instances.iter().any(|i| {
+        let alike = rt.instances.iter().any(|i| {
             i.params[1] == rune::render::KIND_RECT
                 && painted(fill).into_iter().any(|f| same(i.fill, f))
-                && i.params[0] == ring_w
-                && painted(ring_c).into_iter().any(|c| same(i.border, c))
+                && i.params[0] == 0.0
+                && i.radii == [radius; 4]
         });
-        assert!(ringed, "the maths paragraph's code chip has its hairline ring, dark={dark}");
+        assert!(alike, "the maths paragraph's code chip is the same one, dark={dark}");
     }
 }
 
@@ -137,8 +133,10 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
 // (shell.css:16436) — Chromium paints a disc as a round dot, `(ascent * 2 / 3 + 1) / 2` px across with its top
 // `3 * (ascent - ascent * 2 / 3) / 2` below the marker font's ascent line (ListMarker::RelativeSymbolMarkerRect), in the
 // marker's `--lc-text-muted`: not the mono font's • glyph, a pinpoint (Big Brother row 46, 7 Dec 2026).
+// Known difference (27 Dec 2026): the reply's own lists take that disc for the item's own face and size, in the item's ink, half a
+// letter before the words, as Claude's do; the smaller lists elsewhere keep Electron's.
 #[test]
-fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
+fn a_reply_list_bullet_is_chromiums_round_disc_in_the_items_ink() {
     let marker = ".lc-list li::marker";
     assert!(css(marker, "font-family").is_some_and(|f| var(&f) == "font-mono"));
     let caption = crate::look::tokens(true).px(var(&css(marker, "font-size").unwrap()));
@@ -157,24 +155,25 @@ fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
     let lift = (a - 3 * (a - a * 2 / 3) / 2) as f32 - d;
     assert_eq!(type_::REPLY_LIST_BULLET, [d, lift], "Chromium's disc for an ascent of {a}");
 
-    for dark in [true, false] {
-        let rt = draw("Two things:\n\n- one\n- two", dark, "standard");
+    for (dark, size) in [true, false].into_iter().flat_map(|dark| ["standard", "large", "largest"].map(|size| (dark, size))) {
+        let rt = draw("Two things:\n\n- one\n- two", dark, size);
         let els = rt.elements();
         assert!(els.iter().all(|e| e.text.as_deref() != Some("•")), "no • glyph, dark={dark}");
         let bullets: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("bullet")).collect();
         assert_eq!(bullets.len(), 2, "one dot per item, dark={dark}");
-        let muted = crate::look::tokens(dark).color(var(&css(marker, "color").unwrap()));
-        let ink = rune::text::ink("H", type_::REPLY_LIST).unwrap();
-        let space = rune::text::measure("x x", &[], type_::REPLY_LIST_MARKER, None).0
-            - rune::text::measure("xx", &[], type_::REPLY_LIST_MARKER, None).0;
+        let own = crate::look::tokens(dark).color("text-primary");
+        let ink = rune::text::ink("H", type_::prose(size)).unwrap();
+        let space = crate::look::reading_size::px(size) * 0.5;
+        // Figtree's ascent is 950 of its 1000 units: 15, 17 and 19 at the three sizes.
+        let [d, lift] = match size { "standard" => [5.0, 3.0], "large" => [6.0, 2.0], _ => [6.0, 3.0] };
         for (dot, words) in bullets.iter().zip(["one", "two"]) {
             assert_eq!((dot.rect[2], dot.rect[3]), (d, d), "{words}: the dot's size, dark={dark}");
             assert_eq!(dot.radius, d / 2.0, "{words}: round, dark={dark}");
-            assert_eq!(dot.fill, muted, "{words}: the marker colour, dark={dark}");
+            assert_eq!(dot.fill, own, "{words}: the item's ink, dark={dark}");
             let item = with_text(&els, words);
             let baseline = item.rect[1] + ink.bounds[1] + ink.bounds[3];
             assert!((dot.rect[1] + dot.rect[3] - (baseline - lift)).abs() < 0.51, "{words}: the dot sits {lift} above the baseline: {:?} vs {baseline}", dot.rect);
-            assert!((dot.rect[0] + dot.rect[2] - (item.rect[0] - space)).abs() < 0.51, "{words}: a space before the words: {:?} vs {:?}", dot.rect, item.rect);
+            assert!((dot.rect[0] + dot.rect[2] - (item.rect[0] - space)).abs() < 0.51, "{words}: half a letter before the words: {:?} vs {:?}", dot.rect, item.rect);
         }
     }
 }
@@ -185,6 +184,9 @@ fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
 // locked scene reply-links drew smaller than the paragraphs around it).
 #[test]
 fn a_paragraph_with_inline_maths_sets_its_words_in_the_replys_paragraph_type() {
+    // The independently measured phrases must use this window's fonts,
+    // not those chosen by another mounted test in this process.
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     for size in ["standard", "large", "largest"] {
         let font = type_::prose(size);
         let rt = draw("Nothing else moved.\n\nThe width check is $w \\le 1215$, as the window notes say.", true, size);
@@ -206,15 +208,12 @@ fn a_paragraph_with_inline_maths_sets_its_words_in_the_replys_paragraph_type() {
 
 const GEMINI_REPLY: &str = include_str!("../../tests/fixtures/gemini-reply-fixture.md");
 
+/// Electron keeps `<em>` upright at 500 because its reply face, Anthropic Sans, ships there without an italic
+/// (shell.css:1476-1509, tokens.css:84-89, 489). Ours is Figtree, which has one, so ours slants.
 #[test]
-fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
-    // case: ThreadItems.tsx:345–350; shell.css:1504–1508 (upright emphasis at weight 500).
-    let italic = css(".lc-agentline blockquote em", "font-style").unwrap_or_else(|| {
-        SHELL_CSS.split(".lc-agentline blockquote em {").nth(1).unwrap().split('}').next().unwrap()
-            .lines().find_map(|line| line.trim().strip_prefix("font-style: ")).unwrap().trim_end_matches(';').into()
-    });
-    let weight: f32 = css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap();
-    assert_eq!(italic, "normal");
+fn gemini_emphasis_slants_at_the_size_and_weight_of_its_sentence() {
+    // case: ThreadItems.tsx:345–350; shell.css:1500–1503 ("give `<em>` `font-style: italic` back").
+    assert!(SHELL_CSS.contains("If an italic face is ever licensed and bundled"), "Electron's reason for the upright rule");
     let p = Palette::new(true);
     let body = GEMINI_REPLY.lines().find(|line| line.starts_with("*(No existing")).unwrap();
     let clean = rune_kit::markdown::parse(body);
@@ -222,31 +221,36 @@ fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
     let font = type_::prose("standard");
     let (a, b, _) = inl.spans.iter().find(|(_,_,mark)| *mark == rune_kit::markdown::Style::Em).unwrap();
     let span = inline_markdown_spans(inl, &p, font).into_iter().find(|mark| mark.start == *a as u32 && mark.end == *b as u32).unwrap();
-    assert_eq!((span.italic,span.weight,span.size), (false,Some(weight),None), "upright emphasis inherits the full prose size");
+    assert_eq!((span.italic,span.weight,span.size), (true,None,None), "emphasis inherits the prose's own size and weight");
+    // The code inside it stays upright: no code face here has an italic, and a leaned one looks it.
+    let drawn = rune::text::flatten_spans(&inline_markdown_spans(inl, &p, font));
+    let inside: Vec<_> = drawn.iter().filter(|s| s.start >= *a as u32 && s.end <= *b as u32).collect();
+    let code: Vec<_> = inside.iter().filter(|s| s.mono).collect();
+    assert!(code.len() >= 2 && code.iter().all(|s| !s.italic), "{inside:?}");
+    assert!(inside.iter().filter(|s| !s.mono).all(|s| s.italic), "the words around it still slant: {inside:?}");
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let draw = draw(body, true, "standard");
     let els = draw.elements();
     let line = with_text(&els, &inl.text);
-    eprintln!("Gemini upright note: CSS prose {} pt, Native line height {} pt", font.size, line.rect[3]);
-    assert!((line.rect[3] - font.line_px()).abs() < 0.6, "{:?} vs {}", line.rect, font.line_px());
+    eprintln!("Gemini note: CSS prose {} pt, Native line height {} pt", font.size, line.rect[3]);
+    let lines = (line.rect[3] / font.line_px()).round();
+    assert!((1.0..=2.0).contains(&lines) && (line.rect[3] - lines * font.line_px()).abs() < 0.6, "{:?} vs {}", line.rect, font.line_px());
 }
 
 #[test]
-fn gemini_h3_and_h4_use_the_same_electron_heading_depth_ink_and_height() {
+fn gemini_h3_and_h4_are_one_step_over_the_words_in_the_replys_own_ink() {
     // case: agentText.ts:309–315; ThreadItems.tsx:469–478; shell.css:17172–17190.
-    let expected = crate::look::tokens(true).color(var(&css(".lc-heading--3","color").unwrap()));
-    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
-    let base_px = tokens.lines().find_map(|line| line.trim().strip_prefix("--lc-text-body: ")).unwrap();
-    let size = px(base_px.trim_end_matches(';'));
-    let lead: f32 = css(".lc-heading", "line-height").unwrap().parse().unwrap();
-    let em: f32 = css(".lc-heading--3", "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
+    // Known difference (27 Dec 2026): 1.125 of the reply's size on a 1.3 line in its own ink; Electron's are the words' size in grey.
+    let expected = crate::look::tokens(true).color("text-primary");
+    let size = crate::look::reading_size::px("standard");
+    let (lead, em) = (1.3, 1.125);
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let rt = draw(GEMINI_REPLY, true, "standard");
     let els = rt.elements();
     for words in ["1. Where Antigravity's ~2.3 s goes","Existing Systems That Would Now Fall Short"] {
         let h = with_text(&els, words);
         assert_eq!(h.role, "heading");
-        eprintln!("Gemini {words}: CSS font {} pt; Native line height {} pt, ink {:?}", size*em, h.rect[3], h.text_color);
+        eprintln!("Gemini {words}: font {} pt; line height {} pt, ink {:?}", size*em, h.rect[3], h.text_color);
         assert!((h.rect[3] - size*em*lead).abs() < 0.6, "{:?} vs {}", h.rect, size*em*lead);
         assert_eq!(h.text_color, Some(expected), "{words}");
     }
@@ -283,10 +287,9 @@ fn gemini_fence_badges_and_rules_already_match_their_electron_tokens() {
 }
 
 #[test]
-fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
-    // case: shell.css:1504–1518 and ThreadItems.tsx:348–349, through the actual reply style.
+fn the_mounted_reply_draws_emphasis_in_the_faces_own_italic() {
+    // case: shell.css:1500–1503 and ThreadItems.tsx:348–349, through the actual reply style.
     let words = "(No existing system was modified.)";
-    let weight: f32 = css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap();
     let fonts = crate::look::FAMILIES;
     let _scope = rune::text::with_families(fonts.0,fonts.1);
     let mut actual = Runtime::with_text(
@@ -294,16 +297,18 @@ fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
         |(s, body, dark), _| reply_markdown_for_tests(s, body, &Palette::new(*dark)),
         (720.0,120.0), Env::new(true,1.0), rune::text::TextSystem::new(crate::look::FONTS, fonts),
     );
-    let mut expected = Runtime::with_text(
-        (State::default(), words.to_owned(), true),
-        |(_,words,dark), _| {
+    let probe = |italic: bool| Runtime::with_text(
+        (words.to_owned(), true, italic),
+        |(words,dark,italic), _| {
             let mut span = rune::Span::new(0,words.len());
-            span.weight = Some(css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap());
+            span.italic = *italic;
             rune::rich(words.clone(), vec![span]).font(type_::prose("standard")).color(Palette::new(*dark).text).exact_lines().w_full()
         }, (720.0,120.0), Env::new(true,1.0), rune::text::TextSystem::new(crate::look::FONTS, fonts),
     );
+    let (mut expected, mut upright) = (probe(true), probe(false));
     actual.frame(0.0);
     expected.frame(0.0);
+    upright.frame(0.0);
     // Ignore parent offsets and keep each glyph's geometry, not just the element's fixed-width rect.
     let glyphs = |instances: &[rune::render::Instance]| {
         let mut rects: Vec<_> = instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).map(|i| i.rect).collect();
@@ -311,12 +316,13 @@ fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
         for r in &mut rects { r[0] -= x; r[1] -= y; }
         rects
     };
-    let (a,b)=(glyphs(&actual.instances),glyphs(&expected.instances));
+    let (a,b,c)=(glyphs(&actual.instances),glyphs(&expected.instances),glyphs(&upright.instances));
     // Subpixel rasterization later in the phrase can differ with the enclosing layout. The
-    // opening "(No" already distinguishes both the bare weight and a synthesized italic.
+    // opening "(No" already tells the italic from the upright.
     assert!(actual.elements().iter().any(|e| e.text.as_deref() == Some(words)), "the entire note is drawn");
     assert_eq!(a.get(..3).expect("the reply paints the opening"), b.get(..3).expect("the probe paints the opening"),
-        "the actual reply's opening has the glyph shapes and spacing of upright {weight}");
+        "the reply's opening has the glyph shapes and spacing of the italic");
+    assert_ne!(b.get(..3), c.get(..3), "the italic is a face of its own, not the upright");
 }
 
 #[test]
@@ -359,12 +365,13 @@ fn recorded_reply_fences_paint_the_measured_json_and_bash_colors() {
     let t = crate::look::tokens(true);
     let els = rt.elements();
     for (needle, colors) in [
-        ("skipNextSpeakerCheck", ["violet-text","green-text","amber-text"]),
+        ("skipNextSpeakerCheck", ["violet-text","green-text","number"]),
         ("--disable-telemetry", ["blue-text","green-text","text-secondary"]),
     ] {
         let node = els.iter().find(|e| e.text.as_deref().is_some_and(|s| s.contains(needle))).expect(needle);
         for key in colors {
-            let ink = t.color(key);
+            // KNOWN-DIFFERENCES, 23 Dec: teal, where Electron has amber.
+            let ink = if key == "number" { color("#74d3cf") } else { t.color(key) };
             let actual = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH
                 && i.rect[1] >= node.rect[1] && i.rect[1] < node.rect[1]+node.rect[3]
                 && painted(ink).into_iter().any(|c| same(i.fill,c)));
@@ -384,12 +391,12 @@ fn a_reply_draws_the_browser_bullet_shape_at_each_list_depth() {
         let els = rt.elements();
         let bullets: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("bullet")).collect();
         let [disc, circle, square] = bullets[..] else { panic!("one marker per bullet, not per number: {bullets:?}") };
-        let muted = crate::look::tokens(dark).color(var(&css(".lc-list li::marker", "color").unwrap()));
-        let d = type_::REPLY_LIST_BULLET[0];
-        assert_eq!((disc.radius, disc.fill, disc.border_width), (d / 2., muted, 0.), "top level is a filled disc, dark={dark}");
+        let ink = crate::look::tokens(dark).color("text-primary");
+        let d = type_::reply_bullet("standard")[0];
+        assert_eq!((disc.radius, disc.fill, disc.border_width), (d / 2., ink, 0.), "top level is a filled disc, dark={dark}");
         assert_eq!((circle.radius, circle.fill, circle.border, circle.border_width),
-            (d / 2., rune::Color::TRANSPARENT, muted, 1.), "second level is a hollow circle, dark={dark}");
-        assert_eq!((square.radius, square.fill, square.border_width), (0., muted, 0.), "third level is a filled square, dark={dark}");
+            (d / 2., rune::Color::TRANSPARENT, ink, 1.), "second level is a hollow circle, dark={dark}");
+        assert_eq!((square.radius, square.fill, square.border_width), (0., ink, 0.), "third level is a filled square, dark={dark}");
         for (bullet, word) in bullets.into_iter().zip(["Outer", "Middle", "Inner"]) {
             assert_eq!([bullet.rect[2], bullet.rect[3]], [d, d], "same browser marker box at every depth");
             assert!(bullet.rect[0] + d < with_text(&els, word).rect[0], "the marker is outside its item");
@@ -399,13 +406,12 @@ fn a_reply_draws_the_browser_bullet_shape_at_each_list_depth() {
     }
 }
 
-// shell.css:1861–1869/16313–16320. Inline code keeps its own font box plus
-// 1px padding and 1px border above and below, without stretching the text line around it.
+// shell.css:1861–1869/16313–16320. Inline code keeps its own font box plus 1px of
+// padding above and below (Electron adds a 1px border), without stretching the text line around it.
 #[test]
-fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
+fn a_reply_code_chip_paints_the_mono_font_box_plus_its_vertical_insets() {
     let sel = ".lc-code--inline";
-    let pad = px(css(sel, "padding").unwrap().split_whitespace().next().unwrap());
-    let ring = px(css(sel, "border").unwrap().split_whitespace().next().unwrap());
+    let pad = crate::look::reading_size::CHIP_PAD[1];
     let scale: f32 = css(sel, "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
     // Chromium's inline font box uses Geist Mono's own ascent and descent, not its cap height.
     let table = |tag: &str| {
@@ -419,10 +425,10 @@ fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
     let metric = |at: usize| (i16::from_be_bytes(GEIST_MONO[at..at+2].try_into().unwrap()) as f32).abs() / units;
     let (a, d) = (metric(hhea + 4), metric(hhea + 6));
     for dark in [true, false] {
-        let fill = crate::look::tokens(dark).color(var(&css(sel, "background").unwrap()));
+        let fill = crate::look::reading_size::chip(dark);
         for size in ["standard", "large", "largest"] {
             let font_size = type_::prose(size).size * scale;
-            let height = (font_size * a + pad + ring).round() + (font_size * d + pad + ring).round();
+            let height = (font_size * a + pad).round() + (font_size * d + pad).round();
             for body in ["Open `main.rs` correctly.", "Open `main.rs` when $c_1 = y$ holds."] {
                 let mut s = State::default();
                 s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
@@ -435,10 +441,151 @@ fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
                 );
                 rt.frame(0.0);
                 let chip = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_RECT
-                    && i.params[0] == ring && painted(fill).into_iter().any(|f| same(i.fill, f)))
+                    && i.params[0] == 0.0 && painted(fill).into_iter().any(|f| same(i.fill, f)))
                     .unwrap_or_else(|| panic!("no code chip in {body:?}, dark={dark} {size}"));
-                assert_eq!(chip.rect[3], height, "the monospace block plus CSS vertical insets ({body:?}, dark={dark} {size})");
+                assert_eq!(chip.rect[3], height, "the monospace block plus its vertical insets ({body:?}, dark={dark} {size})");
             }
         }
     }
+}
+
+// One reply stays one numbered set of code actions even when inline maths
+// or a runtime gap makes the renderer draw its Markdown in several parts.
+#[test]
+fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();
+    s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    let body="\x60\x60\x60text\nFirst bytes\n\x60\x60\x60\n\nThe width is $w \\le 1215$.\n\n\x60\x60\x60text\nSecond bytes\n\x60\x60\x60\n\n<truncated 99 bytes>\n\n\x60\x60\x60text\nThird bytes\n\x60\x60\x60";
+    s.draft.text=body.into();
+    let mut rt=Box::new(Runtime::with_text(s,|s,_|reply_with(s,&s.draft.text,false,false,true,true,&Palette::new(true)),
+        (720.0,1200.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|e.role=="image"&&e.label.as_deref()==Some("w \\le 1215")),"the real inline formula split the reply");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("99 bytes the runtime did not keep")));
+    for (i,body) in ["First bytes","Second bytes","Third bytes"].iter().enumerate() {
+        let key=format!("reply-code-copy-{i}");
+        let said=format!("Copy code block {}",i+1);
+        let tree=rt.accessibility_tree();
+        assert_eq!(tree.nodes.iter().filter(|(_,n)|n.author_id()==Some(key.as_str())&&n.label()==Some(said.as_str())).count(),1,
+            "there is exactly one spoken action for {key}");
+        let (x,y)=rt.find(&key).unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_eq!(clipboard.text().as_deref().map(|s| s.trim()),Some(*body),"each actual button copies only its own code");
+    }
+}
+
+// ThreadItems.tsx:447–451 / shell.css:16263–16308 places the language
+// badge on the card's own top-right edge. Native's extra copy/page actions
+// live beside it and never cost a separate row or hide a code glyph.
+#[inline(never)]
+fn code_corner(width:f32,dark:bool) {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();
+    let body=format!("\x60\x60\x60rust\nlet long = \"{} ending_here\";\n\x60\x60\x60\n\n\x60\x60\x60\nNo language\n\x60\x60\x60\n\n\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>\n\x60\x60\x60",
+        "x".repeat(180));
+    s.draft.text=body;
+    let mut rt=Box::new(Runtime::with_text(s,|s,cx|
+        reply_markdown(s,&s.draft.text,s.off_the_queue,false,true,true,&Palette::new(cx.system_dark())),
+        (width,800.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.set_tab_visits_controls(true);rt.window_focus(true);
+    let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let at=|rt:&Runtime<State>,key:&str|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
+    let frame_for=|rt:&Runtime<State>,path:&str|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.role=="code"&&path.starts_with(&(e.path.clone()+"/"))).expect("action is INSIDE its code card");
+    let scroll_for=|rt:&Runtime<State>,path:&str|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.key.as_deref()==Some("scroll")&&e.path.starts_with(&(path.to_owned()+"/"))).expect("the card's own horizontal scroll");
+    for i in 0..3 {
+        let actions=at(&rt,&format!("reply-code-actions-{i}"));
+        let card=frame_for(&rt,&actions.path);
+        let scroll=scroll_for(&rt,&card.path);
+        let copy=at(&rt,&format!("reply-code-copy-{i}"));
+        assert!((actions.rect[1]-card.rect[1]-7.0).abs()<0.3,"controls sit on the first row, not a strip above");
+        assert!(actions.rect[0]>=card.rect[0]&&actions.rect[0]+actions.rect[2]<=card.rect[0]+card.rect[2]+0.5);
+        assert!(actions.rect[1]+actions.rect[3]<=card.rect[1]+card.rect[3]+0.5);
+        assert!(scroll.rect[2]>25.0,"narrow code still has a readable horizontal viewport");
+        assert!(scroll.rect[0]+scroll.rect[2]<=actions.rect[0]+0.5,"code viewport never paints under controls: {:?} vs {:?}",scroll.rect,actions.rect);
+        assert!(rt.layout_audit().iter().any(|a|a.path==copy.path&&a.centre_hits),"Copy can be pressed at its drawn centre");
+        let badge=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("language")&&e.path.starts_with(&(card.path.clone()+"/")));
+        if i==1 { assert!(badge.is_none());assert!((card.rect[0]+card.rect[2]-actions.rect[0]-actions.rect[2]-9.0).abs()<0.5); }
+        else {
+            let badge=badge.expect("code's language is still drawn");
+            assert!(actions.rect[0]+actions.rect[2]<=badge.rect[0]+0.5,"the actions stand LEFT of the language");
+            assert!((card.rect[0]+card.rect[2]-badge.rect[0]-badge.rect[2]-9.0).abs()<0.5,"the label keeps its seat");
+            let middle=|r:[f32;4]|r[1]+r[3]/2.0;
+            assert!((middle(copy.rect)-middle(badge.rect)).abs()<0.3,"Copy and the language share a middle: {:?} {:?}",copy.rect,badge.rect);
+        }
+    }
+    let actions=at(&rt,"reply-code-actions-0");
+    let card=frame_for(&rt,&actions.path);
+    let scroll=scroll_for(&rt,&card.path);
+    let long=rt.elements().into_iter().find(|e|e.text.as_deref().is_some_and(|t|t.starts_with("let long"))).unwrap();
+    let before=long.rect;
+    // Run a real horizontal gesture on the code's own viewport and make
+    // sure the code moves under that viewport, not the pinned controls.
+    rt.wheel_xy(scroll.rect[0]+scroll.rect[2]/2.0,scroll.rect[1]+scroll.rect[3]/2.0,-900.0,0.0);
+    for _ in 0..16 {rt.frame(0.02);}
+    let after=rt.elements().into_iter().find(|e|e.path==long.path).unwrap().rect;
+    assert!(after[0]<before[0]-100.0,"the long line can actually scroll to later code");
+    assert_eq!(at(&rt,"reply-code-actions-0").rect,actions.rect);
+    // Native keeps the actions even for a complete page until its inline
+    // page view is available. Tab order is the document order, with the
+    // page before its own copy.
+    let mut order=Vec::new();
+    for _ in 0..40 {
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        if let Some(key)=rt.elements().into_iter().find(|e|e.focused).and_then(|e|e.key) {
+            if key.starts_with("reply-code-copy-")||key.starts_with("reply-page-") {
+                if key=="reply-page-2" {
+                    // No profile exists in this test, so the real page
+                    // action can only give its documented plain refusal.
+                    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+                    assert_eq!(rt.state.status,"This page could not be opened. Its code is in the reply.");
+                }
+                order.push(key);
+            }
+        }
+        if order.len()==4 {break;}
+    }
+    assert_eq!(order,["reply-code-copy-0","reply-code-copy-1","reply-page-2","reply-code-copy-2"]);
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert_eq!(clipboard.text().as_deref().map(|s| s.trim()),Some("<!DOCTYPE html><html><body>Page</body></html>"));
+    // A new, still-arriving page remains code and never offers Open page.
+    rt.update(|s,_|{s.draft.text="\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>".into();s.off_the_queue=true;});
+    rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    assert!(rt.find("reply-page-0").is_none());
+    let actions=at(&rt,"reply-code-actions-0");
+    let card=frame_for(&rt,&actions.path);
+    assert!(actions.rect[1]>=card.rect[1]&&actions.rect[1]+actions.rect[3]<=card.rect[1]+card.rect[3]+0.5);
+}
+#[test]
+fn job229_code_actions_are_in_the_card_corner_and_leave_code_scrollable() {
+    for width in [260.0,720.0] { for dark in [true,false] {code_corner(width,dark);} }
+}
+
+// ThreadItems.tsx:577–578, shell.css:10429–10436.
+#[test]
+fn job233_runtime_gap_is_a_mono_note_with_its_own_left_rule() {
+    let mut s=State::default();
+    s.draft.text="<truncated 99 bytes>".into();
+    let mut rt=Box::new(Runtime::with_text(s,|s,_| reply_with(s,&s.draft.text,false,false,true,true,&Palette::new(true)),
+        (720.0,400.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.frame(0.016);
+    let all=rt.elements();
+    let rail=all.iter().find(|e|e.key.as_deref()==Some("runtime-gap-0")).expect("gap is drawn");
+    let note=all.iter().find(|e|e.text.as_deref()==Some("99 bytes the runtime did not keep")).unwrap();
+    let style=note.text_style.unwrap();
+    let l=crate::look::controls::Look::new(true);
+    let px=l.t.px("text-mono-label");
+    assert_eq!(style.family,l.ty.mono.family);
+    assert!((style.size-px).abs() < 0.01);
+    assert!((style.tracking-0.02*px).abs() < 0.01);
+    assert_eq!(note.text_color,Some(l.c("text-muted")));
+    assert!((note.rect[0]-rail.rect[0]-10.0).abs()<0.5,"left rule plus eight-point inset");
+    assert!((note.rect[1]-rail.rect[1]-6.0).abs()<0.5,"six-point vertical inset");
+    let edge=all.iter().find(|e|e.key.as_deref()==Some("runtime-gap-rule-0")).unwrap();
+    assert_eq!(edge.rect[2],2.0);
+    assert_eq!(edge.fill,l.c("border-control"));
 }

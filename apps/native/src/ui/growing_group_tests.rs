@@ -8,6 +8,7 @@ fn shell(id: &str, command: &str) -> ledger::Item {
         name: "exec_command".into(),
         summary: command.into(),
         detail: Box::new(ledger::ToolDetail {
+            recorded_step: None,
             id: id.into(),
             observed_edit: false,
             patch: None,

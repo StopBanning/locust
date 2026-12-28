@@ -33,12 +33,14 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
 fn failed_settings_read_retains_the_pair_and_draws_electrons_status_sentence() {
     let mut rt = window(|s| {
         s.chat_apps.discord = paired(PAIRED);
-        s.chat_apps.read_for_test = Some(|app| match app {
+        s.chat_apps.read_for_test = Some(std::sync::Arc::new(|app| match app {
             ChatAppId::Discord => None,
             _ => Some(ChatAppSettings::default()),
-        });
+        }));
     });
     rt.update(|s, _| reload(s));
+    finish_read_test(&mut rt.state);
+    rt.invalidate();
     rt.frame(0.0);
     assert_eq!(rt.state.chat_apps.discord, paired(PAIRED));
     let failure = element(&rt, "chat-app-failure-discord");
@@ -160,4 +162,55 @@ fn remove_asks_the_host_again_and_a_refusal_removes_nothing() {
         assert_eq!(execute_change_with(&mut s, ChatAppId::Discord, change, false), None, "{change:?} went ahead");
     }
     assert_eq!(s.chat_apps.discord, paired(PAIRED));
+}
+
+#[test]
+fn job225_a_held_chat_read_does_not_freeze_or_erase_the_last_pair(){
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(Some(held));
+    let mut rt=window(|s|{
+        s.chat_apps.discord=paired(PAIRED);
+        s.chat_apps.read_for_test=Some(std::sync::Arc::new(move|app|{
+            if let Some(held)=held.lock().unwrap().take(){
+                entered.send(()).unwrap();
+                held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            }
+            if app==ChatAppId::Discord{None}else{Some(ChatAppSettings::default())}
+        }));
+    });
+    rt.update(|s,_|reload(s));
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(rt.state.chat_apps.discord,paired(PAIRED));
+    press(&mut rt,"how-it-works-chat-apps");
+    assert!(rt.find("how-it-works-chat-apps-text").is_some(),"the actual disclosure still responds");
+    release.send(()).unwrap();
+    finish_read_test(&mut rt.state);rt.invalidate();rt.frame(0.0);
+    assert_eq!(rt.state.chat_apps.discord,paired(PAIRED));
+    assert_eq!(element(&rt,"chat-app-failure-discord").text.as_deref(),Some(READ_FAILED));
+}
+
+#[test]
+fn job225_chat_read_cannot_put_a_replaced_pair_back(){
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(Some(held));
+    let mut rt=window(|s|{
+        s.chat_apps.discord=paired(PAIRED);
+        s.chat_apps.read_for_test=Some(std::sync::Arc::new(move|app|{
+            if let Some(held)=held.lock().unwrap().take(){
+                entered.send(()).unwrap();
+                held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            }
+            Some(if app==ChatAppId::Discord{paired(PAIRED)}else{ChatAppSettings::default()})
+        }));
+    });
+    rt.update(|s,_|reload(s));
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // Receipt of a host change overtakes the older read.
+    rt.state.chat_apps.set_settings(ChatAppId::Discord,paired(REPLACEMENT));
+    rt.state.settings_panel.page=Some(crate::settings_pages::SettingsPageId::Appearance);
+    release.send(()).unwrap();
+    finish_read_test(&mut rt.state);
+    assert_eq!(rt.state.chat_apps.discord,paired(REPLACEMENT));
 }

@@ -58,7 +58,8 @@ fn keeps_new_teammate_beside_them_as_the_chat_bars_own_chip() {
     let plus = keyed(&rt, "home-templates-new-plus").expect("the separate plus glyph");
     assert!(plus.rect[0] >= chip.rect[0] && plus.rect[0] + plus.rect[2] <= chip.rect[0] + chip.rect[2]);
     let team = home(vec![Teammate { id: "tm_wren".into(), name: "Wren".into(), role: "Code & Migrations".into(), runtime: None, model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }], false);
-    assert!(words(&team).contains("+  New teammate"), "the team's head carries the same chip");
+    assert!(words(&team).contains("New teammate"), "the team's head carries the same chip");
+    assert!(keyed(&team, "home-new-teammate-plus").is_some(), "HomeTeam.tsx:97 also draws the separate plus");
 }
 
 #[test]

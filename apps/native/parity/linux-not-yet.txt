@@ -23,12 +23,3 @@ runtime::process::tests::stop_kills_a_grandchild_the_run_started_not_just_the_pr
 
 # Fails here, cause not known: routines::save says "Teammate id is invalid" (0 of 5 alone).
 phone_section::tests::the_routines_links_reach_the_relay_through_the_phones_own_link_and_its_notice_refreshes_them
-
-# Fails here, cause not known: window tests waiting for a fake Codex time out, or "Codex stdout closed before the turn
-# completed" (scout). Alone, five times each: 0, 0, 0, 1 (a race even alone), 5 (passes alone: a race under load), 0.
-window_drive_tests::a_copy_runs_changes_are_kept_into_the_folder_or_discarded
-window_drive_tests::a_failing_check_shows_its_card_and_sends_back_to_fix
-window_drive_tests::a_note_on_a_changed_line_goes_with_the_next_message_and_shows_under_the_bubble
-window_drive_tests::a_pointed_part_goes_with_the_next_message_after_the_words_and_leaves_the_box
-window_drive_tests::a_turn_started_outside_the_window_shows_its_card_on_the_board_and_allow_once_finishes_it
-window_drive_tests::scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root

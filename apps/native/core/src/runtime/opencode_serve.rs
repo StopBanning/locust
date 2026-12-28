@@ -85,17 +85,24 @@ pub struct Api {
     base: String,
     auth: String,
     agent: ureq::Agent,
+    cloud: bool,
 }
 impl Api {
-    fn new(base: String, password: &str) -> Self {
+    fn builder(cloud: bool) -> ureq::AgentBuilder {
+        let builder = ureq::AgentBuilder::new().redirects(0);
+        // The password is for the local SSH forward alone. Even a local
+        // system proxy must not receive it or the prompt.
+        if cloud { builder.try_proxy_from_env(false) } else { builder }
+    }
+    fn new(base: String, password: &str, cloud: bool) -> Self {
         Self {
             base,
             auth: format!(
                 "Basic {}",
                 base64(format!("opencode:{password}").as_bytes())
             ),
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
+            cloud,
+            agent: Self::builder(cloud)
                 .timeout_connect(Duration::from_secs(3))
                 .timeout_read(Duration::from_secs(10))
                 .timeout_write(Duration::from_secs(10))
@@ -107,8 +114,8 @@ impl Api {
         Api {
             base: self.base.clone(),
             auth: self.auth.clone(),
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
+            cloud: self.cloud,
+            agent: Self::builder(self.cloud)
                 .timeout_connect(Duration::from_secs(3))
                 .timeout_read(Duration::from_secs(6 * 60 * 60))
                 .timeout_write(Duration::from_secs(10))
@@ -167,7 +174,63 @@ struct Part {
     last: Option<Instant>,
     sent: String,
 }
+/// The guarded connection is not a local server. The port and password are
+/// fixed by the host's SSH forward and must not be replaced by stdout.
+struct CloudConnection {
+    base: String,
+    password: String,
+    encoded_password: String,
+    encoded_auth: String,
+    folder: std::path::PathBuf,
+    confirmed: bool,
+    read_witness: Arc<CloudReadWitness>,
+    closing: Option<&'static AtomicBool>,
+    abort_sent: bool,
+}
+
+/// The reader, not the time a queued frame happens to be consumed by
+/// Serve, identifies the first new user message after sending this prompt.
+#[derive(Default)]
+struct CloudReadWitness {
+    sent: AtomicBool,
+    first_prompt: Mutex<Option<String>>,
+}
+
+impl CloudConnection {
+    // A server can include its own password in an error, a tool result or
+    // a text part. Scrub the exact per-run credential as well as the shared
+    // normalizer's ordinary provider-key patterns, before any event is written.
+    fn redact(&self, text: &str) -> Option<String> {
+        if !(text.contains(&self.password) || text.contains(&self.encoded_password) || text.contains(&self.encoded_auth)) {
+            return None;
+        }
+        Some(text.replace(&self.password, "[redacted]")
+            .replace(&self.encoded_password, "[redacted]")
+            .replace(&self.encoded_auth, "[redacted]"))
+    }
+    fn redact_value(&self, value: &mut Value) -> bool {
+        match value {
+            Value::String(text) => {
+                if let Some(clean) = self.redact(text) { *text = clean; true } else { false }
+            }
+            // No short circuit: every string in the record must be scrubbed.
+            Value::Array(values) => values.iter_mut().fold(false, |changed, value| self.redact_value(value) | changed),
+            Value::Object(values) => {
+                // Even an untrusted evidence key cannot spell the password.
+                let keys: Vec<_> = values.keys().filter_map(|key| self.redact(key).map(|clean| (key.clone(), clean))).collect();
+                let changed = !keys.is_empty();
+                for (key, clean) in keys {
+                    if let Some(value) = values.remove(&key) { values.insert(clean, value); }
+                }
+                values.values_mut().fold(changed, |changed, value| self.redact_value(value) | changed)
+            }
+            _ => false,
+        }
+    }
+}
+
 pub struct Serve {
+    cloud: Option<CloudConnection>,
     command: Command,
     process: Option<Process>,
     api: Option<Api>,
@@ -220,6 +283,7 @@ impl Serve {
     pub fn new(command: Command, cancel: Arc<AtomicBool>) -> Self {
         Self {
             command,
+            cloud: None,
             process: None,
             api: None,
             rx: None,
@@ -258,6 +322,50 @@ impl Serve {
             records: Vec::new(),
         }
     }
+    /// No command construction from this machine's OpenCode config.
+    #[cfg(unix)]
+    pub(crate) fn new_cloud(
+        command: Command, port: u16, password: String, folder: std::path::PathBuf,
+    ) -> Self {
+        let mut serve = Self::new(command, Arc::new(AtomicBool::new(false)));
+        serve.cloud = Some(CloudConnection {
+            base: format!("http://127.0.0.1:{port}"),
+            encoded_password: base64(password.as_bytes()),
+            encoded_auth: base64(format!("opencode:{password}").as_bytes()),
+            password, folder,
+            confirmed: false, read_witness: Arc::new(CloudReadWitness::default()), closing: None, abort_sent: false,
+        });
+        serve
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_cloud_closing(mut self, closing: &'static AtomicBool) -> Self {
+        if let Some(cloud) = &mut self.cloud { cloud.closing = Some(closing); }
+        self
+    }
+
+    fn cloud_closing(&self) -> bool {
+        self.cloud.as_ref().and_then(|c| c.closing).is_some_and(|f| f.load(Ordering::Acquire))
+    }
+
+    /// Closing the transport is distinct from an explicit /abort. Only a
+    /// provider end belonging to our admitted prompt certifies settlement.
+    #[cfg(unix)]
+    pub(crate) fn close_cloud_connection(mut self) -> super::codex::CloudEnd {
+        let end = if self.cloud.as_ref().is_some_and(|c| c.confirmed) {
+            super::codex::CloudEnd::Confirmed
+        } else { super::codex::CloudEnd::Unknown };
+        self.own_end.store(true, Ordering::Release);
+        if let Some(p) = &mut self.process { p.stop(); }
+        end
+    }
+
     pub fn with_fork(mut self, fork: bool) -> Self {
         self.fork = fork;
         self
@@ -277,7 +385,7 @@ impl Serve {
         self
     }
     fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed) || crate::run_cli::interrupted()
+        self.cancel.load(Ordering::Relaxed) || self.cloud_closing() || crate::run_cli::interrupted()
     }
     fn finish(&mut self, reason: Option<&str>) {
         if self.ended {
@@ -285,13 +393,18 @@ impl Serve {
         }
         self.ended = true;
         self.own_end.store(true, Ordering::Relaxed);
-        let cancelled = self.stopping.is_some() || self.cancelled();
-        let mut why = reason.unwrap_or("").to_string();
+        let remote_unknown = self.cloud.as_ref().is_some_and(|c| !c.confirmed);
+        let cancelled = (self.stopping.is_some() || self.cancelled()) && !remote_unknown;
+        let mut why = if remote_unknown {
+            "OpenCode's cloud turn could not be confirmed. It was not sent again.".to_owned()
+        } else { reason.unwrap_or("").to_string() };
         let mut confirmed = true;
         if let Some(p) = &mut self.process {
             confirmed = p.stop();
             let tail = crate::invariants::lock(&p.stderr);
-            if !why.is_empty() && !tail.trim().is_empty() {
+            // The transport's stderr is not a remote protocol receipt and
+            // may include connection details. Never put it in a cloud ledger.
+            if self.cloud.is_none() && !why.is_empty() && !tail.trim().is_empty() {
                 why.push('\n');
                 why.push_str(tail.trim());
             }
@@ -301,7 +414,7 @@ impl Serve {
             if cancelled {
                 None
             } else {
-                Some(if self.errored || reason.is_some() {
+                Some(if self.errored || reason.is_some() || remote_unknown {
                     1
                 } else {
                     0
@@ -311,7 +424,12 @@ impl Serve {
             self.overflow.load(Ordering::Relaxed),
         ));
         if let Some(e) = self.queued.back_mut() {
-            e.payload["process"]["terminationUnconfirmed"] = json!(!confirmed);
+            e.payload["process"]["terminationUnconfirmed"] = json!(!confirmed || remote_unknown);
+            if remote_unknown {
+                e.kind = "run.failed".into();
+                e.payload["runtimeTerminal"] = json!("missing");
+                e.payload["message"] = json!(why);
+            }
             // A reason given before any record is the run's account, unless the host stopped it for overflowing: then the
             // sentence opencode-events.ts puts first stands, with no server words after it.
             if reason.is_some() && e.kind == "run.failed" && self.normal.base.records == 0 && !self.overflow.load(Ordering::Relaxed) {
@@ -348,8 +466,16 @@ impl Serve {
         self.normal = Normalizer::new(t.model.as_deref()).with_price(price);
         self.normal.base.started_at = crate::ledger_write::now();
         self.resumed = t.resume.is_some();
-        let password = password()?;
-        self.command.env("OPENCODE_SERVER_PASSWORD", &password);
+        let password = if let Some(cloud) = &self.cloud {
+            if t.folder != cloud.folder {
+                return Err(err("That is not the prepared cloud task."));
+            }
+            cloud.password.clone()
+        } else {
+            let password = password()?;
+            self.command.env("OPENCODE_SERVER_PASSWORD", &password);
+            password
+        };
         let until = Instant::now() + Duration::from_secs(30);
         let listening = crate::invariants::regex(r"listening on (http://127\.0\.0\.1:[0-9]+)");
         let mut restarts = 0;
@@ -394,7 +520,11 @@ impl Serve {
                 }
             }
             if let Some(base) = found {
-                self.api = Some(Api::new(base, &password));
+                if self.cloud.as_ref().is_some_and(|c| c.base != base) {
+                    p.stop();
+                    return Err(err("OpenCode did not name the prepared cloud connection."));
+                }
+                self.api = Some(Api::new(base, &password, self.cloud.is_some()));
                 self.process = Some(p);
                 break;
             }
@@ -409,7 +539,9 @@ impl Serve {
                     "OpenCode's server did not confirm its exit; no replacement was started",
                 ));
             }
-            if busy && restarts < 3 && Instant::now() < until && !self.cancelled() {
+            // Only local OpenCode may restart a busy server. Losing the
+            // remote transport is never permission to launch it again.
+            if self.cloud.is_none() && busy && restarts < 3 && Instant::now() < until && !self.cancelled() {
                 restarts += 1;
                 let backoff = Instant::now()
                     + Duration::from_millis(
@@ -431,7 +563,7 @@ impl Serve {
                 "OpenCode's server exited before the turn finished."
             };
             // The server's own last words go with it, so the person sees why (a locked database, a config it refused).
-            return Err(err(if said.is_empty() {
+            return Err(err(if self.cloud.is_some() || said.is_empty() {
                 sentence.to_owned()
             } else {
                 format!("{sentence}\n{said}")
@@ -442,24 +574,47 @@ impl Serve {
             .as_ref()
             .ok_or_else(|| err("OpenCode API is unavailable"))?
             .clone();
-        let event_agent = ureq::AgentBuilder::new()
-            .redirects(0)
+        let event_agent = Api::builder(self.cloud.is_some())
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(24 * 60 * 60))
             .build();
-        let response = event_agent
-            .get(&format!("{}/event", api.base))
-            .set("authorization", &api.auth)
-            .call()
-            .map_err(err)?;
+        let connect_events = {
+            let api = api.clone();
+            move || event_agent.get(&format!("{}/event", api.base))
+                .set("authorization", &api.auth).call().map_err(err)
+        };
+        // A silent forward (no event-stream headers) is not an excuse to
+        // hold Stop or engine closing for the SSE connection's 24-hour
+        // read timeout. Keep the long timeout only on the admitted stream.
+        let response = if self.cloud.is_some() {
+            let (send, receive) = mpsc::channel();
+            std::thread::spawn(move || { let _ = send.send(connect_events()); });
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                if self.cancelled() || Instant::now() >= until {
+                    return Err(err("OpenCode's cloud event stream did not open."));
+                }
+                match receive.recv_timeout(Duration::from_millis(50)) {
+                    Ok(response) => break response?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(err("OpenCode's cloud event stream did not open.")),
+                }
+            }
+        } else { connect_events()? };
         let (tx, rx) = event_channel();
         self.rx = Some(rx);
         let gone = self.stream_ended.clone();
         let end = self.own_end.clone();
         let sid = self.session_shared.clone();
         let overflow = self.overflow.clone();
+        let cloud_prompt = self.cloud.as_ref().map(|c| c.read_witness.clone());
         std::thread::spawn(move || {
-            read_events(BufReader::new(response.into_reader()), &tx, &end, &sid, &overflow);
+            let reader = BufReader::new(response.into_reader());
+            if let Some(prompt) = cloud_prompt {
+                read_events_inner(reader, &tx, &end, &sid, &overflow, Some(&prompt));
+            } else {
+                read_events(reader, &tx, &end, &sid, &overflow);
+            }
             gone.store(true, Ordering::Release);
         });
         self.session = if let Some(id) = &t.resume {
@@ -531,7 +686,9 @@ impl Serve {
         }
         self.prompted = true;
         let (api, receipt, path) = (api.clone(), self.receipt.clone(), format!("/session/{}/prompt_async", encoded(&self.session)));
+        let cloud_prompt = self.cloud.as_ref().map(|c| c.read_witness.clone());
         std::thread::spawn(move || {
+            if let Some(prompt) = cloud_prompt { prompt.sent.store(true, Ordering::Release); }
             let sent = api.request(&path, Some(&body)).map(|_| ()).map_err(|e| e.to_string());
             *crate::invariants::lock(&receipt) = Some(sent);
         });
@@ -546,6 +703,7 @@ impl Serve {
             record["type"].as_str().unwrap_or("").to_owned(),
             record["part"]["id"].as_str().unwrap_or("").to_owned(),
         ));
+        if let Some(cloud) = &self.cloud { cloud.redact_value(&mut record); }
         self.queued.extend(self.normal.accept(&record));
     }
     fn partial(&mut self, id: &str, force: bool) {
@@ -607,8 +765,16 @@ impl Serve {
             asked["always"] = p["always"].clone();
         }
         let folder = t.folder.to_string_lossy().into_owned();
+        let credential_block = self.cloud.as_ref().is_some_and(|cloud| cloud.redact_value(&mut asked));
         let req = crate::approval::open_code_permission_request(&asked, &folder);
-        let reply = if t.mode == Mode::Auto {
+        let reply = if credential_block {
+            // A scrubbed command could satisfy a DIFFERENT saved approval
+            // rule. Do not present it to the rule engine or the person as
+            // an ordinary approval; refuse in safe words, never the secret.
+            self.queued.push_back(Event { kind:"adapter.diagnostic".into(), thread:Some(self.session.clone()),
+                payload:json!({"level":"warning","code":"opencode.cloud-credential","message":CLOUD_CREDENTIAL_REFUSAL,"terminal":false}) });
+            json!("reject")
+        } else if t.mode == Mode::Auto {
             json!("once")
         } else if t.mode == Mode::ApproveEach {
             if let Some(ch) = &t.approvals {
@@ -631,6 +797,7 @@ impl Serve {
                                 || cancel.load(Ordering::Relaxed)
                                 || gone.load(Ordering::Relaxed)
                                 || end.load(Ordering::Relaxed)
+                                || self.cloud_closing()
                         },
                     )
                     .unwrap_or_else(|_| json!({"decision": "reject"}));
@@ -644,7 +811,9 @@ impl Serve {
         if self.cancelled() || self.own_end.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let body = if let Some(word) = reply.as_str() {
+        let body = if credential_block {
+            json!({"reply":"reject","message":CLOUD_CREDENTIAL_REFUSAL})
+        } else if let Some(word) = reply.as_str() {
             if word == "reject" {
                 json!({"reply":"reject","message":rejection_message(t.mode, t.mode==Mode::ApproveEach&&t.approvals.is_some(), Some((&asked, &folder)))})
             } else {
@@ -685,6 +854,7 @@ impl Serve {
                     (p["info"]["id"].as_str(), p["info"]["role"].as_str())
                 {
                     if self.prompted
+                        && self.cloud.as_ref().is_none_or(|c| crate::invariants::lock(&c.read_witness.first_prompt).as_deref()==Some(id))
                         && self.prompt_id.is_none()
                         && role == "user"
                         && p["info"]["sessionID"] == self.session.as_str()
@@ -797,7 +967,15 @@ impl Serve {
                 self.errored = true;
                 self.push(json!({"type":"error","error":p["error"]}));
             }
-            "session.idle" if self.prompted => self.finish(None),
+            "session.idle" if self.prompted => {
+                // A resumed remote session may still emit the previous
+                // turn's idle. Its own user prompt must have been observed.
+                if let Some(cloud) = &mut self.cloud {
+                    if self.prompt_id.is_none() { return Ok(()); }
+                    cloud.confirmed = true;
+                }
+                self.finish(None);
+            }
             _ => {}
         }
         Ok(())
@@ -815,7 +993,7 @@ impl Serve {
                 let reason = error.to_string();
                 self.flush();
                 self.finish(Some(&reason));
-                if let Some(last) = self.queued.back_mut()
+                if self.cloud.is_none() && let Some(last) = self.queued.back_mut()
                     && last.kind == "run.failed"
                 {
                     last.payload["message"] = json!(super::events::text(&reason, 16384));
@@ -962,9 +1140,32 @@ impl Serve {
                 self.accept(&json!({"type":"message.part.updated","properties":{"sessionID":self.session,"part":p}}))?;
             }
         }
+        if let Some(cloud) = &mut self.cloud { cloud.confirmed = true; }
         self.finish(None);
         Ok(())
     }
+
+    fn abort_cloud_if_admitted(&mut self) -> bool {
+        // While prompt_async is in flight it may not yet have admitted the
+        // message. Do not send /abort before that receipt (or the same
+        // prompt's event) or an old no-op abort can leave the new run alive.
+        if self.cloud_closing() || self.stopping.is_none() || !(self.received || self.prompt_id.is_some()) { return false; }
+        let Some(cloud) = &mut self.cloud else { return false; };
+        if cloud.abort_sent { return false; }
+        let Some(api) = self.api.clone() else { return false; };
+        if self.session.is_empty() { return false; }
+        cloud.abort_sent = true;
+        let closing = cloud.closing;
+        let id = encoded(&self.session);
+        std::thread::spawn(move || post_cloud_abort(api, id, closing));
+        true
+    }
+}
+// The window may quit after the abort worker was scheduled but before it
+// gets a thread. Closing can never turn that not-yet-sent request into Stop.
+fn post_cloud_abort(api: Api, id: String, closing: Option<&'static AtomicBool>) {
+    if closing.is_some_and(|f| f.load(Ordering::Acquire)) { return; }
+    let _ = api.request(&format!("/session/{id}/abort"), Some(&json!({})));
 }
 /// opencode-serve-run.ts `chronologicalParts`: OpenCode's own part ids carry their creation order; imported or
 /// id-less parts are put in order by their clock within each step, and step markers stay where they are.
@@ -1036,10 +1237,8 @@ impl Runtime for Serve {
         if self.cancelled() {
             self.stop()?;
         }
-        if self
-            .stopping
-            .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500))
-        {
+        let stop_budget = if self.cloud.is_some() { Duration::from_secs(30) } else { Duration::from_millis(1500) };
+        if self.stopping.is_some_and(|t| t.elapsed() >= stop_budget) {
             self.finish(None);
             return Ok(self.queued.pop_front());
         }
@@ -1072,6 +1271,7 @@ impl Runtime for Serve {
             Some(Ok(())) => self.received = true,
             None => {}
         }
+        self.abort_cloud_if_admitted();
         let result = self
             .rx
             .as_ref()
@@ -1112,12 +1312,14 @@ impl Runtime for Serve {
         Ok(self.queued.pop_front())
     }
     fn stop(&mut self) -> io::Result<()> {
-        if self.ended || self.stopping.is_some() {
+        if self.cloud_closing() || self.ended || self.stopping.is_some() {
             return Ok(());
         }
         self.cancel.store(true, Ordering::Relaxed);
         self.stopping = Some(Instant::now());
-        if let Some(api) = self.api.clone() {
+        if self.cloud.is_some() {
+            self.abort_cloud_if_admitted();
+        } else if let Some(api) = self.api.clone() {
             let id = encoded(&self.session);
             std::thread::spawn(move || {
                 let _ = api.request(&format!("/session/{id}/abort"), Some(&json!({})));
@@ -1139,6 +1341,8 @@ impl Drop for Serve {
     }
 }
 
+// This is our own fail-closed transport rule, not an Electron UI word.
+const CLOUD_CREDENTIAL_REFUSAL: &str = "Locust refused an OpenCode request that contained its cloud connection credential.";
 /// A refusal nobody was asked about: the mode's, not the person's (`OPENCODE_REFUSED_UNASKED`, 0.822).
 pub const OPENCODE_REFUSED_UNASKED: &str =
     "Locust refused this without asking anyone: this teammate's mode does not allow it, so nothing was run.";
@@ -1204,12 +1408,27 @@ pub(crate) fn event_channel() -> (mpsc::SyncSender<io::Result<Value>>, Receiver<
 
 /// Reads the server's event stream into the queue until it ends, overflows or nobody is listening.
 pub(crate) fn read_events(
-    mut r: impl BufRead,
+    r: impl BufRead,
     tx: &mpsc::SyncSender<io::Result<Value>>,
     end: &AtomicBool,
     sid: &Mutex<Option<String>>,
     overflow: &AtomicBool,
 ) {
+    read_events_inner(r, tx, end, sid, overflow, None);
+}
+fn read_events_inner(
+    mut r: impl BufRead,
+    tx: &mpsc::SyncSender<io::Result<Value>>,
+    end: &AtomicBool,
+    sid: &Mutex<Option<String>>,
+    overflow: &AtomicBool,
+    cloud_prompt: Option<&CloudReadWitness>,
+) {
+    let mut saw_cloud_prompt = false;
+    // Keep user ids seen on this stream before the request (including
+    // frames that arrived before /session answered). Electron's promptId
+    // chooses the first user not in roles (opencode-serve-run.ts:487).
+    let mut seen_users = HashSet::new();
     let mut data = String::new();
     loop {
         let mut line = vec![];
@@ -1239,9 +1458,31 @@ pub(crate) fn read_events(
             let parsed = serde_json::from_str::<Value>(&data);
             data.clear();
             if let Ok(v) = parsed {
+                // The reader can end a blocked approval before the driver
+                // reads its terminal. A replayed idle from a previous turn
+                // on that same remote session MUST NOT close a new card.
+                let props = &v["properties"];
+                if let Some(cloud) = cloud_prompt
+                    && v["type"] == "message.updated" && props["info"]["role"] == "user"
+                    && let (Some(session), Some(id)) = (props["info"]["sessionID"].as_str(), props["info"]["id"].as_str())
+                {
+                    let fresh = seen_users.insert((session.to_owned(), id.to_owned()));
+                    if seen_users.len() > MAX_QUEUED_EVENTS {
+                        overflow.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if fresh && cloud.sent.load(Ordering::Acquire)
+                        && crate::invariants::lock(sid).as_deref() == Some(session)
+                    {
+                        let mut first = crate::invariants::lock(&cloud.first_prompt);
+                        if first.is_none() { *first = Some(id.to_owned()); }
+                        saw_cloud_prompt = true;
+                    }
+                }
                 if v["type"] == "session.idle"
+                    && (cloud_prompt.is_none() || saw_cloud_prompt)
                     && crate::invariants::lock(sid).as_deref()
-                        == v["properties"]["sessionID"].as_str()
+                        == props["sessionID"].as_str()
                 {
                     end.store(true, Ordering::Relaxed);
                 }
@@ -1382,3 +1623,10 @@ mod split_secret_tests {
 #[cfg(all(test, unix))]
 #[path = "opencode_serve_read_error_tests.rs"]
 mod read_error_tests;
+
+#[cfg(all(test,unix))]
+#[path = "opencode_cloud_tests.rs"]
+mod cloud_tests;
+
+#[cfg(all(test,unix))]
+pub(crate) use cloud_tests::SERVER as CLOUD_TEST_SERVER;

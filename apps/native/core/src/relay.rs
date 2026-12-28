@@ -1908,24 +1908,35 @@ impl<H: RelayHost> Relay<H> {
             }
         }
 
+        self.wake_waiting(teammate_id.as_deref());
+    }
+
+    /// A side question releases a shared run slot, but it is not the
+    /// teammate's own turn. Wake the pool without reading an answer,
+    /// closing an exchange, or announcing that teammate's work ended.
+    pub fn on_slot_released(&self) {
+        self.wake_waiting(None);
+    }
+
+    fn wake_waiting(&self, teammate_id: Option<&str>) {
         // Publish the ending before looking for waiting work. An attempt outside this
         // lock uses this same generation when it puts its waiter back.
         {
             let mut st = self.state.lock().unwrap();
             st.end_generation = st.end_generation.wrapping_add(1);
             let generation = st.end_generation;
-            if let Some(ref id) = teammate_id {
-                st.end_of_teammate.insert(id.clone(), generation);
+            if let Some(id) = teammate_id {
+                st.end_of_teammate.insert(id.to_owned(), generation);
             }
         }
-        if let Some(ref id) = teammate_id {
+        if let Some(id) = teammate_id {
             self.deliver_deferred(id);
         }
         let other_deferred: Vec<String> = {
             let st = self.state.lock().unwrap();
             st.deferred
                 .keys()
-                .filter(|k| teammate_id.as_deref() != Some(k.as_str()))
+                .filter(|k| teammate_id != Some(k.as_str()))
                 .cloned()
                 .collect()
         };

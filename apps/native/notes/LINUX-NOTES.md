@@ -105,6 +105,25 @@ All time out at `src/ui/window_drive_tests.rs:111` (the pump's 60 s wait) except
 - `a_pointed_part_...` is a race even alone (1 of 5).
 - The other four never passed here: not a race, something about Linux or this container. Not looked into further.
 
+### 23 Dec 2026: all six pass, and are off the list
+
+Run again on `duet/batch-check-1` (dot/199-base `ce736f0bd`, with two test-only commits on top) in the same kind of
+container (4 CPUs, 15 GB, root, rustc 1.97.0), with the same command as above plus `--features locust-native/tooling`,
+through the isolated runner. Another lane's whole nextest run was going on the same machine the whole time.
+
+| Test (`window_drive_tests::`) | Alone, passed of 5 | Each run |
+|---|---:|---|
+| `a_copy_runs_changes_are_kept_into_the_folder_or_discarded` | 5 | 1.04 to 1.12 s |
+| `a_failing_check_shows_its_card_and_sends_back_to_fix` | 5 | 1.53 to 1.58 s |
+| `a_note_on_a_changed_line_goes_with_the_next_message_and_shows_under_the_bubble` | 5 | 1.67 to 1.77 s |
+| `a_pointed_part_goes_with_the_next_message_after_the_words_and_leaves_the_box` | 5 | 0.50 to 0.51 s |
+| `a_turn_started_outside_the_window_shows_its_card_on_the_board_and_allow_once_finishes_it` | 5 | 1.58 to 1.59 s |
+| `scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root` | 5 | 3.52 to 3.70 s |
+
+All six together (`-- --exact` and the six names; libtest, four threads): passed 3 of 3, 6 of 6 each time, 9.24 to
+9.42 s. They also passed in the same head's whole lib+bins nextest run. None comes near the pump's 60 s wait, so what
+held them in November is gone from the code they run; which change it was was not looked for.
+
 ## The two known ones
 
 - `feedback_dialog::a_beta_reports_itself_tests::a_delete_is_remembered_and_written`, known to fail only inside a

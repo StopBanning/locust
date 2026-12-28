@@ -7,6 +7,7 @@
 //! carried as the same promise for the `git` shim (first on the child's PATH, this process's PATH left alone).
 use super::*;
 use crate::agents::{Answer, Found, Probe, Seams, discover_one};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 
@@ -201,6 +202,7 @@ fn on_another_platform_redirects_stdin_from_dev_null() {
 }
 
 /// A Kilo ACP peer that keeps every line written to it, as written, and answers as Electron's spawn stand-in does.
+#[cfg(unix)]
 const PEER: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -236,6 +238,8 @@ while True:
     send(dict(id=v['id'], result=result))
 "#;
 
+// Spawns an executable #!/usr/bin/env python3 peer script using POSIX mode 0755.
+#[cfg(unix)]
 #[test]
 fn does_not_write_a_blank_line_after_the_prompt() {
     // case: does not write a blank line after the prompt

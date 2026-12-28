@@ -64,8 +64,12 @@ fn are_kept_encrypted_listed_by_name_given_back_only_by_teammate_and_gone_with_i
     assert!(keys.set("tm_mira", "OPENAI_API_KEY", VALUE).is_err());
     let file = std::fs::read_to_string(s.0.join(FILE)).unwrap();
     assert!(!file.contains(VALUE) && !file.contains(&VALUE[8..]));
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(s.0.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600, "this account's alone");
+    // POSIX file mode bits are Unix-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(s.0.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600, "this account's alone");
+    }
     assert_eq!(keys.names("tm_mira"), vec!["STRIPE_KEY"]);
     assert!(keys.names("tm_ada").is_empty());
     assert_eq!(keys.run_keys("tm_mira"), vec![key("STRIPE_KEY", VALUE)]);

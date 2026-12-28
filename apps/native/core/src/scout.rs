@@ -28,6 +28,10 @@ mod fix_tests;
 mod comment_tests;
 #[cfg(test)]
 mod scheduler_tests;
+#[cfg(test)]
+mod shared_owner_tests;
+#[cfg(test)]
+thread_local!{static BEFORE_SHARED_SCOUT_SAVE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};}
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -100,6 +104,17 @@ pub enum AnswerResult {
     Failed(String),
 }
 
+/// A named look's durable status, never inferred from whether a current running snapshot lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LookStatus {
+    /// A dependency without durable ledgers (the older standalone runner seam).
+    Unsupported,
+    Unknown,
+    Running,
+    Ended,
+    Refused(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefRuns {
     pub finished: u32,
@@ -148,6 +163,9 @@ pub trait ScoutDeps: Send + Sync {
     fn stop(&self, run_id: &str);
     fn next_free_model(&self, teammate_id: &str, tried: &[String]) -> Option<String>;
     fn answer_of(&self, mission_id: &str) -> AnswerResult;
+    fn look_status(&self, _mission_id: &str) -> LookStatus {
+        LookStatus::Unsupported
+    }
     fn make_teammate(&self, route: &ScoutRoute) -> Result<String, String>;
     fn teammate_exists(&self, teammate_id: &str) -> Result<bool, String>;
     fn changed(&self, _state: &ScoutState) {}
@@ -177,6 +195,7 @@ pub trait ScoutDeps: Send + Sync {
     fn held_alerts(&self, _since_ms: i64) -> Vec<ScoutHeldAlert> {
         Vec::new()
     }
+    fn held_alerts_checked(&self,since_ms:i64)->Result<Vec<ScoutHeldAlert>,String>{Ok(self.held_alerts(since_ms))}
     fn has_fixes(&self) -> bool {
         false
     }
@@ -189,9 +208,17 @@ pub trait ScoutDeps: Send + Sync {
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         FixApplyResult::Gone
     }
+    /// Refuse a definitely wrong folder before admitting Apply. The
+    /// actual copy writer verifies the same authority again at write time.
+    fn fix_check_folder(&self,_fix_id:&str,_folder:&std::path::Path)->Result<(),String>{Ok(())}
+    /// Apply only to the folder named by this checked action.
+    fn fix_apply_in(&self,_fix_id:&str,_folder:&std::path::Path)->Result<FixApplyResult,String>{
+        Err("The fix's folder could not be checked.".into())
+    }
     fn fix_discard(&self, _fix_id: &str) {}
     fn fix_stop(&self, _why: &str) {}
     fn on_fix_run_ended(&self, _mission_id: &str) {}
+    fn reconcile_fix_ends(&self) {}
     fn has_comments(&self) -> bool {
         false
     }
@@ -217,6 +244,7 @@ pub trait ScoutDeps: Send + Sync {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingLook {
     teammate_id: String,
     prompt: String,
@@ -225,21 +253,62 @@ struct PendingLook {
     run_id: String,
     tried: Vec<String>,
     at: DateTime<FixedOffset>,
+    deadline_ms: i64,
+    stop_requested: bool,
+    // A failed look has one owner of its replacement admission. If that
+    // answer is lost, a reopened desktop must never start it again.
+    retrying: bool,
     expires_handle: Option<u64>,
+}
+
+impl PendingLook {
+    fn to_json(&self) -> Value {
+        serde_json::json!({
+            "teammateId": self.teammate_id,
+            "prompt": self.prompt,
+            "cardIds": self.card_ids,
+            "team": self.team.iter().map(|m| serde_json::json!({"id":m.teammate_id,"name":m.name,"role":m.role})).collect::<Vec<_>>(),
+            "runId": self.run_id,
+            "tried": self.tried,
+            "at": self.at.to_rfc3339(),
+            "deadlineMs": self.deadline_ms,
+            "stopRequested": self.stop_requested,
+            "retrying": self.retrying
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let strings = |key: &str| value[key].as_array()?.iter()
+            .map(|x| x.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>();
+        let run_id = value["runId"].as_str()?.to_owned();
+        if !crate::ledger::safe_id(&run_id) { return None; }
+        let team = value["team"].as_array()?.iter().map(|m| Some(ScoutTeammate {
+            teammate_id: m["id"].as_str()?.to_owned(), name: m["name"].as_str()?.to_owned(),
+            role: m["role"].as_str()?.to_owned(),
+        })).collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            teammate_id: value["teammateId"].as_str()?.to_owned(),
+            prompt: value["prompt"].as_str()?.to_owned(),
+            card_ids: strings("cardIds")?, team, run_id, tried: strings("tried")?,
+            at: DateTime::parse_from_rfc3339(value["at"].as_str()?).ok()?,
+            deadline_ms: value["deadlineMs"].as_i64()?,
+            stop_requested: value["stopRequested"].as_bool().unwrap_or(false),
+            retrying: value["retrying"].as_bool().unwrap_or(false),
+            expires_handle: None,
+        })
+    }
 }
 
 struct EngineState {
     kept: Option<Kept>,
+    checked_owner: bool,
     save_to_disk: bool,
-    save_gen: u64,
-    last_written_gen: u64,
     look_log: Option<Vec<ScoutLogEntry>>,
-    log_to_disk: bool,
-    log_gen: u64,
-    last_written_log_gen: u64,
     looking: bool,
     failed_since: Vec<FailedTurn>,
     pending: HashMap<String, PendingLook>,
+    owned_looks: HashSet<String>,
+    restored_pending: bool,
     timer_handle: Option<u64>,
     comment_timer_handle: Option<u64>,
     first_look_handle: Option<u64>,
@@ -253,16 +322,14 @@ impl EngineState {
     fn new() -> Self {
         Self {
             kept: None,
+            checked_owner: false,
             save_to_disk: true,
-            save_gen: 0,
-            last_written_gen: 0,
             look_log: None,
-            log_to_disk: true,
-            log_gen: 0,
-            last_written_log_gen: 0,
             looking: false,
             failed_since: Vec::new(),
             pending: HashMap::new(),
+            owned_looks: HashSet::new(),
+            restored_pending: false,
             timer_handle: None,
             comment_timer_handle: None,
             first_look_handle: None,
@@ -293,6 +360,7 @@ pub struct Scout {
     scheduler: Arc<dyn ScoutScheduler>,
     state: Mutex<EngineState>,
     write_lock: Mutex<()>,
+    fix_actions: Mutex<()>,
     log_write_lock: Mutex<()>,
     comment_read_lock: Mutex<()>,
     disposed: AtomicBool,
@@ -402,6 +470,23 @@ impl Drop for LookingGuard<'_> {
     }
 }
 
+// scout.ts:986–998: say this in the durable reservation before the child.
+const POST_UNCONFIRMED: &str = "Posting has not been confirmed. Check GitHub before posting again.";
+
+fn recover_unanswered_posts(kept:&mut Kept) {
+    // This receipt is read from disk on a new owner, not the live card
+    // while its post is still out. The durable attempted bit remains:
+    // neither a panic nor a close between sending and recording can
+    // turn the comment back into a retryable draft.
+    for card in &mut kept.cards {
+        if let Some(post)=card.fact.post.as_mut()
+            && post.attempted==Some(true) && post.posted_url.is_none() && post.failed.is_none()
+        {
+            post.failed=Some(POST_UNCONFIRMED.into());
+        }
+    }
+}
+
 impl Scout {
     pub fn new(deps: Arc<dyn ScoutDeps>) -> Arc<Self> {
         let scheduler = RealScheduler::new();
@@ -414,6 +499,7 @@ impl Scout {
             scheduler,
             state: Mutex::new(EngineState::new()),
             write_lock: Mutex::new(()),
+            fix_actions: Mutex::new(()),
             log_write_lock: Mutex::new(()),
             comment_read_lock: Mutex::new(()),
             away: Mutex::new(None),
@@ -434,7 +520,8 @@ impl Scout {
         let files = self.deps.files();
         let now = self.deps.now();
         let sched = &self.scheduler;
-        let loaded = load_kept_with(&files, now, |p| fs::read_to_string(p), |d| sched.retry_sleep(d));
+        let mut loaded = load_kept_with(&files, now, |p| fs::read_to_string(p), |d| sched.retry_sleep(d));
+        recover_unanswered_posts(&mut loaded.kept);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = &st.kept {
             return existing.clone();
@@ -444,88 +531,97 @@ impl Scout {
         loaded.kept
     }
 
-    fn persist_kept(&self) {
-        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (target_gen, value, save_to_disk) = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.last_written_gen >= st.save_gen {
-                return;
+    /// Disk is the authority for each transaction. The window may keep its
+    /// last known drawing, but never use that drawing's copy as write authority.
+    fn refresh_reading(&self, mut fresh: Kept) -> Kept {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for card in &mut fresh.cards {
+            let pending = fresh.pending_looks.values().any(|look| !look.retrying && look.card_ids.contains(&card.card_id));
+            // A newly raised card is shown as reading before the ask has
+            // returned its mission address. Preserve that *local* transient
+            // bit only while its durable card is still exactly the same.
+            let before_address = st.kept.as_ref().is_some_and(|old| {
+                !old.pending_looks.values().any(|look| look.card_ids.contains(&card.card_id))
+                    && old.cards.iter().any(|was| was.card_id == card.card_id && was.reading
+                        && was.to_json(false) == card.to_json(false))
+            });
+            card.reading = pending || before_address;
+        }
+        fresh
+    }
+
+    fn current_for_work(&self)->Option<Kept>{
+        let _local=self.write_lock.lock().unwrap_or_else(|e|e.into_inner());
+        match self.checked_kept(){
+            Ok(kept)=>{
+                let mut fresh=self.refresh_reading(kept);
+                recover_unanswered_posts(&mut fresh);
+                let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+                st.save_to_disk=true;
+                st.kept=Some(fresh.clone());
+                Some(fresh)
             }
-            let Some(kept) = &st.kept else { return };
-            (st.save_gen, kept.to_json(), st.save_to_disk)
-        };
-        if save_to_disk {
-            let files = self.deps.files();
-            if let Ok(path) = files.scout_path() {
-                let _ = files.save_json_atomic(&path, SCOUT_FILE, &value);
+            Err(_)=>{
+                let checked=self.state.lock().unwrap_or_else(|e|e.into_inner()).checked_owner;
+                if checked{None}else{Some(self.load())}
             }
         }
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.last_written_gen = st.last_written_gen.max(target_gen);
     }
 
     fn mutate<F>(&self, change: F) -> ScoutState
     where
         F: FnOnce(&Kept) -> Kept,
     {
-        let _ = self.load();
-        let state = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let current = st.kept.take().unwrap_or_default();
-            let next = change(&current);
-            st.save_gen += 1;
-            let state = next.state(self.deps.now());
-            st.kept = Some(next);
-            state
-        };
-        self.persist_kept();
-        self.deps.changed(&state);
-        state
+        self.try_mutate(|latest| Ok(change(latest)), false).unwrap_or_else(|_| self.state())
     }
 
     fn try_mutate<F>(&self, change: F, must_write: bool) -> Result<ScoutState, String>
     where
         F: FnOnce(&Kept) -> Result<Kept, String>,
     {
-        let _ = self.load();
-        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (next, save_to_disk) = {
+        const REFUSED: &str = "Scout could not save to its own file, so nothing was posted.";
+        // Legacy standalone callers can still recover a corrupt file by
+        // moving it aside, and can keep an initially unreadable file's
+        // changes in memory. The mounted/checking owner never takes that
+        // fallback and never saves over an unknown receipt.
+        if !must_write { let _ = self.load(); }
+        let local = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let memory_only = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let current = st.kept.as_ref().ok_or_else(|| {
-                "Scout could not save to its own file, so nothing was posted.".to_owned()
-            })?;
-            let next = change(current)?;
-            if must_write && !st.save_to_disk {
-                return Err(
-                    "Scout could not save to its own file, so nothing was posted.".to_owned(),
-                );
-            }
-            (next, st.save_to_disk)
+            !must_write && !st.checked_owner && !st.save_to_disk
         };
-        if save_to_disk {
-            let files = self.deps.files();
-            let write_res = files
-                .scout_path()
-                .map_err(|e| e.to_string())
-                .and_then(|path| files.save_json_atomic(&path, SCOUT_FILE, &next.to_json()));
-            if must_write && write_res.is_err() {
-                return Err(
-                    "Scout could not save to its own file, so nothing was posted.".to_owned(),
-                );
+        let files = self.deps.files();
+        let disk = if memory_only { None } else { Some(files.gate(SCOUT_FILE, false).map_err(|_| REFUSED)?) };
+        let current = if memory_only {
+            self.state.lock().unwrap_or_else(|e|e.into_inner()).kept.clone().ok_or(REFUSED)?
+        } else {
+            // Keep the process-shared lock through this exact read, decision,
+            // and durable replacement: neither window's held copy can win.
+            {
+                let mut latest=self.refresh_reading(self.checked_kept().map_err(|_| REFUSED)?);
+                recover_unanswered_posts(&mut latest);
+                latest
             }
-        } else if must_write {
-            return Err("Scout could not save to its own file, so nothing was posted.".to_owned());
+        };
+        let next = change(&current)?;
+        if disk.is_some() {
+            #[cfg(test)]
+            BEFORE_SHARED_SCOUT_SAVE.with(|hook|{
+                let callback=hook.borrow_mut().take();
+                if let Some(callback)=callback{callback();}
+            });
+            let path = files.scout_path().map_err(|_| REFUSED)?;
+            files.save_json_atomic(&path, SCOUT_FILE, &next.to_json()).map_err(|_| REFUSED)?;
         }
         let state = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.save_gen += 1;
-            let target_gen = st.save_gen;
+            if disk.is_some() { st.save_to_disk = true; }
             let state = next.state(self.deps.now());
             st.kept = Some(next);
-            st.last_written_gen = st.last_written_gen.max(target_gen);
             state
         };
-        drop(_guard);
+        drop(disk);
+        drop(local);
         self.deps.changed(&state);
         Ok(state)
     }
@@ -541,41 +637,55 @@ impl Scout {
             return log;
         }
         let files = self.deps.files();
-        let (entries, disk_ok) = load_log_with(&files, |p| fs::read_to_string(p));
+        let (entries, _) = load_log_with(&files, |p| fs::read_to_string(p));
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = &st.look_log {
             return existing.clone();
         }
-        st.log_to_disk = disk_ok;
         st.look_log = Some(entries.clone());
         entries
     }
 
-    fn log_look(&self, entry: ScoutLogEntry) {
-        let _ = self.load_log();
-        let now = self.deps.now();
-        let (target_gen, value, log_to_disk) = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let current = st.look_log.take().unwrap_or_default();
-            if entry.away && current.contains(&entry) {
-                st.look_log = Some(current);
-                return;
-            }
-            let next = with_look(&current, entry, now);
-            st.log_gen += 1;
-            let val = Value::Array(next.iter().map(ScoutLogEntry::to_json).collect());
-            st.look_log = Some(next);
-            (st.log_gen, val, st.log_to_disk)
+    fn checked_log(&self) -> Result<Vec<ScoutLogEntry>,String>{
+        const BAD:&str="Scout’s look record could not be read.";
+        let path=match self.deps.files(){
+            ScoutFiles::Store(store)=>store.root().join(SCOUT_LOG_FILE),
+            ScoutFiles::Paths{log_file,..}=>log_file.ok_or(BAD)?,
         };
-        let _guard = self.log_write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if log_to_disk {
-            let files = self.deps.files();
-            if let Ok(Some(path)) = files.log_path() {
-                let _ = files.save_json_atomic(&path, SCOUT_LOG_FILE, &value);
+        match self::store::checked_receipt(&path,8*1024*1024).map_err(|_|BAD)?{
+            None=>Ok(Vec::new()),
+            Some(value)=>{
+                let count=value.as_array().ok_or(BAD)?.len();
+                let entries=crate::scout::log::scout_log_from(&value);
+                if entries.len()!=count{return Err(BAD.into());}
+                Ok(entries)
             }
         }
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.last_written_log_gen = st.last_written_log_gen.max(target_gen);
+    }
+
+    fn log_look(&self, entry: ScoutLogEntry) {
+        let _ = self.load_log();
+        let _local = self.log_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let files = self.deps.files();
+        let path = files.log_path().ok().flatten();
+        let disk = if path.is_some(){
+            let Ok(gate)=files.gate(SCOUT_LOG_FILE,false) else {return;};
+            Some(gate)
+        } else {None};
+        let current = if disk.is_some(){
+            let Ok(entries)=self.checked_log() else {return;};
+            entries
+        }else{
+            self.state.lock().unwrap_or_else(|e|e.into_inner()).look_log.clone().unwrap_or_default()
+        };
+        if entry.away && current.contains(&entry) {return;}
+        let next=with_look(&current,entry,self.deps.now());
+        if let Some(path)=path {
+            let value=Value::Array(next.iter().map(ScoutLogEntry::to_json).collect());
+            if files.save_json_atomic(&path,SCOUT_LOG_FILE,&value).is_err(){return;}
+        }
+        self.state.lock().unwrap_or_else(|e|e.into_inner()).look_log=Some(next);
+        drop(disk);
     }
 
     fn held_in_log(&self) -> Vec<ScoutHeldAlert> {
@@ -776,15 +886,10 @@ impl Scout {
         let _ = self.look_mode(true);
     }
 
-    fn still_looking(&self, scheduled: bool) -> bool {
-        let now = self.deps.now();
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let settings = st
-            .kept
-            .as_ref()
-            .map(|k| &k.settings);
-        let Some(settings) = settings else { return false };
-        settings.on && !(scheduled && in_quiet_hours(settings.quiet, now))
+    fn still_looking(&self,scheduled:bool)->bool {
+        let now=self.deps.now();
+        self.current_for_work().is_some_and(|k| k.settings.on
+            && !(scheduled && in_quiet_hours(k.settings.quiet,now)))
     }
 
     fn gather(&self, from: &Kept, look_stamp: &str) -> GatherResult {
@@ -1095,7 +1200,11 @@ impl Scout {
     }
 
     fn look_local(self: &Arc<Self>, scheduled: bool) -> ScoutState {
-        let from = self.load();
+        // Only one desktop gathers a look at a time. This is a transient
+        // owner lease (not the short receipt writer gate): normal card and
+        // settings decisions remain usable while a provider is answering.
+        let Ok(_look_owner)=self.deps.files().gate(self::store::LOOK_GATE,true) else{return self.state();};
+        let Some(from)=self.current_for_work() else{return self.state();};
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.looking || !from.settings.on || from.settings.teammate_id.is_none() {
@@ -1232,7 +1341,7 @@ impl Scout {
             let next_mark = gathered.folder_mark;
             let next_check = gathered.last_check;
             let next_comments = gathered.next_comments;
-            let quiet = self.mutate(|latest| {
+            let quiet = self.try_mutate(|latest| {
                 let mut next = latest.clone();
                 next.folder_mark = next_mark;
                 next.last_check = next_check;
@@ -1258,8 +1367,9 @@ impl Scout {
                         &gathered.repeated,
                     )
                 });
-                next
-            });
+                Ok(next)
+            },false);
+            let Ok(quiet)=quiet else{return self.state();};
             write_log(&[]);
             return quiet;
         }
@@ -1312,20 +1422,26 @@ impl Scout {
             .collect();
 
         // A check card that goes takes its fix's copy with it (0.828).
-        let outdated_cards: Vec<ScoutCard> = from
-            .cards
-            .iter()
-            .filter(|c| outdated(c))
-            .cloned()
-            .collect();
-        self.let_go_of(&outdated_cards, "The check passes again, so the fix stopped.");
+        // The gather was outside the receipt lock. A card may have been
+        // changed or admitted for Apply since then; only discard what this
+        // look observed, and use the same card-action lease as Apply.
+        let observed_outdated:HashSet<String>=from.cards.iter().filter(|c|outdated(c)).map(|c|c.card_id.clone()).collect();
+        let action=if observed_outdated.is_empty(){None}else{
+            let Ok(gate)=self.checked_fix_action() else{return self.state();};
+            Some(gate)
+        };
+        let mut outdated_cards=Vec::new();
         let next_prs = gathered.prs;
         let next_mark = gathered.folder_mark;
         let next_check = gathered.last_check;
         let next_comments = gathered.next_comments;
         let facts_for_log = facts.clone();
-        let state = self.mutate(|latest| {
+        let state = self.try_mutate(|latest| {
             let mut next = latest.clone();
+            outdated_cards=latest.cards.iter().filter(|c|observed_outdated.contains(&c.card_id)
+                && !c.fix.as_ref().and_then(ScoutFix::fix_id).is_some_and(|id|latest.apply_attempts.contains(id)))
+                .cloned().collect();
+            let outdated_ids:HashSet<_>=outdated_cards.iter().map(|c|c.card_id.as_str()).collect();
             next.folder_mark = next_mark;
             next.last_check = next_check;
             if let Some(comments) = next_comments {
@@ -1338,11 +1454,12 @@ impl Scout {
             let filtered_existing: Vec<ScoutCard> = latest
                 .cards
                 .iter()
-                .filter(|c| !outdated(c))
+                .filter(|c| !outdated_ids.contains(c.card_id.as_str()))
                 .cloned()
                 .collect();
-            next.cards = with_new_cards(&filtered_existing, &cards);
-            next.seen.extend(facts.iter().map(|f| f.key.clone()));
+            let new_cards:Vec<_>=cards.iter().filter(|c|!latest.seen.contains(&c.fact.key)).cloned().collect();
+            next.cards = with_new_cards(&filtered_existing, &new_cards);
+            next.seen.extend(new_cards.iter().map(|c| c.fact.key.clone()));
             if next.seen.len() > MAX_SCOUT_SEEN {
                 let start = next.seen.len() - MAX_SCOUT_SEEN;
                 next.seen.drain(..start);
@@ -1367,8 +1484,13 @@ impl Scout {
                     &gathered.repeated,
                 )
             });
-            next
-        });
+            Ok(next)
+        },false);
+        let Ok(state)=state else{return self.state();};
+        self.let_go_of(&outdated_cards,"The check passes again, so the fix stopped.");
+        drop(action);
+        let cards:Vec<_>=cards.into_iter().filter(|c|state.cards.iter().any(|saved|saved.card_id==c.card_id)).collect();
+        let facts_for_log:Vec<_>=facts_for_log.into_iter().filter(|f|cards.iter().any(|c|c.fact.key==f.key)).collect();
         write_log(&facts_for_log);
         if state.settings.notify
             && state.settings.on
@@ -1404,7 +1526,7 @@ impl Scout {
             return self.settle(&asked_ids, None, Some(reason));
         }
 
-        let prompt_facts: Vec<ScoutFact> = facts.into_iter().filter(|f| for_model(f)).collect();
+        let prompt_facts: Vec<ScoutFact> = cards.iter().filter(|c|for_model(&c.fact)).map(|c|c.fact.clone()).collect();
         let prompt_team: Vec<PromptTeammate<'_>> = team
             .iter()
             .map(|m| PromptTeammate {
@@ -1426,6 +1548,7 @@ impl Scout {
             Vec::new(),
             at,
             None,
+            None,
         )
         .unwrap_or(state)
     }
@@ -1440,10 +1563,18 @@ impl Scout {
         tried: Vec<String>,
         at: DateTime<FixedOffset>,
         model: Option<&str>,
+        replacing: Option<&str>,
     ) -> Option<ScoutState> {
+        if self.disposed.load(Ordering::SeqCst) { return None; }
+        // Reconcile before the first ask even in hosts that have not yet called start. Never restore a
+        // receipt as new while its live pending look is being claimed by another callback.
+        if !self.state.lock().unwrap_or_else(|e| e.into_inner()).restored_pending {
+            self.reconcile_pending();
+        }
+        if self.disposed.load(Ordering::SeqCst) { return None; }
         let asked = self.deps.ask(&teammate_id, &prompt, model);
         let (mission_id, run_id) = match asked {
-            AskResult::Refused(why) => return Some(self.settle(&card_ids, None, Some(&why))),
+            AskResult::Refused(why) => return Some(self.settle_receipt(&card_ids, None, Some(&why), replacing)),
             AskResult::Started { mission_id, run_id } => (mission_id, run_id),
         };
         let is_on = self
@@ -1455,54 +1586,153 @@ impl Scout {
             .is_some_and(|k| k.settings.on);
         if !is_on {
             self.deps.stop(&run_id);
-            return Some(self.settle(&card_ids, None, Some(OFF_SAYS)));
+            return Some(self.settle_receipt(&card_ids, None, Some(OFF_SAYS), replacing));
         }
-        let weak: Weak<Self> = Arc::downgrade(self);
-        let mid_for_timer = mission_id.clone();
-        let expires = self.scheduler.later(
-            self.deps.answer_wait_ms(),
-            Box::new(move || {
-                if let Some(me) = weak.upgrade() {
-                    me.gave_up(&mid_for_timer, "Scout’s model took too long to answer.");
-                }
-            }),
-        );
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if self.disposed.load(Ordering::SeqCst) {
-                self.scheduler.cancel(expires);
-                self.deps.stop(&run_id);
-                return None;
+        let deadline_ms = self.deps.now().timestamp_millis().saturating_add(self.deps.answer_wait_ms().min(i64::MAX as u64) as i64);
+        let look = PendingLook { teammate_id, prompt, card_ids, team, run_id, tried, at, deadline_ms, stop_requested: false, retrying:false, expires_handle: None };
+        // The provider answered before the new address was available. Keep
+        // that exact address under the shared read/decide/write gate; an
+        // end notice arriving just before it lands is reconciled by catch_up.
+        let admitted = self.try_mutate(|current| {
+            if self.disposed.load(Ordering::SeqCst) || !current.settings.on {
+                return Err(OFF_SAYS.into());
             }
-            st.pending.insert(
-                mission_id.clone(),
-                PendingLook {
-                    teammate_id,
-                    prompt,
-                    card_ids,
-                    team,
-                    run_id,
-                    tried,
-                    at,
-                    expires_handle: Some(expires),
-                },
-            );
-        }
-        Some(self.mutate(|latest| {
-            let mut next = latest.clone();
+            let mut next = current.clone();
+            if let Some(id)=replacing {
+                if !current.pending_looks.get(id).is_some_and(|r|r.retrying){
+                    return Err("Scout's previous look changed.".into());
+                }
+                next.pending_looks.remove(id);
+            }
+            next.pending_looks.insert(mission_id.clone(),look.clone());
+            // The old receipt's claimed fallback is deliberately not
+            // drawn as a known active address. Once this exact new
+            // admission lands, its cards read as waiting again.
+            for card in &mut next.cards {
+                if look.card_ids.contains(&card.card_id){card.reading=true;}
+            }
             next.look_ids.push(mission_id.clone());
             if next.look_ids.len() > MAX_LOOK_IDS {
                 let start = next.look_ids.len() - MAX_LOOK_IDS;
                 next.look_ids.drain(..start);
             }
-            next.today = Some(counted(latest.today.as_ref(), at, TodayCount::Asked));
-            next.week = Some(week_counted(latest.week.as_ref(), at, true));
-            next
-        }))
+            next.today = Some(counted(next.today.as_ref(), at, TodayCount::Asked));
+            next.week = Some(week_counted(next.week.as_ref(), at, true));
+            Ok(next)
+        }, false);
+        if admitted.is_err() {
+            self.deps.stop(&look.run_id);
+            return Some(self.settle_receipt(&look.card_ids, None, Some(OFF_SAYS), replacing));
+        }
+        {
+            let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+            if self.disposed.load(Ordering::SeqCst) {
+                drop(st);
+                self.deps.stop(&look.run_id);
+                self.mutate(|current|{
+                    let mut next=current.clone();
+                    if let Some(receipt)=next.pending_looks.get_mut(&mission_id){receipt.stop_requested=true;}
+                    next
+                });
+                return None;
+            }
+            st.owned_looks.insert(mission_id.clone());
+            st.pending.insert(mission_id.clone(),look);
+        }
+        // Do not publish an older state after a concurrently delivered end has already settled it.
+        self.deps.changed(&self.state());
+        if !self.catch_up(&mission_id) {
+            self.arm_answer_wait(&mission_id);
+        }
+        Some(self.state())
+    }
+
+    /// An end or refusal may precede receipt publication, feed attachment, or a window restart.
+    /// Read only the ledgers belonging to pending looks: no running-list sample, scan, or new timer.
+    fn catch_up(self: &Arc<Self>, mission_id: &str) -> bool {
+        if !self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.contains_key(mission_id) {
+            return true;
+        }
+        match self.deps.look_status(mission_id) {
+            LookStatus::Ended => self.ended(mission_id),
+            LookStatus::Refused(why) => self.provider_refused(mission_id, &why),
+            LookStatus::Running | LookStatus::Unknown | LookStatus::Unsupported => return false,
+        }
+        true
+    }
+
+    fn arm_answer_wait(self: &Arc<Self>, mission_id: &str) {
+        if self.disposed.load(Ordering::SeqCst) { return; }
+        let Some(deadline) = self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.get(mission_id)
+            .filter(|look| look.expires_handle.is_none()).map(|look| look.deadline_ms) else { return };
+        let weak = Arc::downgrade(self);
+        let id = mission_id.to_owned();
+        let delay = (deadline.saturating_sub(self.deps.now().timestamp_millis()).max(0) as u64)
+            .min(self.deps.answer_wait_ms());
+        let handle = self.scheduler.later(delay, Box::new(move || {
+            if let Some(me) = weak.upgrade() && !me.catch_up(&id) {
+                me.gave_up(&id, "Scout’s model took too long to answer.");
+            }
+        }));
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(look) = st.pending.get_mut(mission_id).filter(|look| look.expires_handle.is_none()) {
+            look.expires_handle = Some(handle);
+        } else {
+            self.scheduler.cancel(handle);
+        }
+    }
+
+    /// On host start and on the feed's ready notice, restore any receipt not yet reconciled.
+    pub(crate) fn reconcile_pending(self: &Arc<Self>) {
+        if self.disposed.load(Ordering::SeqCst) { return; }
+        let Some(kept)=self.current_for_work() else{return;};
+        let restore = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.restored_pending { Vec::new() } else {
+                st.restored_pending = true;
+                kept.pending_looks.keys().filter(|id| !st.pending.contains_key(*id)).cloned().collect::<Vec<_>>()
+            }
+        };
+        for id in restore {
+            let Some(receipt) = kept.pending_looks.get(&id) else { continue };
+            if receipt.retrying {continue;} // an admitted replacement may already have started
+            if self.deps.look_status(&id) == LookStatus::Unsupported {
+                // The standalone runner has no durable ledger to reconnect to. Preserve its previous
+                // startup contract; an actual missing or temporarily unreadable ledger is Unknown instead.
+                self.mutate(|latest| { let mut next = latest.clone(); next.pending_looks.remove(&id); next });
+                continue;
+            }
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.disposed.load(Ordering::SeqCst) || st.pending.contains_key(&id)
+                || !st.kept.as_ref().is_some_and(|k| k.pending_looks.contains_key(&id)) {
+                continue;
+            }
+            st.pending.insert(id.clone(), receipt.clone());
+            if let Some(next) = st.kept.as_mut() {
+                for card in &mut next.cards {
+                    if receipt.card_ids.contains(&card.card_id) { card.reading = true; }
+                }
+            }
+        }
+        // A reopened running receipt also makes its cards read as waiting again.
+        self.deps.changed(&self.state());
+        let pending: Vec<String> = self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.keys().cloned().collect();
+        for id in pending {
+            if !self.catch_up(&id) {
+                self.arm_answer_wait(&id);
+            }
+        }
+        // Comment answers also have a durable receipt and may have ended while the feed was absent.
+        for id in kept.comment_turns.keys() {
+            if matches!(self.deps.look_status(id), LookStatus::Ended | LookStatus::Refused(_)) {
+                self.answer_comment(id); // the answer reader still refuses a running comment
+            }
+        }
+        self.deps.reconcile_fix_ends();
     }
 
     fn stop_looks(&self, why: &str) {
-        let (handles, runs, card_ids, has_fixing) = {
+        let (handles, runs, card_ids, receipts, has_fixing) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_comments.clear();
             st.held_comment_watch = None;
@@ -1515,6 +1745,13 @@ impl Scout {
             }
             let mut runs = Vec::new();
             let mut card_ids = Vec::new();
+            // Include restored receipts even if the feed has not yet rejoined.
+            let receipts: Vec<String> = st.kept.as_ref().map(|kept| {
+                card_ids.extend(kept.pending_looks.values().flat_map(|look| look.card_ids.iter().cloned()));
+                runs.extend(kept.pending_looks.iter().filter(|(id, _)| !st.pending.contains_key(*id)).map(|(_, look)| look.run_id.clone()));
+                kept.pending_looks.keys().cloned().collect()
+            }).unwrap_or_default();
+            st.owned_looks.clear();
             for (_, look) in st.pending.drain() {
                 if let Some(h) = look.expires_handle {
                     handles.push(h);
@@ -1522,7 +1759,7 @@ impl Scout {
                 runs.push(look.run_id);
                 card_ids.extend(look.card_ids);
             }
-            (handles, runs, card_ids, st.fixing_fix_id.is_some())
+            (handles, runs, card_ids, receipts, st.fixing_fix_id.is_some())
         };
         for h in handles {
             self.scheduler.cancel(h);
@@ -1530,8 +1767,8 @@ impl Scout {
         for run_id in runs {
             self.deps.stop(&run_id);
         }
-        if !card_ids.is_empty() {
-            let _ = self.settle(&card_ids, None, Some(why));
+        if !card_ids.is_empty() || !receipts.is_empty() {
+            let _ = self.settle_receipts(&card_ids, None, Some(why), &receipts.iter().map(String::as_str).collect::<Vec<_>>());
         }
         if has_fixing {
             self.deps.fix_stop("Scout was turned off, so the fix stopped.");
@@ -1540,32 +1777,35 @@ impl Scout {
 
     fn gave_up(self: &Arc<Self>, mission_id: &str, why: &str) {
         let removed = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+            st.owned_looks.remove(mission_id);
             st.pending.remove(mission_id)
         };
-        let Some(look) = removed else { return };
-        if let Some(h) = look.expires_handle {
-            self.scheduler.cancel(h);
-        }
-        self.deps.stop(&look.run_id);
-        let is_on = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .kept
-            .as_ref()
-            .is_some_and(|k| k.settings.on);
-        let next = if look.tried.len() < MAX_FALLBACKS && is_on {
-            self.deps.next_free_model(&look.teammate_id, &look.tried)
-        } else {
-            None
-        };
+        let Some(local)=removed else{return;};
+        if let Some(h)=local.expires_handle{self.scheduler.cancel(h);}
+        let mut receipt=None;
+        let claimed=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            let Some(look)=next.pending_looks.get_mut(mission_id).filter(|r|!r.retrying)else{
+                return Err("Scout's look was already settled or its replacement is unconfirmed.".into());
+            };
+            receipt=Some(look.clone());
+            look.retrying=true;
+            Ok(next)
+        },true);
+        let (Ok(state),Some(look))=(claimed,receipt)else{return;};
+        if !look.stop_requested{self.deps.stop(&look.run_id);}
+        let next=if !self.disposed.load(Ordering::SeqCst)&&!look.stop_requested
+            &&look.tried.len()<MAX_FALLBACKS&&state.settings.on{
+            self.deps.next_free_model(&look.teammate_id,&look.tried)
+        }else{None};
         match next {
             None => {
-                let _ = self.settle(
+                let _ = self.settle_receipt(
                     &look.card_ids,
                     None,
                     Some(&format!("{why} These cards are in Locust’s words.")),
+                    Some(mission_id),
                 );
             }
             Some(model) => {
@@ -1579,6 +1819,7 @@ impl Scout {
                     tried,
                     look.at,
                     Some(&model),
+                    Some(mission_id),
                 );
             }
         }
@@ -1590,8 +1831,25 @@ impl Scout {
         answers: Option<&HashMap<usize, ScoutAnswer>>,
         why: Option<&str>,
     ) -> ScoutState {
+        self.settle_receipt(card_ids, answers, why, None)
+    }
+
+    fn settle_receipt(
+        &self, card_ids: &[String], answers: Option<&HashMap<usize, ScoutAnswer>>, why: Option<&str>, mission_id: Option<&str>,
+    ) -> ScoutState {
+        self.settle_receipts(card_ids, answers, why, &mission_id.into_iter().collect::<Vec<_>>())
+    }
+
+    fn settle_receipts(
+        &self, card_ids: &[String], answers: Option<&HashMap<usize, ScoutAnswer>>, why: Option<&str>, missions: &[&str],
+    ) -> ScoutState {
         self.mutate(|from| {
             let mut next = from.clone();
+            if !missions.is_empty()&&!missions.iter().any(|id|from.pending_looks.get(*id)
+                .is_some_and(|r|answers.is_none()||!r.retrying)){
+                return next;
+            }
+            for id in missions { next.pending_looks.remove(*id); }
             next.cards = from
                 .cards
                 .iter()
@@ -1642,6 +1900,7 @@ impl Scout {
             AnswerResult::Text(text) => {
                 let removed = {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.owned_looks.remove(mission_id);
                     st.pending.remove(mission_id)
                 };
                 let Some(look) = removed else { return };
@@ -1657,7 +1916,7 @@ impl Scout {
                     })
                     .collect();
                 let parsed = scout_answers(&text, look.card_ids.len(), &answer_team);
-                let _ = self.settle(&look.card_ids, Some(&parsed), None);
+                let _ = self.settle_receipt(&look.card_ids, Some(&parsed), None, Some(mission_id));
                 if let Some(note) = scout_note_of(&text) {
                     let day = scout_day(self.deps.now());
                     self.mutate(|latest| {
@@ -1677,13 +1936,66 @@ impl Scout {
         }
     }
 
+    /// Presentation reads are fresh atomic snapshots, not permissions to
+    /// change something. Serialize the local publication with our own
+    /// writer; the checked mutator rereads again under the OS file lock.
+    pub fn state_checked(&self)->Result<ScoutState,String>{
+        let _local=self.write_lock.lock().unwrap_or_else(|e|e.into_inner());
+        let mut checked=self.refresh_reading(self.checked_kept()?);
+        recover_unanswered_posts(&mut checked);
+        let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        state.checked_owner=true;
+        state.save_to_disk=true;
+        let view=checked.state(self.deps.now());
+        state.kept=Some(checked);
+        Ok(view)
+    }
+
+    pub fn start_checked(self:&Arc<Self>,first_look_ms:u64)->Result<(),String>{
+        self.state_checked()?;self.start(first_look_ms);Ok(())
+    }
+
+    pub fn look_checked(self:&Arc<Self>)->Result<ScoutState,String>{self.state_checked()?;Ok(self.look())}
+    pub fn dismiss_checked(&self,id:&str,how:Option<ScoutOutcome>)->Result<ScoutState,String>{
+        self.state_checked()?;
+        let _action=self.checked_fix_action()?;
+        self.dismiss_saved(id,how,true)
+    }
+    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.tune_saved(id,true)}
+    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.skip_fix_saved(id,true)}
+    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.fix_again_saved(id,true)}
+    pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.post(id)}
+
+    /// A refused/lost GitHub response leaves the durable attempted card and
+    /// its failure for the window to display, not a retryable blank draft.
+    pub fn post_visible_checked(&self,id:&str)->Result<ScoutState,String>{
+        match self.post_checked(id){
+            Ok(state)=>Ok(state),
+            Err(why)=>{
+                let Ok(latest)=self.state_checked()else{return Err(why)};
+                if latest.cards.iter().find(|c|c.card_id==id).and_then(|c|c.fact.post.as_ref()).is_some_and(|p|p.failed.is_some()){
+                    Ok(latest)
+                }else{Err(why)}
+            }
+        }
+    }
+
     pub fn state(&self) -> ScoutState {
         self.load().state(self.deps.now())
     }
 
     /// What Scout already told the person, without the clock (the away owner adds it after comparing).
     pub fn away_receipt(&self, repo: &str) -> crate::scout_away::AwayLetter {
-        let st = self.load();
+        Self::away_of(self.load(),repo)
+    }
+
+    pub(crate) fn away_receipt_checked(&self,repo:&str)->Result<crate::scout_away::AwayLetter,String>{
+        let _local=self.write_lock.lock().unwrap_or_else(|e|e.into_inner());
+        Ok(Self::away_of(self.checked_kept()?,repo))
+    }
+
+    fn away_of(st:Kept,repo:&str)->crate::scout_away::AwayLetter{
+
         let mut told = st.seen;
         if told.len() > crate::scout_away::MAX_TOLD {
             told.drain(..told.len() - crate::scout_away::MAX_TOLD);
@@ -1832,27 +2144,20 @@ impl Scout {
     }
 
     fn mutate_away_saved(&self, change: impl FnOnce(&Kept) -> Kept) -> Result<ScoutState, String> {
-        let _ = self.load();
-        let files = self.deps.files();
-        let path = files.scout_path().map_err(|e| e.to_string())?;
-        let state = {
-            // Normal edits release the state lock before taking the write lock. Hold both
-            // here so a local /locust comment cannot be overwritten by this saved snapshot.
-            let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(kept) = st.kept.as_ref().filter(|_| st.save_to_disk) else {
-                return Err("Scout's away results could not be kept.".into());
-            };
-            let next = change(kept);
-            files.save_json_atomic(&path, SCOUT_FILE, &next.to_json())?;
-            let state = next.state(self.deps.now());
-            st.kept = Some(next);
-            st.save_gen += 1;
-            st.last_written_gen = st.save_gen;
-            state
+        self.try_mutate(|latest| Ok(change(latest)), true)
+            .map_err(|_| "Scout's away results could not be kept.".into())
+    }
+
+    pub fn log_checked(&self)->Result<ScoutLogSnapshot,String>{
+        self.state_checked()?;
+        let entries={
+            let _local=self.log_write_lock.lock().unwrap_or_else(|e|e.into_inner());
+            let entries=self.checked_log()?;
+            self.state.lock().unwrap_or_else(|e|e.into_inner()).look_log=Some(entries.clone());
+            entries
         };
-        self.deps.changed(&state);
-        Ok(state)
+        let since_ms=self.deps.now().timestamp_millis()-SCOUT_LOG_DAYS*86_400_000;
+        Ok(ScoutLogSnapshot{entries,held:self.deps.held_alerts_checked(since_ms)?})
     }
 
     pub fn log(&self) -> ScoutLogSnapshot {
@@ -1873,6 +2178,7 @@ impl Scout {
     }
 
     pub fn start(self: &Arc<Self>, first_look_ms: u64) {
+        self.reconcile_pending();
         let mut from = self.load();
         if from.settings.on && from.settings.watches.comments && from.comments.is_none() {
             let at = iso_string(self.deps.now());
@@ -1889,7 +2195,9 @@ impl Scout {
             self.mutate(|latest| {
                 let mut next = latest.clone();
                 for card in &mut next.cards {
-                    card.reading = false;
+                    if !next.pending_looks.values().any(|look| look.card_ids.contains(&card.card_id)) {
+                        card.reading = false;
+                    }
                 }
                 next
             });
@@ -1901,12 +2209,20 @@ impl Scout {
             .filter(|c| matches!(c.fix, Some(ScoutFix::Preparing { .. })))
             .cloned()
             .collect();
-        if !cut.is_empty() {
-            self.let_go_of(&cut, "Locust closed while the fix was being prepared.");
-            self.mutate(|latest| {
+        if !cut.is_empty()
+            && let Ok(_prepare)=self.deps.files().gate(self::store::PREPARE_GATE,true)
+            && let Ok(_action)=self.checked_fix_action()
+            && let Some(current)=self.current_for_work()
+        {
+            let observed:Vec<_>=current.cards.into_iter().filter(|c|matches!(c.fix,Some(ScoutFix::Preparing{..}))).collect();
+            let mut stopped=Vec::new();
+            if self.try_mutate(|latest| {
                 let mut next = latest.clone();
                 for card in &mut next.cards {
-                    if let Some(ScoutFix::Preparing { name, .. }) = &card.fix {
+                    if let Some(ScoutFix::Preparing { name, .. }) = &card.fix
+                        && observed.iter().any(|was|was.card_id==card.card_id&&was.fix==card.fix)
+                    {
+                        stopped.push(card.clone());
                         card.fix = Some(ScoutFix::Unfixed {
                             name: name.clone(),
                             why: "Locust closed while it was being prepared.".into(),
@@ -1914,8 +2230,8 @@ impl Scout {
                         });
                     }
                 }
-                next
-            });
+                Ok(next)
+            },false).is_ok(){self.let_go_of(&stopped,"Locust closed while the fix was being prepared.");}
         }
         let pending_comment_turns: Vec<String> = from.comment_turns.keys().cloned().collect();
         for mission_id in pending_comment_turns {
@@ -1979,30 +2295,33 @@ impl Scout {
 
     /// The Settings switch must not appear to save a change the profile refused.
     pub fn set_from_settings(self: &Arc<Self>, change: &ScoutChange) -> Result<ScoutState, String> {
+        self.state_checked()?;
         self.set_settings(change, true)
     }
 
+    fn change_kept(latest:&Kept,change:&ScoutChange,at:&str)->Kept{
+        let mut next=latest.clone();
+        let preserved_id=latest.settings.teammate_id.clone();
+        next.settings=apply_settings_change(&latest.settings,change);
+        next.settings.teammate_id=preserved_id;
+        if next.settings.on && next.settings.watches.comments
+            && (!latest.settings.watches.comments||next.comments.is_none()){
+            next.comments=Some(CommentWatch::at(at));
+        }
+        next
+    }
+
     fn set_settings(self: &Arc<Self>, change: &ScoutChange, must_write: bool) -> Result<ScoutState, String> {
-        let before = self.load().settings;
-        let at = iso_string(self.deps.now());
-        let change_kept = |latest: &Kept| {
-            let mut next = latest.clone();
-            let preserved_id = latest.settings.teammate_id.clone();
-            next.settings = apply_settings_change(&latest.settings, change);
-            next.settings.teammate_id = preserved_id;
-            if next.settings.on
-                && next.settings.watches.comments
-                && (!latest.settings.watches.comments || next.comments.is_none())
-            {
-                next.comments = Some(CommentWatch::at(&at));
-            }
-            next
-        };
-        let state = if must_write {
-            self.try_mutate(|latest| Ok(change_kept(latest)), true)?
-        } else {
-            self.mutate(change_kept)
-        };
+        let at=iso_string(self.deps.now());
+        let mut before=None;
+        let state=self.try_mutate(|latest| {
+            before=Some(latest.settings.clone());
+            Ok(Self::change_kept(latest,change,&at))
+        },must_write)?;
+        self.settings_effects(before.expect("saved Scout change has a previous setting"),state)
+    }
+
+    fn settings_effects(self:&Arc<Self>,before:ScoutSettings,state:ScoutState)->Result<ScoutState,String>{
         if before.watches.comments && !state.settings.watches.comments {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_comments.clear();
@@ -2013,6 +2332,10 @@ impl Scout {
             || state.settings.watches.comments != before.watches.comments
         {
             self.restart(&state.settings);
+        }
+        if (before.quiet,before.brief_at)!=(state.settings.quiet,state.settings.brief_at){
+            let away=self.away.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+            if let Some(away)=away{away.hours_changed(state.settings.quiet,state.settings.brief_at);}
         }
         if before.on && !state.settings.on {
             self.stop_looks(OFF_SAYS);
@@ -2076,7 +2399,24 @@ impl Scout {
     }
 
     pub fn prepare_fix(self: &Arc<Self>, card_id: &str) {
-        let from = self.load();
+        let Some(from)=self.current_for_work() else{return;};
+        let preparing=from.cards.iter().any(|c|matches!(c.fix,Some(ScoutFix::Preparing{..})));
+        let prepare=match self.deps.files().gate(self::store::PREPARE_GATE,preparing){
+            Ok(gate)=>gate,
+            Err(_)=>{
+                // Do not replace a live receipt with Held just because a
+                // second window tried the same card.
+                self.mutate(|latest|{
+                    let mut next=latest.clone();
+                    if let Some(card)=next.cards.iter_mut().find(|c|c.card_id==card_id&&c.fix.is_none()){
+                        card.fix=Some(ScoutFix::Held{why:"Scout is preparing another fix. Press Prepare again when that one is done.".into()});
+                    }
+                    next
+                });
+                return;
+            }
+        };
+        let Some(from)=self.current_for_work() else{return;};
         let Some(settings) = from.settings.fixes.as_ref() else {
             return;
         };
@@ -2138,6 +2478,20 @@ impl Scout {
             return;
         }
         let fix_id = new_fix_id();
+        struct ClearFixing {
+            weak: std::sync::Weak<Scout>,
+            fix_id: String,
+        }
+        impl Drop for ClearFixing {
+            fn drop(&mut self) {
+                if let Some(me) = self.weak.upgrade() {
+                    let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.fixing_fix_id.as_deref() == Some(self.fix_id.as_str()) {
+                        st.fixing_fix_id = None;
+                    }
+                }
+            }
+        }
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.fixing_fix_id.is_some() {
@@ -2153,15 +2507,22 @@ impl Scout {
             }
             st.fixing_fix_id = Some(fix_id.clone());
         }
-        self.fix_of(
-            card_id,
-            Some(ScoutFix::Preparing {
-                fix_id: fix_id.clone(),
-                name: mate.name.clone(),
-                since: iso_string(now),
-            }),
-            Some(now),
-        );
+        let guard = ClearFixing {
+            weak: Arc::downgrade(self),
+            fix_id: fix_id.clone(),
+        };
+        if self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if !latest.settings.on||!latest.settings.fixes.as_ref().is_some_and(|f|f.on&&f.teammate_id.as_deref()==Some(mate.teammate_id.as_str())){
+                return Err("Scout's fix settings changed.".into());
+            }
+            let Some(card)=next.cards.iter_mut().find(|c|c.card_id==card_id&&c.fix.is_none()) else{
+                return Err("That Scout card changed.".into());
+            };
+            card.fix=Some(ScoutFix::Preparing{fix_id:fix_id.clone(),name:mate.name.clone(),since:iso_string(now)});
+            next.today=Some(counted(latest.today.as_ref(),now,TodayCount::Fixes));
+            Ok(next)
+        },true).is_err(){return;}
 
         let weak = Arc::downgrade(self);
         let card_id_owned = card_id.to_owned();
@@ -2173,24 +2534,26 @@ impl Scout {
             command,
         };
         std::thread::spawn(move || {
-            let outcome = deps.fix_prepare(&req);
+            let _prepare=prepare;
+            let _guard = guard;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                deps.fix_prepare(&req)
+            }))
+            .unwrap_or_else(|_| ScoutFixOutcome::Unfixed {
+                why: "Preparing the fix stopped unexpectedly.".into(),
+                mission_id: None,
+            });
             let Some(me) = weak.upgrade() else {
                 if matches!(outcome, ScoutFixOutcome::Unfixed { .. }) {
-                    deps.fix_discard(&fix_id);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        deps.fix_discard(&fix_id);
+                    }));
                 }
                 return;
             };
-            {
-                let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.fixing_fix_id.as_deref() == Some(fix_id.as_str()) {
-                    st.fixing_fix_id = None;
-                }
-            }
-            let still = me
-                .load()
-                .cards
-                .into_iter()
-                .find(|one| one.card_id == card_id_owned);
+            drop(_guard);
+            let Some(known)=me.current_for_work() else{return;};
+            let still = known.cards.into_iter().find(|one|one.card_id==card_id_owned);
             let still_preparing = still.and_then(|c| c.fix).is_some_and(|f| {
                 matches!(f, ScoutFix::Preparing { fix_id: ref id, .. } if id == &fix_id)
             });
@@ -2199,6 +2562,7 @@ impl Scout {
                 return;
             }
             // Special case (`scout.ts:940-941`): discard the copy when unfixed, map ready/unfixed onto the card.
+            let prepared_id=fix_id.clone();
             let next_fix = match outcome {
                 ScoutFixOutcome::Ready {
                     files,
@@ -2222,31 +2586,73 @@ impl Scout {
                     }
                 }
             };
-            me.fix_of(&card_id_owned, Some(next_fix), None);
+            // Do not erase a copy merely because the shared store cannot
+            // be read. A known displaced card is handled above.
+            let _=me.try_mutate(|latest|{
+                let mut next=latest.clone();
+                let Some(card)=next.cards.iter_mut().find(|c|c.card_id==card_id_owned&&matches!(c.fix.as_ref(),Some(ScoutFix::Preparing{fix_id,..}) if fix_id==&prepared_id))else{
+                    return Err("That Scout card changed.".into());
+                };
+                card.fix=Some(next_fix);
+                Ok(next)
+            },true);
+
         });
     }
 
     /// A ready fix into the folder (0.828, scout-fix.ts), beside the person's own edits; refused
     /// where they changed the same files.
     pub fn apply_fix(&self, card_id: &str) -> ScoutState {
-        let from = self.load();
-        let card = from.cards.iter().find(|one| one.card_id == card_id);
-        let Some(ScoutFix::Ready {
-            fix_id,
-            name,
-            mission_id,
-            ..
-        }) = card.and_then(|c| c.fix.as_ref())
-        else {
-            return self.state();
+        let Ok(_action)=self.checked_fix_action() else{return self.state();};
+        self.apply_fix_with(card_id, |_| Ok(()), |id|Ok(self.deps.fix_apply(id))).unwrap_or_else(|_|self.state())
+    }
+
+    // One short profile action lease covers the exact card/copy's admitted
+    // operation and its receipt. Other desktop owners fail promptly rather
+    // than racing Skip/Discard or applying the same ready card again.
+    fn checked_fix_action(&self)->Result<(std::sync::MutexGuard<'_,()>,crate::shared_write::Locked),String>{
+        let local=match self.fix_actions.try_lock() {
+            Ok(guard)=>guard,
+            // The worker is gone, not busy. The shared durable reservation
+            // (if one was admitted) still protects that particular copy.
+            Err(std::sync::TryLockError::Poisoned(error))=>{
+                let guard=error.into_inner();self.fix_actions.clear_poison();guard
+            }
+            Err(std::sync::TryLockError::WouldBlock)=>return Err("Scout is already working on a card. Try again.".into()),
         };
-        if !self.deps.has_fixes() {
-            return self.state();
-        }
-        let fix_id = fix_id.clone();
-        let name = name.clone();
-        let mission_id = mission_id.clone();
-        let brought = self.deps.fix_apply(&fix_id);
+        let shared=self.deps.files().gate(self::store::ACTION_GATE,true)
+            .map_err(|_|"Scout is already working on a card. Try again.")?;
+        Ok((local,shared))
+    }
+
+    pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
+        self.state_checked()?;
+        let _action=self.checked_fix_action()?;
+        self.apply_fix_with(card_id,|id|self.deps.fix_check_folder(id,folder),|id|self.deps.fix_apply_in(id,folder))
+    }
+
+    fn apply_fix_with(&self,card_id:&str,check:impl FnOnce(&str)->Result<(),String>,bring:impl FnOnce(&str)->Result<FixApplyResult,String>)->Result<ScoutState,String>{
+        if !self.deps.has_fixes() {return Ok(self.state());}
+        let mut target=None;
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            let Some(ScoutFix::Ready{fix_id,name,mission_id,..})=latest.cards.iter().find(|c|c.card_id==card_id).and_then(|c|c.fix.as_ref()) else {
+                return Ok(next);
+            };
+            if latest.apply_attempts.contains(fix_id) {
+                return Err("Applying this fix has not been confirmed. Check the folder before trying again.".into());
+            }
+            check(fix_id)?;
+            target=Some((fix_id.clone(),name.clone(),mission_id.clone()));
+            // Write the exact copy's admitted reservation BEFORE touching
+            // files. A worker/desktop dying during the copy operation cannot
+            // turn that unknown outcome into permission to apply it again.
+            next.apply_attempts.insert(fix_id.clone());
+            Ok(next)
+        },true)?;
+        let Some((fix_id,name,mission_id))=target else{return Ok(state);};
+        let brought = bring(&fix_id)?;
+        let applied_id = fix_id.clone();
         // Special cases (`scout.ts:1102, 1104, 1106`): map BringIn variants onto applied/stale/unfixed.
         let next_fix = match brought {
             FixApplyResult::Brought(files) => ScoutFix::Applied { files },
@@ -2268,160 +2674,188 @@ impl Scout {
             },
         };
         let applied = matches!(next_fix, ScoutFix::Applied { .. });
-        self.mutate(|latest| {
+        self.try_mutate(|latest| {
             let mut next = latest.clone();
-            for one in &mut next.cards {
-                if one.card_id == card_id {
-                    one.fix = Some(next_fix.clone());
-                    if applied {
-                        one.fact.urgency = ScoutUrgency::Later;
-                    }
-                }
-            }
-            next
-        })
+            let Some(one)=next.cards.iter_mut().find(|one| one.card_id == card_id &&
+                one.fix.as_ref().and_then(ScoutFix::fix_id)==Some(applied_id.as_str())) else {
+                // The exact card no longer exists. Keep its protective
+                // reservation (never attach an effect to a different card).
+                return Err("Scout could not record this fix's answer. Check the folder.".into());
+            };
+            one.fix = Some(next_fix.clone());
+            if applied {one.fact.urgency = ScoutUrgency::Later;}
+            next.apply_attempts.remove(&applied_id);
+            Ok(next)
+        },true)
     }
 
     /// The fix set aside: its copy goes, and the card stays as Locust wrote it.
     pub fn skip_fix(&self, card_id: &str) -> ScoutState {
-        let from = self.load();
-        let Some(card) = from.cards.into_iter().find(|one| one.card_id == card_id) else {
-            return self.state();
-        };
-        match card.fix {
-            None | Some(ScoutFix::Preparing { .. }) => self.state(),
-            Some(_) => {
-                let id = card.card_id.clone();
-                self.let_go_of(&[card], "Skipped.");
-                self.fix_of(&id, None, None)
-            }
-        }
+        self.skip_fix_saved(card_id,false).unwrap_or_else(|_|self.state())
     }
 
-    /// Prepared again from the folder as it is now: after it could not be applied, could not be
-    /// made, or was held.
+    fn skip_fix_saved(&self,card_id:&str,must_write:bool)->Result<ScoutState,String>{
+        let mut discarded=None;
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if let Some(card)=next.cards.iter_mut().find(|c| c.card_id==card_id)
+                && !matches!(card.fix,None|Some(ScoutFix::Preparing{..})){
+                discarded=Some(card.clone());
+                card.fix=None;
+            }
+            Ok(next)
+        },must_write)?;
+        if let Some(card)=discarded{self.let_go_of(&[card],"Skipped.");}
+        Ok(state)
+    }
+
+    /// Prepared again from the folder as it is now: after it could not be
+    /// applied, could not be made, or was held.
     pub fn fix_again(self: &Arc<Self>, card_id: &str) -> ScoutState {
-        let from = self.load();
-        let Some(card) = from.cards.into_iter().find(|one| one.card_id == card_id) else {
-            return self.state();
-        };
-        if !matches!(
-            card.fix,
-            Some(ScoutFix::Stale { .. } | ScoutFix::Unfixed { .. } | ScoutFix::Held { .. })
-        ) {
-            return self.state();
+        self.fix_again_saved(card_id,false).unwrap_or_else(|_|self.state())
+    }
+
+    fn fix_again_saved(self:&Arc<Self>,card_id:&str,must_write:bool)->Result<ScoutState,String>{
+        let mut discarded=None;
+        self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if let Some(card)=next.cards.iter_mut().find(|c|c.card_id==card_id)
+                && matches!(card.fix,Some(ScoutFix::Stale{..}|ScoutFix::Unfixed{..}|ScoutFix::Held{..})){
+                discarded=Some(card.clone());
+                card.fix=None;
+            }
+            Ok(next)
+        },must_write)?;
+        if let Some(card)=discarded{
+            self.let_go_of(&[card],"Prepared again.");
+            self.prepare_fix(card_id);
         }
-        let id = card.card_id.clone();
-        self.let_go_of(&[card], "Prepared again.");
-        self.fix_of(&id, None, None);
-        self.prepare_fix(&id);
-        self.state()
+        Ok(self.state())
     }
 
-    pub fn dismiss(&self, card_id: &str, how: Option<ScoutOutcome>) -> ScoutState {
-        let doomed: Vec<ScoutCard> = self
-            .load()
-            .cards
-            .into_iter()
-            .filter(|c| c.card_id == card_id)
-            .collect();
-        self.let_go_of(&doomed, "The card was dismissed, so the fix stopped.");
-        self.mutate(|latest| {
-            let card = latest.cards.iter().find(|one| one.card_id == card_id);
-            let mut next = latest.clone();
-            next.cards.retain(|one| one.card_id != card_id);
-            let Some(card) = card else { return next };
-            let Some(watch) = watch_of_key(&card.fact.key) else {
-                return next;
-            };
-            let Some(week) = next.week.as_mut() else {
-                return next;
-            };
-            let tz = *self.deps.now().offset();
-            let card_day = DateTime::parse_from_rfc3339(&card.at)
-                .map(|d| scout_day(d.with_timezone(&tz)))
-                .unwrap_or_default();
-            if card_day < week.from {
-                return next;
-            }
-            let outcome = how.unwrap_or(ScoutOutcome::Dismissed);
-            match outcome {
-                ScoutOutcome::Dismissed => {
-                    week.watch_mut(watch).dismissed += 1;
-                    week.dismissed += 1;
-                }
-                ScoutOutcome::Sent => {
-                    week.watch_mut(watch).used += 1;
-                    week.sent += 1;
-                }
-                ScoutOutcome::Changed => {
-                    week.watch_mut(watch).used += 1;
-                    week.changed += 1;
-                }
-            }
-            next
-        })
+    pub fn dismiss(&self,card_id:&str,how:Option<ScoutOutcome>)->ScoutState{
+        self.dismiss_saved(card_id,how,false).unwrap_or_else(|_|self.state())
     }
 
-    pub fn tune(self: &Arc<Self>, card_id: &str) -> ScoutState {
-        let suggested = self
-            .load()
-            .cards
-            .into_iter()
-            .find(|c| c.card_id == card_id)
-            .and_then(|c| c.fact.tune);
-        if let Some(tune) = suggested {
-            if let Some(watch_off) = tune.watch_off {
-                let patch = match watch_off {
-                    ScoutWatchKey::Github => types::ScoutWatchesPatch {
-                        github: Some(false),
-                        ..Default::default()
-                    },
-                    ScoutWatchKey::Teammates => types::ScoutWatchesPatch {
-                        teammates: Some(false),
-                        ..Default::default()
-                    },
-                    ScoutWatchKey::Check => types::ScoutWatchesPatch {
-                        check: Some(false),
-                        ..Default::default()
-                    },
-                };
-                self.set(&ScoutChange {
-                    watches: Some(patch),
-                    ..Default::default()
-                });
-            } else if let Some(every) = tune.every_minutes {
-                self.set(&ScoutChange {
-                    every_minutes: Some(every),
-                    ..Default::default()
-                });
+    fn dismiss_saved(&self,card_id:&str,how:Option<ScoutOutcome>,must_write:bool)->Result<ScoutState,String>{
+        let mut removed=None;
+        let state=self.try_mutate(|latest| {
+            let mut next=latest.clone();
+            let Some(card)=latest.cards.iter().find(|c|c.card_id==card_id)else{return Ok(next);};
+            removed=Some(card.clone());
+            next.cards.retain(|one|one.card_id!=card_id);
+            let Some(watch)=watch_of_key(&card.fact.key) else{return Ok(next);};
+            let Some(week)=next.week.as_mut()else{return Ok(next);};
+            let tz=*self.deps.now().offset();
+            let card_day=DateTime::parse_from_rfc3339(&card.at)
+                .map(|d|scout_day(d.with_timezone(&tz))).unwrap_or_default();
+            if card_day<week.from{return Ok(next);}
+            match how.unwrap_or(ScoutOutcome::Dismissed){
+                ScoutOutcome::Dismissed=>{week.watch_mut(watch).dismissed+=1;week.dismissed+=1;}
+                ScoutOutcome::Sent=>{week.watch_mut(watch).used+=1;week.sent+=1;}
+                ScoutOutcome::Changed=>{week.watch_mut(watch).used+=1;week.changed+=1;}
             }
-        }
-        self.mutate(|latest| {
-            let mut next = latest.clone();
-            next.cards.retain(|c| c.card_id != card_id);
-            next
-        })
+            Ok(next)
+        },must_write)?;
+        if let Some(card)=removed{self.let_go_of(&[card],"The card was dismissed, so the fix stopped.");}
+        Ok(state)
     }
 
+    pub fn tune(self:&Arc<Self>,card_id:&str)->ScoutState{
+        self.tune_saved(card_id,false).unwrap_or_else(|_|self.state())
+    }
+
+    fn tune_saved(self:&Arc<Self>,card_id:&str,must_write:bool)->Result<ScoutState,String>{
+        let at=iso_string(self.deps.now());
+        let mut before=None;
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if let Some(tune)=latest.cards.iter().find(|c|c.card_id==card_id).and_then(|c|c.fact.tune.as_ref()){
+                let change=if let Some(watch_off)=tune.watch_off{
+                    let mut watches=types::ScoutWatchesPatch::default();
+                    match watch_off{
+                        ScoutWatchKey::Github=>watches.github=Some(false),
+                        ScoutWatchKey::Teammates=>watches.teammates=Some(false),
+                        ScoutWatchKey::Check=>watches.check=Some(false),
+                    }
+                    Some(ScoutChange{watches:Some(watches),..Default::default()})
+                }else{tune.every_minutes.map(|every|ScoutChange{every_minutes:Some(every),..Default::default()})};
+                if let Some(change)=change{
+                    before=Some(latest.settings.clone());
+                    next=Self::change_kept(latest,&change,&at);
+                }
+            }
+            next.cards.retain(|c|c.card_id!=card_id);
+            Ok(next)
+        },must_write)?;
+        if let Some(before)=before{self.settings_effects(before,state)}else{Ok(state)}
+    }
+
+    fn notes_kept(latest:&Kept, text:&str)->Kept {
+        let mut next=latest.clone();
+        next.notes=notes_from(text);
+        next
+    }
     pub fn save_notes(&self, text: &str) -> ScoutState {
-        self.mutate(|latest| {
-            let mut next = latest.clone();
-            next.notes = notes_from(text);
-            next
-        })
+        self.mutate(|latest| Self::notes_kept(latest,text))
     }
 
-    pub fn provider_refused(self: &Arc<Self>, mission_id: &str, why: &str) {
-        let has = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .contains_key(mission_id);
-        if has {
-            self.gave_up(mission_id, why);
+    /// Browser and Settings writes share the existing kept state and file
+    /// owner, but cannot turn a damaged saved record into an empty one.
+    /// Check before load(): its legacy recovery renames damaged files.
+    fn checked_kept(&self)->Result<Kept,String> {
+        const REFUSED:&str="Scout’s record could not be read. Nothing was changed.";
+        let files=self.deps.files();
+        let native=match &files{
+            ScoutFiles::Store(store)=>store.root().join(SCOUT_FILE),
+            ScoutFiles::Paths{file,..}=>file.clone(),
+        };
+        let mut paths=vec![native];if let Some(electron)=files.electron_scout_path(){paths.push(electron);}
+        for path in paths{
+            let Some(record)=self::store::checked_receipt(&path,8*1024*1024).map_err(|_|REFUSED)?else{continue;};
+            if !record.is_object()
+                || record.get("settings").is_some_and(|v|!v.is_object())
+                || ["cards","notes","prs","applyAttempts"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array()))
+                || ["pendingLooks","commentTurns"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_object())){
+                return Err(REFUSED.into());
+            }
+            let mut parsed=Kept::from_json(&record);
+            parsed.model_said=record.get("modelSaid").and_then(Value::as_str).map(str::to_owned);
+            if record["cards"].as_array().is_some_and(|rows|rows.len()!=parsed.cards.len())
+                || record["prs"].as_array().is_some_and(|rows|rows.len()!=parsed.prs.len())
+                || record["notes"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.is_string()))
+                || record["applyAttempts"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.as_str().is_some_and(self::fix::is_fix_id)))
+                || record["pendingLooks"].as_object().is_some_and(|rows|rows.len()!=parsed.pending_looks.len()
+                    || rows.values().any(|row|row.get("retrying").is_some_and(|v|!v.is_boolean())))
+                || record["commentTurns"].as_object().is_some_and(|rows|rows.len()!=parsed.comment_turns.len()){
+                return Err(REFUSED.into());
+            }
+            return Ok(parsed);
         }
+        Ok(Kept::default())
+    }
+
+    pub fn save_notes_checked(&self,text:&str)->Result<ScoutState,String>{
+        self.state_checked()?;
+        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
+    }
+
+    fn pending_event(&self,mission_id:&str,kept:&Kept)->bool{
+        let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        let Some(receipt)=kept.pending_looks.get(mission_id).filter(|r|!r.retrying)else{
+            st.owned_looks.remove(mission_id);
+            if let Some(old)=st.pending.remove(mission_id)&&let Some(h)=old.expires_handle{
+                drop(st);self.scheduler.cancel(h);
+            }
+            return false;
+        };
+        st.pending.entry(mission_id.to_owned()).or_insert_with(||receipt.clone());
+        true
+    }
+
+    pub fn provider_refused(self:&Arc<Self>,mission_id:&str,why:&str){
+        let Some(kept)=self.current_for_work() else{return;};
+        if self.pending_event(mission_id,&kept){self.gave_up(mission_id,why);}
     }
 
     pub fn sent_comment(
@@ -2470,7 +2904,7 @@ impl Scout {
     }
 
     pub fn answer_comment(&self, mission_id: &str) -> Option<ScoutState> {
-        let turn = self.load().comment_turns.get(mission_id)?.clone();
+        let turn=self.current_for_work()?.comment_turns.get(mission_id)?.clone();
         let answer = self.deps.comment_answer(mission_id)?;
         let fact = match &answer {
             CommentAnswer::Text(text) => {
@@ -2482,8 +2916,9 @@ impl Scout {
         };
         let at = self.deps.now();
         let card = card_of(fact.clone(), new_card_id(), at, false);
-        let state = self.mutate(|latest| {
-            let mut next = latest.clone();
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if latest.comment_turns.get(mission_id)!=Some(&turn){return Ok(next);}
             next.comment_turns.remove(mission_id);
             if !next.seen.contains(&fact.key) {
                 next.cards = with_new_cards(&next.cards, std::slice::from_ref(&card));
@@ -2493,9 +2928,9 @@ impl Scout {
                     next.seen.drain(..start);
                 }
             }
-            next
-        });
-        let was_raised = state.cards.iter().any(|c| c.card_id == card.card_id);
+            Ok(next)
+        },false).ok()?;
+        let was_raised=state.cards.iter().any(|c|c.card_id==card.card_id);
         if was_raised {
             if state.settings.notify
                 && state.settings.on
@@ -2511,6 +2946,15 @@ impl Scout {
     }
 
     pub fn edit_post(&self, card_id: &str, message: &str) -> Result<ScoutState, String> {
+        self.edit_post_with(card_id,message,false)
+    }
+
+    pub fn edit_post_checked(&self,card_id:&str,message:&str)->Result<ScoutState,String>{
+        self.state_checked()?;
+        self.edit_post_with(card_id,message,true)
+    }
+
+    fn edit_post_with(&self,card_id:&str,message:&str,must_write:bool)->Result<ScoutState,String>{
         if message.trim().is_empty() {
             return Err("Write a reply before keeping it.".to_owned());
         }
@@ -2533,7 +2977,7 @@ impl Scout {
                 post.message = body.clone();
                 Ok(next)
             },
-            false,
+            must_write,
         )
     }
 
@@ -2556,7 +3000,7 @@ impl Scout {
                 }
                 target = Some((post.repository.clone(), post.number, post.message.clone()));
                 post.attempted = Some(true);
-                post.failed = None;
+                post.failed = Some(POST_UNCONFIRMED.into());
                 Ok(next)
             },
             true,
@@ -2564,11 +3008,14 @@ impl Scout {
         let (repository, number, message) = target.ok_or_else(|| {
             "That card has nothing to post.".to_owned()
         })?;
-        let posted = self.deps.post_comment(&repository, number, &message);
-        let state = self.mutate(|latest| {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+            self.deps.post_comment(&repository,number,&message)))
+            .unwrap_or_else(|_|Err(POST_UNCONFIRMED.into()));
+        let state = self.try_mutate(|latest| {
             let mut next = latest.clone();
             if let Some(card) = next.cards.iter_mut().find(|c| c.card_id == card_id)
                 && let Some(post) = card.fact.post.as_mut()
+                && post.attempted==Some(true) && post.repository==repository && post.number==number && post.message==message
             {
                 match &posted {
                     Ok(url) => {
@@ -2580,25 +3027,21 @@ impl Scout {
                     }
                 }
                 card.fact.urgency = ScoutUrgency::Later;
+                Ok(next)
+            }else{
+                Err(POST_UNCONFIRMED.into())
             }
-            next
-        });
+        },true).map_err(|_|POST_UNCONFIRMED)?;
         posted.map(|_| state)
     }
 
     pub fn on_run_ended(self: &Arc<Self>, mission_id: &str) {
         self.deps.on_fix_run_ended(mission_id);
-        let is_pending = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .contains_key(mission_id);
-        if is_pending {
+        let Some(from)=self.current_for_work() else{return;};
+        if self.pending_event(mission_id,&from){
             self.ended(mission_id);
             return;
         }
-        let from = self.load();
         if from.comment_turns.contains_key(mission_id) {
             self.answer_comment(mission_id);
             return;
@@ -2647,15 +3090,28 @@ impl Scout {
         self.disposed.store(true, Ordering::SeqCst);
         let (timer, comment_timer, first, deferred, pending_items, has_fixing) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let owned=std::mem::take(&mut st.owned_looks);
+            let pending_items=st.pending.drain().map(|(id,look)|(owned.contains(&id),id,look)).collect::<Vec<_>>();
             (
                 st.timer_handle.take(),
                 st.comment_timer_handle.take(),
                 st.first_look_handle.take(),
                 st.deferred_handle.take(),
-                st.pending.drain().collect::<Vec<_>>(),
+                pending_items,
                 st.fixing_fix_id.is_some(),
             )
         };
+        // This owner is closing, not every owner of the shared profile.
+        // Never mark a look added by the other window as being stopped.
+        if pending_items.iter().any(|(owned,_,_)|*owned) {
+            self.mutate(|latest|{
+                let mut next=latest.clone();
+                for (owned,id,_) in &pending_items {
+                    if *owned&&let Some(receipt)=next.pending_looks.get_mut(id){receipt.stop_requested=true;}
+                }
+                next
+            });
+        }
         if let Some(h) = timer {
             self.scheduler.clear(h);
         }
@@ -2668,11 +3124,9 @@ impl Scout {
         if let Some(h) = deferred {
             self.scheduler.cancel(h);
         }
-        for (_, look) in pending_items {
-            if let Some(h) = look.expires_handle {
-                self.scheduler.cancel(h);
-            }
-            self.deps.stop(&look.run_id);
+        for (owned,_,look) in pending_items {
+            if let Some(h)=look.expires_handle{self.scheduler.cancel(h);}
+            if owned{self.deps.stop(&look.run_id);}
         }
         if has_fixing {
             self.deps

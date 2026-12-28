@@ -343,3 +343,46 @@ fn own_command_and_its_approval_keep_the_requested_draft_and_folder() {
     assert!(s.attached.is_empty());
     assert!(nothing_sent(&s));
 }
+
+// App.tsx:8454 hands an expanded own command to Composer.tsx:1359–1363.
+// A pointer-picked command must put the actual keyboard back in the box
+// when the local expansion arrives, not just fill the draft.
+#[test]
+fn a_hand_back_from_an_own_command_refocuses_the_real_composer() {
+    let (dir, mut s) = state();
+    crate::scenes::composer_base_scene(&mut s, false);
+    s.browser.initialized = true;
+    write(&dir.0.join("electron/commands/hand.md"), "Check the notes.\n");
+    // The scene is deliberately demo-only, so main::poll returns before
+    // own-command discovery. Drive its actual local reader directly, without
+    // enabling unrelated agent discovery or touching the person's profile.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !listed(&s).iter().any(|(name, _)| name == "hand") {
+        crate::own_commands_ui::poll(&mut s, &mut Tx::default());
+        assert!(std::time::Instant::now() < deadline, "the local command must be discovered");
+        std::thread::yield_now();
+    }
+    let mut rt = Runtime::new(s, crate::view, (1200., 1200.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    let (x, y) = rt.find("composer").expect("real message field");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    rt.paste("/hand");
+    for _ in 0..12 { rt.frame(0.05); }
+    let rows = crate::composer_wiring::slash_choices_now(&rt.state);
+    let index = rows.iter().position(|c| c.name == "hand").unwrap();
+    let (x,y) = rt.find(&crate::composer_wiring::slash_row_key(index)).unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.draft.text != "Check the notes.\n" {
+        rt.update_if(|s, tx| crate::own_commands_ui::poll(s, tx));
+        rt.frame(0.016);
+        assert!(std::time::Instant::now() < deadline, "the local expansion must land");
+        std::thread::yield_now();
+    }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
+    assert!(rt.state.attached.is_empty());
+    assert!(nothing_sent(&rt.state));
+    rt.key(KeyEvent::from(Key::Text("Next".into()))); rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "Check the notes.\nNext");
+}

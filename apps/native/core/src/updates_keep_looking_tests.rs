@@ -105,3 +105,90 @@ fn each_change_is_told_so_an_idle_window_can_be_woken() {
     updater.emit("update-downloaded", Some(EventPayload::version("0.367.0")));
     assert_eq!(*told.lock().unwrap(), [AppUpdatePhase::Checking, AppUpdatePhase::Current, AppUpdatePhase::Ready]);
 }
+
+#[test]
+fn keep_looking_keeps_checking_on_real_time_after_a_panicking_check() {
+    struct PanickingFirstCheck {
+        inner: FakeUpdater,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl UpdaterLike for PanickingFirstCheck {
+        fn auto_download(&self) -> bool {
+            self.inner.auto_download()
+        }
+        fn set_auto_download(&mut self, value: bool) {
+            self.inner.set_auto_download(value);
+        }
+        fn allow_prerelease(&self) -> bool {
+            self.inner.allow_prerelease()
+        }
+        fn set_allow_prerelease(&mut self, value: bool) {
+            self.inner.set_allow_prerelease(value);
+        }
+        fn auto_install_on_app_quit(&self) -> bool {
+            self.inner.auto_install_on_app_quit()
+        }
+        fn set_auto_install_on_app_quit(&mut self, value: bool) {
+            self.inner.set_auto_install_on_app_quit(value);
+        }
+        fn check_for_updates(&mut self) -> Result<Option<CheckForUpdatesResult>, String> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom in initial update check");
+            }
+            self.inner.check_for_updates()
+        }
+        fn download_update(&mut self) -> Result<(), String> {
+            self.inner.download_update()
+        }
+        fn quit_and_install(&mut self, is_silent: Option<bool>, is_force_run_after: Option<bool>) {
+            self.inner.quit_and_install(is_silent, is_force_run_after);
+        }
+        fn on(&mut self, event: &str, listener: EventListener) {
+            self.inner.on(event, listener);
+        }
+    }
+
+    let inner = FakeUpdater::new();
+    let updater = PanickingFirstCheck {
+        inner: inner.clone(),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let live_calls = Arc::new(AtomicUsize::new(0));
+    let live_calls_in = Arc::clone(&live_calls);
+    let service = create_update_service(UpdateServiceOptions {
+        updater,
+        current_version: "0.366.0".to_owned(),
+        supported: true,
+        held_back: None,
+        check_only: false,
+        package_url: None,
+        live_mission_count: Arc::new(move || {
+            if live_calls_in.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom in live mission count");
+            }
+            0
+        }),
+        request_quit: Arc::new(|_| {}),
+        on_state_change: None,
+        every_build: false,
+    });
+    service.clock().schedule_after(2, || {
+        panic!("boom in scheduled clock task");
+    });
+    let looking = service
+        .keep_looking_with(5, 20, 20)
+        .expect("a copy with an updater keeps looking");
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while inner.check_calls() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    looking.stop();
+    assert!(
+        inner.check_calls() >= 2,
+        "periodic update checks should keep running after panics (got {} successful checks)",
+        inner.check_calls()
+    );
+    assert_eq!(service.state().phase, AppUpdatePhase::Current);
+    until("no timer is left", || service.clock().waiting() == 0);
+}

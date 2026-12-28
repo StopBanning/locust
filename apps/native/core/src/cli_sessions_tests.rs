@@ -618,3 +618,335 @@ fn a_session_with_no_teammate_named_takes_the_first() {
     assert_eq!(f.open()["teammate"]["id"], "mate-one");
     assert_eq!(f.call("cli/open", json!({"teammate": "two"})).unwrap()["teammate"]["id"], "mate-two");
 }
+
+#[test]
+fn the_sweeper_keeps_expiring_later_sessions_after_a_panicking_cancel() {
+    struct PanickingFirstCancel {
+        starts: AtomicUsize,
+        cancels: Mutex<Vec<String>>,
+    }
+
+    impl CliHost for PanickingFirstCancel {
+        fn teammates(&self) -> Result<Vec<CliTeammate>, String> {
+            Ok(team())
+        }
+        fn workspace(&self) -> Option<String> {
+            Some(folder())
+        }
+        fn start(&self, _request: CliStart, _update: CliSink) -> Result<CliBegun, String> {
+            let n = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(CliBegun { mission_id: format!("mission-{n}"), run_id: format!("run-{n}") })
+        }
+        fn cancel(&self, run_id: &str) {
+            lock(&self.cancels).push(run_id.to_owned());
+            if run_id == "run-1" {
+                panic!("boom cancelling run-1");
+            }
+        }
+        fn approvals(&self) -> Vec<CliCard> {
+            Vec::new()
+        }
+        fn answer(&self, _approval_id: &str, _approve: bool) -> bool {
+            false
+        }
+        fn editor_answers(&self) -> bool {
+            false
+        }
+        fn opened(&self) {}
+        fn status(&self) -> Result<Value, String> {
+            Ok(json!({"workspace": folder(), "turns": []}))
+        }
+    }
+
+    let host = Arc::new(PanickingFirstCancel {
+        starts: AtomicUsize::new(0),
+        cancels: Mutex::new(Vec::new()),
+    });
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let now = clock.clone();
+    let sessions = CliSessions::live_with(
+        host.clone(),
+        CliOptions { now: Arc::new(move || now.load(Ordering::SeqCst)), lease_ms: 15, start_timeout_ms: START_TIMEOUT_MS },
+    );
+
+    let call = |name: &str, args: Value| -> Value {
+        let res = sessions.call(name, &args);
+        assert!(!res.is_error, "{name}: {}", res.text);
+        serde_json::from_str(&res.text).unwrap()
+    };
+    let s1 = call("cli/open", json!({}));
+    call("cli/prompt", json!({"sessionId": s1["sessionId"], "key": s1["key"], "requestId": "r1", "message": "First"}));
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while call("cli/poll", json!({"sessionId": s1["sessionId"], "key": s1["key"], "after": 0}))["turn"]["phase"] != "running" {
+        assert!(Instant::now() < deadline, "first turn did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    clock.fetch_add(20, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !lock(&host.cancels).iter().any(|r| r == "run-1") {
+        assert!(Instant::now() < deadline, "first session did not expire");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let s2 = call("cli/open", json!({}));
+    call("cli/prompt", json!({"sessionId": s2["sessionId"], "key": s2["key"], "requestId": "r2", "message": "Second"}));
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while call("cli/poll", json!({"sessionId": s2["sessionId"], "key": s2["key"], "after": 0}))["turn"]["phase"] != "running" {
+        assert!(Instant::now() < deadline, "second turn did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    clock.fetch_add(20, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !lock(&host.cancels).iter().any(|r| r == "run-2") {
+        assert!(Instant::now() < deadline, "sweeper stopped expiring after panicking cancel");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    sessions.dispose();
+    assert_eq!(*lock(&host.cancels), vec!["run-1".to_owned(), "run-2".to_owned()]);
+}
+
+struct GuardCliHost {
+    starts: AtomicUsize,
+    started_tx: Mutex<Sender<()>>,
+    cancels: Mutex<Vec<String>>,
+    cancel_tx: Mutex<Sender<String>>,
+    panic_first_cancel: AtomicBool,
+}
+
+impl GuardCliHost {
+    fn new(panic_first_cancel: bool) -> (Arc<Self>, Receiver<()>, Receiver<String>) {
+        let (started_tx, started_rx) = channel();
+        let (cancel_tx, cancel_rx) = channel();
+        (
+            Arc::new(Self {
+                starts: AtomicUsize::new(0),
+                started_tx: Mutex::new(started_tx),
+                cancels: Mutex::new(Vec::new()),
+                cancel_tx: Mutex::new(cancel_tx),
+                panic_first_cancel: AtomicBool::new(panic_first_cancel),
+            }),
+            started_rx,
+            cancel_rx,
+        )
+    }
+}
+
+impl CliHost for GuardCliHost {
+    fn teammates(&self) -> Result<Vec<CliTeammate>, String> {
+        Ok(team())
+    }
+    fn workspace(&self) -> Option<String> {
+        Some(folder())
+    }
+    fn start(&self, _request: CliStart, _update: CliSink) -> Result<CliBegun, String> {
+        let n = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = lock(&self.started_tx).send(());
+        Ok(CliBegun { mission_id: format!("mission-{n}"), run_id: format!("run-{n}") })
+    }
+    fn cancel(&self, run_id: &str) {
+        lock(&self.cancels).push(run_id.to_owned());
+        let _ = lock(&self.cancel_tx).send(run_id.to_owned());
+        if self.panic_first_cancel.swap(false, Ordering::SeqCst) {
+            panic!("boom cancelling {run_id}");
+        }
+    }
+    fn approvals(&self) -> Vec<CliCard> {
+        Vec::new()
+    }
+    fn answer(&self, _approval_id: &str, _approve: bool) -> bool {
+        false
+    }
+    fn editor_answers(&self) -> bool {
+        false
+    }
+    fn opened(&self) {}
+    fn status(&self) -> Result<Value, String> {
+        Ok(json!({"workspace": folder(), "turns": []}))
+    }
+}
+
+fn open_and_start_run(sessions: &CliSessions, request_id: &str, started_rx: &Receiver<()>) -> String {
+    let open = sessions.call("cli/open", &json!({}));
+    assert!(!open.is_error, "cli/open: {}", open.text);
+    let opened: Value = serde_json::from_str(&open.text).unwrap();
+    let session_id = opened["sessionId"].as_str().unwrap().to_owned();
+    let prompt = sessions.call(
+        "cli/prompt",
+        &json!({
+            "sessionId": session_id,
+            "key": opened["key"],
+            "requestId": request_id,
+            "message": format!("Message {request_id}")
+        }),
+    );
+    assert!(!prompt.is_error, "cli/prompt: {}", prompt.text);
+    started_rx.recv_timeout(Duration::from_secs(3)).expect("host.start should run");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let ready = {
+            let map = lock(&sessions.shared.sessions);
+            map.get(&session_id)
+                .and_then(|s| lock(&s.state).turn.clone())
+                .is_some_and(|t| {
+                    let t = lock(&t);
+                    !t.starting && t.run_id.is_some()
+                })
+        };
+        if ready {
+            return session_id;
+        }
+        assert!(Instant::now() < deadline, "turn did not record its run_id");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn sweeper_loop_keeps_running_after_panicking_clock() {
+    let (host, started_rx, cancel_rx) = GuardCliHost::new(false);
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let arm_panic = Arc::new(AtomicBool::new(false));
+    let (panicked_tx, panicked_rx) = channel();
+    let panicked_tx = Arc::new(Mutex::new(Some(panicked_tx)));
+
+    let now_clock = clock.clone();
+    let now_arm = arm_panic.clone();
+    let now_tx = panicked_tx.clone();
+    let sessions = CliSessions::live_with(
+        host.clone(),
+        CliOptions {
+            now: Arc::new(move || {
+                if now_arm.swap(false, Ordering::SeqCst) {
+                    if let Some(tx) = lock(&now_tx).take() {
+                        let _ = tx.send(());
+                    }
+                    panic!("boom reading sweeper clock");
+                }
+                now_clock.load(Ordering::SeqCst)
+            }),
+            lease_ms: 15,
+            start_timeout_ms: START_TIMEOUT_MS,
+        },
+    );
+
+    open_and_start_run(&sessions, "r1", &started_rx);
+    clock.fetch_add(20, Ordering::SeqCst);
+    arm_panic.store(true, Ordering::SeqCst);
+
+    panicked_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("sweeper should hit the armed clock panic");
+    let cancelled = cancel_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("sweeper thread should survive clock panic and expire the session on its next tick");
+    assert_eq!(cancelled, "run-1");
+    sessions.dispose();
+}
+
+#[test]
+fn sweep_cancels_remaining_expired_runs_after_a_panicking_cancel() {
+    let (host, started_rx, _cancel_rx) = GuardCliHost::new(true);
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let now = clock.clone();
+    let sessions = CliSessions::new(
+        host.clone(),
+        CliOptions {
+            now: Arc::new(move || now.load(Ordering::SeqCst)),
+            lease_ms: LEASE_MS,
+            start_timeout_ms: START_TIMEOUT_MS,
+        },
+    );
+
+    open_and_start_run(&sessions, "r1", &started_rx);
+    open_and_start_run(&sessions, "r2", &started_rx);
+    clock.fetch_add(LEASE_MS + 1, Ordering::SeqCst);
+
+    sessions.sweep();
+
+    let mut cancelled = lock(&host.cancels).clone();
+    cancelled.sort();
+    assert_eq!(
+        cancelled,
+        vec!["run-1".to_owned(), "run-2".to_owned()],
+        "sweep should still cancel the second expired run after the first cancel panics"
+    );
+
+    open_and_start_run(&sessions, "r3", &started_rx);
+    clock.fetch_add(LEASE_MS + 1, Ordering::SeqCst);
+    sessions.sweep();
+    assert!(
+        lock(&host.cancels).iter().any(|r| r == "run-3"),
+        "a subsequent sweep should keep cancelling newly expired runs"
+    );
+    sessions.dispose();
+}
+
+#[test]
+fn dispose_cancels_all_active_runs_after_a_panicking_cancel() {
+    let (host, started_rx, _cancel_rx) = GuardCliHost::new(true);
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let now = clock.clone();
+    let sessions = CliSessions::new(
+        host.clone(),
+        CliOptions {
+            now: Arc::new(move || now.load(Ordering::SeqCst)),
+            lease_ms: LEASE_MS,
+            start_timeout_ms: START_TIMEOUT_MS,
+        },
+    );
+
+    open_and_start_run(&sessions, "r1", &started_rx);
+    open_and_start_run(&sessions, "r2", &started_rx);
+
+    sessions.dispose();
+
+    let mut cancelled = lock(&host.cancels).clone();
+    cancelled.sort();
+    assert_eq!(
+        cancelled,
+        vec!["run-1".to_owned(), "run-2".to_owned()],
+        "dispose should cancel every remaining active run after the first cancel panics"
+    );
+}
+
+#[test]
+fn sweeper_sleeps_when_no_sessions_exist_and_wakes_on_first_session_or_dispose() {
+    let (host, started_rx, cancel_rx) = GuardCliHost::new(false);
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let now = clock.clone();
+    let sessions = CliSessions::live_with(
+        host.clone(),
+        CliOptions {
+            now: Arc::new(move || now.load(Ordering::SeqCst)),
+            lease_ms: 15,
+            start_timeout_ms: START_TIMEOUT_MS,
+        },
+    );
+    let (done_tx, done_rx) = channel();
+    *lock(&sessions.shared.sweeper_done) = Some(done_tx);
+
+    // No sessions open: must enter wait and stay asleep across 250 ms without waking every 15 ms.
+    assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "sweeper must stay alive until disposed");
+    let idle_wakes = sessions.shared.sweeper.wakes.load(Ordering::Relaxed);
+    assert!(idle_wakes >= 1, "sweeper must have entered its wait before checking wake-ups");
+    assert!(
+        idle_wakes <= 2,
+        "cli_sessions sweeper woke {idle_wakes} times in 250 ms with no sessions open"
+    );
+
+    // Opening the first session wakes the sweeper and expires the run once its lease passes.
+    open_and_start_run(&sessions, "r1", &started_rx);
+    clock.fetch_add(20, Ordering::SeqCst);
+    let cancelled = cancel_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("opening the first session must wake the sweeper to expire it");
+    assert_eq!(cancelled, "run-1");
+
+    // Disposing wakes and ends the sweeper thread immediately.
+    sessions.dispose();
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dispose must end cli_sessions sweeper immediately");
+}

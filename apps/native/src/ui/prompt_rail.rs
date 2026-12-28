@@ -3,7 +3,7 @@
 //! `apps/desktop/src/renderer/src/components/PromptRail.tsx`.
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How many of your own messages a conversation needs before the rail appears.
 pub(super) const PROMPT_RAIL_MIN: usize = 4;
@@ -186,8 +186,7 @@ pub(super) struct PromptRailState {
     pub current: usize,
     pub hovered: Option<usize>,
     pub hit_key: Option<String>,
-    pub hit_until: Option<Instant>,
-    pub reduced_motion: bool,
+    pub hit_until: Option<f64>,
 }
 
 impl PromptRailState {
@@ -209,13 +208,31 @@ impl PromptRailState {
         (prev - top).abs() > 0.5
     }
 
-    pub fn tick(&mut self, now: Instant) {
-        if let Some(until) = self.hit_until
-            && now >= until
-        {
-            self.hit_key = None;
-            self.hit_until = None;
+}
+
+/// PromptRail.tsx:25–39: only the painted hit owns a deadline. The next
+/// data poll anchors a fresh press to the window clock, even after an idle
+/// window has been asleep. A superseded deadline wakes at most once.
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) {
+        let changed = s.prompt_rail.hit_key.take().is_some();
+        s.prompt_rail.hit_until = None;
+        return changed;
+    }
+    if s.prompt_rail.hit_key.is_none() { return false; }
+    match s.prompt_rail.hit_until {
+        None => {
+            let hold = Duration::from_millis(HIT_FLASH_MS);
+            s.prompt_rail.hit_until = Some(now + hold.as_secs_f64());
+            tx.wake_after(hold);
+            false
         }
+        Some(at) if now >= at - 1e-6 => {
+            s.prompt_rail.hit_key = None;
+            s.prompt_rail.hit_until = None;
+            true
+        }
+        Some(_) => false,
     }
 }
 
@@ -248,15 +265,21 @@ pub(super) fn jump(s: &mut State, index: usize, bubble_key: &str, tx: &mut Tx) {
     s.prompt_rail.hovered = None;
     s.prompt_rail.current = index;
     s.thread_away = false;
-    let motion = prompt_rail_motion(s.prompt_rail.reduced_motion);
+    let motion = prompt_rail_motion(s.reduced_motion.get());
     if motion.highlight {
         s.prompt_rail.hit_key = Some(bubble_key.to_owned());
-        s.prompt_rail.hit_until = Some(Instant::now() + Duration::from_millis(HIT_FLASH_MS));
+        s.prompt_rail.hit_until = None;
+        tx.wake_after(Duration::ZERO);
     } else {
         s.prompt_rail.hit_key = None;
         s.prompt_rail.hit_until = None;
     }
-    tx.scroll_key_to(bubble_key.to_owned(), 0.0);
+    let target = format!("{bubble_key}-person-bubble");
+    if motion.scroll_smooth {
+        tx.scroll_key_to_smooth(target, 0.0);
+    } else {
+        tx.scroll_key_to(target, 0.0);
+    }
 }
 
 fn menu_is_open(s: &State) -> bool {
@@ -274,7 +297,7 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(step) = prompt_rail_step(&RailKey::from(event)) else {
         return false;
     };
-    if menu_is_open(s) {
+    if menu_is_open(s) || tx.navigation_menu_visible() {
         return false;
     }
     let Some((_, conversation)) = selected_conversation(s) else {
@@ -353,6 +376,10 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     let keys_hint = crate::keyboard_shortcuts::keys_on(PROMPT_RAIL_KEYS, platform, true);
 
     let mut track = el().key("prompt-rail-track").w(TRACK_WIDTH).h(track_h);
+    // A transparent track still owns presence for everything painted inside it.
+    if s.reduced_motion.get() {
+        track = track.transition(rune::Transition::none());
+    }
     for (index, (bubble_key, line)) in marks.iter().enumerate() {
         let top = s.prompt_rail.tops.get(index).copied().unwrap_or(0.0);
         // PromptRail.tsx:100,116 and shell.css:785–790: rounded positions,
@@ -364,15 +391,19 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         let dot_size = if active { 8.0 } else { 6.0 };
         let dot_color = l.c(if active { "text-primary" } else { "text-muted" });
         let key_owned = bubble_key.clone();
+        let mut dot = el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color);
+        if s.reduced_motion.get() {
+            dot = dot.transition(rune::Transition::none());
+        }
         let mut mark = el()
             .key(format!("prompt-rail-mark-{index}"))
             .pin(Some(0.0), Some(y), None, None)
             .size(TRACK_WIDTH, TRACK_WIDTH)
             .radius(crate::look::shape::PROMPT_RAIL_MARK)
             .center()
-            .role("button")
+            .role("button").focusable(true)
             .label(line.clone())
-            .child(el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color))
+            .child(dot)
             .on_hover_change(move |s: &mut State, over, _| {
                 if over {
                     s.prompt_rail.hovered = Some(index);
@@ -383,6 +414,12 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 jump(s, index, &key_owned, tx);
             });
+        // Electron's rail marks have no entrance transition (shell.css:785–821).
+        // Keep the ordinary entrance, but do not inherit Rune's reduced
+        // presence fade for these later-mounted navigation controls.
+        if s.reduced_motion.get() {
+            mark = mark.transition(rune::Transition::none());
+        }
         if s.prompt_rail.hovered == Some(index) {
             mark = mark.child(crate::window_glass::frosted_surface(
                 s,
@@ -418,13 +455,17 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         track = track.child(mark);
     }
 
-    Some(
-        el().key("prompt-rail")
-            .pin(None, Some(top_inset), Some(right_inset), None)
-            .w(TRACK_WIDTH)
-            .label("Your messages")
-            .child(track),
-    )
+    let rail = el().key("prompt-rail")
+        .pin(None, Some(top_inset), Some(right_inset), None)
+        .w(TRACK_WIDTH)
+        .label("Your messages")
+        .child(track);
+    // shell.css:764–783: the measured rail appears there, without a fade.
+    Some(if s.reduced_motion.get() {
+        rail.transition(rune::Transition::none())
+    } else {
+        rail
+    })
 }
 
 #[cfg(test)]

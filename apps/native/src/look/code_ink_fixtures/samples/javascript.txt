@@ -1,0 +1,30 @@
+// Build a small task index.
+const rows = [
+  { id: 7, name: "Café", done: false },
+  { id: 8, name: 'Review', done: true },
+]
+export function indexById(items = []) {
+  const map = new Map()
+  for (const item of items) {
+    if (!item?.id) continue
+    map.set(item.id, item)
+  }
+  return map
+}
+class Queue {
+  #items = []
+  add(value) { this.#items.push(value) }
+  get size() { return this.#items.length }
+  *values() { yield* this.#items }
+}
+async function report() {
+  const index = indexById(rows)
+  const count = [...index.values()].filter(row => !row.done).length
+  const text = `Pending: ${count}`
+  const pattern = /Pending:\s+\d+/g
+  if (pattern.test(text)) console.info(text)
+  return Promise.resolve({ text, count })
+}
+report().catch(error => console.error(error.message))
+// Keep literal punctuation in strings.
+const path = "./reports/weekly.json"

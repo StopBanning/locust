@@ -237,6 +237,7 @@ static TOOL_USES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::ne
 
 fn remember_tool_use(approval_id: &str, tool_use_id: &str) {
     let mut kept = crate::invariants::lock(&TOOL_USES);
+    kept.retain(|(id, _)| id != approval_id);
     kept.push((approval_id.to_owned(), tool_use_id.to_owned()));
     // Bounded: only cards still being answered need it.
     let extra = kept.len().saturating_sub(64);
@@ -258,6 +259,7 @@ pub fn asked_again_why(card: &Request, remembered: bool) -> Option<String> {
 
 fn remember_asked_again(approval_id: &str, why: String) {
     let mut kept = crate::invariants::lock(&ASKED_AGAIN);
+    kept.retain(|(id, _)| id != approval_id);
     kept.push((approval_id.to_owned(), why));
     // Bounded: only cards still being answered need it.
     let extra = kept.len().saturating_sub(64);
@@ -272,6 +274,23 @@ pub fn asked_again_of(approval_id: &str) -> Option<String> {
 /// The tool call a card was raised for, when the runtime said (Claude Code's `tool_use_id`).
 pub fn tool_use_of(approval_id: &str) -> Option<String> {
     crate::invariants::lock(&TOOL_USES).iter().rev().find(|(a, _)| a == approval_id).map(|(_, t)| t.clone())
+}
+
+/// The window's display cache for the two optional words attached to a waiting engine card.
+/// Its existing card consumers also work in-process, without the engine wire. Only a
+/// trusted engine reply restores these values; a request from a window cannot set them.
+/// Re-reading one card replaces its entry, so the read loop does not crowd out other cards.
+pub(crate) fn receive_card_words(approval_id: &str, tool_use_id: Option<&str>, asked_again: Option<&str>) {
+    if let Some(tool) = tool_use_id.filter(|id| crate::trash::is_safe_id(id)) {
+        remember_tool_use(approval_id, tool);
+    } else {
+        crate::invariants::lock(&TOOL_USES).retain(|(id, _)| id != approval_id);
+    }
+    if let Some(why) = asked_again {
+        remember_asked_again(approval_id, why.to_owned());
+    } else {
+        crate::invariants::lock(&ASKED_AGAIN).retain(|(id, _)| id != approval_id);
+    }
 }
 
 /// Who asked, when a helper raised the card (`helperAskedBy`): "the Explore helper of Wren", "a helper of this
@@ -454,10 +473,14 @@ pub fn describe_claude_tool(
     }
     if tool_name == "WebFetch" {
         let url = text(&input["url"]);
-        let host = url
-            .split_once("://")
-            .filter(|(scheme, _)| *scheme == "https" || *scheme == "http")
-            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
+        // `new URL(url).host`, as a browser reads it: never a user name before `@`, port kept when not the default.
+        let host = url::Url::parse(&url).ok().and_then(|parsed| {
+            let name = parsed.host_str()?.to_owned();
+            Some(match parsed.port() {
+                Some(port) => format!("{name}:{port}"),
+                None => name,
+            })
+        });
         return (
             Kind::Connector,
             host.filter(|h| !h.is_empty()).map(|host| format!("Open a page on {host}")).unwrap_or_else(|| "Open a web page".into()),
@@ -915,6 +938,8 @@ struct Pending {
     item_id: Option<String>,
     /// A denial's reason goes to the run as its next input (Codex, ACP), not in the reply.
     steers_reason: bool,
+    /// This card's own "don't ask again" saved a rule: its answer is recorded as that (index.ts:3896).
+    saved_as_rule: bool,
 }
 
 /// Bounded per-run Always keys (`createRunAlways` in Electron `who-decides.ts`): least-recently-used runs are evicted
@@ -971,6 +996,10 @@ impl RunAlways {
         self.runs.is_empty()
     }
 }
+
+/// Ended turns remembered so a late question from one is refused. One entry a turn for as long as the engine runs, so
+/// the oldest go first. A question from a turn older than all of these would be asked on a card, never allowed.
+const ENDED_KEPT: usize = 2_000;
 
 /// In-process approval channel: raise a card, wait for decide(), release on turn end.
 pub struct Channel {
@@ -1342,9 +1371,10 @@ impl Channel {
             if cancel() || guard.ended.contains_key(&request.mission_id) {
                 return Err("This turn already ended; the card is no longer waiting.".into());
             }
-            // Hard command guard (Electron locust-command-guard): refuse before a card.
+            // Hard command guard (Electron locust-command-guard): refuse before a card. The channel has no process table,
+            // so an id it cannot look up goes to the card; the hook, which reads the table, still guards it.
             if request.kind == Kind::Command
-                && let Some(reason) = crate::command_guard::stopped_because(
+                && let Some(reason) = crate::command_guard::stopped_because_with(
                     &request.detail,
                     &crate::command_guard::GuardContext {
                         fix_copy: crate::command_guard::in_fix_copy(&[request
@@ -1353,6 +1383,7 @@ impl Channel {
                             .unwrap_or("")]),
                         started_pids: Vec::new(),
                     },
+                    Some(&|| None),
                 )
             {
                 let answer = Answer::Decision {
@@ -1368,10 +1399,31 @@ impl Channel {
             let readable = saved.is_ok();
             // Why the rules still ask, when a person would wonder (who-decides.ts: ruled.why, e.g. COMPOUND_REFUSAL).
             let ruled_why = match &saved { Ok(Ruled::Ask(why)) => why.clone(), _ => None };
-            if let Ok(Ruled::Answered(auto)) = saved {
+            if let Ok(Ruled::Answered(auto, sentence)) = saved {
                 let mut record = record_of(&request, &auto);
                 record.by = "saved-rule".into();
+                // The record keeps the rule's own sentence (index.ts answerByDecision).
+                record.words = Some(sentence);
                 guard.recorded.push(record);
+                // A rule's no is answered as the channel's decide answers the person's: the item reads declined, and
+                // a run whose reply cannot carry the reason is shown it.
+                if let Answer::Decision { decision: Decision::Deny, reason: Some(why), .. } = &auto {
+                    if let Some(item) = &item_id {
+                        guard
+                            .declined
+                            .entry(run_id.to_owned())
+                            .or_insert_with(|| (request.mission_id.clone(), HashSet::new()))
+                            .1
+                            .insert(item.clone());
+                    }
+                    if steers_reason {
+                        guard.denied_saying.push(DeniedSaying {
+                            run_id: run_id.to_owned(),
+                            mission_id: request.mission_id.clone(),
+                            reason: why.clone(),
+                        });
+                    }
+                }
                 return Ok((auto, "person"));
             }
             let remembered = readable
@@ -1387,13 +1439,15 @@ impl Channel {
                 };
                 let mut record = record_of(&request, &answer);
                 record.by = "earlier-always".into();
+                // In the record, not the thread: the person chose this on a card already (index.ts:2555-2558).
+                record.words = request.always_covers.as_ref().map(|covers| format!("The Always given earlier in this run allows {covers}."));
                 guard.recorded.push(record);
                 return Ok((answer, "locust"));
             }
             if guard.pending.len() >= MAX_PENDING {
                 return Err(format!("Locust denied an action because {MAX_PENDING} approvals are already waiting on you. Answer some of them and ask again."));
             }
-            guard.pending.insert(id.clone(), Pending { request, tx, run_id: run_id.to_owned(), item_id, steers_reason });
+            guard.pending.insert(id.clone(), Pending { request, tx, run_id: run_id.to_owned(), item_id, steers_reason, saved_as_rule: false });
         }
         let answer = wait_answer(&rx, cancel);
         // If wait ended without decide(), drop the pending entry.
@@ -1511,6 +1565,9 @@ impl Channel {
         if enforced_note.is_some() {
             recorded.words = enforced_note;
         }
+        if pending.saved_as_rule {
+            recorded.by = "card-saving-a-rule".into();
+        }
         guard.recorded.push(recorded.clone());
         let denied = matches!(&answer, Answer::Decision { decision: Decision::Deny, .. });
         let steered = match &answer {
@@ -1574,6 +1631,11 @@ impl Channel {
     pub fn release(&self, mission_id: &str) {
         let mut guard = crate::invariants::lock(&self.inner);
         guard.ended.insert(mission_id.to_owned(), Instant::now());
+        if guard.ended.len() > ENDED_KEPT
+            && let Some(oldest) = guard.ended.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone())
+        {
+            guard.ended.remove(&oldest);
+        }
         guard.always.release(mission_id);
         guard.teammates.remove(mission_id);
         guard.declined.retain(|_, (mission, _)| mission != mission_id);
@@ -1983,9 +2045,10 @@ fn request_view(card: &Request) -> crate::approval_rules::RequestView<'_> {
     }
 }
 
-/// What the saved rules made of a request: an answer, or a card, with why when a person would wonder.
+/// What the saved rules made of a request: an answer with the rule's sentence, or a card, with why when a person would
+/// wonder.
 enum Ruled {
-    Answered(Answer),
+    Answered(Answer, String),
     Ask(Option<String>),
 }
 
@@ -1997,31 +2060,55 @@ fn decide_by_saved_rules(
     let store = crate::native::store().ok_or(crate::approval_rule_store::UNREADABLE)?;
     let rules = crate::approval_rule_store::list(&store)?;
     let action = crate::approval_rules::ruled_action_of(request_view(request));
+    // The rule names its teammate by name, as the list in Settings does (index.ts answerByDecision `ruleSentence`).
+    let sentence_of = |rule: &crate::approval_rules::ApprovalRule| {
+        let team = rule.teammate_id.as_ref().and_then(|_| crate::people::team(&store).ok());
+        let name = team.as_ref().and_then(|team| {
+            team["teammates"].as_array()?.iter().find(|t| t["teammateId"].as_str() == teammate_id.as_deref())?["name"].as_str()
+        });
+        crate::approval_rules::rule_sentence(rule, name)
+    };
     let context = crate::approval_rules::RuleContext {
-        teammate_id,
+        teammate_id: teammate_id.clone(),
         folder: request.cwd.clone(),
     };
     Ok(
         match crate::approval_rules::decide_by_rules(&action, &rules, &context) {
             crate::approval_rules::RuleVerdict::Allow { rule } => {
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                Ruled::Answered(Answer::Decision {
-                    approval_id: request.approval_id.clone(),
-                    decision: Decision::ApproveOnce,
-                    reason: None,
-                })
+                Ruled::Answered(
+                    Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::ApproveOnce, reason: None },
+                    sentence_of(&rule),
+                )
             }
             crate::approval_rules::RuleVerdict::Deny { rule } => {
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                Ruled::Answered(Answer::Decision {
-                    approval_id: request.approval_id.clone(),
-                    decision: Decision::Deny,
-                    reason: Some(crate::approval_rules::rule_sentence(&rule, None)),
-                })
+                let sentence = sentence_of(&rule);
+                // index.ts answerByDecision: the runtime is told it was a saved rule, in the host's own words.
+                let reason = format!("{} {sentence}", crate::mission_export::SAVED_RULE_DENIAL);
+                Ruled::Answered(
+                    Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::Deny, reason: Some(reason) },
+                    sentence,
+                )
             }
             crate::approval_rules::RuleVerdict::Ask { why } => Ruled::Ask(why),
         },
     )
+}
+
+/// The exact saved-rule sentence for a card (App.tsx:4117–4123). The caller
+/// supplies the owner from its mission roster. This only previews a rule:
+/// the held request and the actual authority are rechecked when saving.
+pub fn rule_title(card: &Request, teammate_id: Option<String>, name: Option<&str>, effect: crate::approval_rules::RuleEffect) -> Option<String> {
+    use crate::approval_rules::{ApprovalRule, RuleContext, rule_candidate_of, rule_sentence, ruled_action_of};
+    let candidate = rule_candidate_of(&ruled_action_of(request_view(card)), &RuleContext {
+        teammate_id, folder: card.cwd.clone(),
+    })?;
+    Some(rule_sentence(&ApprovalRule {
+        rule_id: String::new(), effect, kind: candidate.kind, pattern: candidate.pattern,
+        teammate_id: candidate.teammate_id, folder: candidate.folder, created_at: String::new(),
+        uses: None, last_used_at: None,
+    }, name))
 }
 
 /// Whether “Yes, and don't ask again” may save a rule for this card.
@@ -2051,10 +2138,11 @@ fn save_pending_rule(
     card: &Request,
     effect: crate::approval_rules::RuleEffect,
 ) -> Result<(), String> {
-    let guard = crate::invariants::lock(&channel.inner);
+    let mut guard = crate::invariants::lock(&channel.inner);
+    let approval_id = card.approval_id.clone();
     let card = &guard
         .pending
-        .get(&card.approval_id)
+        .get(&approval_id)
         .ok_or("That approval is no longer waiting.")?
         .request;
     let teammate_id = guard
@@ -2086,6 +2174,9 @@ fn save_pending_rule(
         }
     };
     crate::approval_rule_store::add(&store, draft)?;
+    if let Some(waiting) = guard.pending.get_mut(&approval_id) {
+        waiting.saved_as_rule = true;
+    }
     Ok(())
 }
 
@@ -2502,7 +2593,10 @@ mod tests {
                 .unwrap()["behavior"],
             "allow"
         );
-        assert_eq!(ch.take_recorded_for("m")[1].by, "earlier-always");
+        let kept = ch.take_recorded_for("m");
+        assert_eq!(kept[0].by, "card", "an Always is an answer on the card, not a saved rule");
+        assert_eq!(kept[1].by, "earlier-always");
+        assert_eq!(kept[1].words.as_deref(), Some("The Always given earlier in this run allows every use of Write."));
         let worker = ch.clone();
         let handle = std::thread::spawn(move || {
             worker.ask_claude("r", "m", "c", "Bash", &json!({}), "/tmp", &|| false)
@@ -2992,6 +3086,18 @@ mod one_path_tests;
 #[cfg(test)]
 #[path = "approval_record_bounds_tests.rs"]
 mod approval_record_bounds_tests;
+
+#[cfg(test)]
+#[path = "approval_guard_tests.rs"]
+mod approval_guard_tests;
+
+#[cfg(test)]
+#[path = "approval_saved_deny_tests.rs"]
+mod approval_saved_deny_tests;
+
+#[cfg(test)]
+#[path = "approval_web_fetch_host_tests.rs"]
+mod approval_web_fetch_host_tests;
 
 #[cfg(test)]
 #[path = "claude_asks_on_the_card_tests.rs"]

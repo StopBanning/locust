@@ -73,3 +73,27 @@ fn says_ages_the_way_the_sidebar_does() {
         assert!(said.iter().any(|t| t == age), "{age}: {said:?}");
     }
 }
+
+#[test]
+fn light_selection_chip_uses_electrons_surface_and_pending_shadow() {
+    const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let rule = CSS.split_once(".lc-selectionask {").unwrap().1.split('}').next().unwrap();
+    let light = TOKENS.split_once(":root[data-theme='light'] {").unwrap().1;
+    let token = |property: &str| {
+        let key = rule.split_once(property).unwrap().1.split(')').next().unwrap();
+        light.split_once(&format!("--lc-{key}: ")).unwrap().1.split(';').next().unwrap()
+    };
+    let fill = crate::look::parse_color(token("background: var(--lc-")).unwrap();
+    let shadow = token("box-shadow: var(--lc-");
+    let shadow = crate::look::parse_color(&shadow[shadow.find("rgba(").unwrap()..]).unwrap();
+    let mut s = State::default();
+    s.selection_ask = Some(SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
+    let mut rt = Runtime::new(s, |s, _| {
+        col().w_full().h_full().children(selection_ask_chip(s, &Palette::new(false)))
+    }, (800.0, 400.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("selection-ask")).unwrap();
+    assert_eq!(chip.fill, fill);
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_SHADOW && i.fill == shadow.premul(1.0)));
+}

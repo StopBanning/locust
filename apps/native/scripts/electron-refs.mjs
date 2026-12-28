@@ -15,7 +15,8 @@
 //  1. bundles apps/desktop's own renderer as it was at the referee commit (REFEREE below) with esbuild, behind a
 //     made-up `window.desktop`: the real desktopApiOver (shared/desktop-api.ts) over a fake ipcRenderer that answers each call from the scene's
 //     state below -- the Rust scene's teammates, conversations and settings, never a real profile;
-//  2. opens it in an Electron BrowserWindow with show:false (never on screen), 1215x800 at scale 1 as the Rust
+//  2. opens it in an Electron BrowserWindow with show:false (never on screen), with parity/decided.css laid over its
+//     styles, 1215x800 at scale 1 as the Rust
 //     pictures are, puts the window where the scene is (a click or two, as a person would) and captures the page into
 //     pictures/electron/NAME.png;
 //  3. renders the Rust side with the release binary's headless scene mode, which only a build with the test tooling
@@ -40,9 +41,49 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
+import { DECIDED_PATH, KEYED, REGISTER_PATH, compareFolder, decidedMark, deadRowWarnings, readRegister } from './parity-compare.mjs'
 import { GEMINI_REFEREE, GEMINI_SCENES } from './electron-gemini-referee.mjs'
 
+// CSSOM serializes generated text as a CSS string, which can still contain CSS escapes.
+export function parsePseudoContent(content) {
+  const quoted = /^("(?:[^"\\\n\r\f]|\\[^\n\r\f])*"|'(?:[^'\\\n\r\f]|\\[^\n\r\f])*')$/.exec(content)
+  if (!quoted) return undefined
+  const text = content.slice(1, -1).replace(/\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|([^\n\r\f]))/gi, (_, hex, char) => {
+    if (!hex) return char
+    const code = parseInt(hex, 16)
+    return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code)
+  })
+  return /[^\p{White_Space}\p{Cc}\p{Cf}]/u.test(text) ? text : undefined
+}
+
+export function placePseudoText({ kind, box, width, height, sides = {}, neighbor, before, gap, matrix, origin }) {
+  if (!(width > 0 && height > 0) || ![width, height].every(Number.isFinite)) return undefined
+  let x, y
+  if (kind === 'absolute') {
+    // CSS Positioned Layout: the positioned host's padding box supplies the insets.
+    x = Number.isFinite(sides.left) ? box.left + sides.left : box.right - sides.right - width
+    y = Number.isFinite(sides.top) ? box.top + sides.top : box.bottom - sides.bottom - height
+  } else if (kind === 'flex' && neighbor && Number.isFinite(gap)) {
+    // Flexbox puts ::before/::after at the corresponding end of the row.
+    x = before ? neighbor.left - gap - width : neighbor.right + gap
+    y = box.top + (box.bottom - box.top - height) / 2
+    if (x < box.left - 0.5 || x + width > box.right + 0.5) return undefined
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined
+  if (!matrix) return { x, y, width, height }
+  // CSS Transforms maps the corners about transform-origin.
+  const [a, b, c, d, e, f] = matrix
+  const [ox, oy] = origin
+  const points = [[0, 0], [0, height], [width, 0], [width, height]].map(([u, v]) => [
+    x + ox + a * (u - ox) + c * (v - oy) + e,
+    y + oy + b * (u - ox) + d * (v - oy) + f,
+  ])
+  const xs = points.map(([u]) => u), ys = points.map(([, v]) => v)
+  const left = Math.min(...xs), top = Math.min(...ys)
+  return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top }
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
 const WORKTREE = resolve(NATIVE, '..', '..')
@@ -93,6 +134,10 @@ if (geminiReply && (!option('--out') || (!args.includes('--no-sheets') && !optio
  * --referee <checkout> may stand in for the archive when that checkout is at exactly this commit.
  */
 const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
+/** The looks Colin or Big Brother decided to differ, over the referee's own styles (parity/decided.css). */
+const DECIDED = await readFile(DECIDED_PATH, 'utf8')
+// The picture in the attached-files scenes: the file scenes.rs draws from.
+const ATTACHED_PICTURE = 'data:image/png;base64,' + (await readFile(join(NATIVE, 'assets', 'bots', 'pill-eyes-pearl.png'))).toString('base64')
 async function loadReferee(REFEREE, referee) {
   if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
     throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
@@ -304,6 +349,14 @@ const TURNS = {
       ['run.completed', {}]
     ]
   },
+  // scenes.rs thread_host_failure_scene: the turn stopped on Locust's own side, after a first sentence.
+  'host-failure': {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Read the notes.',
+    phase: 'failed',
+    hostFailure: 'The connection to Codex dropped before it finished. Nothing it had done was undone.',
+    events: [['run.started', {}], reply('reply-host', 'Reading the notes now.')]
+  },
   // scenes.rs thread_end_scene: a finished Claude Code turn with 7 changed files (including new, deleted, and
   // unreported counts), a turn-owned memory, and an adapter diagnostic.
   end: {
@@ -451,6 +504,11 @@ const SCENES = {
   'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] },
   // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
   'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] },
+  // Three files waiting above the message box: words, a picture and one brought in from outside (scenes.rs
+  // attached_files_scene). A press on a tile is a decided difference; how it looks is not.
+  'attached-files': { theme: 'dark', turn: 'attachment', attach: true, go: ['open-attachment', 'attach-files'] },
+  'attached-files-light': { theme: 'light', turn: 'attachment', attach: true, go: ['open-attachment', 'attach-files'] },
+  'thread-host-failure': { theme: 'dark', turn: 'host-failure', go: ['open-host-failure'] },
   // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
   'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] },
   // A finished turn's files card in the order made, Open/Copy/Show on each counted file (scenes.rs thread_files_scene).
@@ -587,6 +645,9 @@ if (replay) {
 } else if (scene.turn === 'quiet') {
   // Match scenes.rs: both the quiet events and the renderer's elapsed label use a fixture clock.
   (${freezeDate.toString()})(1795910400000)
+} else if (scene.go?.includes('team')) {
+  // The day scenes.rs's people_scene reads its ages on, or every "3 weeks ago" here would grow with the calendar.
+  (${freezeDate.toString()})(1796083200000)
 }
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
 const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headwear * 12 + s.accessory * 4 + s.mouth) % HUES.length] }
@@ -594,7 +655,7 @@ const CREATED = '2026-11-01T09:00:00.000Z'
 const teammates = TEAM.map((t) => ({
   ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
   ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {}),
-  ...(scene.turn?.startsWith('gemini-') && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'gemini-4-neon', mode: 'ask' } } : {})
+  ...(scene.turn?.startsWith('gemini-') && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'gemini-4-neon', mode: 'ask' } } : {}),
   ...(scene.turn === 'limit-edits' && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'Gemini 3.8 Flash', mode: 'ask' } } : {})
 }))
 
@@ -646,6 +707,7 @@ if (scene.turn) {
   const turn = TURNS[scene.turn]
   const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
   missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events, turn.sourceAdapter ?? 'made-up', turn.workspaceId ?? WS))
+  if (turn.hostFailure) missions[0].hostFailureMessage = turn.hostFailure
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
@@ -670,6 +732,10 @@ Object.assign(window.__refAnswers, {
     workspaceMade: false
   }),
   'teammates:list': ok({ teammates, missionOwners: owners, missionTitles: titles, missionPins: [] }),
+  ...(scene.attach ? {
+    'workspace:attach': { ok: true, paths: ['notes.md', 'cover.png', '.locust/attachments/report.txt'], copied: ['.locust/attachments/report.txt'] },
+    'workspace:image': { ok: true, dataUrl: ${JSON.stringify(ATTACHED_PICTURE)}, path: '/tmp/locust-scene-attached/cover.png' }
+  } : {}),
   'mission-history:list': () => ok({ missions, liveMissionIds: live, currentWorkspaceId: activeFolder?.id ?? WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
   'mission-history:read': (id) => { const m = missions.find((one) => one.missionId === id); return m ? ok({ mission: m }) : { ok: false, error: { code: 'MISSION_UNAVAILABLE', message: 'made-up' } } },
   // The three teammates' agents are installed and ready, as Rust draws them (idle, working, "Message Codec…"); with
@@ -892,6 +958,8 @@ const STEPS = {
   'open-stopped': ['Check the project and run its tests.'],
   'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
   'open-attachment': ['Summarize it.'],
+  'open-host-failure': ['Read the notes.'],
+  'attach-files': ['Attach files or choose a folder', 'Attach files'],
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],
   'open-files': ['Tidy the receipt module and write down the plan.'],
@@ -964,6 +1032,8 @@ const visibleText = () => {
  *    the selected face's focus edge). Form fields are left out: their words are a placeholder or a value.
  * Every colour is #rrggbbaa in sRGB, read back through a canvas, as the Rust tree writes its colours.
  */
+const parsePseudoContent = ${parsePseudoContent.toString()}
+const placePseudoText = ${placePseudoText.toString()}
 const domElements = (KEYED, themeGround) => {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 1
@@ -1057,6 +1127,100 @@ const domElements = (KEYED, themeGround) => {
       align: ['center', '-webkit-center'].includes(css.textAlign) ? 'center' : ['right', 'end', '-webkit-right'].includes(css.textAlign) ? 'right' : 'left',
       where: where(holder) })
   }
+  const pseudoTextNotPlaced = []
+  const px = (value) => /^-?(?:\\d+\\.?\\d*|\\.\\d+)px$/.test(value) ? parseFloat(value) : NaN
+  const place = (el, css, before, otherHasBox) => {
+    const host = getComputedStyle(el)
+    const bounds = el.getBoundingClientRect()
+    // Client boxes have transformed coordinates; only the pseudo's own 2D transform is handled here.
+    for (let at = el; at; at = at.parentElement) {
+      const style = getComputedStyle(at)
+      if (style.transform !== 'none' || style.rotate !== 'none' || style.scale !== 'none'
+        || style.translate !== 'none' || Number(style.zoom) !== 1) return undefined
+    }
+    if (css.writingMode !== 'horizontal-tb' || css.direction !== 'ltr'
+      || ['Top', 'Right', 'Bottom', 'Left'].some(side => px(css['margin' + side]) !== 0
+        || px(css['border' + side + 'Width']) !== 0 || px(css['padding' + side]) !== 0)) return undefined
+    const metrics = { width: px(css.width), height: px(css.height) }
+    if (css.transform !== 'none') {
+      const matrix = new DOMMatrixReadOnly(css.transform)
+      const origin = css.transformOrigin.split(' ').map(px)
+      if (!matrix.is2D || !origin.slice(0, 2).every(Number.isFinite)) return undefined
+      metrics.matrix = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+      metrics.origin = origin
+    }
+    if (css.position === 'absolute' && host.position !== 'static' && el.getClientRects().length === 1
+      && host.display !== 'inline' && el.scrollLeft === 0 && el.scrollTop === 0) {
+      const box = { left: bounds.left + px(host.borderLeftWidth), top: bounds.top + px(host.borderTopWidth),
+        right: bounds.right - px(host.borderRightWidth), bottom: bounds.bottom - px(host.borderBottomWidth) }
+      return placePseudoText({ kind: 'absolute', box, ...metrics,
+        sides: { top: px(css.top), bottom: px(css.bottom), left: px(css.left), right: px(css.right) } })
+    }
+    if (!['flex', 'inline-flex'].includes(host.display) || host.flexDirection !== 'row'
+      || host.flexWrap !== 'nowrap' || host.direction !== 'ltr' || host.writingMode !== 'horizontal-tb'
+      || host.alignItems !== 'center' || !['auto', 'center'].includes(css.alignSelf)
+      || !['normal', 'start', 'flex-start', 'center', 'end', 'flex-end'].includes(host.justifyContent)
+      || css.position !== 'static' || css.order !== '0' || otherHasBox) return undefined
+    const gap = host.columnGap === 'normal' ? 0 : px(host.columnGap)
+    const children = [...el.childNodes].filter(node => node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE && node.data.trim())
+    if (children.some(node => node.nodeType === Node.ELEMENT_NODE && (
+      Number(getComputedStyle(node).order) !== 0 || getComputedStyle(node).display === 'contents'
+    ))) return undefined
+    const candidates = before ? children : children.reverse()
+    let neighbor
+    for (const node of candidates) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const style = getComputedStyle(node)
+        if (style.display === 'none' || ['absolute', 'fixed'].includes(style.position)) continue
+        if (style.position !== 'static' || style.transform !== 'none'
+          || px(style.marginLeft) !== 0 || px(style.marginRight) !== 0) return undefined
+        neighbor = node.getBoundingClientRect()
+      } else {
+        // A single text run supplies the adjacent anonymous flex item's edge.
+        if (/\\s/.test(node.data[0]) || /\\s/.test(node.data.at(-1)) || host.textIndent !== '0px'
+          || !['start', 'left'].includes(host.textAlign) || host.whiteSpace !== 'normal') return undefined
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const rects = range.getClientRects()
+        if (rects.length !== 1) return undefined
+        neighbor = rects[0]
+      }
+      break
+    }
+    const box = {
+      left: bounds.left + px(host.borderLeftWidth) + px(host.paddingLeft),
+      right: bounds.right - px(host.borderRightWidth) - px(host.paddingRight),
+      top: bounds.top + px(host.borderTopWidth) + px(host.paddingTop),
+      bottom: bounds.bottom - px(host.borderBottomWidth) - px(host.paddingBottom),
+    }
+    return placePseudoText({ kind: 'flex', box, ...metrics, neighbor, gap, before })
+  }
+  for (const el of [document.body, ...document.body.querySelectorAll('*')]) {
+    if (el.closest('script,style,svg,template') || !visibleIn(el, [...el.getClientRects()])) continue
+    const pseudos = ['::before', '::after'].map(pseudo => [pseudo, getComputedStyle(el, pseudo)])
+    for (const [pseudo, css] of pseudos) {
+      const parsed = parsePseudoContent(css.content)
+      if (!parsed || css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) === 0
+        || rgba(css.color)[3] === 0) continue
+      const text = transform(parsed, css.textTransform).replace(/\\s+/g, ' ').trim()
+      if (!text) continue
+      const other = pseudos[pseudo === '::before' ? 1 : 0][1]
+      const otherHasBox = !['none', 'normal'].includes(other.content)
+        && other.display !== 'none' && !['absolute', 'fixed'].includes(other.position)
+      const rect = place(el, css, pseudo === '::before', otherHasBox)
+      const at = where(el)
+      if (!rect) {
+        pseudoTextNotPlaced.push({ text, pseudo, where: at })
+        continue
+      }
+      const visible = visibleIn(el, [DOMRect.fromRect(rect)])
+      if (!visible) continue
+      items.push({ kind: 'text', text, rect: box(visible), color: hex(rgba(css.color)), ...groundOf(el),
+        font: parseFloat(css.fontSize), align: css.textAlign === 'center' ? 'center'
+          : ['right', 'end'].includes(css.textAlign) ? 'right' : 'left',
+        where: at ? at + ' > ' + pseudo : pseudo })
+    }
+  }
   for (const [key, { selector }] of Object.entries(KEYED)) {
     const el = [...document.querySelectorAll(selector)].find((one) => visibleIn(one, [one.getBoundingClientRect()]))
     if (!el) continue
@@ -1087,7 +1251,7 @@ const domElements = (KEYED, themeGround) => {
     const ring = ringOf(css)
     items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ...groundOf(el), ...(ring ? { ring } : {}), where: where(el) })
   }
-  return { viewport: [innerWidth, innerHeight], elements: items }
+  return { viewport: [innerWidth, innerHeight], elements: items, pseudoTextNotPlaced }
 }
 
 /* Rust | Electron | difference, side by side; the difference is red where a channel differs by more than 8. */
@@ -1152,6 +1316,7 @@ async function main() {
     const win = new BrowserWindow({ show: false, width: W, height: scene.command ? 800 : H, useContentSize: true, paintWhenInitiallyHidden: true, backgroundColor: scene.theme === 'light' ? '#f3f2ee' : '#090a0c', webPreferences: { backgroundThrottling: false, ...(${geminiReply} && process.platform === 'linux' ? { offscreen: true } : {}) } })
     win.webContents.on('console-message', (e) => { if (e.level === 'error') process.stderr.write('[' + name + '] ' + String(e.message).slice(0, process.env.REF_LONG ? 4000 : 300) + '\\n') })
     await win.loadFile(${JSON.stringify(join(work, 'page', 'index.html'))}, { query: { scene: name } })
+    await win.webContents.insertCSS(${JSON.stringify(DECIDED)})
     await sleep(2500)
     const steps = []
     if (REPLAY_ID) {
@@ -1253,8 +1418,8 @@ async function main() {
     }
     if (ELEMENTS_DIR && !scene.crop) {
       const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
-      const dump = await win.webContents.executeJavaScript('(' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ')')
-      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, ...dump }, null, 1))
+      const dump = await win.webContents.executeJavaScript('(() => { const parsePseudoContent = ' + parsePseudoContent.toString() + '; const placePseudoText = ' + placePseudoText.toString() + '; return (' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ') })()')
+      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, decided: ${JSON.stringify(decidedMark(DECIDED))}, ...dump }, null, 1))
     }
     if (scene.command) {
       const command = JSON.stringify('!' + scene.command)
@@ -1323,3 +1488,4 @@ if (code === 0 && sheets && !geminiReply) {
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })
 else console.log(`kept ${work}`)
 process.exit(code ?? 1)
+}

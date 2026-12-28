@@ -44,6 +44,7 @@ fn release() -> PublicRoom {
             at: "2026-09-23T04:31:00.000Z".into(),
             missions: [("tm_wren".to_owned(), "mission_wren".to_owned()), ("tm_booty".to_owned(), "mission_booty".to_owned())].into(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: Default::default(),
             to: Vec::new(),
         }],
@@ -210,6 +211,38 @@ fn release_sidebar(wren_state: &str) -> Runtime<State> {
     rt
 }
 
+/// The open room is a `.lc-conv.is-active` row: it shows on a light Mac's glass as a conversation does, and the pointer
+/// on it changes nothing (shell.css:19933-19941, the open rule after the hover's).
+#[test]
+fn the_open_room_shows_on_a_light_macs_glass_and_keeps_its_ground_under_the_pointer() {
+    let mut s = State::default();
+    s.demo = true;
+    s.mac_glass = true;
+    s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_booty", "Booty")];
+    s.recent = vec![listed("mission_wren", POST_TITLE, "Wren", "2026-09-23T04:32:00.000Z", "completed")];
+    s.rooms.rooms = vec![release(), empty_room("room_fresh", "Fresh", "2026-09-22T00:00:00.000Z")];
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
+    s.rooms.active = crate::room_screen::RoomView::Room("room_release".into());
+    let mut rt = Runtime::new(s, |s, _| sidebar(s, &Palette::new(false)), (crate::window_glass::SIDEBAR_WIDTH, 1400.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let fill = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    assert_eq!(fill(&rt, "sidebar-room-room_release").fill, color("#1c1e1d").alpha(0.07));
+    assert_eq!(fill(&rt, "sidebar-room-room_fresh").fill.a, 0.0);
+    // What is painted on the row's own rectangle, before the pointer and under it.
+    let painted = |rt: &Runtime<State>, key: &str| {
+        let at = rect(rt, key);
+        rt.instances.iter().filter(|i| i.rect.iter().zip(at).all(|(a, b)| (a - b).abs() <= 1.0)).map(|i| (i.fill, i.border)).collect::<Vec<_>>()
+    };
+    for (key, changes) in [("sidebar-room-room_release", false), ("sidebar-room-room_fresh", true)] {
+        let before = painted(&rt, key);
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(painted(&rt, key) != before, changes, "{key} under the pointer: {before:?} then {:?}", painted(&rt, key));
+    }
+}
+
 #[test]
 fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     let mut rt = release_sidebar("completed");
@@ -233,8 +266,13 @@ fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
     assert_eq!(row[0] - rect(&rt, "sidebar")[0], 14.0);
     assert_eq!(rect(&rt, "sidebar-room-mark-room_release")[2], 20.0);
-    let help = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).and_then(|e| e.help);
-    assert_eq!(help.as_deref(), Some("Release: a room with Wren and Booty"));
+    // Sidebar.tsx:1406: the pointer title is Open {name}; the previous member
+    // words stay as the spoken description.
+    let room_row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).unwrap();
+    assert_eq!(room_row.help.as_deref(), Some("Open Release"));
+    let tree = rt.accessibility_tree();
+    let spoken = tree.nodes.iter().find_map(|(_, n)| (n.author_id() == Some("sidebar-room-room_release")).then_some(n)).unwrap();
+    assert_eq!(spoken.description(), Some("Release: a room with Wren and Booty"));
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("sidebar-room-working-room_release")), "nothing in it works");
     let (x, y) = rt.find("sidebar-room-room_release").unwrap();
     rt.pointer_down(x, y);
@@ -286,4 +324,109 @@ fn a_room_holding_the_open_conversation_is_drawn_however_far_down_the_list_it_is
     rt.frame(0.0);
     assert!(drawn(&rt).iter().any(|k| k == "sidebar-room-room_release"), "the open answer's room is drawn past the first page");
     assert!(drawn(&rt).iter().any(|k| k == &format!("recent-m_{}", LIST_PAGE + 4)), "and every row above it");
+}
+
+
+// Sidebar.tsx:755: even an empty project has the same title on its menu.
+#[test]
+fn job207_project_menu_hover_says_rename_or_remove() {
+    let mut rt = release_sidebar("completed");
+    rt.update(|s, _| {
+        s.org.groups.push(locust_core::groups::Group::new("g_test".into(), "Work".into(), "2026-09-23T04:00:00.000Z".into(), String::new(), None));
+    });
+    rt.frame(0.016);
+    let menu = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-menu-g_test")).unwrap();
+    assert_eq!(menu.help.as_deref(), Some("Rename or remove this project"));
+}
+
+// Sidebar.tsx:817–832: the same room can be reached via its sidebar button.
+#[test]
+fn job227_sidebar_room_row_activates_by_tab_and_space() {
+    let mut rt=Box::new(release_sidebar("completed"));rt.set_tab_visits_controls(true);
+    for _ in 0..200{
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some("sidebar-room-room_release")){break;}
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some("sidebar-room-room_release")));
+    rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id=="room_release"));
+    let tree=rt.accessibility_tree();
+    let current=|key:&str|tree.nodes.iter().find(|(_,n)|n.author_id()==Some(key)).unwrap().1.aria_current();
+    assert_eq!(current("sidebar-room-room_release"),Some(rune::accesskit::AriaCurrent::Page));
+    assert_eq!(current("sidebar-room-room_fresh"),None);
+    for _ in 0..200{
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some("sidebar-room-room_fresh")){break;}
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some("sidebar-room-room_fresh")));
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id=="room_fresh"));
+}
+
+#[test]
+fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
+    let mut rt = Box::new(release_sidebar("completed"));
+    rt.update(|s, _| s.org.groups.push(locust_core::groups::Group::new(
+        "g_test".into(), "Work".into(), "2026-09-23T04:00:00.000Z".into(), String::new(), None)));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    let menu = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("group-menu-g_test")).unwrap();
+    let hidden = menu(&rt);
+    assert_eq!(hidden.label.as_deref(), Some("Actions for Work"));
+    assert_eq!([hidden.rect[2], hidden.rect[3]], [24.0, 24.0]);
+    assert!(hidden.opacity < 0.01);
+    let head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-head-g_test")).unwrap();
+    let name=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("group-name-g_test")).unwrap();
+    assert!((name.rect[1]+name.rect[3]/2.0-hidden.rect[1]-hidden.rect[3]/2.0).abs()<0.6,
+        "the project name is centred beside its menu");
+    rt.pointer_move(head.rect[0] + 2.0, head.rect[1] + head.rect[3] / 2.0);
+    rt.frame(0.5);
+    assert!(menu(&rt).opacity > 0.99);
+    rt.pointer_move(-20.0, -20.0);
+    rt.frame(0.5);
+    rt.set_tab_visits_controls(true);
+    for _ in 0..200 {
+        if menu(&rt).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    rt.frame(0.5);
+    assert!(menu(&rt).focused && menu(&rt).focus_visible);
+    assert!(menu(&rt).opacity > 0.99);
+    rt.key(rune::Key::Text(" ".into()).into());
+    rt.frame(0.016);
+    assert!(rt.find("group-menu-panel-g_test").is_some());
+}
+
+// Sidebar.tsx:821–831 and shell.css:19913–19942: a quiet room title
+// reads like the ordinary conversation beside it, until hover or selection.
+#[test]
+fn job232_room_title_uses_quiet_ink_then_name_ink() {
+    let mut rt=Box::new(release_sidebar("completed"));
+    let l=crate::look::controls::Look::new(true);
+    // ElementInfo.text_color is the ungrouped base; paint/content.rs mixes
+    // the inherited hover-group tint into the actual glyphs afterwards.
+    let ink=|rt:&Runtime<State>,expected:rune::Color|{
+        let [x,y,w,h]=rect(rt,"sidebar-room-title-room_release");
+        let painted=rt.instances.iter().find(|i| {
+            let [gx,gy,gw,gh]=i.rect;
+            i.params[1]==rune::render::KIND_GLYPH
+                && (x..x+w).contains(&(gx+gw/2.0))
+                && (y..y+h).contains(&(gy+gh/2.0))
+        }).expect("the room title paints glyphs").fill;
+        let expected=expected.premul(1.0);
+        assert!(painted.iter().zip(expected).all(|(a,b)|(a-b).abs()<4e-3),"painted {painted:?}, expected {expected:?}");
+    };
+    ink(&rt,l.c("text-secondary"));
+    let (x,y)=rt.find("sidebar-room-room_release").unwrap();
+    rt.pointer_move(x,y);for _ in 0..12{rt.frame(0.05);}
+    ink(&rt,l.c("text-name"));
+    rt.pointer_move(-20.,-20.);for _ in 0..12{rt.frame(0.05);}
+    ink(&rt,l.c("text-secondary"));
+    let (x,y)=rt.find("sidebar-room-room_release").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    assert!(matches!(rt.state.rooms.active,crate::room_screen::RoomView::Room(ref id) if id=="room_release"));
+    rt.pointer_move(-20.,-20.);for _ in 0..12{rt.frame(0.05);}
+    ink(&rt,l.c("text-name"));
 }

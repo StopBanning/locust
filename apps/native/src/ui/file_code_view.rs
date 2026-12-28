@@ -12,19 +12,12 @@ use super::*;
 /// The gutter's room past its widest number, and the gap before the code (`--lc-space-4`).
 const GUTTER_PAD: f32 = 4.0;
 
-/// The colour Electron's viewer gives a token kind (shell.css:1545–1561), as the diff paints it (diff_view.rs).
+/// The colour a token kind has in the viewer and in a diff (`look::code_ink`), or `ink` for one drawn as plain code.
 pub(super) fn token_ink(l: &crate::look::controls::Look, paint: &rune_kit::syntax::Paint, ink: Color) -> Color {
-    use rune_kit::syntax::{Paint, Syntax};
+    use rune_kit::syntax::Paint;
     match paint {
         Paint::Color(c) => *c,
-        Paint::Kind(Syntax::Comment | Syntax::Punctuation) => l.c("text-muted"),
-        Paint::Kind(Syntax::String | Syntax::Inserted) => l.c("green-text"),
-        Paint::Kind(Syntax::Number) => l.c("amber-text"),
-        Paint::Kind(Syntax::Keyword | Syntax::Type) => l.c("violet-text"),
-        Paint::Kind(Syntax::Function) => l.c("blue-text"),
-        Paint::Kind(Syntax::Parameter) => l.c("text-primary"),
-        Paint::Kind(Syntax::Deleted) => l.c("red-text"),
-        _ => ink,
+        Paint::Kind(kind) => crate::look::code_ink::code_ink(l.dark, *kind).unwrap_or(ink),
     }
 }
 

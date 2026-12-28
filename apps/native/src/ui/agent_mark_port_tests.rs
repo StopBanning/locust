@@ -244,3 +244,28 @@ fn the_reading_wraps_before_it_fills_the_card() {
         }
     }
 }
+
+// AgentMark.tsx:84–90; shell.css:6882–6887,6901–6907.
+// Actual composer hover-card cells share a 1fr auto grid: no horizontal
+// gap, and a 4px row gap to the full-width bar.
+#[test]
+fn job235_usage_window_label_and_figure_meet_at_their_grid_edge() {
+    let mut rt=Box::new(chip_window(READING));
+    for _ in 0..16 {rt.frame(0.016);}
+    let all=rt.elements();
+    let near=|a:f32,b:f32|assert!((a-b).abs()<0.25,"{a} vs {b}");
+    for i in 0..2 {
+        let name=by_key(&all,&format!("usage-meter-{i}-name"));
+        let figure=by_key(&all,&format!("usage-meter-{i}-figure"));
+        let bar=by_key(&all,&format!("usage-meter-{i}-track"));
+        assert!(name.visible[2]>0.0 && figure.visible[2]>0.0 && bar.visible[2]>0.0);
+        near(name.rect[0]+name.rect[2],figure.rect[0]);
+        near(name.rect[0],bar.rect[0]);
+        near(figure.rect[0]+figure.rect[2],bar.rect[0]+bar.rect[2]);
+        let line_bottom=(name.rect[1]+name.rect[3]).max(figure.rect[1]+figure.rect[3]);
+        near(bar.rect[1]-line_bottom,4.0);
+        near(bar.rect[3],4.0);
+        assert!(name.text.as_ref().is_some_and(|t|!t.is_empty()));
+        assert!(figure.text.as_ref().is_some_and(|t|t.contains('%')));
+    }
+}

@@ -91,6 +91,63 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn allowed(&self, i: usize) -> bool {
         !self.nodes.get(i).is_some_and(|n| n.inert) && (self.active_modal().is_none() || self.modal_members.get(i).copied().unwrap_or(false))
     }
+    /// Wheel differs from press only on an opted-in menu's scrim. Do not turn a
+    /// menu's own padding into a wheel target for the pane behind it.
+    pub(super) fn scroll_allowed(&self, i: usize, x: f32, y: f32) -> bool {
+        if self.allowed(i) { return true; }
+        if self.nodes[i].inert { return false; }
+        let Some(m) = self.active_modal() else { return false };
+        let Some(scrim) = self.nodes[m].handlers.modal.as_ref().and_then(|m| m.scroll_anchor_scrim.as_deref()) else { return false };
+        // Never bypass a second (ordinary) modal farther down.
+        if (i + 1..m).any(|j| self.nodes[j].handlers.modal.is_some() && !self.subtree_exiting(j) && !self.subtree_unmounted(j)) {
+            return false;
+        }
+        let mut over_scrim = false;
+        for (j, n) in self.nodes.iter().enumerate().skip(m + 1) {
+            if n.parent != Some(m) || self.subtree_exiting(j) || self.subtree_unmounted(j) || !self.node_contains(j, x, y) { continue; }
+            if n.key.as_deref() != Some(scrim) { return false; }
+            over_scrim = true;
+        }
+        over_scrim
+    }
+
+    fn menu_scroll_position(&self, id: NodeId) -> Option<[f64; 2]> {
+        let st = self.scrolls.get(&id)?;
+        Some([st.x.offset, st.offset + f64::from(st.slack.height())])
+    }
+
+    /// The handler's actual source before it changes the view, not the menu's coordinates.
+    pub(super) fn menu_scroll_source(&self, i: usize) -> (NodeId, Vec<(NodeId, [f64; 2])>) {
+        let ancestors = std::iter::successors(self.nodes[i].parent, |&j| self.nodes[j].parent)
+            .filter_map(|j| { let id = self.nodes[j].id; Some((id, self.menu_scroll_position(id)?)) }).collect();
+        (self.nodes[i].id, ancestors)
+    }
+
+    pub(super) fn sync_menu_scroll_watch(&mut self, tx: &Tx) {
+        let modal = self.active_modal().filter(|&i| self.nodes[i].handlers.modal.as_ref().is_some_and(|m| m.scroll_anchor_scrim.is_some()))
+            .map(|i| self.nodes[i].id);
+        if self.menu_scroll_watch.as_ref().map(|w| w.0) == modal { return; }
+        self.menu_scroll_watch = modal.map(|id| {
+            let receipt = tx.menu_scroll_source.as_ref()
+                .filter(|(source, _)| self.node_index.get(source).is_some_and(|&i| !self.subtree_exiting(i) && !self.subtree_unmounted(i)));
+            (id, self.commits, receipt.map(|r| r.0), receipt.map_or_else(Vec::new, |r| r.1.clone()))
+        });
+    }
+
+    /// After explicit jumps, wheel, glide and bottom-follow have stepped; no new clock.
+    pub(super) fn dismiss_scrolled_menu(&mut self) -> bool {
+        let Some((modal, generation, anchor, ancestors)) = self.menu_scroll_watch.as_ref() else { return false };
+        let disconnected = anchor.is_some_and(|id| self.node_index.get(&id).is_none_or(|&i| self.subtree_exiting(i) || self.subtree_unmounted(i)));
+        let moved = !disconnected && self.active_modal().is_some_and(|i| self.nodes[i].id == *modal)
+            && ancestors.iter().any(|(id, old)| self.menu_scroll_position(*id).is_some_and(|at| at != *old));
+        if moved { self.queue.push(Action::DismissOnScroll(*modal, *generation)); }
+        if moved || disconnected {
+            // Keep this menu's identity, but consume its receipt exactly once.
+            self.menu_scroll_watch.as_mut().unwrap().3.clear();
+        }
+        moved
+    }
+
     pub(super) fn can_focus(&self, i: usize) -> bool {
         let n = &self.nodes[i];
         (n.focus.enabled || n.input.as_ref().is_some_and(|s| s.access.is_some())) && self.reachable(i)
@@ -246,12 +303,14 @@ impl<S: 'static> Runtime<S> {
             .unwrap_or(crate::el::Outline { width: 3.0, offset: 0.0, color: self.system_accent.focus(self.env.system_dark) })
     }
     pub(super) fn set_focus(&mut self, path: Option<String>, keyboard: bool) -> bool {
+        if self.focused != path || self.keyboard_focus != keyboard { crate::runtime::cx::non_text_edit(); }
         self.input_click.on_focus_change(path.as_deref());
         if self.focused != path { self.ime_area = None; self.ime_reset = true; self.blur_links(); self.hover_focus = false; }
         // Tabbing away or into a field takes the selection's keyboard; a hovered row doesn't.
         if self.focused != path
             && let Some(p) = path.as_deref()
             && self.text_selection().is_some_and(|(held, _)| held != p)
+            && !self.node(p).is_some_and(|n| n.focus.selection_action)
             && (keyboard || self.node(p).is_some_and(|n| n.input.is_some()) || self.virtual_inputs.contains_key(p))
         {
             self.clear_text_selection();
@@ -290,7 +349,7 @@ impl<S: 'static> Runtime<S> {
         }
         changed
     }
-    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>) -> bool {
+    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&crate::el::FocusRequest>) -> bool {
         for old in &self.nodes {
             if let Some(input) = &old.input
                 && input.edit.focused
@@ -305,6 +364,8 @@ impl<S: 'static> Runtime<S> {
             path == root || (path.len() > root.len() && path.starts_with(root) && path.as_bytes()[root.len()] == b'/')
         };
         let shown = |idx: usize| {
+            #[cfg(test)]
+            REQUESTED_FOCUS_VISIBILITY_CHECKS.with(|count| count.set(count.get() + 1));
             let n = &nodes[idx];
             !n.inert && n.vis.opacity > 0.0 && n.local.w > 0.0 && n.local.h > 0.0
                 && std::iter::successors(n.parent, |&p| nodes[p].parent).all(|p| nodes[p].vis.opacity > 0.0)
@@ -348,16 +409,50 @@ impl<S: 'static> Runtime<S> {
         // A newly requested text field wins; a focused control otherwise retains focus. Nothing
         // inside an `El::inert` subtree takes or keeps it.
         let requested = (0..nodes.len())
-            .filter(|&j| shown(j) && nodes[j].input.as_ref().is_some_and(|i| i.edit.focused))
+            // Most nodes in a transcript have no input at all. Check the
+            // candidate before its ancestor visibility walk.
+            .filter(|&j| nodes[j].input.as_ref().is_some_and(|i| i.edit.focused) && shown(j))
             .map(|j| (nodes[j].path.as_str(), &nodes[j].input.as_ref().unwrap().edit));
         // Hash iteration must not decide between simultaneous offscreen requests. Select
         // only the winning path rather than allocating and sorting every focused field.
         let newly_requested = |p: &str, edit: &crate::edit::TextEdit| {
             self.focused.as_deref() != Some(p) && !was_focused(edit, p)
         };
-        let next = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
+        let new_input = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
             .or_else(|| virtual_req().filter(|&(p, edit)| newly_requested(p, edit)).min_by_key(|&(p, _)| p))
-            .map(|(p, _)| p.to_owned())
+            .map(|(p, _)| p.to_owned());
+        let modal = (0..nodes.len()).rev().find(|&j| nodes[j].handlers.get().is_some_and(|h| h.modal.is_some())
+            && shown(j));
+        let reachable = |j: usize| shown(j) && modal.is_none_or(|m| j >= m)
+            && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.access.is_some()));
+        let direct = explicit.and_then(|request| (0..nodes.len())
+            .find(|&j| (match request {
+                crate::el::FocusRequest::Path(path) => &nodes[j].path == path,
+                crate::el::FocusRequest::Key(key, scope) => nodes[j].key.as_deref() == Some(key.as_str())
+                    && scope.as_ref().is_none_or(|scope| {
+                        std::iter::successors(nodes[j].parent, |&p| nodes[p].parent)
+                            .any(|p| nodes[p].key.as_ref() == Some(scope))
+                    }),
+            }) && reachable(j))
+            .map(|j| nodes[j].path.clone()));
+        let held = new_input.as_deref().or(self.focused.as_deref());
+        let mount = (0..nodes.len()).find_map(|j| {
+            let node = &nodes[j];
+            let token = node.focus.request_token.as_ref()?;
+            if !reachable(j) || self.focus_mounts.get(&node.path) == Some(token) { return None; }
+            if let Some(key) = node.focus.request_from_empty.as_deref() {
+                let active = held.and_then(|p| nodes.iter().find(|n| n.path == p));
+                let idle = active.map_or_else(
+                    || held.is_none_or(|p| !self.virtual_inputs.contains_key(p)),
+                    |n| n.key.as_deref() == Some(key) && n.input.as_ref().is_some_and(|i| i.edit.text.trim().is_empty()),
+                );
+                if !idle { return None; }
+            }
+            Some(node.path.clone())
+        });
+        self.focus_mounts = nodes.iter().filter_map(|n| n.focus.request_token.as_ref()
+            .map(|token| (n.path.clone(), token.clone()))).collect();
+        let next = direct.or(mount).or(new_input)
             .or(restore)
             .or_else(|| self.focused.clone().filter(|p| (0..nodes.len()).any(|j| &nodes[j].path == p && shown(j)
                 && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.edit.focused)))
@@ -397,6 +492,60 @@ impl<S: 'static> Runtime<S> {
         order.sort_by_key(|&i| { let n = self.nodes[i].focus.order; (if n > 0 { n } else { i32::MAX }, i) });
         order
     }
+    /// The exact current Tab ring and standard activation routes, joined to
+    /// the public AX tree. Explicit diagnostic; no view update, key dispatch,
+    /// activation, file access, or work in ordinary frames. Custom key
+    /// handlers are identified but never called by this inspection.
+    pub fn keyboard_audit(&self) -> Vec<serde_json::Value> {
+        use accesskit::Action;
+        use serde_json::json;
+        let ax = self.accessibility_tree();
+        let names = crate::a11y::dump::names(&ax);
+        let nodes: HashMap<_, _> = ax.nodes.iter().map(|(id, n)| (id.0, n)).collect();
+        let mut tab = self.tab_order();
+        if !self.full_keyboard_access && !self.tab_visits_controls {
+            tab.retain(|&i| self.nodes[i].input.is_some() || self.nodes[i].focus.key.is_some()
+                || self.group(i).is_some_and(|g| LIST_ROLES.contains(&self.nodes[g].role)));
+        }
+        let order: HashMap<_, _> = tab.iter().enumerate().map(|(at, &i)| (i, at)).collect();
+        let default = (0..self.nodes.len()).rev()
+            .find(|&i| self.nodes[i].focus.default && self.nodes[i].handlers.on_press.is_some() && self.reachable(i));
+        self.nodes.iter().enumerate().filter_map(|(i,n)| {
+            if self.subtree_exiting(i) || self.subtree_unmounted(i) { return None; }
+            let primary = n.handlers.on_press.is_some();
+            let double = n.handlers.on_double_press.is_some();
+            let candidate = n.focus.enabled || n.input.is_some() || primary || double || n.a11y.disabled;
+            if !candidate { return None; }
+            let id = super::a11y_tree::element_id(n.id).0;
+            let ax_node = nodes.get(&id).copied();
+            let focus = self.can_focus(i);
+            let group = self.group(i);
+            Some(json!({
+                "path": n.path,
+                "key": n.key,
+                "role": n.role,
+                "allowed": self.allowed(i),
+                "reachable": self.reachable(i),
+                "focusable": focus,
+                "tab": order.get(&i),
+                "group": group.map(|g| &self.nodes[g].path),
+                "focused": self.focused.as_deref()==Some(n.path.as_str()),
+                "ring_visible": self.focus_ring_visible(i),
+                "custom_key": n.focus.key.is_some(),
+                "input": n.input.is_some(),
+                "primary": primary,
+                "double": double,
+                "enter": focus && n.input.is_none() && primary && (self.takes_return(i) || default==Some(i)),
+                "space": focus && n.input.is_none() && primary,
+                "ax_role": ax_node.map(|a| crate::a11y::roles::name(a.role())),
+                "ax_name": names.get(&id),
+                "ax_click": ax_node.is_some_and(|a| a.supports_action(Action::Click)),
+                "ax_focus": ax_node.is_some_and(|a| a.supports_action(Action::Focus)),
+                "ax_disabled": ax_node.is_some_and(|a| a.is_disabled()),
+                "modal": self.active_modal().map(|m| &self.nodes[m].path),
+            }))
+        }).collect()
+    }
     /// Type-select: the typed prefix picks the first item whose label starts with it. A
     /// repeated letter cycles the items starting with it. The prefix resets after a pause.
     fn type_select(&mut self, items: &[usize], pos: usize, typed: &str) -> Option<usize> {
@@ -426,6 +575,18 @@ impl<S: 'static> Runtime<S> {
             return true;
         }
         if ev.key == Key::Tab {
+            // A button offered by the current selected words takes the next
+            // forward Tab. Ordinary focus, other text, and modal boundaries
+            // retain their own navigation.
+            if !ev.mods.shift
+                && self.text_selection().is_some()
+                && !self.focused_index().is_some_and(|i| self.nodes[i].focus.selection_action)
+                && let Some(i) = (0..self.nodes.len()).find(|&i| self.nodes[i].focus.selection_action && self.can_focus(i))
+            {
+                let path = self.nodes[i].path.clone();
+                self.set_focus(Some(path), true);
+                return true;
+            }
             if self.link_tab(ev.mods.shift) { return true; }
             let mut order = self.tab_order();
             if !self.full_keyboard_access && !self.tab_visits_controls {
@@ -594,9 +755,103 @@ impl<S: 'static> Runtime<S> {
 }
 
 #[cfg(test)]
+thread_local! {
+    static REQUESTED_FOCUS_VISIBILITY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{col, el, row, Mods};
+
+    // A mounted transcript with hundreds of inert-to-focus drawing nodes.
+    // Count calls to the actual ancestor visibility predicate, not merely
+    // time or a source spelling; restoring any old scan order is expensive.
+    #[test]
+    fn long_thread_focus_checks_only_actual_candidates_and_restores_the_field() {
+        use crate::{TextEdit, TextStyle, text_input};
+        struct Form { edit: TextEdit, modal_edit: TextEdit, modal: bool }
+        fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            let turns = (0..400).map(|i| {
+                col().key(format!("turn-{i}")).w_full()
+                    .child(row().w_full().child(el().size(20., 6.)))
+            });
+            let history = col().key("history").size(500., 500.).scroll(crate::ScrollSpec { stick_bottom: false })
+                .child(col().w_full().children(turns));
+            col().size(600., 650.)
+                .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("compose").size(200., 30.)
+                    .on_edit(|s: &mut Form| &mut s.edit))
+                .child(button("open").on_press(|s: &mut Form| { s.modal = true; s.modal_edit.focused = true; }))
+                .child(history)
+                .child(button("tail"))
+                .children(s.modal.then(|| col().key("dialog").absolute(220., 0.).size(180., 100.)
+                    .focus_return("compose").modal(true, |s: &mut Form| { s.modal = false; s.modal_edit.focused = false; })
+                    .child(text_input(&s.modal_edit, TextStyle::new(14.,400.)).key("modal-input").size(150.,30.)
+                        .on_edit(|s: &mut Form| &mut s.modal_edit))))
+        }
+        let mut rt = Runtime::new(Form { edit: TextEdit::new(""), modal_edit: TextEdit::new(""), modal: false },
+            view, (600.,650.), Env::new(true,1.));
+        rt.frame(0.);
+        let count = || REQUESTED_FOCUS_VISIBILITY_CHECKS.with(|n| n.replace(0));
+        let bounded = |what: &str| { let n = count(); assert!(n < 64, "{what}: {n} ancestor visibility checks"); };
+        let (x,y) = rt.find("compose").unwrap();
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.);
+        assert_eq!(focused(&rt), "compose");
+        count();
+        rt.key(KeyEvent::from(Key::Text("x".into()))); rt.frame(0.);
+        assert_eq!(rt.state.edit.text, "x");
+        assert_eq!(focused(&rt), "compose");
+        bounded("typing");
+
+        rt.update(|_, tx| tx.focus_key("tail")); rt.frame(0.);
+        assert_eq!(focused(&rt), "tail");
+        bounded("explicit focus at the end of a long tree");
+        rt.update(|_, tx| tx.focus_key("compose")); rt.frame(0.);
+        assert_eq!(focused(&rt), "compose");
+        bounded("explicit focus back to the input");
+
+        let (x,y) = rt.find("open").unwrap();
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.);
+        assert_eq!(focused(&rt), "modal-input");
+        bounded("the newly requested modal input");
+        // An explicit request outside the modal must not become reachable.
+        rt.update(|_, tx| tx.focus_key("tail")); rt.frame(0.);
+        assert_eq!(focused(&rt), "modal-input");
+        bounded("modal rejects outside focus");
+        rt.key(KeyEvent::from(Key::Text("y".into()))); rt.frame(0.);
+        assert_eq!(rt.state.modal_edit.text, "y");
+        assert_eq!(rt.state.edit.text, "x");
+        bounded("typing inside modal");
+
+        rt.key(KeyEvent::from(Key::Escape)); rt.frame(0.);
+        assert!(!rt.state.modal);
+        assert_eq!(focused(&rt), "compose");
+        bounded("restoring the original field");
+        rt.key(KeyEvent::from(Key::Text("z".into()))); rt.frame(0.);
+        assert_eq!(rt.state.edit.text, "xz");
+        bounded("typing after return");
+    }
+
+    #[test]
+    fn an_ordinary_modal_still_blocks_both_axes_of_the_background() {
+        fn view(open: &bool, _: &mut Cx<bool>) -> El {
+            col().w_full().h_full()
+                .child(col().key("covered-scroll").size(240., 200.).scroll_xy()
+                    .child(el().key("covered-content").size(900., 900.)))
+                .children(open.then(|| col().key("dialog").absolute(100., 0.).size(100., 100.)
+                    .modal(true, |open: &mut bool| *open = false)))
+        }
+        let mut rt = Runtime::new(false, view, (300., 300.), Env::default());
+        rt.frame(0.);
+        rt.update(|open, _| *open = true);
+        rt.frame(0.016);
+        rt.wheel(50., 50., -35.);
+        rt.wheel_xy(50., 50., -40., 0.);
+        rt.frame(0.016);
+        let content = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("covered-content")).unwrap();
+        assert_eq!(content.scrolled, [0., 0.]);
+        assert!(rt.find("dialog").is_some());
+    }
 
     #[derive(Default)]
     struct State { open: bool, nested: bool, picks: usize, selected: usize, secondary_picks: usize }
@@ -633,6 +888,98 @@ mod tests {
     fn focused<S: 'static>(rt: &Runtime<S>) -> String {
         rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).unwrap()
     }
+    #[test]
+    fn keyed_focus_is_scoped_and_one_shot_and_cannot_leave_a_modal() {
+        use crate::{TextEdit, TextStyle, text_input};
+        struct Form { edit: TextEdit, modal: bool }
+        fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            col().size(300., 300.)
+                .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("edit").size(200., 30.)
+                    .on_edit(|s: &mut Form| &mut s.edit))
+                .child(col().key("first").child(button("option")))
+                .child(col().key("second").child(button("option")))
+                .children(s.modal.then(|| col().key("dialog").size(100., 80.)
+                    .modal(true, |s: &mut Form| s.modal = false).child(button("inside"))))
+        }
+        let mut rt = Runtime::new(Form { edit: TextEdit::new(""), modal: false }, view, (300., 300.), Env::new(true, 1.));
+        rt.frame(0.);
+        // No model change: a focus request alone must still commit, and the
+        // duplicate key in the first group must not intercept it.
+        assert!(rt.update_if(|_, tx| { tx.focus_key_within("second", "option"); false }));
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/second/option")));
+        rt.update(|_, tx| tx.focus_key("edit"));
+        rt.key(KeyEvent::from(Key::Text("x".into())));
+        rt.frame(0.);
+        assert_eq!(rt.state.edit.text, "x", "a queued key after the focus request reaches the new field");
+        let first = rt.elements().into_iter().find(|e| e.path.contains("/first/option")).unwrap();
+        rt.pointer_down(first.rect[0] + 5., first.rect[1] + 5.);
+        rt.pointer_up(first.rect[0] + 5., first.rect[1] + 5.);
+        rt.frame(0.);
+        rt.invalidate(); rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/first/option")), "old request is not replayed");
+        rt.update(|s, tx| { s.modal = true; tx.focus_key("edit"); });
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "inside");
+    }
+
+    #[test]
+    fn exact_focus_path_returns_to_the_second_duplicate_but_never_leaves_a_modal() {
+        fn view(open: &bool, _: &mut Cx<bool>) -> El {
+            col().key("root").size(300., 300.)
+                .child(col().key("first").child(button("option")))
+                .child(col().key("second").child(button("option")))
+                .children((*open).then(|| col().key("dialog").size(100., 80.)
+                    .modal(true, |s: &mut bool| *s = false).child(button("inside"))))
+        }
+        let mut rt = Runtime::new(false, view, (300., 300.), Env::new(true, 1.));
+        rt.frame(0.);
+        let second = rt.elements().into_iter().find(|e| e.path.ends_with("/second/option")).unwrap();
+        rt.pointer_down(second.rect[0]+5., second.rect[1]+5.);
+        rt.pointer_up(second.rect[0]+5., second.rect[1]+5.);
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path == second.path));
+        rt.update(|s, tx| { *s = true; tx.focus_path(second.path.clone()); });
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "inside");
+        rt.update(|s, tx| { *s = false; tx.focus_path(second.path.clone()); });
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path == second.path));
+    }
+
+    #[test]
+    fn a_mount_request_takes_only_idle_focus_and_token_changes_are_not_repeated() {
+        use crate::{TextEdit, TextStyle, text_input};
+        struct Form { edit: TextEdit, open: bool, token: u32 }
+        fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            col().size(200., 200.)
+                .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("edit").size(200., 30.)
+                    .on_edit(|s: &mut Form| &mut s.edit))
+                .children(s.open.then(|| button("card").focus_on_change_if_idle(s.token.to_string(), "edit")))
+        }
+        let mut edit = TextEdit::new(""); edit.focused = true;
+        let mut rt = Runtime::new(Form { edit, open: false, token: 0 }, view, (200., 200.), Env::new(true, 1.));
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "edit");
+        rt.update(|s, _| s.open = true);
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "card");
+        rt.update(|_, tx| tx.focus_key("edit"));
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "edit");
+        rt.invalidate(); rt.frame(0.);
+        assert_eq!(focused(&rt), "edit", "same token does not take focus again");
+        rt.key(KeyEvent::from(Key::Text("draft".into()))); rt.frame(0.);
+        rt.update(|s, _| s.token += 1);
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "edit", "changed token cannot interrupt typing");
+        rt.update(|s, _| { s.edit.clear(); s.open = false; });
+        rt.frame(0.);
+        rt.update(|s, _| s.open = true);
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "card", "unmounting forgets the token");
+    }
+
     #[test]
     fn state_focus_routes_the_first_same_frame_key_to_a_new_field() {
         use crate::{text_input, TextEdit, TextStyle};

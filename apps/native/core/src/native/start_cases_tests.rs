@@ -295,3 +295,26 @@ fn a_second_start_for_a_conversation_still_starting_is_refused() {
     stop("mission_earlier").unwrap();
     finished("mission_earlier");
 }
+
+#[test]
+fn a_turn_thread_that_panics_ends_with_words_and_is_never_retried() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), codex_commands_hook(&t));
+    *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(|| {
+        panic!("boom in turn worker");
+    }));
+    let started = send(job(&t, None, "Say hello.")).unwrap();
+    finished(&started.conversation_id);
+    let path = path_of(&t, &started.conversation_id);
+    let transcript = ledger::read_transcript(&path);
+    assert!(!transcript.running, "a panicked turn must not stay running forever");
+    assert!(transcript.failed, "a panicked turn must be marked failed");
+    let ended = last_record(&path);
+    assert_eq!(ended["event"]["type"], "run.failed");
+    let stderr = ended["event"]["payload"]["process"]["stderr"].as_str().unwrap_or("");
+    assert!(
+        stderr.contains("unknown") && stderr.contains("stopped unexpectedly"),
+        "expected plain words explaining the turn stopped unexpectedly with unknown outcome, got: {stderr}"
+    );
+    assert!(codex_requests(&t).is_empty(), "a panicked turn must never be retried");
+}

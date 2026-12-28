@@ -42,11 +42,23 @@ fn ago(ms: i64) -> String {
 }
 
 impl RecentEdits {
+    /// Drop paths past `OVERLAP_WINDOW_MS`, and any teammate or folder left empty: none can ever appear in an overlap note.
+    fn prune_expired(&mut self, now: i64) {
+        self.folders.retain(|_, by_teammate| {
+            by_teammate.retain_mut(|(_, edits)| {
+                edits.paths.retain(|_, at| now - *at <= OVERLAP_WINDOW_MS);
+                !edits.paths.is_empty()
+            });
+            !by_teammate.is_empty()
+        });
+    }
+
     /// A writing run, read by the host, changed these paths in this folder at `at` (milliseconds).
     pub fn record(&mut self, folder: &str, teammate_id: &str, name: &str, paths: &[String], at: i64) {
         if paths.is_empty() {
             return;
         }
+        self.prune_expired(at);
         let by_teammate = self.folders.entry(folder_key(folder)).or_default();
         let at_index = match by_teammate.iter().position(|(id, _)| id == teammate_id) {
             Some(i) => i,
@@ -66,6 +78,7 @@ impl RecentEdits {
     /// this one also changed recently. None when there is none.
     pub fn overlap_for(&mut self, folder: &str, teammate_id: &str, now: i64) -> Option<String> {
         let window = OVERLAP_WINDOW_MS;
+        self.prune_expired(now);
         let by_teammate = self.folders.get_mut(&folder_key(folder))?;
         // What is no longer recent is forgotten as it is read.
         let recent = |edits: &mut Edits| -> HashMap<String, i64> {

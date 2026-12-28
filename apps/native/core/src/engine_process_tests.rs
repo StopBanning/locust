@@ -65,6 +65,33 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+// A fresh named-project Send retains the destination and the previous
+// project across the ordinary split engine's wire. Older packets omit
+// this optional receipt field; they must not invent a move notice.
+#[test]
+fn job218_named_project_origin_has_both_folders_across_the_send_wire() {
+    let t = Temp::new();
+    let from=t.0.join("previous");
+    let to=t.0.join("work");
+    let origin=Origin {
+        folder:Some(to.clone()),
+        named_project_from:Some(from.clone()),
+        as_runtime_command:true,
+        ..Default::default()
+    };
+    let wire=origin_json(&origin);
+    assert_eq!(wire["folder"],to.to_string_lossy().as_ref());
+    assert_eq!(wire["namedProjectFrom"],from.to_string_lossy().as_ref());
+    let back=origin_from(&wire).unwrap();
+    assert_eq!(back.folder,Some(to));
+    assert_eq!(back.named_project_from,Some(from));
+    assert!(back.as_runtime_command);
+    let plain=origin_json(&Origin::default());
+    assert!(plain.get("namedProjectFrom").is_none());
+    assert!(origin_from(&plain).unwrap().named_project_from.is_none());
+    assert!(origin_from(&json!({"namedProjectFrom":"not-an-absolute-folder"})).unwrap().named_project_from.is_none());
+}
+
 #[test]
 fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     let t = Temp::new();
@@ -131,6 +158,8 @@ fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     assert!(decision_from("yes").is_err(), "an answer the engine does not know is refused, never guessed");
 }
 
+// The separate engine server listens on a private 0600 Unix socket.
+#[cfg(unix)]
 #[test]
 fn a_second_engine_refuses_to_start_while_one_runs() {
     let t = Temp::new();
@@ -392,6 +421,29 @@ fn a_window_send_is_correlated_in_history_before_the_window_takes_its_receipt() 
     }
 }
 
+/// Electron's startPhase.ts:13-45 carries a start's phase over from the send to the mission once it has a name. The turn is
+/// held just before its runtime starts, so its phase stands still while it is read.
+#[test]
+fn a_real_start_keeps_its_phase_under_its_conversation_once_it_has_one() {
+    let temp = Temp::new();
+    let _hook = native::hooks::install(temp.store(), fake("success"));
+    let (reached, at_runtime) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    *crate::invariants::lock(&native::hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = held.recv_timeout(crate::load_waits::UNDER_LOAD);
+    }));
+    let send = "window_7_31";
+    let job = Send { teammate: codec(&temp, "ask"), conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None };
+    let started = native::send_from(job, Origin { window_send_id: Some(send.into()), ..Default::default() }).unwrap();
+    at_runtime.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the turn reaches its runtime");
+    let by_send = crate::start_timing::live_label(send);
+    let by_conversation = crate::start_timing::live_label(&started.conversation_id);
+    let _ = release.send(());
+    assert_eq!(by_send.as_deref(), Some("Starting Codex"));
+    assert_eq!(by_conversation, by_send, "the conversation shows the step its send had reached");
+}
+
 // apps/desktop/src/main/a-runtime-command-is-sent-as-typed.test.ts:190–194;
 // apps/desktop/src/main/codex-mission.ts:2671–2673
 #[test]
@@ -424,9 +476,48 @@ fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
     until("the start pushed to a resting window", crate::engine_api::take_conversation_starts);
 }
 
+// case: apps/desktop/src/main/index.ts:3058–3061 (a kept command list tells the open window), over the shared engine's own
+// Unix socket. The line a window really writes to join the feed is given to a real engine, so the two ends cannot drift.
+#[cfg(unix)]
+#[test]
+fn a_window_joining_over_the_socket_asks_for_and_is_told_of_changed_command_lists() {
+    let t = Temp::new();
+    let store = t.store();
+    let ear = t.0.join("ear.sock");
+    let listener = UnixListener::bind(&ear).unwrap();
+    let window = Client::resting_for_test(ear);
+    window.watch_conversation_starts();
+    window.inner.watch_conversation_starts();
+    let (heard, _) = listener.accept().unwrap();
+    heard.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+    let mut request = String::new();
+    BufReader::new(heard).read_line(&mut request).unwrap();
+
+    let server = Server::start(store.root()).unwrap();
+    let mut joined = UnixStream::connect(server.socket()).unwrap();
+    joined.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+    joined.write_all(request.as_bytes()).unwrap();
+    let mut feed = BufReader::new(joined);
+    let mut next = || {
+        let mut line = String::new();
+        feed.read_line(&mut line).expect("the engine says it on the feed");
+        line.trim_end().to_owned()
+    };
+    assert_eq!(next(), r#"{"started":false}"#);
+    assert_eq!(next(), r#"{"runEvent":"ready"}"#);
+    assert_eq!(next(), r#"{"commandsChanged":true}"#, "a list kept before the window joined is reread");
+    let row = crate::runtime_commands::CommandInfo {
+        name: "synthetic-review".into(), description: "Review the fixture".into(), argument_hint: String::new(),
+    };
+    assert!(crate::runtime_commands::for_store(&store).set("claude", &[row]).unwrap());
+    assert_eq!(next(), r#"{"commandsChanged":true}"#, "and one kept while it rests is pushed to it");
+}
+
 // case: apps/desktop/src/main/index.ts:9768–9784 (the remove handler reads a fresh list before removing a worktree), over
 // the shared engine's own Unix socket: a turn admitted after the window's last read is in the fresh answer, and an
 // engine that has gone answers with a refusal at once, so the copy stays.
+// Runs the shared engine over a Unix domain socket with soak_tests's #!/bin/sh fake agent.
+#[cfg(unix)]
 #[test]
 fn a_removal_check_over_the_socket_sees_a_turn_the_cached_read_missed_and_refuses_when_the_engine_is_gone() {
     let t = crate::soak_tests::Temp::new("fresh-running");
@@ -484,4 +575,137 @@ fn the_admitted_issue_survives_the_engine_request_and_copies_only_to_its_success
     let other = send(None, None);
     let other = other["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{other}"));
     assert_eq!(crate::github_issues::remembered(&store, other), None);
+}
+
+#[test]
+fn a_window_read_hears_the_engines_memory_change_without_a_second_reader() {
+    let t = Temp::new();
+    let _guard = native::hooks::install(t.store(), None);
+    native::push_memory_changed(crate::people::MemoryChanged {
+        by: "fixture".into(), kept: vec!["fixture memory".into()], ..Default::default()
+    });
+    let ordinary = answer(&crate::engine_api::InProcess, &json!({"op": "reads"}));
+    assert!(ordinary["ok"]["memory_changes"].is_null(), "{ordinary}");
+    let window = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert!(window["ok"]["memory_changes"].as_array().is_some_and(|rows| rows.iter().any(|row| row["by"] == "fixture" && row["kept"] == json!(["fixture memory"]))), "{window}");
+    let next = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert_eq!(next["ok"]["memory_changes"], json!([]));
+}
+
+#[test]
+fn checkpoint_mutations_use_the_engines_running_folder_gate() {
+    let t = Temp::new();
+    let store = t.store();
+    let _guard = native::hooks::install(store.clone(), None);
+    let folder = t.0.join("work");
+    let file = folder.join("note.txt");
+    std::fs::write(&file, "before").unwrap();
+    let saved = crate::checkpoints::Turn::begin(&store, &folder);
+    std::fs::write(&file, "after").unwrap();
+    saved.finish(&store, "mission_old").unwrap();
+    let active = crate::checkpoints::Turn::begin(&store, &folder);
+    for op in ["undo-checkpoint", "put-back-checkpoint"] {
+        let said = answer(&crate::engine_api::InProcess, &json!({"op": op, "folder": folder, "mission": "mission_old", "turns": ["mission_old"]}));
+        assert_eq!(said["error"], "A turn is still running in this folder.", "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    }
+    drop(active);
+    let said = answer(&crate::engine_api::InProcess, &json!({"op": "undo-checkpoint", "folder": folder, "mission": "mission_old"}));
+    assert_eq!(said["ok"]["restored"], json!(["note.txt"]), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+}
+
+// The engine's own output had no limit at all: every start added to one file for good.
+#[cfg(unix)]
+#[test]
+fn a_full_engine_log_is_put_aside_at_the_next_start_and_a_small_one_is_kept() {
+    use std::io::Write;
+    let t = Temp::new();
+    let full = crate::report_problem::MAX_LOG_BYTES as usize;
+    let path = t.0.join("engine.log");
+    std::fs::write(&path, "one line\n").unwrap();
+    engine_log(&t.0).unwrap().write_all(b"another\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one line\nanother\n", "a small log goes on");
+    assert!(!t.0.join("engine.log.1").exists());
+
+    std::fs::write(t.0.join("engine.log.1"), "the oldest").unwrap();
+    std::fs::write(&path, vec![b'x'; full]).unwrap();
+    engine_log(&t.0).unwrap().write_all(b"the new start\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "the new start\n");
+    assert_eq!(std::fs::metadata(t.0.join("engine.log.1")).unwrap().len() as usize, full, "one before it, never more");
+}
+
+// An engine's non-answer or malformed successful envelope cannot prove that
+// the running agent refused a queued mid-turn handover. The actual client
+// must tell its queue owner Unknown, not return these words as an ordinary
+// retry. No external service is involved.
+#[test]
+fn job222_b_a_malformed_steering_answer_is_not_a_refusal() {
+    use crate::mid_turn::Given;
+    use std::io::{BufRead, Write};
+    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let answers=[
+        (json!({"ok":"steered"}),Given::Steered),
+        (json!({"ok":"already"}),Given::Already),
+        (json!({"ok":"refused"}),Given::Refused),
+        (json!({"ok":"unknown"}),Given::Unknown),
+        (json!({"ok":"new-answer"}),Given::Unknown),
+        (json!({"ok":null}),Given::Unknown),
+        (json!({"ok":{"answer":"refused"}}),Given::Unknown),
+        (json!({"error":"No confirmed reply"}),Given::Unknown),
+        (json!({}),Given::Unknown),
+    ];
+    let words=answers.clone();
+    let worker=std::thread::spawn(move ||{
+        for (reply,_) in words {
+            let (mut socket,_)=listener.accept().unwrap();
+            let mut line=String::new();
+            std::io::BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            let request:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(request["op"],"steer");
+            assert_eq!(request["mission"],"m_fixture");
+            assert_eq!(request["messageId"],"steer_fixture");
+            assert_eq!(request["text"],"Queued words");
+            writeln!(socket,"{reply}").unwrap();
+        }
+    });
+    let client=Client::chat_loopback(address);
+    // Collect all answers before asserting so a red mutant cannot leave the
+    // stand-in waiting forever for a connection that will never be made.
+    let got:Vec<_>=answers.iter().map(|_|client.steer_message("m_fixture","Queued words","person","steer_fixture")).collect();
+    worker.join().unwrap();
+    assert_eq!(got,answers.map(|(_,given)|given));
+}
+
+#[test]
+fn job223_v2_compare_send_cannot_fall_back_to_an_older_engine(){
+    use std::io::{BufRead,Write};
+    let t=Temp::new();
+    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let owner=std::thread::spawn(move||{
+        let (mut socket,_)=listener.accept().unwrap();
+        let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+        let request:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(request["op"],"compare-send");
+        assert_eq!(request["origin"]["windowSendId"],"compare_send_v2_cmp_fixture_123");
+        writeln!(socket,"{}",json!({"error":"The engine does not know the request compare-send."})).unwrap();
+    });
+    let client=Client::chat_loopback(address);
+    let origin=Origin{window_send_id:Some("compare_send_v2_cmp_fixture_123".into()),..Default::default()};
+    let job=Send{teammate:codec(&t,"ask"),conversation:None,prompt:"Synthetic ask".into(),model:None,effort:None};
+    assert_eq!(client.send(job,origin).unwrap_err(),"The engine does not know the request compare-send.");
+    owner.join().unwrap();
+}
+
+#[test]
+fn job223_real_inprocess_compare_refuses_an_unpermitted_marker_before_native_admission(){
+    let t=Temp::new();let store=t.store();
+    let _hooks=native::hooks::install(store.clone(),fake("success"));
+    let origin=Origin{window_send_id:Some("compare_send_v2_cmp_fixture_123".into()),..Default::default()};
+    let job=Send{teammate:codec(&t,"ask"),conversation:None,prompt:"Synthetic ask".into(),model:None,effort:None};
+    assert_eq!(crate::engine_api::InProcess.send(job,origin).unwrap_err(),crate::compare::UNKNOWN_COMPARISON);
+    let dir=store.ledger_dir().unwrap();
+    assert!(!dir.exists()||std::fs::read_dir(dir).unwrap().next().is_none());
 }

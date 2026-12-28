@@ -352,11 +352,12 @@ fn a_turn_already_undone_is_skipped_and_the_others_still_go_back() {
     let store = two_turns(&s);
     let w = ws(&s);
     // t2 undone first (newest first, as Undo requires), then both set aside.
-    undo(&store, &w, "t2").unwrap();
+    let undone = undo(&store, &w, "t2").unwrap();
     let plan = plan_put_back(&store, &w, &ids(&["t1", "t2"])).unwrap();
     assert!(plan.cannot.is_empty(), "{:?}", plan.cannot);
     assert_eq!(plan.files, ["made", "notes"]);
     put_back(&store, &w, &ids(&["t1", "t2"])).unwrap();
+    assert_eq!(undo(&store, &w, "t2").unwrap(), undone, "its own Undo still says what it did");
     assert_eq!(fs::read_to_string(w.join("notes")).unwrap(), "v1\n");
     assert!(!w.join("made").exists());
 }

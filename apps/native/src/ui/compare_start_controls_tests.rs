@@ -873,3 +873,185 @@ fn the_page_stays_where_it_is_as_a_menu_over_the_box_opens_and_closes() {
         assert_eq!(leaving_words(&mut rt, |s| s.mode_menu = false), none, "{words}: it closes");
     }
 }
+
+// ---- The box under a comparison on screen (App.tsx:11066-11068, :5127-5136; Composer.tsx `asking`) ---------------------
+
+fn asked_twice(cmp: &Compare) -> Vec<usize> {
+    cmp.slots.iter().map(|slot| slot.mission_ids.len()).collect()
+}
+
+/// The next turns go on in the columns' own conversations: the fake agent then takes a resumed one, and no new one.
+fn answers_on(store: &Store, guard: native::hooks::Guard) -> native::hooks::Guard {
+    drop(guard);
+    native::hooks::install(store.clone(), fake("m1-app-server.py", "resume"))
+}
+
+fn placeholder_of(rt: &Runtime<State>) -> Option<String> {
+    rt.accessibility_tree().nodes.iter().find(|(_, n)| n.author_id() == Some("composer"))
+        .and_then(|(_, n)| n.placeholder().map(str::to_owned))
+}
+
+/// The real adapter writes its resumed thread id to the terminal event.
+fn recorded_compare_session(store:&Store,mission:&str)->String {
+    let ledger=locust_core::ledger::read_ledger(&store.write_path(mission).unwrap()).unwrap();
+    assert!(!ledger.unreadable);
+    ledger.records.iter().rev().find_map(|r|{
+        let ev=&r["event"];
+        (ev["type"].as_str()==Some("run.completed")).then(||ev["payload"]["runtimeThreadId"].as_str()).flatten()
+    }).expect("the completed runtime event names its session").to_owned()
+}
+
+#[test]
+fn the_message_box_under_a_comparison_asks_every_column_of_it() {
+    let (_dirs, store, mut rt) = boxed_window();
+    let hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Synthetic prompt");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    let sessions:Vec<String>=first.slots.iter().map(|col|recorded_compare_session(&store,&col.mission_ids[0])).collect();
+    assert_ne!(sessions[0],sessions[1],"the fake runtime must give each initial column its own real session");
+    assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the comparison, and the box under it");
+    let (page, bx) = (one(&rt, "compare-scroll").rect, one(&rt, "composer-box").rect);
+    assert!(page[1] + page[3] <= bx[1], "one over the other: {page:?} {bx:?}");
+    assert_eq!(placeholder_of(&rt).as_deref(), Some("Ask both…"));
+
+    // The chips speak for the comparison, and are fixed (Composer.tsx:2497,2618).
+    assert_eq!(one(&rt, "compare-mode-chip").label.as_deref(), Some("Chat mode: Compare"));
+    assert_eq!(one(&rt, "mode-chip").label.as_deref(), Some("Mode: Ask"));
+    for (chip, menu) in [("compare-mode-chip", "compare-mode-compare"), ("mode-chip", "comparison-mode-menu")] {
+        click(&mut rt, chip);
+        assert!(!shown(&rt, menu), "{chip} opens nothing");
+    }
+    assert!(!shown(&rt, "compare-slots"), "no chip per model to change");
+    let names: Vec<String> = first.slots.iter().map(|slot| locust_core::compare::compare_route_name(&slot.route)).collect();
+    assert_eq!(text_in(&rt, "model-chip"), [names.join(" vs ")]);
+
+    let _hooks = answers_on(&store, hooks);
+    type_and_send(&mut rt, "Synthetic follow-up");
+    pump(&mut rt, "the columns to be asked", |s| !crate::compare_view::file_work_busy(s));
+    let again = CompareStore::from_store(&store).unwrap().get(&first.compare_id).unwrap().unwrap();
+    assert_eq!(asked_twice(&again), [2, 2], "each column got it, in its own conversation");
+    assert_eq!(CompareStore::from_store(&store).unwrap().list().unwrap().len(), 1, "and no second comparison began");
+    assert_eq!(rt.state.draft.text, "");
+    assert_eq!(rt.state.composer_note, None);
+    pump(&mut rt, "both columns to answer again", all_slots_answered);
+    for (col,session) in again.slots.iter().zip(&sessions){
+        let ledger=locust_core::ledger::read_ledger(&store.write_path(&col.mission_ids[1]).unwrap()).unwrap();
+        assert_eq!(ledger.records[0]["metadata"]["continuesFrom"]["missionId"], col.mission_ids[0]);
+        assert_eq!(ledger.records[0]["metadata"]["continuesFrom"]["runtimeThreadId"],session.as_str());
+        assert_eq!(recorded_compare_session(&store,&col.mission_ids[1]),*session,
+            "the follow-up resumed its own previous runtime session, not the other column's");
+    }
+}
+
+#[test]
+fn words_no_column_would_take_come_back_with_the_reason() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Synthetic prompt");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    CompareStore::from_store(&store).unwrap().remove(&first.compare_id).unwrap();
+    type_and_send(&mut rt, "And why?");
+    pump(&mut rt, "the refusal", |s| !crate::compare_view::file_work_busy(s));
+    assert_eq!(rt.state.draft.text, "And why?", "nothing was lost");
+    assert_eq!(rt.state.composer_note.as_deref(), Some("That comparison is no longer here."), "{}", first.compare_id);
+}
+
+fn kept_id(rt: &Runtime<State>) -> Option<String> {
+    selected_conversation(&rt.state).and_then(|(_, conversation)| conversation.conversation_id.clone())
+}
+
+// App.tsx:5205-5239: Keep opens the conversation it became, on that column's model and in the mode the person had.
+// App.tsx:5138: with the kept comparison opened again over it, the next message goes to that conversation.
+#[test]
+fn keeping_an_answer_opens_its_conversation_and_the_box_carries_it_on() {
+    let (_dirs, store, mut rt) = window();
+    let hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Synthetic prompt");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    let column = first.slots[1].mission_ids[0].clone();
+    rt.update(|s, _| s.composer_mode = Some("ask".into()));
+    click(&mut rt, "compare-keep-b");
+    pump(&mut rt, "the kept conversation to open", |s| {
+        crate::pages::is(s, crate::pages::Page::Conversation) && s.ledger.as_ref().is_some_and(|pane| !pane.loading)
+    });
+    assert_eq!(kept_id(&rt).as_deref(), Some(column.as_str()), "the column that was kept, not the first");
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("ask"), "in the mode the person had");
+    assert!(!shown(&rt, "compare-scroll"), "in the comparison's place");
+
+    let id = first.compare_id.clone();
+    rt.update(|s, _| crate::sidebar::open_comparison(s, &id));
+    settle(&mut rt);
+    assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the kept comparison, and the box under it");
+    assert_ne!(placeholder_of(&rt).as_deref(), Some("Ask both…"), "it no longer asks the columns");
+    let _hooks = answers_on(&store, hooks);
+    type_and_send(&mut rt, "Synthetic follow-up");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation), "the message is in the conversation");
+    assert_eq!(kept_id(&rt).as_deref(), Some(column.as_str()));
+    let after = CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
+    assert_eq!(asked_twice(&after), [1, 1], "no column was asked");
+}
+
+// App.tsx:8399-8400: what is typed under a comparison stays with it.
+#[test]
+fn words_typed_under_a_comparison_wait_there_and_not_at_home() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Synthetic prompt");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    click(&mut rt, "composer");
+    rt.paste("Half a thought");
+    rt.frame(0.016);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "");
+    rt.update(|s, _| crate::sidebar::open_comparison(s, &first.compare_id));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Half a thought");
+}
+
+// Job235 D rank49: Composer.tsx:2848–2864; shell.css:13389–13400,
+// 18270–18276,18299–18307. This later rule removes the generic menu's
+// max-height and overflow clip. The actual track paint must not be masked
+// by the panel, not just a state bit saying it is open.
+#[test]
+fn job235_d_compared_effort_menu_keeps_244_point_card_and_visible_overflow() {
+    let (_dirs,store,mut rt)=window();
+    let _hooks=native::hooks::install(store,None);
+    compare_on(&mut rt);with_levels(&mut rt);
+    click(&mut rt,"compare-effort-0");
+    let l=crate::look::controls::Look::new(true);
+    let menu=one(&rt,"compare-effort-menu");let head=one(&rt,"effort-head");
+    let ends=one(&rt,"effort-ends");let track=one(&rt,"effort-track");
+    let near=|a:f32,b:f32|(a-b).abs()<0.2;
+    assert!(near(menu.rect[2],244.0));
+    assert_eq!((menu.border_width,menu.radius),(1.0,11.0));
+    assert_eq!(menu.border,l.c("border-strong"));assert_eq!(menu.fill,l.c("bg-raised-2"));
+    assert!(near(head.target[0]-menu.target[0],13.0));
+    assert!(near(head.target[1]-menu.target[1],13.0));
+    assert!(near(ends.target[1]-head.target[1]-head.target[3],8.0));
+    assert!(near(track.target[1]-ends.target[1]-ends.target[3],4.0));
+    assert_eq!(&track.target[2..],&[216.0,20.0],"the inline EffortSlider sets its own 216-point track");
+    let [x,y,w,h]=menu.rect;
+    let actual=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT
+        && i.rect.iter().zip(track.rect).all(|(a,b)|near(*a,b))
+        && i.fill.iter().zip(l.c("effort-track").premul(1.0)).all(|(a,b)|(*a-b).abs()<0.004)).expect("painted track");
+    assert!(actual.clip[0]<x-0.5&&actual.clip[1]<y-0.5&&actual.clip[2]>x+w+0.5&&actual.clip[3]>y+h+0.5,
+        "the generic menu mask must not truncate the actual effort track paint: panel {:?}, clip {:?}",menu.rect,actual.clip);
+    // A model with a footer and Fast control still mounts its whole own panel.
+    click(&mut rt,"compare-effort-1");
+    let menu=one(&rt,"compare-effort-menu");let fast=one(&rt,"effort-fast");
+    assert!(fast.visible[3]>=fast.rect[3]-0.1);
+    assert!(near(menu.target[1]+menu.target[3]-fast.target[1]-fast.target[3],13.0));
+    let natural_height=menu.target[3];
+    // 220 × .6 = 132: the generic right menu's cap would now be
+    // shorter than this panel. The standalone later rule expressly omits it.
+    assert!(natural_height>132.0,"the fixture must exercise the generic height cap: {natural_height}");
+    rt.set_viewport((1100.0,220.0),1.0);settle(&mut rt);
+    let short=one(&rt,"compare-effort-menu");
+    assert!(near(short.target[3],natural_height),"the standalone menu retains its natural height on a short window: {:?}",short.target);
+    assert!(rt.state.compare.active_id.is_none(),"a menu read starts nothing");
+}

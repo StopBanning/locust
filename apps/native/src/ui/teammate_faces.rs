@@ -135,7 +135,7 @@ fn view_of(
         || teammate.busy
         || s.flight.as_ref().is_some_and(|f| f.teammate_id == teammate.id)
         || s.ledger.as_ref().is_some_and(|pane| pane.header.id == teammate.id && pane.snapshot.running);
-    let engine_waiting = waiting.iter().filter(|card| theirs(&card.mission_id)).count();
+    let engine_waiting = waiting.iter().filter(|card| theirs(&card.mission_id) && !s.approval_delivered.contains(&card.approval_id)).count();
     let pending_approvals = engine_waiting.max(needs_you.get(&teammate.id).copied().unwrap_or(0));
     teammate_status_view(&StatusInputs {
         own_runtime: own,
@@ -152,9 +152,10 @@ fn view_of(
 /// Every teammate's status, for one line of faces.
 pub(super) fn views(s: &State) -> HashMap<String, StatusView> {
     let agents = runtimes(s);
-    let waiting = locust_core::engine_api::api().waiting();
+    let known = crate::drawn_engine_presentation(s);
+    let waiting = known.as_ref().map_or(&[][..], |answer| answer.waiting.as_slice());
     let needs_you = locust_core::face_status::waiting_by_teammate(&crate::rail::needs_you_items(s));
-    s.teammates.iter().map(|t| (t.id.clone(), view_of(s, t, agents.as_deref(), &waiting, &needs_you))).collect()
+    s.teammates.iter().map(|t| (t.id.clone(), view_of(s, t, agents.as_deref(), waiting, &needs_you))).collect()
 }
 
 /// App.tsx:9335–9349: the workroom reads the shown run, not every run its

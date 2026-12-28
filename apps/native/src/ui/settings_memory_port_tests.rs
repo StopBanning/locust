@@ -25,6 +25,8 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 #[test]
@@ -131,5 +133,110 @@ fn job180_a40_memory_collapses_the_lede_margin_and_keeps_the_summarys_anonymous_
         // settings row animates to its new place. Compare settled layout.
         let prose = node(&rt, "how-it-works-memory-text").target;
         assert!(node(&rt, "settings-memory-policy").target[1] > prose[1] + prose[3]);
+    }
+}
+
+#[test]
+fn settings_memory_rows_use_settingrow_gap_and_minimum_height() {
+    // Screens.tsx:3031–3063; shell.css:12584–12594, 25795–25803; tokens.css:578 (`--lc-space-6: 16px`).
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let row_rule = css.split_once("\n.lc-settingrow {").unwrap().1.split_once('}').unwrap().0;
+    assert!(row_rule.contains("gap: var(--lc-space-6);"));
+    let expected_gap = css_number(tokens, "--lc-space-6:", "px");
+    let expected_min_h = css_number(row_rule, "min-height:", "px");
+    for dark in [false, true] {
+        let rt = render(dark, FontSmoothing::Off, |_| {});
+        let policy = node(&rt, "settings-memory-policy");
+        let label = node(&rt, "settings-memory-label");
+        let modes = node(&rt, "settings-memory-modes");
+        let history = node(&rt, "settings-memory-history");
+        let receipt = node(&rt, "settings-memory-receipt");
+        let browse = node(&rt, "open-memory-from-settings");
+        assert!(policy.rect[3] >= expected_min_h - 0.1, "policy height {} < {}", policy.rect[3], expected_min_h);
+        assert!(history.rect[3] >= expected_min_h - 0.1, "history height {} < {}", history.rect[3], expected_min_h);
+        assert!(
+            (modes.rect[0] - (label.rect[0] + label.rect[2]) - expected_gap).abs() < 0.25,
+            "policy row gap: {} != {}",
+            modes.rect[0] - (label.rect[0] + label.rect[2]),
+            expected_gap
+        );
+        assert!(
+            (browse.rect[0] - (receipt.rect[0] + receipt.rect[2]) - expected_gap).abs() < 0.25,
+            "history row gap: {} != {}",
+            browse.rect[0] - (receipt.rect[0] + receipt.rect[2]),
+            expected_gap
+        );
+    }
+}
+
+#[test]
+fn settings_memory_open_button_lifts_border_on_hover() {
+    // Screens.tsx:3060; shell.css:11272–11288: `.lc-ghostbutton:hover` lifts both fill and border-color.
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let hover_rule = css.split_once("\n.lc-ghostbutton:hover {").unwrap().1.split_once('}').unwrap().0;
+    assert!(hover_rule.contains("background: var(--lc-hover-surface-strong);"));
+    assert!(hover_rule.contains("border-color: var(--lc-hover-border);"));
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
+    for dark in [false, true] {
+        let look = Look::new(dark);
+        let mut rt = render(dark, FontSmoothing::Off, |_| {});
+        let rect = node(&rt, "open-memory-from-settings").rect;
+        let border_of = |rt: &Runtime<State>| {
+            rt.instances
+                .iter()
+                .find(|i| (0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) && i.border[3] > 0.0)
+                .expect("open-memory-from-settings border instance")
+                .border
+        };
+        assert!(near(border_of(&rt), look.c("border-strong").premul(1.0)), "dark {dark}: border-strong at rest");
+        let (x, y) = rt.find("open-memory-from-settings").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(near(border_of(&rt), look.c("hover-border").premul(1.0)), "dark {dark}: hover-border on hover");
+        let fill = rt.painted_fill("open-memory-from-settings").unwrap().premul(1.0);
+        assert!(near(fill, look.c("hover-surface-strong").premul(1.0)), "dark {dark}: hover-surface-strong on hover");
+    }
+}
+
+
+#[test]
+fn settings_memory_marker_turns_over_electrons_disclosure_duration() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let marker = css.split_once(".lc-settings__more > summary::before {").unwrap().1;
+    let duration: f64 = marker.split_once("transition: transform ").unwrap().1
+        .split_once("ms ease;").unwrap().0.parse().unwrap();
+    assert!(css.contains(".lc-settings__more[open] > summary::before { transform: rotate(90deg); }"));
+    let mut rt = render(true, FontSmoothing::Off, |_| {});
+    let angle = |rt: &Runtime<State>| rt.presented_pose("settings-memory-more-marker").unwrap().rotation();
+    let open = std::f32::consts::FRAC_PI_2;
+    assert_eq!(angle(&rt), 0.0);
+    press(&mut rt, "how-it-works-memory");
+    rt.frame(duration / 2_000.0);
+    assert!((0.0..open).contains(&angle(&rt)) && angle(&rt) > 0.0, "marker is still turning");
+    for _ in 0..2 { rt.frame(duration / 2_000.0); }
+    assert!((angle(&rt) - open).abs() < 0.001, "marker ends at 90 degrees");
+}
+
+#[test]
+fn memory_disclosure_keeps_the_pane_color_when_pointed_at() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let pane = css.rsplit_once(".lc-settings__pane .lc-settings__more > summary {").unwrap().1;
+    assert!(pane.split_once('}').unwrap().0.contains("color: var(--lc-text-muted);"));
+    for dark in [false, true] {
+        let mut rt = render(dark, FontSmoothing::Off, |_| {});
+        let (x, y) = rt.find("how-it-works-memory").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..10 { rt.frame(0.05); }
+        let [x, y, w, h] = node(&rt, "settings-memory-more-label").rect;
+        let ink = Look::new(dark).c("text-muted");
+        assert!(rt.instances.iter().any(|i| {
+            let (gx, gy) = (i.rect[0] + i.rect[2] / 2.0, i.rect[1] + i.rect[3] / 2.0);
+            i.params[1] == rune::render::KIND_GLYPH
+                && (x..x+w).contains(&gx) && (y..y+h).contains(&gy)
+                && [ink.premul(1.0), ink.premul_srgb(1.0)].contains(&i.fill)
+        }));
     }
 }

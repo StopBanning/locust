@@ -49,6 +49,10 @@ impl Tx {
     pub fn scroll_to_bottom_instant(&mut self, key: impl Into<String>) {
         self.scroll_bottom.push((key.into(), false));
     }
+    /// Scrolls to the match an [`El::find_text`](crate::El::find_text) is on
+    /// ([`FindText::current`](crate::FindText::current), as this frame's commit leaves it) unless it already shows: a jump
+    /// that lands it a third of the way down its viewport.
+    pub fn reveal_found(&mut self) { self.reveal_found = true; }
     /// Page the scroll viewport keyed `key` (or the one containing it) by `pages` pages, down
     /// for positive, as Page Up and Page Down do: a page is 90% of its height, the move is
     /// instant and clamped, and a `stick_bottom` viewport that lands on its end follows it
@@ -108,6 +112,12 @@ impl Tx {
     /// a virtual row that isn't mounted with [`Tx::scroll_into_view`].
     pub fn scroll_key_to(&mut self, key: impl Into<String>, at: f32) {
         self.scroll_offsets.push(crate::runtime::ScrollRequest { key: key.into(), x: None, y: Some(at), glide: None, anchor: true });
+    }
+    /// Like [`Tx::scroll_key_to`], but glide the nearest vertical viewport to the keyed
+    /// element's requested position, leaving other viewports and the horizontal axis alone.
+    /// Reduced motion, an instant transaction, or a settled frame lands at once.
+    pub fn scroll_key_to_smooth(&mut self, key: impl Into<String>, at: f32) {
+        self.scroll_offsets.push(crate::runtime::ScrollRequest { key: key.into(), x: None, y: Some(at), glide: Some(crate::tok::motion::GLIDE), anchor: true });
     }
     /// Keep the element keyed `key` (or at that path) where it shows on screen across the
     /// commit this handler causes, by moving the nearest vertical scroll viewport around it. A

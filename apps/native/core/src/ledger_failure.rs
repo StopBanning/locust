@@ -63,6 +63,13 @@ pub fn sentence(reason: Option<&str>) -> String {
     }
 }
 
+/// The native start refusal carries the full sentence (native.rs's create
+/// failure), and the draft keeps it at that exact box. Do not confuse a
+/// runtime error or a ledger READ failure with this write refusal.
+pub fn is_start_refusal(words: &str) -> bool {
+    words.ends_with(" Locust stopped the run rather than continue without a durable record.")
+}
+
 /// The whole of it as lines, for a place that draws text: title, sentence, then each row as "Label: text".
 pub fn lines(reason: Option<&str>, checkpoints: Option<usize>, nothing_written: bool) -> Vec<String> {
     let mut out = vec![TITLE.to_owned(), sentence(reason)];

@@ -2,19 +2,22 @@
 //! Electron's token-authenticated HTTP hop. No Node/Electron dependency.
 use crate::approval::Channel;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{BufReader, Read},
     os::fd::AsRawFd,
     os::unix::net::{UnixListener, UnixStream},
-    path::{Component, Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::Ordering,
     time::Duration,
 };
+use std::{
+    io::{self, BufRead, Write},
+    path::{Component, Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
 
+#[cfg(unix)]
 pub struct Bridge {
     dir: PathBuf,
     /// The MCP config naming this bridge, for Claude's one `--mcp-config` (claude::print_args).
@@ -23,6 +26,10 @@ pub struct Bridge {
     channel: Arc<Channel>,
     mission: String,
 }
+#[cfg(not(unix))]
+pub struct Bridge {
+    config: String,
+}
 impl Bridge {
     pub fn prepare(channel: Arc<Channel>, mission: &str, run: &str, cwd: &str, cancel: Arc<AtomicBool>) -> io::Result<Self> {
         Self::prepare_in(channel, mission, run, cwd, cancel, None)
@@ -30,6 +37,7 @@ impl Bridge {
 
     /// The bridge for a run whose mode limits its writes: in Plan, `plans` is Claude Code's plans folder, and a
     /// file-writing tool is answered here with no card (`plan_write_answer`).
+    #[cfg(unix)]
     pub fn prepare_in(
         channel: Arc<Channel>,
         mission: &str,
@@ -104,12 +112,25 @@ impl Bridge {
             mission: mission.into(),
         })
     }
+
+    #[cfg(not(unix))]
+    pub fn prepare_in(
+        _channel: Arc<Channel>,
+        _mission: &str,
+        _run: &str,
+        _cwd: &str,
+        _cancel: Arc<AtomicBool>,
+        _plans: Option<PathBuf>,
+    ) -> io::Result<Self> {
+        Err(io::Error::other("Claude's permission bridge is unavailable on this platform."))
+    }
 }
 impl Bridge {
     pub fn config(&self) -> &str {
         &self.config
     }
 }
+#[cfg(unix)]
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -196,6 +217,7 @@ pub fn bridge_executable() -> io::Result<PathBuf> {
     Ok(executable)
 }
 
+#[cfg(unix)]
 fn peer_closed(stream: &UnixStream) -> bool {
     let mut byte = 0u8;
     let read = unsafe {
@@ -231,11 +253,19 @@ pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io
             "tools/call" => {
                 let answer = (|| -> io::Result<Value> {
                     if v["params"]["name"] != "approve" { return Err(io::Error::other("Unknown tool")); }
-                    let mut stream = UnixStream::connect(socket)?;
-                    stream.set_read_timeout(Some(Duration::from_secs(600)))?;
-                    writeln!(stream, "{}", v["params"]["arguments"])?;
-                    let mut answer = String::new(); BufReader::new(stream).take(262145).read_line(&mut answer)?;
-                    Ok(serde_json::from_str(&answer)?)
+                    #[cfg(unix)]
+                    {
+                        let mut stream = UnixStream::connect(socket)?;
+                        stream.set_read_timeout(Some(Duration::from_secs(600)))?;
+                        writeln!(stream, "{}", v["params"]["arguments"])?;
+                        let mut answer = String::new(); BufReader::new(stream).take(262145).read_line(&mut answer)?;
+                        Ok(serde_json::from_str(&answer)?)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = socket;
+                        Err(io::Error::other("Claude's permission bridge is unavailable on this platform."))
+                    }
                 })().unwrap_or_else(|_| json!({"behavior":"deny","message":"Locust could not ask you: the window is not reachable."}));
                 json!({"content":[{"type":"text","text":answer.to_string()}]})
             }
@@ -251,7 +281,8 @@ pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io
 #[path = "claude_plan_write_tests.rs"]
 mod claude_plan_write_tests;
 
-#[cfg(test)]
+// The permission bridge listens on a private Unix socket.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::approval::{Answer, Decision};

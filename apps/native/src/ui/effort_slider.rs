@@ -30,7 +30,16 @@ pub(crate) fn effort_panel(
 ) -> El {
     // This is the picker slot (Composer.tsx:2908), not the standalone .lc-effortpanel.
     // The unqualified .lc-menu__foot sets 8px/12px padding here (shell.css:18148–18154).
-    effort_panel_footed(s, l, supported, effort, runtime, pick, |foot, _| foot.py(8.0).px(12.0))
+    effort_panel_wide(s, l, supported, effort, runtime, pick, EFFORT_TRACK_WIDTH)
+}
+
+/// The picker may offer a wider slot than a standalone effort menu. Keep the
+/// same end insets and the same chosen level, not the same pixel coordinates.
+pub(crate) fn effort_panel_wide(
+    s: &State, l: &crate::look::controls::Look, supported: &[String], effort: Option<&str>,
+    runtime: &str, pick: PickLevel, width: f32,
+) -> El {
+    effort_panel_footed(s, l, supported, effort, runtime, pick, width, |foot, _| foot.py(8.0).px(12.0))
 }
 
 /// The same control as a menu of its own, over a compared model's chip (Composer.tsx:2884–2905). There
@@ -43,7 +52,7 @@ pub(crate) fn standalone_effort_panel(
     runtime: &str,
     pick: PickLevel,
 ) -> El {
-    effort_panel_footed(s, l, supported, effort, runtime, pick, |foot, l| foot.pt(l.t.px("space-4")))
+    effort_panel_footed(s, l, supported, effort, runtime, pick, EFFORT_TRACK_WIDTH, |foot, l| foot.pt(l.t.px("space-4")))
 }
 
 fn effort_panel_footed(
@@ -53,6 +62,7 @@ fn effort_panel_footed(
     effort: Option<&str>,
     runtime: &str,
     pick: PickLevel,
+    width: f32,
     pad_foot: fn(El, &crate::look::controls::Look) -> El,
 ) -> El {
     let scale = effort_scale(supported);
@@ -63,7 +73,10 @@ fn effort_panel_footed(
     let (base, fast) = (base.to_owned(), fast);
     let index = bases.iter().position(|b| *b == base).unwrap_or(0);
     let held = s.effort_held;
-    let x = held.unwrap_or_else(|| stop_position(index, count));
+    let inset = stop_position(0, 2);
+    let stretch = (width - 2.0 * inset) / (EFFORT_TRACK_WIDTH - 2.0 * inset);
+    let place_on_track = |x: f32| inset + (x - inset) * stretch;
+    let x = place_on_track(held.unwrap_or_else(|| stop_position(index, count)));
     let shown = match held {
         Some(at) => nearest_stop(at, count),
         None => index,
@@ -95,7 +108,7 @@ fn effort_panel_footed(
     let what = crate::hover::tip(s, l, "effort-what", &what_label, what);
     let head = row()
         .key("effort-head")
-        .w(EFFORT_TRACK_WIDTH)
+        .w(width)
         .gap(6.0)
         .center_y()
         .child(text("Effort").key("effort-label").font(l.ty.control.lh(l.ty.control.size * type_::LEADING)).color(l.c("text-muted")))
@@ -109,7 +122,7 @@ fn effort_panel_footed(
         .child(what);
     let ends = row()
         .key("effort-ends")
-        .w(EFFORT_TRACK_WIDTH)
+        .w(width)
         .justify_between()
         .child(text("Faster").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")))
         .child(text("Smarter").font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("text-muted")));
@@ -124,15 +137,15 @@ fn effort_panel_footed(
     // The track, the fill up to the thumb, a dot at every stop, the thumb.
     let mut scale_el = el()
         .key("effort-scale")
-        .w(EFFORT_TRACK_WIDTH)
+        .w(width)
         .h(TRACK_HEIGHT)
-        .child(el().key("effort-track").absolute(0.0, 0.0).w(EFFORT_TRACK_WIDTH).h(TRACK_HEIGHT).radius(crate::look::shape::disc_radius(TRACK_HEIGHT)).fill(l.c("effort-track")))
+        .child(el().key("effort-track").absolute(0.0, 0.0).w(width).h(TRACK_HEIGHT).radius(crate::look::shape::disc_radius(TRACK_HEIGHT)).fill(l.c("effort-track")))
         .child(el().key("effort-fill").absolute(0.0, 0.0).w(x).h(TRACK_HEIGHT).layout_motion(track_motion).radius(crate::look::shape::disc_radius(TRACK_HEIGHT)).fill(l.c("effort-fill")));
     for stop in 0..count {
         let passed = stop <= shown;
         scale_el = scale_el.child(
             el().key(if passed { format!("effort-notch-passed-{stop}") } else { format!("effort-notch-{stop}") })
-                .absolute(stop_position(stop, count) - 1.0, TRACK_HEIGHT / 2.0 - 1.0)
+                .absolute(place_on_track(stop_position(stop, count)) - 1.0, TRACK_HEIGHT / 2.0 - 1.0)
                 .size(2.0, 2.0)
                 .radius(crate::look::shape::EFFORT_SLIDER_EFFORT_PANEL_MARK)
                 .fill(l.c(if passed { "effort-dot-passed" } else { "effort-dot" }))
@@ -176,7 +189,7 @@ fn effort_panel_footed(
                     return;
                 }
                 // The drag is in the track's own points, so the track's left is 0.
-                let place = held_at(d.x, 0.0);
+                let place = held_at(inset + (d.x - inset) / stretch, 0.0);
                 s.effort_held = Some(place);
                 let stop = nearest_stop(place, drag_bases.len());
                 if stop != index
@@ -209,7 +222,7 @@ fn effort_panel_footed(
 
     let mut panel = col()
         .key("effort-panel")
-        .w(EFFORT_TRACK_WIDTH)
+        .w(width)
         .gap(8.0)
         .role("group")
         .label("Reasoning effort")
@@ -221,7 +234,7 @@ fn effort_panel_footed(
         // shell.css:18486–18508. The on selector follows :hover, so the on edge stays lime.
         let mut switch = row()
             .key("effort-fast")
-            .w(EFFORT_TRACK_WIDTH)
+            .w(width)
             .justify_between()
             .center_y()
             .gap(8.0)

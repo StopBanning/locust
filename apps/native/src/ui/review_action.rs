@@ -5,7 +5,6 @@ use crate::context_menu::Item;
 use locust_core::{
     activity_summary::is_edit,
     approval::Mode,
-    command_outcomes::is_shell,
     inspector::runtime_display_name,
     path_words::relative_path,
     protocol_tags::shown_text,
@@ -203,8 +202,7 @@ pub(super) fn review_material_for(s: &State) -> Option<ReviewMaterial> {
     let mut commands = Vec::new();
     for item in this_turn_items {
         if let ledger::Item::Tool { name, summary, detail, .. } = item
-            && !is_edit(item)
-            && is_shell(name)
+            && locust_core::steps_line::kind_of(name, detail) == locust_core::steps_line::Kind::Shell
         {
             let raw = tool_target(name, summary, detail);
             let cleaned = shell_command_text(raw);
@@ -287,23 +285,22 @@ pub(super) fn review_send_for(s: &State, reviewer: &Teammate, brief: String, ant
     (job, origin)
 }
 
-#[cfg(not(test))]
-fn dispatch_send(job: native::Send, origin: native::Origin) -> Result<engine::Started, String> {
-    locust_core::engine_api::api().send(job, origin)
-}
-
 #[cfg(test)]
-type SendHook = Box<dyn FnMut(native::Send, native::Origin) -> Result<engine::Started, String> + std::marker::Send>;
+pub(super) type SendHook = std::sync::Arc<std::sync::Mutex<
+    Box<dyn FnMut(native::Send, native::Origin) -> Result<engine::Started, String> + std::marker::Send>>>;
 
-#[cfg(test)]
-static SEND_HOOK: std::sync::Mutex<Option<SendHook>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-fn dispatch_send(job: native::Send, origin: native::Origin) -> Result<engine::Started, String> {
-    if let Some(hook) = SEND_HOOK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        return hook(job, origin);
+/// A worker captures the sender belonging to the window which asked for a
+/// review. Test fixtures never replace a different window's sender.
+fn sender(_s: &State) -> impl Fn(native::Send, native::Origin) -> Result<engine::Started, String> + std::marker::Send + 'static + use<> {
+    #[cfg(test)]
+    let hook = _s.review_send_hook.clone();
+    move |job, origin| {
+        #[cfg(test)]
+        if let Some(hook) = &hook {
+            return hook.lock().unwrap_or_else(|e| e.into_inner())(job, origin);
+        }
+        locust_core::engine_api::api().send(job, origin)
     }
-    locust_core::engine_api::api().send(job, origin)
 }
 
 fn prepare_reviewer_flight(s: &mut State, reviewer: &Teammate, brief: String) {
@@ -331,7 +328,8 @@ pub(super) fn ask_for_review(s: &mut State, reviewer_id: &str) -> bool {
     let brief = review_brief(&material);
     let (job, origin) = review_send_for(s, &reviewer, brief.clone(), false);
     prepare_reviewer_flight(s, &reviewer, brief);
-    s.sending.request((job, origin), |(job, origin)| dispatch_send(job, origin));
+    let send = sender(s);
+    s.sending.request((job, origin), move |(job, origin)| send(job, origin));
     true
 }
 
@@ -350,9 +348,10 @@ pub(super) fn ask_two_for_review(s: &mut State, first_id: &str, second_id: &str)
     let (job_a, origin_a) = review_send_for(s, &first, brief.clone(), false);
     let (job_b, origin_b) = review_send_for(s, &second, brief.clone(), false);
     prepare_reviewer_flight(s, &first, brief);
-    s.sending.request(((job_a, origin_a), (job_b, origin_b)), |((job_a, origin_a), (job_b, origin_b))| {
-        let first_res = dispatch_send(job_a, origin_a);
-        let second_res = dispatch_send(job_b, origin_b);
+    let send = sender(s);
+    s.sending.request(((job_a, origin_a), (job_b, origin_b)), move |((job_a, origin_a), (job_b, origin_b))| {
+        let first_res = send(job_a, origin_a);
+        let second_res = send(job_b, origin_b);
         if first_res.is_ok() { first_res } else if second_res.is_ok() { second_res } else { first_res }
     });
     true

@@ -14,7 +14,7 @@ pub(super) fn items(s: &State) -> Vec<Item> {
     let mut items = vec![Item::new(if verbose(s) { "Normal" } else { "Verbose" }, "header:verbose")];
     // Open in terminal (OpenInTerminal.tsx): first after Verbose, and only there; absent while the run holds the session.
     if let Some(offer) = crate::terminal_panel::shown_terminal(s).filter(|offer| offer.disabled.is_none()) {
-        items.push(Item::new(&format!("Open in terminal ({})", offer.runtime_name), "header:terminal"));
+        items.push(Item::new(&format!("Open in terminal ({})", offer.runtime_name), "header:terminal").titled(offer.title));
     }
     // Ask on the side (0.461), next: where the runtime can copy its session and there is a turn to copy. An entry here,
     // not a header icon of its own.
@@ -109,10 +109,10 @@ pub(super) fn conversation_for_report(s: &State) -> Option<String> {
 }
 
 /// What the header's own entries do; the rest are the conversation menu's (`context_menu::run`).
-pub(super) fn run(s: &mut State, action: &str) -> bool {
+pub(super) fn run(s: &mut State, action: &str, tx: &mut Tx) -> bool {
     match action {
         "header:verbose" => settings_panel::toggle_transcript_view(s),
-        "header:terminal" => crate::terminal_panel::open_in_terminal(s),
+        "header:terminal" => crate::terminal_panel::open_in_terminal(s, tx),
         "header:ask-on-side" => crate::side_chat::open_from_state(s),
         "header:save-routine" => {
             if let Some(tip) = save_as_routine_id(s) {
@@ -191,49 +191,108 @@ pub(super) fn open_workspace_folder(path: &str, open: &mut dyn FnMut(&std::path:
     open(dir)
 }
 
+type FolderOpener = std::sync::Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
+
 #[cfg(test)]
 thread_local! {
-    /// The folders a test's presses handed to the file manager, on this test's thread; a test opens no Finder.
-    pub(super) static OPENED_FOLDERS: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Each test's opener receipt; a request captures this on the window's thread,
+    /// so the actual call can record on a worker without reaching Finder.
+    pub(super) static OPENED_FOLDERS: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> = Default::default();
+    static TEST_FOLDER_OPENER: std::cell::RefCell<Option<FolderOpener>> = Default::default();
 }
 
-/// The computer's file manager (Electron `shell.openPath`): Finder on a Mac, the desktop's opener on Linux. A folder
-/// opens, it cannot run.
-fn file_manager(dir: &std::path::Path) -> Result<(), String> {
-    #[cfg(test)]
-    {
-        OPENED_FOLDERS.with(|opened| opened.borrow_mut().push(dir.to_path_buf()));
+#[cfg(test)]
+fn opener_for_press() -> FolderOpener {
+    if let Some(open) = TEST_FOLDER_OPENER.with(|open| open.borrow().clone()) { return open; }
+    let opened = OPENED_FOLDERS.with(Clone::clone);
+    std::sync::Arc::new(move |dir| {
+        opened.lock().unwrap().push(dir.to_path_buf());
         Ok(())
-    }
-    #[cfg(not(test))]
-    {
-        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
-        let mut cmd = std::process::Command::new(opener);
-        cmd.arg(dir);
-        locust_core::runtime::process::own_group(&mut cmd);
-        match cmd.status() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(_) => Err(FOLDER_NOT_OPENED.to_owned()),
-            Err(e) => Err(e.to_string()),
-        }
+    })
+}
+
+/// The computer's file manager (Electron shell.openPath): the same road for
+/// the chosen folder, and nothing can execute the folder as a file.
+#[cfg(not(test))]
+fn opener_for_press() -> FolderOpener {
+    std::sync::Arc::new(file_manager)
+}
+
+#[cfg(not(test))]
+fn file_manager(dir: &std::path::Path) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+    let mut cmd = std::process::Command::new(opener);
+    cmd.arg(dir);
+    locust_core::runtime::process::own_group(&mut cmd);
+    match cmd.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err(FOLDER_NOT_OPENED.to_owned()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
-/// THE FOLDER BUTTON (App.tsx 0.797, 0.850): after Browser, before More, the folder Locust has open, opened in the
-/// file manager; its hover names the path. Only while a folder is open. Electron shows a failure in the button's
-/// tooltip; the window says it on the line over the message box, where its other notes are.
+/// App.tsx:2227,10419–10429: the response belongs to the whole window,
+/// not the icon branch, which can disappear while the file manager opens.
+#[derive(Default)]
+pub(super) struct FolderOpen {
+    job: Latest<Option<Result<(), String>>>,
+    busy: bool,
+    problem: Option<String>,
+}
+
+pub(super) fn set_folder_open_waker(s: &State, waker: Waker) {
+    s.folder_open.job.set_waker(waker);
+}
+
+fn start_folder_open(s: &mut State, path: String) {
+    // Stale hits can arrive before the disabled frame: check at the press too.
+    if s.folder_open.busy { return; }
+    s.folder_open.busy = true;
+    let open = opener_for_press();
+    s.folder_open.job.request((path, open), |(path, open)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open_workspace_folder(&path, &mut |dir| open(dir))
+        })).ok()
+    });
+}
+
+pub(super) fn poll_folder_open(s: &mut State) -> bool {
+    let Some(answer) = s.folder_open.job.take() else { return false };
+    s.folder_open.busy = false;
+    match answer {
+        Some(Err(problem)) => {
+            s.folder_open.problem = Some(problem.clone());
+            // Keep the existing Native note as well as Electron's button title.
+            s.composer_note = Some(problem);
+        }
+        Some(Ok(())) => {
+            if s.folder_open.problem.is_some() && s.composer_note == s.folder_open.problem {
+                s.composer_note = None;
+            }
+            s.folder_open.problem = None;
+        }
+        // Electron's rejected IPC catch is silent; it does not overwrite
+        // the last genuine response's words.
+        None => {}
+    }
+    true
+}
+
+/// THE FOLDER BUTTON (App.tsx 0.797, 0.850): after Browser, before More, the folder this conversation works in, opened in the
+/// file manager; its hover names the path. Only while a folder is open. The worker leaves the same name while opening.
 pub(super) fn folder_control(s: &State, p: &Palette) -> Option<El> {
-    let path = s.home.folder_path.clone()?;
+    let path = crate::thread_view::conversation_folder(s)?.to_string_lossy().into_owned();
     let l = crate::look::controls::Look::of(p);
     // App.tsx:10419-10429 at 3f8b2e0b2: .lc-headicon with 15px folder glyph.
-    Some(
-        header_icon_button(&l, "thread-header-folder", &crate::look::icons::FOLDER, folder_label(&path), format!("Open the folder: {path}"))
-            .on_press(move |s: &mut State| {
-                if let Err(problem) = open_workspace_folder(&path, &mut file_manager) {
-                    s.composer_note = Some(problem);
-                }
-            }),
-    )
+    // Hold the request while it waits (no duplicate open), retaining its existing label.
+    let busy = s.folder_open.busy;
+    let help = s.folder_open.problem.clone().unwrap_or_else(|| format!("Open the folder: {path}"));
+    let mut icon = crate::look::controls::head_glyph(&l, &crate::look::icons::FOLDER, folder_label(&path), help, false, busy)
+        .key("thread-header-folder");
+    if !busy {
+        icon = icon.on_press(move |s: &mut State| start_folder_open(s, path.clone()));
+    }
+    Some(icon)
 }
 
 #[cfg(test)]

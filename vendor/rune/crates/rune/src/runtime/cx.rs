@@ -33,6 +33,9 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 thread_local! {
     pub(super) static COMMITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // A conservative thread-wide generation: another runtime's callback
+    // may invalidate too, but never licenses stale view reuse.
+    static NON_TEXT_EDITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many commits (runs of a view that go on to the screen) have started on this thread,
@@ -42,9 +45,19 @@ pub fn commit_generation() -> u64 {
     COMMITS.get()
 }
 
+/// Changes on any unclassified input or non-local-edit commit. A view may
+/// retain state-dependent work only if it can prove its own ordinary edit
+/// is unrelated to that work; this counter does not version external data.
+pub fn non_text_edit_generation() -> u64 { NON_TEXT_EDITS.get() }
+
+pub(crate) fn non_text_edit() {
+    NON_TEXT_EDITS.set(NON_TEXT_EDITS.get().wrapping_add(1));
+}
+
 /// Passed to view functions: the environment, plus runtime settings a view may declare.
 pub struct Cx<S> {
     pub(super) env: Env,
+    pub(super) view_zoom: f32,
     pub(super) titlebar_inset: f32,
     pub(super) chrome: crate::ChromeInsets,
     /// `Cx::caption_color`, read once the view returns.
@@ -72,7 +85,7 @@ impl<S> Cx<S> {
     /// does for a sub-view (a plugin's panel) that panicked partway.
     pub fn retype<T>(&self) -> Cx<T> {
         Cx {
-            env: self.env, titlebar_inset: self.titlebar_inset, chrome: self.chrome, caption_color: self.caption_color,
+            env: self.env, view_zoom: self.view_zoom, titlebar_inset: self.titlebar_inset, chrome: self.chrome, caption_color: self.caption_color,
             defaults: self.defaults,
             titlebar: self.titlebar,
             system_accent: self.system_accent,
@@ -116,6 +129,11 @@ impl<S> Cx<S> {
         self.caret_read = other.caret_read;
         self.layout_reads = other.layout_reads;
     }
+
+    /// This window's whole-view zoom (independent of backing DPI).
+    pub fn view_zoom(&self) -> f32 { self.view_zoom }
+    /// View points to actual native window points, for native child views only.
+    pub fn logical_to_window(&self, rect: [f32; 4]) -> [f32; 4] { zoom_rect(rect, self.view_zoom) }
 
     pub fn env(&self) -> Env {
         self.env
@@ -267,4 +285,10 @@ impl<S> Cx<S> {
 pub(crate) fn caret_of(caret: &Option<(String, [f32; 4])>, key: &str) -> Option<[f32; 4]> {
     let (path, rect) = caret.as_ref()?;
     path.split('/').any(|seg| seg == key).then_some(*rect)
+}
+
+/// Keep a finite practical range even for a direct library caller.
+pub(crate) fn valid_zoom(factor: f32) -> bool { (0.1..=10.0).contains(&factor) }
+pub(crate) fn zoom_rect(rect: [f32;4], zoom: f32) -> [f32;4] {
+    if zoom == 1.0 { rect } else { rect.map(|v| v*zoom) }
 }

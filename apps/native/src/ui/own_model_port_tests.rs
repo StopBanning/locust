@@ -49,10 +49,13 @@ fn window(fails: bool) -> (Temp, Runtime<State>, String, Receiver<()>) {
     s.data = Some(data);
     let id = store(&s).unwrap().add("Acme Chat", "https://llm.example.com/v1", "acme-70b", None, false).unwrap().own_id;
     reload(&mut s);
+    finish_list_test(&mut s);
     use_fetch(&mut s, Arc::new(Host(fails)));
     let (tx, rx) = mpsc::channel();
     s.own_models.set_waker(Arc::new(move || { let _ = tx.send(()); }));
-    let mut rt = Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)), (1060.0, 1000.0), Env::new(true, 1.0));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (1060.0, 1000.0), Env::new(true, 1.0), fonts);
     settle(&mut rt);
     (root, rt, id, rx)
 }
@@ -71,12 +74,16 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
+    finish_list_test(&mut rt.state);
+    rt.invalidate();settle(rt);
 }
 
 fn answer(rt: &mut Runtime<State>, rx: &Receiver<()>) {
     rx.recv_timeout(Duration::from_secs(5)).expect("the background request woke the window");
     rt.update(|s, _| assert!(poll(s), "app model poll took its answer"));
-    settle(rt);
+    finish_list_test(&mut rt.state);
+    while rx.try_recv().is_ok(){}
+    rt.invalidate();settle(rt);
 }
 
 fn css<'a>(source: &'a str, key: &str) -> &'a str {
@@ -266,7 +273,7 @@ fn model_form_caps_all_fields_in_utf16_units_and_keeps_key_masked() {
 #[test]
 fn return_adds_one_model_via_the_live_form_and_refuses_an_incomplete_form() {
     // case: OwnModels.tsx:122–146,224–225
-    let (_dir, mut rt, _, _) = window(false);
+    let (_dir, mut rt, _, rx) = window(false);
     press(&mut rt, "own-model-name");
     rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
     settle(&mut rt);
@@ -276,6 +283,359 @@ fn return_adds_one_model_via_the_live_form_and_refuses_an_incomplete_form() {
     press(&mut rt, "own-model-name");
     rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
     settle(&mut rt);
+    // The Enter path owns the same add receipt as the physical button.
+    // Await the actual UI update, not only the file write's completion.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the model save did not land");
+            let _ = rx.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    settle(&mut rt);
     assert!(store(&rt.state).unwrap().list().unwrap().iter().any(|m| m.name == "Another model"));
     assert!(rt.state.own_models.name.text.is_empty());
+}
+
+#[test]
+fn the_model_form_is_capped_and_keeps_two_equal_tracks_when_the_pane_narrows() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line {";
+    let section = SHELL.rsplit_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let cap = css(section, "max-width").trim_end_matches("px").parse::<f32>().unwrap();
+    let form = SHELL.split_once(".lc-ownmodel__form {").unwrap().1.split_once('}').unwrap().0;
+    assert_eq!(css(form, "grid-template-columns"), "repeat(2, minmax(0, 1fr))");
+    let (_dir, mut rt, _, _) = window(false);
+    for width in [1200.0, 750.0] {
+        rt.set_viewport((width, 1350.0), 1.0);
+        settle(&mut rt);
+        let [x, _, w, _] = element(&rt, "own-model-form").rect;
+        let name = element(&rt, "own-model-name").rect;
+        let model = element(&rt, "own-model-model").rect;
+        let address = element(&rt, "own-model-address").rect;
+        let key = element(&rt, "own-model-key").rect;
+        let near = |a: f32, b: f32| assert!((a-b).abs() < 0.35, "{a} vs {b}");
+        if width == 1200.0 { near(w, cap); } else { assert!(w < cap); }
+        near(name[0] - x, 13.0);
+        near(name[2], model[2]);
+        near(model[0] - name[0] - name[2], 8.0);
+        near(address[2], w - 26.0);
+        near(key[2], address[2]);
+        for control in ["own-model-test-draft", "own-model-add"] {
+            let button = element(&rt, control);
+            assert!(!button.focusable);
+            assert!(button.rect[0] + button.rect[2] <= x + w - 12.75);
+        }
+    }
+}
+
+#[test]
+fn model_inputs_center_the_focused_line_and_the_disabled_submit_dims() {
+    let (_dir, mut rt, _, _) = window(false);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0; // tokens.css --lc-sidebar-width
+    rt.set_viewport((width, 1050.0), 1.0);
+    settle(&mut rt);
+    let submit = element(&rt, "own-model-add");
+    assert!(!submit.focusable && (submit.opacity - 0.38).abs() < 0.01);
+    for key in ["own-model-name", "own-model-model", "own-model-address", "own-model-key"] {
+        press(&mut rt, key);
+        let entry = element(&rt, key);
+        let [_, y, _, height] = entry.rect;
+        let [_, caret_y, _, caret_height] = entry.caret.expect("the input takes focus");
+        assert!((caret_y + caret_height * 0.5 - (y + height * 0.5)).abs() < 2.0, "{entry:?}");
+    }
+}
+
+#[test]
+fn an_own_model_field_paints_the_input_edge_only_while_focused() {
+    let (_dir, mut rt, _, _) = window(false);
+    let look = crate::look::controls::Look::new(true);
+    let key = "own-model-address";
+    assert_eq!(element(&rt, key).border, look.c("border-card"));
+    press(&mut rt, key);
+    assert_eq!(element(&rt, key).border, look.c("focus-edge"));
+    press(&mut rt, "own-model-name");
+    assert_eq!(element(&rt, key).border, look.c("border-card"));
+}
+
+#[test]
+fn model_buttons_keep_css_padding_inside_their_borders() {
+    let (_dir, mut rt, id, _) = window(false);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    for (key, inset) in [
+        (format!("own-model-test-{id}"), 13.0),
+        (format!("own-model-remove-{id}"), 13.0),
+        ("own-model-test-draft".to_owned(), 13.0),
+        ("own-model-add".to_owned(), 17.0),
+    ] {
+        let (index, button) = nodes.iter().enumerate().find(|(_, n)| n.key.as_deref() == Some(key.as_str())).unwrap();
+        let words = nodes.iter().find(|n| n.parent == Some(index) && n.text.is_some()).unwrap();
+        assert_eq!(button.border_width, 1.0);
+        assert!((words.rect[0] - button.rect[0] - inset).abs() < 0.25, "{key}");
+    }
+}
+
+// OwnModels.tsx:124–145,224 and shell.css:11338–11340: the real Add
+// model button stays in view, dimmed and disabled until its save answers.
+#[test]
+fn job216_adding_an_own_model_holds_the_submit_while_its_save_waits() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    rt.update(|s, _| {
+        s.own_models.address.replace_text("https://models.example.invalid/v1");
+        s.own_models.name.replace_text("Another model");
+        s.own_models.model.replace_text("another");
+    });
+    settle(&mut rt);
+    let (arrived, entered) = mpsc::channel();
+    let (finish, held) = mpsc::channel();
+    rt.state.own_models.add_gate = Some(Box::new(move || {
+        arrived.send(std::thread::current().id()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let owner = std::thread::current().id();
+    // Queue a second real press from the old idle frame as well as one on
+    // the disabled frame. The action/receipt guard, not merely paint, owns it.
+    let (x, y) = rt.find("own-model-add").unwrap();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    // OwnModels.tsx:213: the same busy request holds the draft Test too,
+    // including a Test queued from the stale, still-enabled frame.
+    let (x, y) = rt.find("own-model-test-draft").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), owner);
+    let button = element(&rt, "own-model-add");
+    assert!(!button.focusable);
+    assert!((button.opacity - 0.38).abs() < 0.01);
+    assert_eq!(button.label.as_deref(), Some("Add model"));
+    assert!(!element(&rt, "own-model-test-draft").focusable);
+    assert!(rt.state.own_models.pending_draft.is_none(), "stale Test started no endpoint request");
+    press(&mut rt, "own-model-add");
+    press(&mut rt, "own-model-test-draft");
+    assert!(rt.state.own_models.pending_draft.is_none(), "disabled Test started no endpoint request");
+    rt.update_if(|s, _| poll(s));
+    settle(&mut rt);
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
+    assert!(rt.state.own_models.pending_add.is_some());
+    assert!(!element(&rt, "own-model-add").focusable, "a premature poll leaves the held save disabled");
+    finish.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // A fast answer can arrive in the same look as a wake. Never demand a
+    // second wake after the complete receipt was consumed.
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    settle(&mut rt);
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 2);
+    assert_eq!(rt.state.own_models.models.len(), 2);
+    assert!(rt.state.own_models.name.text.is_empty());
+    assert!(!element(&rt, "own-model-add").focusable, "the completed form is now empty, not still saving");
+}
+
+#[test]
+fn job216_own_model_receipt_does_not_clear_another_profiles_form() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    let other_root = Temp(std::env::temp_dir().join(format!("locust-second-profile-{}", locust_core::invariants::unique_nanos())));
+    let other = crate::store::Store::new(other_root.0.join("native"), other_root.0.join("electron")).unwrap();
+    rt.update(|s, _| {
+        s.own_models.address.replace_text("https://models.example.invalid/v1");
+        s.own_models.name.replace_text("One model");
+        s.own_models.model.replace_text("one");
+    });
+    settle(&mut rt);
+    let (arrived, entered) = mpsc::channel();
+    let (finish, held) = mpsc::channel();
+    rt.state.own_models.add_gate = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt, "own-model-add");
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s, _| {
+        s.data = Some(other.clone());
+        reload(s);
+        s.own_models.name.replace_text("New draft");
+        s.own_models.model.replace_text("new");
+        s.own_models.address.replace_text("https://models.example.invalid/v1");
+    });
+    finish.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    settle(&mut rt);
+    assert!(element(&rt, "own-model-add").focusable);
+    assert_eq!(rt.state.own_models.name.text, "New draft");
+    assert!(store(&rt.state).unwrap().list().unwrap().is_empty());
+}
+
+// OwnModels.tsx:124–145: a completed refusal releases Add and keeps the form.
+// A panicking stand-in must still return a real refusal receipt that wakes the
+// window; an unhandled worker panic has no Latest answer/wake.
+#[test]
+fn job218_a_panicking_add_wakes_the_window_with_a_refusal_and_keeps_the_form() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    for (key, value) in [
+        ("own-model-name", "Fixture draft"),
+        ("own-model-model", "fixture-model"),
+        ("own-model-address", "https://fixture.example.invalid/v1"),
+    ] {
+        press(&mut rt, key);
+        rt.paste(value);
+        settle(&mut rt);
+    }
+    assert!(element(&rt, "own-model-add").focusable);
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let window_thread = std::thread::current().id();
+    rt.state.own_models.add_gate = Some(Box::new(move || {
+        entered.send(std::thread::current().id()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        panic!("fixture add did not answer");
+    }));
+    press(&mut rt, "own-model-add");
+    assert_ne!(started.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    assert!(!element(&rt, "own-model-add").focusable);
+    release.send(()).unwrap();
+    // Do not poll to manufacture a refusal for a missing answer. The actual
+    // worker receipt owns the wake, including if it lands immediately.
+    if rt.state.own_models.pending_add.is_some() {
+        wake.recv_timeout(Duration::from_secs(30)).expect("the refused add receipt wakes the window");
+        rt.update_if(|s,_| poll(s));
+    }
+    settle(&mut rt);
+    said(&rt, "own-model-said", false, "That model could not be added. Nothing was changed.");
+    assert!(element(&rt, "own-model-add").focusable);
+    assert_eq!(element(&rt, "own-model-name").text.as_deref(), Some("Fixture draft"));
+    assert_eq!(element(&rt, "own-model-model").text.as_deref(), Some("fixture-model"));
+    assert_eq!(element(&rt, "own-model-address").text.as_deref(), Some("https://fixture.example.invalid/v1"));
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(),1);
+}
+
+#[test]
+fn job225_a_held_model_list_keeps_the_old_model_and_does_not_land_in_another_profile(){
+    let (_dir,mut rt,id,_)=window(false);
+    let (entered,seen)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    let held=std::sync::Mutex::new(Some(held));
+    rt.state.own_models.list_gate=Some(Arc::new(move||{
+        if let Some(held)=held.lock().unwrap().take(){
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+    }));
+    rt.update(|s,_|reload(s));
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(rt.find(&format!("own-model-remove-{id}")).is_some());
+    // The actual model form is interactive while the old list is held.
+    let p=rt.find("own-model-name").unwrap();
+    rt.pointer_down(p.0,p.1);rt.pointer_up(p.0,p.1);rt.frame(0.0);
+    rt.paste("Another draft");rt.frame(0.0);
+    assert_eq!(rt.state.own_models.name.text,"Another draft");
+    let other=Temp(std::env::temp_dir().join(format!("locust-list-replace-{}",locust_core::invariants::unique_nanos())));
+    rt.state.data=Some(crate::store::Store::new(other.0.join("native"),other.0.join("electron")).unwrap());
+    let new=store(&rt.state).unwrap().add("Other kept","https://example.invalid/v1","other",None,false).unwrap();
+    rt.state.own_models.models=vec![new.clone()];
+    release.send(()).unwrap();finish_list_test(&mut rt.state);rt.invalidate();rt.frame(0.0);
+    assert!(rt.find(&format!("own-model-remove-{}",new.own_id)).is_some());
+    assert!(rt.find(&format!("own-model-remove-{id}")).is_none());
+}
+
+// OwnModels.tsx:124–145,148–225 (Add), 69–82 (tools), 104–116
+// (Remove): the next run's provider and model catalog must see the same
+// durable row that a brand-new Settings window does.
+#[inline(never)]
+fn job247_model_window(data: &crate::store::Store) -> (Box<Runtime<State>>, Receiver<()>) {
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("models");
+    s.data = Some(data.clone());
+    reload(&mut s);
+    finish_list_test(&mut s);
+    let (tx, rx) = mpsc::channel();
+    s.own_models.set_waker(Arc::new(move || { let _ = tx.send(()); }));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (1215.0, 1500.0), Env::new(true, 1.0), fonts));
+    settle(&mut rt);
+    (rt, rx)
+}
+
+#[test]
+fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_window() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = Temp(std::env::temp_dir().join(format!("locust-job247-model-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    let data = crate::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let (mut rt, wake) = job247_model_window(&data);
+    for (key, value) in [
+        ("own-model-name", "Fixture model"),
+        ("own-model-model", "fixture-model"),
+        ("own-model-address", "https://fixture.example.invalid/v1"),
+    ] {
+        press(&mut rt, key);
+        rt.paste(value);
+        settle(&mut rt);
+    }
+    press(&mut rt, "own-model-add");
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < until, "add receipt did not land");
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    finish_list_test(&mut rt.state);
+    rt.invalidate(); settle(&mut rt);
+    let reader = locust_core::own_models::OwnModels::new(data.root(), Arc::new(locust_core::own_models::NoBox));
+    let [row]: [PublicOwnModel; 1] = reader.list().unwrap().try_into().unwrap();
+    assert_eq!(row.name, "Fixture model");
+    let route = locust_core::own_models::own_route_model(&row.own_id, &row.model);
+    let tools = format!("own-model-tools-{}", row.own_id);
+    let remove = format!("own-model-remove-{}", row.own_id);
+    assert!(rt.find(&tools).is_some());
+    assert_eq!(reader.catalog().unwrap()[0]["id"], route);
+    assert!(reader.provider_for(&route).unwrap().unwrap().1.tool_calls);
+    press(&mut rt, &tools);
+    assert!(reader.list().unwrap()[0].chat_only);
+    assert!(!reader.provider_for(&route).unwrap().unwrap().1.tool_calls);
+    assert_eq!(reader.catalog().unwrap()[0]["chatOnly"], true);
+    drop(rt);
+    let (mut fresh, _) = job247_model_window(&data);
+    assert_eq!(element(&fresh, &tools).help.as_deref(), Some("Chat only: its runs get no tools"));
+    // Cancel the first confirmation; it cannot remove the real provider.
+    press(&mut fresh, &remove);
+    assert_eq!(element(&fresh, &remove).label.as_deref(), Some("Remove Fixture model?"));
+    fresh.key(rune::Key::Escape.into());
+    settle(&mut fresh);
+    assert_eq!(element(&fresh, &remove).label.as_deref(), Some("Remove Fixture model"));
+    assert!(reader.provider_for(&route).unwrap().is_some());
+    press(&mut fresh, &remove);
+    fresh.state.own_models.remove_milliseconds = 400;
+    press(&mut fresh, &remove);
+    assert!(reader.list().unwrap().is_empty());
+    assert!(reader.catalog().unwrap().is_empty());
+    assert!(reader.provider_for(&route).unwrap().is_none());
+    drop(fresh);
+    let (after, _) = job247_model_window(&data);
+    assert!(after.find(&remove).is_none());
 }

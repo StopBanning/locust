@@ -26,10 +26,14 @@ pub(super) fn state(draft: &str) -> State {
     pane.snapshot.live = None;
     s
 }
-pub(super) fn window(s: State) -> rune::Runtime<State> {
-    let mut rt = rune::Runtime::new(s, crate::view, (1280., 960.), rune::Env::new(true, 1.));
+/// Boxed, and made in a frame of its own: the window's state is too large to sit on a test thread's stack while it draws.
+pub(super) fn window(s: State) -> Box<rune::Runtime<State>> {
+    let mut rt = mounted(s);
     settle(&mut rt);
     rt
+}
+fn mounted(s: State) -> Box<rune::Runtime<State>> {
+    Box::new(rune::Runtime::new(s, crate::view, (1280., 960.), rune::Env::new(true, 1.)))
 }
 pub(super) fn settle(rt: &mut rune::Runtime<State>) {
     rt.settle_all();

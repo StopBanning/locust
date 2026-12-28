@@ -33,6 +33,15 @@ pub const MAX_MESSAGE: usize = 20_000;
 /// Wrong keys from one remote address before it is refused for a while.
 pub const MAX_WRONG: usize = 20;
 pub const WRONG_WINDOW_MS: i64 = 10 * 60_000;
+// Never evict a live lockout to admit an attacker from a different address.
+const MAX_WRONG_ADDRESSES: usize = 1024;
+// A request sweeps other addresses at most once per second. Its own address expires exactly.
+const WRONG_SWEEP_MS: i64 = 1000;
+#[derive(Default)]
+struct WrongKeys {
+    by_address: HashMap<String, Vec<i64>>,
+    swept_at: Option<i64>,
+}
 
 pub const PHONE_MAX_CONVERSATIONS: usize = 20;
 pub const PHONE_MAX_TURNS: usize = 8;
@@ -863,7 +872,7 @@ pub struct PhoneRequestHandler {
     page: Arc<dyn Fn() -> String + Send + Sync>,
     calls: Arc<dyn PhoneCalls>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
-    wrong: Mutex<HashMap<String, Vec<i64>>>,
+    wrong: Mutex<WrongKeys>,
 }
 
 impl PhoneRequestHandler {
@@ -878,7 +887,7 @@ impl PhoneRequestHandler {
             page,
             calls,
             now_ms,
-            wrong: Mutex::new(HashMap::new()),
+            wrong: Mutex::new(WrongKeys::default()),
         }
     }
 
@@ -907,15 +916,19 @@ impl PhoneRequestHandler {
         }
         let now = (self.now_ms)();
         let mut wrong = self.wrong.lock().unwrap_or_else(|e| e.into_inner());
-        let recent: Vec<i64> = wrong
-            .get(&req.remote_addr)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|at| now - *at < WRONG_WINDOW_MS)
-            .collect();
-        if recent.len() >= MAX_WRONG {
-            wrong.insert(req.remote_addr.clone(), recent);
+        if wrong.swept_at.is_none_or(|then| now.saturating_sub(then) >= WRONG_SWEEP_MS) {
+            wrong.by_address.retain(|_, times| {
+                times.retain(|at| now.saturating_sub(*at) < WRONG_WINDOW_MS);
+                !times.is_empty()
+            });
+            wrong.swept_at = Some(now);
+        }
+        let entries = &mut wrong.by_address;
+        if let Some(recent) = entries.get_mut(&req.remote_addr) {
+            recent.retain(|at| now.saturating_sub(*at) < WRONG_WINDOW_MS);
+            if recent.is_empty() { entries.remove(&req.remote_addr); }
+        }
+        if entries.get(&req.remote_addr).is_some_and(|recent| recent.len() >= MAX_WRONG) {
             return Ok(PhoneHttpResponse::json(
                 429,
                 &json!({ "message": "Too many wrong keys. Scan the code in Locust again in a few minutes." }),
@@ -930,9 +943,13 @@ impl PhoneRequestHandler {
             .as_deref()
             .is_some_and(|exp| same_key(supplied, exp));
         if !authed {
-            let mut next = recent;
-            next.push(now);
-            wrong.insert(req.remote_addr.clone(), next);
+            if !entries.contains_key(&req.remote_addr) && entries.len() >= MAX_WRONG_ADDRESSES {
+                return Ok(PhoneHttpResponse::json(
+                    429,
+                    &json!({ "message": "Too many wrong keys. Scan the code in Locust again in a few minutes." }),
+                ));
+            }
+            entries.entry(req.remote_addr.clone()).or_default().push(now);
             return Ok(PhoneHttpResponse::json(
                 401,
                 &json!({ "message": "This phone is not paired. Scan the code in Locust’s Settings again." }),

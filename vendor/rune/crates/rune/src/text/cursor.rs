@@ -223,6 +223,34 @@ pub(crate) fn move_line(layout: &Layout<Ink>, byte: usize, down: bool) -> Option
     Some(cursor_from_point(layout, bb.x0 as f32, (m.block_min_coord + m.block_max_coord) * 0.5).index())
 }
 
+/// Boxes `[x0, y0, x1, y1]` around the letters of bytes `a..b`, one for each run on each line: as tall as the run's own
+/// face, not the line (a browser's content area, which its highlights fill).
+pub(crate) fn letter_boxes(layout: &Layout<Ink>, a: usize, b: usize) -> Vec<[f32; 4]> {
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    for line in layout.lines() {
+        let lr = line.text_range();
+        if lr.end <= a { continue; }
+        if lr.start >= b { break; }
+        let m = line.metrics();
+        for run in line.runs() {
+            let fm = run.font_metrics();
+            let (top, bottom) = (m.baseline - fm.ascent, m.baseline + fm.descent.abs());
+            let mut x = m.inline_min_coord + run.visual_clusters().next().and_then(|c| c.visual_offset()).unwrap_or(m.offset);
+            for cluster in run.visual_clusters() {
+                let advance = cluster.advance();
+                if (a..b).contains(&cluster.text_range().start) && advance > 0.0 {
+                    match out.last_mut() {
+                        Some(last) if (last[2] - x).abs() < 0.5 && last[1] == top && last[3] == bottom => last[2] = x + advance,
+                        _ => out.push([x, top, x + advance, bottom]),
+                    }
+                }
+                x += advance;
+            }
+        }
+    }
+    out
+}
+
 /// Line boxes (`(BoundingBox, line_idx)`) covering bytes `a..b` of `layout`. When `pill_boxes`
 /// is true, a selected pill's leading and trailing chip boxes are included in the highlight;
 /// when false (underlines, strikethroughs, link hit boxes), inline boxes are excluded so they

@@ -216,3 +216,24 @@ fn a_later_window_discovery_does_not_reuse_the_answer_invalidated_during_build()
     assert_eq!(svc.get(), Ok(vec![ready("opencode")]));
     assert_eq!(calls.load(Ordering::SeqCst), 2, "an answer from the new generation can be cached");
 }
+
+// main/index.ts:4685–4746. A browser reads the real sweep's time and
+// result, never starts a second discovery to make its own receipt.
+#[test]
+fn job219_desk_discovery_receipt_is_unknown_before_a_real_sweep() {
+    let now=Arc::new(AtomicU64::new(1790000000000));
+    let calls=Arc::new(AtomicUsize::new(0));
+    let counted=calls.clone();
+    let service=service(move||{counted.fetch_add(1,Ordering::SeqCst);vec![ready("codex")]},now.clone(),10_000);
+    assert!(service.desk_receipt().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst),0);
+    service.get().unwrap();
+    now.fetch_add(1000,Ordering::SeqCst);
+    let (at,got)=service.desk_receipt().unwrap();
+    assert_eq!(at,1790000000000);
+    assert_eq!(got.unwrap(),vec![ready("codex")]);
+    assert_eq!(calls.load(Ordering::SeqCst),1);
+    service.invalidate();
+    assert!(service.desk_receipt().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst),1);
+}

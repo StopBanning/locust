@@ -267,6 +267,8 @@ fn commits_nothing_when_the_turn_changed_nothing() {
     assert_eq!(manager.checkpoint("tm_wren", &message("Nothing")).unwrap(), Checkpoint::Clean);
 }
 
+// Spawns a #!/bin/sh git hook made executable with POSIX mode 0755.
+#[cfg(unix)]
 #[test]
 fn commits_every_change_new_files_too_as_the_teammate_past_a_hook_that_would_refuse_and_leaves_the_persons_branch_alone() {
     let root = repository();
@@ -567,6 +569,8 @@ fn refuses_a_branch_that_still_carries_conflict_markers() {
     assert_eq!(manager.land_preview("tm_wren", "Wren").unwrap().block, Some(LandBlock::Markers(vec!["notes.md".into()])));
 }
 
+// Spawns a #!/bin/sh git hook made executable with POSIX mode 0755.
+#[cfg(unix)]
 #[test]
 fn puts_the_checkout_back_exactly_when_the_persons_hook_refuses_the_commit() {
     let (root, _tree, manager) = two_turns();

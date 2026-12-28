@@ -12,6 +12,21 @@ use std::sync::{Arc, Mutex};
 pub const FOLDER: &str = "agent-accounts";
 const LIST: &str = "accounts.json";
 
+// Admission and a named account's credential changes share the engine's authority.
+pub(crate) static ADMISSION: Mutex<()> = Mutex::new(());
+
+/// Waits for `ADMISSION`. The gate holds no data, only a turn's place in line: a panic under it (an agent's sign-in)
+/// leaves nothing half changed, and refusing the gate for good would stop every later turn until a restart.
+pub(crate) fn admission() -> std::sync::MutexGuard<'static, ()> {
+    ADMISSION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_REMOVE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+pub const UNSUPPORTED: &str = "This Locust engine cannot manage added accounts. Restart Locust before changing them.";
+
 pub const UNREADABLE: &str = "The saved account list could not be read. No account was changed.";
 pub const NAME_IT: &str = "Give the account a name of up to 80 characters.";
 pub const NOT_SUPPORTED: &str = "This agent does not support another account.";
@@ -21,10 +36,23 @@ pub const MOVED: &str = "The account folder has moved. Nothing was removed or st
 pub const MOVED_ADD: &str = "The account folder has moved. Nothing was added.";
 pub const BUSY_REMOVE: &str = "This agent is busy. Stop its runs and sign-in before removing the account.";
 pub const BUSY_LOGIN: &str = "This agent is busy. Finish its runs before signing in again.";
+const CLOSING: &str = "Locust is closing. No sign-in was started.";
 pub const NO_SIGN_IN: &str = "The agent could not open its sign-in. Your other accounts are unchanged.";
 pub const OTHER_AGENT: &str = "That account belongs to another agent. Nothing was started.";
 pub const OTHER_AGENT_FOR_NEW: &str = "That account belongs to another agent. New conversations are unchanged.";
 pub const IN_PROGRESS: &str = "This account is being removed or signed in. Finish that first. Nothing was started.";
+
+/// An account held for a run or a change. Letting go unlocks it, rather than leaving that to the file closing: a program
+/// Locust is starting at that moment holds a copy of every open file until it is running, and the account would look
+/// busy for as long ("This agent is busy…" on a sign-in with nothing running).
+#[derive(Debug)]
+pub struct Lease(std::fs::File);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
@@ -152,6 +180,7 @@ pub type Login = dyn Fn(Agent, &Path, &[(&'static str, String)], Box<dyn FnOnce(
 struct Live {
     /// Sign-ins under way, by account, each with its own number so a stale answer changes nothing.
     pending: HashMap<String, (u64, Option<Cancel>)>,
+    closed: bool,
     next: u64,
     removing: HashSet<String>,
 }
@@ -191,6 +220,10 @@ impl Accounts {
     }
 
     fn load_records_from(root: &Path, live: &Live) -> Result<Vec<Record>, String> {
+        Self::read_records_from(root, Some(live))
+    }
+
+    fn read_records_from(root: &Path, live: Option<&Live>) -> Result<Vec<Record>, String> {
         let text = match std::fs::read_to_string(root.join(LIST)) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -210,7 +243,7 @@ impl Accounts {
                     _ => return Err(UNREADABLE.into()),
                 };
                 // A sign-in this process is not running was interrupted.
-                if state == AccountState::Waiting && !live.pending.contains_key(id) {
+                if state == AccountState::Waiting && live.is_some_and(|live| !live.pending.contains_key(id)) {
                     state = AccountState::Failed;
                 }
                 Ok(Record {
@@ -286,6 +319,77 @@ impl Accounts {
         Ok(home)
     }
 
+    /// The stable lease file is beside the account home, not inside it: removing
+    /// the home must never remove the inode another Locust has locked. The OS
+    /// releases a lease even if a process dies. No lease is ever waited on.
+    fn lease_file(&self, id: &str) -> Result<std::fs::File, String> {
+        if !is_account_id(id) {
+            return Err(CHOOSE_ONE.into());
+        }
+        let name = format!(".use-{id}.lock");
+        if std::fs::symlink_metadata(&self.root).map(|m| !m.is_dir() || m.file_type().is_symlink()).unwrap_or(true) {
+            return Err(MOVED.into());
+        }
+        #[cfg(unix)]
+        let file = {
+            use std::{ffi::CString, os::fd::{AsRawFd, FromRawFd}, os::unix::fs::{OpenOptionsExt, MetadataExt}};
+            let folder = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&self.root).map_err(|_| MOVED.to_owned())?;
+            let name = CString::new(name).map_err(|_| MOVED.to_owned())?;
+            // Anchored at the opened account directory; no following a replaced
+            // lock file or silently creating a new inode by truncating/removing it.
+            let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, 0o600) };
+            if fd < 0 { return Err(MOVED.into()); }
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            let meta = file.metadata().map_err(|_| MOVED.to_owned())?;
+            if !meta.is_file() || meta.nlink() != 1 { return Err(MOVED.into()); }
+            let current = std::fs::metadata(&self.root).map_err(|_| MOVED.to_owned())?;
+            let opened = folder.metadata().map_err(|_| MOVED.to_owned())?;
+            if current.dev() != opened.dev() || current.ino() != opened.ino() { return Err(MOVED.into()); }
+            file
+        };
+        #[cfg(not(unix))]
+        let file = {
+            let path = self.root.join(name);
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+                return Err(MOVED.into());
+            }
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+                .open(path).map_err(|_| MOVED.to_owned())?;
+            if !file.metadata().is_ok_and(|m| m.is_file()) { return Err(MOVED.into()); }
+            file
+        };
+        Ok(file)
+    }
+
+    /// Shared for a live provider process; exclusive for changes to its account.
+    /// The caller must choose the environment only after acquiring this lease.
+    pub(crate) fn lease_for_launch(&self, runtime: &str, account: Option<&str>) -> Result<Option<Lease>, String> {
+        let Some(id) = account else { return Ok(None); };
+        self.allowed()?;
+        let found = self.get(id)?;
+        if found.agent.as_str() != runtime { return Err(OTHER_AGENT.into()); }
+        let file = self.lease_file(id)?;
+        file.try_lock_shared().map_err(|_| IN_PROGRESS.to_owned())?;
+        let lease = Lease(file);
+        // The account could have been removed while this lease was being opened.
+        self.launch_env(runtime, Some(id))?;
+        Ok(Some(lease))
+    }
+
+    fn detached_in_use(&self, account: &Account) -> bool {
+        account.agent == Agent::Claude
+            && self.root.parent().is_none_or(|data| crate::claude_background::named_account_in_use(data, &account.id))
+    }
+
+    fn change_lease(&self, id: &str, busy: &str) -> Result<Lease, String> {
+        let file = self.lease_file(id)?;
+        file.try_lock().map_err(|_| busy.to_owned())?;
+        Ok(Lease(file))
+    }
+
     fn allowed(&self) -> Result<(), String> {
         (self.refusal)().map_or(Ok(()), Err)
     }
@@ -329,8 +433,13 @@ impl Accounts {
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
+        // agent-accounts.ts:76–79: changing a label is not a credential operation.
         let next = name_of(name)?;
-        let mut records = self.load_records()?;
+        // Serialize only the brief record write against the owner's login callback.
+        // Read the saved state as-is: a label change cannot normalize a waiting
+        // sign-in owned by another process into an interrupted/failed sign-in.
+        let _live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = Self::read_records_from(&self.root, None)?;
         for r in records.iter_mut().filter(|r| r.account.id == account.id) {
             r.account.name = next.clone();
         }
@@ -339,6 +448,7 @@ impl Accounts {
 
     /// Removal is allowed whatever the policy says: it only takes something away.
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         self.live.lock().unwrap_or_else(|e| e.into_inner()).removing.insert(account.id.clone());
@@ -347,7 +457,11 @@ impl Accounts {
             if pending || (self.in_use)(account.agent, &account.id) {
                 return Err(BUSY_REMOVE.to_owned());
             }
+            let _lease = self.change_lease(&account.id, BUSY_REMOVE)?;
+            if self.detached_in_use(&account) { return Err(BUSY_REMOVE.into()); }
             let home = self.owned_home(&account.id)?;
+            #[cfg(test)]
+            BEFORE_REMOVE_SAVE.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook(); });
             // The removal is saved before the folder goes: a failed delete leaves an orphan, never a dangling account.
             let records: Vec<Record> = self.load_records()?.into_iter().filter(|r| r.account.id != account.id).collect();
             Self::save_records_to(&self.root, &records)?;
@@ -359,6 +473,7 @@ impl Accounts {
     }
 
     pub fn login(&self, id: &str) -> Result<(), String> {
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
@@ -368,9 +483,14 @@ impl Accounts {
         if (self.in_use)(account.agent, &account.id) {
             return Err(BUSY_LOGIN.into());
         }
+        let lease = Arc::new(self.change_lease(&account.id, BUSY_LOGIN)?);
+        if self.detached_in_use(&account) { return Err(BUSY_LOGIN.into()); }
         let home = self.owned_home(&account.id)?;
         let job = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.closed {
+                return Err(CLOSING.into());
+            }
             live.next += 1;
             let job = live.next;
             live.pending.insert(account.id.clone(), (job, None));
@@ -378,7 +498,13 @@ impl Accounts {
             job
         };
         let (live, root, account_id, agent) = (self.live.clone(), self.root.clone(), account.id.clone(), account.agent);
+        // Keep the original through the synchronous launch result as well: a
+        // failed spawn may drop the callback before we write the refused state.
+        let callback_lease = lease.clone();
         let done: Box<dyn FnOnce(bool) + Send> = Box::new(move |ok| {
+            // The child has actually exited, not just received Stop. Even a
+            // cancelled or stale completion keeps the lease until this point.
+            let _lease = callback_lease;
             let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
             if live.pending.get(&account_id).map(|(j, _)| *j) != Some(job) {
                 return;
@@ -397,16 +523,33 @@ impl Accounts {
         });
         match (self.login)(account.agent, &home, &env_for(account.agent, &home), done) {
             Ok(cancel) => {
-                let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((j, slot)) = live.pending.get_mut(&account.id)
-                    && *j == job
-                {
-                    *slot = Some(cancel);
+                let stop = {
+                    let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                    if live.closed {
+                        // Dispose may have drained the pending job while the CLI's
+                        // start was returning the handle. It still owns that process.
+                        Some(cancel)
+                    } else {
+                        if let Some((j, slot)) = live.pending.get_mut(&account.id)
+                            && *j == job
+                        {
+                            *slot = Some(cancel);
+                        }
+                        None
+                    }
+                };
+                if let Some(cancel) = stop {
+                    cancel();
+                    return Err(CLOSING.into());
                 }
                 Ok(())
             }
             Err(_) => {
                 let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                if live.closed {
+                    // Do not write a failure to the next owner's saved list after dispose.
+                    return Err(CLOSING.into());
+                }
                 live.pending.remove(&account.id);
                 Self::set_state(&self.root, &live, &account.id, AccountState::Failed, None);
                 Err(NO_SIGN_IN.into())
@@ -415,11 +558,14 @@ impl Accounts {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         let cancel = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let cancel = live.pending.remove(&account.id).and_then(|(_, c)| c);
+            // Only the owner of a login can cancel it. A different process's
+            // waiting record is not an interrupted login to write as Failed.
+            let Some((_, cancel)) = live.pending.remove(&account.id) else { return Ok(()); };
             Self::set_state(&self.root, &live, &account.id, AccountState::Failed, Some(AccountState::Waiting));
             cancel
         };
@@ -482,12 +628,123 @@ impl Accounts {
         Ok(env_for(found.agent, &home))
     }
 
+    /// After disposal, wait only for a caller already returning its child
+    /// handle or completing its saved account change. Never declare a clean
+    /// owner quit while a launch can still be handed back.
+    pub(crate) fn wait_for_closed_changes(&self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            match self.serial.try_lock() {
+                Ok(_) => return true,
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline =>
+                    std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Locust is quitting: every sign-in under way stops.
     pub fn dispose(&self) {
-        let jobs: Vec<Cancel> = self.live.lock().unwrap_or_else(|e| e.into_inner()).pending.drain().filter_map(|(_, (_, c))| c).collect();
+        let jobs: Vec<Cancel> = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.closed = true;
+            live.pending.drain().filter_map(|(_, (_, c))| c).collect()
+        };
         for cancel in jobs {
             cancel();
         }
+    }
+}
+
+/// The window exchanges only account metadata, never a login environment or credential.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Read,
+    Add { runtime: String, name: String },
+    Rename { id: String, name: String },
+    Login(String),
+    Cancel(String),
+    Remove(String),
+    UseForNew { runtime: String, id: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub accounts: Vec<Account>,
+    pub for_new: Vec<String>,
+}
+
+impl Accounts {
+    pub fn request(&self, change: Change) -> Result<Snapshot, String> {
+        match change {
+            Change::Read => {}
+            Change::Add { runtime, name } => { self.add(&runtime, &name)?; }
+            Change::Rename { id, name } => self.rename(&id, &name)?,
+            Change::Login(id) => self.login(&id)?,
+            Change::Cancel(id) => self.cancel(&id)?,
+            Change::Remove(id) => self.remove(&id)?,
+            Change::UseForNew { runtime, id } => self.use_for_new(&runtime, id.as_deref())?,
+        }
+        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let records = self.load_records()?;
+        let for_new = records.iter().filter(|r| r.for_new && r.account.state == AccountState::Ready)
+            .map(|r| r.account.id.clone()).collect();
+        Ok(Snapshot { accounts: records.into_iter().map(|r| r.account).collect(), for_new })
+    }
+}
+
+pub(crate) mod wire {
+    use super::*;
+    const BAD: &str = "The account request or answer could not be read.";
+
+    pub fn request(change: Change) -> Value {
+        match change {
+            Change::Read => json!({"op":"agent-accounts","change":"read"}),
+            Change::Add { runtime, name } => json!({"op":"agent-accounts","change":"add","runtime":runtime,"name":name}),
+            Change::Rename { id, name } => json!({"op":"agent-accounts","change":"rename","id":id,"name":name}),
+            Change::Login(id) => json!({"op":"agent-accounts","change":"login","id":id}),
+            Change::Cancel(id) => json!({"op":"agent-accounts","change":"cancel","id":id}),
+            Change::Remove(id) => json!({"op":"agent-accounts","change":"remove","id":id}),
+            Change::UseForNew { runtime, id } => json!({"op":"agent-accounts","change":"use-for-new","runtime":runtime,"id":id}),
+        }
+    }
+
+    pub fn decode(value: &Value) -> Result<Change, String> {
+        let word = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(|| BAD.to_owned());
+        Ok(match value["change"].as_str() {
+            Some("read") => Change::Read,
+            Some("add") => Change::Add { runtime: word("runtime")?, name: word("name")? },
+            Some("rename") => Change::Rename { id: word("id")?, name: word("name")? },
+            Some("login") => Change::Login(word("id")?),
+            Some("cancel") => Change::Cancel(word("id")?),
+            Some("remove") => Change::Remove(word("id")?),
+            Some("use-for-new") => Change::UseForNew {
+                runtime: word("runtime")?, id: if value.get("id").is_some_and(Value::is_null) { None } else { Some(word("id")?) },
+            },
+            _ => return Err(BAD.into()),
+        })
+    }
+
+    pub fn snapshot_json(snapshot: Snapshot) -> Value {
+        json!({"accounts": snapshot.accounts.into_iter().map(|a| json!({
+            "id": a.id, "runtime": a.agent.as_str(), "name": a.name, "state": a.state.as_str(),
+        })).collect::<Vec<_>>(), "forNew":snapshot.for_new})
+    }
+
+    pub fn snapshot_from(value: &Value) -> Result<Snapshot, String> {
+        let mut accounts = Vec::new();
+        for row in value["accounts"].as_array().ok_or(BAD)? {
+            accounts.push(Account {
+                id: row["id"].as_str().filter(|id| is_account_id(id)).ok_or(BAD)?.to_owned(),
+                agent: row["runtime"].as_str().and_then(Agent::parse).ok_or(BAD)?,
+                name: row["name"].as_str().ok_or(BAD)?.to_owned(),
+                state: row["state"].as_str().and_then(AccountState::parse).ok_or(BAD)?,
+            });
+        }
+        let for_new = value["forNew"].as_array().ok_or(BAD)?.iter()
+            .map(|id| id.as_str().filter(|id| accounts.iter().any(|a| a.id == *id && a.state == AccountState::Ready))
+                .map(str::to_owned).ok_or_else(|| BAD.to_owned())).collect::<Result<Vec<_>, _>>()?;
+        Ok(Snapshot { accounts, for_new })
     }
 }
 

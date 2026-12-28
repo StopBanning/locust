@@ -161,8 +161,8 @@ fn a_replaced_line_marks_only_what_changed_on_its_word_background() {
     let els = rt.elements();
     let old = els.iter().find(|e| e.text.as_deref() == Some("2\", handleV2")).unwrap_or_else(|| panic!("{:?}", texts(&rt)));
     let new = els.iter().find(|e| e.text.as_deref() == Some("3\", handleV3")).unwrap_or_else(|| panic!("{:?}", texts(&rt)));
-    assert_eq!(old.fill, color("#4a2429"));
-    assert_eq!(new.fill, color("#1f4029"));
+    assert_eq!(old.fill, color("#5c2c2f"));
+    assert_eq!(new.fill, color("#2b5033"));
     // The plain prefix is drawn apart from the mark, unfilled; an unpaired addition has no mark.
     let plain = els.iter().find(|e| e.text.as_deref() == Some("  app.post(\"/v")).expect("plain prefix");
     assert_ne!(plain.fill, new.fill);
@@ -244,7 +244,7 @@ fn the_approval_card_folds_unchanged_lines_and_marks_only_what_changed() {
     let marked = approval_with("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-  call(\"/v2\", h2);\n+  call(\"/v3\", h3);\n", false, 1, 1);
     let els = marked.elements();
     let new = els.iter().find(|e| e.text.as_deref() == Some("3\", h3")).unwrap_or_else(|| panic!("{:?}", texts(&marked)));
-    assert_eq!(new.fill, color("#1f4029"));
+    assert_eq!(new.fill, color("#2b5033"));
 }
 
 #[test]

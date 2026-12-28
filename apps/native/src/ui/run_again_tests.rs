@@ -91,7 +91,7 @@ fn the_mounted_retry_follows_the_current_turn_not_the_first_turns_origin() {
         rt.frame(0.0);
         let elements = rt.elements();
         let retry = elements.iter().any(|e| e.key.as_deref() == Some("run-again-button"));
-        let waiting = elements.iter().find(|e| e.key.as_deref() == Some("run-again-note")).and_then(|e| e.text.as_deref());
+        let waiting = elements.iter().find(|e| e.text.is_some() && e.path.contains("/run-again-note/")).and_then(|e| e.text.as_deref());
         assert_eq!(retry, current.is_none(), "the retry belongs to the current turn's origin");
         assert_eq!(waiting.is_some_and(|said| said.contains("The message is still waiting.")), current.is_some(),
             "only the current relay has a waiting message");

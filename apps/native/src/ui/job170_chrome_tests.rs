@@ -135,6 +135,9 @@ fn job170_appearance_code_face_preview_uses_electrons_idle_hover_and_selected_in
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             settle(&mut rt);
+            // The save lands on its own worker.
+            crate::settings_panel::finish_io_test(&mut rt.state);
+            settle(&mut rt);
             assert_eq!(crate::workspace_settings::load(&store).unwrap().code_font, other);
             assert_eq!(crate::look_picker::tests::checked_in(&rt, "settings-code-font"),
                 [if other == "paper" { "Paper Mono" } else { "Geist Mono" }]);

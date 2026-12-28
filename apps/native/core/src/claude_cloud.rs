@@ -272,6 +272,14 @@ pub fn transcript_folder_of(claude_home: &Path, folder: &str) -> PathBuf {
     claude_home.join("projects").join(slug)
 }
 
+/// Locust's own id for a session (claude-cloud.ts: `cc_` and 20 characters of a random UUID). Never a count: the ids are
+/// kept on disk, and a count starts over with the app.
+fn fresh_id() -> Option<String> {
+    let mut bytes = [0u8; 10];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(format!("cc_{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
 /// The worktree a session is read into, by Locust's own id for it: never a name the person chose.
 pub fn reading_worktree_name(id: &str) -> String {
     let bare = id.strip_prefix("cc_").unwrap_or(id);
@@ -367,6 +375,8 @@ pub struct CloudReads {
 
 #[derive(Default)]
 struct ReadUnderWay {
+    store_path: PathBuf,
+    session: Option<ClaudeCloudSession>,
     answer: Mutex<Option<ClaudeCloudReading>>,
     done: Condvar,
     /// How many later checks are waiting on this one.
@@ -689,6 +699,20 @@ impl<'a> ClaudeCloud<'a> {
         atomic_write(&env_path, &body)
     }
 
+    pub(crate) fn desk_environment(&self,folder:&Path)->Result<Option<String>,String>{
+        let Some(v)=crate::desk_reads::read_json(&self.environment_path())? else{return Ok(None);};
+        let rows=v.as_array().ok_or("The saved cloud environments could not be read.")?;
+        let mut seen=std::collections::HashSet::new();
+        let mut found=None;
+        for row in rows{
+            let place=row["folder"].as_str().filter(|p|!p.is_empty()&&p.len()<=4000).ok_or("The saved cloud environments could not be read.")?;
+            let id=row["id"].as_str().filter(|id|is_cloud_environment_id(id)).ok_or("The saved cloud environments could not be read.")?;
+            if !seen.insert(place){return Err("The saved cloud environments could not be read.".into());}
+            if Path::new(place)==folder{found=Some(id.to_owned());}
+        }
+        Ok(found)
+    }
+
     pub fn environment(&self, folder: &str) -> Option<String> {
         self.read_environments()
             .into_iter()
@@ -778,6 +802,28 @@ impl<'a> ClaudeCloud<'a> {
             Some(run_window) => run_window(&run),
             None => Err(WINDOW_NOT_OPENED.into()),
         }
+    }
+
+    fn desk_sessions(&self)->Result<Vec<ClaudeCloudSession>,String>{
+        let Some(v)=crate::desk_reads::read_json(&self.store_path)? else{return Ok(vec![]);};
+        let rows=v["sessions"].as_array().ok_or("The saved cloud sessions could not be read.")?;
+        let mut ids=std::collections::HashSet::new();
+        rows.iter().map(|row|{
+            let session=session_from_json(row).ok_or("The saved cloud sessions could not be read.")?;
+            if !ids.insert(session.id.clone()){return Err("The saved cloud sessions could not be read.".into());}
+            Ok(session)
+        }).collect()
+    }
+    pub(crate) fn desk_list(&self,folder:&Path)->Result<Vec<ClaudeCloudSession>,String>{
+        Ok(self.desk_sessions()?.into_iter().filter(|s|Path::new(&s.folder)==folder).collect())
+    }
+    pub(crate) fn desk_check(&self,folder:&Path,id:&str)->Result<ClaudeCloudReading,String>{
+        let Some(session)=self.desk_list(folder)?.into_iter().find(|s|s.id==id) else{
+            return Ok(ClaudeCloudReading::Err{message:"That cloud session could not be read.".into()});
+        };
+        let answer=self.check_session(id,Some(session.clone()));
+        if !self.desk_list(folder)?.contains(&session){return Err("That cloud session changed while it was being read.".into());}
+        Ok(answer)
     }
 
     /// The sessions sent from `folder`, newest first.
@@ -943,12 +989,20 @@ impl<'a> ClaudeCloud<'a> {
     /// commit, kept until Apply or Forget. Every check is a fresh teleport; nothing polls.
     /// Overlapping checks of one session share one teleport; once it ends, the next check starts afresh.
     pub fn check(&self, id: &str) -> ClaudeCloudReading {
+        let session=self.read_sessions().into_iter().find(|s|s.id==id);
+        self.check_session(id,session)
+    }
+
+    fn check_session(&self,id:&str,session:Option<ClaudeCloudSession>)->ClaudeCloudReading{
         // Reading launches a hidden Claude terminal; reject before joining a read or touching Git.
         if let Some(message) = launch_refusal(&crate::org_policy::current(), None) {
             return ClaudeCloudReading::Err { message };
         }
         let mut under_way = self.reads.under_way.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(read) = under_way.get(id).cloned() {
+            if read.store_path!=self.store_path || read.session!=session {
+                return ClaudeCloudReading::Err{message:"That cloud session changed while it was being read.".into()};
+            }
             drop(under_way);
             read.waiting.fetch_add(1, Ordering::SeqCst);
             let mut answer = read.answer.lock().unwrap_or_else(|e| e.into_inner());
@@ -957,19 +1011,19 @@ impl<'a> ClaudeCloud<'a> {
             }
             return answer.clone().unwrap_or_else(|| unreachable!());
         }
-        let read = Arc::new(ReadUnderWay::default());
+        let read = Arc::new(ReadUnderWay{store_path:self.store_path.clone(),session:session.clone(),..Default::default()});
         under_way.insert(id.to_string(), read.clone());
         drop(under_way);
         let ends = ReadEnds { reads: &self.reads, id, read };
-        let reading = self.check_once(id);
+        let reading = self.check_once(session);
         *ends.read.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(reading.clone());
         drop(ends);
         reading
     }
 
-    fn check_once(&self, id: &str) -> ClaudeCloudReading {
+    fn check_once(&self, session:Option<ClaudeCloudSession>) -> ClaudeCloudReading {
         let fail = |message: &str| ClaudeCloudReading::Err { message: message.into() };
-        let Some(session) = self.read_sessions().into_iter().find(|s| s.id == id) else {
+        let Some(session) = session else {
             return fail(NOT_KNOWN_ANY_MORE);
         };
         let Some(session_id) = session.session_id.clone() else {
@@ -1225,6 +1279,10 @@ impl<'a> ClaudeCloud<'a> {
         if let Some(message) = self.spend_refusal.as_ref().and_then(|check| check(&policy, teammate_id)) {
             return ClaudeCloudAnswer::Err { message };
         }
+        // Made before anything starts, so a failure here leaves no session running without an entry.
+        let Some(id) = fresh_id() else {
+            return ClaudeCloudAnswer::Err { message: "Locust could not make an id for this session, so it did not start one.".into() };
+        };
         let _ = self.remember_environment(folder, choice.and_then(|c| c.environment.as_deref()));
         let unseen = self.start_unseen(folder, &task, choice);
         if let Some(CloudStartReading::Failed {
@@ -1243,8 +1301,6 @@ impl<'a> ClaudeCloud<'a> {
             }
             asked = matches!(unseen, Some(CloudStartReading::Asks));
         }
-        static SEQ: AtomicU64 = AtomicU64::new(1);
-        let id = format!("cc_{:020x}", SEQ.fetch_add(1, Ordering::Relaxed));
         let (session_id, url, title, note) = match unseen {
             Some(CloudStartReading::Created {
                 session_id,
@@ -1560,7 +1616,7 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     })
 }
 
-fn session_to_json(session: &ClaudeCloudSession) -> Value {
+pub(crate) fn session_to_json(session: &ClaudeCloudSession) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("id".into(), json!(session.id));
     obj.insert("startedAt".into(), json!(session.started_at));

@@ -245,6 +245,57 @@ pub fn menu_bar(
     Ok(crate::menu_bar::MenuBar::new(host))
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn bring_all_to_front() {
+    use objc2::{MainThreadMarker, class, msg_send, rc::Retained, runtime::AnyObject};
+
+    let Some(_main) = MainThreadMarker::new() else { return };
+    // SAFETY: The AppKit application action accepts a nil sender on the main thread.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&*app, arrangeInFront: None::<&AnyObject>];
+    }
+}
+
+/// App-wide appearance for AppKit menus, panels and controls (Electron main/index.ts:1931,9669).
+#[cfg(target_os = "macos")]
+pub(crate) fn set_app_appearance(theme: locust_core::workspace_settings::ThemeChoice) {
+    use locust_core::workspace_settings::ThemeChoice;
+    use objc2::{MainThreadMarker, class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::ns_string;
+
+    let Some(_main) = MainThreadMarker::new() else { return };
+    let name = match theme {
+        ThemeChoice::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
+        ThemeChoice::Light => Some(ns_string!("NSAppearanceNameAqua")),
+        ThemeChoice::System => None,
+    };
+    // SAFETY: AppKit is on the main thread. setAppearance: accepts nil to follow the system.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let appearance: Option<Retained<AnyObject>> = name.and_then(|name| {
+            msg_send![class!(NSAppearance), appearanceNamed: name]
+        });
+        let _: () = msg_send![&*app, setAppearance: appearance.as_deref()];
+    }
+}
+
+/// AppKit owns the Dock tile and must be called from the main thread.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_dock_badge(label: &str) {
+    use objc2::{MainThreadMarker, class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::NSString;
+
+    let Some(_mtm) = MainThreadMarker::new() else { return };
+    let label = NSString::from_str(label);
+    // SAFETY: AppKit is on its main thread. These selectors return objects and accept an NSString.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let tile: Retained<AnyObject> = msg_send![&*app, dockTile];
+        let _: () = msg_send![&*tile, setBadgeLabel: &*label];
+    }
+}
+
 /// The Mac's menu bar icon: an `NSStatusItem` whose image is the template picture with its @2x representation,
 /// marked as a template so macOS tints it for a light or dark menu bar. A click opens its menu, as a Mac's do.
 #[cfg(target_os = "macos")]

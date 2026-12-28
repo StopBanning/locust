@@ -65,8 +65,8 @@ fn view(s: &State, _cx: &mut rune::Cx<State>) -> El {
 /// Settings open on Connectors, with these agents installed, found the way the page finds them.
 fn connectors_page(installed: Vec<&'static str>) -> (Arc<Kept>, Runtime<State>) {
     let kept = Arc::new(Kept { installed, ..Default::default() });
-    use_agents(kept.clone());
     let mut s = State::default();
+    s.connectors.add.test_agents = Some(kept.clone());
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
     let mut rt = Runtime::new(s, view, (1000.0, 2400.0), rune::Env::new(true, 1.0));
@@ -115,7 +115,6 @@ fn state_of(rt: &Runtime<State>, agent: &str) -> Option<String> {
 // case: starts as one button, and says so when no agent here can take one
 #[test]
 fn starts_as_one_button_and_says_so_when_no_agent_here_can_take_one() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (_kept, mut rt) = connectors_page(vec!["claude", "codex"]);
     let shown = words(&rt);
     assert!(shown.iter().any(|w| w == "Add a connector…"), "{shown:?}");
@@ -165,7 +164,6 @@ fn is_found_by_the_words_a_person_types_for_it() {
 /// the Connectors page, then read each agent's own answer back.
 #[test]
 fn a_connector_added_through_the_form_is_kept_by_every_agent_chosen_and_each_reads_it_back() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (kept, mut rt) = connectors_page(vec!["claude", "codex", "copilot"]);
     let fill = |rt: &mut Runtime<State>| {
         click(rt, "add-connector-start");
@@ -208,7 +206,6 @@ fn a_connector_added_through_the_form_is_kept_by_every_agent_chosen_and_each_rea
 /// `--transport http`), written out here, never drawn from the Rust that builds them.
 #[test]
 fn a_web_address_added_through_the_form_reaches_each_agent_in_its_own_words() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (kept, mut rt) = connectors_page(vec!["claude", "codex", "copilot"]);
     click(&mut rt, "add-connector-start");
     click(&mut rt, "add-connector-url");

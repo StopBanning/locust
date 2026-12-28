@@ -27,7 +27,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { NATIVE, REFEREE, compareScene, renderRustTree, withRegister, writeResult } from './parity-compare.mjs'
+import { NATIVE, REFEREE, assertDump, compareScene, renderRustTree, withRegister, writeResult } from './parity-compare.mjs'
 import { chooseRegister, ratchet, registerAt, rowsOf } from './parity-ratchet.mjs'
 
 /** The pinned pictures among changed paths (repository-relative): apps/native/pictures/NAME.png, not electron/, .new or .diff. */
@@ -139,8 +139,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       }
       const dom = option('--electron') && join(option('--electron'), scene + '.dom.json')
       if (!dom || !existsSync(dom) || !option(binOption)) return undefined
+      const drawn = JSON.parse(readFileSync(dom, 'utf8'))
+      assertDump(drawn, scene)
       const tree = renderRustTree(option(binOption), scene, join(work, name, 'rust'))
-      return writeResult(join(work, name, 'compare'), scene, compareScene(tree, JSON.parse(readFileSync(dom, 'utf8')), scene)).mismatches
+      return writeResult(join(work, name, 'compare'), scene, compareScene(tree, drawn, scene)).mismatches
     }
     const carried = Object.fromEntries(scenes.map((scene) => [scene,
       carriedIn(git(['log', '-1', '--format=%B', range[0] + '..' + range[1], '--', `:(top)apps/native/pictures/${scene}.png`]), scene)]))

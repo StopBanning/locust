@@ -165,7 +165,7 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
         row.span_ms.unwrap_or(u64::MAX),
         order(&row.key),
     ));
-    let actions = |buttons| row().gap(l.t.px("space-2")).wrap().center_y().children(buttons);
+    let actions = |buttons| row().gap(l.t.px("space-2")).flex_wrap().center_y().children(buttons);
 
     let action_line = if let Some(why) = rerun_refusal_of(origin) {
         note(l, why)
@@ -189,12 +189,18 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
                 if owns_benchmark(s, &id) { start_benchmark_rerun(s, times); }
             }
         };
+        // CompareBenchmark.tsx:81–82, App.tsx:5425 (3f8b2e0b2):
+        // an unanswered start holds both actions. The cleanup refusal remains
+        // pressable and explains why it cannot go, as before.
+        let busy = s.compare.rerun_start.is_pending();
+        let three = (if reran { controls::button(l, "Run 3 more times", Tone::Neutral, busy) }
+             else { controls::primary_button(l, "Run 3 more times", busy) })
+                .key("benchmark-run-3");
+        let one = controls::button(l, "Run once more", Tone::Neutral, busy)
+                .key("benchmark-run-1");
         actions(vec![
-            (if reran { controls::button(l, "Run 3 more times", Tone::Neutral, false) }
-             else { controls::primary_button(l, "Run 3 more times", false) })
-                .key("benchmark-run-3").on_press(run_action(3)),
-            controls::button(l, "Run once more", Tone::Neutral, false)
-                .key("benchmark-run-1").on_press(run_action(1)),
+            if busy { three } else { three.on_press(run_action(3)) },
+            if busy { one } else { one.on_press(run_action(1)) },
         ])
     };
 
@@ -225,7 +231,7 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
             .key("benchmark-tray-note"));
     }
 
-    section = section.child(row().w_full().wrap().center_y().justify_between()
+    section = section.child(row().w_full().flex_wrap().center_y().justify_between()
         .gaps(l.t.px("space-2"), l.t.px("space-4"))
         .child(head(format!("YOUR BENCHMARK · {} RUNS", runs.len()))).child(action_line));
     if let Some((_, why)) = problem { section = section.child(problem_line(why)); }
@@ -247,7 +253,7 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
     });
     let ask = if setups { "the same model the same question under each setup’s instructions" } else { "the same models the same question" };
     let judge = if three_judges { "the same three judges score" } else { "the same judge scores" };
-    section.child(row().w_full().wrap().gap(l.t.px("space-2")).role("group").label("Its runs").children(choices))
+    section.child(row().w_full().flex_wrap().gap(l.t.px("space-2")).role("group").label("Its runs").children(choices))
         .child(note(l, format!("Each run asks {ask}{same_start}, and {judge} it on the same points."))
             .key("benchmark-ending-note"))
 }

@@ -140,3 +140,124 @@ fn a_runtime_gives_what_it_holds_without_waiting_and_waits_again_after() {
     assert!(waited >= Duration::from_millis(45), "next_event waited only {waited:?} after a ready_event");
     let _ = runtime.stop();
 }
+
+thread_local! {
+    static AFTER_TERMINAL_APPROVAL_FLUSH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+    static AFTER_CLOSING_APPROVAL_ADMISSION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+pub(super) fn after_terminal_approval_flush() {
+    let hook = AFTER_TERMINAL_APPROVAL_FLUSH.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+pub(super) fn after_closing_approval_admission() {
+    let hook = AFTER_CLOSING_APPROVAL_ADMISSION.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// A real pending browser request, with a barrier after the channel inserted the card.
+fn browser_card(channel: &Arc<Channel>, mission: &str, title: &str) -> (crate::approval::Request, std::thread::JoinHandle<Result<bool, String>>) {
+    let (ready, registered) = std::sync::mpsc::channel();
+    let asker = {
+        let mission = mission.to_owned();
+        let ch = channel.clone();
+        let title = title.to_owned();
+        std::thread::spawn(move || {
+            let checks = std::cell::Cell::new(0);
+            ch.ask_browser(&mission, &title, "queued browser action", &|| {
+                let n = checks.get();
+                checks.set(n + 1);
+                // ask_by_run checks once before its insert; wait_answer checks again after it.
+                if n == 1 {
+                    ready.send(()).unwrap();
+                }
+                false
+            })
+        })
+    };
+    registered.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    let card = channel.waiting_for_mission(mission).into_iter().find(|r| r.summary == title).unwrap();
+    (card, asker)
+}
+
+#[test]
+fn an_answer_admitted_after_the_terminal_flush_is_written_before_release() {
+    let root = std::env::temp_dir().join(format!("locust-approval-end-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mission = format!("mission_answer_end_{}", crate::invariants::unique_nanos());
+    let mut writer = LedgerWriter::create_runtime_with(
+        &store, &mission, "Open the document.", "haiku", "claude", "claude", &[], None, &json!({}),
+    ).unwrap();
+    let channel = Channel::new();
+    let (card, asker) = browser_card(&channel, &mission, "Open the document");
+    let accepted = channel.clone();
+    let accepted_id = card.approval_id.clone();
+    AFTER_TERMINAL_APPROVAL_FLUSH.with(|slot| slot.replace(Some(Box::new(move || {
+        accepted.decide(Answer::Decision {
+            approval_id: card.approval_id,
+            decision: Decision::ApproveOnce,
+            reason: None,
+        }).unwrap();
+    }))));
+    drive_runtime(&mut Script(vec![ended()].into()), &mut writer,
+        &Arc::new(AtomicBool::new(false)), &mut None, &channel, &mission, &store);
+    assert!(asker.join().unwrap().unwrap(), "the pending browser call accepted the answer");
+    let ledger = std::fs::read_to_string(store.write_path(&mission).unwrap()).unwrap();
+    let cards = ledger.lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["recordType"] == "mission.approval")
+        .collect::<Vec<_>>();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(cards.len(), 1, "accepted decision lost between final flush and release");
+    assert_eq!(cards[0]["approval"]["approvalId"], accepted_id);
+    assert_eq!(cards[0]["approval"]["answer"], "allowed");
+    assert!(channel.take_recorded_for(&mission).is_empty(), "no accepted cards may remain once the run is closed");
+}
+
+#[test]
+fn closing_a_turn_refuses_unanswered_cards_without_draining_other_missions() {
+    let root = std::env::temp_dir().join(format!("locust-approval-close-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mission = format!("mission_close_{}", crate::invariants::unique_nanos());
+    let mut writer = LedgerWriter::create_runtime_with(
+        &store, &mission, "Open the document.", "haiku", "claude", "claude", &[], None, &json!({}),
+    ).unwrap();
+    let channel = Channel::new();
+    let (card, asker) = browser_card(&channel, &mission, "Open the document");
+    let (other_card, other_asker) = browser_card(&channel, "other_mission", "Look at the other document");
+    let other_record = channel.decide(Answer::Decision {
+        approval_id: other_card.approval_id,
+        decision: Decision::ApproveOnce,
+        reason: None,
+    }).unwrap();
+    assert!(other_asker.join().unwrap().unwrap());
+    // A decision arriving at the boundary of closing and draining must already be refused, even if the drain is empty.
+    let deciding = channel.clone();
+    let (tried, result) = std::sync::mpsc::channel();
+    AFTER_CLOSING_APPROVAL_ADMISSION.with(|slot| slot.replace(Some(Box::new(move || {
+        tried.send(deciding.decide(Answer::Decision {
+            approval_id: card.approval_id,
+            decision: Decision::ApproveOnce,
+            reason: None,
+        })).unwrap();
+    }))));
+    release_and_flush_approvals(&mut writer, &channel, &mission);
+    channel.release(&mission); // also let a planted missing-release break's waiter return
+    assert!(!asker.join().unwrap().unwrap());
+    assert!(result.try_recv().unwrap().is_err(), "a decision after release must not be admitted");
+    let other = channel.take_recorded_for("other_mission");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].approval_id, other_record.approval_id);
+    let ledger = std::fs::read_to_string(store.write_path(&mission).unwrap()).unwrap();
+    assert!(!ledger.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).any(|row| row["recordType"] == "mission.approval"));
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -623,3 +623,72 @@ fn rechoosing_cloud_while_panel_is_open_refreshes_codex_tasks_from_the_service()
     });
     assert!(words(&rt).contains("Second cloud task"));
 }
+
+const THREAD: &str = "12345678-1234-4321-8123-123456789abc";
+
+fn pending_thread() -> serde_json::Value {
+    serde_json::json!([{
+        "taskId": THREAD, "url": "", "runtime": "codex", "repo": "acme/widgets", "prompt": "Fix the cart",
+        "folder": "__FOLDER__", "createdAt": chrono::Utc::now().to_rfc3339(), "status": { "state": "pending" }
+    }])
+}
+
+fn cloud_open(tasks: serde_json::Value) -> (World, Runtime<State>) {
+    let (w, mut rt) = window("codex", FakeSpec::default(), tasks, None, &[]);
+    rt.update(|s, _| s.cloud.open = true);
+    pump(&mut rt, "the cloud panel read", |s| s.cloud.codex.loaded_folder.is_some() && s.cloud.codex.place.is_some());
+    (w, rt)
+}
+
+fn land(rt: &mut Runtime<State>, answer: Answer, what: &str, done: impl FnMut(&State) -> bool) {
+    rt.state.cloud.codex.inbox.lock().unwrap().push(answer);
+    pump(rt, what, done);
+}
+
+/// A cloud thread left running by an earlier window is not said to be working: nothing here follows it any more. It
+/// can still be opened in Codex.
+#[test]
+fn a_cloud_thread_nobody_follows_any_more_says_it_may_still_be_running() {
+    let (_w, rt) = cloud_open(pending_thread());
+    let said = words(&rt);
+    assert!(said.contains("The Cloud task may still be running."), "{said}");
+    assert!(said.contains("Open in Codex"), "{said}");
+}
+
+/// The row shows as soon as Codex names the thread, stays when a slower read of the folder lands without it, and takes
+/// its ending when the turn finishes.
+#[test]
+fn a_followed_cloud_thread_keeps_one_row_from_its_start_to_its_end() {
+    let (_w, mut rt) = cloud_open(serde_json::json!([]));
+    let folder = rt.state.teammates[0].folder.clone().unwrap();
+    let status = |state| locust_core::cloud_tasks::CloudStatus { state, title: None, added: None, removed: None, files: None };
+    let task = CloudTask {
+        task_id: THREAD.into(), url: String::new(), runtime: "codex".into(), repo: "acme/widgets".into(), branch: None,
+        prompt: "Fix the cart".into(), folder: folder.clone(), created_at: chrono::Utc::now().to_rfc3339(),
+        teammate_id: Some("tm_codex".into()), status: status(CloudState::Pending), applied_at: None,
+    };
+    let started = Answer::Started {
+        input: CloudStartInput { folder: folder.clone(), prompt: "Fix the cart".into(), teammate_id: Some("tm_codex".into()) },
+        draft: "Fix the cart".into(), attached: Vec::new(), following: true,
+        result: CloudStartResult::Ok { task: task.clone(), notes: vec!["Codex Cloud chooses the starting branch.".into()] },
+    };
+    land(&mut rt, started, "the started row", |s| s.cloud.codex.tasks.len() == 1);
+    let said = words(&rt);
+    assert!(said.contains("Fix the cart"), "{said}");
+    assert!(!said.contains("may still be running"), "{said}");
+
+    land(&mut rt, Answer::Listed { folder: folder.clone(), tasks: Vec::new() }, "the slower read", |s| {
+        s.cloud.codex.inbox.lock().unwrap().is_empty()
+    });
+    assert_eq!(rt.state.cloud.codex.tasks, vec![task.clone()], "a read that began before the start drops nothing");
+
+    let done = CloudTask { status: status(CloudState::Ready), ..task };
+    land(&mut rt, Answer::Finished { task: done.clone(), notes: Vec::new() }, "the ending", |s| {
+        s.cloud.codex.tasks.iter().any(|t| t.status.state == CloudState::Ready)
+    });
+    assert!(rt.state.cloud.codex.following.is_empty());
+    // A read from before the ending still says pending: the ending stays.
+    let stale = CloudTask { status: status(CloudState::Pending), ..done.clone() };
+    land(&mut rt, Answer::Listed { folder, tasks: vec![stale] }, "a stale read", |s| s.cloud.codex.inbox.lock().unwrap().is_empty());
+    assert_eq!(rt.state.cloud.codex.tasks, vec![done]);
+}

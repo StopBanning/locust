@@ -47,11 +47,25 @@ struct Wire {
     sent: Mutex<Vec<Sent>>,
     edited: Mutex<Vec<(String, String)>>,
     next: AtomicU64,
+    journal: Option<PathBuf>,
+}
+
+impl Wire {
+    fn record(&self, word: &str) {
+        if let Some(path) = &self.journal {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(file, "{word}").unwrap();
+        }
+    }
 }
 
 impl ChatTransport for Wire {
-    fn stop(&self) {}
+    fn stop(&self) { self.record("stop"); }
     fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
+        if text.contains("needs your approval") { self.record("card"); }
+        if text.contains("The synthetic answer.") { self.record("reply"); }
+        if text.contains("Fixture waits for your OK") { self.record("routine-alert"); }
         self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
         Some(format!("msg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
     }
@@ -119,12 +133,14 @@ impl ChatApp for StandIn {
         }
     }
     fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+        if _secret == "stand-in-rejected" { return Err(format!("Provider refused {_secret}")); }
         Ok(ChatBot { id: "7".into(), username: "tides_bot".into(), name: "Tides".into(), extra: BTreeMap::new() })
     }
     fn keeps(&self, secret: &str) -> bool {
         secret.starts_with("stand-in-")
     }
     fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+        self.wire.record("connect");
         events.connected();
         self.wire.clone()
     }
@@ -527,4 +543,1048 @@ fn a_record_names_how_a_card_was_answered_and_nothing_for_another_card() {
     assert_eq!(answer_in_record(&path, "appr_always"), Some(SettledHow::Allowed));
     assert_eq!(answer_in_record(&path, "appr_other"), None);
     assert_eq!(answer_in_record(&h.root.join("missing.jsonl"), &id), None);
+}
+
+// Two actual processes and the private engine socket. Only the transport, model admission
+// and final ledger reply are faked; the link, persisted pairing and host entry are real.
+const OWNER_STAGE: &str = "LOCUST_TEST_CHAT_OWNER_STAGE";
+const OWNER_ROOT: &str = "LOCUST_TEST_CHAT_OWNER_ROOT";
+const OWNER_TEST: &str = "chat_host::tests::the_window_and_engine_own_one_chat_link";
+
+fn process_link(root: &Path, journal: bool, app: &str) -> Arc<ChatLink> {
+    let wire = Arc::new(Wire { journal: journal.then(|| root.join("counts")), ..Default::default() });
+    create_chat_link(
+        Arc::new(StandIn { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) }),
+        ChatLinkOptions {
+            directory: root.join(app),
+            secrets: Arc::new(XorBox),
+            refusal: Arc::new(|| None),
+            computer: Arc::new(|| "test computer".into()),
+            team: Arc::new(team),
+            start: Arc::new(move |_, _, _| {
+                wire.record("start");
+                ChatStart::Ok { mission_id: "m_owner".into() }
+            }),
+            read: Arc::new(|id| Some(ChatMission {
+                mission_id: id.into(), phase: "completed".into(),
+                events: vec![serde_json::json!({"type":"message.delta", "payload":{"itemId":"answer","operation":"replace","text":"The synthetic answer.","final":true}})],
+                started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+            })),
+            live: Arc::new(|_| false), carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new), decide: Arc::new(|_| false), changed: None,
+            note: None, now: None, typing_ms: None,
+        },
+    )
+}
+
+pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
+    let root = PathBuf::from(std::env::var_os(OWNER_ROOT)?);
+    let h = Arc::new(ChatHost {
+        discord: process_link(&root, true, "discord"),
+        slack: process_link(&root, true, "slack"),
+        telegram: process_link(&root, true, "telegram"),
+        stop_watch: WatchStop::new(), alerts:Mutex::new(None), alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher: Mutex::new(None), _lease: None,
+    });
+    h.discord.load();
+    h.slack.load();
+    h.telegram.load();
+    // Actual owner rules with the same fake links, but no approval watch
+    // thread for this deterministic owner fixture.
+    let links=vec![h.discord.clone(),h.slack.clone(),h.telegram.clone()];
+    let alerts=chat_alerts_owned(links,Arc::new(native::waiting_approvals),
+        Arc::new(||WINDOW_AWAY.load(Ordering::SeqCst)),Arc::new(||chrono::Utc::now().timestamp_millis()),
+        crate::scout::scheduler::RealScheduler::new(),h.alert_inputs.clone());
+    *crate::invariants::lock(&h.alerts)=Some(alerts);
+    Some(h)
+}
+
+fn owner_incoming(link: &Arc<ChatLink>, id: &str, text: &str) {
+    link.handle_message(ChatIncoming {
+        from: "person".into(), bot: false, place: "chat_1".into(), direct: true,
+        id: id.into(), text: Some(text.into()), sent_at: chrono::Utc::now().timestamp_millis() as u64,
+        reply_to: None, answer_to: Some(id.into()), name: Some("Test".into()), username: None,
+        command: None, respond: None,
+    });
+}
+
+fn owner_work(h: &ChatHost) {
+    owner_incoming(&h.telegram, "same-update", "/ada hello");
+    let card = Request {
+        approval_id: "a_owner".into(), mission_id: "m_owner".into(),
+        runtime: "codex".into(), kind: Kind::Command, summary: "Check".into(),
+        detail: "echo synthetic".into(), cwd: None, requested_at: "2026-01-01T00:00:00Z".into(),
+        always_covers: None, always_key: None, data_sent_says: None, reversible_says: None,
+        patch: None, claude_input: None, skippable: false, answer_in: None, questions: Vec::new(),
+    };
+    h.telegram.card_raised(&card, Some("Ada"));
+    h.telegram.card_raised(&card, Some("Ada"));
+    on_run_ended("m_owner");
+    on_run_ended("m_owner");
+}
+
+fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) -> String {
+    loop {
+        let line = read.recv_timeout(Duration::from_secs(30)).expect("child did not report its boundary");
+        if line.starts_with(word) { return line; }
+    }
+}
+
+#[test]
+fn the_window_and_engine_own_one_chat_link() {
+    owner_processes(OWNER_TEST, false);
+}
+
+#[test]
+fn the_window_and_engine_own_one_chat_link_over_loopback() {
+    owner_processes("chat_host::tests::the_window_and_engine_own_one_chat_link_over_loopback", true);
+}
+
+#[test]
+fn chat_settings_actions_and_away_use_the_engine_owner() {
+    owner_processes("chat_host::tests::chat_settings_actions_and_away_use_the_engine_owner", true);
+}
+
+fn owner_processes(test_name: &str, tcp: bool) {
+    let actions = test_name.ends_with("chat_settings_actions_and_away_use_the_engine_owner");
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    }
+    use crate::engine_api::{self, EngineApi};
+    use crate::engine_process::{Client, Server, SOCKET};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let stage = std::env::var(OWNER_STAGE).unwrap_or_default();
+    if stage == "restart" {
+        engine_api::InProcess.chat_startup();
+        let h = host().unwrap();
+        assert!(h.telegram.settings().chat.is_some(), "the next owner reads the same pairing");
+        // The window may still show an older Settings row, so the owner asks the organization's policy itself.
+        let off = serde_json::json!({"version": 1, "chatApps": false}).as_object().unwrap().clone();
+        crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
+            path: "/admin/policy.json".into(), present: true, policy: off, error: None,
+        }));
+        let refused = local_request(ChatAppId::Telegram, ChatChange::Remove).unwrap();
+        crate::org_policy::use_policy_on_this_thread(None);
+        assert!(refused.message.as_deref().unwrap_or_default().contains("Teammates in chat apps are off."), "{:?}", refused.message);
+        assert!(refused.chat.is_some() && h.telegram.settings().chat.is_some(), "a refused change changes nothing");
+        engine_api::InProcess.chat_shutdown();
+        return;
+    }
+    if stage == "engine" {
+        let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
+        let _server = if tcp {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().map_while(Result::ok) {
+                    let mut line = String::new();
+                    BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                    if let Ok(request) = serde_json::from_str(&line) {
+                        let reply = crate::engine_process::answer_chat_loopback(&request);
+                        if actions {
+                            assert!(!reply.to_string().contains("stand-in-token"), "the private reply contains only public settings");
+                        }
+                        writeln!(stream, "{reply}").unwrap();
+                    }
+                }
+            });
+            engine_api::InProcess.chat_startup();
+            println!("OWNER_READY {address}");
+            None
+        } else {
+            let server = Server::start(&root.join("native")).expect("engine can listen");
+            assert!(server.socket().exists());
+            // Before the first request: the owner starts at engine launch.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !std::fs::read_to_string(root.join("counts")).unwrap_or_default().lines().any(|line| line == "connect") {
+                assert!(std::time::Instant::now() < deadline, "owner never connected at startup");
+                std::thread::yield_now();
+            }
+            println!("OWNER_READY");
+            Some(server)
+        };
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        let h = host().unwrap();
+        if actions {
+            assert!(!WINDOW_AWAY.load(Ordering::SeqCst), "existing reads carried the window's focused state");
+            let code = line.trim().strip_prefix("pair ").unwrap();
+            owner_incoming(&h.telegram, "pair-action", &format!("/start {code}"));
+            assert!(h.telegram.settings().chat.is_some());
+        } else {
+            assert_eq!(line.trim(), "prepare");
+        }
+        println!("OWNER_PREPARED");
+        std::io::stdout().flush().unwrap();
+        line.clear();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "work");
+        if actions {
+            assert!(h.telegram.settings().bot.is_none(), "window unlinked the owner");
+            assert!(h.telegram.settings().chat.is_none());
+        } else {
+            owner_work(&h);
+        }
+        engine_api::InProcess.chat_shutdown();
+        if !actions { owner_incoming(&h.telegram, "after-close", "/ada late"); }
+        println!("OWNER_DONE");
+        std::io::stdout().flush().unwrap();
+        return;
+    }
+    if stage == "window" {
+        let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
+        let mut child = KillOnDrop(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(OWNER_STAGE, "engine").stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap());
+        let out = child.0.stdout.take().unwrap();
+        let (say, hear) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = say.send(line);
+            }
+        });
+        let ready = await_word(&hear, "OWNER_READY");
+        let client = Arc::new(if tcp {
+            Client::chat_loopback(ready.split_whitespace().nth(1).unwrap().parse().unwrap())
+        } else { Client::new(root.join("native").join(SOCKET)) });
+        assert!(client.answers());
+        engine_api::install(client.clone()).unwrap();
+        start_local();
+        assert!(HOST.get().is_none(), "a window with a shared engine never opens a chat link of its own");
+        if actions {
+            let app = ChatAppId::Telegram;
+            assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
+            let linked = request(app, ChatChange::Token(TokenInput::Single("stand-in-token".into()))).unwrap();
+            let old_link = linked.link.unwrap();
+            assert!(linked.bot.is_some());
+            let fresh = request(app, ChatChange::Pair).unwrap().link.unwrap();
+            assert_ne!(old_link.url, fresh.url, "Pair produces a new code at the owner");
+            window_away(false);
+            let _ = client.running();
+            let code = fresh.url.split("start=").nth(1).unwrap();
+            writeln!(child.0.stdin.as_mut().unwrap(), "pair {code}").unwrap();
+            await_word(&hear, "OWNER_PREPARED");
+            assert!(request(app, ChatChange::Read).unwrap().chat.is_some());
+            assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
+            // Electron chat-link.ts:379,949 omits the alerts field when off; it is not a false flag.
+            assert_eq!(request(app, ChatChange::Alerts(false)).unwrap().alerts, None);
+            assert_eq!(request(app, ChatChange::Read).unwrap().alerts, None);
+            assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
+            let off = request(app, ChatChange::Remove).unwrap();
+            assert!(off.bot.is_none() && off.chat.is_none());
+            assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
+            assert!(HOST.get().is_none(), "the window owns no transports");
+            writeln!(child.0.stdin.as_mut().unwrap(), "work").unwrap();
+            await_word(&hear, "OWNER_DONE");
+            assert!(child.0.wait().unwrap().success());
+            reader.join().unwrap();
+            let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+            assert_eq!(counts.lines().collect::<Vec<_>>(), ["connect", "stop"]);
+            return;
+        }
+        let shown = settings(ChatAppId::Telegram);
+        assert!(shown.chat.is_some(), "opening Settings reads the kept pairing");
+        let _ = client.running();
+        assert_ne!(client.chat_changes(), 0, "the owner, not opening Settings, supplies a revision");
+        let refused = request(ChatAppId::Telegram, ChatChange::Token(TokenInput::Single("stand-in-rejected".into()))).unwrap();
+        assert!(refused.message.as_deref().unwrap().contains("Provider refused"));
+        assert!(!refused.message.unwrap().contains("stand-in-rejected"));
+        assert!(refused.chat.is_some(), "a refused credential did not remove pairing");
+        writeln!(child.0.stdin.as_mut().unwrap(), "prepare").unwrap();
+        await_word(&hear, "OWNER_PREPARED");
+        let owned = HOST.get().and_then(|h| h.lock().unwrap().clone());
+        // Simulate the same inbound provider update reaching whichever process
+        // opened a transport. A window with no owner never has an update to deliver.
+        if let Some(owned) = owned { owner_work(&owned); }
+        writeln!(child.0.stdin.as_mut().unwrap(), "work").unwrap();
+        await_word(&hear, "OWNER_DONE");
+        assert!(child.0.wait().unwrap().success());
+        reader.join().unwrap();
+        let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+        for word in ["connect", "start", "card", "reply", "stop"] {
+            assert_eq!(counts.lines().filter(|l| *l == word).count(), 1, "one {word} from the one owner; {counts}");
+        }
+        return;
+    }
+
+    // Seed one fake paired bot without recording transport use; no actual provider or token.
+    // Keep the real Unix socket below Darwin's 104-byte sun_path limit.
+    let root = std::env::temp_dir().join(format!("ch-{:x}-{}", std::process::id(), if actions { "a" } else if tcp { "t" } else { "u" }));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveOnDrop(root.clone());
+    if !actions {
+        let seed = process_link(&root, false, "telegram");
+        let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
+        let link = ready.link.unwrap().url;
+        owner_incoming(&seed, "seed", &format!("/start {}", link.split("start=").nth(1).unwrap()));
+        assert!(seed.settings().chat.is_some());
+        seed.dispose();
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
+    assert!(child.status.success(), "child status {}\n{}\n{}", child.status,
+        String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+    if actions { return; }
+    let restart = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(OWNER_STAGE, "restart").env(OWNER_ROOT, &root).output().unwrap();
+    assert!(restart.status.success(), "restart status {}\n{}\n{}", restart.status,
+        String::from_utf8_lossy(&restart.stdout), String::from_utf8_lossy(&restart.stderr));
+    let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+    assert_eq!(counts.lines().filter(|l| matches!(*l, "connect" | "stop")).collect::<Vec<_>>(),
+        ["connect", "stop", "connect", "stop"]);
+    for word in ["start", "card", "reply"] {
+        assert_eq!(counts.lines().filter(|l| *l == word).count(), 1);
+    }
+}
+
+#[test]
+fn a_second_locust_cannot_own_the_same_folders_chat_apps() {
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = RemoveOnDrop(std::env::temp_dir().join(format!("chat-lease-{:x}", std::process::id())));
+    let first = owner_lease(&root.0).expect("the first owner makes the folder and holds it");
+    assert!(owner_lease(&root.0).is_none(), "two owners would answer every chat message twice");
+    // As a program being started holds it for a moment.
+    let _copy = first.try_clone().unwrap();
+    drop(first);
+    assert!(owner_lease(&root.0).is_some(), "the next owner can take over once the first has gone");
+}
+
+// Electron main/index.ts:11512–11559: a quit closes the chat apps too. In a process of its own: closing is for good.
+#[test]
+fn the_engines_own_quit_closes_its_chat_apps() {
+    if std::env::var_os(OWNER_ROOT).is_some() {
+        assert!(host().is_some(), "this process owns the chat apps");
+        crate::native::shutdown_in_background();
+        crate::native::shutdown_receipt().unwrap();
+        assert!(host().is_none(), "nothing opens them again once the quit has answered");
+        assert!(local_request(ChatAppId::Telegram, ChatChange::Read).is_err());
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("chat-quit-{:x}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "chat_host::tests::the_engines_own_quit_closes_its_chat_apps", "--nocapture"])
+        .env(OWNER_ROOT, &root).output().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+}
+
+#[test]
+fn no_chat_owner_reports_no_change_to_the_window() {
+    // Ordinary core tests never install a host. Just asking about a revision
+    // must not invent an epoch and invalidate a window's unchanged settings.
+    assert_eq!(local_changes(), 0);
+    assert!(OWNER_EPOCH.get().is_none());
+}
+
+#[test]
+fn chat_cards_watcher_keeps_running_after_a_panicking_look() {
+    let mut h = harness("panic-watch");
+    h.pair();
+    h.say("/wren run the tests");
+    h.away.store(false, Ordering::SeqCst);
+
+    let alerts = chat_alerts(
+        vec![h.link.clone()],
+        {
+            let channel = h.channel.clone();
+            Arc::new(move || channel.waiting())
+        },
+        {
+            let away = h.away.clone();
+            Arc::new(move || away.load(Ordering::SeqCst))
+        },
+        {
+            let clock = h.clock.clone();
+            Arc::new(move || clock.now_ms())
+        },
+        h.clock.clone(),
+    );
+    let hook = CardHook::new(vec![h.link.clone()], alerts);
+    let stop = WatchStop::new();
+    let panicked = Arc::new(AtomicBool::new(false));
+
+    let stop_bg = stop.clone();
+    let panicked_bg = panicked.clone();
+    let channel_bg = h.channel.clone();
+    let live_bg = h.live.clone();
+    let ledger_dir = h.store.ledger_dir().unwrap();
+    let watcher = std::thread::spawn(move || {
+        let team_once = move || {
+            if !panicked_bg.swap(true, Ordering::SeqCst) {
+                panic!("boom while reading team");
+            }
+            team()
+        };
+        let live_fn = move |id: &str| live_bg.lock().unwrap().contains(id);
+        let channel_fn = move || channel_bg.clone();
+        watch_loop(
+            hook,
+            &channel_fn,
+            Some(&ledger_dir),
+            &team_once,
+            &live_fn,
+            &stop_bg,
+            Duration::from_millis(15),
+        );
+    });
+
+    h.ask("mission_1", "mate_wren", "First card panics");
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !panicked.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(panicked.load(Ordering::SeqCst), "the first look should have triggered the panic");
+
+    h.ask("mission_1", "mate_wren", "Second card still arrives");
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while h.cards_sent().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    stop.stop();
+    watcher.join().unwrap();
+
+    let cards = h.cards_sent();
+    assert_eq!(cards.len(), 1, "only the second card should be delivered: {cards:?}");
+    assert!(
+        cards[0].text.contains("Second card still arrives"),
+        "expected second card after panic, got: {}",
+        cards[0].text
+    );
+}
+
+#[derive(Default)]
+struct GuardWire {
+    sent: Mutex<Vec<Sent>>,
+    edited: Mutex<Vec<(String, String)>>,
+    next: AtomicU64,
+    panic_send_once: AtomicBool,
+    panic_edit_once: AtomicBool,
+}
+
+impl ChatTransport for GuardWire {
+    fn stop(&self) {}
+    fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
+        if self.panic_send_once.swap(false, Ordering::SeqCst) {
+            panic!("boom sending to chat");
+        }
+        self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
+        Some(format!("gmsg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
+    }
+    fn edit(&self, _place: &str, message: &str, text: &str) {
+        if self.panic_edit_once.swap(false, Ordering::SeqCst) {
+            panic!("boom editing chat card");
+        }
+        self.edited.lock().unwrap().push((message.to_owned(), text.to_owned()));
+    }
+    fn commands(&self, _list: &[ChatCommand]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+struct GuardApp {
+    words: ChatWords,
+    wire: Arc<GuardWire>,
+    codes: AtomicU64,
+}
+
+impl ChatApp for GuardApp {
+    fn id(&self) -> ChatAppId { ChatAppId::Telegram }
+    fn file(&self) -> &'static str { "guard-chat.json" }
+    fn escape(&self, text: &str) -> String { text.to_owned() }
+    fn bold(&self, text: &str) -> String { format!("*{text}*") }
+    fn italic(&self, text: &str) -> String { format!("_{text}_") }
+    fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> { vec![format!("*{name}*\n\n{markdown}")] }
+    fn whole(&self, text: &str, room: usize) -> String {
+        crate::chat_apps::whole_within(text, room, |part| format!("`{part}`"), |more| format!("_+{more}_"))
+    }
+    fn card_max(&self) -> usize { 4_000 }
+    fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
+        let rest = text.trim().strip_prefix('/')?;
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        Some(ParsedCommand { command: parts.next()?.to_lowercase(), rest: parts.next().unwrap_or("").trim().to_owned() })
+    }
+    fn code_in(&self, text: &str, bot: &ChatBot) -> Option<String> {
+        self.parse(text, bot).filter(|p| p.command == "start" && !p.rest.is_empty()).map(|p| p.rest)
+    }
+    fn fresh_code(&self) -> String { format!("gcode_{}", self.codes.fetch_add(1, Ordering::SeqCst)) }
+    fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
+        (Some(ChatAppLink { url: format!("https://t.me/{}?start={code}", bot.username), until: until.to_owned() }), None)
+    }
+    fn shown(&self, bot: &ChatBot) -> ChatAppBot {
+        ChatAppBot { username: bot.username.clone(), name: bot.name.clone(), invite: None, team: None, open: None }
+    }
+    fn shape(&self, given: &TokenInput) -> Result<String, String> {
+        match given {
+            TokenInput::Single(s) if s.starts_with("stand-in-") => Ok(s.clone()),
+            _ => Err("not a stand-in token".into()),
+        }
+    }
+    fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+        Ok(ChatBot { id: "7".into(), username: "tides_bot".into(), name: "Tides".into(), extra: BTreeMap::new() })
+    }
+    fn keeps(&self, secret: &str) -> bool { secret.starts_with("stand-in-") }
+    fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+        events.connected();
+        self.wire.clone()
+    }
+    fn words(&self) -> &ChatWords { &self.words }
+}
+
+fn guard_temp_dir(label: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let p = std::env::temp_dir().join(format!(
+        "locust-chat-host-guard-{label}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn guard_say(link: &Arc<ChatLink>, text: &str) {
+    static IDS: AtomicU64 = AtomicU64::new(1);
+    let id = IDS.fetch_add(1, Ordering::SeqCst).to_string();
+    link.handle_message(ChatIncoming {
+        from: "person".into(),
+        bot: false,
+        place: "chat_1".into(),
+        direct: true,
+        id: id.clone(),
+        text: Some(text.into()),
+        sent_at: chrono::Utc::now().timestamp_millis() as u64,
+        reply_to: None,
+        answer_to: Some(id),
+        name: Some("Sam".into()),
+        username: Some("sam_here".into()),
+        command: None,
+        respond: None,
+    });
+}
+
+fn paired_guard_link(dir: PathBuf, mission_id: &'static str) -> (Arc<ChatLink>, Arc<GuardWire>) {
+    let wire = Arc::new(GuardWire::default());
+    let app = Arc::new(GuardApp { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) });
+    let link = create_chat_link(
+        app,
+        ChatLinkOptions {
+            directory: dir,
+            secrets: Arc::new(XorBox),
+            refusal: Arc::new(|| None),
+            computer: Arc::new(|| "DESK-PC".into()),
+            team: Arc::new(team),
+            start: Arc::new(move |_, _, _| ChatStart::Ok { mission_id: mission_id.into() }),
+            read: Arc::new(|_| None),
+            live: Arc::new(move |id| id == mission_id),
+            carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new),
+            decide: Arc::new(|_| false),
+            changed: None,
+            note: None,
+            now: Some(Arc::new(|| chrono::Utc::now().timestamp_millis() as u64)),
+            typing_ms: Some(60_000),
+        },
+    );
+    let settings = link.set_token(TokenInput::Single("stand-in-token".into()));
+    let code = settings.link.expect("pairing link").url.split("start=").nth(1).unwrap().to_owned();
+    guard_say(&link, &format!("/start {code}"));
+    (link, wire)
+}
+
+fn sample_card(approval_id: &str, mission_id: &str, summary: &str, requested_at: &str) -> Request {
+    Request {
+        approval_id: approval_id.into(),
+        mission_id: mission_id.into(),
+        runtime: "claude".into(),
+        kind: Kind::Command,
+        summary: summary.into(),
+        detail: "Detail".into(),
+        cwd: None,
+        requested_at: requested_at.into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        claude_input: None,
+        skippable: false,
+        answer_in: None,
+        questions: Vec::new(),
+    }
+}
+
+#[test]
+fn card_raised_continues_to_other_links_and_next_card_after_a_panicking_link() {
+    let root = guard_temp_dir("raised");
+    let (link_a, wire_a) = paired_guard_link(root.join("a"), "mission_1");
+    let (link_b, wire_b) = paired_guard_link(root.join("b"), "mission_1");
+    guard_say(&link_a, "/wren start work");
+    guard_say(&link_b, "/wren start work");
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts(
+        vec![link_a.clone(), link_b.clone()],
+        Arc::new(Vec::new),
+        Arc::new(|| false),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let mut hook = CardHook::new(vec![link_a.clone(), link_b.clone()], alerts);
+
+    wire_a.panic_send_once.store(true, Ordering::SeqCst);
+    let card1 = sample_card("ap_1", "mission_1", "First approval", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_1", "Second approval", "2026-01-01T00:00:02Z");
+    hook.tick(vec![card1.clone()], &|_| Some("Wren".into()), &|_| None, &|_| true);
+
+    assert!(
+        wire_b.sent.lock().unwrap().iter().any(|m| m.text.contains("First approval")),
+        "second link should still receive card after first link panics"
+    );
+
+    hook.tick(vec![card1, card2], &|_| Some("Wren".into()), &|_| None, &|_| true);
+    assert!(
+        wire_a.sent.lock().unwrap().iter().any(|m| m.text.contains("Second approval")),
+        "first link should receive the next card after recovering from a panic"
+    );
+
+    link_a.dispose();
+    link_b.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn card_hook_keeps_raising_next_card_when_phone_alerts_approval_panics() {
+    let root = guard_temp_dir("alerts-approval");
+    let (link, wire) = paired_guard_link(root.join("a"), "mission_1");
+    guard_say(&link, "/wren start work");
+    link.set_alerts(true);
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let panic_away = Arc::new(AtomicBool::new(true));
+    let card1 = sample_card("ap_1", "mission_1", "First card", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_1", "Second card", "2026-01-01T00:00:02Z");
+    let waiting_cards = Arc::new(Mutex::new(vec![card1.clone(), card2.clone()]));
+    let alerts = chat_alerts(
+        vec![link.clone()],
+        {
+            let w = waiting_cards.clone();
+            Arc::new(move || w.lock().unwrap().clone())
+        },
+        {
+            let p = panic_away.clone();
+            Arc::new(move || {
+                if p.swap(false, Ordering::SeqCst) {
+                    panic!("boom checking window away");
+                }
+                true
+            })
+        },
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let mut hook = CardHook::new(vec![link.clone()], alerts);
+
+    hook.tick(vec![card1, card2], &|_| Some("Wren".into()), &|_| None, &|_| true);
+
+    assert!(!panic_away.load(Ordering::SeqCst), "first alerts.approval call should have panicked");
+    let sent = wire.sent.lock().unwrap();
+    assert!(
+        sent.iter().any(|m| m.text.contains("Second card")),
+        "second card in the same tick should still be raised after alerts.approval panics: {sent:?}"
+    );
+
+    link.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn card_settled_continues_to_other_links_and_next_settlement_after_a_panicking_link() {
+    let root = guard_temp_dir("settled");
+    let (link_a, wire_a) = paired_guard_link(root.join("a"), "mission_1");
+    let (link_b, wire_b) = paired_guard_link(root.join("b"), "mission_1");
+    guard_say(&link_a, "/wren start work");
+    guard_say(&link_b, "/wren start work");
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts(
+        vec![link_a.clone(), link_b.clone()],
+        Arc::new(Vec::new),
+        Arc::new(|| false),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let mut hook = CardHook::new(vec![link_a.clone(), link_b.clone()], alerts);
+
+    let card1 = sample_card("ap_1", "mission_1", "Settle first", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_1", "Settle second", "2026-01-01T00:00:02Z");
+    hook.tick(vec![card1.clone(), card2.clone()], &|_| Some("Wren".into()), &|_| None, &|_| true);
+
+    wire_a.panic_edit_once.store(true, Ordering::SeqCst);
+    hook.tick(vec![card2], &|_| Some("Wren".into()), &|r| (r.approval_id == "ap_1").then_some(SettledHow::Allowed), &|_| true);
+
+    assert!(
+        wire_b.edited.lock().unwrap().iter().any(|(_, text)| text.contains("Allowed in Locust.")),
+        "second link should still settle card 1 after first link panics"
+    );
+
+    hook.tick(Vec::new(), &|_| Some("Wren".into()), &|r| (r.approval_id == "ap_2").then_some(SettledHow::Denied), &|_| true);
+    assert!(
+        wire_a.edited.lock().unwrap().iter().any(|(_, text)| text.contains("Denied in Locust.")),
+        "first link should settle the next card after recovering from a panic"
+    );
+
+    link_a.dispose();
+    link_b.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn chat_alerts_delivers_to_other_links_and_next_alert_after_a_panicking_link() {
+    let root = guard_temp_dir("chat-alerts");
+    let (link_a, wire_a) = paired_guard_link(root.join("a"), "mission_1");
+    let (link_b, wire_b) = paired_guard_link(root.join("b"), "mission_1");
+    link_a.set_alerts(true);
+    link_b.set_alerts(true);
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let card1 = sample_card("ap_1", "mission_window", "Alert one", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_window", "Alert two", "2026-01-01T00:00:02Z");
+    let waiting_cards = Arc::new(Mutex::new(vec![card1.clone(), card2.clone()]));
+    let alerts = chat_alerts(
+        vec![link_a.clone(), link_b.clone()],
+        {
+            let w = waiting_cards.clone();
+            Arc::new(move || w.lock().unwrap().clone())
+        },
+        Arc::new(|| true),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock.clone(),
+    );
+
+    wire_a.panic_send_once.store(true, Ordering::SeqCst);
+    alerts.approval(Some("Ada"), AskKind::Approval, Some("ap_1"));
+
+    assert!(
+        wire_b.sent.lock().unwrap().iter().any(|m| m.text.contains("Alert one")),
+        "second link should still receive the alert after first link panics"
+    );
+
+    alerts.approval(Some("Ada"), AskKind::Approval, Some("ap_2"));
+    clock.advance_ms(crate::phone_alerts::MERGE_MS as u64);
+    assert!(
+        wire_a.sent.lock().unwrap().iter().any(|m| m.text.contains("Alert two")),
+        "first link should receive the next alert after recovering from a panic"
+    );
+
+    link_a.dispose();
+    link_b.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_loop_wakes_at_once_on_stop_without_extra_wakeups() {
+    let root = guard_temp_dir("watch-stop");
+    let (link, _wire) = paired_guard_link(root.join("a"), "mission_1");
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts(
+        vec![link.clone()],
+        Arc::new(Vec::new),
+        Arc::new(|| false),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let hook = CardHook::new(vec![link.clone()], alerts);
+    let channel = Channel::new();
+    let stop = WatchStop::new();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+    let stop_bg = stop.clone();
+    let channel_bg = channel.clone();
+    let watcher = std::thread::spawn(move || {
+        let channel_fn = move || channel_bg.clone();
+        watch_loop(
+            hook,
+            &channel_fn,
+            None,
+            &Vec::new,
+            &|_| false,
+            &stop_bg,
+            Duration::from_secs(5),
+        );
+        let _ = done_tx.send(());
+    });
+
+    // Wait until the loop has entered its interval wait so zero wake-ups cannot pass.
+    let wait_start = Instant::now();
+    while stop.wakes.load(Ordering::SeqCst) == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let entered = stop.wakes.load(Ordering::SeqCst);
+    assert!(entered >= 1, "expected watch_loop to enter its wait, got {entered} wakes");
+
+    std::thread::sleep(Duration::from_millis(150));
+    let before_stop = stop.wakes.load(Ordering::SeqCst);
+    assert!(before_stop <= 2, "expected no extra wake-ups during the wait, got {before_stop}");
+
+    stop.stop();
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("stopping must wake watch_loop at once instead of waiting out the interval");
+    watcher.join().unwrap();
+
+    link.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Letting go of the host ends its card watch now, not at the end of the watch's interval.
+#[test]
+fn letting_go_of_the_host_stops_its_card_watch_at_once() {
+    let root = guard_temp_dir("host-dispose");
+    let h = Arc::new(ChatHost {
+        discord: process_link(&root, false, "discord"),
+        slack: process_link(&root, false, "slack"),
+        telegram: process_link(&root, false, "telegram"),
+        stop_watch: WatchStop::new(), alerts:Mutex::new(None), alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher: Mutex::new(None), _lease: None,
+    });
+    let stop = h.stop_watch.clone();
+    let (waiting_tx, waiting) = std::sync::mpsc::channel();
+    *h.watcher.lock().unwrap() = Some(std::thread::spawn(move || {
+        waiting_tx.send(()).unwrap();
+        while !stop.is_stopped() { stop.wait(Duration::from_secs(600)); }
+    }));
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { h.dispose(); let _ = done_tx.send(()); });
+    done.recv_timeout(Duration::from_secs(30)).expect("the watch was told to stop");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// index.ts:3133–3155,4434,8762,10713. The same actual owner sender
+// gives one encrypted-transport receipt and the linked chat its parts.
+#[test]
+fn job218_one_alert_owner_merges_phone_and_chat_and_holds_both_in_quiet_hours() {
+    use crate::{phone_alert_owner::{AlertInputs,Recipient,Event},phone_alerts::{NewScoutCard,CardUrgency,AlertKind}};
+    use chrono::{Local,TimeZone,Timelike};
+    let root=guard_temp_dir("one-alert-owner");
+    std::fs::create_dir_all(&root).unwrap();
+    let (link,wire)=paired_guard_link(root.join("chat"),"mission_1");
+    link.set_alerts(true);
+    let clock=FakeScheduler::new(1_790_000_000_000);
+    let inputs=Arc::new(AlertInputs::new(root.clone()));
+    let receipt=Recipient::acquire(&root).unwrap();
+    assert!(inputs.read_phone(receipt.token(),false).is_empty());
+    let alerts=chat_alerts_owned(vec![link.clone()],Arc::new(Vec::new),Arc::new(||true),{
+        let clock=clock.clone();Arc::new(move||clock.now_ms())
+    },clock.clone(),inputs.clone());
+    let hour=Local.timestamp_millis_opt(clock.now_ms()).single().unwrap().hour();
+    apply_alert_event(&inputs,&alerts,Event::ScoutState{quiet:Some([hour,(hour+1)%24]),cards:vec!["card_one".into()]}).unwrap();
+    let before=wire.sent.lock().unwrap().len();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_1".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    assert_eq!(alerts.held_since(0).len(),1);
+    assert_eq!(wire.sent.lock().unwrap().len(),before,"the same quiet rule holds chat");
+    assert!(inputs.read_phone(receipt.token(),true).is_empty(),"quiet also holds phone, enabling night approval is not a replay");
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_2".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    let phone=inputs.read_phone(receipt.token(),true);
+    assert_eq!(phone.len(),1,"the pressing routine notice gets one phone receipt");
+    assert_eq!(phone[0].kind,AlertKind::Approval);
+    assert!(wire.sent.lock().unwrap().iter().any(|m|m.text.contains("Fixture waits for your OK")),"the same dispatch sends chat");
+    alerts.limit(Some("Fixture"),"Codex");
+    assert_eq!(alerts.held_since(0).len(),2,"night approval does not allow plan limits");
+    apply_alert_event(&inputs,&alerts,Event::ScoutState{quiet:None,cards:vec!["card_one".into()]}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::ScoutRaised{cards:vec![NewScoutCard{card_id:"card_one".into(),key:"check:fixture".into(),urgency:CardUrgency::Now}]}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_3".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_3".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    clock.advance_ms(crate::phone_alerts::MERGE_MS as u64);
+    let merged=inputs.read_phone(receipt.token(),false);
+    assert_eq!(merged.len(),1,"one merged phone buzz");
+    assert!(merged[0].body.contains("And 1 more thing"),"a repeated event isn't another part: {:?}",merged);
+    assert!(inputs.read_phone(receipt.token(),false).is_empty(),"the same receipt is never delivered twice");
+    alerts.dispose();
+    link.dispose();
+    drop(receipt);
+    let _=std::fs::remove_dir_all(root);
+}
+
+// The actual typed EngineApi operations cross the same private request
+// dispatcher used in the app. No fake provider, and the one leased phone
+// receipt is drained by a mutation, not returned on ordinary reads.
+#[test]
+fn job218_alert_owner_receives_semantic_events_over_the_real_engine_wire(){
+    use crate::{engine_api::EngineApi,engine_process::Client,phone_alert_owner::{Recipient,Event}};
+    use std::io::{BufRead,BufReader,Write};
+    const TEST:&str="chat_host::tests::job218_alert_owner_receives_semantic_events_over_the_real_engine_wire";
+    if let Some(root)=std::env::var_os(OWNER_ROOT).map(PathBuf::from){
+        let seed=process_link(&root,false,"telegram");
+        let link=seed.set_token(TokenInput::Single("stand-in-token".into())).link.unwrap().url;
+        owner_incoming(&seed,"seed-alert",&format!("/start {}",link.split("start=").nth(1).unwrap()));
+        seed.set_alerts(true);
+        seed.dispose();
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let worker=std::thread::spawn(move||{
+            // Five actual client operations, including an unknown replay
+            // probe. All use the normal request handler, not a fake API.
+            for _ in 0..5{
+                let(mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();
+                BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request=serde_json::from_str(&line).unwrap();
+                writeln!(socket,"{}",crate::engine_process::answer_chat_loopback(&request)).unwrap();
+            }
+        });
+        crate::engine_api::InProcess.chat_startup();
+        let client=Client::chat_loopback(addr);
+        let receipt=Recipient::acquire(&root).unwrap();
+        assert!(client.phone_alert_receipt(receipt.token(),false).unwrap().is_empty());
+        client.alert_event(Event::RoutineOk{mission:"mission_wire".into(),step:2,name:Some("Fixture".into())}).unwrap();
+        let got=client.phone_alert_receipt(receipt.token(),false).unwrap();
+        assert_eq!(got.len(),1);
+        assert_eq!(got[0].title,"Fixture waits for your OK");
+        assert!(client.phone_alert_receipt(receipt.token(),false).unwrap().is_empty());
+        client.phone_alert_retire(receipt.token());
+        worker.join().unwrap();
+        let counts=std::fs::read_to_string(root.join("counts")).unwrap();
+        assert_eq!(counts.lines().filter(|l|*l=="routine-alert").count(),1,"the same engine sender reached exactly one paired chat");
+        crate::engine_api::InProcess.chat_shutdown();
+        return;
+    }
+    let root=guard_temp_dir("alert-engine-wire");
+    std::fs::create_dir_all(&root).unwrap();
+    let out=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
+        .env(OWNER_ROOT,&root).output().unwrap();
+    let _=std::fs::remove_dir_all(root);
+    assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+}
+
+// Own process for the process-wide host and native store. The real owner
+// sender is driven with a fake clock, so a merge deadline is never slept out.
+fn with_job219_phone_owner(test: &str, witness: impl FnOnce(&Store, &FakeScheduler, &crate::phone_alert_owner::Recipient)) {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Recipient;
+    let Some(root) = std::env::var_os(OWNER_ROOT).map(PathBuf::from) else {
+        let parent = guard_temp_dir("job219-phone-end");
+        let root = parent.join("native");
+        std::fs::create_dir_all(&root).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(OWNER_ROOT, &root)
+            .output().unwrap();
+        let _ = std::fs::remove_dir_all(parent);
+        assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    };
+    let store = Store::new(root.clone(), root.parent().unwrap().join("electron")).unwrap();
+    let _g = native::hooks::install(store.clone(), None);
+    InProcess.chat_startup();
+    InProcess.chat_away(true);
+    let h = host().unwrap();
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts_owned(
+        vec![h.discord.clone(), h.slack.clone(), h.telegram.clone()],
+        Arc::new(native::waiting_approvals),
+        Arc::new(|| WINDOW_AWAY.load(Ordering::SeqCst)),
+        { let clock = clock.clone(); Arc::new(move || clock.now_ms()) },
+        clock.clone(),
+        h.alert_inputs.clone(),
+    );
+    if let Some(old) = crate::invariants::lock(&h.alerts).replace(alerts) {
+        old.dispose();
+    }
+    let recipient = Recipient::acquire(&root).unwrap();
+    assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+    witness(&store, &clock, &recipient);
+    InProcess.chat_shutdown();
+}
+
+// main/index.ts:2733–2747, 3133–3155: one end tells the same alert owner.
+// Move the clock beyond the merge window: an accidental second alert
+// would reach the leased receiver, not hide in the pending merge.
+#[test]
+fn job219_a2_a_repeated_end_alerts_the_phone_only_once() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alerts::{AlertKind, MERGE_MS};
+    with_job219_phone_owner(
+        "chat_host::tests::job219_a2_a_repeated_end_alerts_the_phone_only_once",
+        |store, clock, recipient| {
+            let mission = "mission_fixture_quota_end";
+            let mut writer = LedgerWriter::create(store, mission, "Fixture task", "m", "codex").unwrap();
+            writer.append("route.limit_detected", serde_json::json!({"kind":"quota-exhausted","message":"Plan limit reached."}), None).unwrap();
+            let process = serde_json::json!({"exitCode":1,"signal":null,"stderr":"","stderrTruncated":false,
+                "recordCount":2,"inputDeliveryFailed":false,"outputLimitExceeded":false,"oversizedRecordsDropped":0,
+                "forcedTerminationAttempted":false,"terminationUnconfirmed":false,
+                "startedAt":crate::ledger_write::now(),"finishedAt":crate::ledger_write::now()});
+            writer.append("run.failed", serde_json::json!({"kind":"quota-exhausted","message":"Plan limit reached.",
+                "runtimeTerminal":"failed","process":process}), None).unwrap();
+            drop(writer);
+
+            assert_eq!(native::may_tell_of_end(mission), Some(true));
+            on_run_ended(mission);
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert_eq!(got.len(), 1, "the real ending reaches the phone exactly once: {got:?}");
+            assert_eq!(got[0].kind, AlertKind::Limit);
+            clock.advance_ms(MERGE_MS as u64);
+            on_run_ended(mission);
+            clock.advance_ms(MERGE_MS as u64);
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert!(got.is_empty(), "telling the same ending twice must not create a second receipt: {got:?}");
+        },
+    );
+}
+
+// Local receipt bound: a leased phone owner that has not fetched its
+// answer keeps the newest 32 sends, in order. Drive real routine alerts
+// through EngineApi and its merged delivery, not the queue's VecDeque.
+#[test]
+fn job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Event;
+    use crate::phone_alerts::{AlertKind, MERGE_MS};
+    with_job219_phone_owner(
+        "chat_host::tests::job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries",
+        |_store, clock, recipient| {
+            for step in 1..=40 {
+                InProcess.alert_event(Event::RoutineOk {
+                    mission: "mission_fixture_routine".into(),
+                    step,
+                    name: Some(format!("Fixture {step}")),
+                }).unwrap();
+                clock.advance_ms(MERGE_MS as u64);
+            }
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert_eq!(got.len(), 32, "the stalled receiver keeps a bounded receipt");
+            assert!(got.iter().all(|entry| entry.kind == AlertKind::Approval && entry.recipient == recipient.token()));
+            let titles: Vec<_> = got.iter().map(|entry| entry.title.as_str()).collect();
+            let expected: Vec<_> = (9..=40).map(|step| format!("Fixture {step} waits for your OK")).collect();
+            assert_eq!(titles, expected, "only the oldest sends are shed, in order");
+            assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+        },
+    );
 }

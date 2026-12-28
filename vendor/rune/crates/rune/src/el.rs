@@ -100,6 +100,7 @@ pub fn text(content: impl Into<String>) -> El {
 }
 mod text_spec;
 mod tx;
+pub(crate) use tx::FocusRequest;
 pub(crate) mod virtual_list;
 pub(crate) mod virtual_rows;
 mod visual;
@@ -176,6 +177,7 @@ pub(crate) enum WindowDrag {
 }
 
 pub(crate) type PressFn = Rc<dyn Fn(crate::states::States<'_>, &mut Tx)>;
+pub(crate) type OutsidePressFn = Rc<dyn Fn(crate::states::States<'_>, Option<&str>, &mut Tx)>;
 pub(crate) type InputKeyFn = Rc<dyn Fn(crate::states::States<'_>, &crate::KeyEvent, &mut Tx) -> bool>;
 pub(crate) type StepFn = Rc<dyn Fn(crate::states::States<'_>, i32, &mut Tx)>;
 pub(crate) type StepLimitFn = Rc<dyn Fn(crate::states::States<'_>, bool, &mut Tx)>;
@@ -226,6 +228,7 @@ pub use crate::el::visual::{Visual, VisualCold};
 pub(crate) struct ModalSpec {
     pub dismiss: PressFn,
     pub outside: bool,
+    pub scroll_anchor_scrim: Option<String>,
 }
 
 /// A vertical scroll viewport.
@@ -272,6 +275,8 @@ pub struct InputSpec {
     /// `placeholder_color`, and `caret` with `selection`, came from [`El::placeholder`] and
     /// [`El::caret`]; the others follow the window's foreground ([`Cx::foreground`](crate::Cx::foreground)).
     pub(crate) placeholder_inked: bool,
+    /// [`El::fits_placeholder`]: an empty field is as tall as its placeholder's lines.
+    pub(crate) fits_placeholder: bool,
     pub(crate) caret_inked: bool,
     pub(crate) revealed_override: Option<bool>,
     pub(crate) decorations: Vec<Span>,
@@ -285,6 +290,14 @@ pub struct InputSpec {
     pub(crate) paste: Option<InputPasteFn>,
     /// `El::spellcheck`: the platform's checker marks misspelled words.
     pub(crate) spellcheck: bool,
+}
+
+impl InputSpec {
+    /// The placeholder an empty field is measured by, when it asked to fit it.
+    pub(crate) fn measured_placeholder(&self) -> Option<&str> {
+        (self.fits_placeholder && !self.single_line && self.edit.text.is_empty() && self.edit.preedit.is_none()
+            && !self.placeholder.is_empty()).then_some(self.placeholder.as_str())
+    }
 }
 
 impl std::fmt::Debug for InputSpec {
@@ -442,7 +455,7 @@ pub(crate) struct PasteFn {
 pub(crate) type PillIconFn = Rc<dyn Fn(&str) -> Option<&'static crate::Icon>>;
 /// A pill's look by its id; see [`El::pill_style`].
 pub(crate) type PillStyleFn = Rc<dyn Fn(&str) -> PillStyle>;
-pub use pills::InlineIcon;
+pub use pills::{InlineIcon, InlineStatusStyle};
 
 /// How one [`Mark::Pill`](crate::Mark::Pill) chip looks: any part left unset falls back to
 /// [`El::pill_colors`] and [`El::pill_icon`], then the field's defaults. Build one with
@@ -496,6 +509,8 @@ impl std::fmt::Debug for PickRead {
 pub(crate) type SelectionCopy = Rc<dyn Fn(&crate::TextSelection) -> Option<String>>;
 /// `El::on_selection_change`.
 pub(crate) type SelectionChangeFn = Rc<dyn Fn(crate::states::States<'_>, &crate::SelectionChange, &mut Tx)>;
+/// `El::on_found`.
+pub(crate) type FoundFn = Rc<dyn Fn(crate::states::States<'_>, &crate::Found, &mut Tx)>;
 
 /// A scroll viewport's content-aware edges: `El::scroll_edge_fade`, `El::scroll_margin` and
 /// `El::scroll_anchor`.
@@ -770,6 +785,7 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
         selection: DEFAULT_SELECTION,
         single_line: false,
         placeholder_inked: false,
+        fits_placeholder: false,
         caret_inked: false,
         revealed_override: None,
         decorations: Vec::new(),
@@ -1196,6 +1212,20 @@ impl El {
         self.focus.return_to = Some(trigger.into());
         self
     }
+    /// Focus this reachable control when it is mounted or its token changes. Ordinary
+    /// redraws with the same token leave the person's focus alone. No scroll is requested.
+    pub fn focus_on_change(mut self, token: impl Into<String>) -> Self {
+        self.focus.request_token = Some(token.into());
+        self.focus.request_from_empty = None;
+        self
+    }
+    /// Like focus_on_change, but only when nothing has focus or the named text field
+    /// has focus and is empty (whitespace is empty). Never interrupts a typed reply.
+    pub fn focus_on_change_if_idle(mut self, token: impl Into<String>, empty_input: impl Into<String>) -> Self {
+        self.focus.request_token = Some(token.into());
+        self.focus.request_from_empty = Some(empty_input.into());
+        self
+    }
     /// Keyboard-only ring, on this element or a visual child of the focused control. A
     /// control with no ring of its own draws the default one (see [`El::no_focus_ring`]).
     pub fn focus_ring(mut self, width: f32, offset: f32, color: Color) -> Self {
@@ -1253,8 +1283,17 @@ impl El {
     }
     /// Trap focus and make the background inert while mounted. Escape requests dismissal.
     pub fn modal<S: 'static>(mut self, click_outside: bool, dismiss: impl Fn(&mut S) + 'static) -> Self {
-        self.handlers.modal = Some(ModalSpec { outside: click_outside,
+        self.handlers.modal = Some(ModalSpec { outside: click_outside, scroll_anchor_scrim: None,
             dismiss: Rc::new(move |s, _| dismiss(downcast::<S>(s))) });
+        self
+    }
+    /// A transient menu: wheel over this keyed direct-child scrim reaches the scroller
+    /// behind it. Scrolling an ancestor of the control which opened it dismisses it.
+    /// Other direct children (including submenu padding) remain opaque to wheel.
+    pub fn modal_scroll_anchor(mut self, scrim: impl Into<String>) -> Self {
+        if let Some(h) = self.handlers.get_mut_if_some() && let Some(m) = &mut h.modal {
+            m.scroll_anchor_scrim = Some(scrim.into());
+        }
         self
     }
     pub fn modal_click_outside(mut self, enabled: bool) -> Self {

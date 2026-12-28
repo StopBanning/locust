@@ -87,6 +87,8 @@ fn a_row_s_owner_asked_every_frame_checks_the_native_file_s_path_once() {
     assert_eq!(KEPT_CHECKS.with(std::cell::Cell::get) - before, 2, "a changed file is checked again as it is read");
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_native_teammates_file_that_leads_into_codex_s_folder_names_no_owner() {
     let path = std::env::temp_dir().join(id("native-owner-codex").unwrap());

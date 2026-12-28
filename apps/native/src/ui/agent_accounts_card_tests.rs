@@ -37,6 +37,12 @@ fn text_in(rt: &Runtime<State>, key: &str) -> String {
         .join(" | ")
 }
 
+/// The account new Codex conversations use, as the window's own accounts hold it.
+fn for_new_codex(s: &State) -> Option<String> {
+    let Some(Access::Here(held)) = accounts(s) else { panic!("this window holds its accounts itself") };
+    held.for_new("codex").unwrap()
+}
+
 #[test]
 fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer() {
     let _reset = test_guard();
@@ -100,7 +106,7 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
     click(&mut rt, &format!("account-for-new-{h}"));
     let picked = rt.state.agent_accounts.accounts.len();
     assert_eq!(picked, 2, "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
-    let now = accounts(&rt.state).and_then(|a| a.for_new("codex").ok().flatten());
+    let now = for_new_codex(&rt.state);
     assert_eq!(now.as_deref(), Some(home.as_str()));
     assert!(text_in(&rt, &format!("account-{h}")).contains("Signed in. New conversations use this account."));
     assert!(rt.find(&format!("account-for-new-{h}")).is_none());
@@ -108,7 +114,7 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
 
     // Back to this computer's sign-in: no added account has new conversations, and both offer the button.
     click(&mut rt, "account-for-new-this-computer-codex");
-    let now = accounts(&rt.state).and_then(|a| a.for_new("codex").ok().flatten());
+    let now = for_new_codex(&rt.state);
     assert_eq!(now, None);
     assert!(rt.find("account-for-new-this-computer-codex").is_none());
     assert!(rt.find(&format!("account-for-new-{w}")).is_some() && rt.find(&format!("account-for-new-{h}")).is_some());
@@ -633,6 +639,72 @@ fn a_runtime_that_leaves_discovery_forgets_its_draft_and_the_other_runtime_keeps
     assert!(rt.state.agent_accounts.form(Agent::Claude).name.text.is_empty());
     assert_eq!(rt.state.agent_accounts.form(Agent::Codex).name.text, "Kept", "Codex's row never left");
     assert!(rt.find("account-add-form-codex").is_some());
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_account_change_wakes_the_window_after_leaving_the_agents_page() {
+    let _reset = test_guard();
+    let root = scratch("account-completion-wake");
+    let fixture = Accounts::new(&root, quiet_login(), Box::new(|| None), Box::new(|_, _| false));
+    let mut rt = agents_page(&root, fixture);
+    let (wake, woke) = mpsc::channel();
+    rt.state.agent_accounts.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let (release, hold) = mpsc::channel();
+    rt.update(|s, tx| {
+        act(s, tx, Agent::Codex, ChangesForm::None, move |accounts| {
+            hold.recv().unwrap();
+            accounts.add("codex", "Work from the worker")
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.wake_deadline().is_none());
+    rt.update(|s, _| s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Chat));
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| { assert!(poll(s)); });
+    let account = rt.state.agent_accounts.accounts.iter().find(|a| a.name == "Work from the worker").unwrap();
+    let key = format!("account-{}", &account.id[8..16]);
+    rt.update(|s, _| s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(text_in(&rt, &key).contains("Work from the worker"));
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_account_read_leaves_the_window_live_and_wakes_it_when_it_lands() {
+    let _reset = test_guard();
+    let root = scratch("account-first-read-wake");
+    let fixture = Accounts::new(&root, quiet_login(), Box::new(|| None), Box::new(|_, _| false));
+    let id = fixture.add("codex", "Work from the first read").unwrap().id;
+    let mut rt = agents_page(&root, fixture);
+    let (wake, woke) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    rt.state.agent_accounts.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.agent_accounts.hold_read = Some(hold);
+    let key = format!("account-{}", &id[8..16]);
+    rt.update(|s, _| {
+        s.agent_accounts.accounts.clear();
+        reload(s);
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find(&key).is_none());
+    assert!(rt.find("account-this-computer-codex").is_some());
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|element| element.focused));
+
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| { assert!(poll(s)); });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(text_in(&rt, &key).contains("Work from the first read"));
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }

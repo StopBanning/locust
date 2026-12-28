@@ -194,6 +194,29 @@ pub fn available() -> bool {
     matches!(probe(), Probe::Available { .. })
 }
 
+/// One short question to the model outside any conversation: its whole answer, or none when it gave none within
+/// `limit` (the helper is ended then) or said it could not.
+pub(crate) fn ask_once(helper: &Path, instructions: &str, prompt: &str, limit: Duration) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let line = format!("{}\n", json!({ "instructions": instructions, "prompt": prompt }));
+    // Dropped at the end of the statement: the helper reads to the end of its input.
+    let sent = child.stdin.take().is_some_and(|mut input| input.write_all(line.as_bytes()).is_ok());
+    let mut output = child.stdout.take()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = String::new();
+        let _ = std::io::Read::read_to_string(&mut output, &mut all);
+        let _ = tell.send(all);
+    });
+    let all = if sent { told.recv_timeout(limit).ok() } else { None };
+    let _ = child.kill();
+    let _ = child.wait();
+    all?.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "done")
+        .and_then(|v| v["text"].as_str().map(str::to_owned))
+}
+
 /// The modes this runtime runs in: it has no tools, so Ask, and Plan, which runs wherever Ask does (`modeRunsOn`).
 pub fn refuse_mode(mode: Mode) -> Option<&'static str> {
     (!matches!(mode, Mode::Ask | Mode::Plan)).then_some(
@@ -220,6 +243,8 @@ pub struct AppleNormalizer {
     /// The helper closed its input before it had read the whole request.
     undelivered: bool,
     records: u64,
+    /// What the program said on stderr, for the run's last event (process-runner.ts keeps every runtime's).
+    pub stderr: Option<super::records::KeptStderr>,
 }
 
 impl AppleNormalizer {
@@ -298,9 +323,10 @@ impl AppleNormalizer {
             return vec![];
         }
         self.ended = true;
+        let (said, cut) = self.stderr.as_ref().map(|kept| kept.said()).unwrap_or_default();
         let process = json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
-            "signal": null, "stderr": "", "stderrTruncated": false,
+            "signal": null, "stderr": text(&said, 16_384), "stderrTruncated": cut,
             "recordCount": self.records, "inputDeliveryFailed": self.undelivered,
         });
         if cancelled {
@@ -351,7 +377,8 @@ fn err(message: impl ToString) -> io::Error {
 
 impl Apple {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::null())?;
+        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(child.id());
         let output = child.stdout.take().expect("spawn configured this pipe and it has not been taken");
@@ -398,7 +425,7 @@ impl Apple {
             child,
             control,
             lines,
-            normal: AppleNormalizer::default(),
+            normal: AppleNormalizer { stderr: Some(stderr), ..Default::default() },
             queued: VecDeque::new(),
             stopping: None,
             cancel: None,
@@ -465,6 +492,9 @@ impl Runtime for Apple {
         }
         if turn.prompt.trim().is_empty() {
             return Err(err("Prompt must be nonempty"));
+        }
+        if let Some(stderr) = &mut self.normal.stderr {
+            stderr.hide(&turn.prompt);
         }
         // The request goes in whole, then stdin closes: the helper reads to its end.
         let mut stdin = self.child.stdin.take().ok_or_else(|| err("Apple's on-device model helper has no input"))?;

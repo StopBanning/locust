@@ -149,6 +149,7 @@ struct RoomState {
     devices: HashMap<String, String>,
     pairing: Option<(String, i64, usize)>,
     hold_pair_close_ack: Option<mpsc::Sender<(u64, Option<String>)>>,
+    hold_allow_ack:Option<mpsc::Sender<(u64,Option<String>)>>,
     away_hash: Option<String>,
     away_alerts: Vec<StoredAwayAlert>,
     hooks: HashMap<String, StoredHook>,
@@ -174,6 +175,7 @@ impl RoomState {
             devices: HashMap::new(),
             pairing: None,
             hold_pair_close_ack: None,
+            hold_allow_ack:None,
             away_hash: None,
             away_alerts: Vec::new(),
             hooks: HashMap::new(),
@@ -299,7 +301,8 @@ impl RoomState {
                     frame.get("hash").and_then(Value::as_str),
                 ) {
                     self.devices.insert(device.to_owned(), hash.to_owned());
-                    self.send_done(peer_id, "allow", cmd_id);
+                    if let Some(gate)=self.hold_allow_ack.take(){gate.send((peer_id,cmd_id)).unwrap();}
+                    else{self.send_done(peer_id, "allow", cmd_id);}
                 }
             }
             "remove" if matches!(role, PeerRole::Pc) => {
@@ -707,7 +710,13 @@ impl RoomState {
                         _ => None,
                     })
                     .collect();
-                self.send_to(peer_id, json!({ "t": "ok", "as": "pc", "devices": online }));
+                // room-core.ts accountOf: a relay that offers GitHub always says the room's account, or that it has none.
+                let mut ok = json!({ "t": "ok", "as": "pc", "devices": online });
+                if self.github_forget.is_some() {
+                    ok["github"] = self.github_account.as_ref()
+                        .map_or(json!(false), |(user, login, ..)| json!({ "user": user, "login": login }));
+                }
+                self.send_to(peer_id, ok);
                 let others: Vec<u64> = self
                     .peers
                     .iter()
@@ -1231,7 +1240,9 @@ fn pair_phone(relay: &MemoryRelay, url: &str, bad_proof: Option<&str>) -> Result
         json!({ "t": "send", "to": "pc", "n": hello.n, "c": hello.c, "k": dev_keys.public_key })
             .to_string(),
     )?;
-    let answer = reader.next_matching(600, |f| f.get("t").and_then(Value::as_str) == Some("msg"));
+    // A phone with a wrong proof is never answered, so that wait is short; a real one is waited for on a busy machine.
+    let wait = if bad_proof.is_some() { 600 } else { 3_000 };
+    let answer = reader.next_matching(wait, |f| f.get("t").and_then(Value::as_str) == Some("msg"));
     line.close();
     let answer = answer.ok_or("nothing came")?;
     let said = open_json(
@@ -1912,8 +1923,14 @@ fn pairs_one_phone_per_code_and_none_that_cannot_prove_it_saw_the_code() {
 
     pair_phone(&relay, &url, None).unwrap();
     until(3_000, || pc.settings().devices.len() == 1);
-    let second_try = pair_phone(&relay, &url, None);
-    assert_eq!(second_try.err().as_deref(), Some("refused: pairing-closed"));
+    // The computer takes no second phone from the moment it has the first; the relay hears the code is closed a moment
+    // later, and until then a second phone is let in to the room and gets no answer. It is never paired.
+    let started = std::time::Instant::now();
+    let mut second_try = pair_phone(&relay, &url, None).err();
+    while second_try.as_deref() == Some("nothing came") && started.elapsed().as_secs() < 30 {
+        second_try = pair_phone(&relay, &url, None).err();
+    }
+    assert_eq!(second_try.as_deref(), Some("refused: pairing-closed"));
     assert_eq!(pc.settings().devices.len(), 1);
 
     // A new code opens at the relay a moment after it is made (a person takes seconds to scan it); under a loaded
@@ -2815,7 +2832,14 @@ enum ComeInResult {
 }
 
 fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) -> ComeInResult {
-    let phone = new_pc_keys();
+    come_in_until(relay,room,pc_key,way,Duration::from_secs(3))
+}
+
+fn come_in_until(relay: &MemoryRelay, room:&str,pc_key:&str,way:ComeInWay<'_>,within:Duration)->ComeInResult{
+    come_in_with_keys(relay,room,pc_key,way,within,new_pc_keys())
+}
+
+fn come_in_with_keys(relay:&MemoryRelay,room:&str,pc_key:&str,way:ComeInWay<'_>,within:Duration,phone:crate::relay_crypto::PcKeys)->ComeInResult{
     let device = device_id_of(&phone.public_key);
     let keys = link_keys(&phone.private_key, pc_key, room, LinkSide::Device).unwrap();
     let line = relay.connect_line();
@@ -2836,7 +2860,7 @@ fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) ->
         ComeInWay::Ticket { ticket, .. } => ticket.to_owned(),
     };
     let _ = line.send(json!({ "t": "auth", "as": "pairing", "token": auth_token }).to_string());
-    let ok = rx.recv_timeout(Duration::from_secs(3)).expect("auth reply");
+    let ok = rx.recv_timeout(within).expect("auth reply");
     if ok.get("t").and_then(Value::as_str) != Some("ok") {
         line.close();
         return ComeInResult::Refused(
@@ -2877,7 +2901,7 @@ fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) ->
         .to_string(),
     );
     let msg = loop {
-        let f = rx.recv_timeout(Duration::from_secs(3)).expect("pc reply");
+        let f = rx.recv_timeout(within).expect("pc reply");
         if f.get("t").and_then(Value::as_str) == Some("msg") {
             break f;
         }
@@ -2929,6 +2953,197 @@ fn github_pc(relay: &MemoryRelay) -> (TempDir, PhoneAnywhere, Arc<Mutex<Vec<Stri
     pc.set_enabled(true);
     until(3_000, || pc.connected());
     (dir, pc, asked)
+}
+
+
+#[test]
+fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
+    use std::{io::{Read,Write},net::TcpListener};
+    if std::env::var_os("LOCUST_JOB229_CORE_HTTP_CHILD").is_none(){
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","phone_anywhere_tests::job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait","--nocapture","--test-threads=1"])
+            .env("LOCUST_JOB229_CORE_HTTP_CHILD","1").spawn().unwrap();
+        let deadline=Instant::now()+Duration::from_secs(120);
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){assert!(status.success(),"isolated maker link failed");return;}
+            if Instant::now()>=deadline{let _=child.kill();let _=child.wait();panic!("maker link child did not finish");}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let listener=TcpListener::bind("127.0.0.1:0").expect("local GitHub stand-in");
+    listener.set_nonblocking(true).unwrap();
+    // SAFETY: this isolated child has not started app workers.
+    unsafe{
+        let address=format!("http://{}",listener.local_addr().unwrap());
+        std::env::set_var("LOCUST_GITHUB_API",&address);
+        // A configured proxy must not become an alternate bearer
+        // recipient. If used, this stand-in sees a proxy request, not /user.
+        std::env::set_var("ALL_PROXY",&address);
+    }
+    let oauth=format!("gho_{}","e".repeat(36)); // made-up token; public-guard: allow
+    let expected_token=oauth.clone();
+    let (asked,heard)=mpsc::channel();
+    let (answer,answers)=mpsc::channel::<()>();
+    let server=std::thread::spawn(move||{
+        for _ in 0..2{
+            let deadline=Instant::now()+Duration::from_secs(30);
+            let mut socket=loop{match listener.accept(){
+                Ok((socket,_))=>break socket,
+                Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{
+                    assert!(Instant::now()<deadline,"the maker did not reach the actual HTTP stand-in");
+                    std::thread::sleep(Duration::from_millis(5));
+                },
+                Err(e)=>panic!("local HTTP accept: {e}"),
+            }};
+            socket.set_nonblocking(false).unwrap();socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut bytes=Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n"){
+                let mut byte=[0];assert_eq!(socket.read(&mut byte).unwrap(),1);bytes.push(byte[0]);assert!(bytes.len()<16384);
+            }
+            let request=String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /user http/1.1\r\n"));
+            assert!(request.contains(&format!("\r\nauthorization: bearer {expected_token}\r\n")),"missing bearer");
+            asked.send(()).unwrap();
+            answers.recv_timeout(Duration::from_secs(30)).unwrap();
+            let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"id\":42}");
+        }
+    });
+    let dir=TempDir::new("locust-github-real-fixture");
+    let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
+    let pc=PhoneAnywhere::new(PhoneAnywhereOptions{
+        directory:dir.path().clone(),calls:FakeCalls::new(),relay:Arc::new(||"https://relay.test".into()),
+        refusal:None,changed:None,connect:relay.connector(),now:None,protect_file:Some(Arc::new(|_|Ok(()))),
+        retry_ms:Some(Arc::new(|_|20)),away:None,hooks:None,desk:None,notes:None,
+        github_user:Some(Arc::new(crate::phone_anywhere::github_user)),
+        computer_name:Some(Arc::new(||Some("DESKTOP-1<b>".into()))),mcp:None,
+    });
+    pc.set_enabled(true);
+    until(30_000,||pc.connected());
+    let (room,key)=tie_github(&relay,&pc);
+    for late in [false,true]{
+        let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
+        let r=relay.clone();let room=room.clone();let key=key.clone();let token=oauth.clone();
+        let come=std::thread::spawn(move||come_in_until(&r,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&token},Duration::from_secs(30)));
+        heard.recv_timeout(Duration::from_secs(30)).unwrap();
+        if late{
+            // Real sign-out completes while the actual HTTP request is held.
+            // Re-link the exact same identity, so account comparison alone
+            // cannot accidentally revive this older proof.
+            let copy=pc.clone();
+            let (finished,done)=mpsc::channel();
+            let close=std::thread::spawn(move||{let _=finished.send(copy.github_sign_out());});
+            let out=done.recv_timeout(Duration::from_secs(30)).expect("sign-out must not wait for held HTTP");
+            assert!(pc.github_checks_for_test()>0,"sign-out completed before the GitHub question");
+            assert!(out.github_login.is_none());close.join().unwrap();
+            let _=tie_github(&relay,&pc);
+        }
+        answer.send(()).unwrap();
+        let ComeInResult::Answered{said,..}=come.join().unwrap() else{panic!("expected sealed answer")};
+        if late{
+            assert_eq!(said["kind"],"refused");
+            assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+        }else{assert_eq!(said["kind"],"paired");}
+        until(30_000,||pc.github_checks_for_test()==0);
+        assert_eq!(pc.settings().devices.len(),1);
+        assert_eq!(relay.room.lock().unwrap().devices.len(),1,"an older proof must not send even an allow command");
+    }
+    server.join().unwrap();
+    assert!(!std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap().contains(&oauth),"the bearer token is not saved");
+    pc.dispose();
+}
+
+
+#[test]
+fn job229_a_a_github_allow_answer_after_signout_never_installs_a_browser(){
+    let oauth=format!("gho_{}","a".repeat(36)); // made-up token; public-guard: allow
+    let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
+    let(_dir,pc,_)=github_pc(&relay);
+    let(room,key)=tie_github(&relay,&pc);
+    let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
+    let(gate,held)=mpsc::channel();
+    relay.room.lock().unwrap().hold_allow_ack=Some(gate);
+    let copy=relay.clone();
+    let browser=std::thread::spawn(move||come_in_until(&copy,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&oauth},Duration::from_secs(30)));
+    let(peer,id)=held.recv_timeout(Duration::from_secs(30)).expect("relay accepted the allow but not its answer");
+    assert!(pc.github_sign_out().github_login.is_none());
+    let _=tie_github(&relay,&pc); // even the same account cannot revive the old receipt
+    relay.room.lock().unwrap().send_done(peer,"allow",id);
+    let ComeInResult::Answered{said,..}=browser.join().unwrap()else{panic!("expected sealed refusal")};
+    assert_eq!(said["kind"],"refused");
+    assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+    assert!(said.get("token").is_none(),"the stale remote hash never becomes a usable browser token");
+    until(30_000,||pc.github_checks_for_test()==0);
+    assert!(pc.settings().devices.is_empty());
+    pc.dispose();
+}
+
+
+#[test]
+fn job229_a_only_four_distinct_browser_checks_wait_and_no_device_checks_twice(){
+    use crate::relay_crypto::PcKeys;
+    let dir=TempDir::new("locust-github-held-fixture");
+    let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
+    let (entered,heard)=mpsc::channel();
+    let gate=Arc::new((Mutex::new(false),Condvar::new()));
+    let waiting=gate.clone();
+    let pc=PhoneAnywhere::new(PhoneAnywhereOptions{
+        directory:dir.path().clone(),calls:FakeCalls::new(),relay:Arc::new(||"https://relay.test".into()),
+        refusal:None,changed:None,connect:relay.connector(),now:None,protect_file:Some(Arc::new(|_|Ok(()))),
+        retry_ms:Some(Arc::new(|_|20)),away:None,hooks:None,desk:None,notes:None,
+        github_user:Some(Arc::new(move |_|{
+            entered.send(()).unwrap();
+            let (lock,ready)=&*waiting;
+            let(_guard,_)=ready.wait_timeout_while(lock.lock().unwrap(),Duration::from_secs(60),|ready|!*ready).unwrap();
+            Some(42)
+        })),computer_name:Some(Arc::new(||Some("DESKTOP-1<b>".into()))),mcp:None,
+    });
+    pc.set_enabled(true);until(30_000,||pc.connected());
+    let(room,key)=tie_github(&relay,&pc);
+    let start=|phone:PcKeys|{
+        let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
+        let(r,room,key)=(relay.clone(),room.clone(),key.clone());
+        let token=format!("gho_{}","a".repeat(36)); // made-up token; public-guard: allow
+        std::thread::spawn(move||come_in_with_keys(&r,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&token},Duration::from_secs(30),phone))
+    };
+    let phone=new_pc_keys();
+    let same=PcKeys{private_key:phone.private_key,public_key:phone.public_key.clone()};
+    let first=start(phone);
+    heard.recv_timeout(Duration::from_secs(30)).unwrap();
+    let refused=|browser:std::thread::JoinHandle<ComeInResult>|{
+        let deadline=Instant::now()+Duration::from_secs(30);
+        while !browser.is_finished(){
+            if heard.try_recv().is_ok(){
+                // A broken gate has actually called the maker. Release
+                // the held checks before failing, not a lucky timeout.
+                let(lock,wake)=&*gate;*lock.lock().unwrap()=true;wake.notify_all();
+                let _=browser.join();
+                panic!("a second browser check reached the held maker");
+            }
+            assert!(Instant::now()<deadline,"the browser must receive its refusal");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        browser.join().unwrap()
+    };
+    let duplicates=refused(start(same));
+    let ComeInResult::Answered{said,..}=duplicates else{panic!("expected sealed duplicate refusal")};
+    assert_eq!(said["kind"],"refused");assert_eq!(said["message"],"Locust on your computer could not check your account with GitHub. Sign in again in a moment.");
+    assert!(heard.try_recv().is_err());
+    let mut waiting=vec![first];
+    for _ in 0..3 {waiting.push(start(new_pc_keys()));heard.recv_timeout(Duration::from_secs(30)).unwrap();}
+    let ComeInResult::Answered{said,..}=refused(start(new_pc_keys()))else{panic!("expected sealed bounded refusal")};
+    assert_eq!(said["kind"],"refused");
+    assert!(heard.try_recv().is_err());
+    assert_eq!(pc.github_checks_for_test(),4);
+    {
+        let(lock,wake)=&*gate;*lock.lock().unwrap()=true;wake.notify_all();
+    }
+    for browser in waiting{
+        let ComeInResult::Answered{said,..}=browser.join().unwrap()else{panic!("expected paired browser")};
+        assert_eq!(said["kind"],"paired");
+    }
+    until(30_000,||pc.github_checks_for_test()==0);
+    assert_eq!(pc.settings().devices.len(),4);
+    pc.dispose();
 }
 
 fn tie_github(relay: &MemoryRelay, pc: &PhoneAnywhere) -> (String, String) {
@@ -3035,6 +3250,76 @@ fn refuses_another_account_or_a_token_github_does_not_know_and_pairs_nothing() {
     pc.dispose();
 }
 
+// phone-anywhere.ts:683: a sign-in finished in the browser while this computer was away is known when its line is back,
+// and one let go meanwhile is forgotten.
+#[test]
+fn a_github_sign_in_finished_while_the_line_was_down_is_known_when_it_is_back() {
+    let relay = MemoryRelay::with_github(Arc::new(|_, _| {}));
+    let (dir, pc, _) = github_pc(&relay);
+    let start = pc.github_link().expect("github_link URL");
+    let named = |key: &str| {
+        start.split_once('?').unwrap().1.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')).unwrap().to_owned()
+    };
+    pc.dispose();
+    assert_eq!(relay.github_linked(&named("room"), &named("link"), 42, "octo").0, 200);
+    let again = |expected: Option<&str>| {
+        let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.path().clone(),
+            calls: FakeCalls::new(),
+            relay: Arc::new(|| "https://relay.test".to_owned()),
+            refusal: None,
+            changed: None,
+            connect: relay.connector(),
+            now: None,
+            protect_file: Some(Arc::new(|_| Ok(()))),
+            retry_ms: Some(Arc::new(|_| 20)),
+            away: None,
+            hooks: None,
+            desk: None,
+            notes: None,
+            github_user: None,
+            computer_name: None,
+            mcp: None,
+        });
+        pc.load();
+        until(3_000, || pc.connected() && pc.settings().github_login.as_deref() == expected);
+        assert_eq!(pc.settings().github_login.as_deref(), expected);
+        pc.dispose();
+    };
+    again(Some("octo"));
+    relay.room.lock().unwrap().github_account = None;
+    again(None);
+}
+
+// Electron phone-anywhere.ts:825–831 and index.ts:10869–10871:
+    // the current room's real GitHub sign-in supplies the sealed-copy owner.
+#[test]
+fn job217_account_link_is_the_real_signed_in_room_and_never_exposes_a_debug_token() {
+    let relay = MemoryRelay::with_github(Arc::new(|_, _| {}));
+    let (dir, pc, _) = github_pc(&relay);
+    assert!(pc.account_link().is_none(), "pairing alone is not an account");
+    let (room, _) = tie_github(&relay, &pc);
+    let link = pc.account_link().expect("Github-linked room");
+    assert_eq!(link.user, 42);
+    assert_eq!(link.login, "octo");
+    assert_eq!(link.room, room);
+    assert_eq!(pc.account_identity(), Some((room, 42)));
+    let held: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    assert!(held["token"].as_str().is_some_and(|token| !token.is_empty() && token == link.token),
+        "uses the existing authenticated room token");
+    assert!(!format!("{link:?}").contains(&link.token), "account credentials are redacted");
+    pc.github_sign_out();
+    assert!(pc.account_link().is_none() && pc.account_identity().is_none());
+    pc.dispose();
+    assert!(pc.account_link().is_none());
+    let another_relay = MemoryRelay::with_github(Arc::new(|_, _| {}));
+    let (_another, owner, _) = github_pc(&another_relay);
+    let _ = tie_github(&another_relay, &owner);
+    assert!(owner.account_link().is_some());
+    owner.dispose();
+    assert!(owner.account_link().is_none(), "a disposed owner never supplies its saved credentials");
+}
+
 #[test]
 // case: signing out lets the account go: the relay forgets it and gives no more tickets
 fn signing_out_lets_the_account_go_the_relay_forgets_it_and_gives_no_more_tickets() {
@@ -3136,4 +3421,378 @@ fn github_link_returns_none_with_not_connected_message_before_relay_connects() {
         Some("Locust is not connected to its relay yet. Try again in a moment.")
     );
     pc.dispose();
+}
+
+#[test]
+fn a_phone_request_still_works_after_a_panic_under_serial_lock() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-serial-lock-panic");
+    let calls = FakeCalls::new();
+    let panic_once = Arc::new(AtomicBool::new(true));
+    let panic_flag = Arc::clone(&panic_once);
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls,
+        relay: Arc::new(move || {
+            if panic_flag.swap(false, Ordering::SeqCst) {
+                panic!("boom under serial_lock");
+            }
+            "https://relay.test".to_owned()
+        }),
+        refusal: None,
+        changed: None,
+        connect: relay.connector(),
+        now: None,
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: Some(Arc::new(|_| 20)),
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pc.set_enabled(true);
+        }))
+        .is_err()
+    );
+    let on = pc.set_enabled(true);
+    assert!(on.enabled);
+    let url = on.code.as_ref().unwrap().url.clone();
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    let (state_res, _) = device.ask("/api/state", None);
+    assert_eq!(state_res["status"], 200);
+    pc.dispose();
+}
+
+#[test]
+fn a_panicking_note_delivery_never_redelivers_that_note_and_still_collects_later_notes() {
+    let relay = MemoryRelay::new(None);
+    let mut off = off_with_a_phone(&relay);
+    let first_nid = random_text(16);
+    let first_note = json!({
+        "nid": first_nid,
+        "missionId": "m1",
+        "text": "First note panics",
+        "t": now_ms(),
+    });
+    off.session.send_note(first_note.clone(), None, "n1");
+
+    let deliver = Arc::new(DeliverFn(
+        Box::new(|_, text| {
+            if text == "First note panics" {
+                panic!("boom delivering note");
+            }
+            NoteDelivery::Sent
+        }),
+        Mutex::new(Vec::new()),
+    ));
+    let pc = make_pc(
+        &relay,
+        off.dir.path().clone(),
+        FakeCalls::new(),
+        None,
+        None,
+        None,
+        Some(deliver.clone()),
+    );
+    pc.load();
+    until(800, || deliver.1.lock().unwrap().len() == 1);
+
+    // Even if the relay hands the first note back and a new note arrives, the first is never
+    // delivered twice and the later note is still collected.
+    off.session.send_note(first_note, None, "n1_dup");
+    off.session.send_note(
+        json!({ "nid": random_text(16), "missionId": "m1", "text": "Second note lands", "t": now_ms() }),
+        None,
+        "n2",
+    );
+    until(800, || deliver.1.lock().unwrap().len() == 2);
+    assert_eq!(
+        *deliver.1.lock().unwrap(),
+        vec![
+            ("m1".to_owned(), "First note panics".to_owned()),
+            ("m1".to_owned(), "Second note lands".to_owned()),
+        ]
+    );
+    pc.dispose();
+}
+
+// A sealed browser frame is the admission boundary, not a serial RPC.
+struct DeskBatchFixture {
+    relay: MemoryRelay,
+    _dir: TempDir,
+    pc: PhoneAnywhere,
+    line: Arc<Mutex<Option<PhoneAnywhere>>>,
+}
+impl DeskBatchFixture {
+    fn new(handlers: HashMap<String, crate::desk_host::DeskHandler>) -> Self {
+        use crate::desk_host::{DeskHelloInfo, DeskHost, DeskHostDeps, DeskSender, DeskWindow, desk_tell_json};
+        let relay = MemoryRelay::new(None);
+        let dir = TempDir::new("locust-desk-220");
+        let line: Arc<Mutex<Option<PhoneAnywhere>>> = Arc::new(Mutex::new(None));
+        let told = line.clone();
+        let host = Arc::new(DeskHost::new(DeskHostDeps {
+            handlers: Arc::new(Mutex::new(handlers)),
+            window: Arc::new(|| Some(DeskWindow { destroyed: false, web_contents: DeskSender {
+                id: 1, main_frame_id: 1, process_id: 1, destroyed: false,
+            }})),
+            tell: Arc::new(move |device, items| {
+                let items: Vec<Value> = items.iter().map(desk_tell_json).collect();
+                told.lock().unwrap().as_ref().is_some_and(|pc| pc.tell_desk(device, &items))
+            }),
+            cover: Arc::new(|_| {}),
+            hello: Arc::new(|| Ok(DeskHelloInfo { version: "1".into(), computer: "Desk".into(), theme: "dark".into() })),
+            waiting: Arc::new(Vec::new),
+            changed: None,
+        }));
+        let pc = make_pc(&relay, dir.path().clone(), FakeCalls::new(), None, None, Some(host), None);
+        *line.lock().unwrap() = Some(pc.clone());
+        pc.set_enabled(true);
+        until(30_000, || pc.settings().connected);
+        Self { relay, _dir: dir, pc, line }
+    }
+    fn browser(&self) -> DeskBatchBrowser {
+        let phone = pair_phone(&self.relay, &self.pc.desk_code().unwrap(), None).unwrap();
+        let session = PhoneSession::open(&self.relay, &phone, 0);
+        DeskBatchBrowser { session, nonce: random_text(9), q: 0, heard: Vec::new() }
+    }
+}
+impl Drop for DeskBatchFixture {
+    fn drop(&mut self) {
+        self.pc.dispose();
+        *self.line.lock().unwrap() = None;
+    }
+}
+struct DeskBatchBrowser {
+    session: PhoneSession,
+    nonce: String,
+    q: u64,
+    heard: Vec<Value>,
+}
+impl DeskBatchBrowser {
+    fn send(&mut self, items: Vec<Value>) {
+        self.q += 1;
+        let phone = &self.session.phone;
+        let boxed = seal_json(&phone.keys.seal, &json!({
+            "v": 1, "kind": "desk", "s": self.nonce, "q": self.q, "t": now_ms(), "items": items,
+        }), &aad_of(&phone.room, &phone.device, Direction::DeviceToPc)).unwrap();
+        self.session.line.send(json!({ "t": "send", "to": "pc", "n": boxed.n, "c": boxed.c }).to_string()).unwrap();
+    }
+    fn receive(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        let phone = &self.session.phone;
+        loop {
+            if let Some(at) = self.heard.iter().position(&pred) {
+                return self.heard.remove(at);
+            }
+            let f = self.session.reader.next_matching(30_000, |f| f["t"] == "msg").expect("sealed desk reply");
+            let value = open_json(&phone.keys.open, f["n"].as_str().unwrap(), f["c"].as_str().unwrap(),
+                &aad_of(&phone.room, &phone.device, Direction::PcToDevice)).unwrap();
+            assert_eq!(value["kind"], "desk");
+            self.heard.extend(value["items"].as_array().unwrap().iter().cloned());
+        }
+    }
+    fn reply(&mut self, id: &str) -> Value { self.receive(|v| v["id"] == id) }
+    fn take(&mut self) {
+        self.send(vec![json!({"kind":"take","id":"take"})]);
+        assert_eq!(self.reply("take")["ok"], true);
+    }
+}
+fn desk_batch_call(id: &str, channel: &str) -> Value {
+    json!({"kind":"call","id":id,"channel":channel,"args":"[]"})
+}
+#[derive(Clone, Default)]
+struct DeskBatchGate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+impl DeskBatchGate {
+    fn wait(&self) {
+        let (lock, cv) = &*self.0;
+        let (open, _) = cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
+        assert!(*open, "held desk handler was not released");
+    }
+    fn release(&self) {
+        let (lock, cv) = &*self.0;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+}
+#[test]
+fn job220_desk_frame_fast_reads_land_while_history_waits_and_mutations_keep_order() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    // The queued action is an ordered one: a Stop goes past the line on purpose (desk_host.rs URGENT).
+    let (entered, next) = mpsc::channel();
+    let history = DeskBatchGate::default();
+    let first = DeskBatchGate::default();
+    let quick = DeskBatchGate::default();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut h = HashMap::<String, DeskHandler>::new();
+    let hold = history.clone(); let tx = entered.clone();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        tx.send("history").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("history")))
+    }));
+    let hold = quick.clone(); let tx = entered.clone();
+    h.insert("appearance:get".into(), Arc::new(move |_, _| {
+        tx.send("quick").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("quick")))
+    }));
+    let hold = first.clone(); let tx = entered.clone(); let log = order.clone();
+    h.insert("appearance:set".into(), Arc::new(move |_, _| {
+        log.lock().unwrap().push("first"); tx.send("first").unwrap();
+        hold.wait(); log.lock().unwrap().push("finished first"); Ok(DeskValue::Json(json!(true)))
+    }));
+    let log = order.clone();
+    h.insert("folder:switch".into(), Arc::new(move |_, _| {
+        log.lock().unwrap().push("second"); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut b = f.browser();
+    b.take();
+    b.send(vec![desk_batch_call("slow", "mission-history:list"),
+        desk_batch_call("first", "appearance:set"), desk_batch_call("second", "folder:switch"),
+        desk_batch_call("fast", "appearance:get")]);
+    let mut seen = (0..3).map(|_| next.recv_timeout(Duration::from_secs(30)).unwrap()).collect::<Vec<_>>();
+    seen.sort_unstable();
+    assert_eq!(seen, ["first","history","quick"]);
+    // A following hello has answered; the original sealed frame is no longer being handled.
+    b.send(vec![json!({"kind":"hello","id":"probe"})]);
+    assert_eq!(b.reply("probe")["ok"], true);
+    quick.release();
+    assert_eq!(b.reply("fast")["value"], "\"quick\"");
+    assert_eq!(*order.lock().unwrap(), ["first"]);
+    // A settings mutation, not just a Send, is admitted only once even if its answer is lost.
+    b.send(vec![desk_batch_call("first", "appearance:set")]);
+    assert_eq!(b.reply("first")["ok"], false);
+    first.release(); history.release();
+    assert_eq!(b.reply("first")["ok"], true);
+    assert_eq!(b.reply("second")["ok"], true);
+    assert_eq!(b.reply("slow")["ok"], true);
+    assert_eq!(*order.lock().unwrap(), ["first","finished first","second"]);
+}
+#[test]
+fn job220_desk_frame_reuses_four_bounded_read_workers() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    let gate = DeskBatchGate::default();
+    let hold = gate.clone();
+    let (tx, rx) = mpsc::channel();
+    let mut h = HashMap::<String, DeskHandler>::new();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        tx.send(std::thread::current().id()).unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut b = f.browser();
+    b.take();
+    b.send((0..12).map(|i| desk_batch_call(&format!("read{i}"), "mission-history:list")).collect());
+    let mut threads = std::collections::HashSet::new();
+    for _ in 0..4 { assert!(threads.insert(rx.recv_timeout(Duration::from_secs(30)).unwrap())); }
+    gate.release();
+    for _ in 4..12 { threads.insert(rx.recv_timeout(Duration::from_secs(30)).unwrap()); }
+    for i in 0..12 { assert_eq!(b.reply(&format!("read{i}"))["ok"], true); }
+    assert_eq!(threads.len(), 4);
+    b.send(vec![desk_batch_call("later", "mission-history:list")]);
+    assert_eq!(b.reply("later")["ok"], true);
+    assert!(threads.contains(&rx.recv_timeout(Duration::from_secs(30)).unwrap()));
+}
+#[test]
+fn job220_desk_replaced_browser_drops_old_read_and_queued_action() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    // The queued action is an ordered one: a Stop goes past the line on purpose (desk_host.rs URGENT).
+    let gate = DeskBatchGate::default();
+    let barrier = DeskBatchGate::default();
+    let (tx, rx) = mpsc::channel();
+    let mut h = HashMap::<String, DeskHandler>::new();
+    let hold = gate.clone(); let entered = tx.clone();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        entered.send("read").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("old")))
+    }));
+    let hold = gate.clone(); let entered = tx.clone();
+    h.insert("appearance:set".into(), Arc::new(move |_, _| {
+        entered.send("first").unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = n.clone();
+    h.insert("folder:switch".into(), Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Ok(DeskValue::Json(json!(true)))
+    }));
+    let hold = barrier.clone(); let entered = tx.clone();
+    h.insert("appearance:get".into(), Arc::new(move |_, _| {
+        entered.send("barrier").unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut old = f.browser(); old.take();
+    let mut new = f.browser();
+    old.send(vec![desk_batch_call("oldread","mission-history:list"), desk_batch_call("oldfirst","appearance:set"),
+        desk_batch_call("oldsecond","folder:switch")]);
+    let mut seen = vec![rx.recv_timeout(Duration::from_secs(30)).unwrap(), rx.recv_timeout(Duration::from_secs(30)).unwrap()];
+    seen.sort_unstable(); assert_eq!(seen, ["first","read"]);
+    new.take();
+    assert_eq!(old.receive(|v| v["kind"]=="taken")["by"], "browser");
+    gate.release();
+    new.send(vec![desk_batch_call("newaction","folder:switch")]);
+    assert_eq!(new.reply("newaction")["ok"], true);
+    new.send((0..4).map(|i| desk_batch_call(&format!("barrier{i}"),"appearance:get")).collect());
+    // Every read worker has moved onto the barrier: the previous history reply has completed.
+    for _ in 0..4 { assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), "barrier"); }
+    barrier.release();
+    for i in 0..4 { assert_eq!(new.reply(&format!("barrier{i}"))["ok"], true); }
+    assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst),1);
+    old.send(vec![json!({"kind":"hello","id":"after"})]);
+    assert_eq!(old.reply("after")["ok"],true);
+    assert!(old.heard.iter().all(|v| !matches!(v["id"].as_str(), Some("oldread" | "oldfirst" | "oldsecond"))), "{:?}",old.heard);
+}
+
+#[test]
+fn job220_desk_forgotten_link_cannot_deliver_old_response_after_retake() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    let gate = DeskBatchGate::default();
+    let probe = DeskBatchGate::default();
+    let (tx, rx) = mpsc::channel();
+    let mut h = HashMap::<String, DeskHandler>::new();
+    let hold = gate.clone(); let entered = tx.clone();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        entered.send("old").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("old")))
+    }));
+    let hold = probe.clone();
+    h.insert("appearance:get".into(), Arc::new(move |_, _| {
+        tx.send("probe").unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut b = f.browser(); b.take();
+    b.send(vec![desk_batch_call("old1","mission-history:list"),desk_batch_call("old2","mission-history:list")]);
+    for _ in 0..2 { assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(),"old"); }
+    let device = b.session.phone.device.clone();
+    f.pc.set_desk(&device,false);
+    assert_eq!(b.receive(|v|v["kind"]=="taken")["by"],"computer");
+    f.pc.set_desk(&device,true);
+    b.take();
+    gate.release();
+    b.send((0..4).map(|i| desk_batch_call(&format!("probe{i}"),"appearance:get")).collect());
+    for _ in 0..4 { assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(),"probe"); }
+    probe.release();
+    for i in 0..4 { assert_eq!(b.reply(&format!("probe{i}"))["ok"],true); }
+    assert!(b.heard.iter().all(|v| !matches!(v["id"].as_str(),Some("old1" | "old2"))),"{:?}",b.heard);
+}
+
+#[test]
+fn job220_desk_single_slow_call_leaves_next_sealed_frame_free() {
+    use crate::desk_host::{DeskHandler,DeskValue};
+    let gate=DeskBatchGate::default();
+    let hold=gate.clone();
+    let (entered,waiting)=mpsc::channel();
+    let mut h=HashMap::<String,DeskHandler>::new();
+    h.insert("mission-history:list".into(),Arc::new(move |_,_| {
+        entered.send(()).unwrap(); hold.wait(); Ok(DeskValue::Json(json!("history")))
+    }));
+    h.insert("appearance:get".into(),Arc::new(|_,_|Ok(DeskValue::Json(json!("quick")))));
+    let f=DeskBatchFixture::new(h);
+    let mut b=f.browser(); b.take();
+    b.send(vec![desk_batch_call("slow","mission-history:list")]);
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    b.send(vec![desk_batch_call("quick","appearance:get")]);
+    assert_eq!(b.reply("quick")["value"],"\"quick\"");
+    gate.release();
+    assert_eq!(b.reply("slow")["value"],"\"history\"");
 }

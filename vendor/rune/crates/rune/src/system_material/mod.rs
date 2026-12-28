@@ -35,6 +35,11 @@ impl std::hash::Hash for MaterialImage {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) { std::ptr::hash(self, h); }
 }
 
+/// The `zPosition` of the layer Rune draws into once a window has a system material: over the material's views, whatever
+/// order AppKit sorts the sublayers in. A native view that is to be seen over the drawing (a web view in a card) needs its
+/// own layer above this.
+pub const DRAWN_LAYER_Z: f64 = 1.0;
+
 /// A backdrop material the system composites behind a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

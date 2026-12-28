@@ -1,10 +1,10 @@
 //! Native audio playback (`voice_audio::Playback`) for WAV and WebM/Opus previews (`voice_preview.rs`).
-//! Decodes in memory (MIT/Apache crates only: `webm-iterable` + `opus2` with `backend-mousiki`),
+//! Decodes in memory with permissively licensed Rust alone (`webm-iterable`, `opus-pure`),
 //! adapts rate/channels via `rubato`, and streams to the default `cpal` output device.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use locust_core::voice_audio::Playback;
-use opus2::{Channels as OpusChannels, Decoder as OpusDecoder};
+use opus_pure::OpusDecoder;
 use rubato::{
     Async, FixedAsync, Indexing, PolynomialDegree, Resampler,
     audioadapter_buffers::direct::InterleavedSlice,
@@ -148,24 +148,20 @@ fn decode_webm_opus(bytes: &[u8]) -> Result<DecodedAudio, String> {
     if packets.is_empty() {
         return Err("WebM preview has no audio frames.".into());
     }
-    let opus_channels = if channels == 2 {
-        OpusChannels::Stereo
-    } else {
-        OpusChannels::Mono
-    };
-    let mut decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, opus_channels)
+    let mut decoder = OpusDecoder::new(OPUS_SAMPLE_RATE as i32, usize::from(channels))
         .map_err(|_| "Could not initialize Opus decoder.".to_owned())?;
     let mut scratch = vec![0.0f32; MAX_OPUS_FRAME_SAMPLES * usize::from(channels)];
     let mut samples = Vec::new();
     for packet in &packets {
         let frames = decoder
-            .decode_float(packet, &mut scratch, false)
+            .decode(packet, MAX_OPUS_FRAME_SAMPLES, &mut scratch)
             .map_err(|_| "WebM Opus frame could not be decoded.".to_owned())?;
         let count = frames * usize::from(channels);
         if samples.len().saturating_add(count) > MAX_DECODED_SAMPLES {
             return Err("WebM preview is too long.".into());
         }
-        samples.extend_from_slice(&scratch[..count]);
+        // A codec may answer a little over full scale.
+        samples.extend(scratch[..count].iter().map(|sample| sample.clamp(-1.0, 1.0)));
     }
     if samples.is_empty() {
         return Err("WebM preview decoded to silence.".into());
@@ -259,6 +255,7 @@ pub fn prepare_output(
 pub struct PlaybackSource {
     samples: Vec<f32>,
     pos: usize,
+    enabled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
 }
@@ -271,6 +268,7 @@ impl PlaybackSource {
         Self {
             samples,
             pos: 0,
+            enabled: Arc::new(AtomicBool::new(true)),
             done,
             stopped,
         }
@@ -280,6 +278,10 @@ impl PlaybackSource {
         if self.stopped.load(Ordering::Acquire) || self.pos >= self.samples.len() {
             out.fill(0.0);
             self.done.store(true, Ordering::Release);
+            return;
+        }
+        if !self.enabled.load(Ordering::Acquire) {
+            out.fill(0.0);
             return;
         }
         let remaining = self.samples.len() - self.pos;
@@ -311,6 +313,7 @@ impl PlaybackSource {
 
 struct NativePlayback {
     stream: Option<cpal::Stream>,
+    enabled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
 }
@@ -324,14 +327,23 @@ impl Drop for NativePlayback {
 }
 
 impl Playback for NativePlayback {
+    fn enable(&self) {
+        self.enabled.store(true, Ordering::Release);
+    }
+
     fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
 }
 
 /// Decode WAV or WebM/Opus audio and play it on the default `cpal` output device.
-pub fn play_audio(audio: &[u8]) -> Result<Box<dyn Playback>, String> {
+pub fn play_audio(audio: &[u8], stopped: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String> {
+    let check = || {
+        if stopped.load(Ordering::Acquire) { Err("Playback was cancelled.".to_owned()) } else { Ok(()) }
+    };
+    check()?;
     let decoded = decode_audio(audio)?;
+    check()?;
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -341,8 +353,10 @@ pub fn play_audio(audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         .map_err(|_| "Could not read audio output configuration.".to_owned())?;
     let samples = prepare_output(&decoded, config.sample_rate(), config.channels())?;
     let done = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::new(AtomicBool::new(false));
     let mut source = PlaybackSource::new(samples, done.clone(), stopped.clone());
+    source.enabled.store(false, Ordering::Release);
+    let enabled = source.enabled.clone();
+    check()?;
     let stream_config: cpal::StreamConfig = config.clone().into();
     let err_done = done.clone();
     let err_fn = move |_err: cpal::Error| {
@@ -370,11 +384,13 @@ pub fn play_audio(audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         _ => return Err("Unsupported audio output sample format.".into()),
     }
     .map_err(|_| "Could not open audio output stream.".to_owned())?;
+    check()?;
     stream
         .play()
         .map_err(|_| "Could not start audio playback.".to_owned())?;
     Ok(Box::new(NativePlayback {
         stream: Some(stream),
+        enabled,
         done,
         stopped,
     }))
@@ -385,16 +401,32 @@ mod tests {
     use super::*;
     use crate::voice_hw::NativeAudio;
     use locust_core::{voice_audio::Audio, voice_typing::wav};
-    use opus2::{Application, Encoder as OpusEncoder};
+    use opus_pure::{Application, OpusEncoder};
     use std::f32::consts::TAU;
     use webm_iterable::{
         WebmWriter,
         matroska_spec::{Frame, Master},
     };
 
+    #[test]
+    fn prepared_output_is_silent_until_accepted_and_stays_silent_after_stop() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut source = PlaybackSource::new(vec![0.5, 0.25], Arc::default(), stopped.clone());
+        source.enabled.store(false, Ordering::Release);
+        let mut sample = [9.0];
+        source.fill_f32(&mut sample);
+        assert_eq!(sample, [0.0]);
+        source.enabled.store(true, Ordering::Release);
+        source.fill_f32(&mut sample);
+        assert_eq!(sample, [0.5]);
+        stopped.store(true, Ordering::Release);
+        source.fill_f32(&mut sample);
+        assert_eq!(sample, [0.0]);
+    }
+
     fn make_webm_opus(frames_48k: usize) -> Vec<u8> {
         let mut encoder =
-            OpusEncoder::new(OPUS_SAMPLE_RATE, OpusChannels::Mono, Application::Voip).unwrap();
+            OpusEncoder::new(OPUS_SAMPLE_RATE as i32, 1, Application::Voip).unwrap();
         let frame_size = 960usize; // 20 ms at 48 kHz
         let mut out = Cursor::new(Vec::new());
         let mut writer = WebmWriter::new(&mut out);
@@ -447,7 +479,7 @@ mod tests {
                 let n = i + k;
                 *sample = (TAU * 440.0 * (n as f32) / 48_000.0).sin() * 0.4;
             }
-            let len = encoder.encode_float(&pcm, &mut pkt).unwrap();
+            let len = encoder.encode(&pcm, frame_size, &mut pkt).unwrap();
             let block = SimpleBlock::new_uncheked(&pkt[..len], 1, ts, false, None, false, true);
             let spec: MatroskaSpec = block.into();
             writer.write(&spec).unwrap();
@@ -515,6 +547,58 @@ mod tests {
         }
         assert!(chunks >= 9);
         assert!(done.load(Ordering::Acquire));
+    }
+
+    /// How far `got` is from ffmpeg's decoding, in dB. The file keeps every 13th frame of it, from `lead` frames in.
+    fn likeness(got: &DecodedAudio, reference: &[u8], lead: usize) -> f64 {
+        let channels = usize::from(got.channels);
+        let heard = got.samples.chunks_exact(channels).skip(lead).step_by(13);
+        let known = reference.chunks_exact(2 * channels);
+        assert!(heard.len() >= known.len(), "{} frames of {}", heard.len(), known.len());
+        let (mut signal, mut noise) = (0.0f64, 0.0f64);
+        for (heard, known) in heard.zip(known) {
+            for (&heard, known) in heard.iter().zip(known.chunks_exact(2)) {
+                let known = f64::from(i16::from_le_bytes([known[0], known[1]])) / 32_768.0;
+                signal += known * known;
+                noise += (known - f64::from(heard)).powi(2);
+            }
+        }
+        10.0 * (signal / noise.max(1e-12)).log10()
+    }
+
+    // Electron keeps a voice's hello as Chromium's MediaRecorder writes it (renderer/src/voicePreview.ts:150 and
+    // 183-187) and plays the kept file from then on, so what is decoded here was encoded by libopus.
+    // voice_fixtures/speech.py says how these were made. `lead` is each file's own pre-skip.
+    #[test]
+    fn a_kept_hello_sounds_as_libopus_made_it() {
+        for (name, webm, reference, channels, lead) in [
+            (
+                "mono",
+                &include_bytes!("voice_fixtures/libopus-mono.webm")[..],
+                &include_bytes!("voice_fixtures/libopus-mono.s16")[..],
+                1,
+                312,
+            ),
+            (
+                "stereo",
+                &include_bytes!("voice_fixtures/libopus-stereo.webm")[..],
+                &include_bytes!("voice_fixtures/libopus-stereo.s16")[..],
+                2,
+                312,
+            ),
+            (
+                "Chromium's recorder",
+                &include_bytes!("voice_fixtures/chromium-recorder.webm")[..],
+                &include_bytes!("voice_fixtures/chromium-recorder.s16")[..],
+                2,
+                0,
+            ),
+        ] {
+            let decoded = decode_audio(webm).unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert_eq!((decoded.sample_rate, decoded.channels), (48_000, channels), "{name}");
+            let likeness = likeness(&decoded, reference, lead);
+            assert!(likeness > 40.0, "{name}: {likeness:.1} dB from ffmpeg's decoding");
+        }
     }
 
     #[test]

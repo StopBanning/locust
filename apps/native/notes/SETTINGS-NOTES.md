@@ -68,5 +68,6 @@ Three PARITY rows on `exec/native-settings` (from `exec/native-engine`):
   - `quitting_with_a_turn_running_says_so_first` now runs a real turn, and first checks that nothing running quits
     without asking.
 - **Not wired yet,** as the row says: the macOS login item (`SMAppService`) and the power assertion that keeps the Mac
-  awake. Both have their decisions ported behind seams. The quit guard answers Cmd+Q and Cmd+W in the window; the menu
-  bar's Quit and the window's close button do not go through it yet.
+  awake. Both have their decisions ported behind seams. The red button and Cmd+W go through the quit guard
+  (`quit_guard_dialog::request_window_close`). On a real Mac, Cmd+Q, the menu's Quit and the Dock's are AppKit's own quit
+  (`rune/src/quit/mac.rs`): the window's Cmd+Q branch, and the question it can ask, run only where no menu takes the key.

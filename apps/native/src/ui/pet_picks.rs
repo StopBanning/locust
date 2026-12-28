@@ -49,7 +49,8 @@ pub(crate) struct PetPicks {
     gallery: Option<Arc<PetGallery>>,
     pub(crate) thumbs_job: rune::Latest<Thumbs>,
     pub(crate) list_job: rune::Latest<(Vec<PublicPet>, Vec<String>)>,
-    pub(crate) add_job: rune::Latest<(String, Result<PublicPet, String>)>,
+    editor_epoch: u64,
+    pub(crate) add_job: rune::Latest<(Option<(u64,u64)>, String, Result<PublicPet, String>)>,
     pub(crate) remove_job: rune::Latest<Removal>,
 }
 
@@ -137,6 +138,15 @@ pub(crate) fn wake(s: &mut State) {
     });
 }
 
+/// Each mount of New/Edit owns its own draft, even reopening the same teammate.
+pub(crate) fn editor_opened(s: &mut State) {
+    s.pet_picks.editor_epoch = s.pet_picks.editor_epoch.wrapping_add(1);
+}
+fn editor_visit(s: &State) -> Option<(u64,u64)> {
+    crate::people_panel::teammate_dialog_open(s)
+        .then_some((s.pet_picks.editor_epoch,s.page_visit))
+}
+
 /// Takes what landed. True when the row should be drawn again.
 pub(crate) fn poll(s: &mut State) -> bool {
     if s.people_panel.form_open {
@@ -171,16 +181,20 @@ pub(crate) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
-    if let Some((id, answer)) = s.pet_picks.add_job.take() {
+    if let Some((visit, id, answer)) = s.pet_picks.add_job.take() {
         s.pet_picks.adding = None;
+        // PetPicks.tsx:211–236: onWear/onNotice belong to the dialog that
+        // requested the download. Its library addition survives unmount,
+        // but a new or reopened form must never acquire the old draft look.
+        let same_editor = visit.is_some() && visit == editor_visit(s);
         match answer {
             Ok(pet) => {
-                wear(s, &pet.id, pet.source);
+                if same_editor { wear(s, &pet.id, pet.source); }
                 if let Some(gallery) = s.pet_picks.gallery.clone() {
                     s.pet_picks.list_job.request((), move |()| (gallery.library.list(), gallery.library.removed_picks()));
                 }
             }
-            Err(message) => {
+            Err(message) if same_editor => {
                 let name = pick_name(&id);
                 s.pet_picks.notice = Some(if message.is_empty() {
                     format!("{name} could not be added. Nothing of it was kept on this computer.")
@@ -188,6 +202,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                     message
                 });
             }
+            Err(_) => {}
         }
         changed = true;
     }
@@ -272,7 +287,8 @@ fn pick(s: &mut State, id: &'static str) {
     let Some(gallery) = s.pet_picks.gallery.clone() else { return };
     s.pet_picks.adding = Some(id.to_owned());
     s.pet_picks.notice = None;
-    s.pet_picks.add_job.request((), move |()| (id.to_owned(), gallery.add(id)));
+    let visit = editor_visit(s);
+    s.pet_picks.add_job.request((), move |()| (visit, id.to_owned(), gallery.add(id)));
 }
 
 /// Remove some...: the tiles turn into ticks.

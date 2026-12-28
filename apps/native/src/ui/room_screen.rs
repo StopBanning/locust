@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::look::controls::{Look, Tone, button, chip, label};
-use crate::look::faces::face;
+use crate::look::faces::worn_face;
 use chrono::{DateTime, Utc};
 use locust_core::ledger::{self, Item};
 use locust_core::relay::{ExchangeMission, ExchangePeerMessage, exchange_across};
@@ -16,7 +16,6 @@ use locust_core::room_exchange::{
 use locust_core::room_store::{
     self, MAX_ROOM_TEAMMATES, PublicRoom, RoomPost, RoomTask, RoomTaskRequest,
 };
-use locust_core::room_task::strip_task_blocks;
 use locust_core::rooms::{self, RoomPostOutcome};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -49,11 +48,28 @@ pub(super) struct RoomTranscriptView {
     pub live: Option<LiveTurn>,
 }
 
+/// The room's already-read, single mission record. Its ordering is prepared
+/// on the existing room reader, not rebuilt on every window look.
+#[derive(Clone,Debug)]
+pub(super) struct RoomAnswerRecord {
+    pub(super) meta:Option<ledger::Metadata>,
+    pub(super) items:std::sync::Arc<[Item]>,
+    pub(super) pieces:Vec<locust_core::steps_fold::Piece>,
+    pub(super) running:bool,
+}
+impl RoomAnswerRecord {
+    fn new(meta:Option<ledger::Metadata>,items:Vec<Item>,running:bool)->Self {
+        let pieces=locust_core::steps_fold::thread_pieces(&items,running);
+        Self{meta,items:items.into(),pieces,running}
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct RoomsSnapshot {
     pub rooms: Vec<PublicRoom>,
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
+    pub(super) records:HashMap<String,RoomAnswerRecord>,
 }
 
 #[derive(Clone, Debug)]
@@ -83,8 +99,13 @@ pub(super) struct RoomsState {
     pub rooms: Vec<PublicRoom>,
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
+    pub(super) records:HashMap<String,RoomAnswerRecord>,
     pub load_job: Latest<Result<RoomsSnapshot, String>>,
+    /// A post on its way: seconds, while every member is asked.
     pub action_job: Latest<Result<RoomActionOutcome, String>>,
+    /// Everything else done to a room. Its own job, so a rename or a task ticked while a post goes out is not dropped
+    /// (Electron holds only the post box meanwhile, RoomScreen.tsx:1648).
+    pub change_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
     answer_clock_ms: Option<i64>,
     /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
@@ -93,12 +114,16 @@ pub(super) struct RoomsState {
     pub create_picks: Vec<String>,
     pub create_error: Option<String>,
     pub draft: TextEdit,
+    /// The words a post took from the box, until its answer: a post that never landed puts them back.
+    sending: Option<String>,
     pub ask_to: Vec<String>,
     pub at_dismissed: Option<usize>,
     mention_index: usize,
     pub side_by_side: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// Why the rooms could not be read, kept apart from `error` so a good read does not wipe what an action said.
+    load_error: Option<String>,
     pub menu_open: bool,
     pub confirming_remove: bool,
     pub renaming: bool,
@@ -488,6 +513,8 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     s.rooms.open_task_menu = None;
     s.rooms.confirming_task_remove = None;
     s.rooms.error = None;
+    // What one room said is not said in another (App.tsx:9748).
+    s.rooms.notice = None;
     refresh(s);
 }
 
@@ -511,6 +538,7 @@ pub(super) fn handle_escape(s: &mut State) -> bool {
         return true;
     }
     if s.rooms.adding_task {
+        s.rooms.new_task_draft.replace_text("");
         s.rooms.adding_task = false;
         return true;
     }
@@ -593,6 +621,7 @@ pub(super) fn load_snapshot_for(
         }
     }
     let mut transcripts = HashMap::new();
+    let mut records=HashMap::new();
     let ledger_dir = store.ledger_dir().ok();
     for mid in mission_ids {
         let Some(ref dir) = ledger_dir else {
@@ -612,18 +641,7 @@ pub(super) fn load_snapshot_for(
             "completed"
         }
         .to_owned();
-        let answer_text = tr
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| {
-                let Item::Assistant { text, .. } = item else {
-                    return None;
-                };
-                let stripped = strip_task_blocks(text);
-                (!stripped.trim().is_empty()).then_some(stripped)
-            })
-            .unwrap_or_default();
+        let answer_text = locust_core::thread_view::said_in_a_room(&tr.items);
         let note_error = if phase == "failed" && answer_text.is_empty() {
             tr.items.iter().rev().find_map(|item| {
                 let Item::Note { level, text } = item else {
@@ -634,11 +652,14 @@ pub(super) fn load_snapshot_for(
         } else {
             None
         };
-        let (started_at, runtime, model) = match tr.metadata {
-            Some(m) => (m.created_at, m.runtime, m.model),
+        let (started_at, runtime, model) = match tr.metadata.as_ref() {
+            Some(m) => (m.created_at.clone(), m.runtime.clone(), m.model.clone()),
             None => (String::new(), String::new(), String::new()),
         };
         let live = is_live.then(|| tr.live.map(live_turn_from_line)).flatten();
+        // A malformed or foreign header never grants the room a file root.
+        let meta=tr.metadata.filter(|m|tr.error.is_none() && tr.issues.is_empty() && m.mission_id==mid);
+        records.insert(mid.clone(),RoomAnswerRecord::new(meta,tr.items,is_live));
         transcripts.insert(
             mid,
             RoomTranscriptView {
@@ -656,6 +677,7 @@ pub(super) fn load_snapshot_for(
         rooms,
         readable,
         transcripts,
+        records,
     })
 }
 
@@ -679,6 +701,7 @@ fn apply_snapshot(s: &mut State, snap: RoomsSnapshot) {
     s.rooms.readable = snap.readable;
     s.rooms.rooms = snap.rooms;
     s.rooms.transcripts = snap.transcripts;
+    s.rooms.records = snap.records;
     if let RoomView::Room(id) = &s.rooms.active
         && !s.rooms.rooms.iter().any(|r| &r.room_id == id)
     {
@@ -722,7 +745,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
     let mut changed = false;
     let mut need_refresh = false;
 
-    let notices = locust_core::engine_api::api().room_notices();
+    let notices = locust_core::engine_api::api().presentation_room_notices();
     if !notices.is_empty() {
         heard_room_notices(s, notices, std::time::Instant::now());
         need_refresh = true;
@@ -738,13 +761,17 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         match res {
             Ok(snap) => {
                 apply_snapshot(s, snap);
-                s.rooms.error = None;
+                s.rooms.load_error = None;
             }
-            Err(e) => s.rooms.error = Some(e),
+            Err(e) => s.rooms.load_error = Some(e),
         }
     }
 
-    if let Some(res) = s.rooms.action_job.take() {
+    let posted = s.rooms.action_job.take().map(|res| (true, res));
+    let done = s.rooms.change_job.take().map(|res| (false, res));
+    // Each read the rooms as it ended: with both in at once, or one still out, the screen reads them again.
+    need_refresh |= (posted.is_some() && done.is_some()) || (done.is_some() && s.rooms.action_job.is_pending());
+    for (is_post, res) in posted.into_iter().chain(done) {
         changed = true;
         match res {
             Ok(RoomActionOutcome::Created { room, snapshot }) => {
@@ -752,6 +779,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.active = RoomView::Room(room.room_id);
                 apply_snapshot(s, snapshot);
                 s.rooms.create_error = None;
+                s.rooms.error = None;
                 s.rooms.create_name.replace_text("");
                 s.rooms.create_picks.clear();
             }
@@ -772,7 +800,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             }
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
-                s.rooms.draft.replace_text("");
+                s.rooms.sending = None;
                 s.rooms.ask_to.clear();
                 s.rooms.at_dismissed = None;
                 s.rooms.error = None;
@@ -787,6 +815,13 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.error = None;
             }
             Err(e) => {
+                // Theirs to try again with, unless they have written something else since (RoomScreen.tsx:573).
+                if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
+                    s.rooms.draft.replace_text(words);
+                }
+                // The post may already be in the record. Keep the words
+                // and the explicit uncertainty, never auto-send them.
+                if is_post && e==rooms::POST_UNCONFIRMED {need_refresh=true;}
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
                     s.rooms.create_error = Some(e);
                 } else {
@@ -866,12 +901,12 @@ pub(super) fn submit_create(s: &mut State) {
         s.rooms.create_error = Some(reason);
         return;
     }
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         let room = room_store::create(&store, &name, &picks)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Created { room, snapshot })
@@ -887,12 +922,12 @@ pub(super) fn submit_rename(s: &mut State, room_id: String) {
         s.rooms.error = Some("Give the room a name.".to_owned());
         return;
     }
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::rename(&store, &room_id, &name)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Renamed { snapshot })
@@ -903,12 +938,12 @@ pub(super) fn submit_remove(s: &mut State, room_id: String) {
     let Some(store) = s.data.clone() else {
         return;
     };
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::remove(&store, &room_id)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Removed { snapshot })
@@ -926,14 +961,30 @@ pub(super) fn submit_post(s: &mut State) {
     if text.trim().is_empty() || s.rooms.action_job.is_pending() {
         return;
     }
-    let to = (!s.rooms.ask_to.is_empty()).then(|| s.rooms.ask_to.clone());
+    // Only members still in this room: a name from another room is not asked, and nobody left named is everyone
+    // (RoomScreen.tsx:565-568).
+    let naming: Vec<String> = match s.rooms.rooms.iter().find(|room| room.room_id == room_id) {
+        Some(room) => s.rooms.ask_to.iter().filter(|id| room.teammate_ids.contains(id)).cloned().collect(),
+        None => s.rooms.ask_to.clone(),
+    };
+    let to = (!naming.is_empty()).then_some(naming);
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
     s.rooms.notice = None;
     s.rooms.error = None;
+    // The box empties now, not when every member has been asked: that can be seconds away, and until then the words read
+    // as a message that had not gone (RoomScreen.tsx:555-564).
+    s.rooms.draft.replace_text("");
+    s.rooms.sending = Some(text.clone());
+    #[cfg(test)]
+    let stand_in=s.phone_anywhere_link.room_test_engine();
     s.rooms.action_job.request((), move |()| {
-        let outcome = rooms::post_to_room(&store, &room_id, &text, to.as_deref())?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        #[cfg(test)]
+        let engine:&dyn locust_core::engine_api::EngineApi=match &stand_in{Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api()};
+        #[cfg(not(test))]
+        let engine=locust_core::engine_api::api();
+        let outcome = engine.room_post(&store,&room_id,&text,to.as_deref(),None)?;
+        let snapshot = load_snapshot_for(&store,&live_ids,&peer_links).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
         Ok(RoomActionOutcome::Posted { outcome, snapshot })
     });
 }
@@ -942,12 +993,12 @@ pub(super) fn submit_task(s: &mut State, request: RoomTaskRequest) {
     let Some(store) = s.data.clone() else {
         return;
     };
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::update_task(&store, request)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::TaskUpdated { snapshot })
@@ -983,11 +1034,8 @@ fn roster_model_line(tm: Option<&Teammate>, tr: Option<&RoomTranscriptView>) -> 
         .map(|t| t.model.as_str())
         .or_else(|| tm.and_then(|m| m.model.as_deref()))
         .unwrap_or("default");
-    if runtime.is_empty() {
-        model.to_owned()
-    } else {
-        format!("{runtime}/{model}")
-    }
+    let model_name=locust_core::teammate_tooltip::model_display_name(runtime,model);
+    locust_core::teammate_tooltip::route_chrome(runtime,model,&model_name," / ")
 }
 
 /// The menu belongs to one @ at one caret, and Escape suppresses only that @ (RoomScreen.tsx:607).
@@ -1087,17 +1135,7 @@ pub const MAKE_A_TEAMMATE_FIRST: &str = "Make a teammate first; a room is a set 
 /// `.lc-screen__header` (shell.css:11538, the title at 20/650 from 26240, the meta at 13 from 26062): 60 high, the
 /// title, then its meta beside it, on the chrome ground over a hairline.
 fn screen_header(l: &Look, title: &str, meta: String) -> El {
-    row()
-        .key("rooms-header")
-        .w_full()
-        .h(60.0)
-        .px(24.0)
-        .gap(12.0)
-        .center_y()
-        .fill(l.c("bg-chrome"))
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text(title.to_owned()).key("rooms-title").font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
-        .child(text(meta).key("rooms-meta").font(crate::conversation_board::SCREEN_META).color(l.c("text-muted")))
+    crate::conversation_board::screen_header(l, "rooms", title, &meta)
 }
 
 /// RoomScreen.tsx:684-851: the Rooms screen with no room open. The rooms there are, as cards, under "Your rooms";
@@ -1121,6 +1159,7 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
         let mut cards = row().key("rooms-list").w_full().gap(6.0).flex_wrap();
         for room in &s.rooms.rooms {
             let rid = room.room_id.clone();
+            let open = move |s: &mut State, _: &mut Tx| open_room(s, rid.clone());
             let meta = room_card_meta(room, &s.teammates, now_ms);
             cards = cards.child(
                 col()
@@ -1133,11 +1172,12 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
                     .fill(l.c("bg-raised"))
                     .border(1.0, l.c("border-card"))
                     .hover(l.c("hover-surface"))
-                    .role("button")
+                    .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                     .label(room.name.clone())
                     .child(text(room.name.clone()).font(rune::TextStyle { weight: 500.0, ..l.ty.control }).color(l.c("text-name")))
                     .child(text(meta).font(l.ty.mono).color(l.c("text-muted")).truncate())
-                    .on_press(move |s: &mut State| open_room(s, rid.clone())),
+                    .on_press_tx(open.clone())
+                    .on_key(crate::sidebar::enter_on_conversation_button(open)),
             );
         }
         body = body.child(col().key("rooms-yours").w_full().gap(4.0).child(label(l, "Your rooms")).child(cards));
@@ -1190,20 +1230,21 @@ fn new_room_card(s: &State, l: &Look) -> El {
             .hover(l.c("hover-surface"))
             .focusable(true)
             .role("checkbox")
+            .checked(on)
             .label(tm.name.clone())
-            .child(face(
-                s.image_cache.as_deref(),
+            .child(worn_face(
+                s,
+                &format!("room-create-{}", tm.id),
                 &tm.id,
                 &tm.name,
                 s.looks.get(&tm.id),
                 20.0,
-                s.settings_panel.settings.terminal_faces,
                 l,
             ))
             .child(text(tm.name.clone()).font(l.ty.body).color(l.c(ink)));
         if on {
             // A tick as well as the lime: a pick said by colour alone is a guess for a colour-blind reader.
-            chip = chip.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("lime-text"))).key(format!("room-create-tick-{}", tm.id)));
+            chip = chip.child(crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(l.c("lime-text"))).key(format!("room-create-tick-{}", tm.id)).ml(2.0).opacity(0.85));
         }
         chips = chips.child(chip.on_press(move |s: &mut State| {
             if let Some(pos) = s.rooms.create_picks.iter().position(|id| id == &tid) {
@@ -1219,10 +1260,11 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .w_full()
         .padding(12.0)
         .gap(6.0)
-        .child(label(l, "Room name"))
+        .child(text("Room name").key("room-create-name-label").font(type_::FACT_LABEL).color(l.c("text-secondary")))
         .child(
             text_input(&s.rooms.create_name, type_::BODY)
-                .key("room-create-name")
+                .key("room-create-name").mt(-2.0)
+                .label("Room name")
                 .single_line()
                 .w_full()
                 .px(6.0)
@@ -1235,8 +1277,8 @@ fn new_room_card(s: &State, l: &Look) -> El {
                 .on_edit(|s: &mut State| &mut s.rooms.create_name)
                 .on_submit(|s: &mut State, _| submit_create(s)),
         )
-        .child(label(l, "Who is in it"))
-        .child(chips);
+        .child(text("Who is in it").key("room-create-members-label").font(type_::FACT_LABEL).color(l.c("text-secondary")))
+        .child(chips.mt(-2.0));
     // Said here, while the room is being built: amber when it is the cap, quiet otherwise (RoomScreen.tsx:806-814).
     if let Some(reason) = &blocked {
         let tone = if room_full_note(picked).is_some() { l.c("amber-text") } else { l.c("text-secondary") };
@@ -1251,7 +1293,8 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .gap(6.0)
         .center_y()
         .fill(l.c("bg-raised-2"))
-        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card"))
+        // The card's rounded layout-border clip keeps this band off its edge (shell.css:4154–4156).
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout()
         .child(
             text(format!("{picked} of {total} teammate{plural} · each answers on its own model"))
                 .key("room-create-summary")
@@ -1261,7 +1304,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
                 .shrink(),
         )
         .child(
-            button(l, "Create room", Tone::Active, blocked.is_some() || s.rooms.action_job.is_pending())
+            button(l, "Create room", Tone::Active, blocked.is_some() || s.rooms.change_job.is_pending())
                 .key("room-create-submit")
                 .on_press(|s: &mut State| submit_create(s)),
         );
@@ -1274,7 +1317,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .max_w(620.0)
         .radius(l.t.px("radius-card"))
         .fill(l.c("bg-raised"))
-        .border(1.0, l.c("border-card"))
+        .border(1.0, l.c("border-card")).border_layout()
         .clip_rounded(l.t.px("radius-card"))
         .child(about)
         .child(fields)
@@ -1300,6 +1343,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(
                 text_input(&s.rooms.rename_draft, type_::BODY)
                     .key("room-rename-input")
+                    .label("Room name")
                     .single_line()
                     .grow(1.0)
                     .padding(6.0)
@@ -1377,6 +1421,8 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .fill(p.bg)
         .child(header);
 
+    // Added last, below: what is drawn later is drawn on top, and a menu floats over the whole screen (`onMenu`).
+    let mut room_menu = None;
     if s.rooms.menu_open {
         let room_name = room.name.clone();
         let rid_rm = room.room_id.clone();
@@ -1394,10 +1440,13 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     open_list(s);
                 }))
             .child(crate::thread_view::menu_item(l, "room-rename-open", "Rename this room", None, false, true).role("menuitem").focusable(true)
-                .on_press(move |s: &mut State| {
+                .help("Rename this room")
+                .on_press_tx(move |s: &mut State, tx| {
                     s.rooms.menu_open = false;
                     s.rooms.renaming = true;
                     s.rooms.rename_draft.replace_text(&room_name);
+                    // RoomScreen.tsx:885 autofocuses the new input.
+                    tx.focus_key("room-rename-input");
                 }));
         if s.rooms.confirming_remove {
             menu = menu.child(
@@ -1410,7 +1459,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .on_press(|s: &mut State| s.rooms.confirming_remove = true),
             );
         }
-        root = root.child(menu);
+        room_menu = Some(menu);
     }
 
     if !s.rooms.readable {
@@ -1459,10 +1508,6 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(feed),
     );
 
-    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
-        root = root.child(view_task_menu(s, room, task, l));
-    }
-
     if let Some(notice) = &s.rooms.notice {
         root = root.child(
             row()
@@ -1474,7 +1519,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(text(notice.clone()).font(l.ty.label).color(p.amber).wrap()),
         );
     }
-    if let Some(err) = &s.rooms.error {
+    if let Some(err) = s.rooms.error.as_ref().or(s.rooms.load_error.as_ref()) {
         root = root.child(
             row()
                 .key("room-error")
@@ -1486,7 +1531,14 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         );
     }
 
-    root.child(view_composer(s, room, p, l))
+    root = root.child(view_composer(s, room, p, l));
+    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
+        root = root.child(view_task_menu(s, room, task, l));
+    }
+    if let Some(menu) = room_menu {
+        root = root.child(menu);
+    }
+    root
 }
 
 fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
@@ -1510,9 +1562,13 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(
                     button(l, "Add a task", Tone::Neutral, false)
                         .key("room-task-add-open")
-                        .on_press(|s: &mut State| {
+                        .on_press_tx(|s: &mut State, tx| {
                             s.rooms.adding_task = !s.rooms.adding_task;
                             s.rooms.new_task_draft.replace_text("");
+                            if s.rooms.adding_task {
+                                // RoomScreen.tsx:1543, autoFocus.
+                                tx.focus_key("room-task-add-input");
+                            }
                         }),
                 ),
         );
@@ -1528,6 +1584,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(
                     text_input(&s.rooms.new_task_draft, type_::BODY)
                         .key("room-task-add-input")
+                        .label("Add a task")
                         .single_line()
                         .grow(1.0)
                         .padding(6.0)
@@ -1537,6 +1594,13 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         .color(p.text)
                         .placeholder("What needs doing?", p.muted)
                         .on_edit(|s: &mut State| &mut s.rooms.new_task_draft)
+                        // RoomScreen.tsx:1533–1539 discards the draft on Escape.
+                        .on_input_key(|s: &mut State, event, _| {
+                            if event.key != Key::Escape { return false; }
+                            s.rooms.new_task_draft.replace_text("");
+                            s.rooms.adding_task = false;
+                            true
+                        })
                         .on_submit(move |s: &mut State, _| {
                             let text = s.rooms.new_task_draft.text.trim().to_owned();
                             if !text.is_empty() {
@@ -1552,7 +1616,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         }),
                 )
                 .child(
-                    button(l, "Add", Tone::Active, false)
+                    button(l, "Add", Tone::Active, s.rooms.new_task_draft.text.trim().is_empty())
                         .key("room-task-add-submit")
                         .on_press(move |s: &mut State| {
                             let text = s.rooms.new_task_draft.text.trim().to_owned();
@@ -1714,7 +1778,11 @@ struct BuiltAnswer<'a> {
     note_error: Option<String>,
     model_line: String,
     elapsed_s: Option<i64>,
+    started_at: String,
 }
+
+const ROOM_POSTHEAD_HEIGHT: f32 = 38.0; // shell.css:4518–4531
+const ROOM_POSTHEAD_PIP_DIAMETER: f32 = 7.0; // shell.css:4571–4580
 
 fn view_post(
     s: &State,
@@ -1730,6 +1798,7 @@ fn view_post(
     let mut statuses: Vec<PostMemberStatus> = Vec::with_capacity(room.teammate_ids.len());
     let mut answers: Vec<BuiltAnswer<'_>> = Vec::new();
     let mut queued_names: Vec<String> = Vec::new();
+    let mut starting_names: Vec<String> = Vec::new();
     let mut absent: Vec<AbsentMember> = Vec::new();
     let mut refused_members: Vec<RefusedMember> = Vec::new();
 
@@ -1788,7 +1857,11 @@ fn view_post(
                 note_error: tr.and_then(|t| t.note_error.clone()),
                 model_line: roster_model_line(tm, tr),
                 elapsed_s,
+                started_at: started_at.to_owned(),
             });
+        } else if post.starting.contains(member_id) {
+            starting_names.push(name.clone());
+            statuses.push(PostMemberStatus { teammate_id:member_id.clone(), name, state:MemberPostState::Absent });
         } else if post.queued.contains(member_id) {
             queued_names.push(name.clone());
             statuses.push(PostMemberStatus {
@@ -1810,6 +1883,12 @@ fn view_post(
         }
     }
 
+    // RoomScreen.tsx:1222–1227: first arrival, not roster order.
+    answers.sort_by(|a,b| {
+        let left=if a.started_at.is_empty() {"~"}else{a.started_at.as_str()};
+        let right=if b.started_at.is_empty() {"~"}else{b.started_at.as_str()};
+        left.cmp(right)
+    });
     let mut meta_parts = Vec::new();
     if !post.to.is_empty() {
         let to_names: Vec<String> = post
@@ -1822,9 +1901,20 @@ fn view_post(
     if let Some(clock) = format_exchange_time(&post.at) {
         meta_parts.push(clock);
     }
-    meta_parts.push(post_headline(&statuses));
+    let caption=meta_parts.join(" · ");
+    // RoomScreen.tsx:1008–1013; shell.css:14074–14076. Only the
+    // addressee (including its separator) has secondary ink.
+    let recipient_end=if post.to.is_empty(){0}else{
+        meta_parts.first().map_or(0,|part|part.len()+if meta_parts.len()>1{" · ".len()}else{0})
+    };
+    let caption_spans=if recipient_end>0 {
+        vec![rune::Span::new(0,recipient_end).color(l.c("text-secondary"))]
+    }else{Vec::new()};
 
-    let mut face_strip = row().w_full().gap(6.0).center_y();
+    // `.lc-posthead__index` is flex:none (shell.css:4542–4548): reserve
+    // the faces' actual seats, not the whole row. Otherwise a truncating
+    // counts label receives zero width even on the ordinary two-face post.
+    let mut face_strip = row().shrink_weight(0.0).gap(l.t.px("space-1")).center_y();
     for st in &statuses {
         let a11y = match st.state {
             MemberPostState::NotAsked => format!("{}, not asked", st.name),
@@ -1834,20 +1924,38 @@ fn view_post(
             MemberPostState::Queued => format!("{}, waiting for a slot", st.name),
             MemberPostState::Absent => format!("{}, not asked", st.name),
         };
+        let target = format!("room-answer-{}-{}", post.post_id, st.teammate_id);
+        // RoomScreen.tsx:504–525, 1077–1089: the button reveals its own answer.
+        // The sticky post index occupies ROOM_POSTHEAD_HEIGHT above the reveal (RoomScreen.tsx:520–524).
+        // When there is no answer (not asked, queued, or an exchange), the keyed request is a no-op.
         let mut pip = row()
             .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
-            .label(a11y)
-            .child(face(
-                s.image_cache.as_deref(),
+            .role("button").focusable(true).cursor(rune::Cursor::Pointer)
+            .help(a11y.clone()).label(a11y)
+            .on_press_tx(move |_: &mut State, tx| tx.scroll_key_to_smooth(target.clone(), ROOM_POSTHEAD_HEIGHT))
+            .child(worn_face(
+                s,
+                &format!("room-posthead-{}-{}", post.post_id, st.teammate_id),
                 &st.teammate_id,
                 &st.name,
                 s.looks.get(&st.teammate_id),
-                20.0,
-                s.settings_panel.settings.terminal_faces,
+                26.0, // botSizes.ts:33 postFace
                 l,
             ));
-        if matches!(st.state, MemberPostState::NotAsked | MemberPostState::Absent) {
-            pip = pip.opacity(0.45);
+        // shell.css:4550–4608. The named member is still a face when they
+        // have no run, rather than a red failure mark.
+        let (rest, hovered, mark) = match st.state {
+            MemberPostState::NotAsked | MemberPostState::Absent => (0.3, 0.3, None),
+            MemberPostState::Queued => (0.45, 0.45, Some((rune::Color::TRANSPARENT, l.c("border-strong")))),
+            MemberPostState::Completed => (0.85, 1.0, Some((l.c("green"), l.c("bg-terminal")))),
+            MemberPostState::Running { .. } => (0.85, 1.0, Some((l.c("amber"), l.c("bg-terminal")))),
+            MemberPostState::Failed => (0.85, 1.0, Some((l.c("red"), l.c("bg-terminal")))),
+        };
+        pip = pip.hover_group().group_opacity(rest, hovered);
+        if let Some((fill, edge)) = mark {
+            pip = pip.child(el().key(format!("room-posthead-pip-{}-{}", post.post_id, st.teammate_id))
+                .size(ROOM_POSTHEAD_PIP_DIAMETER, ROOM_POSTHEAD_PIP_DIAMETER).radius(crate::look::shape::disc_radius(ROOM_POSTHEAD_PIP_DIAMETER)).fill(fill).border(1.0,edge)
+                .absolute(20.0,20.0).a11y_hidden());
         }
         face_strip = face_strip.child(pip);
     }
@@ -1855,31 +1963,32 @@ fn view_post(
     let mut post_el = col()
         .key(format!("room-post-{}", post.post_id))
         .w_full()
-        .gap(10.0)
-        .padding(14.0)
-        .radius(crate::look::shape::ROOM_SCREEN_VIEW_POST_ROOM_POST)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
+        .gap(l.t.px("space-3"))
+        // RoomScreen.tsx:1003–1015; shell.css:4270–4293. One
+        // right-aligned bubble, not a raised dashboard around the exchange.
+        .child(row().w_full().justify_end().child(
+            col().key(format!("room-post-you-{}",post.post_id)).max_w_frac(0.70).min_w(0.0).shrink()
+                .gap(l.t.px("space-1")).py(l.t.px("space-3")).px(l.t.px("space-4"))
+                .radius(l.t.px("radius-card")).fill(p.your_bubble)
+                .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().wrap_anywhere().min_w(0.0))
+                .child(text(caption).key(format!("room-post-caption-{}",post.post_id)).font(type_::SIDEBAR_MONO_CAPTION)
+                    .color(l.c("text-muted")).align(rune::Align::End).w_full().wrap().min_w(0.0).spans(caption_spans))
+        ))
         .child(
-            col()
+            // The post's own chrome holds while its answers scroll, not the question.
+            row()
                 .key(format!("room-posthead-{}", post.post_id))
-                .w_full()
-                .gap(6.0)
-                .child(text(post.text.clone()).font(type_::BODY).color(p.text).wrap())
+                .w_full().h(ROOM_POSTHEAD_HEIGHT).mt(l.t.px("space-2"))
+                .gap(l.t.px("space-4")).px(l.t.px("space-3"))
+                .center_y().sticky_top(0.0)
+                .radius(l.t.px("radius-card")).fill(l.c("bg-terminal"))
                 .child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(
-                            text(meta_parts.join(" · "))
-                                .key(format!("room-post-time-{}", post.post_id))
-                                .font(l.ty.label)
-                                .color(p.muted)
-                                .grow(1.0),
-                        )
-                        .child(face_strip),
-                ),
+                    text(post_headline(&statuses))
+                        .key(format!("room-post-time-{}", post.post_id))
+                        .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                        .grow(1.0).min_w(0.0).truncate(),
+                )
+                .child(face_strip),
         );
 
     if let Some((exchange, cost_text)) = room_exchange_for(s, room, post) {
@@ -1893,7 +2002,7 @@ fn view_post(
             row()
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
-                .gap(10.0)
+                .gap(l.t.px("space-4")).pb(l.t.px("space-2")) // shell.css:4309–4314
                 .items_start().scroll_x()
         } else {
             // Electron retains its is-list variant past six drawn replies. Both
@@ -1902,11 +2011,11 @@ fn view_post(
             col()
                 .key(format!("{kind}-{}", post.post_id))
                 .w_full()
-                .gap(8.0)
+                .gap(l.t.px("space-4"))
         };
 
         for ans in &answers {
-            let mut card = view_answer_card(s, post, ans, completed_count, is_columns, p, l);
+            let mut card = view_answer_card(s, room, post, ans, completed_count, is_columns, p, l);
             if is_columns {
                 card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0).flex_basis(SIDE_BY_SIDE_COL_MIN_W).shrink_weight(0.0);
             }
@@ -1938,6 +2047,10 @@ fn view_post(
         );
     }
 
+    if !starting_names.is_empty(){
+        post_el=post_el.child(text(format!("{}: {}",starting_names.join(", "),locust_core::room_store::START_UNCONFIRMED))
+            .key(format!("room-post-unconfirmed-{}",post.post_id)).font(l.ty.label).color(p.amber).wrap());
+    }
     if let Some(line) = absent_line(&absent) {
         post_el = post_el.child(
             text(line)
@@ -2162,6 +2275,14 @@ fn live_turn_words(live: Option<&LiveTurn>) -> String {
     }
 }
 
+// shell.css:4356–4387 and botSizes.ts:35: the face hangs 3px either side of
+// its fixed seat; a continued utterance is 4px closer to the one before.
+const ROOM_EXCHANGE_GUTTER: f32 = 22.0;
+const ROOM_EXCHANGE_FACE: f32 = 28.0;
+const ROOM_EXCHANGE_ACROSS: f32 = 8.0;
+const ROOM_EXCHANGE_DOWN: f32 = 12.0;
+const ROOM_EXCHANGE_CONTINUED: f32 = 4.0;
+
 /// Render a room post's ordered exchange sequence and its foot (`RoomScreen.tsx` `.lc-roomsaid`).
 fn view_exchange(
     s: &State,
@@ -2174,26 +2295,24 @@ fn view_exchange(
     let mut list = col()
         .key(format!("room-exchange-{}", post.post_id))
         .w_full()
-        .gap(10.0);
-
-    let gutter_w = 28.0;
+        .gap(ROOM_EXCHANGE_DOWN);
 
     for item in &exchange.items {
         let face_el = |teammate_id: &str, name: &str, key: &str| {
             row()
                 .key(format!("room-exchange-face-{}-{key}", post.post_id))
-                .w(gutter_w)
+                .w(ROOM_EXCHANGE_GUTTER).h(ROOM_EXCHANGE_FACE).shrink_weight(0.0)
                 .label(name.to_owned())
                 .help(name.to_owned())
-                .child(face(
-                    s.image_cache.as_deref(),
+                .child(worn_face(
+                    s,
+                    &format!("room-exchange-{}-{key}", post.post_id),
                     teammate_id,
                     name,
                     s.looks.get(teammate_id),
-                    gutter_w,
-                    s.settings_panel.settings.terminal_faces,
+                    ROOM_EXCHANGE_FACE,
                     l,
-                ))
+                ).absolute((ROOM_EXCHANGE_GUTTER - ROOM_EXCHANGE_FACE) / 2.0, 0.0))
         };
 
         match item {
@@ -2210,9 +2329,9 @@ fn view_exchange(
                 let gutter = if *starts_speaker {
                     face_el(teammate_id, name, key)
                 } else {
-                    el().w(gutter_w)
+                    el().w(ROOM_EXCHANGE_GUTTER).shrink_weight(0.0)
                 };
-                let mut body = col().grow(1.0).min_w(0.0).gap(4.0);
+                let mut body = col().key(format!("room-exchange-body-{}-{key}", post.post_id)).grow(1.0).min_w(0.0).gap(4.0);
                 if *starts_speaker
                     && *show_time
                     && let Some(formatted) = at.as_deref().and_then(format_exchange_time)
@@ -2220,21 +2339,22 @@ fn view_exchange(
                     body = body.child(
                         text(formatted)
                             .key(format!("room-exchange-time-{}-{mission_id}", post.post_id))
-                            .font(l.ty.mono)
+                            .font(type_::SIDEBAR_MONO_CAPTION)
                             .color(l.c("text-muted")),
                     );
                 }
                 body = body.child(
                     Markdown::new(said_text)
                         .selectable(true)
-                        .render(&markdown_style(p))
+                        .render(&markdown_style(p).prose_family().text(l.c("text-secondary")))
                         .w_full(),
                 );
                 list = list.child(
                     row()
                         .key(format!("room-exchange-turn-{}-{key}", post.post_id))
                         .w_full()
-                        .gap(10.0)
+                        .mt(if *starts_speaker { 0.0 } else { -ROOM_EXCHANGE_CONTINUED })
+                        .gap(ROOM_EXCHANGE_ACROSS).items_start()
                         .child(gutter)
                         .child(body),
                 );
@@ -2262,10 +2382,10 @@ fn view_exchange(
                     row()
                         .key(format!("room-exchange-turn-{}-{key}", post.post_id))
                         .w_full()
-                        .gap(10.0)
-                        .center_y()
+                        .gap(ROOM_EXCHANGE_ACROSS)
+                        .items_start()
                         .child(face_el(teammate_id, name, key))
-                        .child(col().grow(1.0).min_w(0.0).child(live_el)),
+                        .child(col().key(format!("room-exchange-body-{}-{key}", post.post_id)).grow(1.0).min_w(0.0).gap(4.0).child(live_el)),
                 );
             }
             RoomExchangeItem::Silent {
@@ -2281,13 +2401,14 @@ fn view_exchange(
                     row()
                         .key(format!("room-exchange-turn-{}-{key}", post.post_id))
                         .w_full()
-                        .gap(10.0)
+                        .gap(ROOM_EXCHANGE_ACROSS)
                         .child(face_el(teammate_id, name, key))
                         .child(
                             col()
+                                .key(format!("room-exchange-body-{}-{key}", post.post_id))
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .pl(8.0)
+                                .pl(l.t.px("space-3"))
                                 .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card"))
                                 .child(text(msg).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         ),
@@ -2303,13 +2424,14 @@ fn view_exchange(
                     row()
                         .key(format!("room-exchange-turn-{}-{key}", post.post_id))
                         .w_full()
-                        .gap(10.0)
+                        .gap(ROOM_EXCHANGE_ACROSS)
                         .child(face_el(teammate_id, name, key))
                         .child(
                             col()
+                                .key(format!("room-exchange-body-{}-{key}", post.post_id))
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .pl(8.0)
+                                .pl(l.t.px("space-3"))
                                 .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card"))
                                 .child(text(msg).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         ),
@@ -2321,12 +2443,12 @@ fn view_exchange(
     list = list.child(
         col()
             .w_full()
-            .pt(8.0)
+            .pt(l.t.px("space-3"))
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
             .child(
                 text(room_exchange::foot_line(&exchange.foot, cost_text))
                     .key(format!("room-exchange-foot-{}", post.post_id))
-                    .font(l.ty.mono)
+                    .font(type_::SIDEBAR_MONO_CAPTION)
                     .color(l.c("text-muted"))
                     .wrap(),
             ),
@@ -2337,6 +2459,7 @@ fn view_exchange(
 
 fn view_answer_card(
     s: &State,
+    room: &PublicRoom,
     post: &RoomPost,
     ans: &BuiltAnswer<'_>,
     completed_count: usize,
@@ -2363,45 +2486,54 @@ fn view_answer_card(
         ("completed".to_owned(), p.muted)
     };
 
-    let mut acts = row().gap(6.0).center_y();
+    let mut acts = row().gap(l.t.px("space-2")).center_y();
     acts = acts.child(
-        button(l, "Reply", Tone::Neutral, false)
+        crate::look::controls::ghost_button(l, "Reply")
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
-            .on_press(move |s: &mut State| {
+            .help(format!("Put your next post to {} only", ans.name))
+            .on_press_tx(move |s: &mut State, tx| {
                 s.rooms.ask_to = vec![tid_reply.clone()];
+                // RoomScreen.tsx:579–582 — Reply returns the keyboard to the post.
+                tx.focus_key("room-composer");
             }),
     );
     if ans.phase == "completed" {
         acts = acts.child(
-            button(l, "Build on", Tone::Neutral, false)
+            crate::look::controls::ghost_button(l, "Build on")
                 .key(format!(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
                 ))
-                .on_press(move |s: &mut State| {
+                .help(format!("Your next post, to everyone, building on {}’s answer", ans.name))
+                .on_press_tx(move |s: &mut State, tx| {
                     let (to, next) = build_on_draft(&name_build);
                     s.rooms.ask_to = to;
                     s.rooms.draft.replace_text(&next);
+                    // RoomScreen.tsx:592–595.
+                    tx.focus_key("room-composer");
                 }),
         );
         if completed_count >= 2 {
             acts = acts.child(
-                button(l, "Merge", Tone::Neutral, false)
+                crate::look::controls::ghost_button(l, "Merge")
                     .key(format!(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
                     ))
-                    .on_press(move |s: &mut State| {
+                    .help(format!("Your next post, to {} only: merge the answers into one", ans.name))
+                    .on_press_tx(move |s: &mut State, tx| {
                         let (to, next) = merge_by_draft(&tid_merge);
                         s.rooms.ask_to = to;
                         s.rooms.draft.replace_text(&next);
+                        // RoomScreen.tsx:597–600.
+                        tx.focus_key("room-composer");
                     }),
             );
         }
     }
     acts = acts.child(
-        button(l, "Open", Tone::Neutral, false)
+        crate::look::controls::ghost_button(l, "Open")
             .key(format!("room-answer-open-{}-{}", post.post_id, ans.teammate_id))
             .on_press_tx(move |s: &mut State, tx| {
                 close(s);
@@ -2409,63 +2541,151 @@ fn view_answer_card(
             }),
     );
 
-    let header = row()
+    // RoomScreen.tsx:1235–1292 and shell.css:4655–4694:
+    // one who/route/phase line; the actions are one group, below that line in columns.
+    let mut header = row()
         .key(format!("room-answer-head-{}-{}", post.post_id, ans.teammate_id))
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(face(
-            s.image_cache.as_deref(),
-            ans.teammate_id,
-            &ans.name,
-            s.looks.get(ans.teammate_id),
-            24.0,
-            s.settings_panel.settings.terminal_faces,
-            l,
-        ))
-        .child(
-            col()
-                .grow(1.0)
-                .gap(1.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
-                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
-                )
-                .child(text(phase_label)
-                    .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
-                    .font(l.ty.label).color(phase_color)),
-        );
-    let acts = acts.key(format!("room-answer-actions-{}-{}", post.post_id, ans.teammate_id));
-    let mut card = col()
-        .key(format!("room-answer-{}-{}", post.post_id, ans.teammate_id))
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(crate::look::shape::ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER)
-        .fill(p.bg)
-        .border(1.0, p.hairline);
-    // shell.css:4691–4694: columns give the whole group its own trailing line.
-    if is_columns {
-        card = card.child(header).child(acts.w_full().justify_end().flex_wrap());
+        .w_full().min_w(0.0).gap(l.t.px("space-2")).center_y().flex_wrap()
+        // The seconds beside the buttons grow a digit wider at ten: the buttons step aside, they do not glide.
+        .instant_changes();
+    if s.teammates.iter().any(|t|t.id==ans.teammate_id) {
+        let seat=format!("room-answer-face-{}-{}",post.post_id,ans.teammate_id);
+        let face=if ans.phase=="running" {
+            crate::look::faces::bot_face(s,&seat,ans.teammate_id,30.0,crate::look::faces::BotFaceOpts {
+                activity:locust_core::bot_rig::FaceActivity::Thinking,
+                presence:Some(crate::look::bot_stage::PresenceDot::Working),
+                a11y_label:Some(ans.name.as_str()), ..Default::default()
+            },l)
+        }else{
+            worn_face(s,&seat,ans.teammate_id,&ans.name,s.looks.get(ans.teammate_id),30.0,l)
+        };
+        header=header.child(face.key(seat).shrink_weight(0.0));
     } else {
-        card = card.child(header.child(acts));
+        header=header.child(text(ans.name.clone()).font(type_::BODY_INHERITED).color(p.text).wrap().min_w(0.0));
     }
-
-    if !ans.text.is_empty() {
-        // Whole answer, never clamped or folded.
+    header=header
+        .child(text(ans.model_line.clone()).key(format!("room-answer-route-{}-{}",post.post_id,ans.teammate_id))
+            .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).shrink().min_w(0.0).wrap())
+        .child(text("·").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).a11y_hidden())
+        .child(text(phase_label)
+            .key(format!("room-answer-phase-{}-{}",post.post_id,ans.teammate_id))
+            .font(type_::SIDEBAR_MONO_CAPTION).color(phase_color).shrink().min_w(0.0).wrap());
+    let acts=acts.key(format!("room-answer-actions-{}-{}",post.post_id,ans.teammate_id))
+        .min_w(0.0).flex_wrap().justify_end();
+    // shell.css:4465–4470: Said has only a left rule, no fill or box.
+    let mut card=col().key(format!("room-answer-{}-{}",post.post_id,ans.teammate_id))
+        .w_full().min_w(0.0).pl(l.t.px("space-3")).gap(l.t.px("space-2"))
+        .border_sides([0.0,0.0,0.0,1.0],l.c("border-hairline")).border_layout();
+    if is_columns {
+        card=card.child(header).child(acts.w_full());
+    }else{
+        card=card.child(header.child(acts.grow(1.0)));
+    }
+    if let Some(record)=s.rooms.records.get(&ans.mission_id) {
+        card=card.child(room_answer_items(s,room,post,ans,record,p));
+        // A failed empty record still owns its old red receipt. If the
+        // record has that note, the shared item renderer says it once.
+        if ans.text.is_empty() && let Some(err)=&ans.note_error &&
+            !record.items.iter().any(|item|matches!(item,Item::Note{text,..} if text==err)){
+            card=card.child(text(err.clone()).font(l.ty.label).color(p.red).wrap());
+        }
+    }else if !ans.text.is_empty() {
+        // Held records of earlier format still have their whole prose.
         card = card.child(
             Markdown::new(&ans.text)
                 .selectable(true)
-                .render(&markdown_style(p))
+                .render(&markdown_style(p).prose_family().text(l.c("text-secondary")))
                 .w_full(),
         );
     } else if let Some(err) = &ans.note_error {
         card = card.child(text(err.clone()).font(l.ty.label).color(p.red).wrap());
     }
     card
+}
+
+// RoomScreen.tsx:1308–1315 passes faces=false, owner and decision=undefined.
+// Use the conversation's already factored activity/prose/file renderers,
+// not its middle-only message_column (which owns the composer and rail).
+#[inline(never)]
+fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'_>,record:&RoomAnswerRecord,p:&Palette)->El {
+    use locust_core::{steps_fold::Piece,protocol_tags};
+    let side=crate::beside::BesideFiles::drawn_room(s,&room.room_id,&post.post_id,ans.teammate_id,&ans.mission_id,record);
+    let scope=side.key_prefix();
+    let mut column=col().key(format!("room-answer-items-{}-{}",post.post_id,ans.teammate_id)).w_full().min_w(0.0).gap(crate::messages::COLUMN_GAP);
+    for piece in &record.pieces {
+        match piece {
+            Piece::Steps{group,..}=>{
+                let held:Vec<_>=group.items.iter().filter_map(|&at|record.items.get(at).cloned()).collect();
+                if !held.is_empty(){
+                    column=column.child(crate::activity_drawers::activity_group_beside(&held,p,s,&scope,group.position,&side));
+                }
+            },
+            Piece::Item(at)=>{
+                let Some(item)=record.items.get(*at)else{continue;};
+                let key=format!("{scope}/{at}");
+                match item {
+                    Item::Assistant{item_id,text,r#final}=>{
+                        let shown=protocol_tags::shown_text_shared(text);
+                        let finished=*r#final||!record.running;
+                        let live=locust_core::thread_view::streaming(*r#final,record.running);
+                        if !shown.is_empty(){
+                            let wrote=&p.for_client(record.meta.as_ref().map_or("",|meta|meta.runtime.as_str()));
+                            column=column.child(crate::reply_actions::reply_beside(s,&shown,live,wrote,&side).key(key.clone()));
+                        }
+                        if finished {
+                            let files=protocol_tags::parse_file_blocks(text);
+                            let refused=protocol_tags::refused_file_lines(text);
+                            let file_scope=format!("{scope}-{at}-{item_id}");
+                            column=column.children(crate::handed_files::view_beside(s,&files,&refused,&file_scope,p,&side));
+                        }
+                    },
+                    Item::Plan{steps,proposed,..}=>{
+                        if *proposed || locust_core::steps_fold::touched_nothing(&record.items) {
+                            column=column.children(crate::activity_drawers::plan_answer(steps,&key,p));
+                        }else{
+                            column=column.child(crate::activity_drawers::activity_item_beside(item,p,s,&scope,&side));
+                        }
+                    },
+                    Item::Note{text:words,..} if ans.note_error.as_ref()==Some(words)=>{
+                        column=column.child(crate::messages::thread_note_of(text(words.clone()).font(type_::LABEL).color(p.red).wrap(),p).key(key));
+                    },
+                    Item::Note{text:words,..}|Item::Limit{text:words,..}=>{
+                        column=column.child(crate::messages::thread_note(words,p).key(key));
+                    },
+                    Item::Trace(_)=>{
+                        // Scope and exact source slice rechecked by the existing foot on press.
+                        let start=record.items[..*at].iter().rposition(|item|matches!(item,Item::User(_)|Item::CheckFix{..})).unwrap_or(0);
+                        column=column.children(crate::activity_drawers::turn_foot_card_beside(&record.items[start..*at],p,s,&format!("{scope}/{at}"),&side));
+                    },
+                    Item::Tool{..}|Item::Thought{..}=>{
+                        column=column.child(crate::activity_drawers::activity_item_beside(item,p,s,&scope,&side));
+                    },
+                    // The person's posted words already stand in the parent
+                    // post's bubble. A room member has no independent composer.
+                    _=>{}
+                }
+            }
+        }
+    }
+    // An admitted live answer may have a pending human card. This is a
+    // read-only projection; it cannot decide for the room member.
+    for card in s.engine_presentation.as_ref().into_iter().flat_map(|p|p.waiting.iter())
+        .filter(|card|record.running && card.mission_id==ans.mission_id){
+        column=column.child(crate::messages::thread_note(&card.summary,p));
+        if !card.detail.is_empty()&&card.detail!=card.summary{
+            column=column.child(crate::messages::thread_note(&card.detail,p));
+        }
+        if !card.questions.is_empty(){
+            column=column.child(crate::question_card::read_only_questions(card,p));
+        }
+    }
+    if record.running {
+        let live=s.rooms.transcripts.get(&ans.mission_id).and_then(|t|t.live.as_ref());
+        column=column.child(crate::working_shimmer::live_word(&live_turn_words(live),s.frame_clock,p.muted,
+            crate::look::controls::Look::of(p).c("text-name"),s.reduced_motion.get(),&s.peaks)
+            .key(format!("{scope}/live")).shrink().truncate());
+    }
+    column
 }
 
 fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
@@ -2499,6 +2719,10 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .map(|m| mention_choices(&room_members, &s.rooms.ask_to, &m.query))
         .unwrap_or_default();
 
+    // RoomScreen.tsx:1578–1652 inserts the @ menu and recipient strip
+    // into the form's layout without a position transition. While they
+    // are shown, the mounted input must not cover the new options as it
+    // moves. Leave ordinary draft growth and hover colour springs alone.
     let mut box_col = col()
         .key("room-composer-box")
         .w_full()
@@ -2507,6 +2731,9 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .gap(8.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline);
+    if !choices.is_empty() || !s.rooms.ask_to.is_empty() {
+        box_col = box_col.instant_changes();
+    }
 
     if let Some(m) = &mention
         && !choices.is_empty()
@@ -2544,13 +2771,13 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .on_hover_change(move |s: &mut State, over, _| {
                         if over { s.rooms.mention_index = index; }
                     })
-                    .child(face(
-                        s.image_cache.as_deref(),
+                    .child(worn_face(
+                        s,
+                        &format!("room-mention-{cid}"),
                         &cid,
                         &cname,
                         s.looks.get(&cid),
                         20.0,
-                        s.settings_panel.settings.terminal_faces,
                         l,
                     ))
                     .child(text(cname).font(l.ty.body).color(p.text))
@@ -2584,8 +2811,10 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .help(if ask_names.len() == 1 {
                         format!("Only {tname} is asked. Remove to ask everyone in {}.", room.name)
                     } else { format!("Remove {tname}") })
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         s.rooms.ask_to.retain(|id| id != &rm_id);
+                        // RoomScreen.tsx:1620–1622.
+                        tx.focus_key("room-composer");
                     }),
             );
         }
@@ -2595,7 +2824,9 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let members_for_edit = room_members.clone();
     let members_for_keys = room_members;
     let can_post = !s.rooms.draft.text.trim().is_empty() && !s.rooms.action_job.is_pending();
-    let input_row = row()
+    // The mention popup and recipient strip can arrive above this row. The
+    // input's keyed identity includes its parent's path; keep the row too.
+    let input_row = row().key("room-composer-input-row")
         .w_full()
         .gap(8.0)
         .center_y()
@@ -2608,6 +2839,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .key("room-composer")
                 .label(composer_name)
                 .placeholder(placeholder, p.muted)
+                .fits_placeholder() // the same box as a conversation's: shell.css:8765
                 .color(p.text)
                 .grow(1.0)
                 .on_edit(|s: &mut State| &mut s.rooms.draft)
@@ -2623,7 +2855,12 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .on_press(|s: &mut State| submit_post(s)),
         );
 
-    box_col.child(input_row)
+    box_col = box_col.child(input_row);
+    // RoomScreen.tsx:1673-1677: the box is empty by now, so a line under it says the post is on its way.
+    if s.rooms.sending.is_some() {
+        box_col = box_col.child(text("Posting…").key("room-posting").font(l.ty.label).color(p.secondary));
+    }
+    box_col
 }
 
 #[cfg(test)]
@@ -2672,6 +2909,30 @@ mod tests {
         finish_creating_a_room(&mut rt);
         assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Rooms);
         assert_eq!(rt.state.rooms.active, RoomView::Room("room_created".into()));
+    }
+
+    // RoomScreen.tsx create (:527-537) clears the form's error as it tries again: a room made after a refused one
+    // leaves no refusal under Create room for the next time the list is open
+    #[test]
+    fn a_room_made_after_a_refused_one_leaves_no_refusal_under_create_room() {
+        let mut rt = room_creation_window();
+        let (ready, result_ready) = std::sync::mpsc::channel();
+        rt.state.rooms.action_job.set_waker(std::sync::Arc::new(move || {
+            let _ = ready.send(());
+        }));
+        rt.state.rooms.action_job.request((), |()| Err("Rooms could not be saved.".to_owned()));
+        result_ready.recv_timeout(Duration::from_secs(5)).expect("room job completed");
+        rt.update(|s, tx| {
+            assert!(poll_at(s, tx, 0));
+        });
+        assert_eq!(rt.state.rooms.create_error.as_deref(), Some("Rooms could not be saved."), "the refusal is under the form");
+        finish_creating_a_room(&mut rt);
+        // "All rooms" in the room's menu.
+        rt.update(|s, _| {
+            s.rooms.active = RoomView::List;
+            open_list(s);
+        });
+        assert_eq!(rt.state.rooms.create_error, None, "the room was made: no refusal is left for the list's form");
     }
 
     // case: App.tsx makeRoom remembers the created room without taking the current screen
@@ -2768,6 +3029,22 @@ mod tests {
         let choices: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem" && e.path.starts_with(&pop.path))
             .map(|e| e.label.unwrap_or_default()).collect();
         assert_eq!(choices, ["All rooms", "Rename this room", "Remove this room"]);
+        // RoomScreen.tsx:905: the action has the same title on this menu-based route.
+        assert_eq!(job107_item(&rt, "room-rename-open").help.as_deref(), Some("Rename this room"));
+    }
+
+    // RoomScreen.tsx:949–971 hands its menu to the window (`onMenu`), which draws it over everything. Seen in a real
+    // window on 22 Dec: "Add a task" and the first post were drawn over the menu's rows.
+    #[test]
+    fn the_room_actions_menu_is_drawn_over_the_whole_screen() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-menu-btn");
+        let menu = job107_item(&rt, "room-menu").path;
+        let all = rt.elements();
+        let last_beneath = all.iter().rposition(|e| !e.exiting && !e.path.starts_with(&menu)).unwrap();
+        let first_of_menu = all.iter().position(|e| e.path == menu).unwrap();
+        assert!(first_of_menu > last_beneath, "{:?} is drawn over the menu", all[last_beneath].key);
+        assert!(all[..first_of_menu].iter().any(|e| e.label.as_deref() == Some("Add a task") || e.text.as_deref() == Some("Add a task")));
     }
 
     // case: RoomScreen.tsx:942–971 — the anchored More actions menu asks before removing, and Escape disarms it.
@@ -2780,12 +3057,27 @@ mod tests {
         assert_eq!((remove.role, remove.label.as_deref(), remove.focusable), ("menuitem", Some("Remove this room"), true));
         job107_press(&mut rt, "room-remove-btn");
         assert_eq!(job107_item(&rt, "room-remove-confirm").label.as_deref(), Some("Remove for good?"));
-        assert!(rt.state.rooms.confirming_remove && !rt.state.rooms.action_job.is_pending());
+        assert!(rt.state.rooms.confirming_remove && !rt.state.rooms.change_job.is_pending());
         rt.key(Key::Escape.into());
         rt.frame(0.016);
         assert!(rt.find("room-menu").is_none());
         assert!(!rt.state.rooms.confirming_remove);
-        assert!(!rt.state.rooms.action_job.is_pending());
+        assert!(!rt.state.rooms.change_job.is_pending());
+    }
+
+    // RoomScreen.tsx:878–895: opening the rename input puts the keys in it.
+    #[test]
+    fn job207_room_rename_opens_with_its_actual_input_focused() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-menu-btn");
+        job107_press(&mut rt, "room-rename-open");
+        assert!(job107_item(&rt, "room-rename-input").focused,
+            "Rename puts the keyboard into the newly mounted name");
+        rt.key(Key::End.into());
+        rt.key(Key::Text("!".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.rename_draft.text, "The Library!");
+        assert!(job107_item(&rt, "room-rename-input").focused);
     }
 
     // case: RoomScreen.tsx:1578–1597,1636–1638 — options at the actual caret, with a role beside the selected teammate.
@@ -2835,7 +3127,7 @@ mod tests {
 
     // case: RoomScreen.tsx:1568–1572,1645–1652 — the named arrow submits the room post, not a draft reset.
     #[test]
-    fn the_named_room_submit_arrow_dispatches_a_post_and_preserves_the_draft_until_a_reply() {
+    fn the_named_room_submit_arrow_dispatches_a_post_and_a_refused_one_gives_its_words_back() {
         let (_temp, store) = crate::org::tests::temp_store();
         let mut rt = job107_room_window();
         let (send, received) = std::sync::mpsc::channel();
@@ -2849,7 +3141,10 @@ mod tests {
         assert_eq!(job107_item(&rt, "room-send").label.as_deref(), Some("Post to The Library"));
         job107_press(&mut rt, "room-send");
         received.recv_timeout(Duration::from_secs(3)).expect("the arrow dispatched the room post to the local fixture");
-        assert!(rt.state.rooms.action_job.take().unwrap().is_err(), "the fixture's missing room refused");
+        // The box empties at the press (RoomScreen.tsx:564 `setDraftText('')`); a refused post gives the words back (:573).
+        assert_eq!(rt.state.rooms.draft.text, "");
+        rt.update(|s, tx| { assert!(poll_at(s, tx, 0)); });
+        assert!(rt.state.rooms.error.is_some(), "the fixture's missing room refused");
         assert_eq!(rt.state.rooms.draft.text, "Check this.");
     }
 
@@ -2970,6 +3265,33 @@ mod tests {
         assert!(job107_item(&rt, "room-composer").focused);
     }
 
+    // RoomScreen.tsx:1578–1597,1651: the menu is a sibling of the existing input.
+    #[test]
+    fn room_mention_popup_keeps_the_mounted_mid_draft_input_identity() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-composer");
+        rt.paste("tail");
+        rt.frame(0.016);
+        for _ in 0..4 { rt.key(Key::Left.into()); rt.frame(0.016); }
+        assert_eq!(rt.state.rooms.draft.focus, 0);
+        let before = job107_item(&rt, "room-composer").path;
+        rt.paste("@Wr");
+        rt.frame(0.016);
+        // The look-ahead menu must not remount the actual input while typing.
+        assert!(rt.find("room-mention-popup").is_some());
+        let after = job107_item(&rt, "room-composer");
+        assert_eq!(after.path, before, "opening a menu must not replace the input's identity");
+        assert!(after.focused);
+        assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("@Wrtail", 3));
+        rt.key(Key::Escape.into());
+        rt.frame(0.016);
+        assert!(rt.find("room-mention-popup").is_none());
+        assert_eq!(job107_item(&rt, "room-composer").path, before);
+        rt.paste("!");
+        rt.frame(0.016);
+        assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("@Wr!tail", 4));
+    }
+
     // case: RoomScreen.tsx:678–680,1651 — plain Enter still posts outside a mention; Shift+Enter adds a line instead.
     #[test]
     fn room_normal_enter_posts_without_a_mention_while_shift_enter_keeps_a_new_line() {
@@ -3031,6 +3353,133 @@ mod tests {
         rt
     }
 
+    #[inline(never)]
+    fn job234_room_geometry_fixture(dark:bool,size:(f32,f32),columns:bool)->Box<Runtime<State>> {
+        let mut s=State::default();
+        s.teammates=vec![tm("tm_wren","Wren"),tm("tm_pip","Pip")];
+        crate::pages::show(&mut s,crate::pages::Page::Rooms);
+        s.rooms.active=RoomView::Room("r".into());
+        s.rooms.rooms=vec![PublicRoom{
+            room_id:"r".into(),name:"Room".into(),teammate_ids:vec!["tm_wren".into(),"tm_pip".into()],
+            created_at:"2026-09-27T05:00:00.000Z".into(),tasks:vec![],
+            posts:vec![RoomPost{post_id:"post".into(),
+                text:"A sufficiently long question about the comparison, with a second sentence to show the wrapping width. ".repeat(3),
+                at:"2026-09-27T05:01:00.000Z".into(),missions:BTreeMap::from([("tm_wren".into(),"m1".into()),("tm_pip".into(),"m2".into())]),
+                queued:vec![],starting:vec![],refused:BTreeMap::new(),to:vec!["tm_wren".into(),"tm_pip".into()]}],
+        }];
+        let mut earlier=tr("Pip answered first.","completed");
+        earlier.started_at="2026-09-27T05:01:01.000Z".into();
+        let mut later=tr("Wren answered second.","completed");
+        later.started_at="2026-09-27T05:01:02.000Z".into();
+        s.rooms.transcripts=HashMap::from([("m1".into(),later),("m2".into(),earlier)]);
+        s.rooms.side_by_side=columns;
+        let mut rt=Box::new(Runtime::with_text(s,|s,cx|view(s,&Palette::new(cx.system_dark())),
+            size,Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+        rt.frame(0.0);rt.frame(0.016);
+        rt
+    }
+
+    // RoomScreen.tsx:1003–1015,1235–1292; shell.css:4270–4293,
+    // 4465–4470 and 4651–4694. Both themes and both window widths;
+    // actual seats, text ink, grouping and a real Reply press.
+    #[test]
+    fn job234_room_post_bubble_and_answers_are_conversation_geometry() {
+        let near=|a:f32,b:f32,what:&str|assert!((a-b).abs()<1.0,"{what}: {a} versus {b}");
+        for dark in [true,false] {
+            for size in [(1120.0,720.0),(1440.0,900.0)] {
+                for columns in [false,true] {
+                    let mut rt=job234_room_geometry_fixture(dark,size,columns);
+                    let l=Look::new(dark);
+                    let post=job107_item(&rt,"room-post-post");
+                    let bubble=job107_item(&rt,"room-post-you-post");
+                    let words=job107_item(&rt,"room-post-words-post");
+                    let caption=job107_item(&rt,"room-post-caption-post");
+                    let counts=job107_item(&rt,"room-post-time-post");
+                    assert_eq!(post.fill,rune::Color::TRANSPARENT);
+                    assert_eq!(post.border_width,0.0);
+                    near(bubble.rect[2],post.rect[2]*0.70,"70% cap");
+                    near(bubble.rect[0]+bubble.rect[2],post.rect[0]+post.rect[2],"at right");
+                    near(words.rect[0]-bubble.rect[0],8.0,"horizontal bubble pad");
+                    near(words.rect[1]-bubble.rect[1],6.0,"top bubble pad");
+                    near(bubble.rect[1]+bubble.rect[3]-caption.rect[1]-caption.rect[3],6.0,"bottom bubble pad");
+                    near(caption.rect[1]-words.rect[1]-words.rect[3],2.0,"caption gap");
+                    near(bubble.radius,10.0,"radius card");
+                    assert_eq!(bubble.fill,Palette::new(dark).your_bubble);
+                    assert_eq!(caption.text_style.unwrap().size,11.5);
+                    assert_eq!(caption.text_color,Some(l.c("text-muted")));
+                    assert!(caption.text.as_deref().unwrap().starts_with("To Wren and Pip · "));
+                    near(caption.rect[0]+caption.rect[2],bubble.rect[0]+bubble.rect[2]-8.0,"caption at trailing edge");
+                    // Not merely the box: the actual final ink sits at the
+                    // trailing edge. The short caption leaves a wide empty
+                    // preceding space in this deliberately long question.
+                    let glyphs=rt.instances.iter().filter(|g|{
+                        let x=g.rect[0]+g.rect[2]*0.5;
+                        let y=g.rect[1]+g.rect[3]*0.5;
+                        g.params[1]==rune::render::KIND_GLYPH &&
+                            x>=caption.rect[0] && x<=caption.rect[0]+caption.rect[2] &&
+                            y>=caption.rect[1] && y<=caption.rect[1]+caption.rect[3]
+                    }).collect::<Vec<_>>();
+                    assert!(!glyphs.is_empty(),"the caption's real glyphs are drawn");
+                    // Actual paint on each end of the caption: names and
+                    // separator secondary, the trailing wall clock muted.
+                    let has_ink=|g:&rune::render::Instance,ink:rune::Color|
+                        [ink.premul(1.0),ink.premul_srgb(1.0)].iter().any(|want|
+                            g.fill.iter().zip(want).all(|(a,b)|(a-b).abs()<0.002));
+                    let left=glyphs.iter().min_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).unwrap();
+                    let right=glyphs.iter().max_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).unwrap();
+                    assert!(has_ink(left,l.c("text-secondary")),"the actual To glyphs are secondary");
+                    assert!(has_ink(right,l.c("text-muted")),"the actual clock glyphs are muted");
+                    let first=glyphs.iter().map(|g|g.rect[0]).fold(f32::INFINITY,f32::min);
+                    let last=glyphs.iter().map(|g|g.rect[0]+g.rect[2]).fold(f32::NEG_INFINITY,f32::max);
+                    assert!(first>caption.rect[0]+12.0,"the short caption must not start at the left: {first}, {:?}",caption.rect);
+                    assert!((last-(caption.rect[0]+caption.rect[2])).abs()<4.0,
+                        "the actual last glyph reaches the trailing inset: {last}, {:?}",caption.rect);
+                    assert_eq!(counts.text.as_deref(),Some("2 asked · all answered"));
+                    let pip=job107_item(&rt,"room-answer-post-tm_pip");
+                    let wren=job107_item(&rt,"room-answer-post-tm_wren");
+                    assert_eq!(pip.fill,rune::Color::TRANSPARENT);
+                    assert_eq!(pip.border,l.c("border-hairline"));
+                    let face=job107_item(&rt,"room-answer-face-post-tm_pip");
+                    let route=job107_item(&rt,"room-answer-route-post-tm_pip");
+                    let acts=job107_item(&rt,"room-answer-actions-post-tm_pip");
+                    near(face.rect[2],30.0,"answer face");
+                    near(face.rect[3],30.0,"answer face height");
+                    near(face.rect[0]-pip.rect[0],7.0,"one rule and 6px inset");
+                    assert_eq!(route.text_style.unwrap().size,11.5);
+                    assert_eq!(route.text_color,Some(l.c("text-muted")));
+                    assert!(route.rect[0]>=face.rect[0]+face.rect[2]);
+                    assert!(acts.rect[0]+acts.rect[2]<=pip.rect[0]+pip.rect[2]+1.0,"actions stay in answer");
+                    if columns {
+                        near(wren.rect[0]-pip.rect[0]-pip.rect[2],8.0,"column gap");
+                        near(wren.rect[1],pip.rect[1],"parallel answers");
+                        assert!(pip.rect[2]>=320.0);
+                        assert!(acts.rect[1]>=face.rect[1]+face.rect[3]);
+                    }else {
+                        near(wren.rect[1]-pip.rect[1]-pip.rect[3],8.0,"stack gap");
+                    }
+                    // Real press must retain the same addressed composer road.
+                    job107_press(&mut rt,"room-answer-reply-post-tm_pip");
+                    assert_eq!(rt.state.rooms.ask_to,vec!["tm_pip".to_owned()]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn job222_room_draws_uncertain_member_as_held_not_waiting(){
+        let room=PublicRoom{
+            room_id:"room_held".into(),name:"Room".into(),teammate_ids:vec!["tm_pip".into()],
+            created_at:"2026-01-01T00:00:00.000Z".into(),tasks:vec![],
+            posts:vec![RoomPost{post_id:"held".into(),text:"Question".into(),at:"2026-01-01T00:00:00.000Z".into(),
+                missions:BTreeMap::new(),queued:vec![],starting:vec!["tm_pip".into()],refused:BTreeMap::new(),to:vec![]}],
+        };
+        let rt=Box::new(render_room_texts(room,vec![tm("tm_pip","Pip")],HashMap::new(),false));
+        let drawn=job107_item(&rt,"room-post-unconfirmed-held");
+        assert_eq!(drawn.text.as_deref(),Some("Pip: Locust could not confirm whether this teammate started. Nothing was started again."));
+        assert!(drawn.visible[3]>0.0);
+        assert!(!rt.elements().iter().any(|el|el.text.as_deref().is_some_and(|text|text.contains("Waiting for a slot"))));
+    }
+
     fn code_without_comments(src: &str) -> String {
         let end = src.find("#[cfg(test)]").unwrap_or(src.len());
         src[..end]
@@ -3038,6 +3487,111 @@ mod tests {
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // RoomScreen.tsx:579–600: all three answer actions return the keyboard to
+    // the room's draft, so the next key becomes part of that post, not a button.
+    #[test]
+    fn job206_room_answer_actions_put_the_keyboard_in_the_actual_draft() {
+        const BUILD: &str = "Build on Wren’s answer above: ";
+        const MERGE: &str = "Merge the answers to my last post into one: keep what they agree on, say plainly where they differ, and name whose each part was.";
+        for (verb, expected, recipient) in [
+            ("reply", "A further thought", Some("tm_wren")),
+            ("build", BUILD, None),
+            ("merge", MERGE, Some("tm_wren")),
+        ] {
+            let room = PublicRoom {
+                room_id: "room_answer_keys".into(), name: "Room".into(),
+                teammate_ids: vec!["tm_wren".into(), "tm_pip".into()],
+                created_at: "2026-09-27T05:00:00.000Z".into(),
+                posts: vec![RoomPost {
+                    post_id: "post".into(), text: "Two approaches".into(),
+                    at: "2026-09-27T05:01:00.000Z".into(),
+                    missions: BTreeMap::from([("tm_wren".into(), "first".into()), ("tm_pip".into(), "second".into())]),
+                    queued: vec![], starting: Vec::new(), refused: BTreeMap::new(), to: vec![],
+                }], tasks: vec![],
+            };
+            let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
+                HashMap::from([("first".into(), tr("First answer", "completed")),
+                               ("second".into(), tr("Second answer", "completed"))]), false);
+            rt.set_viewport((1100.0, 1200.0), 1.0);
+            rt.frame(0.016);
+            rt.update(|s, _| s.rooms.draft.replace_text("A further thought"));
+            rt.frame(0.016);
+            let button = format!("room-answer-{verb}-post-tm_wren");
+            job107_press(&mut rt, &button);
+            assert!(job107_item(&rt, "room-composer").focused, "{verb} puts the keys in the mounted room draft");
+            assert_eq!(rt.state.rooms.draft.text, expected, "{verb} prepares the words, not a send");
+            assert_eq!(rt.state.rooms.ask_to.first().map(String::as_str), recipient);
+            rt.key(Key::End.into());
+            rt.key(Key::Text("!".into()).into());
+            rt.frame(0.016);
+            assert_eq!(rt.state.rooms.draft.text, format!("{expected}!"));
+            assert!(!rt.state.rooms.action_job.is_pending());
+        }
+    }
+
+    // RoomScreen.tsx:1620–1622: removing the recipient returns focus to the
+    // same draft, retaining the current selection instead of taking the keys.
+    #[test]
+    fn job206_room_remove_recipient_returns_the_keys_to_the_draft() {
+        let mut rt = job107_room_window();
+        rt.update(|s, _| {
+            s.rooms.draft.replace_text("word");
+            s.rooms.ask_to = vec!["tm_wren".into()];
+        });
+        rt.frame(0.016);
+        job107_press(&mut rt, "room-ask-chip-tm_wren");
+        assert!(job107_item(&rt, "room-composer").focused, "removing the tile restores the keyboard");
+        assert!(rt.find("room-ask-chip-tm_wren").is_none());
+        rt.key(Key::End.into());
+        rt.key(Key::Text("!".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.draft.text, "word!");
+    }
+
+    // RoomScreen.tsx:1527–1550: the new task's input autofocuses; typing
+    // and then Escape cancels the in-progress text rather than saving it.
+    #[test]
+    fn job206_room_add_task_focuses_and_escape_discards_the_typed_task() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-task-add-open");
+        assert!(job107_item(&rt, "room-task-add-input").focused, "Add a task hands focus to its input");
+        rt.key(Key::Text("temporary".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.new_task_draft.text, "temporary");
+        rt.key(Key::Escape.into());
+        rt.frame(0.016);
+        assert!(rt.find("room-task-add-input").is_none(), "Escape dismisses the mounted task form");
+        assert!(rt.state.rooms.new_task_draft.text.is_empty(), "Escape discards the typed words");
+        assert!(!rt.state.rooms.action_job.is_pending(), "nothing was posted");
+    }
+
+    // RoomScreen.tsx:1545: whitespace alone cannot enable the mounted submit button.
+    #[test]
+    fn job208_room_task_add_is_disabled_until_there_are_words() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-task-add-open");
+        let disabled = |rt: &Runtime<State>| {
+            rt.accessibility_tree().nodes.iter()
+                .find(|(_, node)| node.author_id() == Some("room-task-add-submit"))
+                .expect("the visible Add control").1.is_disabled()
+        };
+        assert!(disabled(&rt), "the empty task cannot be submitted");
+        job107_press(&mut rt, "room-task-add-submit");
+        assert!(rt.find("room-task-add-input").is_some(), "the refused press leaves the editor open");
+        assert!(!rt.state.rooms.change_job.is_pending(), "the refused press starts no write");
+        job107_press(&mut rt, "room-task-add-input");
+        rt.key(Key::Text("  ".into()).into());
+        rt.frame(0.016);
+        assert!(disabled(&rt), "whitespace is still empty");
+        job107_press(&mut rt, "room-task-add-submit");
+        assert_eq!(rt.state.rooms.new_task_draft.text, "  ");
+        assert!(!rt.state.rooms.change_job.is_pending());
+        job107_press(&mut rt, "room-task-add-input");
+        rt.key(Key::Text("Check the result".into()).into());
+        rt.frame(0.016);
+        assert!(!disabled(&rt), "a task with words can be submitted");
     }
 
     // --- room-answer-is-whole.test.ts (3) ---
@@ -3067,6 +3621,7 @@ mod tests {
                 at: "2026-09-27T11:58:00.000Z".into(),
                 missions: BTreeMap::from([("tm_pip".into(), "m_whole".into())]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3140,6 +3695,59 @@ mod tests {
         assert_eq!(shown, expected, "every Markdown paragraph appears in order without a line-count cutoff");
     }
 
+    // RoomScreen.tsx:504–525, 1077–1089: pressing the face reaches its own answer,
+    // clear of the fixed room header, rather than opening another conversation.
+    #[test]
+    fn job205_room_face_press_lands_its_answer_below_the_header() {
+        let room = PublicRoom {
+            room_id: "room_jump".into(), name: "Room".into(),
+            teammate_ids: vec!["tm_wren".into(), "tm_pip".into()],
+            created_at: "2026-09-27T05:00:00.000Z".into(),
+            posts: vec![RoomPost {
+                post_id: "jump".into(), text: "Two arguments".into(),
+                at: "2026-09-27T05:01:00.000Z".into(),
+                missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
+                queued: vec![], starting: Vec::new(), refused: BTreeMap::new(), to: vec![],
+            }], tasks: vec![],
+        };
+        let long = (0..40).map(|i| format!("A paragraph of the answer, point {i}.")).collect::<Vec<_>>().join("\n\n");
+        let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
+            HashMap::from([("m1".into(), tr(&long, "completed")), ("m2".into(), tr(&long, "completed"))]), false);
+        rt.update(|_, tx| tx.scroll_to_instant("room-thread-scroll", 0.0, 0.0));
+        rt.frame(0.0);
+        let elem = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let face = "room-posthead-face-jump-tm_pip";
+        let answer = "room-answer-jump-tm_pip";
+        let header = elem(&rt, "room-header");
+        let pane = elem(&rt, "room-thread-scroll");
+        let before = elem(&rt, answer).rect[1];
+        assert!(before > pane.rect[1] + pane.rect[3], "answer begins below the viewport");
+        let (x, y) = rt.find(face).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let moving = elem(&rt, answer).rect[1];
+        assert!(moving < before && moving > pane.rect[1] + 2.0, "smooth travel, not a jump: {moving}");
+        for _ in 0..60 { rt.frame(0.05); }
+        let landed = elem(&rt, answer);
+        assert!(landed.rect[1] >= header.rect[1] + header.rect[3] - 1.0, "header cannot cover the answer");
+        let sticky = elem(&rt, "room-posthead-jump");
+        assert!((sticky.rect[1] - pane.rect[1]).abs() < 2.0 && sticky.stuck > 0.0, "post index itself is held at viewport top");
+        assert!(landed.rect[1] >= sticky.rect[1] + sticky.rect[3] - 1.0, "sticky index cannot cover the answer");
+        assert!((landed.rect[1] - pane.rect[1] - ROOM_POSTHEAD_HEIGHT).abs() < 2.0, "own answer reaches the start of the room's viewport");
+        assert!(landed.visible[3] > 0.0);
+        let face_node = elem(&rt, face);
+        assert!((face_node.rect[2]-26.0).abs()<1.0, "referee postFace26");
+        let mark=elem(&rt, "room-posthead-pip-jump-tm_pip");
+        assert_eq!((mark.rect[2], mark.rect[3]), (7.0,7.0));
+        assert_eq!(mark.fill, crate::look::controls::Look::of(&Palette::new(true)).c("green"));
+        assert_eq!(sticky.rect[3], 38.0);
+        assert_eq!(sticky.fill, crate::look::controls::Look::of(&Palette::new(true)).c("bg-terminal"));
+        assert!(face_node.focusable && face_node.focused, "face keeps its real button focus");
+    }
+
     // --- room-answers-side-by-side.test.ts (4) ---
     #[test]
     fn answers_side_by_side_lay_out_in_a_horizontal_scrolling_row_with_wide_columns() {
@@ -3157,6 +3765,7 @@ mod tests {
                     ("tm_pip".into(), "m2".into()),
                 ]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3261,6 +3870,7 @@ mod tests {
                     at: "2026-09-26T05:01:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
                     queued: Vec::new(),
+                    starting: Vec::new(),
                     refused: BTreeMap::new(),
                     to: Vec::new(),
                 },
@@ -3270,6 +3880,7 @@ mod tests {
                     at: "2026-09-26T05:02:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "m3".into())]),
                     queued: Vec::new(),
+                    starting: Vec::new(),
                     refused: BTreeMap::new(),
                     to: vec!["tm_wren".into()],
                 },
@@ -3363,6 +3974,7 @@ mod tests {
                 at: "2026-09-05T05:00:00.000Z".into(),
                 missions,
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3423,6 +4035,7 @@ mod tests {
                 at: "2026-09-27T11:58:00.000Z".into(),
                 missions: BTreeMap::new(),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3460,6 +4073,7 @@ mod tests {
             at: (*at).into(),
             missions: BTreeMap::new(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }).collect();
@@ -3527,6 +4141,7 @@ mod tests {
                 at: "2026-09-27T05:01:00.000Z".into(),
                 missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3538,6 +4153,14 @@ mod tests {
             HashMap::from([("m1".into(), tr("apple", "completed")), ("m2".into(), tr("pear", "completed"))]),
             false,
         );
+        // RoomScreen.tsx:1272,1279,1284: all three actions explain the next post.
+        for (action, expected) in [
+            ("reply", "Put your next post to Wren only"),
+            ("build", "Your next post, to everyone, building on Wren’s answer"),
+            ("merge", "Your next post, to Wren only: merge the answers into one"),
+        ] {
+            assert_eq!(job107_item(&rt_done, &format!("room-answer-{action}-post_1-tm_wren")).help.as_deref(), Some(expected));
+        }
         let texts_done: Vec<String> = rt_done.elements().into_iter().filter_map(|e| e.text).collect();
         assert_eq!(texts_done.iter().filter(|t| t.as_str() == "Build on").count(), 2);
         assert_eq!(texts_done.iter().filter(|t| t.as_str() == "Merge").count(), 2);
@@ -3610,3 +4233,7 @@ mod room_starting_exchange_tests;
 #[cfg(test)]
 #[path = "room_relayed_transcript_tests.rs"]
 mod room_relayed_transcript_tests;
+
+#[cfg(test)]
+#[path = "room_composer_tests.rs"]
+mod room_composer_tests;

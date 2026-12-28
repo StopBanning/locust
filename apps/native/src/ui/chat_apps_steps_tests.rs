@@ -24,13 +24,15 @@ fn drawn(set: impl FnOnce(&mut ChatAppsState)) -> Drawn {
     set(&mut s.chat_apps);
     let mut rt = Runtime::new(s, view, (900.0, 4000.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let all = rt.elements();
     let look = crate::look::controls::Look::new(true);
     Drawn {
         words: all.iter().filter_map(|e| e.text.clone()).collect::<Vec<_>>().join("\n"),
         in_order: all.iter().filter_map(|e| e.text.clone()).collect(),
         secure_fields: all.iter().filter(|e| e.role == "textbox" || e.key.as_deref().is_some_and(|k| k.ends_with("-token"))).filter_map(|e| e.label.clone()).collect(),
-        switches: all.iter().filter(|e| e.role == "switch").filter_map(|e| e.label.clone().map(|l| (l, e.fill == look.c("switch-on")))).collect(),
+        switches: all.iter().filter(|e| e.role == "switch").filter_map(|e| e.label.clone().map(|l| (l, crate::look::controls::switch_track_is_on(&all, e, &look)))).collect(),
     }
 }
 

@@ -173,8 +173,9 @@ fn counts_nothing_it_said_as_a_tool_call() {
     let line = trace.text();
     assert!(!line.contains("tool call"), "{line}");
     assert!(!line.contains("4 tool calls") && !line.contains("3 tool calls"), "{line}");
-    // What it ran is named as what it ran; the words it said are not in the count.
-    assert!(line.contains("ran cat hello.txt"), "{line}");
+    // Both are commands by what the agent called them, whatever their names (missionView.ts toolKindOf), and are named
+    // as Electron names them; the words it said are not in the count.
+    assert!(line.contains("ran hello.txt and cat"), "{line}");
 }
 
 // case: leaves a turn that only talked exactly as it was

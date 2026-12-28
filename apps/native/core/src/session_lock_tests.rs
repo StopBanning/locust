@@ -344,6 +344,180 @@ fn a_turns_lock_is_beaten_every_beat_ms_while_it_runs() {
     assert!(!path(&s).exists());
 }
 
+#[test]
+fn a_panicking_beat_does_not_kill_the_beater_loop_or_weaken_lost_locks() {
+    use std::time::{Duration, Instant};
+
+    let ra = root();
+    let rb = root();
+    let now_a = Arc::new(AtomicI64::new(T0));
+    let now_b = Arc::new(AtomicI64::new(T0));
+    let panicked = Arc::new(AtomicBool::new(false));
+    let panicked_bg = panicked.clone();
+    let sa = Seams {
+        app: App::Native,
+        before_beat_write: Some(Arc::new(move || {
+            if !panicked_bg.swap(true, Ordering::SeqCst) {
+                panic!("boom during lock beat");
+            }
+        })),
+        ..clock(&seams(&ra.0), &now_a)
+    };
+    let sb = clock(&Seams { app: App::Native, ..seams(&rb.0) }, &now_b);
+
+    let Start::Go { held: Some(ha), .. } = at_start(&sa, RUNTIME, Some("sess-panic-a"), false, "mission_a") else {
+        panic!("lock a not held")
+    };
+    let Start::Go { held: Some(hb), .. } = at_start(&sb, RUNTIME, Some("sess-panic-b"), false, "mission_b") else {
+        panic!("lock b not held")
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let worker = std::thread::spawn(move || {
+        beater::beat_loop(Duration::from_millis(10), move || stop_bg.load(Ordering::SeqCst));
+    });
+
+    now_a.store(T0 + BEAT_MS, Ordering::SeqCst);
+    now_b.store(T0 + BEAT_MS, Ordering::SeqCst);
+
+    let want = iso(T0 + BEAT_MS);
+    let read_beat = |p: &Path| {
+        std::fs::read_to_string(p)
+            .ok()
+            .as_deref()
+            .and_then(parse)
+            .and_then(|b| b.beat_at)
+    };
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while read_beat(ha.path()).as_deref() != Some(want.as_str())
+        || read_beat(hb.path()).as_deref() != Some(want.as_str())
+    {
+        assert!(Instant::now() < deadline, "beater loop did not beat both locks after a panic");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(panicked.load(Ordering::SeqCst));
+
+    // A lock overwritten by another holder is still detected as lost and never overwritten.
+    let their = theirs(500, "mission_other");
+    std::fs::write(hb.path(), &their).unwrap();
+    now_b.store(T0 + 2 * BEAT_MS, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !hb.lost() {
+        assert!(Instant::now() < deadline, "overwritten lock was not marked lost");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(hb.path()).unwrap(), their);
+
+    stop.store(true, Ordering::SeqCst);
+    worker.join().unwrap();
+    ha.release();
+}
+
+/// Both passes used to find the lock due, and the second wrote over whatever stood there by then.
+#[test]
+fn two_passes_at_once_beat_a_due_lock_once() {
+    let r = root();
+    let now = Arc::new(AtomicI64::new(T0));
+    let beats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = beats.clone();
+    let s = Seams {
+        app: App::Native,
+        before_beat_write: Some(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        })),
+        ..clock(&seams(&r.0), &now)
+    };
+    let Take::Held(h) = take(&s, RUNTIME, SESSION, "mission_a") else { panic!("not held") };
+    now.store(T0 + BEAT_MS, Ordering::SeqCst);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                beater::beat_list(std::slice::from_ref(&h.inner));
+            });
+        }
+    });
+    assert_eq!(beats.load(Ordering::SeqCst), 1);
+    assert_eq!(on_disk(&s).beat_at.as_deref(), Some(iso(T0 + BEAT_MS).as_str()));
+}
+
+#[test]
+fn beat_due_keeps_beating_other_locks_in_the_same_pass_after_a_panic() {
+    let ra = root();
+    let rb = root();
+    let now_a = Arc::new(AtomicI64::new(T0));
+    let now_b = Arc::new(AtomicI64::new(T0));
+    let test_thread = std::thread::current().id();
+    let panicked = Arc::new(AtomicBool::new(false));
+    let panicked_in = panicked.clone();
+    let now_a_in = now_a.clone();
+    let now_b_in = now_b.clone();
+
+    // Only expose the advanced clock to this test thread so any concurrent beat_loop ignores these locks.
+    let sa = Seams {
+        app: App::Native,
+        now: Arc::new(move || {
+            if std::thread::current().id() == test_thread { now_a_in.load(Ordering::SeqCst) } else { T0 }
+        }),
+        before_beat_write: Some(Arc::new(move || {
+            if !panicked_in.swap(true, Ordering::SeqCst) {
+                panic!("boom during single beat_due pass");
+            }
+        })),
+        ..seams(&ra.0)
+    };
+    let sb = Seams {
+        app: App::Native,
+        now: Arc::new(move || {
+            if std::thread::current().id() == test_thread { now_b_in.load(Ordering::SeqCst) } else { T0 }
+        }),
+        ..seams(&rb.0)
+    };
+
+    let Start::Go { held: Some(ha), .. } = at_start(&sa, RUNTIME, Some("sess-direct-a"), false, "mission_a") else {
+        panic!("lock a not held")
+    };
+    let Start::Go { held: Some(hb), .. } = at_start(&sb, RUNTIME, Some("sess-direct-b"), false, "mission_b") else {
+        panic!("lock b not held")
+    };
+
+    now_a.store(T0 + BEAT_MS, Ordering::SeqCst);
+    now_b.store(T0 + BEAT_MS, Ordering::SeqCst);
+
+    let read_beat = |p: &Path| {
+        std::fs::read_to_string(p)
+            .ok()
+            .as_deref()
+            .and_then(parse)
+            .and_then(|b| b.beat_at)
+    };
+    let want = iso(T0 + BEAT_MS);
+
+    // One direct beat_due pass must catch lock a's panic and still beat lock b in the same call.
+    beater::beat_due();
+    assert!(panicked.load(Ordering::SeqCst), "lock a should have panicked on its first beat");
+    assert_eq!(read_beat(ha.path()), None, "panicking lock a should not have written its beat yet");
+    assert_eq!(
+        read_beat(hb.path()).as_deref(),
+        Some(want.as_str()),
+        "lock b should still be beaten in the same beat_due pass after lock a panics"
+    );
+
+    // The next direct beat_due pass beats lock a cleanly once it stops panicking.
+    beater::beat_due();
+    assert_eq!(
+        read_beat(ha.path()).as_deref(),
+        Some(want.as_str()),
+        "lock a should be beaten on the next beat_due pass"
+    );
+
+    ha.release();
+    hb.release();
+}
+
 /// codex-mission.ts:3062: only a resumed session is locked; a first turn and a side question take none.
 #[test]
 fn a_first_turn_and_a_side_question_take_no_lock() {
@@ -880,4 +1054,102 @@ fn two_takers_paused_inside_the_stale_check_still_leave_exactly_one_winner() {
     let (a, b) = (taker(400, "mission_a", 10), taker(500, "mission_b", 60));
     let won = [a.join().unwrap(), b.join().unwrap()];
     assert_eq!(won.iter().filter(|w| **w).count(), 1, "{won:?}");
+}
+
+#[test]
+fn beater_sleeps_when_no_lock_is_held_and_wakes_on_first_lock_or_stop() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let held_list: Arc<Mutex<Vec<Weak<Inner>>>> = Arc::new(Mutex::new(Vec::new()));
+    let wake = Arc::new(std::sync::Condvar::new());
+    let stop = Arc::new(AtomicBool::new(false));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let (done_tx, done_rx) = mpsc::channel();
+
+    let (held_bg, wake_bg, stop_bg, wakes_bg) = (held_list.clone(), wake.clone(), stop.clone(), wakes.clone());
+    let worker = std::thread::spawn(move || {
+        beater::beat_loop_on(
+            &held_bg,
+            &wake_bg,
+            Duration::from_millis(10),
+            move || stop_bg.load(Ordering::SeqCst),
+            Some(&wakes_bg),
+        );
+        let _ = done_tx.send(());
+    });
+
+    // Empty lock list: must enter the wait and stay asleep across 250 ms without waking every 10 ms.
+    assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "beater must keep running until stopped");
+    let idle_wakes = wakes.load(Ordering::Relaxed);
+    assert!(idle_wakes >= 1, "beater must have entered its wait before checking wake-ups");
+    assert!(
+        idle_wakes <= 2,
+        "session_lock beater woke {idle_wakes} times in 250 ms with no locks held"
+    );
+
+    // First lock added wakes the beater and gets beaten once due.
+    let r = root();
+    let now = Arc::new(AtomicI64::new(T0));
+    let s = clock(&Seams { app: App::Native, ..seams(&r.0) }, &now);
+    let Take::Held(lock_held) = take(&s, RUNTIME, "sess-wake-first", "mission_wake") else {
+        panic!("lock not held")
+    };
+    now.store(T0 + BEAT_MS, Ordering::SeqCst);
+    {
+        crate::invariants::lock(&held_list).push(Arc::downgrade(&lock_held.inner));
+        wake.notify_all();
+    }
+    let want = iso(T0 + BEAT_MS);
+    let beat_deadline = Instant::now() + Duration::from_secs(2);
+    while std::fs::read_to_string(lock_held.path())
+        .ok()
+        .as_deref()
+        .and_then(parse)
+        .and_then(|b| b.beat_at)
+        .as_deref()
+        != Some(want.as_str())
+    {
+        assert!(Instant::now() < beat_deadline, "woken beater did not beat the first lock");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Release the lock and verify stop wakes the beater immediately.
+    lock_held.release();
+    {
+        let _g = crate::invariants::lock(&held_list);
+        stop.store(true, Ordering::SeqCst);
+        wake.notify_all();
+    }
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stop must end session_lock beater immediately");
+    worker.join().unwrap();
+}
+
+/// The app's own beater sleeps once no lock is held. The next turn's lock must wake it: a lock never beaten looks
+/// abandoned, and another Locust could then take a conversation that is still running.
+#[test]
+fn a_turn_that_starts_after_a_quiet_spell_has_its_lock_beaten() {
+    use std::time::{Duration, Instant};
+    let r = root();
+    let now = Arc::new(AtomicI64::new(T0));
+    let s = clock(&Seams { app: App::Native, ..seams(&r.0) }, &now);
+    let start = |mission: &str| {
+        let Start::Go { held: Some(h), .. } = at_start(&s, RUNTIME, Some(SESSION), false, mission) else { panic!("not held") };
+        h
+    };
+    start("mission_a").release();
+    // The beater looks once a second: by now it has seen that nothing is held.
+    std::thread::sleep(Duration::from_millis(2500));
+    let second = start("mission_b");
+    now.store(T0 + BEAT_MS, Ordering::SeqCst);
+    let want = iso(T0 + BEAT_MS);
+    let until = Instant::now() + Duration::from_secs(30);
+    while std::fs::read_to_string(second.path()).ok().as_deref().and_then(parse).and_then(|b| b.beat_at).as_deref() != Some(want.as_str()) {
+        assert!(Instant::now() < until, "the second turn's lock was never beaten");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    second.release();
 }

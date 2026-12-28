@@ -1,6 +1,6 @@
 //! What the composer's route chip wears before its words (Composer.tsx, the-runtimes-wear-their-marks.test.tsx): the
 //! runtime's mark where the ready dot was, greyed when that runtime cannot take work; a plain dot for a model of the
-//! person's own, which no maker's mark is true of; and "No AI agent", with no mark, when nothing can take work.
+//! person's own, which no maker's mark is true of; and "No AI agent", with a muted dot, when nothing can take work.
 
 use super::*;
 
@@ -32,21 +32,22 @@ pub(crate) fn found_agents(s: &State) -> Option<Vec<(String, bool)>> {
     s.settings_panel.agents.as_ref().map(|found| found.iter().map(|f| (f.id.clone(), f.ready)).collect())
 }
 
-/// The El the chip wears for `mark`, or None for "No AI agent".
+/// The El the chip wears for `mark`: a ready or muted dot if there is no maker mark.
 pub(crate) fn chip_mark_el(l: &crate::look::controls::Look, runtime: &str, mark: &ChipMark) -> Option<El> {
     match mark {
         ChipMark::Mark { muted } => crate::look::controls::runtime_mark(l, runtime, 13.0, if *muted { l.c("text-muted") } else { l.c("text-secondary") }, None, *muted)
             .map(|m| m.key(format!("chip-mark-{runtime}{}", if *muted { "-muted" } else { "" }))),
-        ChipMark::Dot { ready } => Some(
+        // Composer.tsx:2986–2989; shell.css:470–476,19006–19008,19031–19033.
+        // Neither a person's own model nor the absence of an agent wears a maker's mark.
+        ChipMark::Dot { .. } | ChipMark::NoAgent => Some(
             row()
-                .w(7.0)
-                .h(7.0)
+                .size(6.0, 6.0)
+                .shrink_weight(0.0)
                 .radius(crate::look::shape::CHIP_MARK_EL_CHIP_MARK)
-                .fill(if *ready { l.c("green") } else { l.c("text-muted") })
+                .fill(if matches!(mark, ChipMark::Dot { ready: true }) { l.c("lime-text") } else { l.c("text-muted") })
                 .key("chip-dot")
                 .a11y_hidden(),
         ),
-        ChipMark::NoAgent => None,
     }
 }
 

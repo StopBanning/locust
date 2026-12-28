@@ -2,14 +2,19 @@
 //! (one accept tried in two seconds, where a 20-25 ms poll tried 80-100), stop promptly (their own wake connection
 //! returns the waiting `accept`), and still answer a real connection. Each listener's counts are kept by where it
 //! listens, so tests running beside each other in one process never read each other's.
-use super::counted::{attempts, running, tcp, unix};
+use super::counted::{attempts, running, tcp};
+#[cfg(unix)]
+use super::counted::unix;
 use crate::door::{Caller, Door, Settings};
 use crate::phone_host::{PhoneCalls, PhoneListenerFactory, PhoneRequestHandler, PhoneSent, PhoneState, PhoneTurn};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -156,11 +161,13 @@ fn the_phone_server_stops_at_once() {
 // ---- the permission bridge -----------------------------------------------------------------------------------------
 
 /// The bridge's socket, as its MCP config names it.
+#[cfg(unix)]
 fn bridge_place(bridge: &crate::runtime::permission_bridge::Bridge) -> String {
     let config: Value = serde_json::from_str(&std::fs::read_to_string(bridge.config()).unwrap()).unwrap();
     unix(Path::new(config["mcpServers"]["locust"]["args"][1].as_str().unwrap()))
 }
 
+#[cfg(unix)]
 fn bridge() -> crate::runtime::permission_bridge::Bridge {
     crate::runtime::permission_bridge::Bridge::prepare(
         crate::approval::Channel::new(),
@@ -172,6 +179,8 @@ fn bridge() -> crate::runtime::permission_bridge::Bridge {
     .unwrap()
 }
 
+// Permission bridge listens on a private Unix socket.
+#[cfg(unix)]
 #[test]
 fn the_permission_bridge_waits_for_a_connection() {
     let held = bridge();
@@ -180,6 +189,8 @@ fn the_permission_bridge_waits_for_a_connection() {
     drop(held);
 }
 
+// Permission bridge listens on a private Unix socket.
+#[cfg(unix)]
 #[test]
 fn the_permission_bridge_stops_at_once() {
     let held = bridge();
@@ -190,6 +201,7 @@ fn the_permission_bridge_stops_at_once() {
 // ---- the browser tools ---------------------------------------------------------------------------------------------
 
 /// The browser host is installed for the whole process: each browser test runs in a child of its own.
+#[cfg(unix)]
 fn in_a_child(test: &str) -> bool {
     const CHILD: &str = "LOCUST_QUIET_BROWSER_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -212,10 +224,12 @@ fn in_a_child(test: &str) -> bool {
 }
 
 /// The browser tools' socket for `mission`, as their MCP config names it.
+#[cfg(unix)]
 fn browser_socket(mission: &str) -> PathBuf {
     PathBuf::from(crate::browser_tools::config(mission).unwrap()["args"][1].as_str().unwrap())
 }
 
+#[cfg(unix)]
 fn browser(mission: &str) -> crate::browser_tools::Registration {
     let mut command = std::process::Command::new("true");
     crate::browser_tools::Registration::prepare(
@@ -231,6 +245,8 @@ fn browser(mission: &str) -> crate::browser_tools::Registration {
     .expect("the browser host is installed")
 }
 
+// Browser tools listen on a private Unix socket.
+#[cfg(unix)]
 #[test]
 fn the_browser_tools_wait_for_a_connection_and_still_answer_one() {
     if !in_a_child("the_browser_tools_wait_for_a_connection_and_still_answer_one") {
@@ -250,6 +266,8 @@ fn the_browser_tools_wait_for_a_connection_and_still_answer_one() {
     drop(held);
 }
 
+// Browser tools listen on a private Unix socket.
+#[cfg(unix)]
 #[test]
 fn the_browser_tools_stop_at_once() {
     if !in_a_child("the_browser_tools_stop_at_once") {

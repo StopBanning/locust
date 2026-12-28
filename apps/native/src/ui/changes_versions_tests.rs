@@ -198,12 +198,12 @@ fn job131_changes_history_draws_the_picked_version_without_reading_disk_again() 
             "drawing must not read changed bytes before the next poll");
         assert_eq!(rt.state.changes.history["plan.md"].source.reads, 1);
     }
-    rt.update(|s, _| { poll(s); });
+    rt.update(|s, tx| { poll(s, tx); });
     rt.frame(0.05);
     let said = texts(&rt);
     assert!(said.iter().any(|t| t.contains("it was changed after those replies")), "a changed disk input is refused on poll: {said:?}");
     assert_eq!(rt.state.changes.history["plan.md"].source.reads, 2);
-    rt.update(|s, _| { poll(s); });
+    rt.update(|s, tx| { poll(s, tx); });
     rt.frame(0.05);
     assert_eq!(rt.state.changes.history["plan.md"].source.reads, 2, "a stable input is not reread");
 }

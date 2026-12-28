@@ -101,9 +101,32 @@ impl<S: 'static> Runtime<S> {
     }
 
     pub(super) fn loop_times(&self, id: NodeId, while_unfocused: bool) -> (f64, f64) {
+        self.modal_loop_holds.get(&id).copied().unwrap_or_else(|| self.open_loop_times(id, while_unfocused))
+    }
+
+    fn open_loop_times(&self, id: NodeId, while_unfocused: bool) -> (f64, f64) {
         let store = self.scene.store();
         self.loop_clock.epoch(while_unfocused).times(store.node_time(id),
             f64::from(store.node_time_scale(id)), self.t, self.clock)
+    }
+
+    /// The same retained modal membership used by input bounds visual work.
+    /// Covered loops retain their sampled pose even while a foreground action
+    /// draws another frame. Revealing lets periodic wall-clock cycles resume
+    /// at the current clock (as the CSS cycles do), never restarting them.
+    pub(super) fn hold_covered_loops(&mut self) {
+        if self.active_modal().is_none() {
+            self.modal_loop_holds.clear();
+            return;
+        }
+        let mut held = std::mem::take(&mut self.modal_loop_holds);
+        held.retain(|id, _| self.loops.contains_key(id) && self.node_index.get(id).is_some_and(|&i| !self.allowed(i)));
+        for (id, track) in &self.loops {
+            if self.node_index.get(id).is_some_and(|&i| !self.allowed(i)) {
+                held.entry(*id).or_insert_with(|| self.open_loop_times(*id, track.while_unfocused()));
+            }
+        }
+        self.modal_loop_holds = held;
     }
 
     /// Before a frame's commits, which then step `dt` more.

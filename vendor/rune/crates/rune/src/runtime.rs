@@ -130,6 +130,11 @@ mod visible;
 mod links;
 #[path = "runtime/selection/selectable.rs"]
 pub(crate) mod selectable;
+#[path = "runtime/selection/find.rs"]
+mod find;
+#[cfg(test)]
+#[path = "runtime/find_text_tests.rs"]
+mod find_text_tests;
 #[path = "runtime/selection/click.rs"]
 mod input_click;
 #[path = "runtime/input/help.rs"]
@@ -228,6 +233,7 @@ use props::*;
 pub(crate) use scroll_x::{SHIFT_TURNS_WHEEL, wheel_delta};
 pub(crate) use scroll_offset::ScrollRequest;
 pub(crate) use reveal::ScrollReveal;
+pub use find::{FindSpan, FindText, Found};
 pub use selectable::{SelectedText, SelectionChange, TextSelection};
 #[cfg(test)]
 #[path = "runtime/timer_wake_tests.rs"]
@@ -330,7 +336,7 @@ use a11y_actions::A11yAct;
 mod a11y_tests;
 #[path = "runtime/paint_probe.rs"]
 mod paint_probe;
-pub use elements::{ElementInfo, Pick, Picked, Pose};
+pub use elements::{ElementInfo, LayoutAuditProbe, Pick, Picked, Pose};
 #[path = "runtime/paint/cache_layer.rs"]
 mod cache_layer;
 use cache_layer::{ActiveCache, NodeCache};
@@ -353,8 +359,10 @@ mod live_check;
 pub(crate) use live_check::fold_live;
 mod frame;
 mod cx;
-pub use cx::{Cx, Env, Waker, commit_generation};
+pub use cx::{Cx, Env, Waker, commit_generation, non_text_edit_generation};
+pub(crate) use cx::non_text_edit;
 pub(crate) use cx::caret_of;
+pub(crate) use cx::{valid_zoom, zoom_rect};
 use cx::COMMITS;
 mod turn;
 pub(crate) use turn::intersect;
@@ -390,8 +398,11 @@ pub struct Runtime<S: 'static> {
     pub images: crate::pixels::ImageAtlas,
     pub scene: Scene,
     pub env: Env,
-    /// Viewport in points.
+    /// Viewport in view points (window points divided by the view zoom).
     pub viewport: (f32, f32),
+    view_zoom: f32,
+    window_viewport: (f32, f32),
+    device_scale: f32,
     /// Transparent native surfaces/headless exports clear to transparent black.
     pub transparent: bool,
     /// Opt-in gamma-space (sRGB) blending for translucent fills, shadows and blurs.
@@ -601,6 +612,8 @@ pub struct Runtime<S: 'static> {
     /// Focus when the running commit began, before a new view's focus request applied: what a
     /// modal that opens in this commit returns focus to.
     focus_before_commit: Option<String>,
+    /// Declarative requests present in the last commit; unmounting forgets them.
+    focus_mounts: HashMap<String, String>,
     /// Focus before the current gesture/commit blurred it, so a scrim press that blurs on
     /// pointer-down and closes its overlay on pointer-up still honours `focus_return`.
     last_focused: Option<String>,
@@ -608,11 +621,17 @@ pub struct Runtime<S: 'static> {
     /// remounting one with its old `focused = true` flag does not steal focus back.
     unmounted_focused: Vec<std::sync::Weak<crate::edit::History>>,
     modal_index: Option<usize>,
+    menu_scroll_watch: Option<(NodeId, u64, Option<NodeId>, Vec<(NodeId, [f64; 2])>)>,
     modal_members: Vec<bool>,
     loops: HashMap<NodeId, rune_motion::LoopTrack>,
+    // Sampled clocks of declarative loops covered by the active modal.
+    modal_loop_holds: HashMap<NodeId, (f64, f64)>,
     liquid_surfaces: HashMap<NodeId, crate::liquid::Surface>,
     loop_clock: loop_clock::LoopClock,
     loops_active: bool,
+    /// Actual visible loops admitted by the painter to their cadence lane.
+    #[cfg(debug_assertions)]
+    audit_loop_owners: Vec<(NodeId, &'static str)>,
     /// `El::scale` per node that has one or had one: (factor, animation time it last changed,
     /// whether it has ever changed). See [`ScaleMotion`].
     static_scales: HashMap<NodeId, (f32, f64, bool)>,
@@ -668,6 +687,8 @@ pub struct Runtime<S: 'static> {
     sel_snapshot: std::cell::RefCell<Option<selectable::Snapshot>>,
     /// What each `El::on_selection_change` element (by path) last heard.
     sel_heard: selectable::Heard,
+    /// `El::find_text`'s matches in the texts of the last commit.
+    finding: find::Finding,
     /// Multi-click and drag selection state for `text_input`.
     input_click: input_click::InputClick,
     /// Modifier keys held now, as the window last reported them (`Tx::mods`).
@@ -842,6 +863,9 @@ impl<S: 'static> Runtime<S> {
             scene,
             env,
             viewport,
+            view_zoom: 1.0,
+            window_viewport: viewport,
+            device_scale: env.scale,
             transparent: false,
             srgb_blend: false,
             native_overlay: false,
@@ -976,14 +1000,19 @@ impl<S: 'static> Runtime<S> {
             tab_visits_controls: false,
             modal_stack: Vec::new(),
             focus_before_commit: None,
+            focus_mounts: HashMap::default(),
             last_focused: None,
             unmounted_focused: Vec::new(),
             modal_index: None,
+            menu_scroll_watch: None,
             modal_members: Vec::new(),
             loops: HashMap::default(),
+            modal_loop_holds: HashMap::default(),
             liquid_surfaces: HashMap::default(),
             loop_clock: Default::default(),
             loops_active: false,
+            #[cfg(debug_assertions)]
+            audit_loop_owners: Vec::new(),
             static_scales: HashMap::default(),
             static_scale_settling: false,
             time_scaled: false,
@@ -1013,6 +1042,7 @@ impl<S: 'static> Runtime<S> {
             text_sel: Default::default(),
             sel_snapshot: Default::default(),
             sel_heard: Default::default(),
+            finding: Default::default(),
             input_click: Default::default(),
             held_mods: Default::default(),
             help: Default::default(),
@@ -1103,3 +1133,6 @@ impl<S: 'static> Runtime<S> {
 #[cfg(test)]
 #[path = "runtime/tests/mod.rs"]
 mod tests;
+
+#[cfg(test)]
+mod view_zoom_tests;

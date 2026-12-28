@@ -99,6 +99,72 @@ pub(crate) trait Host: Send + Sync {
     fn wake(&self) {}
 }
 
+/// The card's host where the window has a cloud computer: each of the card's asks is one request to its owner
+/// (cloud_service.rs `Request::Patch`, `Apply`, `Discard`, `PullRequest`), read on the card's own worker, never on the
+/// window's thread. An answer that is not the one asked for is said, as a refusal, and never asked again.
+pub(crate) struct Owner {
+    pub(crate) port: Arc<dyn crate::cloud_window::Port>,
+    pub(crate) waker: Option<rune::Waker>,
+}
+
+impl Owner {
+    fn answer(&self, request: locust_core::cloud_service::Request) -> Result<locust_core::cloud_service::Reply, String> {
+        let answer = self.port.ask(request)?;
+        let (tell, heard) = std::sync::mpsc::channel();
+        answer.on_answer(Arc::new(move || { let _ = tell.send(()); }));
+        loop {
+            if let Some(answer) = answer.poll() {
+                return answer.map_err(locust_core::cloud_turns::CloudComputerError::words);
+            }
+            heard.recv().map_err(|_| DID_NOT_ANSWER.to_owned())?;
+        }
+    }
+}
+
+impl Host for Owner {
+    fn patch(&self, mission_id: &str) -> Option<String> {
+        match self.answer(locust_core::cloud_service::Request::Patch(mission_id.to_owned())) {
+            Ok(locust_core::cloud_service::Reply::Patch(patch)) => patch,
+            _ => None,
+        }
+    }
+    fn apply(&self, mission_id: &str) -> Option<String> {
+        acted(self.answer(locust_core::cloud_service::Request::Apply(mission_id.to_owned())))
+    }
+    fn discard(&self, mission_id: &str) -> Option<String> {
+        acted(self.answer(locust_core::cloud_service::Request::Discard(mission_id.to_owned())))
+    }
+    fn pull_request(&self, mission_id: &str, message: &str) -> Option<String> {
+        use locust_core::cloud_turns::CloudPullRequestAction;
+        let request = locust_core::cloud_service::Request::PullRequest { mission_id: mission_id.to_owned(), message: message.to_owned() };
+        match self.answer(request) {
+            Ok(locust_core::cloud_service::Reply::PullRequest(CloudPullRequestAction::Ok { .. })) => None,
+            Ok(locust_core::cloud_service::Reply::PullRequest(CloudPullRequestAction::Err { message })) => Some(message),
+            Ok(_) => Some(DID_NOT_ANSWER.to_owned()),
+            Err(message) => Some(message),
+        }
+    }
+    fn opens_pull_requests(&self) -> bool {
+        true
+    }
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker();
+        }
+    }
+}
+
+/// Apply's and Discard's answer (App.tsx:9093-9108 at 3f8b2e0b2 `cloudTurnAct`): done, or what went wrong.
+fn acted(answer: Result<locust_core::cloud_service::Reply, String>) -> Option<String> {
+    use locust_core::cloud_turns::CloudTurnAction;
+    match answer {
+        Ok(locust_core::cloud_service::Reply::TurnAction(CloudTurnAction::Ok { .. })) => None,
+        Ok(locust_core::cloud_service::Reply::TurnAction(CloudTurnAction::Err { message })) => Some(message),
+        Ok(_) => Some(DID_NOT_ANSWER.to_owned()),
+        Err(message) => Some(message),
+    }
+}
+
 /// Which press is under way (:55 `busy`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Busy {
@@ -163,9 +229,8 @@ pub(crate) fn card_of(mission_id: &str) -> Card {
     CARDS.with(|c| c.borrow().by_mission.get(mission_id).cloned().unwrap_or_default())
 }
 
-/// Whether an answer has come back that no frame has drawn yet. The window's poll is to ask this and redraw (a
-/// hunk in main.rs, which this piece does not own); until then an answer lands at the next frame anything draws.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Whether an answer has come back that no frame has drawn yet: the cloud computer's poll (cloud_window.rs) asks
+/// this and redraws.
 pub(crate) fn answers_waiting() -> bool {
     CARDS.with(|c| !c.borrow().inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
 }
@@ -264,24 +329,7 @@ fn count_els(l: &Look, added: u64, removed: u64) -> Vec<El> {
 
 /// `.lc-button` with an icon before its words (`<Icon size={13} />`), drawn as `controls::button` draws one.
 fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
-    let ink = l.c("text-secondary");
-    let mut e = row()
-        .h(30.0)
-        .px(12.0)
-        .gap(7.0)
-        .center_y()
-        .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
-        .child(controls::glyph(l, icon, 13.0, Some(ink)))
-        .child(text(label.to_owned()).font(l.ty.body).color(ink));
-    if disabled {
-        e = e.opacity(0.5);
-    } else {
-        let ease = rune::Curve::tween(crate::look::motion::CLOUD_TURN_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
-    }
-    e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned()).disabled(disabled)
+    crate::cloud_window::cloud_icon_button(l, icon, label, disabled)
 }
 
 /// The card for one ended cloud turn, or None where Electron draws nothing (`carried`, :73).
@@ -868,13 +916,19 @@ pub(crate) fn asks_for(metas: &[ledger::Metadata], turn: &PublicCloudTurn, turns
 }
 
 fn stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
+    // Asked for every turn drawn; the files are looked at once a build.
+    s.view_memo.cloud_turns(|| read_stored_turns(s))
+}
+
+fn read_stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
     let store = s.data.as_ref()?;
     // The native record over the Electron sidecar it imported, as `cloud_places` reads them.
     let mut files = vec![store.electron().join("cloud-turns.json")];
     if store.root() != store.electron() {
         files.push(store.root().join("cloud-turns.json"));
     }
-    Some(recorded(&files))
+    let revision = s.cloud_computer.switch.then(|| crate::drawn_engine_presentation(s).and_then(|reads| reads.cloud_revision)).flatten();
+    Some(recorded(&files, revision))
 }
 
 /// False: a cloud turn whose files are elsewhere. True: a cloud turn whose files are here.
@@ -885,6 +939,22 @@ pub(super) fn files_here(s: &State, mission: &str) -> Option<bool> {
     Some(locust_core::cloud_turns::cloud_files_here(Some(turn)))
 }
 
+/// Thread.tsx:1244–1252: the receipt's own outcome decides where the
+/// files are. If attribution was recorded but its sidecar is missing, the
+/// caller must not assume that a similarly named local file is this one.
+pub(super) fn files_elsewhere(s:&State,mission:&str)->Option<Option<&'static str>>{
+    use locust_core::cloud_turns::{CloudTurnOutcome,CloudTurnState};
+    let turns=stored_turns(s)?;
+    let turn=turns.get(mission)?;
+    if locust_core::cloud_turns::cloud_files_here(Some(turn)){return Some(None);}
+    let said=match (turn.state,turn.outcome){
+        (CloudTurnState::Pr,_)|(CloudTurnState::Carried,Some(CloudTurnOutcome::Pr))=>"In a pull request on GitHub, not in this folder",
+        (CloudTurnState::Discarded,_)|(CloudTurnState::Carried,Some(CloudTurnOutcome::Discarded))=>"Put back on your cloud computer, not in this folder",
+        _=>"On your cloud computer, not in this folder yet",
+    };
+    Some(Some(said))
+}
+
 /// The card for a turn in the window's thread, where that turn ran on the cloud computer.
 pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> {
     let turns = stored_turns(s)?;
@@ -893,11 +963,18 @@ pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> 
     let diff = |file: &locust_core::changes::File| {
         crate::diff_view::diff_view(s, crate::diff_view::Place::of("cloud-turn", file), file, false, None, (None, false), None, p)
     };
+    // The cloud computer's owner answers the card while the window has one (cloud_window.rs); with none, the card
+    // answers as Electron's does with no desktop bridge, and has no message to lend a pull request.
+    let host = crate::cloud_window::card_port(s).map(|(port, waker)| Arc::new(Owner { port, waker }) as Arc<dyn Host>);
+    let message: Option<(Message<State>, TextEdit)> = host.as_ref().map(|_| {
+        let lend: Message<State> = Rc::new(|s: &mut State, mission: &str| {
+            s.cloud_computer.pull_request_messages.entry(mission.to_owned()).or_default()
+        });
+        (lend, s.cloud_computer.pull_request_messages.get(mission_id).cloned().unwrap_or_default())
+    });
     let around: Around<'_, State> = Around {
-        // No cloud computer answers this window yet: its card answers as Electron's does with no desktop bridge, and
-        // has no message to lend a pull request.
-        host: None,
-        message: None,
+        host,
+        message,
         asks: if turn.state == CloudTurnState::There { asks_for(metas, turn, &turns) } else { Vec::new() },
         teammate: selected_conversation(s).map(|(t, _)| t.name.clone()),
         // The window's opener says why it opened nothing (`openLink`'s answer, index.ts:6437-6459 at 3f8b2e0b2): a
@@ -913,21 +990,21 @@ pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> 
 }
 
 /// The sidecar read again only when one of its files has changed, not every frame.
-fn recorded(files: &[std::path::PathBuf]) -> Rc<BTreeMap<String, PublicCloudTurn>> {
+fn recorded(files: &[std::path::PathBuf], revision: Option<u64>) -> Rc<BTreeMap<String, PublicCloudTurn>> {
     type Seen = Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>;
     thread_local! {
-        static READ: RefCell<Option<(Seen, Rc<BTreeMap<String, PublicCloudTurn>>)>> = const { RefCell::new(None) };
+        static READ: RefCell<Option<(Seen, Option<u64>, Rc<BTreeMap<String, PublicCloudTurn>>)>> = const { RefCell::new(None) };
     }
     let seen: Seen = files.iter().map(|f| (f.clone(), std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len()))))).collect();
     READ.with(|read| {
         let mut read = read.borrow_mut();
-        if let Some((was, turns)) = read.as_ref()
-            && *was == seen
+        if let Some((was, prior, turns)) = read.as_ref()
+            && *was == seen && *prior == revision
         {
             return turns.clone();
         }
         let turns = Rc::new(recorded_turns(files));
-        *read = Some((seen, turns.clone()));
+        *read = Some((seen, revision, turns.clone()));
         turns
     })
 }
@@ -935,3 +1012,7 @@ fn recorded(files: &[std::path::PathBuf]) -> Rc<BTreeMap<String, PublicCloudTurn
 #[cfg(test)]
 #[path = "cloud_turn_port_tests.rs"]
 mod cloud_turn_port_tests;
+
+#[cfg(test)]
+#[path = "cloud_turn_owner_tests.rs"]
+mod cloud_turn_owner_tests;

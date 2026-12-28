@@ -332,10 +332,32 @@ pub fn inputs_refusal(value: &Value, steps: Option<&[String]>) -> Option<String>
         .iter()
         .filter_map(RoutineInput::from_json)
         .collect();
-    let missing = undeclared_placeholders(steps, Some(&parsed));
-    let Some(first_key) = missing.first() else {
-        return None;
+    missing_inputs_refusal(steps, &parsed, &[])
+}
+
+/// Editing a pre-input routine may keep its old literal markers; it may not invent new ones.
+/// routine-store.ts:461–479 distinguishes omitted, null, and empty inputs.
+pub fn edit_inputs_refusal(
+    value: &Value,
+    steps: &[String],
+    old_inputs: Option<&Value>,
+    old_steps: &[String],
+) -> Option<String> {
+    if let Some(reason) = inputs_refusal(value, None) {
+        return Some(reason);
+    }
+    let parsed = parse_inputs_array(value).unwrap_or_default();
+    let longstanding = if parsed.is_empty() && old_inputs.is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)) {
+        undeclared_placeholders(old_steps, None)
+    } else {
+        Vec::new()
     };
+    missing_inputs_refusal(steps, &parsed, &longstanding)
+}
+
+fn missing_inputs_refusal(steps: &[String], inputs: &[RoutineInput], longstanding: &[String]) -> Option<String> {
+    let missing = undeclared_placeholders(steps, Some(inputs));
+    let first_key = missing.iter().find(|key| !longstanding.contains(key))?;
     let first_step = steps
         .iter()
         .position(|s| placeholders_in(s).iter().any(|k| k == first_key))

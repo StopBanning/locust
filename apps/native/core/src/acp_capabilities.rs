@@ -122,16 +122,42 @@ pub fn record_said(runtime: &str, agent_capabilities: &Value) {
     if !SAID_BY.contains(&runtime) {
         return;
     }
-    if let Some(store) = shared()
-        && let Ok(mut store) = store.lock()
-    {
-        store.record(runtime, capabilities_of(agent_capabilities));
+    let said = capabilities_of(agent_capabilities);
+    // The window has a few local run helpers too. They do not create a
+    // second capabilities owner when a shared engine owns normal turns.
+    if crate::engine_api::shared() {
+        crate::engine_api::api().record_acp_capabilities(runtime, said);
+    } else {
+        record_local(runtime, said);
     }
 }
 
-/// What `runtime`'s agent said at its last run, with when, for the agent's row in Settings.
-pub fn said_by(runtime: &str) -> Option<Value> {
+pub(crate) fn record_local(runtime: &str, said: [bool; 6]) {
+    if SAID_BY.contains(&runtime)
+        && let Some(store) = shared()
+        && let Ok(mut store) = store.lock()
+    {
+        store.record(runtime, said);
+    }
+}
+
+pub(crate) fn local_snapshot() -> Map<String, Value> {
+    shared().and_then(|store| store.lock().ok().map(|store| store.known.clone())).unwrap_or_default()
+}
+
+pub(crate) fn local_said_by(runtime: &str) -> Option<Value> {
     shared()?.lock().ok()?.get(runtime)
+}
+
+/// What `runtime`'s agent said at its last run, with when, for the agent's row in Settings.
+/// In a shared-engine window this is a cache read only: never open the local
+/// file, start a probe, or ask the socket from paint.
+pub fn said_by(runtime: &str) -> Option<Value> {
+    if crate::engine_api::shared() {
+        crate::engine_api::api().acp_capability(runtime)
+    } else {
+        local_said_by(runtime)
+    }
 }
 
 #[cfg(test)]

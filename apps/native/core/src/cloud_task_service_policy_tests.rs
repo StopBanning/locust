@@ -59,6 +59,9 @@ fn start(id: &str) -> CloudStartInput {
 // Use the actual production constructor, then replace both runners. No Codex or Git process can run.
 fn fake_runners<'a>(store: &Store, calls: &'a RefCell<Vec<String>>) -> CloudTaskService<'a> {
     let mut service: CloudTaskService<'_> = on_this_computer(store);
+    // Never this computer's Codex: whatever is installed here, the fake answers as the older CLI, and nothing is sent.
+    service.exec = None;
+    service.cli = Box::new(|_| Some(crate::cloud_tasks::CloudCli::Legacy));
     service.codex = Box::new(move |args: &[&str], _cwd: &Path| {
         calls.borrow_mut().push(format!("codex {}", args.join(" ")));
         Ok(Ran::new(

@@ -127,7 +127,7 @@ fn thread_rich_matches_electrons_five_running_thread_elements_in_both_themes_and
         rt.pointer_up(sx, sy);
         assert!(!rt.state.stopping.is_pending(), "clicking Stop in a demo does nothing");
 
-        // 3. Plan card head: 24x24 solving orb left, "PLAN" centred between orb and "1 of 3 done".
+        // 3. Plan card head: PLAN and its 24x24 solving orb at the left, "1 of 3 done" at the right.
         let plan_orb = keyed(&els, "plan/plan-head-orb");
         assert_eq!(plan_orb.trace_namespace.map(|(_, s)| s), Some("solving"));
         assert_eq!([plan_orb.rect[2], plan_orb.rect[3]], [24.0, 24.0]);
@@ -135,11 +135,11 @@ fn thread_rich_matches_electrons_five_running_thread_elements_in_both_themes_and
         assert_eq!(plan_word.text.as_deref(), Some("PLAN"));
         assert!(plan_word.rect[2] > 0.0 && plan_word.rect[3] > 0.0, "PLAN measured in {smoothing:?}");
         let plan_counts = keyed(&els, "plan/plan-head-counts");
-        let left_gap = plan_word.rect[0] - (plan_orb.rect[0] + plan_orb.rect[2]);
-        let right_gap = plan_counts.rect[0] - (plan_word.rect[0] + plan_word.rect[2]);
+        let left_gap = plan_orb.rect[0] - (plan_word.rect[0] + plan_word.rect[2]);
+        let right_gap = plan_counts.rect[0] - (plan_orb.rect[0] + plan_orb.rect[2]);
         assert!(
-            (left_gap - right_gap).abs() < 1.0 && left_gap > 8.0,
-            "PLAN centred between orb and count: left={left_gap} right={right_gap}"
+            (left_gap - 8.0).abs() < 0.6 && right_gap > left_gap,
+            "the orb sits beside PLAN: left={left_gap} right={right_gap}"
         );
 
         // 4. Plan card running step: 20x20 dotted wave spinner orb, no filled pulsing radio.

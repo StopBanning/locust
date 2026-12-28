@@ -94,6 +94,8 @@ fn settings_install_updates_displayed_version_from_service_response() {
         rt.frame(0.05);
     }
 
+    rt.update(crate::update_banner::finish_install_test);
+    rt.frame(0.0);
     assert_eq!(quits.load(Ordering::SeqCst), 1);
     assert_eq!(rt.state.settings_panel.update.available_version.as_deref(), Some("0.406.0"));
     let line = rt

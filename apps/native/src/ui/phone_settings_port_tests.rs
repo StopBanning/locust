@@ -84,7 +84,8 @@ fn the_phone_ways_share_one_track_and_the_qr_matches_the_css_square() {
     assert_eq!(qr.radius, radius);
     let shown = words(&rt);
     assert!(shown.contains("On. Scan the code with your phone’s camera"));
-    assert!(shown.contains("The first time, Windows may ask whether Locust can use your network."));
+    assert_eq!(shown.contains("The first time, Windows may ask whether Locust can use your network."), cfg!(target_os = "windows"));
+    assert!(shown.contains("Anyone who scans this code"), "the safety notice remains on every platform");
     assert!(!shown.contains("http://192.168.1.10:47740/#PairPhone123"), "Electron renders the code, not a URL row");
 }
 
@@ -149,5 +150,43 @@ fn the_live_phone_copy_receipt_belongs_to_each_pairing_link() {
         rt.update(|s, _| s.phone_anywhere.as_mut().unwrap().code.as_mut().unwrap().url.push_str("-new"));
         rt.frame(0.0);
         assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copy the link"));
+    }
+}
+
+// PhoneSettings.tsx:142–156: both real copy buttons acknowledge success for
+// 2,500ms, and a refused write (even identical to the old clipboard) says nothing.
+#[test]
+fn job210_phone_pairing_copy_is_a_2500ms_receipt_for_each_link() {
+    use locust_core::phone_anywhere::PairingCode;
+    for desk in [false, true] {
+        let url = format!("https://example.invalid/fixture#{desk}");
+        let mut s = State::default();
+        let mut link = disabled_anywhere();
+        link.enabled = true;
+        link.code = Some(PairingCode { url: url.clone(), until: "2099-01-01T00:00:00.000Z".into(), desk });
+        s.phone_anywhere = Some(link);
+        // No phone host, no network; only the real drawn Settings controls.
+        s.phone_anywhere_link.started = true;
+        let mut rt = render(s);
+        rt.poll = Some(poll_window);
+        let memory = rune::clipboard::memory();
+        rt.use_clipboard(&memory);
+        assert!(rt.accessibility_action("phone-copy", rune::accesskit::Action::Click, None));
+        for _ in 0..4 { rt.frame(0.0); }
+        assert_eq!(memory.text().as_ref().map(|t| t.as_str()), Some(url.as_str()));
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copied"));
+        let wake = rt.wake_deadline().expect("the actual copy schedules a wake at 2.5s");
+        assert!((wake - 2.5).abs() < 0.01, "copy deadline is 2500ms, was {wake}");
+        rt.frame(2.499);
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copied"));
+        rt.frame(0.002);
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copy the link"));
+        assert!(rt.wake_deadline().is_none(), "one receipt, no more data wake");
+
+        memory.fail_writes(Some("refused"));
+        assert!(rt.accessibility_action("phone-copy", rune::accesskit::Action::Click, None));
+        for _ in 0..4 { rt.frame(0.0); }
+        assert_eq!(element(&rt, "phone-copy").label.as_deref(), Some("Copy the link"), "old identical content is not a successful write");
+        assert!(rt.wake_deadline().is_none());
     }
 }

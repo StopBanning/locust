@@ -182,3 +182,81 @@ fn until_native_has_a_list_of_its_own_it_reads_the_one_electron_kept() {
     assert_eq!(names(&kept.list()["claude"]), vec!["compact"]);
     assert!(std::fs::read_to_string(dir.join("electron").join(FILE)).unwrap().find("opencode").is_none());
 }
+
+fn opencode_found(version:&str,ready:bool)->crate::agents::Found{
+    use crate::agents::{Auth,Found,Probe};
+    Found{id:"opencode".into(),display_name:"OpenCode".into(),installed:true,version:Some(version.into()),
+        auth:Auth::NotApplicable,ready,status:if ready{Probe::Ready}else{Probe::Unknown},unsupported_note:None,
+        through_cli:false,checking:!ready}
+}
+
+#[test]
+fn job231_opencode_pre_run_probe_uses_the_ready_executable_and_its_folder(){
+    let (dir,store)=temp();
+    let folder=dir.join("project");
+    let path=dir.join("made-up-opencode");
+    let command=info("preflight","Check before working","target");
+    assert!(refresh_opencode(&store,&folder,||Some(opencode_found("1.18.27",true)),||Ok(path.clone()),
+        |store,at,exe,version|{
+            assert_eq!(at,folder.as_path());assert_eq!(exe,path);assert_eq!(version,"1.18.27");
+            for_store(store).set("opencode",std::slice::from_ref(&command)).map(|_|())
+        }));
+    assert_eq!(for_store(&store).list().get("opencode"),Some(&vec![command]));
+    let _=std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job231_opencode_unknown_never_clears_the_held_list_or_starts_a_process(){
+    let (dir,store)=temp();
+    let before=info("held","The list already held","");
+    for_store(&store).set("opencode",std::slice::from_ref(&before)).unwrap();
+    for found in [None,Some(opencode_found("1.18.27",false))]{
+        assert!(!refresh_opencode(&store,&dir,||found,||panic!("unready discovery must not resolve an executable"),
+            |_,_,_,_|panic!("unready discovery must not start a server")));
+    }
+    assert!(!refresh_opencode(&store,&dir,||Some(opencode_found("2.1.1",true)),||Err("missing executable".into()),
+        |_,_,_,_|panic!("no executable")));
+    assert_eq!(for_store(&store).list().get("opencode"),Some(&vec![before]));
+    let _=std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job231_opencode_v2_removes_the_held_v1_list_without_asking_a_server_and_can_try_again(){
+    let (dir,store)=temp();
+    for_store(&store).set("opencode",&[info("held","V1","")]).unwrap();
+    assert!(!refresh_opencode(&store,&dir,||Some(opencode_found("2.1.1",true)),||Ok(dir.join("made-up-opencode")),
+        |_,_,_,_|panic!("V2 cannot start the V1 server")));
+    assert!(for_store(&store).list().get("opencode").unwrap().is_empty());
+    assert!(refresh_opencode(&store,&dir,||Some(opencode_found("1.18.27",true)),||Ok(dir.join("made-up-opencode")),
+        |store,_,_,_|for_store(store).set("opencode",&[info("back","The later V1 list","")]).map(|_|())));
+    assert_eq!(for_store(&store).list().get("opencode").unwrap()[0].name,"back");
+    let _=std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job231_opencode_version_change_waits_behind_the_held_probe_and_the_v2_attempt_is_not_cached(){
+    use std::sync::{Arc,mpsc};
+    use std::time::{Duration,Instant};
+    let asks=Arc::new(OpenCodeAsks::default());
+    let (entered,started)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    let (said,heard)=mpsc::channel();
+    let first=said.clone();
+    assert!(asks.ask("1".into(),move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+        first.send("V1").unwrap();true
+    }));
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(!asks.ask("1".into(),||panic!("duplicate held V1")));
+    let second=said.clone();
+    assert!(asks.ask("2".into(),move||{second.send("V2").unwrap();false}));
+    assert!(!asks.ask("2".into(),||panic!("duplicate queued V2")));
+    assert!(heard.try_recv().is_err());
+    release.send(()).unwrap();
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap(),"V1");
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap(),"V2");
+    let until=Instant::now()+Duration::from_secs(30);
+    while crate::invariants::lock(&asks.0).active.is_some(){assert!(Instant::now()<until);std::thread::yield_now();}
+    assert!(asks.ask("2".into(),move||{said.send("V2 again").unwrap();false}));
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap(),"V2 again");
+}

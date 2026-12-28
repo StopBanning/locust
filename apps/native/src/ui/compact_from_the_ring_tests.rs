@@ -95,7 +95,7 @@ fn shows_the_reason_in_place_of_what_it_does_when_it_waits() {
     // A message already waits behind the running turn, as the box queues one.
     s.queue_rows.push(composer::QueuedRow {
         id: "q1".into(), key: "m".into(), text: "Then run the tests".into(), origin: composer::Origin::Person, attachments: vec![],
-        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None,
+        issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     });
     let mut rt = ring(s);
     press_ring(&mut rt);
@@ -279,4 +279,19 @@ fn assert_compaction_notice(completed: bool) {
     assert!(all.iter().any(|el| el.parent == Some(row) && el.rect[2..] == [shield, shield]),
         "Electron puts a shield beside the compaction sentence");
     assert_eq!(notice.text_color, Some(crate::look::tokens(true).color("text-muted")));
+}
+
+#[test]
+fn job231_d_context_menu_caps_at_sixty_percent_of_a_short_window() {
+    let mut s=conversation("claude");
+    s.runtime_commands.ring_open=true;
+    s.runtime_commands.breakdown=Some(locust_core::claude_context::ClaudeContextBreakdown {
+        used:164_000,window:200_000,categories:(0..12).map(|i|locust_core::claude_context::ContextCategory{name:format!("Category {i}"),tokens:1000}).collect()
+    });
+    s.runtime_commands.breakdown_for=Some("m".into());
+    let mut rt=rune::Runtime::new(s,|s,_|col().key("app-window").w_full().h_full().children(crate::context_ring::menu(s,&Palette::new(true))),
+        (500.0,240.0),rune::Env::new(true,1.0));
+    rt.frame(0.0);rt.settle_all();rt.frame(1.0);
+    let menu=element(&rt,"context-ring-menu");
+    assert!(menu.target[3]<=144.0+0.5,"{:?}",menu.target);
 }

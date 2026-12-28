@@ -1,6 +1,8 @@
 //! File viewer context-menu / reveal — port of `shared/file-menu.ts` and `main/reveal-file.ts`.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMenuId {
@@ -197,96 +199,7 @@ pub fn file_menu_choices(
     open
 }
 
-/// Path arithmetic containment (`reveal-file.ts` `contains`).
-pub fn contains(parent: &Path, child: &Path) -> bool {
-    let from = normalize(parent);
-    let to = normalize(child);
-    if from == to {
-        return true;
-    }
-    to.starts_with(&from) && to.components().count() > from.components().count()
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RevealDecision {
-    Ok { path: PathBuf, named: bool },
-    NoPath,
-    Outside { path: String },
-}
-
-/// Decide whether a reveal request may be honoured (`decideReveal`).
-pub fn decide_reveal(requested: &str, roots: &[PathBuf]) -> RevealDecision {
-    let requested = requested.trim();
-    if requested.is_empty() {
-        return RevealDecision::NoPath;
-    }
-    // A relative path is meaningless without knowing which root it is relative to, and guessing would mean trying each
-    // root until one exists -- which is a way to probe the disk.
-    if !Path::new(requested).is_absolute() {
-        return RevealDecision::Outside {
-            path: requested.into(),
-        };
-    }
-    let path = normalize(Path::new(requested));
-    if roots.iter().any(|root| contains(root, &path)) {
-        RevealDecision::Ok {
-            path,
-            named: false,
-        }
-    } else {
-        RevealDecision::Outside {
-            path: path.to_string_lossy().into_owned(),
-        }
-    }
-}
-
-/// A teammate's file, wherever it is (`decideTeammateFile`, 0.787): inside one of `roots`, or outside them all and named
-/// as the teammate's own by its recorded turn (`locust_core::named_files`). `named` is the host's lookup in its own
-/// ledger, so the path asked for is still only a request -- one honoured for a file the app has itself shown as a
-/// teammate's.
-pub fn decide_teammate_file(requested: &str, roots: &[PathBuf], named: impl FnOnce(&Path) -> bool) -> RevealDecision {
-    let decision = decide_reveal(requested, roots);
-    let RevealDecision::Outside { path } = &decision else { return decision };
-    let requested = requested.trim();
-    if Path::new(requested).is_relative() {
-        return decision;
-    }
-    // A network or device path is never looked up, and so never looked at.
-    if requested.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2 {
-        return decision;
-    }
-    let path = PathBuf::from(path);
-    if named(&path) { RevealDecision::Ok { path, named: true } } else { decision }
-}
-
-/// The folders a read asks its link question of (`readRoots`): a named file is inside none of the roots, so it is asked
-/// of its own folder -- a link there that leads somewhere else is still not the file the teammate named.
-// Electron hands these to `insideOnDisk` before a read; so does the window, before a handed file is read to be copied.
-pub fn read_roots(path: &Path, named: bool, roots: &[PathBuf]) -> Vec<PathBuf> {
-    if named { vec![path.parent().map(Path::to_path_buf).unwrap_or_default()] } else { roots.to_vec() }
-}
-
-/// Whether a file a read would open is inside one of `roots` on disk, links followed (`insideOnDisk`, 0.543, SEC-01): by
-/// path arithmetic a link in the folder that leads out of it is inside; on disk it is not. A file that is not there has no
-/// link to follow, so it is inside, and the read itself says it is missing.
-pub fn inside_on_disk(path: &Path, roots: &[PathBuf]) -> bool {
-    let Ok(real) = path.canonicalize() else { return true };
-    roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| contains(&root, &real))
-}
+pub use locust_core::file_authority::{contains, decide_reveal, decide_teammate_file, inside_on_disk, read_roots, RevealDecision};
 
 /// Reveal in Finder / file manager. Never opens/runs the file (`reveal-file.ts` rule).
 pub fn reveal_path(path: &Path) -> Result<(), String> {

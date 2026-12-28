@@ -439,3 +439,65 @@ fn an_issue_reads_once_when_many_links_ask_together_and_keeps_the_answer_for_a_m
     assert_eq!(reader.read_issue(&address()), completed);
     assert_eq!(gh.calls(), 2);
 }
+
+#[test]
+fn pull_link_cache_prunes_expired_entries_and_keeps_fresh_ones() {
+    let gh = Gh::new(|args| {
+        Ok(if args[0] == "pr" {
+            body(json!({}))
+        } else {
+            issue(json!({}))
+        })
+    });
+    let (time, now) = clock(10_000);
+    let reader = PullLinkReader::with_options(gh.clone(), now, PULL_LINK_CACHE_MS, PULL_LINK_AT_ONCE);
+
+    for n in 1..=200 {
+        assert!(reader.read_address(&at("acme", "app", n)).is_some());
+    }
+    assert_eq!(lock(&reader.cache).len(), 200);
+
+    // Advance past the 60s cache window and read two new links.
+    time.fetch_add(PULL_LINK_CACHE_MS, Ordering::SeqCst);
+    assert!(reader.read_address(&at("acme", "app", 1001)).is_some());
+    assert!(reader.read_issue_address(&at("acme", "app", 1002)).is_some());
+
+    assert_eq!(
+        lock(&reader.cache).len(),
+        2,
+        "expired links must be pruned from PullLinkReader::cache while fresh links stay"
+    );
+    let calls_before = gh.calls();
+    assert!(reader.read_address(&at("acme", "app", 1001)).is_some());
+    assert_eq!(gh.calls(), calls_before, "fresh link must still be served from cache");
+}
+
+#[test]
+fn pull_link_cache_does_not_drop_unexpired_entries_early() {
+    let gh = Gh::new(|_| Ok(body(json!({}))));
+    let (time, now) = clock(10_000);
+    let reader = PullLinkReader::with_options(gh.clone(), now, PULL_LINK_CACHE_MS, PULL_LINK_AT_ONCE);
+
+    let hot = at("acme", "app", 42);
+    assert!(reader.read_address(&hot).is_some());
+    assert_eq!(gh.calls(), 1);
+
+    // Halfway through the 60s window, many other links are read: #42 must still be cached.
+    time.fetch_add(PULL_LINK_CACHE_MS / 2, Ordering::SeqCst);
+    for n in 100..250 {
+        assert!(reader.read_address(&at("acme", "app", n)).is_some());
+    }
+    let calls_before = gh.calls();
+    assert!(reader.read_address(&hot).is_some());
+    assert_eq!(gh.calls(), calls_before, "unexpired entry must not be evicted before cache_for_ms");
+}
+
+#[test]
+fn the_drawn_link_pieces_retain_each_exact_authored_range() {
+    let original="é [read here](https://github.com/acme/app/issues/3) then https://github.com/acme/app/pull/42.";
+    let pieces=conversation_pieces_with_ranges(original);
+    let restored=pieces.iter().map(|(r,_)|&original[r.clone()]).collect::<String>();
+    assert_eq!(restored,original);
+    assert_eq!(pieces.iter().filter_map(|(r,p)|matches!(p,ConversationPiece::Link{..}).then_some(&original[r.clone()])).collect::<Vec<_>>(),
+        ["[read here](https://github.com/acme/app/issues/3)","https://github.com/acme/app/pull/42"]);
+}

@@ -3,7 +3,7 @@
 use crate::cold::Empty;
 use crate::el::{
     AtBottomFn, Cursor, DragEndFn, DragFn, DragOutFn, DropSpec, LanguagesFn, LayoutFn, LayoutTxFn, ModalSpec,
-    PasteFn, PointerFn, PressFn, ScrollOffsetFn, SelectionChangeFn, SelectionCopy, VisibleRowsFn,
+    OutsidePressFn, PasteFn, PointerFn, PressFn, ScrollOffsetFn, SelectionChangeFn, SelectionCopy, VisibleRowsFn,
     WindowFocusFn,
 };
 
@@ -17,6 +17,7 @@ pub(crate) struct Handlers {
     pub on_spellcheck_languages: Option<LanguagesFn>,
     pub modal: Option<ModalSpec>,
     pub on_press: Option<PressFn>,
+    pub on_press_outside: Option<OutsidePressFn>,
     pub on_double_press: Option<PressFn>,
     pub on_secondary_press: Option<PointerFn>,
     pub on_hover: Option<PressFn>,
@@ -49,6 +50,13 @@ pub(crate) struct Handlers {
     pub on_scroll_offset: Option<ScrollOffsetFn>,
     pub selection_copy: Option<SelectionCopy>,
     pub on_selection_change: Option<SelectionChangeFn>,
+    /// `El::find_text`.
+    pub find: Option<std::rc::Rc<crate::FindText>>,
+    pub on_found: Option<crate::el::FoundFn>,
+    /// `El::find_skip`.
+    pub find_skip: bool,
+    /// `El::mark_text`: the fill, then the letters.
+    pub mark_text: Option<(crate::Color, crate::Color)>,
     pub cursor: Option<Cursor>,
     pub press_scale: Option<f32>,
     /// Debug builds: where the app set the handlers the commit warnings name.
@@ -105,6 +113,7 @@ impl Empty for Handlers {
         on_spellcheck_languages: None,
         modal: None,
         on_press: None,
+        on_press_outside: None,
         on_double_press: None,
         on_secondary_press: None,
         on_hover: None,
@@ -132,6 +141,10 @@ impl Empty for Handlers {
         on_scroll_offset: None,
         selection_copy: None,
         on_selection_change: None,
+        find: None,
+        on_found: None,
+        find_skip: false,
+        mark_text: None,
         cursor: None,
         press_scale: None,
         #[cfg(debug_assertions)]

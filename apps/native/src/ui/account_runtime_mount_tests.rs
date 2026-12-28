@@ -147,3 +147,177 @@ fn delete_this_account_removes_just_the_account_it_named() {
     press(&mut fresh, "account-delete");
     assert_eq!(store.list().unwrap(), [kept], "{:?}", fresh.state.agent_accounts.form(Agent::Codex).message);
 }
+
+// AgentAccountsSettings.tsx:68–71,78–93,97–107: a newly added
+// account is not a sign-in. A successful sign-in changes the consumer's
+// route; Keep does nothing, Delete removes the account and its owned home.
+#[inline(never)]
+fn job247_account_window(store: &crate::store::Store, service: Arc<Accounts>) -> Box<Runtime<State>> {
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    crate::agents_section::scene(&mut s);
+    s.settings_panel.agents.as_mut().unwrap().retain(|f| f.id == "codex");
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    s.agent_accounts.fixture_accounts = Some(service);
+    s.data = Some(store.clone());
+    reload(&mut s);
+    let mut rt = Box::new(Runtime::new(s, |s, cx| crate::settings_panel::view(s, &Palette::new(cx.system_dark())),
+        (1215.0, 1800.0), Env::new(true, 1.0)));
+    rt.frame(0.0);
+    rt
+}
+
+struct Job247AccountProfile(std::path::PathBuf);
+impl Drop for Job247AccountProfile {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn job247_account_add_sign_in_keep_and_delete_are_visible_to_a_fresh_owner_and_launch() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let root = Job247AccountProfile(std::env::temp_dir().join(format!("locust-job247-account-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed))));
+    let store = crate::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let sign_ins = Arc::new(AtomicUsize::new(0));
+    let service = || {
+        let sign_ins = sign_ins.clone();
+        Arc::new(Accounts::new(store.root(), Arc::new(move |_, _, _, done| {
+            sign_ins.fetch_add(1, Ordering::Relaxed);
+            done(true);
+            Ok(Box::new(|| {}))
+        }), Box::new(|| None), Box::new(|_, _| false)))
+    };
+    let owner = service();
+    let mut rt = job247_account_window(&store, owner.clone());
+    press(&mut rt, "account-add-another-codex");
+    rt.paste("Fixture account");
+    rt.frame(0.02);
+    press(&mut rt, "account-add");
+    let [added]: [Account; 1] = owner.list().unwrap().try_into().unwrap();
+    assert_eq!(added.name, "Fixture account");
+    assert_eq!(sign_ins.load(Ordering::Relaxed), 0);
+    assert!(owner.for_new("codex").unwrap().is_none());
+    let short = &added.id[8..16];
+    press(&mut rt, &format!("account-sign-in-{short}"));
+    assert_eq!(sign_ins.load(Ordering::Relaxed), 1);
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(), Some(added.id.as_str()));
+    drop(rt);
+    drop(owner);
+
+    let owner = service();
+    let mut fresh = job247_account_window(&store, owner.clone());
+    let picked = owner.for_new("codex").unwrap();
+    assert_eq!(picked.as_deref(), Some(added.id.as_str()));
+    let expected_home = owner.home_for(&added.id);
+    let env = owner.launch_env("codex", picked.as_deref()).unwrap();
+    assert_eq!(env, locust_core::agent_accounts::env_for(Agent::Codex, &expected_home));
+    assert!(expected_home.is_dir());
+    let remove = format!("account-remove-{short}");
+    assert!(fresh.find(&remove).is_some());
+    assert!(fresh.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Signed in. New conversations use this account.")));
+    press(&mut fresh, &remove);
+    press(&mut fresh, "account-keep");
+    assert!(owner.for_new("codex").unwrap().is_some());
+    press(&mut fresh, &remove);
+    press(&mut fresh, "account-delete");
+    assert!(owner.list().unwrap().is_empty());
+    assert!(owner.for_new("codex").unwrap().is_none());
+    assert!(owner.launch_env("codex", Some(&added.id)).is_err());
+    assert!(!expected_home.exists());
+    drop(fresh);
+    drop(owner);
+    let after_owner = service();
+    let after = job247_account_window(&store, after_owner.clone());
+    assert!(after.find(&remove).is_none());
+    assert!(after_owner.for_new("codex").unwrap().is_none());
+    assert!(after_owner.launch_env("codex", None).unwrap().is_empty());
+}
+
+// Several account rows can wrap when a second account becomes Ready. A
+// newly inserted action has its final hit rectangle only after layout settles.
+// Check the visible pointer target, rather than pressing a moving transition.
+fn job248_account_press(rt:&mut Runtime<State>,key:&str){
+    rt.update(|_,tx|tx.scroll_into_view(key));
+    rt.settle_all();
+    for _ in 0..10 {rt.frame(0.05);}
+    let drawn=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).expect("current account control");
+    let (x,y)=rt.find(key).unwrap();
+    let target=rt.element_at(x,y).expect("the account control lies in the visible pane");
+    assert!(target.path()==drawn.path||target.path().starts_with(&(drawn.path.clone()+"/")),"{key} must receive its own press");
+    press(rt,key);
+}
+
+// AgentAccountsSettings.tsx:64,68–83. New-conversation routing survives
+// rename, an actually canceled second sign-in, and another desktop's
+// freshly loaded owner. The callback is a held child, not a real login.
+#[test]
+fn job248_account_rename_cancel_sign_in_and_pick_survive_fresh_owner_launch() {
+    static NEXT:AtomicUsize=AtomicUsize::new(0);
+    type Completion=Arc<Mutex<Option<Box<dyn FnOnce(bool)+Send>>>>;
+    let root=Job247AccountProfile(std::env::temp_dir().join(format!("locust-job248-account-{}-{}",
+        std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed))));
+    let store=crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    let (began,held)=mpsc::channel::<Completion>();
+    let cancelled=Arc::new(AtomicUsize::new(0));
+    let login:Arc<locust_core::agent_accounts::Login>=Arc::new({
+        let cancelled=cancelled.clone();
+        move|_,_,_,done|{
+            let slot=Arc::new(Mutex::new(Some(done)));
+            began.send(slot.clone()).unwrap();
+            let cancelled=cancelled.clone();
+            Ok(Box::new(move||{
+                cancelled.fetch_add(1,Ordering::Relaxed);
+                if let Some(done)=slot.lock().unwrap().take(){done(false);}
+            }))
+        }
+    });
+    let owner=Arc::new(Accounts::new(store.root(),login,Box::new(||None),Box::new(|_,_|false)));
+    let first=owner.add("codex","Fixture one").unwrap();
+    let second=owner.add("codex","Fixture two").unwrap();
+    let mut rt=job247_account_window(&store,owner.clone());
+    let a=&first.id[8..16];let b=&second.id[8..16];
+    job248_account_press(&mut rt,&format!("account-sign-in-{a}"));
+    let answer=held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    answer.lock().unwrap().take().unwrap()(true);
+    rt.update(|s,_|reload(s));rt.frame(0.02);
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(),Some(first.id.as_str()));
+    job248_account_press(&mut rt,&format!("account-sign-in-{b}"));
+    let answer=held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(rt.find(&format!("account-cancel-{b}")).is_some());
+    job248_account_press(&mut rt,&format!("account-cancel-{b}"));
+    assert_eq!(cancelled.load(Ordering::Relaxed),1);
+    assert!(answer.lock().unwrap().is_none());
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(),Some(first.id.as_str()));
+    assert_eq!(owner.list().unwrap().iter().find(|x|x.id==second.id).unwrap().state,AccountState::Failed);
+    // A new, deliberate sign-in can finish and move new conversations.
+    job248_account_press(&mut rt,&format!("account-sign-in-{b}"));
+    held.recv_timeout(std::time::Duration::from_secs(30)).unwrap().lock().unwrap().take().unwrap()(true);
+    rt.update(|s,_|reload(s));rt.frame(0.02);
+    assert_eq!(owner.list().unwrap().iter().find(|x|x.id==second.id).unwrap().state,AccountState::Ready);
+    let started=rt.state.agent_accounts.jobs_started;
+    job248_account_press(&mut rt,&format!("account-for-new-{b}"));
+    assert_eq!(rt.state.agent_accounts.jobs_started,started+1,"one real route selection starts one job");
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(),Some(second.id.as_str()));
+    job248_account_press(&mut rt,&format!("account-rename-{b}"));
+    rt.paste(" renamed");rt.frame(0.02);
+    job248_account_press(&mut rt,"account-save-name");
+    assert_eq!(owner.list().unwrap().iter().find(|x|x.id==second.id).unwrap().name,"Fixture two renamed");
+    drop(rt);drop(owner);
+    let fresh_owner=Arc::new(Accounts::new(store.root(),Arc::new(|_,_,_,_| panic!("a read starts no login")),
+        Box::new(||None),Box::new(|_,_|false)));
+    let mut fresh=job247_account_window(&store,fresh_owner.clone());
+    assert!(fresh.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Fixture two renamed")));
+    let picked=fresh_owner.for_new("codex").unwrap();
+    assert_eq!(picked.as_deref(),Some(second.id.as_str()));
+    assert_eq!(fresh_owner.launch_env("codex",picked.as_deref()).unwrap(),
+        locust_core::agent_accounts::env_for(Agent::Codex,&fresh_owner.home_for(&second.id)));
+    job248_account_press(&mut fresh,"account-for-new-this-computer-codex");
+    assert!(fresh_owner.for_new("codex").unwrap().is_none());
+    assert!(fresh_owner.launch_env("codex",None).unwrap().is_empty());
+    drop(fresh);
+    let reopened=job247_account_window(&store,fresh_owner);
+    assert!(reopened.find("account-for-new-this-computer-codex").is_none());
+    assert!(reopened.find(&format!("account-for-new-{b}")).is_some());
+}

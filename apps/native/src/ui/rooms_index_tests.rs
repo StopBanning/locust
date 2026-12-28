@@ -110,7 +110,7 @@ fn with_no_rooms_the_new_room_card_comes_first_and_the_none_yet_note_sits_under_
     assert_eq!(text_in(&rt, "room-create-about"), crate::room_screen::ROOM_ABOUT);
     assert!(crate::room_screen::ROOM_ABOUT.starts_with("Name it and pick who is in it. A post goes to everyone in the room at once"));
     let fields = text_in(&rt, "room-create-fields");
-    assert!(fields.contains("ROOM NAME") && fields.contains("WHO IS IN IT"), "{fields}");
+    assert!(fields.contains("Room name") && fields.contains("Who is in it"), "{fields}");
     // RoomScreen.tsx:843-846: under the card, not instead of it.
     assert_eq!(words_of(&rt, "rooms-none-yet").as_deref(), Some("No rooms yet. The first one you make appears in the sidebar under its own name."));
     let (card, note) = (rect(&rt, "room-create-card"), rect(&rt, "rooms-none-yet"));
@@ -128,6 +128,20 @@ fn rooms_there_are_are_cards_under_your_rooms_above_the_new_room_card() {
     // RoomScreen.tsx:843: the note is only for a person with no rooms.
     assert!(rt.find("rooms-none-yet").is_none());
     assert!(!any_words(&rt, "No rooms yet"));
+}
+
+// RoomScreen.tsx:785 draws each chip's face with `TeammateBot`, which draws the pet a teammate wears (TeammateBot.tsx:397-415).
+#[test]
+fn a_teammate_who_wears_a_pet_wears_it_in_the_new_room_card() {
+    for ready in [true, false] {
+        let mut s = rooms_screen(Vec::new());
+        crate::pet_faces::tests::wear_the_cat(&mut s, "argon", ready);
+        let rt = window(s);
+        assert_eq!(crate::look::faces::drawn_pet("room-create-argon").as_deref(), ready.then_some("hoodie-cat"));
+        // A pet that cannot be drawn leaves its bot, never an empty chip; nobody else's face changes.
+        assert_eq!(rt.find("bot-static-argon-20").is_none(), ready);
+        assert!(rt.find("bot-static-codec-20").is_some());
+    }
 }
 
 #[test]
@@ -234,4 +248,95 @@ fn a_narrow_window_gives_the_column_its_width() {
     }
     let (page, column) = (rect(&rt, "rooms-body"), rect(&rt, "rooms-column"));
     assert!(column[2] <= crate::room_screen::ROOMS_COLUMN && column[2] <= page[2] - 48.0 + 0.5, "{column:?} in {page:?}");
+}
+
+// RoomScreen.tsx:774–777: the roster's checkbox must say the picked state.
+#[test]
+fn job208_the_room_roster_announces_each_pick_and_unpick() {
+    let mut rt = window(rooms_screen(Vec::new()));
+    let checked = |rt: &Runtime<State>, key: &str| {
+        rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(key))
+            .expect("the real member checkbox").1.toggled()
+    };
+    let codec = "room-create-pick-codec";
+    let argon = "room-create-pick-argon";
+    assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::False));
+    press(&mut rt, codec);
+    assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::True));
+    assert_eq!(checked(&rt, argon), Some(rune::accesskit::Toggled::False));
+    press(&mut rt, codec);
+    assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::False));
+}
+
+// RoomScreen.tsx:699–703 renders each card as a button, not a mouse-only tile.
+#[test]
+fn job227_rooms_card_is_opened_by_tab_and_enter() {
+    let mut s=rooms_screen(vec![room("r1","Release",&["codec"]),room("r2","Docs",&["argon"])]);
+    s.browser.initialized=true;s.reduced_motion.set(true);
+    let mut rt=Box::new(window(s));rt.set_tab_visits_controls(true);
+    for _ in 0..200{
+        if shown(&rt).iter().any(|e|e.focused&&e.focus_visible&&e.key.as_deref()==Some("room-list-card-r2")){break;}
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(shown(&rt).iter().any(|e|e.focused&&e.key.as_deref()==Some("room-list-card-r2")));
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active,RoomView::Room(id) if id=="r2"));
+    assert!(rt.state.rooms.draft.text.is_empty());
+}
+
+#[test]
+fn job231_new_room_field_labels_and_picked_tick_match_the_measured_controls() {
+    let mut rt = window(rooms_screen(Vec::new()));
+    for (key, words, target) in [("room-create-name-label", "Room name", "room-create-name"),
+        ("room-create-members-label", "Who is in it", "room-create-members")] {
+        let e=shown(&rt).into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+        assert_eq!(e.text.as_deref(),Some(words));
+        let font=e.text_style.unwrap();
+        assert_eq!((font.size,font.weight,font.family),(12.0,600.0,rune::Family::Sans));
+        assert_eq!(e.text_color,Some(crate::look::controls::Look::of(&Palette::new(true)).c("text-secondary")));
+        let r=rect(&rt,target);
+        assert!((r[1]-e.rect[1]-e.rect[3]-4.0).abs()<1.0, "label sits four points above its own field");
+    }
+    press(&mut rt,"room-create-pick-codec");
+    let all=shown(&rt);
+    let tick=all.iter().find(|e|e.key.as_deref()==Some("room-create-tick-codec")).unwrap();
+    let name=all.iter().find(|e|e.text.as_deref()==Some("Codec") && e.path.starts_with(tick.path.rsplit_once('/').unwrap().0)).unwrap();
+    assert!((tick.rect[0]-name.rect[0]-name.rect[2]-6.0).abs()<1.0,"4px base gap plus 2px tick inset");
+    assert!((tick.opacity-0.85).abs()<0.01);
+}
+
+#[test]
+fn job234_room_form_light_footer_stays_inside_its_card_edge() {
+    let mut s=State::default();
+    crate::scenes::job232_scenes::room_form_light(&mut s);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,800.0),Env::new(false,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let card=rect(&rt,"room-create-card");
+    let foot=rect(&rt,"room-create-action");
+    let button=rect(&rt,"room-create-submit");
+    let near=|a:f32,b:f32| assert!((a-b).abs()<0.6,"{a} != {b}");
+    near(foot[0]-card[0],1.0);
+    near(card[0]+card[2]-foot[0]-foot[2],1.0);
+    near(card[1]+card[3]-foot[1]-foot[3],1.0);
+    near(foot[3],47.0);
+    near(button[1]-foot[1],9.0);
+    near(foot[0]+foot[2]-button[0]-button[2],12.0);
+    let elements=shown(&rt);
+    let foot=elements.iter().find(|e|e.key.as_deref()==Some("room-create-action")).unwrap();
+    assert_eq!(foot.fill,crate::look::tokens(false).color("bg-raised-2"));
+    // Its ground keeps inside the card's rounded edge: a square band drew over the edge at both lower corners.
+    let ground=foot.fill.premul(1.0);
+    let r=crate::look::tokens(false).px("radius-card")-1.0;
+    let band=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT&&i.fill==ground
+        &&(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)).expect("the band is drawn");
+    // The band's own box is square: the one real parent mask carries
+    // the inside radii, so the rail continues cleanly around both corners.
+    assert_eq!(band.radii,[0.0;4]);
+    let [x,y,w,h]=card;
+    assert_eq!(band.clip,[x.round()+1.0,y.round()+1.0,(x+w).round()-1.0,(y+h).round()-1.0]);
+    assert_eq!(rune::render::unpack_clip_radii(band.fade[3]),[r;4]);
 }

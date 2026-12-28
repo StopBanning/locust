@@ -113,7 +113,21 @@ fn readies_a_turn_of_an_agent_that_is_signed_in_there_and_hands_back_one_that_is
             );
             assert!(turns.of(MISSION).is_some());
 
-            let missing = prepare(turns, folder, Some((CloudAgent::Codex, None)), None, false);
+            // The turn is recorded now, so asking for the same one again never sends it twice.
+            let again = prepare(turns, folder, Some((CloudAgent::Codex, None)), None, false);
+            assert_eq!(refused(again), crate::cloud_turns::ALREADY_ADMITTED);
+
+            let missing = turns.prepare(
+                PrepareInput {
+                    mission_id: "mission_next",
+                    folder,
+                    follows: None,
+                    open_code_version: None,
+                    agent: Some((CloudAgent::Codex, None)),
+                    set_up: false,
+                },
+                &mut |_| {},
+            );
             assert_eq!(
                 refused(missing),
                 "Locust could not tell which Codex is installed here, so it cannot put the same one on your cloud computer."

@@ -57,17 +57,16 @@ fn a_replys_words_its_step_rows_and_details_start_on_one_edge_16_inside_the_colu
 
 #[test]
 fn a_step_with_nothing_inside_is_the_same_line_without_its_chevron() {
-    // `.lc-steps__line { padding: 2px 0; font-size: var(--lc-text-control) }`; `.is-static` changes only the cursor
+    // `.lc-steps__line { padding: 2px 0 }`, in `type_::STEP_LINE` (Colin, 24 Dec 2026); `.is-static` changes only the cursor
     // and the hover ink. A lone thought that is only its headline ("Planning the checks") is such a line.
     let line = rule(".lc-steps__line");
-    assert!(line.contains("padding: 2px 0;") && line.contains("font-size: var(--lc-text-control);"), "{line}");
+    assert!(line.contains("padding: 2px 0;"), "{line}");
     let els = drawn();
     let text_of = |starts: &str| els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with(starts))).unwrap_or_else(|| panic!("no {starts}"));
     let lone = text_of("Planning the checks");
     let button = text_of("Ran 2 commands");
     assert_eq!(lone.rect[3], button.rect[3], "the same type and line as a step that opens");
-    let control = crate::look::locust_type().control;
-    assert_eq!(control.size, token_px("text-control"));
+    assert!((lone.rect[3] - crate::look::reading_size::line("standard")).abs() < 0.6, "a paragraph's line: {:?}", lone.rect);
     // Its row is the words and 2 above and below, as the button form's.
     let row_of = |e: &rune::ElementInfo| &els[e.parent.expect("in a row")];
     assert!((row_of(lone).rect[3] - (lone.rect[3] + 2.0 * 2.0)).abs() < 0.6, "padding 2px 0: {:?}", row_of(lone).rect);

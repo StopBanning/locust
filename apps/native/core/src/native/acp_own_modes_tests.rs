@@ -69,3 +69,31 @@ fn your_own_agent_runs_in_the_mode_chosen_from_its_own_and_offers_them_in_its_ow
     let prompt = order.iter().rposition(|m| m == "session/prompt").unwrap();
     assert!(set < prompt, "{order:?}");
 }
+
+#[test]
+fn a_failed_initialize_does_not_forget_a_picked_read_only_mode() {
+    let t = Temp::new();
+    let script = t.0.join("own_agent_refuses.py");
+    fs::write(&script, r#"import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, message='Synthetic refusal'))), flush=True)
+"#).unwrap();
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned()])));
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) { crate::runtime::acp_modes::remember_offered("acp", &[]); }
+    }
+    let _forget = Forget;
+    use crate::runtime::acp_modes::{self, AgentMode};
+    acp_modes::remember_offered("acp", &[
+        AgentMode { id: "code".into(), name: "Code".into(), description: None },
+        AgentMode { id: "architect".into(), name: "Plan first".into(), description: None },
+    ]);
+    assert!(acp_modes::choose_for("acp", Some("architect")));
+    let own = Teammate { id: "own_agent".into(), name: "Own".into(), runtime: Some("acp".into()), model: None, runs_in: "approve-each".into(), ..codex(&t) };
+    let first = send(Send { teammate: own, model: None, ..job(&t, None, "Plan the change.") }).unwrap();
+    finished(&first.conversation_id);
+    // A disconnected agent has not withdrawn its mode. In particular, the
+    // following send must not silently use the writing default.
+    assert_eq!(acp_modes::chosen_for("acp").as_deref(), Some("architect"));
+}

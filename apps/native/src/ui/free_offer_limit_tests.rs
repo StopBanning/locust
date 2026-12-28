@@ -77,7 +77,7 @@ fn case(payload: Value, model: &str) -> (TempDir, Runtime<State>) {
     });
     let mut rt = Runtime::new(
         s,
-        |s, _| col().children(view(s, &Palette::new(true))),
+        |s, _| col().children(view(s, &Palette::new(true), 720.0)),
         (800.0, 200.0),
         Env::new(true, 1.0),
     );

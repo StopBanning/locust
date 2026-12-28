@@ -53,6 +53,7 @@ fn unfocused(mut rt: Runtime<State>) -> Runtime<State> {
 
 /// State A's frames and rebuilds over two seconds after half a second's start, with `extra` frames put in between two
 /// steps first, as a hover's or a landing reply's come: no floor.
+#[inline(never)]
 fn after_extra_frames(extra: usize) -> (u32, u64) {
     let mut rt = unfocused(window("m_other", false));
     let mut clock = 0.0;
@@ -81,6 +82,13 @@ fn a_running_rows_band_frames_the_window_once_a_step_however_often_something_els
     assert!(frames_after <= frames + 2, "{frames_after} frames in two seconds after three extra frames, {frames} with none: a wake chain came back");
     assert!(commits_after <= 2, "{commits_after} rebuilds in two seconds after three extra frames");
 
+    focused_band_and_face();
+}
+
+// Keep this large window fixture in a separate stack frame. The earlier
+// unfocused measurements have already dropped their fixtures when we call it.
+#[inline(never)]
+fn focused_band_and_face() {
     // Focused, Wren's face (Wren's row runs) frames the window on its own beat too; those frames rebuild nothing.
     let mut rt = window("m_other", false);
     let mut clock = 0.0;

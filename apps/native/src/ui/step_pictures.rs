@@ -61,41 +61,119 @@ pub(super) fn zoom_around(view: ImageView, factor: f64, px: f64, py: f64, min_sc
 }
 type PictureKey = (std::path::PathBuf, String);
 type Stamp = crate::workspace_image::PictureStamp;
-type Stamps = std::sync::Arc<std::sync::Mutex<HashMap<PictureKey, (std::path::PathBuf, Option<Stamp>)>>>;
+type StampMap = HashMap<PictureKey, (PathBuf, Option<Stamp>)>;
+type Stamps = std::sync::Arc<std::sync::Mutex<StampMap>>;
+type InvalidPictures = Vec<(PictureKey, PathBuf, Option<Stamp>)>;
+type Resolution = Result<(PathBuf, Stamp), &'static str>;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum PictureKind { Direct, Linked, Column((String, String, String)), ViewerPdf(u64) }
+
+/// A small preview's own key: the comparison column it belongs to, if any, and the picture under `small_key`.
+type SmallKey = (Option<(String, String, String)>, PictureKey);
+
+/// The file a preview was read from, and its pixels, already cut and shrunk. A file that would not decode is still
+/// watched: a picture caught half-written is read again when the rest of it lands.
+type SmallRead = Option<(PathBuf, Stamp, Option<(u32, u32, Vec<u8>)>)>;
+
+/// How tall a closed step line's preview is, and how narrow and wide it may be (Claude's own row, 24 Dec 2026).
+pub(super) const SMALL_HEIGHT: f32 = 22.0;
+const SMALL_WIDTHS: (f32, f32) = (18.0, 40.0);
+/// Pixels to a point in a kept preview.
+const SMALL_SCALE: f32 = 2.0;
+/// Previews read at once. Each reader holds one whole decoded picture (a Retina screenshot is about 24 MB) until it is
+/// shrunk; the next starts when one lands, as its landing draws the line again.
+const SMALL_READERS: usize = 2;
+
+struct FirstRead {
+    resolved: Resolution,
+    #[cfg(test)]
+    checks: usize,
+}
+#[cfg(test)]
+type ReadStamp = Box<dyn FnMut(&Path) -> std::io::Result<Option<Stamp>> + Send>;
 
 /// Keep pictures from the active thread; the cache never evicts half of a drawn reply.
 #[derive(Default)]
 pub(super) struct PictureChecks {
-    scope: std::cell::RefCell<Option<(String, Option<String>, std::path::PathBuf)>>,
+    scope: std::cell::RefCell<Option<(u64, String, Option<String>, std::path::PathBuf)>>,
     stamps: Stamps,
+    scan: Latest<InvalidPictures>,
     due: f64,
-    epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    held_read: Option<ReadStamp>,
+    // A separate slot per authorized picture, on Latest's existing worker
+    // pool. Scope retirement drops the slots, including any unread answers.
+    first: std::cell::RefCell<HashMap<(PictureKind, PictureKey), Latest<FirstRead>>>,
+    columns: std::cell::RefCell<HashMap<((String, String, String), PictureKey), Option<rune::Image>>>,
+    // Path-only PDF reads (including headless fixtures) are owned by the installed viewer,
+    // never the conversation cache. The normal viewer uses its worker-owned PNGs directly.
+    viewer: std::cell::RefCell<HashMap<PictureKey, Option<rune::Image>>>,
+    decoding: std::cell::RefCell<Vec<(PictureKind, PictureKey, rune::Image)>>,
+    /// The small previews at the end of a closed step line: the ones being read, and what each read came to.
+    small_reads: std::cell::RefCell<HashMap<SmallKey, Latest<SmallRead>>>,
+    small: std::cell::RefCell<HashMap<SmallKey, Option<rune::Image>>>,
+    #[cfg(test)]
+    worker_checks: std::cell::Cell<usize>,
+    #[cfg(test)]
+    first_before: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    live_capture: bool,
 }
 
-fn scope(s: &State, folder: &std::path::Path) {
+fn scope_id(s: &State) -> (u64, String, Option<String>) {
     let selected = selected_conversation(s);
-    let next = (
+    (
+        s.page_visit,
         selected.map(|(teammate, _)| teammate.id.clone()).unwrap_or_default(),
         s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone())
             .or_else(|| selected.and_then(|(_, thread)| thread.conversation_id.clone())),
-        folder.to_owned(),
-    );
+    )
+}
+
+fn clear_scope(s: &State) {
+    s.picture_checks.scan.cancel();
+    s.thread_pictures.borrow_mut().clear();
+    s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    s.picture_checks.first.borrow_mut().retain(|(kind, _), _| matches!(kind, PictureKind::ViewerPdf(_)));
+    s.picture_checks.columns.borrow_mut().clear();
+    s.picture_checks.decoding.borrow_mut().retain(|(kind, _, _)| matches!(kind, PictureKind::ViewerPdf(_)));
+    s.picture_checks.small_reads.borrow_mut().clear();
+    s.picture_checks.small.borrow_mut().clear();
+    s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
+/// Replacing or closing one viewer drops its path readers and strong decoded handles immediately.
+/// Their asynchronous answers belong to that generation; a later PDF with the same path owns a new read.
+pub(super) fn clear_viewer(s: &State) {
+    s.picture_checks.viewer.borrow_mut().clear();
+    s.picture_checks.first.borrow_mut().retain(|(kind, _), _| !matches!(kind, PictureKind::ViewerPdf(_)));
+    s.picture_checks.decoding.borrow_mut().retain(|(kind, _, _)| !matches!(kind, PictureKind::ViewerPdf(_)));
+}
+
+#[cfg(test)]
+pub(super) fn viewer_handles_for_test(s: &State) -> usize { s.picture_checks.viewer.borrow().len() }
+
+fn scope(s: &State, folder: &Path) {
+    let (visit, owner, mission) = scope_id(s);
+    let next = (visit, owner, mission, folder.to_owned());
     let mut previous = s.picture_checks.scope.borrow_mut();
     if previous.as_ref() != Some(&next) {
-        if previous.is_some() {
-            s.thread_pictures.borrow_mut().clear();
-            let mut linked = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            s.picture_checks.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            linked.clear();
-            s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        }
+        if previous.is_some() { clear_scope(s); }
         *previous = Some(next);
     }
 }
 
-fn stamped_image(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: std::path::PathBuf) -> rune::Image {
+fn column_is_current(s: &State, kind: &PictureKind) -> bool {
+    match kind {
+        PictureKind::Column(key) => super::compare_view::column_picture_current(s, key),
+        PictureKind::ViewerPdf(epoch) => s.file_view.is_some() && *epoch == s.file_view_generation,
+        _ => true,
+    }
+}
+
+fn image_with_stamp(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: PathBuf, stamp: Option<Stamp>) -> rune::Image {
     use std::hash::{Hash, Hasher};
-    let stamp = crate::workspace_image::picture_stamp(&path);
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     stamp.hash(&mut hash);
     let image = cache.file_revision(&path, PICTURE_MAX_HEIGHT, 2.0, hash.finish());
@@ -103,15 +181,298 @@ fn stamped_image(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, pa
     image
 }
 
-/// Stamp checks use existing data polls, separately from paint, and never hold the cache lock while checking disk.
+/// Legacy scene and one-frame tests capture a settled frame, by waiting
+/// for the *worker*, never by resolving the path on the drawing thread.
+/// A live test explicitly exercises the real nonwaiting draw below.
+pub(super) fn capture_pictures(#[cfg_attr(not(test), allow(unused_variables))] s: &State) -> bool {
+    // HEADLESS is the whole process's, and tests that share one set it: a test says for itself.
+    #[cfg(test)]
+    return !s.picture_checks.live_capture;
+    #[cfg(not(test))]
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn first_picture(
+    s: &State, kind: PictureKind, key: &PictureKey,
+    resolve: impl FnOnce() -> Result<PathBuf, &'static str> + Send + 'static,
+) -> Option<Result<rune::Image, &'static str>> {
+    let cache = s.image_cache.as_ref()?;
+    let mut first = s.picture_checks.first.borrow_mut();
+    let slot_key = (kind.clone(), key.clone());
+    let job = first.entry(slot_key.clone()).or_insert_with(|| {
+        // The same presentation waker that the existing revision reader
+        // has also wakes when a refusal arrives (no decoder needed).
+        let job = s.picture_checks.scan.sibling();
+        #[cfg(test)]
+        let before = s.picture_checks.first_before.borrow_mut().take();
+        job.request((), move |()| {
+            #[cfg(test)]
+            crate::workspace_image::take_disk_checks();
+            #[cfg(test)]
+            if let Some(before) = before { before(); }
+            let resolved = resolve().and_then(|path| {
+                match crate::workspace_image::checked_picture_stamp(&path) {
+                    Ok(Some(stamp)) => Ok((path, stamp)),
+                    Ok(None) => Err("No such file."),
+                    Err(_) => Err("Could not be read."),
+                }
+            });
+            FirstRead {
+                resolved,
+                #[cfg(test)]
+                checks: crate::workspace_image::take_disk_checks(),
+            }
+        });
+        job
+    });
+    if capture_pictures(s) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while job.is_pending() {
+            if std::time::Instant::now() >= until { break; }
+            std::thread::yield_now();
+        }
+    }
+    let answer = job.take()?;
+    first.remove(&slot_key);
+    Some(read_image(s, cache, &kind, key, answer))
+}
+
+fn read_image(s: &State, cache: &rune::ImageCache, kind: &PictureKind, key: &PictureKey, answer: FirstRead) -> Result<rune::Image, &'static str> {
+    #[cfg(test)]
+    s.picture_checks.worker_checks.set(s.picture_checks.worker_checks.get() + answer.checks);
+    answer.resolved.map(|(path, stamp)| {
+        if matches!(kind, PictureKind::ViewerPdf(_)) {
+            // A viewer path read is a settled snapshot, not a conversation picture to invalidate later.
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            Some(stamp).hash(&mut hash);
+            cache.file_revision(&path, PICTURE_MAX_HEIGHT, 2.0, hash.finish())
+        } else { image_with_stamp(cache, &s.picture_checks.stamps, key, path, Some(stamp)) }
+    })
+}
+
+fn save_answer(s: &State, kind: &PictureKind, key: &PictureKey, answer: Result<rune::Image, &'static str>) {
+    if let Ok(image) = &answer && !image.is_ready() {
+        s.picture_checks.decoding.borrow_mut().push((kind.clone(), key.clone(), image.clone()));
+    }
+    match kind {
+        PictureKind::Direct => { s.thread_pictures.borrow_mut().insert(key.clone(), answer.ok()); }
+        PictureKind::Linked => { s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), Some(answer)); }
+        PictureKind::Column(column) => { s.picture_checks.columns.borrow_mut().insert((column.clone(), key.clone()), answer.ok()); }
+        PictureKind::ViewerPdf(epoch) => {
+            if *epoch == s.file_view_generation && s.file_view.is_some() { s.picture_checks.viewer.borrow_mut().insert(key.clone(), answer.ok()); }
+        }
+    }
+}
+
+/// The real data wake must change the view even when a refusal answers
+/// and no decoder runs. Never publish a receipt for a closed thread.
+fn poll_first(s: &State) -> bool {
+    let id = scope_id(s);
+    if s.picture_checks.scope.borrow().as_ref().is_some_and(|(visit, owner, mission, _)| {
+        (*visit, owner.as_str(), mission.as_ref()) != (id.0, id.1.as_str(), id.2.as_ref())
+    }) {
+        clear_scope(s);
+        *s.picture_checks.scope.borrow_mut() = None;
+    }
+    let Some(cache) = s.image_cache.as_ref() else { return false; };
+    let mut changed = false;
+    s.picture_checks.decoding.borrow_mut().retain(|(kind, _, image)| {
+        if !column_is_current(s, kind) { return false; }
+        if image.is_ready() { changed = true; false } else { true }
+    });
+    s.picture_checks.first.borrow_mut().retain(|(kind, key), job| {
+        if !column_is_current(s, kind) { return false; }
+        if job.is_pending() { return true; }
+        let Some(answer) = job.take() else { return true; };
+        save_answer(s, kind, key, read_image(s, cache, kind, key, answer));
+        changed = true;
+        false
+    });
+    let mut landed = Vec::new();
+    s.picture_checks.small_reads.borrow_mut().retain(|key, job| {
+        if key.0.as_ref().is_some_and(|column| !super::compare_view::column_picture_current(s, column)) { return false; }
+        if job.is_pending() { return true; }
+        let Some(answer) = job.take() else { return true; };
+        landed.push((key.clone(), answer));
+        false
+    });
+    for (key, answer) in landed {
+        save_small(s, cache, key, answer);
+        changed = true;
+    }
+    changed
+}
+
+/// The size a picture's small preview is drawn at: one height, as wide as its shape makes it within `SMALL_WIDTHS`.
+fn small_size(width: u32, height: u32) -> (f32, f32) {
+    let wide = SMALL_HEIGHT * width.max(1) as f32 / height.max(1) as f32;
+    (wide.clamp(SMALL_WIDTHS.0, SMALL_WIDTHS.1).round(), SMALL_HEIGHT)
+}
+
+/// Read a picture and keep only its preview: cut to the preview's shape (a tall page keeps its top, a wide strip its
+/// middle) and shrunk, so a long conversation of screenshots never holds the screenshots.
+fn read_small(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    use image::ImageDecoder;
+    let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let turned = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut whole = image::DynamicImage::from_decoder(decoder).ok()?;
+    whole.apply_orientation(turned);
+    let (w, h) = (whole.width().max(1), whole.height().max(1));
+    let (to_w, to_h) = small_size(w, h);
+    let shape = to_w / to_h;
+    let cut_w = ((h as f32 * shape).round() as u32).clamp(1, w);
+    let cut_h = ((w as f32 / shape).round() as u32).clamp(1, h);
+    let cut = whole.crop_imm((w - cut_w) / 2, 0, cut_w, cut_h);
+    let (px_w, px_h) = ((to_w * SMALL_SCALE) as u32, (to_h * SMALL_SCALE) as u32);
+    Some((px_w, px_h, cut.thumbnail_exact(px_w, px_h).into_rgba8().into_raw()))
+}
+
+fn save_small(s: &State, cache: &rune::ImageCache, key: SmallKey, answer: SmallRead) {
+    let image = answer.and_then(|(path, stamp, pixels)| {
+        s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.1.clone()).or_insert((path, Some(stamp)));
+        pixels.map(|(w, h, pixels)| cache.rgba(w, h, pixels))
+    });
+    if let Some(image) = &image && !image.is_ready() {
+        s.picture_checks.decoding.borrow_mut().push((PictureKind::Direct, key.1.clone(), image.clone()));
+    }
+    s.picture_checks.small.borrow_mut().insert(key, image);
+}
+
+/// A picture's key among the previews, apart from the same picture drawn whole: a changed file withdraws each by its own.
+fn small_key(folder: &Path, path: &str) -> PictureKey {
+    (folder.to_path_buf(), format!("small\0{path}"))
+}
+
+/// What a closed step line knows of one picture it could show.
+pub(super) enum Small {
+    Drawn(rune::Image),
+    /// Being read, or waiting its turn.
+    Coming,
+    /// Refused, gone, or not a picture this window can read.
+    None,
+}
+
+/// The preview of `path`, for the end of a closed step line: read off the window's thread, by the same checks as the
+/// whole picture under the open step.
+pub(super) fn small_picture(s: &State, column: Option<&super::compare_view::ColumnFiles>, path: &str) -> Small {
+    if !locust_core::image_files::is_image_path(path) { return Small::None; }
+    let Some(cache) = s.image_cache.as_ref() else { return Small::None };
+    let asked = path.to_owned();
+    type Resolve = Box<dyn FnOnce() -> Result<PathBuf, &'static str> + Send>;
+    let found: Option<(PathBuf, PathBuf, Resolve)> = match column {
+        Some(column) => (|| {
+            let folder = column.folder()?.to_path_buf();
+            Some((folder, column.picture_scope(s)?.to_path_buf(), Box::new(column.picture_request(s, path)?) as Resolve))
+        })(),
+        None => crate::activity_drawers::foot_workspace(s).map(PathBuf::from).map(|folder| {
+            let root = folder.clone();
+            (folder.clone(), folder, Box::new(move || crate::workspace_image::workspace_image(&asked, &root, std::slice::from_ref(&root))) as Resolve)
+        }),
+    };
+    let Some((folder, cache_folder, resolve)) = found else { return Small::None };
+    scope(s, &cache_folder);
+    let key: SmallKey = (column.map(|column| column.menu_key()), small_key(&folder, path));
+    if !s.picture_checks.small.borrow().contains_key(&key) {
+        let mut reads = s.picture_checks.small_reads.borrow_mut();
+        if !reads.contains_key(&key) {
+            if reads.len() >= SMALL_READERS { return Small::Coming; }
+            let job = s.picture_checks.scan.sibling();
+            job.request((), move |()| {
+                let path = resolve().ok()?;
+                let stamp = crate::workspace_image::checked_picture_stamp(&path).ok()??;
+                let pixels = read_small(&path);
+                Some((path, stamp, pixels))
+            });
+            reads.insert(key.clone(), job);
+        }
+        if !capture_pictures(s) { return Small::Coming; }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while reads[&key].is_pending() && std::time::Instant::now() < until { std::thread::yield_now(); }
+        let Some(answer) = reads[&key].take() else { return Small::Coming };
+        reads.remove(&key);
+        drop(reads);
+        save_small(s, cache, key.clone(), answer);
+    }
+    let Some(image) = s.picture_checks.small.borrow().get(&key).cloned().flatten() else { return Small::None };
+    if capture_pictures(s) { let _ = image.wait(); }
+    if !image.is_ready() { return Small::Coming; }
+    if image.error().is_some() { Small::None } else { Small::Drawn(image) }
+}
+
+/// A small preview as it sits at the end of a closed step line; a press opens the picture beside the conversation.
+pub(super) fn small_card(image: &rune::Image, path: &str, l: &crate::look::controls::Look, open: impl Fn(&mut State) + 'static) -> Option<El> {
+    let [w, h] = image.size()?;
+    let corner = crate::look::shape::STEP_PICTURES_CARD_PICTURE;
+    let (w, h) = (w as f32 / SMALL_SCALE, h as f32 / SMALL_SCALE);
+    // The edge is a frame round the picture: a dark screenshot has no edge of its own on a dark ground.
+    Some(row().key(format!("step-picture:{path}")).size(w + 2.0, h + 2.0).center().shrink_weight(0.0)
+        .radius(corner).clip_rounded(corner).border(1.0, l.c("border-card"))
+        .child(el().size(w, h).shrink_weight(0.0).pixels(image.pixels()).radius(crate::look::shape::STEP_PICTURES_SMALL_INNER).clip_rounded(crate::look::shape::STEP_PICTURES_SMALL_INNER))
+        .role("button").label(format!("Open {path}")).help(path.to_owned()).focusable(true).cursor(rune::Cursor::Pointer)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")).on_press(open))
+}
+
+#[cfg(test)]
+pub(super) fn column_reader_for_test(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> bool {
+    column.folder().is_some_and(|folder| s.picture_checks.first.borrow().contains_key(
+        &(PictureKind::Column(column.menu_key()), (folder.to_path_buf(), path.to_owned()))))
+}
+
+#[cfg(test)]
+pub(super) fn column_receipt_for_test(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<bool> {
+    let key = (column.menu_key(), (column.folder()?.to_path_buf(), path.to_owned()));
+    s.picture_checks.columns.borrow().get(&key).map(Option::is_some)
+}
+
+#[cfg(test)]
+pub(super) fn hold_first_for_test(s: &mut State, before: impl FnOnce() + Send + 'static) {
+    s.picture_checks.live_capture = true;
+    *s.picture_checks.first_before.get_mut() = Some(Box::new(before));
+}
+
+pub(super) fn set_waker(s: &State, waker: Waker) {
+    s.picture_checks.scan.set_waker(waker);
+}
+
+/// AttachedImage.tsx:7–13, 50–54 reads and takes an answer asynchronously.
+/// Native's extra revision check keeps its existing one-second data-poll
+/// cadence. Never stat a picture on the window's poll thread, and do not
+/// restart a held check or add an idle timer.
 pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
-    if now < s.picture_checks.due { return false; }
+    // Checking pending first means an answer cannot be lost by replacing
+    // its slot just as it finishes. An unchanged/unknown answer does not wake.
+    let changed_first = poll_first(s) | crate::pdf_pages_ui::poll_viewer_ready(s);
+    if s.picture_checks.scan.is_pending() { return changed_first; }
+    let changed = s.picture_checks.scan.take().is_some_and(|invalid| invalidate_changed(s, invalid)) | changed_first;
+    if now < s.picture_checks.due { return changed; }
     s.picture_checks.due = now + 1.0;
     let previous = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    let invalid: Vec<_> = previous.into_iter().filter_map(|(key, (path, was))| {
-        (crate::workspace_image::picture_stamp(&path) != was).then_some((key, path, was))
-    }).collect();
-    if invalid.is_empty() { return false; }
+    if previous.is_empty() { return changed; }
+    #[cfg(test)]
+    let mut held = s.picture_checks.held_read.take();
+    s.picture_checks.scan.request_opt(previous, move |previous| {
+        let invalid: InvalidPictures = previous.into_iter().filter_map(|(key, (path, was))| {
+            #[cfg(test)]
+            let stamp = if let Some(read) = held.as_mut() { read(&path) } else { crate::workspace_image::checked_picture_stamp(&path) };
+            #[cfg(not(test))]
+            let stamp = crate::workspace_image::checked_picture_stamp(&path);
+            // A transient refusal is not evidence the previously read
+            // picture vanished. Only a measured, different stamp is.
+            matches!(stamp, Ok(stamp) if stamp != was).then_some((key, path, was))
+        }).collect();
+        (!invalid.is_empty()).then_some(invalid)
+    });
+    changed
+}
+
+fn invalidate_changed(s: &mut State, invalid: InvalidPictures) -> bool {
     let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut stamps = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut changed = false;
@@ -119,6 +480,9 @@ pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
         if stamps.get(&key) != Some(&(path, was)) { continue; }
         stamps.remove(&key);
         s.thread_pictures.borrow_mut().remove(&key);
+        s.picture_checks.columns.borrow_mut().retain(|(_, picture), _| picture != &key);
+        s.picture_checks.small.borrow_mut().retain(|(_, picture), _| picture != &key);
+        s.picture_checks.decoding.borrow_mut().retain(|(kind, picture, _)| matches!(kind, PictureKind::ViewerPdf(_)) || picture != &key);
         kept.remove(&key);
         changed = true;
     }
@@ -135,46 +499,53 @@ pub(super) fn fitted(size: [u32; 2], max_w: f32, max_h: f32) -> (f32, f32) {
 /// The picture for `path` in this conversation, when it may be drawn and has decoded.
 pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
     let folder = std::path::PathBuf::from(crate::activity_drawers::foot_workspace(s)?);
-    picture_from(s, path, &folder, &folder, || {
-        crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder)).ok()
+    let asked = path.to_owned();
+    let root = folder.clone();
+    picture_from(s, PictureKind::Direct, path, &folder, &folder, move || {
+        crate::workspace_image::workspace_image(&asked, &root, std::slice::from_ref(&root))
     })
 }
 
 /// FileViewer.tsx:350–352: each page PNG belongs to the opened PDF's folder.
 /// Keep the active thread's cache scope even when the viewer reads a different known root.
 pub(super) fn viewer_pdf_picture(s: &State, path: &str, folder: &Path) -> Option<rune::Image> {
-    let active = crate::activity_drawers::foot_workspace(s);
-    picture_from(s, path, folder, active.as_deref().map(Path::new).unwrap_or(folder), || {
-        crate::workspace_image::workspace_image(path, folder, &[folder.to_path_buf()]).ok()
+    let asked = path.to_owned();
+    let root = folder.to_path_buf();
+    picture_from(s, PictureKind::ViewerPdf(s.file_view_generation), path, folder, folder, move || {
+        crate::workspace_image::workspace_image(&asked, &root, std::slice::from_ref(&root))
     })
 }
 
 pub(super) fn column_picture(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<rune::Image> {
     let folder = column.folder()?;
     let scope = column.picture_scope(s)?;
-    picture_from(s, path, folder, &scope, || {
-        let checked = column.file(s, path)?;
-        let image = crate::workspace_image::workspace_image(path, folder, &[folder.to_path_buf()]).ok()?;
-        (image == checked).then_some(image)
-    })
+    let request = column.picture_request(s, path)?;
+    picture_from(s, PictureKind::Column(column.menu_key()), path, folder, &scope, request)
 }
 
 fn picture_from(
-    s: &State, path: &str, folder: &Path, cache_folder: &Path, resolve: impl FnOnce() -> Option<PathBuf>,
+    s: &State, kind: PictureKind, path: &str, folder: &Path, cache_folder: &Path,
+    resolve: impl FnOnce() -> Result<PathBuf, &'static str> + Send + 'static,
 ) -> Option<rune::Image> {
-    let cache = s.image_cache.as_ref()?;
-    scope(s, cache_folder);
+    s.image_cache.as_ref()?;
+    if !matches!(kind, PictureKind::ViewerPdf(_)) { scope(s, cache_folder); }
     let key = (folder.to_path_buf(), path.to_owned());
-    let mut kept = s.thread_pictures.borrow_mut();
-    if !kept.contains_key(&key) {
-        let picture = resolve().map(|real| stamped_image(cache, &s.picture_checks.stamps, &key, real));
-        kept.insert(key.clone(), picture);
-    }
-    let image = kept.get(&key)?.clone()?;
-    // A snapshot, a video or a test draws one frame: it needs the decode done before paint.
-    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
-        let _ = image.wait();
-    }
+    let known = match &kind {
+        PictureKind::Column(column) => s.picture_checks.columns.borrow().get(&(column.clone(), key.clone())).cloned(),
+        PictureKind::ViewerPdf(_) => s.picture_checks.viewer.borrow().get(&key).cloned(),
+        _ => s.thread_pictures.borrow().get(&key).cloned(),
+    };
+    let image = match known {
+        Some(image) => image?,
+        None => {
+            let answer = first_picture(s, kind.clone(), &key, resolve)?;
+            save_answer(s, &kind, &key, answer.clone());
+            answer.ok()?
+        }
+    };
+    // Snapshot captures keep their first settled frame, on the same
+    // decode worker. A live window never waits on a reader or decoder.
+    if capture_pictures(s) { let _ = image.wait(); }
     (image.is_ready() && image.error().is_none()).then_some(image)
 }
 
@@ -491,55 +862,32 @@ pub(super) enum LinkPicture {
 /// A picture a finished reply links to (1 Dec 2026, `locust_core::reply_pictures`): inside the conversation's folder, or
 /// outside it and named by a teammate's own record (`workspace_image::reply_picture`), asked of the disk once.
 ///
-/// The folder check is a few file-system calls and runs here. The named lookup reads every ledger the app keeps -- some
-/// hundreds of megabytes on a well-used machine -- so it runs on a thread of its own, and the frame says "decoding"
-/// until it answers; the decode it starts there wakes the window when the picture is ready.
+/// ThreadItems.tsx:289, App.tsx:2313: ask the host for a linked
+/// picture, including its potentially long proof across teammate ledgers.
+/// Neither the initial folder check nor that proof belongs on the window.
 pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
     let Some(folder) = crate::activity_drawers::foot_workspace(s) else {
         return LinkPicture::Refused("No workspace.");
     };
-    let Some(cache) = s.image_cache.clone() else { return LinkPicture::Decoding };
-    let folder = std::path::PathBuf::from(folder);
+    if s.image_cache.is_none() { return LinkPicture::Decoding; }
+    let folder = PathBuf::from(folder);
     scope(s, &folder);
     let key = (folder.clone(), path.to_owned());
     let known = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
     let answer = match known {
         Some(answer) => answer,
         None => {
-            let quick = crate::workspace_image::workspace_image(path, &folder, std::slice::from_ref(&folder));
-            let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if quick != Err("Outside the workspace.") {
-                let answer = Some(quick.map(|real| stamped_image(&cache, &s.picture_checks.stamps, &key, real)));
-                kept.insert(key, answer.clone());
-                answer
-            } else {
-                kept.insert(key.clone(), None);
-                drop(kept);
-                // The folders a relative name in a record counts against: every teammate's, and this conversation's.
-                let mut folders: Vec<String> = s.teammates.iter().filter_map(|t| t.folder.clone()).filter(|f| !f.is_empty()).collect();
-                folders.push(folder.to_string_lossy().into_owned());
-                let shared = s.link_pictures.clone();
-                let stamps = s.picture_checks.stamps.clone();
-                let epoch = s.picture_checks.epoch.clone();
-                let requested_epoch = epoch.load(std::sync::atomic::Ordering::Relaxed);
-                let asked = path.to_owned();
-                let ask = move || {
-                    let named = |file: &std::path::Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
-                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named);
-                    let mut linked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if epoch.load(std::sync::atomic::Ordering::Relaxed) == requested_epoch {
-                        let answer = answer.map(|real| stamped_image(&cache, &stamps, &key, real));
-                        linked.insert(key, Some(answer));
-                    }
-                };
-                // A snapshot, a video or a test draws one frame: it asks before paint, then reads its own answer.
-                if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
-                    ask();
-                    return link_picture(s, path);
-                }
-                std::thread::spawn(ask);
-                None
+            let mut folders: Vec<String> = s.teammates.iter().filter_map(|t| t.folder.clone()).filter(|f| !f.is_empty()).collect();
+            folders.push(folder.to_string_lossy().into_owned());
+            let asked = path.to_owned();
+            let answer = first_picture(s, PictureKind::Linked, &key, move || {
+                let named = |file: &Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
+                crate::workspace_image::reply_picture(&asked, &folder, named)
+            });
+            if let Some(answer) = answer.as_ref() {
+                save_answer(s, &PictureKind::Linked, &key, answer.clone());
             }
+            answer
         }
     };
     let image = match answer {
@@ -547,9 +895,7 @@ pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
         Some(Err(why)) => return LinkPicture::Refused(why),
         None => return LinkPicture::Decoding,
     };
-    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || cfg!(test) {
-        let _ = image.wait();
-    }
+    if capture_pictures(s) { let _ = image.wait(); }
     if image.error().is_some() {
         LinkPicture::Refused("Could not be read.")
     } else if image.is_ready() {
@@ -625,6 +971,10 @@ mod zoomable_image_port_tests;
 #[cfg(test)]
 #[path = "zoomable_image_liquid_tests.rs"]
 mod zoomable_image_liquid_tests;
+
+#[cfg(test)]
+#[path = "step_line_pictures_tests.rs"]
+mod step_line_pictures_tests;
 
 #[cfg(test)]
 #[path = "step_pictures_electron_cases.rs"]

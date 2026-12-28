@@ -263,13 +263,15 @@ fn assert_new_composer_target(page: Page) {
     state.composer_mode = Some("plan".into());
     show(&mut state, page);
     let target = crate::composer_target(&state).unwrap();
-    assert_eq!(target.teammate.id, "scout");
+    // App.tsx onHome lets go of whoever was picked; every other page keeps them.
+    let (id, model) = if page == Page::Home { (crate::LEDGER_TARGET, None) } else { ("scout", mate.model.as_deref()) };
+    assert_eq!(target.teammate.id, id);
     assert_eq!(target.conversation_id(), None);
     assert!(target.ledger.is_none());
     assert!(target.pick(&state).is_none());
-    assert_eq!(target.teammate.model.as_deref(), mate.model.as_deref());
+    assert_eq!(target.teammate.model.as_deref(), model);
     assert_eq!(target.picked_mode(&state), None);
-    assert_eq!(crate::conversation_draft_key(&state).as_deref(), Some("pending:scout"));
+    assert_eq!(crate::conversation_draft_key(&state).as_deref(), Some(format!("pending:{id}").as_str()));
 }
 
 // case: App.tsx onHome clears the shown conversation

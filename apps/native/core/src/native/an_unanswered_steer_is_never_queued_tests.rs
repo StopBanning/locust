@@ -2,7 +2,7 @@
 //! asked about and heard nothing back on in time may still be taken, so its caller hears unknown, never no: a no puts a
 //! person's message back in the queue, and one taken late would then be sent twice.
 use super::*;
-use crate::mid_turn::{Given, run_began, run_ended, steer_message, take_for};
+use crate::mid_turn::{Given, run_began, run_ended, steer_message, steer_message_after_offer, take_for};
 use crate::runtime::{Event, Steer};
 
 /// A running turn whose runtime answers every steer the same way.
@@ -27,25 +27,28 @@ impl Runtime for Answers {
 fn heard(steer: Steer, tag: &str) -> (Given, Vec<Event>, String) {
     let mission = format!("mission_unanswered_{tag}_{}", crate::invariants::unique_nanos());
     run_began(&mission, true);
+    let (offered_tx, offered_rx) = std::sync::mpsc::channel();
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
     let caller = {
         let mission = mission.clone();
-        std::thread::spawn(move || steer_message(&mission, "Stop at 100.", "person", "steer_1"))
+        std::thread::spawn(move || {
+            steer_message_after_offer(&mission, "Stop at 100.", "person", "steer_1", || {
+                offered_tx.send(()).unwrap();
+                taken_rx.recv_timeout(Duration::from_secs(30)).expect("the drive loop took the offered message");
+            })
+        })
     };
+    offered_rx.recv_timeout(Duration::from_secs(30)).expect("the message reached the loop");
     let mut records = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let answers = loop {
-        let (offered, _) = take_for(&mission);
-        if !offered.is_empty() {
-            break give_offered(&mut Answers(steer), offered, &mut records);
-        }
-        assert!(Instant::now() < deadline, "the message reached the loop");
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let (offered, _) = take_for(&mission);
+    assert!(!offered.is_empty(), "the message reached the loop");
+    let answers = give_offered(&mut Answers(steer), offered, &mut records);
     for (one, taken) in answers {
         if let Some(taken) = taken {
             one.answer(taken);
         }
     }
+    taken_tx.send(()).unwrap();
     (caller.join().unwrap(), records, mission)
 }
 

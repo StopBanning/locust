@@ -73,8 +73,8 @@ struct Chunk {
 
 enum Dst {
     Buffer(wgpu::Buffer, u64),
-    /// Full-width texture rows from `y`, `rows` of them, `bytes_per_row` apart in the chunk.
-    Rows { texture: wgpu::Texture, y: u32, rows: u32, bytes_per_row: u32 },
+    /// A texture rectangle, its rows `bytes_per_row` apart in the chunk.
+    Rows { texture: wgpu::Texture, x: u32, y: u32, width: u32, rows: u32, bytes_per_row: u32 },
 }
 
 struct Pending {
@@ -108,6 +108,15 @@ struct Return {
 impl Drop for Return {
     fn drop(&mut self) {
         if self.chunk.is_some() { self.lost.fetch_add(1, Ordering::Relaxed); }
+    }
+}
+
+/// Visit the exact CPU rows for a texture rectangle and their offsets in padded staging.
+fn region_lines(image: &[u8], stride: usize, start: usize, row: usize, rows: u32, padded: usize,
+    mut put: impl FnMut(usize, &[u8])) {
+    for r in 0..rows as usize {
+        let from = start + r * stride;
+        put(r * padded, &image[from..from + row]);
     }
 }
 
@@ -166,7 +175,39 @@ impl Staging {
             }
         });
         s.pending.push(Pending { src, offset: at, size,
-            dst: Dst::Rows { texture: texture.clone(), y, rows: count, bytes_per_row: padded as u32 } });
+            dst: Dst::Rows { texture: texture.clone(), x: 0, y, width: texture.width(), rows: count, bytes_per_row: padded as u32 } });
+    }
+
+    /// Stages a rectangle of an uncompressed RGBA8 texture, reading its tightly packed
+    /// whole CPU image. The GPU copy uses the actual origin and extent, not the padded row
+    /// width; padding in staging memory must never become texels in a neighbouring slot.
+    pub fn write_texture_region(&self, texture: &wgpu::Texture, [x, y, width, rows]: [u32; 4], image: &[u8]) {
+        assert_eq!(texture.format(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        if width == 0 || rows == 0 { return; }
+        let (tw, th) = (texture.width(), texture.height());
+        assert!(x <= tw && width <= tw - x && y <= th && rows <= th - y);
+        assert_eq!(image.len(), tw as usize * th as usize * 4);
+        let stride = tw as usize * 4;
+        let start = y as usize * stride + x as usize * 4;
+        let row = width as usize * 4;
+        let mut s = self.lock();
+        if cfg!(target_arch = "wasm32") {
+            return s.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                &image[start..start + (rows as usize - 1) * stride + row],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride as u32), rows_per_image: None },
+                wgpu::Extent3d { width, height: rows, depth_or_array_layers: 1 },
+            );
+        }
+        let padded = (row as u64).next_multiple_of(ROW_ALIGN);
+        let size = padded * u64::from(rows);
+        let (src, at) = s.stage(size, ROW_ALIGN, self, |view| {
+            region_lines(image, stride, start, row, rows, padded as usize, |to, line| {
+                view.slice(to..to + line.len()).copy_from_slice(line);
+            });
+        });
+        s.pending.push(Pending { src, offset: at, size,
+            dst: Dst::Rows { texture: texture.clone(), x, y, width, rows, bytes_per_row: padded as u32 } });
     }
 
     /// Records the pending writes into `encoder` here, ahead of what is recorded after them.
@@ -288,11 +329,11 @@ impl Inner {
         for p in self.pending.drain(..) {
             match p.dst {
                 Dst::Buffer(buffer, offset) => encoder.copy_buffer_to_buffer(&p.src, p.offset, &buffer, offset, p.size),
-                Dst::Rows { texture, y, rows, bytes_per_row } => encoder.copy_buffer_to_texture(
+                Dst::Rows { texture, x, y, width, rows, bytes_per_row } => encoder.copy_buffer_to_texture(
                     wgpu::TexelCopyBufferInfo { buffer: &p.src, layout: wgpu::TexelCopyBufferLayout {
                         offset: p.offset, bytes_per_row: Some(bytes_per_row), rows_per_image: None } },
-                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                    wgpu::Extent3d { width: texture.width(), height: rows, depth_or_array_layers: 1 },
+                    wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                    wgpu::Extent3d { width, height: rows, depth_or_array_layers: 1 },
                 ),
             }
         }
@@ -305,5 +346,28 @@ impl Inner {
         self.encode(&mut encoder, staging);
         self.queue.submit([encoder.finish()]);
         self.stats.submits += 1;
+    }
+}
+
+
+#[cfg(test)]
+mod regional_tests {
+    use super::*;
+
+    #[test]
+    fn job244_region_packing_reads_the_actual_origin_and_stride_and_leaves_padding() {
+        let (w,h)=(259usize,23usize);
+        let image:Vec<u8>=(0..w*h*4).map(|i| (i*17+i/13) as u8).collect();
+        for (x,y,rw,rh) in [(77usize,3usize,81usize,5usize),(1,12,2,7),(0,0,259,23)] {
+            let padded=(rw*4).next_multiple_of(ROW_ALIGN as usize);
+            let mut held=vec![0x6b;padded*rh];
+            region_lines(&image,w*4,(y*w+x)*4,rw*4,rh as u32,padded,|to,line| {
+                held[to..to+line.len()].copy_from_slice(line);
+            });
+            for r in 0..rh {
+                assert_eq!(&held[r*padded..r*padded+rw*4],&image[((r+y)*w+x)*4..((r+y)*w+x+rw)*4]);
+                assert!(held[r*padded+rw*4..(r+1)*padded].iter().all(|b| *b==0x6b));
+            }
+        }
     }
 }

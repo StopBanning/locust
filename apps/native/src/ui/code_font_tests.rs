@@ -102,9 +102,12 @@ fn pressing_paper_changes_only_the_live_code_face() {
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
     press(&mut rt, "settings-code-font-paper");
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
+    rt.frame(0.016);
     assert_eq!(workspace_settings::load(&store).unwrap().code_font, "paper");
     press(&mut rt, "settings-code-font-geist");
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
 }
 
 #[test]
@@ -119,6 +122,7 @@ fn the_window_reads_the_code_face_again_when_settings_reopens() {
     workspace_settings::write_settings(&store, &json!({"codeFont": "geist"})).unwrap();
     rt.update(|s, tx| {
         open(s);
+        crate::settings_panel::finish_io_test(s);
         sync_code_font(s, tx);
     });
     rt.frame(0.016);
@@ -135,12 +139,16 @@ fn font_click_keeps_newer_settings_and_a_failed_write_keeps_the_old_face() {
     // A writer changed another setting since the window read it.
     workspace_settings::write_settings(&store, &json!({"replySize": "large"})).unwrap();
     press(&mut rt, "settings-code-font-paper");
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
+    rt.frame(0.016);
     assert_eq!(workspace_settings::load(&store).unwrap().reply_size, "large");
     // A directory in place of the settings file makes a real save fail, even under a privileged user.
     let settings = store.root().join("teammates.json");
     std::fs::remove_file(&settings).unwrap();
     std::fs::create_dir(&settings).unwrap();
     press(&mut rt, "settings-code-font-geist");
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
+    rt.frame(0.016);
     assert!(!rt.state.settings_panel.error.is_empty());
     assert_eq!(rt.state.settings_panel.settings.code_font, "paper");
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
@@ -160,13 +168,15 @@ fn settings_offers_both_code_fonts_as_named_radios() {
         fonts.measure(label, style, 4.0).0 + 2.0 * look.t.px("space-5")
     };
     assert_eq!(crate::look_picker::tests::checked_in(&rt, "settings-code-font"), ["Geist Mono"]);
-    for (key, label) in [("geist", "Geist Mono"), ("paper", "Paper Mono")] {
+    for (key, short, label) in [("geist", "Geist", "Geist Mono"), ("paper", "Paper", "Paper Mono")] {
         let key = format!("settings-code-font-{key}");
         let node = rt.elements().into_iter().find(|n| n.key.as_deref() == Some(key.as_str())).unwrap();
         assert_eq!(node.role, "radio");
-        assert_eq!(node.text.as_deref(), Some(label));
-        let expected = width(&mut fonts, label, label);
-        let other = width(&mut fonts, label, if label == "Paper Mono" { "Geist Mono" } else { "Paper Mono" });
+        // Four faces share the line, so each shows a short name and is called by its whole one.
+        assert_eq!(node.label.as_deref(), Some(label));
+        assert_eq!(node.text.as_deref(), Some(short));
+        let expected = width(&mut fonts, short, label);
+        let other = width(&mut fonts, short, if label == "Paper Mono" { "Geist Mono" } else { "Paper Mono" });
         assert!((expected - other).abs() > 0.25, "fixture distinguishes the two faces");
         assert!((node.target[2] - expected).abs() < 0.25, "{label}: laid out at {} instead of {expected}", node.target[2]);
     }

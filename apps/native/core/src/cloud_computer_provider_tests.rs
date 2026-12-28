@@ -820,3 +820,15 @@ fn unfamiliar_reasons_drop_every_potential_secret_instead_of_a_partial_line() {
         );
     }
 }
+
+// Electron cloud-computer.ts:865–871 accepts a pull number only as digits.
+#[test]
+fn pull_request_address_rejects_a_signed_number() {
+    // A leading plus parses as u64, so parsing alone would accept this receipt.
+    let gh = |_: GhRequest<'_>| answer("https://github.com/acme/hearth/pull/+12\n");
+    let host = CloudComputerHost::new(&gh, &never_git, []);
+    assert_eq!(
+        host.open_pull_request(REPO, "locust/x", "main", "Title", "Body").unwrap_err(),
+        "GitHub did not open the pull request: It did not say why."
+    );
+}

@@ -365,3 +365,92 @@ fn connector_name_and_address_center_the_editable_line_in_the_input() {
         }
     }
 }
+
+#[test]
+fn connector_kind_uses_the_segment_track_and_draws_the_pressed_scale() {
+    let track = CSS.split_once("\n.lc-segmented {").unwrap().1.split_once('}').unwrap().0;
+    assert!(track.contains("border: 0;") && track.contains("box-shadow: inset 0 0 0 1px"));
+    assert!(CSS.contains(".lc-addconnector__field > .lc-segmented > .lc-button {\n  height: 32px;"));
+    let active = CSS.split_once(".lc-button:active:not(:disabled) {").unwrap().1;
+    let scale: f32 = active.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse().unwrap();
+    let (_, mut rt, _) = mounted(true, None);
+    let nodes = rt.elements();
+    let track = keyed(&nodes, "add-connector-track");
+    let choice = keyed(&nodes, "add-connector-command");
+    close(track.rect[3], 36.0);
+    close(choice.rect[3], 32.0);
+    assert_eq!(track.border_width, 0.0);
+    assert!(rt.presented_pose("add-connector-track").unwrap().shadows().iter()
+        .any(|shadow| shadow.inset && shadow.spread == 1.0));
+    let (x, y) = rt.find("add-connector-url").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    assert!((keyed(&nodes, "add-connector-url").scale - scale).abs() < 0.001);
+    assert_eq!(rt.state.connectors.add.kind, Kind::Command);
+}
+
+#[test]
+fn the_connector_busy_submit_dims_more_than_cancel_in_settings() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("connectors");
+    s.connectors.add.open = true;
+    s.connectors.add.installed = Some(vec!["codex".into()]);
+    s.connectors.add.busy = Some(Busy::Adding);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0; // tokens.css --lc-sidebar-width
+    let mut rt = Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (width, 1800.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let submit = keyed(&nodes, "add-connector-add");
+    let cancel = keyed(&nodes, "add-connector-cancel");
+    assert_eq!(submit.label.as_deref(), Some("Adding…"));
+    assert!(!submit.focusable && !cancel.focusable);
+    assert!((submit.opacity - 0.38).abs() < 0.01);
+    assert!((cancel.opacity - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn connector_receipt_detail_wraps_in_the_second_track_at_minimum_width() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("connectors");
+    let mut receipt = result("rea");
+    receipt.1[1].result.said = Some("It already has a connector by this name, and keeps its own. ".repeat(5));
+    s.connectors.add.results = Some(receipt);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0;
+    let mut rt = Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (width, 1800.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let row = keyed(&nodes, "add-connector-result-claude");
+    let detail = keyed(&nodes, "add-connector-detail-claude");
+    close(detail.rect[0] - row.rect[0], 112.0 + 8.0);
+    assert!(detail.rect[0] + detail.rect[2] <= row.rect[0] + row.rect[2] + 0.25);
+    assert!(detail.rect[3] > 13.0 * 1.55);
+}
+
+#[test]
+fn connector_input_glows_after_a_pointer_press_and_submit_keeps_the_css_inset() {
+    let (_, mut rt, _) = mounted(true, None);
+    press(&mut rt, "add-connector-name");
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let field = keyed(&nodes, "add-connector-name");
+    let look = crate::look::controls::Look::new(true);
+    assert!(field.focused);
+    assert_eq!(field.border, look.c("focus-edge"));
+    assert!(rt.instances.iter().any(|i| i.params[0] == 3.0
+        && i.fill == [0.0; 4] && i.border == look.c("focus-glow").premul(1.0)));
+    let (index, submit) = nodes.iter().enumerate().find(|(_, n)| n.key.as_deref() == Some("add-connector-add")).unwrap();
+    let words = nodes.iter().find(|n| n.parent == Some(index) && n.text.is_some()).unwrap();
+    assert_eq!(submit.border_width, 1.0);
+    assert!((words.rect[0] - submit.rect[0] - 17.0).abs() < 0.25);
+}

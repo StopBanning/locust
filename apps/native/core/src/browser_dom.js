@@ -1,8 +1,29 @@
 (arg => {
-  const describe = e => ({tag:e.tagName.toLowerCase(),role:e.getAttribute('role') || (e.tagName==='A'?'link':e.tagName==='BUTTON'?'button':'textbox'),name:(e.getAttribute('aria-label') || e.labels?.[0]?.innerText || (!['INPUT','TEXTAREA','SELECT'].includes(e.tagName) ? e.innerText : '') || e.getAttribute('name') || '').slice(0,200),type:e.type || '',placeholder:e.getAttribute('placeholder') || '',href:e.getAttribute('href') || '',formAction:e.form?.action || '',submit:e.type==='submit' || !!e.form,download:e.hasAttribute('download'),sensitive:e.type==='password' || /password|passcode|cc-number|cc-csc|one-time-code/i.test(e.autocomplete || ''),disabled:!!e.disabled});
+  // The labels, roles and credential words are browser-host.ts:193-290's. `submit` is stricter than Electron's on
+  // purpose: it is what the approval reads, and Enter in any field of a form submits it.
+  const credential = /\b(password|passcode|passphrase|secret|api[-_\s]?key|token|otp|2fa|two[-_\s]?factor|verification\s+code|auth\s+code|pin\b|cvv|cvc|csc|card\s*number|cc[-_\s]?number|cc[-_\s]?exp|cc[-_\s]?csc|credit\s*card|debit\s*card|routing\s*number|bank\s*account|iban|ssn|social\s*security|tax\s*id)\b/i;
+  const field = e => ['INPUT','TEXTAREA','SELECT'].includes(e.tagName);
+  const label = e => {
+    const words = [e.getAttribute('aria-label'),(e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.innerText || '').join(' '),...Array.from(e.labels || []).map(l => l.innerText),e.closest('label')?.innerText];
+    if (field(e) && !['submit','button','reset'].includes(e.type)) words.push(e.getAttribute('placeholder'),e.getAttribute('name'),e.id);
+    else words.push(field(e) ? e.value : (e.innerText || e.textContent),e.getAttribute('title'),e.getAttribute('alt'),e.getAttribute('name'));
+    return (words.map(w => (w || '').replace(/\s+/g,' ').trim()).find(Boolean) || '').slice(0,200);
+  };
+  const role = e => {
+    const own = e.getAttribute('role'), tag = e.tagName.toLowerCase(), type = (e.getAttribute('type') || 'text').toLowerCase();
+    if (own) return own.toLowerCase();
+    if (tag === 'input') return ['submit','button','reset'].includes(type) ? 'button' : ['checkbox','radio'].includes(type) ? type : type === 'search' ? 'searchbox' : 'textbox';
+    return {a:'link',button:'button',summary:'button',select:'combobox',textarea:'textbox'}[tag] || (e.isContentEditable ? 'textbox' : tag);
+  };
+  const describe = e => ({tag:e.tagName.toLowerCase(),role:role(e),name:label(e),type:e.type || '',placeholder:e.getAttribute('placeholder') || '',href:e.getAttribute('href') || '',formAction:e.form?.action || '',submit:e.type==='submit' || !!e.form,download:e.hasAttribute('download'),sensitive:e.type==='password' || /password|passcode|cc-number|cc-csc|one-time-code/i.test(e.autocomplete || '') || (field(e) && credential.test([label(e),e.getAttribute('placeholder'),e.getAttribute('autocomplete'),e.getAttribute('name'),e.id].join(' '))),disabled:!!e.disabled});
+  // What is only told, never compared: a value or a tick may change by itself while an approval waits.
+  const told = e => {
+    const all = describe(e), type = (e.type || '').toLowerCase();
+    return {...all,type:(e.getAttribute('type') || (e.tagName==='INPUT' ? 'text' : '')).toLowerCase(),submit:type==='submit' || (e.tagName==='INPUT' && !!e.form && !['button','reset','checkbox','radio'].includes(type)),href:e.tagName==='A' ? e.href : '',value:!all.sensitive && field(e) && !['submit','button','reset','checkbox','radio','file'].includes(type) ? String(e.value).slice(0,200) : '',...(['checkbox','radio'].includes(type) ? {checked:e.checked} : {})};
+  };
   if (arg.action === 'read') {
-    globalThis.__locustRefs = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role],[contenteditable="true"]')).filter(e => e.getClientRects().length).slice(0,120);
-    return JSON.stringify({title:document.title,url:location.href,text:(document.body?.innerText || '').slice(0,12000),elements:globalThis.__locustRefs.map((e,i)=>({ref:'@e'+(i+1),...describe(e)}))});
+    globalThis.__locustRefs = Array.from(document.querySelectorAll('a,button,input:not([type="hidden"]),textarea,select,summary,[role],[contenteditable="true"]')).filter(e => e.getClientRects().length).slice(0,120);
+    return JSON.stringify({title:document.title,url:location.href,text:(document.body?.innerText || '').replace(/\n{3,}/g,'\n\n').trim().slice(0,12000),elements:globalThis.__locustRefs.map((e,i)=>({ref:'@e'+(i+1),...told(e)}))});
   }
   const e = globalThis.__locustRefs?.[Number(String(arg.ref || '').replace('@e',''))-1];
   if (!e?.isConnected) throw Error('Element was not found on the current page. Call browser_read to refresh element refs.');

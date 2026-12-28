@@ -112,6 +112,7 @@ pub(crate) struct PillChip {
     pub bg: Option<Color>,
     pub fg: Option<Color>,
     pub bare: Option<Box<BareIcon>>,
+    pub status: Option<crate::InlineStatusStyle>,
 }
 
 /// An inline icon's room and look in points (see [`InlineIcon`](crate::InlineIcon)).
@@ -151,11 +152,14 @@ impl PillMetrics {
 /// left once, with the low bit set on the box after the label.
 pub(super) const PILL_BOX: u64 = 1 << 62;
 pub(super) const SPAN_EDGE_BOX: u64 = 1 << 61;
+/// One inline box at the tail, with no text range of its own.
+pub(super) const TAIL_RULE_BOX: u64 = 1 << 60;
 
 /// Flattens overlapping [`Span`]s into non-overlapping elementary intervals so that Parley's
 /// single `Brush(Ink)` index per glyph run carries the combined colour, background, underline,
-/// weight, italic, and monospace attributes of all overlapping spans.
-pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
+/// weight, italic, and monospace attributes of all overlapping spans. Code takes no slant from the words around it.
+#[doc(hidden)]
+pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
     if spans.len() <= 1
         || spans
             .windows(2)
@@ -214,6 +218,9 @@ pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
             }
             m.italic |= s.italic;
         }
+        // Locust patch: code inside slanted words stays upright, as Electron's does. The code faces have no italic of
+        // their own, and leaning the upright one runs a slash into the edge of its chip.
+        if let Some(m) = merged.as_mut().filter(|m| m.mono) { m.italic = false; }
         if let Some(m) = merged {
             if let Some(last) = out.last_mut()
                 && last.end == m.start

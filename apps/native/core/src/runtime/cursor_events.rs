@@ -266,9 +266,15 @@ pub struct CursorNormalizer {
     unknown_types: HashSet<String>,
     oversized_dropped: usize,
     output_limit_exceeded: bool,
+    /// What the program said on stderr, for the run's last event (process-runner.ts keeps every runtime's).
+    pub stderr: Option<super::records::KeptStderr>,
 }
 
 impl CursorNormalizer {
+    pub fn with_stderr(mut self, kept: super::records::KeptStderr) -> Self {
+        self.stderr = Some(kept);
+        self
+    }
     fn event(&mut self, kind: &str, payload: Value) -> Event {
         self.count += 1;
         Event {
@@ -279,11 +285,12 @@ impl CursorNormalizer {
     }
 
     fn process(&self, _success: bool, cancelled: bool, exit_code: Option<i32>) -> Value {
+        let (said, cut) = self.stderr.as_ref().map(|kept| kept.said()).unwrap_or_default();
         json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
             "signal": null,
-            "stderr": "",
-            "stderrTruncated": false,
+            "stderr": text(&said, 16384),
+            "stderrTruncated": cut,
             "recordCount": self.records,
             "inputDeliveryFailed": false,
             "outputLimitExceeded": self.output_limit_exceeded,

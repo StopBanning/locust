@@ -575,8 +575,6 @@ enum Drawn {
     Here(Vec<Float>),
     /// By a test of its own: the file's text and the test's name.
     Tested(&'static str, &'static str),
-    /// Not by Rune: why the page's blur cannot reach it.
-    Native(&'static str),
 }
 
 fn raised(l: &crate::look::controls::Look) -> Color {
@@ -650,7 +648,7 @@ const STATUS_TABLE: &str = "| Task | Status |\n| --- | --- |\n| **Billing** rena
 /// Every surface that wears each class of Electron's frosted list (shell.css:25494-25497).
 fn drawn_as(selector: &str) -> Option<Drawn> {
     use crate::pages::{show, Page};
-    use Drawn::{Here, Native, Tested};
+    use Drawn::{Here, Tested};
     Some(match selector {
         ".lc-dialog" => Here(vec![
             float("keyboard-sheet", raised_2, nothing, |s| s.keyboard_sheet.open = true),
@@ -662,12 +660,12 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
             alone("team-form", raised_2, |s| { crate::people_panel::open_new(s); },
                 |s, _| over_page(s, |p| Some(crate::people_panel::edit_form(s, p)))),
             float("team-card-frame", raised_2, nothing, |s| s.people_panel.share_card_open = true),
-            float("scout-invite-dialog", raised, nothing, |s| s.scout.invite_open = true),
+            float("scout-invite-dialog", raised_2, nothing, |s| s.scout.invite_open = true),
             float("whats-new-splash", raised_2, nothing, |s| s.home.splash_open = true),
             float("routine-templates-dialog", raised_2, |s| show(s, Page::Routines), |s| s.routines.templates_open = true),
             float("group-settings-dialog", raised_2, nothing, |s| s.group_settings.open = true),
             float("feedback-sheet", raised_2, nothing, |s| s.feedback_dialog.open = true),
-            float("save-record-dialog", palette_raised, nothing, |s| { crate::save_record::open(s, "m1"); }),
+            float("save-record-dialog", raised_2, nothing, |s| { crate::save_record::open(s, "m1"); }),
         ]),
         ".lc-palette" => Here(vec![float("command-palette", raised_2, nothing, |s| s.palette_open = true)]),
         ".lc-menu" => Here(vec![
@@ -695,8 +693,8 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
             float("sidebar-source-content", raised, crate::sidebar_sources_open_scene, nothing),
         ]),
         ".lc-slash" => Here(vec![
-            float("slash-menu", palette_raised, crate::composer_slash_scene, nothing),
-            float("at-menu", palette_raised, |s| { crate::composer_base_scene(s, false); s.draft.replace_text("@README"); }, nothing),
+            float("slash-menu", raised_2, crate::composer_slash_scene, nothing),
+            float("at-menu", raised_2, |s| { crate::composer_base_scene(s, false); s.draft.replace_text("@README"); }, nothing),
             float("room-mention-popup", palette_raised, a_room, |s| s.rooms.draft.replace_text("@")),
         ]),
         ".lc-picker" => Here(vec![float("model-picker", raised_2, crate::menu_model_scene, nothing)]),
@@ -714,7 +712,7 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
         })]),
         ".lc-commit" => Here(vec![alone("commit-form", raised_2, crate::commit_panel::scene,
             |s, _| over_page(s, |p| crate::commit_panel::view(s, p)))]),
-        ".lc-statusmenu" => Here(vec![alone("status-change", |_| Color::TRANSPARENT, |s| {
+        ".lc-statusmenu" => Here(vec![alone("status-change", raised, |s| {
             s.status_change = Some(crate::reply_actions::StatusChange {
                 reply: crate::reply_actions::body_key(STATUS_TABLE), tone: "red".into(), item: "Billing rename".into(),
             });
@@ -740,10 +738,11 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
         })]),
         ".lc-zoomimage__tools" => Tested(include_str!("zoomable_image_liquid_tests.rs"),
             "the_tools_frost_the_picture_only_in_liquid_with_each_themes_tint_rim_and_hover"),
-        ".lc-selectionask" => Here(vec![alone("selection-ask", raised_2, |s| {
+        ".lc-selectionask" => Here(vec![alone("selection-ask", raised, |s| {
             s.selection_ask = Some(crate::side_chat::SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
         }, |s, _| over_page(s, |p| crate::side_chat::selection_ask_chip(s, p)))]),
-        ".lc-viewer__pointhint" => Native("an AppKit label over the web view, which Rune's blur cannot sample"),
+        ".lc-viewer__pointhint" => Tested(include_str!("file_view_page_tests.rs"),
+            "the_mounted_file_point_hint_is_frosted_only_in_liquid"),
         _ => return None,
     })
 }
@@ -799,10 +798,8 @@ fn every_surface_on_electrons_frosted_list_is_frosted_only_in_liquid() {
     let list = format!(".lc-dialog{list}");
     let selectors: Vec<&str> = list.split(',').map(str::trim).collect();
     assert_eq!(selectors.len(), 19, "{selectors:?}");
-    let mut native = Vec::new();
     for selector in selectors {
         match drawn_as(selector).unwrap_or_else(|| panic!("{selector} is frosted in Electron and is not placed here")) {
-            Drawn::Native(why) => native.push((selector, why)),
             Drawn::Tested(file, name) => assert!(file.contains(&format!("#[test]\nfn {name}()")), "{selector}: {name}"),
             Drawn::Here(floats) => for float in &floats {
                 for dark in [true, false] {
@@ -820,7 +817,6 @@ fn every_surface_on_electrons_frosted_list_is_frosted_only_in_liquid() {
             },
         }
     }
-    assert_eq!(native.len(), 1, "only the page's own hint is left out: {native:?}");
 }
 
 /// shell.css:25404 `--lc-bg-window: transparent` in Liquid glass: the way down's halo, a ring of the window's ground,
@@ -1279,10 +1275,10 @@ fn compares_column_names_are_never_over_bare_answers() {
 }
 
 // shell.css:25494-25501 outweighs `.lc-selectionask:hover`: the frost holds under the pointer. In Standard the chip
-// takes the chosen ground.
+// takes the stronger hover wash (shell.css:22517–22519).
 #[test]
 fn the_ask_chip_keeps_its_frost_under_the_pointer() {
-    let chip = alone("selection-ask", raised_2, |s| {
+    let chip = alone("selection-ask", raised, |s| {
         s.selection_ask = Some(crate::side_chat::SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
     }, |s, _| over_page(s, |p| crate::side_chat::selection_ask_chip(s, p)));
     for dark in [true, false] {

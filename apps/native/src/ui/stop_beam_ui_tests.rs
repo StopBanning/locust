@@ -142,6 +142,13 @@ fn has_no_beam_when_there_is_nothing_to_stop() {
     assert_idle_has_no_beam(&mut window_runtime(idle_state(true), false));
     assert_idle_has_no_beam(&mut thread_runtime(idle_state(true), false));
 
+    a_follow_up_waits_behind_a_queue_button();
+    an_own_command_is_sent_not_stopped();
+}
+
+// Each window in a frame of its own: four of them on one stack overflow it.
+#[inline(never)]
+fn a_follow_up_waits_behind_a_queue_button() {
     // Typing a follow-up while a run goes turns the button into Queue, so Stop and its beam disappear.
     let mut queueing = running_state(true);
     queueing.draft.replace_text("Follow up next");
@@ -153,8 +160,10 @@ fn has_no_beam_when_there_is_nothing_to_stop() {
         .find(|e| e.key.as_deref() == Some("send") && !e.exiting)
         .expect("queue button");
     assert_eq!(send.label.as_deref(), Some("Send this when the reply finishes"));
-    drop(rt);
+}
 
+#[inline(never)]
+fn an_own_command_is_sent_not_stopped() {
     // A `!` own command turns the button into Send, so no stop-beam.
     let mut bang = running_state(true);
     bang.draft.replace_text("!echo hi");

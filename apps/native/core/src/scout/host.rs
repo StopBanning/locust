@@ -89,8 +89,8 @@ pub fn unregister_host(store: &Store, scout: &Arc<Scout>) {
     }
 }
 
-fn active_hosts(store: &Store) -> Vec<Arc<Scout>> {
-    let key = store_key(store);
+fn active_hosts_at(root: &Path) -> Vec<Arc<Scout>> {
+    let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut map = hosts().lock().unwrap_or_else(|e| e.into_inner());
     let Some(list) = map.get_mut(&key) else {
         return Vec::new();
@@ -111,27 +111,67 @@ fn active_hosts(store: &Store) -> Vec<Arc<Scout>> {
 
 /// Called by `native.rs` when any turn in `store` finishes cleanly, fails, or is stopped.
 pub fn on_run_ended(store: &Store, mission_id: &str) {
-    for scout in active_hosts(store) {
+    ended_at(store.root(), mission_id);
+    crate::engine_process::announce_run_ended(store.root(), mission_id);
+}
+
+/// Receives an end on the window's feed. Do not announce it back to the engine.
+pub(crate) fn ended_at(root: &Path, mission_id: &str) {
+    for scout in active_hosts_at(root) {
         scout.on_run_ended(mission_id);
     }
 }
 
-/// Called by `native.rs` when a running turn emits `adapter.diagnostic`.
-pub fn on_diagnostic(store: &Store, mission_id: &str, payload: &Value) {
+pub(crate) fn reconcile_at(root: &Path) {
+    for scout in active_hosts_at(root) {
+        scout.reconcile_pending();
+    }
+}
+
+pub(crate) fn refused_at(root: &Path, mission_id: &str, why: &str) {
+    for scout in active_hosts_at(root) {
+        scout.provider_refused(mission_id, why);
+    }
+}
+
+/// Only these diagnostic codes are Scout provider refusals, not ordinary progress notices.
+pub(crate) fn provider_refusal(payload: &Value) -> Option<&str> {
     let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
     if code.is_empty()
         || !regex(r"^opencode\.runtime_error$|\.provider_busy\.runtime_error$").is_match(code)
     {
-        return;
+        return None;
     }
-    let why = payload
-        .get("detail")
+    Some(payload.get("detail")
         .or_else(|| payload.get("message"))
         .and_then(Value::as_str)
-        .unwrap_or(code);
-    for scout in active_hosts(store) {
-        scout.provider_refused(mission_id, why);
+        .unwrap_or(code))
+}
+
+/// Called by `native.rs` once the provider refusal has reached the ledger.
+pub fn on_diagnostic(store: &Store, mission_id: &str, payload: &Value) {
+    if let Some(why) = provider_refusal(payload) {
+        refused_at(store.root(), mission_id, why);
+        crate::engine_process::announce_provider_refused(store.root(), mission_id, why);
     }
+}
+
+// The ledger reader keeps a complete prefix but does not decode every event. Apply the same
+// event-shape check as the transcript before treating a terminal record as evidence of an answer.
+fn look_records(path: &Path, mission_id: &str) -> Option<ledger::Recovered> {
+    let recovered = ledger::read_ledger(path).ok()?;
+    (!recovered.unreadable && recovered.records.first().is_some_and(|header| header["metadata"]["missionId"].as_str() == Some(mission_id)))
+        .then_some(recovered)
+}
+
+fn look_events(recovered: &ledger::Recovered) -> impl DoubleEndedIterator<Item = &Value> {
+    recovered.records.iter().filter_map(|record| {
+        if record["recordType"] != "mission.event" { return None; }
+        let event = record.get("event")?;
+        event.get("sequence")?.as_u64()?;
+        event.get("type")?.as_str()?;
+        Some(event)
+    })
 }
 
 fn parsed_acp_route_model(model: &str) -> Option<&str> {
@@ -405,13 +445,19 @@ impl ScoutFixDeps for HostFixDeps {
             input.teammate_id,
         );
         Ok(FixStarted {
-            mission_id: started.conversation_id.clone(),
+            mission_id: started.turn.unwrap_or_else(|| started.conversation_id.clone()),
             run_id: started.conversation_id,
         })
     }
 
     fn stop(&self, run_id: &str) {
         let _ = crate::engine_api::api().stop(run_id);
+    }
+
+    fn has_ended(&self, mission_id: &str) -> bool {
+        self.host.upgrade().and_then(|host| host.mission_path(mission_id))
+            .and_then(|path| look_records(&path, mission_id))
+            .is_some_and(|recovered| ledger::RunEnd::latest(look_events(&recovered)).is_some())
     }
 
     fn end_of(&self, mission_id: &str) -> FixTurnEnd {
@@ -500,6 +546,8 @@ pub struct ScoutHostDeps {
     fixes: OnceLock<Arc<ScoutFixes>>,
     fix_root_override: Mutex<Option<PathBuf>>,
     folder_override: Mutex<Option<PathBuf>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    workspace_fallback_reads: AtomicU64,
     skew_ms: AtomicI64,
     gh_hook: Mutex<Option<GhHook>>,
     gh_input_hook: Mutex<Option<GhInputHook>>,
@@ -507,7 +555,10 @@ pub struct ScoutHostDeps {
     comment_reader: CommentReader,
     state_seq: AtomicU64,
     latest_state: Mutex<Option<ScoutState>>,
+    change_waker:Mutex<Option<Arc<dyn Fn()+std::marker::Send+Sync>>>,
     pending_notifications: Mutex<Vec<ScoutCard>>,
+    #[cfg(any(test,feature="test-hooks"))]
+    held_hook: Mutex<Option<Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+std::marker::Send+Sync>>>,
 }
 
 impl ScoutHostDeps {
@@ -518,6 +569,8 @@ impl ScoutHostDeps {
             fixes: OnceLock::new(),
             fix_root_override: Mutex::new(None),
             folder_override: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            workspace_fallback_reads: AtomicU64::new(0),
             skew_ms: AtomicI64::new(0),
             gh_hook: Mutex::new(None),
             gh_input_hook: Mutex::new(None),
@@ -525,7 +578,10 @@ impl ScoutHostDeps {
             comment_reader: CommentReader::new(),
             state_seq: AtomicU64::new(0),
             latest_state: Mutex::new(None),
+            change_waker:Mutex::new(None),
             pending_notifications: Mutex::new(Vec::new()),
+            #[cfg(any(test,feature="test-hooks"))]
+            held_hook: Mutex::new(None),
         });
         let _ = arc.self_weak.set(Arc::downgrade(&arc));
         arc
@@ -556,6 +612,10 @@ impl ScoutHostDeps {
         self.state_seq.load(Ordering::Acquire)
     }
 
+    pub fn set_change_waker(&self,waker:Arc<dyn Fn()+std::marker::Send+Sync>){
+        *self.change_waker.lock().unwrap_or_else(|e|e.into_inner())=Some(waker);
+    }
+
     pub fn latest_state(&self) -> Option<ScoutState> {
         self.latest_state
             .lock()
@@ -569,6 +629,11 @@ impl ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *queue)
+    }
+
+    #[cfg(any(test,feature="test-hooks"))]
+    pub fn set_held_hook(&self,hook:Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+std::marker::Send+Sync>){
+        *self.held_hook.lock().unwrap_or_else(|e|e.into_inner())=Some(hook);
     }
 
     pub fn has_workspace_folder(&self) -> bool {
@@ -598,15 +663,23 @@ impl ScoutHostDeps {
         *self.git_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
+    /// Compare the window's explicit override without resolving a stored
+    /// workspace. The real Scout action still resolves its fallback on its worker.
+    pub fn workspace_folder_override(&self) -> Option<PathBuf> {
+        self.folder_override.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn workspace_fallback_reads_for_test(&self) -> u64 {
+        self.workspace_fallback_reads.load(Ordering::Relaxed)
+    }
+
     pub fn workspace_folder(&self) -> Option<PathBuf> {
-        if let Some(over) = self
-            .folder_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+        if let Some(over) = self.workspace_folder_override() {
             return Some(over);
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        self.workspace_fallback_reads.fetch_add(1, Ordering::Relaxed);
         open_workspace_in(&self.store)
     }
 
@@ -760,7 +833,7 @@ impl ScoutHostDeps {
         };
         match send(job, origin) {
             Ok(started) => AskResult::Started {
-                mission_id: started.conversation_id.clone(),
+                mission_id: started.turn.unwrap_or_else(|| started.conversation_id.clone()),
                 run_id: started.conversation_id,
             },
             Err(why) => {
@@ -923,6 +996,25 @@ impl ScoutDeps for ScoutHostDeps {
             .iter()
             .find(|&&id| Some(id) != model && !tried.iter().any(|t| t == id))
             .map(|&id| id.to_owned())
+    }
+
+    fn look_status(&self, mission_id: &str) -> super::LookStatus {
+        let Some(path) = self.mission_path(mission_id) else { return super::LookStatus::Unknown };
+        let Some(recovered) = look_records(&path, mission_id) else { return super::LookStatus::Unknown };
+        let events = || look_events(&recovered);
+        if matches!(ledger::RunEnd::latest(events()), Some(ledger::RunEnd::Completed)) {
+            return super::LookStatus::Ended;
+        }
+        if let Some(why) = events().rev().take_while(|e| e["type"] != "run.started").find_map(|e| {
+            (e["type"] == "adapter.diagnostic").then(|| provider_refusal(&e["payload"])).flatten()
+        }) {
+            return super::LookStatus::Refused(why.to_owned());
+        }
+        if ledger::RunEnd::latest(events()).is_some() {
+            super::LookStatus::Ended
+        } else {
+            super::LookStatus::Running
+        }
     }
 
     fn answer_of(&self, mission_id: &str) -> AnswerResult {
@@ -1106,6 +1198,30 @@ impl ScoutDeps for ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
         self.state_seq.fetch_add(1, Ordering::Release);
+        if let Some(wake)=self.change_waker.lock().unwrap_or_else(|e|e.into_inner()).clone(){wake();}
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutState{
+            quiet:state.settings.quiet.map(|q|[q.from,q.to]),
+            cards:state.cards.iter().map(|c|c.card_id.clone()).collect(),
+        });
+    }
+
+    fn raised(&self,cards:&[ScoutCard]){
+        use crate::phone_alerts::{CardUrgency,NewScoutCard};
+        use super::types::ScoutUrgency;
+        let cards=cards.iter().map(|card|NewScoutCard{
+            card_id:card.card_id.clone(),key:card.fact.key.clone(),
+            urgency:match card.fact.urgency {ScoutUrgency::Now=>CardUrgency::Now,ScoutUrgency::Soon=>CardUrgency::Soon,ScoutUrgency::Later=>CardUrgency::Later}
+        }).collect();
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutRaised{cards});
+    }
+
+    fn held_alerts(&self,since_ms:i64)->Vec<super::log::ScoutHeldAlert>{
+        crate::engine_api::api().alert_held_since(since_ms)
+    }
+    fn held_alerts_checked(&self,since_ms:i64)->Result<Vec<super::log::ScoutHeldAlert>,String>{
+        #[cfg(any(test,feature="test-hooks"))]
+        if let Some(hook)=self.held_hook.lock().unwrap_or_else(|e|e.into_inner()).clone(){return hook(since_ms);}
+        crate::engine_api::api().alert_held_since_checked(since_ms)
     }
 
     fn notify(&self, card: &ScoutCard) {
@@ -1140,6 +1256,13 @@ impl ScoutDeps for ScoutHostDeps {
         self.init_fixes(None).apply(fix_id)
     }
 
+    fn fix_check_folder(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        self.init_fixes(None).check_folder(fix_id,folder)
+    }
+
+    fn fix_apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        self.init_fixes(None).apply_in(fix_id,folder)
+    }
     fn fix_discard(&self, fix_id: &str) {
         self.init_fixes(None).discard(fix_id);
     }
@@ -1151,6 +1274,12 @@ impl ScoutDeps for ScoutHostDeps {
     fn on_fix_run_ended(&self, mission_id: &str) {
         if let Some(fixes) = self.fixes.get() {
             fixes.on_run_ended(mission_id);
+        }
+    }
+
+    fn reconcile_fix_ends(&self) {
+        if let Some(fixes) = self.fixes.get() {
+            fixes.reconcile_waiting();
         }
     }
 
@@ -1294,7 +1423,7 @@ pub fn asks_scout(teammate_id: &str, scout_teammate_id: Option<&str>, started_by
 /// sealed in Ask on its own `scout-chat:<teammateId>` slot with `why_brief()` instructions.
 /// A turn that is not a question to Scout (`asks_scout`) has none.
 pub fn asking_scout_slot(store: &Store, teammate_id: &str, started_by: Option<&Value>) -> Option<SlotOrigin> {
-    if let Some(scout) = active_hosts(store)
+    if let Some(scout) = active_hosts_at(store.root())
         .into_iter()
         .find(|s| s.teammate_id().as_deref() == Some(teammate_id))
     {
@@ -1337,6 +1466,9 @@ pub struct ScoutHost {
 }
 
 impl ScoutHost {
+    pub fn matches_store(&self,store:&Store)->bool{
+        self.store.root()==store.root()&&self.store.electron()==store.electron()
+    }
     pub fn start(store: Store) -> Self {
         let deps = ScoutHostDeps::new(store.clone());
         let scout = Scout::new(deps.clone());

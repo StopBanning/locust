@@ -100,6 +100,7 @@ pub enum Update {
     MissionStarted { run_id: String, mission_id: String, teammate_id: String, prompt: String, routine_id: String, step: u64 },
     Notice { run_id: String, mission_id: String, message: String, level: Level },
     RecoveryChanged,
+    AskFirst { name: Option<String>, routine: String, step: u64 },
     Blocked { routine_id: String, name: String, message: String, retry_at: String },
 }
 
@@ -195,7 +196,7 @@ pub trait Host: Send + Sync {
         None
     }
     /// A run now waits for the person's OK before `step`.
-    fn asks_first(&self, _name: Option<&str>, _routine: &str, _step: u64) {}
+    fn asks_first(&self, _name: Option<&str>, _routine: &str, _step: u64, _mission: &str) {}
     fn arrivals_ready(&self, _routine: &str, _now: i64) -> Vec<String> {
         Vec::new()
     }
@@ -305,12 +306,12 @@ pub fn fill_inputs_with(
     given: Option<&Value>,
     folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Value, String> {
-    let Some(raw_inputs) = routine.get("inputs").and_then(Value::as_array) else {
+    let Some(raw_inputs) = routine.get("inputs").and_then(Value::as_array).filter(|a| !a.is_empty()) else {
+        if given.is_some_and(|values| values.as_object().is_some_and(|o| !o.is_empty())) {
+            return Err("This routine does not ask for any values.".into());
+        }
         return Ok(routine.clone());
     };
-    if raw_inputs.is_empty() {
-        return Ok(routine.clone());
-    }
     let inputs = crate::routine_inputs::parse_inputs_array(&Value::Array(raw_inputs.clone()))
         .ok_or_else(|| "The inputs for this routine could not be read.".to_string())?;
     let settled = crate::routine_inputs::resolve_values(&inputs, given)?;
@@ -337,6 +338,9 @@ pub fn fill_inputs_with(
         .unwrap_or_default();
     let filled = crate::routine_inputs::substitute_steps(&steps, &settled);
     for (i, step) in filled.iter().enumerate() {
+        if step.trim().is_empty() {
+            return Err(format!("Step {} is empty once the values are filled in. Nothing was started.", i + 1));
+        }
         if step.encode_utf16().count() > 8000 {
             return Err(format!(
                 "Step {} is too long once its inputs are filled in; shorten an answer or the step.",
@@ -421,6 +425,23 @@ impl RoutineRunner {
     /// Whether this runner follows a step of any routine (the window then looks for its end more often).
     pub fn following(&self) -> bool {
         !self.lock().active.is_empty()
+    }
+
+    /// Presentation may know the runner is following a step without waiting
+    /// for a start or a folder operation holding its inner lock. Contention
+    /// is unknown, never a declaration that there are no followed steps.
+    pub fn following_now(&self) -> Option<bool> {
+        match self.inner.try_lock() {
+            Ok(inner) => Some(!inner.active.is_empty()),
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(!error.into_inner().active.is_empty()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_inner_for_test(&self, f: impl FnOnce()) {
+        let _inner = self.lock();
+        f();
     }
 
     pub fn reconcile(&self) -> Result<(), String> {
@@ -960,7 +981,10 @@ impl Inner {
         self.host.assign_owner(&peer.teammate_id, &begun.mission_id);
         let progress = self.announce(&routine, &peer, 1, &begun, None);
         // What started it, said: the bubble shows the saved step, not the note the run was given.
-        if let Some(Arrival::Files { folder, files }) = arrived {
+        if let Some(Arrival::Hook(batch)) = arrived {
+            let calls = if batch.count == 1 { "call" } else { "calls" };
+            self.notice(&progress, format!("Started because a link was called. {} {calls} folded into this Ask run.", batch.count), Level::Info);
+        } else if let Some(Arrival::Files { folder, files }) = arrived {
             let which = if files.len() == 1 { "a new file".to_owned() } else { format!("{} new files", files.len()) };
             self.notice(&progress, format!("Started because {which} arrived: {}.", routine_files::named(folder, files)), Level::Info);
         }
@@ -1060,7 +1084,7 @@ impl Inner {
                 let failed: String = hand_off::head16(&format!("{capital}."), 600).to_owned();
                 let staged = self.complete(&progress.routine_id, &execution, Some(failed))?;
                 let waiting = staged
-                    .map(|s| format!(" {} -- whether work that does not pass is worth keeping is yours to judge.", waiting_words(&s)))
+                    .map(|s| format!(" {} — whether work that does not pass is worth keeping is yours to judge.", waiting_words(&s)))
                     .unwrap_or_default();
                 self.notice(&progress, format!("Routine \"{name}\" stopped: {said}.{waiting}"), Level::Warning);
                 return Ok(());
@@ -1091,7 +1115,7 @@ impl Inner {
             let who = self.name_of(owner);
             self.hold(&stored, &execution, &format!("Step {next} waits for your OK. Read what step {step} did, then go ahead or stop here."), true, true, true)?;
             self.notice(&progress, format!("Routine \"{name}\" is waiting for your OK after step {step} of {of}. Go ahead with step {next} under Routines."), Level::Warning);
-            self.host.asks_first(who.as_deref(), &name, next);
+            self.host.asks_first(who.as_deref(), &name, next, &progress.mission_id);
             return Ok(());
         }
         // HANDED TO A TEAMMATE WHO IS BUSY: held, not queued and not refused.
@@ -1198,6 +1222,7 @@ impl Inner {
                     .and_then(|base| crate::routines::schedule::missed(schedule, base, opened, local))
                 {
                     self.routines.record_miss(&id, &iso(slot.with_timezone(&Utc)), &iso(now))?;
+                    self.changed();
                     continue;
                 }
             }

@@ -59,6 +59,7 @@ impl<S: 'static> Runtime<S> {
             (self.srgb_blend, self.text.smoothing, self.text.families(), crate::text::icon::swap_id()).hash(&mut h);
             h.write_u32(s.to_bits());
             sel_ranges.hash(&mut h);
+            self.hash_find(&mut h);
             let mut scroll_mix = 0u64;
             for (&id, st) in &self.scrolls {
                 let mut sh = rune_motion::Fx::default();
@@ -95,7 +96,7 @@ impl<S: 'static> Runtime<S> {
                     // Sticky and anchored descendants move within a raster without motion tracks.
                     || self.sticky_of(i).is_some()
                     || n.above.is_some()
-                    || (!self.reduced_motion && self.loops.get(&n.id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(n.id, l.while_unfocused()).0)))
+                    || (!self.reduced_motion && !self.modal_loop_holds.contains_key(&n.id) && self.loops.get(&n.id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(n.id, l.while_unfocused()).0)))
                     || self.grows.get(&n.id).is_some_and(|g| g.moving())
                     || self.scrolls.get(&n.id).is_some_and(|st| st.slack.height() > 0.0)
                     || self.reveals.get(&n.id).is_some_and(|r| !r.words.is_empty())

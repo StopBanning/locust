@@ -139,7 +139,7 @@ const MARKS: &[(&str, &str, &str, &str)] = &[
     ("Escape", "Stop the reply, when the box is focused and no menu is open", "keys.rs", "if key == ComposerKey::Escape && ctx.running && !ctx.menu_open"),
     ("Up / Down", "Recall a sent message from an empty box", "keys.rs", "return KeyAction::HistoryUp;"),
     ("Escape", "Close a dialog", "main.rs", "s.keyboard_sheet.open = false;"),
-    ("1–9", "Answer a question card", "main.rs", "question_card::handle_key(s, event)"),
+    ("1–9", "Answer a question card", "main.rs", "question_card::handle_key(s, event, tx)"),
     ("1–9", "Pick that row in an open menu", "main.rs", "if thread_view::mode_menu_digit(s, event) {"),
     ("+ / − / 0 / 1", "Zoom an image, fit it, or its actual size", "step_pictures.rs", r#"Key::Text(t) if t == "+" || t == "=" => { zoom_to(s, 1.25); true }"#),
     ("Ctrl+Shift+M", "Permission mode", "main.rs", "if event.mods.shift && !event.mods.alt && event.is_command('m') {"),

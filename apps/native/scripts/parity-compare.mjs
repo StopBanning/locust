@@ -41,6 +41,7 @@
 // No font family or size check: the Rust tree has no font field (left to the eye).
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -146,12 +147,22 @@ function rustWordAnchor (e) {
   if (segments(e.path).includes('mode-chip')) return 'permission-mode'
 }
 
+// Electron lowers a badge's words and raises the first letter with CSS ::first-letter (shell.css:26142 to 26175 at the
+// referee), the only such rule it has. The dump has the lowered words, so the letter is raised here. Only words whose own
+// box is the badge: a badge further up the chain says nothing about theirs.
+const RAISED_BY_CSS = new Set(['lc-tag', 'lc-connectorhealth__state'])
+function wordsAsShown (text, where) {
+  const words = fold(text)
+  const box = String(where ?? '').split(' > ').at(-1).split('.')
+  return box.some((cls) => RAISED_BY_CSS.has(cls)) ? words.charAt(0).toUpperCase() + words.slice(1) : words
+}
+
 export function electronItems (dom) {
   const out = []
   for (const e of dom.elements ?? []) {
     const item = { side: 'electron', kind: e.kind, rect: e.rect, region: electronRegion(e.where), where: e.where }
     if (e.groundFallback !== undefined) Object.assign(item, { groundFallback: e.groundFallback, groundLayers: e.groundLayers ?? [] })
-    if (e.kind === 'text') Object.assign(item, { text: fold(e.text), color: e.color, ground: e.ground, align: e.align ?? 'left' })
+    if (e.kind === 'text') Object.assign(item, { text: wordsAsShown(e.text, e.where), color: e.color, ground: e.ground, align: e.align ?? 'left' })
     else if (e.kind === 'keyed') Object.assign(item, { key: e.key, fill: e.fill, ground: e.ground })
     else if (e.kind === 'labelled') Object.assign(item, { label: fold(e.label), fill: e.fill, ground: e.ground })
     else continue
@@ -266,7 +277,8 @@ export function rustItems (tree, keyed = KEYED) {
     }
     if (keyedHere(e)) {
       out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
-    } else if (fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
+    // A text box's name is only read out, and electron-refs.mjs leaves Electron's out (`input, textarea`), so Rust's is too.
+    } else if (!['textbox', 'searchbox'].includes(e.role) && fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
       const item = { side: 'rust', kind: 'labelled', label: fold(e.label), rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path }
       out.push(item)
       const ring = ringOf(e)
@@ -586,6 +598,15 @@ export function compareScene (tree, dom, scene) {
 
 export const REGISTER_COLUMNS = ['scene', 'element', 'difference', 'why', 'decided_by', 'date']
 export const REGISTER_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'parity', 'differences.tsv')
+/** Looks decided to differ, laid over the referee when it is drawn; a dump says which text of it it was drawn with. */
+export const DECIDED_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'parity', 'decided.css')
+export const decidedMark = (css) => createHash('sha256').update(css).digest('hex').slice(0, 16)
+/** An Electron dump is fit to compare: drawn from the referee, with this checkout's decided looks over it. */
+export function assertDump (dom, scene, decided = readFileSync(DECIDED_PATH, 'utf8')) {
+  if (dom.referee !== REFEREE) throw new Error(`${scene}: Electron dump drawn from ${dom.referee}, not the referee`)
+  // A checkout from before decided.css has none, and its dumps carry no mark.
+  if (dom.decided !== (decided ? decidedMark(decided) : undefined)) throw new Error(`${scene}: Electron dump drawn without this parity/decided.css: draw it again (electron-refs.mjs)`)
+}
 
 /**
  * apps/native/parity/differences.tsv: tab-separated, the header row first, `#` lines are comments. Each row approves
@@ -728,11 +749,15 @@ export function compareFolder (sheets, scenes, registerPath = REGISTER_PATH) {
  * One Rust scene's tree, drawn as electron-refs.mjs and picture-lock.sh draw it: the release binary's headless scene
  * mode (a build with `--features tooling`) at one second and 1x, under the isolated runner (empty HOME: never this Mac's own fonts or teammates).
  */
+// Electron's Home was captured with its accounts read and a teammate chosen: the Rust scene in that same state, which is
+// the `rustScene` electron-refs.mjs draws for it. The plain `home` scene is still waiting for its accounts.
+const RUST_TWINS = { home: 'home-reference' }
+
 export function renderRustTree (bin, scene, dir) {
   if (!existsSync(bin)) throw new Error('no locust-native binary at ' + bin)
   mkdirSync(dir, { recursive: true })
   const tree = join(dir, scene + '.tree.json')
-  const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), bin, '--scene', scene, '--snap', join(dir, scene + '.png'),
+  const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), bin, '--scene', RUST_TWINS[scene] ?? scene, '--snap', join(dir, scene + '.png'),
     '--tree', tree, '--at', '1', '--scale', '1'], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
   if (run.status !== 0) throw new Error(`rust render of ${scene} failed (${run.status})`)
   return JSON.parse(readFileSync(tree, 'utf8'))

@@ -60,10 +60,10 @@ fn folded(rt: &rune::Runtime<State>) -> bool {
     rt.find("home-agents-show-all").is_some()
 }
 
-/// The whole list is open (`lc-runtimepanel`): its lede is drawn.
+/// FirstLaunch.tsx:702–706: the whole list is its actual runtime
+/// panel, not the Settings-only lede (Screens.tsx:2344–2346).
 fn whole_list(rt: &rune::Runtime<State>) -> bool {
-    let lede = format!("Each AI agent starts with this {}", locust_core::machine_words::this_machine().computer);
-    texts(rt).iter().any(|t| t.contains(&lede))
+    rt.find("home-agents-expanded-head").is_some() && rt.find("home-agents-card").is_some()
 }
 
 #[test]

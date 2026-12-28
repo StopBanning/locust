@@ -77,7 +77,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// What the window shows just after a press that sent `words`: the person's words, no welcome, no "Connect a runtime…",
-/// and Electron's `starting` line.
+/// and Electron's line for a turn that is starting.
 fn shows_the_sent_turn(rt: &Runtime<State>, words: &str) {
     let drawn = texts(rt);
     assert!(drawn.iter().any(|t| t == words), "the sent words are drawn at once: {drawn:?}");
@@ -85,7 +85,12 @@ fn shows_the_sent_turn(rt: &Runtime<State>, words: &str) {
     assert!(!has_key(rt, "idle-hint") && !has_key(rt, "idle-starters"), "the welcome is gone for this turn");
     assert!(!drawn.iter().any(|t| t == "Loading conversation\u{2026}"), "{drawn:?}");
     let label = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("live-step-label"));
-    assert_eq!(label.and_then(|e| e.text.or(e.label)).as_deref(), Some("Starting\u{2026}"), "App.tsx:5871 `phase: 'starting'`");
+    // App.tsx:5871 `phase: 'starting'`, then the step the engine has reached (shared/start-phase.ts:12-25). The engine is
+    // really running here, so which of its first steps this frame meets is its own pace;
+    // send_away_tests `each_starting_row_draws_its_own_current_start_phase` holds each step still.
+    let label = label.and_then(|e| e.text.or(e.label)).unwrap_or_default();
+    let steps = ["Starting\u{2026}", "Looking for Codex\u{2026}", "Briefing\u{2026}", "Reading the folder\u{2026}", "Starting Codex\u{2026}"];
+    assert!(steps.contains(&label.as_str()), "Electron's starting line: {label:?}");
 }
 
 // No Electron test names this; it is the live drive's fault (round 28), held to App.tsx:5871-5885 and App.tsx:9952.
@@ -401,4 +406,27 @@ fn a_follow_up_the_record_has_moved_past_is_drawn_from_the_record_once() {
     rt.frame(0.016);
     let drawn = texts(&rt);
     assert_eq!(drawn.iter().filter(|t| *t == FOLLOW_UP).count(), 1, "{drawn:?}");
+}
+
+
+// App.tsx:5827–5842: a new run has one startedAtIso at the press, not at each paint.
+// ThreadItems.tsx:1095–1117 speaks for the run; the ordinary status is not repeated above Send.
+#[test]
+fn job232_pending_send_clock_advances_and_prefixed_progress_is_not_repeated() {
+    let (_dirs,_hook,mut rt)=fresh_window();
+    let at=1_800_000_000_000i64;
+    rt.update(|s,_| { s.scene_live_now_ms=Some(at); s.draft.replace_text(WORDS); });
+    rt.frame(0.016);
+    rt.update(|s,tx|crate::composer_wiring::submit_composer(s,tx,false));
+    rt.frame(0.016);
+    assert!(rt.state.flight.is_some());
+    rt.update(|s,_|{ s.scene_live_now_ms=Some(at+6000); s.status="Codec: Working…".into();s.status_tone=StatusTone::Green; });
+    rt.frame(0.016);
+    let els=rt.elements();
+    let clock=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("live-step-time")).expect("the starting clock");
+    assert_eq!(clock.text.as_deref(),Some("6s"));
+    assert!(!els.iter().any(|e|!e.exiting&&e.key.as_deref()==Some("composer-status")));
+    rt.update(|s,_| { s.status="Codec: A real refusal".into(); s.status_tone=StatusTone::Red; });
+    rt.frame(0.016);
+    assert!(has_key(&rt,"composer-status"),"an error must still be seen");
 }

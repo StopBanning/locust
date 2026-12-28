@@ -232,6 +232,8 @@ fn a_comparisons_working_column_its_judge_reading_and_a_rerun_wear_the_spark() {
     let draw = |s: State| {
         let mut rt = Runtime::new(s, |s, _| crate::compare_view::view(s, &Palette::new(true)), (1280.0, 2400.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        // The first frame only measures the pane (compare_view.rs `shown`).
+        rt.frame(0.016);
         rt
     };
     let rt = draw(benchmark(true, true));

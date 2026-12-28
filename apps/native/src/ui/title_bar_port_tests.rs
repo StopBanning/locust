@@ -523,7 +523,9 @@ fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
     // This pending follow-up still belongs to the window even when Home
     // covers it. Mounting the page must not use it as the shown key.
     let id = s.ledger.as_ref().unwrap().conversation.conversation_id.clone();
-    s.recent.clear();
+    // Home lets go of the flight, so the list's own running row is what still counts it.
+    s.recent = vec![crate::ConversationRow { id: id.clone().unwrap(), teammate: "Codec".into(), title: "Still going".into(),
+        started_by: "the person".into(), state: "running".into(), updated: "2026-11-10T12:00:00.000Z".into() }];
     chrome_161_pending(&mut s, id);
     let mut rt = job160_window(s);
     chrome_161_pair(&rt, Some("/thread-header-actions/"));
@@ -533,7 +535,7 @@ fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
     rt.pointer_up(x, y);
     settle_title(&mut rt);
     assert_eq!(rt.state.page, pages::Page::Home);
-    assert!(rt.state.ledger.is_some() && rt.state.flight.is_some(), "Home covers and does not finish the in-progress follow-up");
+    assert!(rt.state.ledger.is_none() && rt.state.flight.is_none(), "Home lets go of the conversation, whose turn goes on");
     chrome_161_title_pair_and_badge(&rt);
 }
 

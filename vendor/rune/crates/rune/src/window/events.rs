@@ -62,9 +62,9 @@ impl<S: 'static> Host<S> {
         for step in appkit {
             use crate::platform::macos::drop::Step;
             queued |= match step {
-                Step::Enter(paths, at) => { self.rt.drag_files(paths, Some(at)); true }
-                Step::Move(at) => self.rt.drag_files_to(Some(at)),
-                Step::Drop(paths, at) => { self.rt.drop_files(paths, Some(at)); true }
+                Step::Enter(paths, at) => { self.rt.drag_files(paths, Some(self.rt.window_to_logical(at))); true }
+                Step::Move(at) => self.rt.drag_files_to(Some(self.rt.window_to_logical(at))),
+                Step::Drop(paths, at) => { self.rt.drop_files(paths, Some(self.rt.window_to_logical(at))); true }
                 Step::Leave => { self.rt.drag_files_leave(); true }
             };
         }
@@ -73,14 +73,14 @@ impl<S: 'static> Host<S> {
             match step {
                 FileStep::Enter(paths) => {
                     let pointer = crate::input::drop_pointer::DropPointer::new();
-                    f.at = pointer.sample(&l.window).or_else(|| self.rt.pointer());
+                    f.at = pointer.sample(&l.window).or_else(|| self.rt.pointer().map(|(x,y)|(x*self.rt.view_zoom(),y*self.rt.view_zoom())));
                     f.pointer = Some(pointer);
-                    self.rt.drag_files(paths, f.at);
+                    self.rt.drag_files(paths, f.at.map(|at|self.rt.window_to_logical(at)));
                 }
                 FileStep::Drop(paths) => {
                     // A drop with no drag before it (Windows' WM_DROPFILES) samples too.
                     let pointer = f.pointer.take().unwrap_or_else(crate::input::drop_pointer::DropPointer::new);
-                    let at = pointer.sample(&l.window).or(f.at.take()).or_else(|| self.rt.pointer());
+                    let at = pointer.sample(&l.window).or(f.at.take()).map(|p|self.rt.window_to_logical(p)).or_else(||self.rt.pointer());
                     self.rt.drop_files(paths, at);
                 }
                 FileStep::Leave => {
@@ -93,7 +93,7 @@ impl<S: 'static> Host<S> {
         // Sampled even when still, which also notices a target that unmounted under the drag.
         if !queued && let Some(at) = f.pointer.as_ref().and_then(|p| p.sample(&l.window)) {
             f.at = Some(at);
-            queued = self.rt.drag_files_to(Some(at));
+            queued = self.rt.drag_files_to(Some(self.rt.window_to_logical(at)));
         }
         if !queued { return; }
         if !l.occluded && !l.minimized() { l.window.request_redraw(); } else {
@@ -247,7 +247,7 @@ impl<S: 'static> Host<S> {
                 // winit queues `ScaleFactorChanged` in `kCFRunLoopDefaultMode`, which waits
                 // until a window drag ends; resize the surface now when a drag crosses displays
                 // so top-left gravity never shows the old scale's drawable at half or double size.
-                if (scale - rt.env.scale).abs() > f32::EPSILON {
+                if (scale - rt.device_scale()).abs() > f32::EPSILON {
                     let size = l.window.inner_size();
                     if size.width > 0 && size.height > 0 {
                         l.resize_surface(&gpu.device, size);
@@ -276,7 +276,7 @@ impl<S: 'static> Host<S> {
                 // A frame Rune moved itself has its drawable and viewport already.
                 let resized = l.resize_surface(&gpu.device, size);
                 let viewport = (size.width as f32 / scale, size.height as f32 / scale);
-                if !resized && viewport == rt.viewport && scale == rt.env.scale {
+                if !resized && viewport == rt.window_viewport() && scale == rt.device_scale() {
                     if restored || origin_moved { l.window.request_redraw(); }
                     return;
                 }
@@ -310,13 +310,13 @@ impl<S: 'static> Host<S> {
                 // Still the old scale's size: Windows resizes the window after this event.
                 #[cfg(target_os = "windows")]
                 let size = {
-                    let (width, height) = crate::window::frame::rescaled((size.width, size.height), f64::from(rt.env.scale), scale_factor);
+                    let (width, height) = crate::window::frame::rescaled((size.width, size.height), f64::from(rt.device_scale()), scale_factor);
                     winit::dpi::PhysicalSize::new(width, height)
                 };
                 if size.width > 0 && size.height > 0 {
                     let resized = l.resize_surface(&gpu.device, size);
                     let viewport = (size.width as f32 / scale, size.height as f32 / scale);
-                    if resized || viewport != rt.viewport || scale != rt.env.scale {
+                    if resized || viewport != rt.window_viewport() || scale != rt.device_scale() {
                         rt.set_viewport(viewport, scale);
                         sync_chrome(rt, l, chrome, titlebar);
                         l.window.request_redraw();
@@ -385,7 +385,7 @@ impl<S: 'static> Host<S> {
                         l.window.set_ime_allowed(ime_allowed);
                         self.ime_allowed = ime_allowed;
                     }
-                    if let Some(a) = rt.ime_area {
+                    if let Some(a) = rt.ime_area.map(|r| rt.logical_to_window(r)) {
                         l.window.set_ime_cursor_area(
                             LogicalPosition::new(a[0] as f64, a[1] as f64),
                             LogicalSize::new(a[2] as f64, a[3] as f64),
@@ -430,7 +430,7 @@ impl<S: 'static> Host<S> {
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 let shift = crate::runtime::SHIFT_TURNS_WHEEL && self.mods.shift_key();
-                let (dx, dy) = crate::runtime::wheel_delta(delta, scale, shift);
+                let (dx, dy) = crate::runtime::wheel_delta(delta, rt.env.scale, shift);
                 let precise = matches!(delta, winit::event::MouseScrollDelta::PixelDelta(_));
                 let phase = gesture_phase(phase);
                 match rt.pointer() {
@@ -463,9 +463,13 @@ impl<S: 'static> Host<S> {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                rt.pointer_move(position.x as f32 / scale, position.y as f32 / scale);
+                let (x,y)=rt.pixel_to_logical((position.x as f32,position.y as f32));
+                rt.pointer_move(x,y);
                 // AppKit needs the drag session started inside this mouse-dragged event.
-                if let Some(start) = rt.take_drag_out() {
+                if let Some(mut start) = rt.take_drag_out() {
+                    start.rect=rt.logical_to_window(start.rect);
+                    start.bounds=rt.logical_to_window(start.bounds);
+                    start.press=(start.press.0*rt.view_zoom(),start.press.1*rt.view_zoom());
                     let image = self.gpu.as_ref().filter(|_| start.item.drag_image().is_none()).and_then(|(gpu, renderer)|
                         crate::drag_out::snapshot(gpu, renderer, (l.config.width, l.config.height), scale, rt.clear_color(), start.rect));
                     let (sink, path) = (rt.drag_end_sink(), start.path.clone());
@@ -483,7 +487,8 @@ impl<S: 'static> Host<S> {
                 l.window.request_redraw();
             }
             WindowEvent::Touch(touch) => {
-                crate::window::touch(rt, &touch, scale);
+                let effective=rt.env.scale;
+                crate::window::touch(rt, &touch, effective);
                 l.window.request_redraw();
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {

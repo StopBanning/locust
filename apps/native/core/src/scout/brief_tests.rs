@@ -1471,3 +1471,137 @@ fn unreadable_scout_path_keeps_the_in_memory_change_only() {
     assert_eq!(h.scout.state().settings.goal.as_deref(), Some("Watch the Mac build."));
     assert_eq!(fs::read(file.join("inside.txt")).unwrap(), b"kept");
 }
+
+#[test]
+fn job223_checked_scout_keeps_unreadable_state_and_log_instead_of_a_fresh_scout(){
+    let h=Harness::new("checked-scout",local_dt(2026,10,22,14,0,0));
+    let file=h.dir.0.join("scout.json");
+    fs::write(&file,b"damaged").unwrap();
+    assert!(h.scout.state_checked().is_err());
+    assert!(h.scout.start_checked(0).is_err());
+    assert!(h.scout.look_checked().is_err());
+    assert!(h.scout.set_from_settings(&ScoutChange{goal:Some("new goal".into()),..Default::default()}).is_err());
+    assert!(h.scout.dismiss_checked("missing",None).is_err());
+    assert!(h.scout.tune_checked("missing").is_err());
+    assert!(h.scout.skip_fix_checked("missing").is_err());
+    assert!(h.scout.fix_again_checked("missing").is_err());
+    assert!(h.scout.post_checked("missing").is_err());
+    assert_eq!(fs::read(&file).unwrap(),b"damaged");
+    assert_eq!(fs::read_dir(&h.dir.0).unwrap().count(),1,"checked entry never invokes corrupt recovery");
+    for invalid in [json!([]),json!({"settings":[]}),json!({"cards":"not cards"})]{
+        fs::write(&file,invalid.to_string()).unwrap();assert!(h.scout.state_checked().is_err());
+    }
+    fs::write(&file,json!({"settings":{"goal":"held goal"},"cards":[{}]}).to_string()).unwrap();
+    assert!(h.scout.state_checked().is_err(),"bad cards cannot be silently replaced with an empty list");
+    let good=json!({"cardId":"card-known","at":"2026-10-22T14:00:00Z","key":"fixture","urgency":"now","said":"A known card"});
+    fs::write(&file,json!({"cards":[good.clone()]}).to_string()).unwrap();
+    // A valid legacy-shaped card is not refused merely because optional fields are absent.
+    assert!(h.scout.state_checked().is_ok());
+    fs::write(&file,json!({"cards":[good,{}]}).to_string()).unwrap();
+    assert!(h.scout.state_checked().is_err(),"a malformed row cannot disappear beside a valid row");
+    for bad in [json!({"notes":["kept",123]}),json!({"prs":[{}]})]{
+        fs::write(&file,bad.to_string()).unwrap();assert!(h.scout.state_checked().is_err());
+    }
+    // Use a fresh host to test the good seeded settings below; a previously
+    // initialized host intentionally retains its last known state.
+    let h=Harness::new("checked-scout-held",local_dt(2026,10,22,14,0,0));
+    let file=h.dir.0.join("scout.json");let log=h.dir.0.join("scout-looks.json");
+    fs::write(&file,json!({"settings":{"goal":"held goal"}}).to_string()).unwrap();
+    assert_eq!(h.scout.state_checked().unwrap().settings.goal.as_deref(),Some("held goal"));
+    fs::write(&log,b"damaged").unwrap();assert!(h.scout.log_checked().is_err());
+    fs::write(&log,b"{}").unwrap();assert!(h.scout.log_checked().is_err());
+    fs::write(&log,b"[{}]").unwrap();assert!(h.scout.log_checked().is_err());
+    fs::write(&log,b"[]").unwrap();assert!(h.scout.log_checked().unwrap().entries.is_empty());
+    fs::write(&file,b"broken after a good read").unwrap();
+    assert!(h.scout.state_checked().is_err());
+    assert_eq!(h.scout.state().settings.goal.as_deref(),Some("held goal"));
+}
+
+#[cfg(unix)]
+#[test]
+fn job223_checked_scout_refuses_a_swapped_receipt_and_a_growing_one(){
+    use std::os::unix::fs::symlink;
+    let h=Harness::new("checked-scout-swap",local_dt(2026,10,22,14,0,0));
+    let file=h.dir.0.join("scout.json");
+    let elsewhere=h.dir.0.join("elsewhere.json");
+    fs::write(&file,b"{}").unwrap();fs::write(&elsewhere,b"{}").unwrap();
+    let swap=file.clone();
+    super::store::CHECKED_BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        fs::remove_file(&swap).unwrap();symlink(&elsewhere,&swap).unwrap();
+    })));
+    assert!(h.scout.state_checked().is_err(),"must refuse a file changed to a symlink before open");
+    fs::remove_file(&file).unwrap();fs::write(&file,b"{}").unwrap();
+    let grow=file.clone();
+    super::store::CHECKED_BEFORE_READ.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        use std::io::Write;
+        let mut output=fs::OpenOptions::new().append(true).open(&grow).unwrap();output.write_all(&vec![b' ';8*1024*1024]).unwrap();
+    })));
+    assert!(h.scout.state_checked().is_err(),"an opened file that grows during use cannot exceed the read limit");
+}
+
+#[cfg(any(target_os="linux",target_os="macos"))]
+#[test]
+fn job223_checked_scout_refuses_a_swapped_receipt_parent(){
+    use std::os::unix::fs::symlink;
+    let h=Harness::new("checked-parent",local_dt(2026,10,22,14,0,0));
+    let another=Harness::new("checked-elsewhere",local_dt(2026,10,22,14,0,0));
+    fs::write(h.dir.0.join("scout.json"),b"{}").unwrap();
+    fs::write(another.dir.0.join("scout.json"),b"{}").unwrap();
+    let chosen=h.dir.0.clone();let held=chosen.with_extension("held");let original=chosen.clone();
+    let moved=held.clone();let outside=another.dir.0.clone();
+    super::store::CHECKED_BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        fs::rename(&original,&moved).unwrap();symlink(&outside,&original).unwrap();
+    })));
+    let result=h.scout.state_checked();
+    fs::remove_file(&chosen).unwrap();fs::rename(&held,&chosen).unwrap();
+    assert!(result.is_err(),"a replaced parent must not widen the opened receipt");
+}
+
+/// The workflow that looks while this computer is off reads both the quiet hours and the brief's hour, so a change to
+/// either one alone reaches it, and a change to neither does not.
+#[test]
+fn the_away_look_hears_a_new_brief_hour_or_new_quiet_hours_alone() {
+    use crate::scout_away::{ScoutAway, ScoutAwayDeps, ScoutAwayGh, ScoutAwayRelay};
+    const ROOM: &str = "fixture-room";
+    struct Room;
+    impl ScoutAwayRelay for Room {
+        fn room(&self) -> Option<(String, String)> { Some(("https://app.locust.lol".into(), ROOM.into())) }
+        fn connected(&self) -> bool { true }
+        fn away_open(&self, _: &str) -> bool { panic!("must not open another relay") }
+        fn away_close(&self) -> bool { panic!("must not close this relay") }
+        fn keep_away_alerts(&self) -> bool { true }
+        fn post(&self, _: &str, _: &str) -> bool { panic!("must not send an alert") }
+    }
+    struct Told(Arc<Mutex<Vec<Value>>>);
+    impl ScoutAwayGh for Told {
+        fn run(&self, args: &[&str], _: &str, input: Option<&str>) -> Result<String, String> {
+            assert_eq!(args[..2], ["secret", "set"]);
+            let said: Value = serde_json::from_str(input.unwrap()).unwrap();
+            self.0.lock().unwrap().push(json!([said["quiet"], said["briefAt"]]));
+            Ok(String::new())
+        }
+    }
+    let h = Harness::new("away-hours", local_dt(2026, 10, 27, 9, 0, 0));
+    let file = h.dir.0.join("scout-away.json");
+    // public-guard: allow — synthetic secret fixture, never external.
+    let kept = json!({"v":1,"repo":"acme/app","folder":"/fixture","login":"fixture","key":"fixture-key","token":"fixture-token","room":ROOM,"every":1,"private":false,"branch":"main","merged":true,"script":""});
+    fs::write(&file, kept.to_string()).unwrap();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let away = Arc::new(ScoutAway::new(ScoutAwayDeps {
+        file,
+        folder: Arc::new(|| Some("/fixture".into())),
+        gh: Arc::new(Told(told.clone())),
+        relay: Arc::new(|| Some(Arc::new(Room) as Arc<dyn ScoutAwayRelay>)),
+        script: Arc::new(String::new),
+        tz: Arc::new(|| "America/New_York".into()),
+        now: Arc::new(|| local_dt(2026, 10, 27, 9, 0, 0).with_timezone(&chrono::Utc)),
+    }));
+    h.scout.connect_away(&away);
+    let hours = ScoutQuietHours { from: 22, to: 6 };
+    h.scout.set_from_settings(&ScoutChange { brief_at: Some(Some(8)), ..Default::default() }).unwrap();
+    assert_eq!(*told.lock().unwrap(), [json!([null, 8])], "the brief's hour alone");
+    h.scout.set_from_settings(&ScoutChange { quiet: Some(Some(hours)), ..Default::default() }).unwrap();
+    assert_eq!(told.lock().unwrap().last(), Some(&json!([{"from": 22, "to": 6}, 8])), "the quiet hours alone");
+    h.scout.set_from_settings(&ScoutChange { goal: Some("Ship it".into()), ..Default::default() }).unwrap();
+    assert_eq!(told.lock().unwrap().len(), 2, "nothing about the hours changed");
+}

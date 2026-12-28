@@ -152,8 +152,32 @@ fn covers_this_computers_window_with_what_has_happened_and_the_way_back() {
     covered_state.elsewhere_cover.on_take_back = Some(Arc::new(move || {
         host_for_back.take_back();
     }));
-    apply_cover(&mut covered_state, true, host.active());
-    let mut rt = cover_runtime(covered_state);
+    // The same cover must replace the actual window, not just render well
+    // when mounted by itself. Keep a visible conversation and focused draft
+    // behind the ownership change; they have no mounted controls while taken.
+    crate::scenes::ledger_scene(&mut covered_state, false, false);
+    let mut rt = Box::new(Runtime::new(covered_state, crate::view, (1219.0, 800.0), Env::new(true, 1.0)));
+    rt.on_key = Some(crate::on_key);
+    rt.settle_all(); rt.frame(0.016);
+    let (composer_x, composer_y) = rt.find("composer").expect("the actual message field before Take");
+    rt.pointer_down(composer_x, composer_y);rt.pointer_up(composer_x, composer_y);
+    rt.paste("Kept draft.");rt.frame(0.016);
+    assert!(rt.state.draft.text.contains("Kept draft."));
+    let draft = rt.state.draft.text.clone();
+    rt.update(|s,_| apply_cover(s,true,host.active()));
+    rt.settle_all();rt.frame(0.016);
+    assert!(rt.find("elsewhere-cover").is_some());
+    assert!(rt.find("composer").is_none(),"no input is mounted beneath the cover");
+    let accessible=rt.accessibility_json().to_string();
+    assert!(!accessible.contains("Kept draft.")&&!accessible.contains("Complete transcript"),"no conversation content is available to accessibility: {accessible}");
+    rt.pointer_down(composer_x,composer_y);rt.pointer_up(composer_x,composer_y);
+    rt.paste("Must not go to the covered draft.");
+    rt.key(rune::KeyEvent::from(rune::Key::Text("x".into())));
+    rt.key(rune::KeyEvent::from(rune::Key::Command('k')));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,draft,"pressing and typing on the covered window leaves the draft alone");
+    assert!(!rt.state.palette_open,"the workroom's global shortcut is unavailable");
+    assert!(rt.find("composer").is_none());
     let named_words: String = rt
         .elements()
         .into_iter()
@@ -173,6 +197,9 @@ fn covers_this_computers_window_with_what_has_happened_and_the_way_back() {
     rt.frame(0.016);
 
     assert!(!rt.state.elsewhere_cover.covered);
+    rt.settle_all();rt.frame(0.016);
+    assert!(rt.find("composer").is_some(),"taking back mounts the actual composer again");
+    assert_eq!(rt.state.draft.text,draft,"the retained draft comes back untouched");
     assert_eq!(rt.state.elsewhere_cover.device, None);
     assert_eq!(host.active(), None);
     assert_eq!(*covers.lock().unwrap(), vec![true, false]);

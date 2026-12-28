@@ -8,7 +8,62 @@ impl<S: 'static> Runtime<S> {
         self.wall_start.map_or(self.clock, |t| t.elapsed().as_secs_f64())
     }
 
+    /// The real content viewport in native window points, independent of view zoom.
+    pub fn window_viewport(&self) -> (f32, f32) {
+        if self.view_zoom == 1.0 { self.viewport } else { self.window_viewport }
+    }
+
+    /// The display's backing scale, without application zoom.
+    pub fn device_scale(&self) -> f32 {
+        if self.view_zoom == 1.0 { self.env.scale } else { self.device_scale }
+    }
+
+    pub fn view_zoom(&self) -> f32 { self.view_zoom }
+
+    /// View points to the actual window's points. The native window itself does not resize.
+    pub fn logical_to_window(&self, rect: [f32; 4]) -> [f32; 4] {
+        crate::runtime::cx::zoom_rect(rect, self.view_zoom)
+    }
+
+    /// Native point input to the view's logical coordinates.
+    pub fn window_to_logical(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        if self.view_zoom == 1.0 { (x,y) } else { (x/self.view_zoom,y/self.view_zoom) }
+    }
+
+    /// Backing pixel input to the view's logical coordinates.
+    pub fn pixel_to_logical(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (x/self.env.scale, y/self.env.scale)
+    }
+
+    /// A single whole-view zoom: layout in view points, rasterize with the actual effective
+    /// backing scale. No root transform and no additional element/key; 100% is the old road.
+    /// Invalid/non-finite zoom requests leave the current view alone.
+    pub fn set_view_zoom(&mut self, zoom: f32) {
+        if !crate::runtime::cx::valid_zoom(zoom) || zoom == self.view_zoom { return; }
+        let window = self.window_viewport();
+        let scale = self.device_scale();
+        let old = self.view_zoom;
+        let point = self.pointer;
+        self.touch_cancel_for_zoom();
+        self.cancel_pointer();
+        self.view_zoom = zoom;
+        // Preserve the same native pixel under a stationary pointer. Do not route an old
+        // captured press through a newly scaled layout.
+        self.pointer = point.map(|(x,y)| (x*old/zoom,y*old/zoom));
+        self.set_viewport(window,scale);
+        self.memo.clear();
+        self.layout_echoes = 0;
+        self.invalidate();
+        self.settle = true;
+    }
+
+    /// The host always reports its real window-point viewport and display backing scale.
     pub fn set_viewport(&mut self, viewport: (f32, f32), scale: f32) {
+        self.window_viewport = viewport;
+        self.device_scale = scale;
+        let (viewport,scale) = if self.view_zoom == 1.0 {(viewport,scale)} else {
+            ((viewport.0/self.view_zoom,viewport.1/self.view_zoom), scale*self.view_zoom)
+        };
         // Someone resized a window that fits its content (not a page's band): back to its height.
         if self.fit_height && !self.page.on && self.window_resting && (self.fit_asked.unwrap_or(self.viewport.1) - viewport.1).abs() > 0.5 {
             self.fit_asked = None;
@@ -22,6 +77,11 @@ impl<S: 'static> Runtime<S> {
     /// user's resize it doesn't land running motion: content at rest follows the window and
     /// springs keep going.
     pub(crate) fn step_viewport(&mut self, viewport: (f32, f32), scale: f32) {
+        self.window_viewport = viewport;
+        self.device_scale = scale;
+        let (viewport,scale) = if self.view_zoom == 1.0 {(viewport,scale)} else {
+            ((viewport.0/self.view_zoom,viewport.1/self.view_zoom), scale*self.view_zoom)
+        };
         let fresh = !self.relayout;
         if self.change_viewport(viewport, scale) && fresh { self.viewport_stepped = true; }
     }
@@ -51,6 +111,7 @@ impl<S: 'static> Runtime<S> {
         // Every focus gain, even one a hide without blur left unreported.
         if focused { self.keys_lost = false; }
         if self.window_focused != Some(focused) {
+            crate::runtime::cx::non_text_edit();
             // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
             if focused && self.window_focused == Some(false) { self.hover_paused = false; }
             self.window_focused = Some(focused);
@@ -115,6 +176,7 @@ impl<S: 'static> Runtime<S> {
 
     /// Marks app state changed outside a handler (the next frame re-runs the view).
     pub fn invalidate(&mut self) {
+        crate::runtime::cx::non_text_edit();
         self.dirty = true;
     }
 
@@ -136,10 +198,12 @@ impl<S: 'static> Runtime<S> {
     /// Returning false after changing state the view reads leaves the screen stale until the
     /// next change.
     pub fn update_if(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> bool {
+        crate::runtime::cx::non_text_edit();
         let mut one = self.transaction();
         let changed = crate::tooling::perf_warn::timed("an `update` closure", || f(&mut self.state, &mut one));
         let stale = changed || one.frame_work() || one.window_frame.is_some() || one.srgb_blend.is_some_and(|b| b != self.srgb_blend) || one.font_smoothing.is_some_and(|m| m != self.text.smoothing)
             || self.changes_families(&one)
+            || one.requested_view_zoom.is_some_and(|z| z != self.view_zoom)
             || (one.blur && self.focused.is_some());
         self.latch_requests(&mut one);
         merge(&mut self.pending, one);
@@ -208,6 +272,7 @@ impl<S: 'static> Runtime<S> {
         for request in tx.file_dialogs.drain(..).filter_map(|call| call.take()) {
             self.request_file_dialog(request);
         }
+        if let Some(zoom) = tx.requested_view_zoom.take() { self.set_view_zoom(zoom); }
         if let Some(mode) = tx.font_smoothing.take() { self.set_font_smoothing(mode); }
         if let Some((sans, mono)) = tx.font_families.take() { self.set_font_families(&sans, &mono); }
         if let Some(srgb) = tx.srgb_blend.take() { self.set_srgb_blend(srgb); }
@@ -259,7 +324,8 @@ impl<S: 'static> Runtime<S> {
 
     pub(super) fn transaction(&self) -> Tx {
         Tx { trace: self.tracing().then(crate::el::TraceCalls::default), mods: self.held_mods, selection: self.selection_snapshot(),
-            input_time: crate::input::time::current(), hidden: !self.live_visible(), ..Tx::default() }
+            input_time: crate::input::time::current(), hidden: !self.live_visible(), zoom_at_event: Some(self.view_zoom),
+            ..Tx::default() }
     }
 
     /// A scalar from the actual draw path (e.g. `shell.width`). Values hold until resampled.
@@ -278,6 +344,25 @@ impl<S: 'static> Runtime<S> {
     /// Next requested wake on the unscaled app clock. None lets the shell sleep indefinitely.
     pub fn wake_deadline(&self) -> Option<f64> {
         self.logical_wake_deadline()
+    }
+
+    /// The actual retained animation lanes from the last frame, not a guessed
+    /// source inferred from a visible loop or a moving rectangle.
+    pub fn wake_audit_animations(&self) -> Vec<&'static str> { AnimSource::names(self.anim_sources) }
+
+    /// The exact visible keys/paths whose loops the painter admitted for
+    /// a display-cadence frame or a discrete/capped deadline on this frame.
+    pub fn wake_audit_loop_owners(&self) -> Vec<(&str, &'static str)> {
+        #[cfg(debug_assertions)]
+        { self.audit_loop_owners.iter().filter_map(|(id, lane)| self.element_path(*id).map(|(path, _)| (path, *lane))).collect() }
+        #[cfg(not(debug_assertions))]
+        { Vec::new() }
+    }
+
+    /// Passive attribution for the next data, paint, and declarative-loop
+    /// deadlines, all on the same unscaled clock as `wake_deadline`.
+    pub fn wake_audit_deadlines(&self) -> [Option<f64>; 3] {
+        [self.wake_deadlines.first().copied(), self.paint_deadlines.first().copied(), self.loop_wake.map(|v| v.0)]
     }
 
     /// The native window or overlay's frame counts; `None` headless.
@@ -491,8 +576,8 @@ impl<S: 'static> Runtime<S> {
             let routed = matches!(&action, Action::Key { .. } | Action::KeyUp(_) | Action::Physical(..) | Action::Ime(_) | Action::Paste(..) | Action::Files(_));
             // So is a playground an earlier handler opened or moved.
             if routed { self.latch_playground(&mut tx); }
-            if (ran || self.dirty || !tx.scroll_to.is_empty()) && routed {
-                if ran || self.dirty {
+            if (ran || self.dirty || !tx.scroll_to.is_empty() || tx.focus_request.is_some()) && routed {
+                if ran || self.dirty || tx.focus_request.is_some() {
                     self.capture_flights(&mut tx);
                     if self.settle { tx.settle(); }
                     self.settled |= tx.settle;
@@ -500,6 +585,8 @@ impl<S: 'static> Runtime<S> {
                     if ran_other || self.dirty || ran_layout { self.live_check = None; }
                     self.capture_keeps(&mut tx);
                     self.commit_for(&tx, std::mem::take(&mut why) | CommitWhy::ROUTE | if self.dirty { CommitWhy::DIRTY } else { 0 });
+                    tx.focus_request = None;
+                    tx.menu_scroll_source = None;
                     #[cfg(debug_assertions)]
                     { let check = self.live_check.take(); self.compare_live_check(check); ran_other = false; }
                     self.apply_keeps();
@@ -577,7 +664,7 @@ impl<S: 'static> Runtime<S> {
         let besides = self.dirty || self.relayout || self.settle || shifted;
         let other = ran || besides;
         self.count_layout_echo(ran_layout || read_moved, other);
-        if other || ran_layout || read_moved {
+        if other || ran_layout || read_moved || tx.focus_request.is_some() {
             if self.relayout && !ran && !self.dirty {
                 if self.viewport_stepped { tx.window_step = true } else { tx.relayout = true }
             }
@@ -593,12 +680,20 @@ impl<S: 'static> Runtime<S> {
             let flag = |on: bool, bit: u16| if on { bit } else { 0 };
             self.commit_for(&tx, why | flag(self.dirty, CommitWhy::DIRTY) | flag(self.relayout, CommitWhy::RELAYOUT) | flag(self.settle, CommitWhy::SETTLE)
                 | flag(shifted, CommitWhy::VIRTUAL) | flag(ran_layout, CommitWhy::LAYOUT) | flag(read_moved, CommitWhy::READ));
+            tx.focus_request = None;
+            tx.menu_scroll_source = None;
             #[cfg(debug_assertions)]
             { let check = self.live_check.take(); self.compare_live_check(check); }
             self.apply_keeps();
         }
         #[cfg(debug_assertions)]
         { self.live_check = None; }
+        // What the commit found is heard now, so the count and the marks are never a frame behind the words typed.
+        if self.hear_find(&mut tx) {
+            self.latch_requests(&mut tx);
+            self.schedule_wakes(tx.wakes.drain(..));
+            self.commit_for(&tx, CommitWhy::INPUT);
+        }
         tx.keep_on_screen.clear();
         let mut scroll_to = std::mem::take(&mut tx.scroll_to);
         for (path, v) in &mut self.virtuals {
@@ -613,6 +708,7 @@ impl<S: 'static> Runtime<S> {
         let mut scroll_bottom = std::mem::take(&mut tx.scroll_bottom);
         let scroll_pages = std::mem::take(&mut tx.scroll_pages);
         let mut scroll_offsets = std::mem::take(&mut tx.scroll_offsets);
+        if std::mem::take(&mut tx.reveal_found) { scroll_offsets.extend(self.find_scroll()); }
         if tx.instant {
             for (_, animated) in &mut scroll_bottom { *animated = false; }
             for r in &mut scroll_offsets { r.glide = None; }
@@ -648,9 +744,14 @@ impl<S: 'static> Runtime<S> {
         self.update_interaction(None);
         #[cfg(test)]
         if let Some(publish) = tests::MID_FRAME.with(|hook| hook.borrow_mut().take()) { publish(); }
-        // Poll and input can publish after the initial wake read without committing. Sample
-        // those values now, but retain the wake: a picture may still need next frame's layout.
-        let live_animating = self.latch_live(live_woke || self.live_pending());
+        // The current frame samples poll/input's paint-ready values. Spend
+        // their wake before reading them, not after (a concurrent later set
+        // must keep its own pending bit). A resized picture's layout wake
+        // is different and may still be needed on the next frame.
+        let paint_woke = self.take_live_paint_wake();
+        let live_animating = self.latch_live(live_woke || paint_woke || self.live_pending());
+        #[cfg(test)]
+        if let Some(publish) = tests::POST_LATCH.with(|hook| hook.borrow_mut().take()) { publish(); }
         if let Some(trace) = tx.trace.take() {
             for event in trace.events { self.trace_event(event); }
             for (name, kind, value) in trace.channels { self.trace_channel(name, kind, value); }
@@ -702,6 +803,7 @@ impl<S: 'static> Runtime<S> {
                 self.scene.trace_namespace(node.id, node.trace_namespace);
             }
         }
+        self.hold_covered_loops();
         for (id, track) in &self.loops {
             let t = self.loop_times(*id, track.while_unfocused()).0;
             let offset = track.shift_y_at(t, self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
@@ -744,11 +846,13 @@ impl<S: 'static> Runtime<S> {
         animating |= source(self.step_growth(step as f32), AnimSource::GROWTH);
         animating |= source(self.step_scroll(step as f32), AnimSource::SCROLL);
         animating |= source(self.step_nudges(), AnimSource::SCROLL);
+        animating |= self.dismiss_scrolled_menu();
         for stack in self.stacks.values_mut() { stack.grown = 0.0; }
         animating |= source(self.reveals_active(), AnimSource::REVEAL);
         // Values set from `on_scroll_offset` show in the frame that scrolled.
         if self.tell_scroll_offsets(instant_scroll) {
-            let live = self.latch_live(self.take_live_wake());
+            let paint_woke = self.take_live_paint_wake();
+            let live = self.latch_live(paint_woke || self.live_pending());
             if live { sources |= AnimSource::LIVE; }
             let running = self.scene.store().running();
             waits = running.then(|| self.scene.store().waiting_until()).flatten();
@@ -764,11 +868,11 @@ impl<S: 'static> Runtime<S> {
             if !self.follow_keeps() { break; }
             animating |= self.build();
         }
-        self.finish_keeps();
         animating |= self.write_drawn_rects();
         self.report_at_bottom();
         animating |= self.report_visible_rows();
         self.report_layout();
+        self.finish_keeps();
         // A report waits for the next frame: draw one to deliver it.
         animating |= self.report_drawn() | self.report_visible();
         self.end_exit_mask();

@@ -440,7 +440,7 @@ fn the_restored_queue_shows_the_original_words_its_hold_reason_and_edit_discard_
         restored: true,
         held: None,
         retry_at: None,
-        wait_for: None, tries: None,
+        wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     });
     fn view_q(s: &State, _cx: &mut Cx<State>) -> El {
         crate::thread_view(s, &Palette::new(true))
@@ -614,6 +614,21 @@ fn draws_the_rows_it_was_given() {
     assert!(words.iter().any(|s| s=="Big Pickle"),"{words:?}");
 }
 
+/// `.lc-picker__row { width: 100% }` (shell.css:14235): the chosen row's fill, and every row's press, run the width of
+/// the list, however short the model's name.
+#[test]
+fn every_row_is_as_wide_as_the_list() {
+    let mut rt = picker(vec![agent("claude", vec![m("opus", "Opus", &[]), m("sonnet", "A model with a much longer name", &["low", "high"])])], Some("opus"));
+    rt.frame(0.016);
+    let wide = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("no element {key} on screen")).0;
+    let (list, short, long) = (wide("model-menu"), wide("model-claude-opus"), wide("model-claude-sonnet"));
+    let pad = crate::look::controls::Look::new(true).t.px("space-3");
+    for (name, drawn) in [("Opus", short), ("the long name", long)] {
+        assert!((drawn[0] - (list[0] + pad)).abs() < 0.5, "{name} starts at {} in a list at {}", drawn[0], list[0]);
+        assert!((drawn[2] - (list[2] - 2.0 * pad)).abs() < 0.5, "{name} is {} wide in a list {} wide", drawn[2], list[2]);
+    }
+}
+
 /// The chip's tooltip, once the pointer has rested on it.
 fn chip_tip(rt: &mut Runtime<State>) -> String {
     let (x, y) = rt.find("model-chip").expect("model-chip");
@@ -651,6 +666,23 @@ fn with_no_agent_able_to_start_the_chip_and_its_tooltip_say_so() {
     rt.frame(1.0);
     assert_eq!(text_in(&rt, "model-chip").join(" "), "No AI agent");
     assert_eq!(chip_tip(&mut rt), "No AI agent on this machine can start yet.");
+}
+
+// Composer.tsx:2986–2989 and shell.css:470–476,19006–19008,19031–19033.
+#[test]
+fn job233_the_composer_dot_keeps_the_makers_absence_and_readiness() {
+    let mut rt = Box::new(chip_runtime("opencode", "own-a1b2c3d0/acme-70b", "Acme Chat", None));
+    let dot = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("chip-dot")).expect("route chip dot");
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(dot(&rt).rect[2..4], [6.0,6.0]);
+    assert_eq!(dot(&rt).fill, l.c("lime-text"));
+    rt.update(|s,_| s.settings_panel.agents.as_mut().unwrap()[0].ready = false);
+    rt.frame(0.016);
+    rt.frame(1.0);
+    assert_eq!(text_in(&rt,"model-chip").join(" "), "No AI agent");
+    assert_eq!(dot(&rt).rect[2..4], [6.0,6.0]);
+    assert_eq!(dot(&rt).fill, l.c("text-muted"));
 }
 
 // case: offers nothing when no mission is running
@@ -946,4 +978,6 @@ fn job182_a28_effort_not_privacy_owns_the_conditional_gap() {
     let panel = fold_element(&rt, "effort-panel").target;
     let note = a28_rect(&rt, |e| e.text.as_deref() == Some("Privacy and permissions live in Settings."));
     a28_near(note[1] - panel[1] - panel[3], l.t.px("space-4"), "effort panel's bottom margin");
+    a28_near(panel[2], PICKER_W - 2.0 - 2.0 * l.t.px("space-5"), "effort uses the whole picker slot");
+    a28_near(fold_element(&rt, "effort-scale").target[2], panel[2], "track uses the whole slot");
 }

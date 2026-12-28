@@ -10,6 +10,9 @@ use locust_core::connector_reader::{self, Connector};
 pub(super) struct Card {
     pub connectors: Option<Vec<Connector>>,
     pub reading: bool,
+    // An Add/Undo succeeded while the old health read was out. Its answer
+    // is not the new listing; ask once more when that worker returns.
+    refresh_after_read: bool,
     pub notice: Option<String>,
     /// "Add a connector": the form, what each agent said, and Undo.
     pub add: crate::add_connector::Form,
@@ -49,9 +52,11 @@ pub(super) fn request(s: &mut State, fresh: bool) {
 }
 
 fn request_health(s: &mut State, invalidate: bool) {
-    if s.connectors_job.is_pending() || (s.connectors.reading && !invalidate) {
+    if s.connectors_job.is_pending() {
+        s.connectors.refresh_after_read |= invalidate;
         return;
     }
+    if s.connectors.reading && !invalidate { return; }
     #[cfg(test)]
     if s.connectors.reader.is_none() {
         s.connectors.reader = NEXT_READER.with(|next| next.take());
@@ -62,6 +67,7 @@ fn request_health(s: &mut State, invalidate: bool) {
     };
     #[cfg(not(test))]
     let reader = connector_reader::shared();
+    s.connectors.refresh_after_read = false;
     s.connectors.reading = true;
     s.connectors_job.request(invalidate, move |invalidate| {
         if invalidate {
@@ -71,12 +77,36 @@ fn request_health(s: &mut State, invalidate: bool) {
     });
 }
 
+/// Share the window's existing connector reader instead of starting
+/// another health-checker. This handler is executed on DeskHost's worker.
+pub(super) fn register_desk_read(s:&State,handlers:&mut std::collections::HashMap<String,locust_core::desk_host::DeskHandler>,
+    store:locust_core::store::Store,desk:crate::desk_reads::Shared){
+    #[cfg(test)]
+    let reader=s.connectors.reader.clone();
+    #[cfg(not(test))]
+    let reader=connector_reader::shared();
+    #[cfg(not(test))]
+    let _=s;
+    handlers.insert("connectors:list".into(),std::sync::Arc::new(move|_,args|{
+        if !args.is_empty(){return Err("That request was rejected.".into());}
+        crate::desk_reads::in_scope(&desk,&store,|_,_,_,_|{
+            #[cfg(test)]
+            let Some(reader)=reader.as_ref() else{return Err("That request was rejected.".into())};
+            Ok(locust_core::desk_host::DeskValue::Json(reader.desk_list()))
+        },"connectors:list")
+    }));
+}
+
 pub(super) fn poll(s: &mut State) -> bool {
     let added = crate::add_connector::poll(s);
     added | match s.connectors_job.take() {
         Some(found) => {
-            s.connectors.connectors = Some(found);
             s.connectors.reading = false;
+            if std::mem::take(&mut s.connectors.refresh_after_read) {
+                request_health(s, true);
+            } else {
+                s.connectors.connectors = Some(found);
+            }
             true
         }
         None => false,
@@ -202,14 +232,14 @@ fn explanation(s: &State, l: &Look) -> El {
     let open = s.settings_panel.folds.is_open(FOLD_KEY);
     let summary = type_::LABEL;
     let colour = l.c("text-muted");
-    let hover = l.c("text-secondary");
-    let symbol = text("›").font(summary).color(colour).group_color(hover).w(10.0)
+    // The pane-scoped rule at 25775 wins over the earlier hover color at 12461.
+    let symbol = text("›").font(summary).color(colour).w(10.0)
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
         .rotate_motion(rune::Curve::tween(crate::look::motion::CONNECTOR_DISCLOSURE_SECONDS, rune::Easing::EASE)).a11y_hidden();
     let button = row().gap(6.0).center_y().hover_group()
         .key("how-it-works-connectors").role("button").label("How it works").expanded(open)
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(symbol).child(text("How it works").font(summary).color(colour).group_color(hover))
+        .child(symbol).child(text("How it works").key("settings-connectors-more-label").font(summary).color(colour))
         .on_press(move |s: &mut State| {
             if pane_open(s) && s.settings_panel.folds.is_open(FOLD_KEY) == open {
                 s.settings_panel.folds.toggle(FOLD_KEY);
@@ -256,7 +286,7 @@ pub(super) fn settings_section(s: &State, p: &Palette) -> El {
         .font(type_::TITLE.lh(type_::TITLE.size * 1.55)).color(l.c("text-primary"));
     crate::settings_panel::components::settings_box(&l, "settings-connectors-box",
         col().w_full().child(heading.mb(4.0)).child(lede.mb(10.0)).child(explanation(s, &l))
-            .child(line.mt(4.0)).child(section(s, p)))
+            .child(line.mt(l.t.px("space-4"))).child(section(s, p)))
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {

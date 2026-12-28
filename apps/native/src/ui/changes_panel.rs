@@ -107,8 +107,9 @@ fn walk_target(s: &State) -> Option<(&Teammate, &str)> {
 
 /// The conversation on screen's teammate goes through the change shown, read-only, off the window's thread.
 fn walk_through(s: &mut State) {
-    let Some((teammate, _)) = walk_target(s) else { return };
-    let teammate = teammate.clone();
+    let Some((_, conversation)) = walk_target(s) else { return };
+    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
+        .unwrap_or_else(|| conversation.to_owned());
     let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
     let asks = crate::commit_panel::draft_asks_from(items);
     // What it said when it finished: the conversation's latest final answer.
@@ -122,28 +123,28 @@ fn walk_through(s: &mut State) {
         _ => None,
     };
     s.changes.walk = Some(Walk::Asking);
-    s.walk_job.request((folder, sha, asks, said, teammate), |(folder, sha, asks, said, teammate)| {
-        let answer = locust_core::walkthrough::walk(&folder, sha.as_deref(), &asks, said.as_deref(), &teammate);
+    s.walk_job.request((folder, sha, asks, said, mission), |(folder, sha, asks, said, mission)| {
+        let answer = locust_core::walkthrough::walk_recorded(locust_core::engine_api::api(), &mission, &folder, sha.as_deref(), &asks, said.as_deref());
         (folder, answer)
     });
 }
 fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
+    let label = label.into();
+    text(label.clone())
+        .role("button").label(label).focusable(true)
         .font(type_::LABEL)
         .color(p.secondary)
         .padding(7.0)
 }
 fn root(s: &State) -> Option<PathBuf> {
-    s.home.folder_path.as_ref()
-        .or_else(|| selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()))
-        .map(PathBuf::from)
+    crate::thread_view::conversation_folder(s)
 }
 
-// App.tsx:7197,10384–10415 (3f8b2e0b2): the window's workspace, except on a
+// App.tsx:7197,10384–10415 (3f8b2e0b2): the conversation's workspace, except on a
 // teammate's own branch. An unanswered probe (or one for a different folder)
 // is not a reason to hide Changes. Undo belongs to its turn, not another icon.
 fn header_folder(s: &State) -> Option<PathBuf> {
-    let folder = PathBuf::from(s.home.folder_path.as_deref()?);
+    let folder = root(s)?;
     (!crate::review_changes::applies(s)
         && !s.changes_repo.as_ref().is_some_and(|(path, repository)| path == &folder && !repository))
         .then_some(folder)
@@ -159,8 +160,8 @@ pub(super) fn active(s: &State) -> bool {
 
 pub(super) fn beside_available(s: &State) -> bool {
     s.changes.open && crate::terminal_panel::shown_in_workroom(page_shown(s))
-        && s.home.folder_path.as_ref().is_some_and(|folder| {
-            !s.changes_repo.as_ref().is_some_and(|(path, yes)| path == std::path::Path::new(folder) && !yes)
+        && root(s).is_some_and(|folder| {
+            !s.changes_repo.as_ref().is_some_and(|(path, yes)| *path == folder && !yes)
         })
 }
 
@@ -317,7 +318,7 @@ pub(super) type ReadResult = (
     Result<changes::Folder, String>,
     Result<Vec<(String, serde_json::Value)>, String>,
 );
-pub(super) fn poll(s: &mut State) -> bool {
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     let folder = root(s);
     if folder != s.changes_repo_root {
@@ -326,12 +327,12 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.changes_repo_job.cancel();
         if let Some(ref folder) = folder {
             s.changes_repo_job.request(folder.clone(), |folder| {
-                let yes = changes::repository(&folder);
-                (folder, yes)
+                changes::repository(&folder).map(|yes| (folder, yes))
             });
         }
     }
-    if let Some(answer) = s.changes_repo_job.take() {
+    // Git that could not say leaves the button: only a plain no hides it (folder-commit.ts:135).
+    if let Some(Some(answer)) = s.changes_repo_job.take() {
         s.changes_repo = Some(answer.clone());
         // Electron hides Changes when the bound folder is not a repository.
         if crate::pages::is(s, crate::pages::Page::Changes) && answer.0 == s.changes.folder && !answer.1 {
@@ -346,7 +347,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if s.changes.open && folder.as_ref() != Some(&s.changes.folder) {
-        if let Some(folder) = s.home.folder_path.as_ref().map(PathBuf::from) {
+        if let Some(folder) = folder.clone() {
             s.changes.folder = folder;
             s.changes.diff = None;
             s.changes.folded_paths.clear();
@@ -392,6 +393,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 Ok(walk) => Walk::Shown(walk),
                 Err(why) => Walk::Failed(why),
             });
+            // ChangesPanel.tsx:58 — the completed (or refused) walkthrough
+            // starts its reading at the top, once, when the answer lands.
+            tx.scroll_to_instant("changes-diffs", 0.0, 0.0);
         }
         changed = true;
     }
@@ -575,14 +579,13 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
             })
     };
     let files_words = if s.changes.files { "Hide files" } else { "Show files" };
-    let menu = col()
+    let mut menu = col()
             .key("changes-menu")
             .w(if beside { 190.0 } else { 200.0 })
             .padding(4.0)
             .radius(if beside { crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER } else { crate::look::shape::CHANGES_PANEL_MORE_MENU_CHANGES_MENU })
             .fill(l.c(if beside { "bg-raised" } else { "bg-raised-2" }))
             .border(1.0, l.c(if beside { "border-hairline" } else { "border-strong" }))
-            .box_shadow(l.t.shadows(if beside { "shadow-dropdown" } else { "shadow-menu" }).first().copied().unwrap_or_default())
             .role("menu")
             .child(item(files_words, |s| s.changes.files = !s.changes.files))
             .child(item("Collapse all files", |s| {
@@ -603,6 +606,10 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
                     .map(|d| d.showing.clone()).filter(|sha| sha != "all");
                 refresh(s, showing.as_deref());
             }));
+    // shell.css:7938 and tokens.css:592,912,915. Keep the outer ring in Light.
+    for shadow in l.t.shadows(if beside { "shadow-dropdown" } else { "shadow-menu" }) {
+        menu = menu.box_shadow(shadow);
+    }
     if beside {
         // The menu sits 4px below More's bottom edge and ends at its right edge
         // (shell.css:7920–7939). Position it over the body, never put it in flow.
@@ -813,9 +820,12 @@ fn render_file_tree(
                         s.changes.closed_folders.insert(toggle_key.clone());
                     }
                 });
+        // ChangesPanel.tsx:338–353 uses a button with aria-expanded. The
+        // full-page presentation uses the same action and keyboard seat.
+        let group = group.key(format!("changes-tree-folder-{key}"))
+            .expanded(open).focusable(true);
         out.push(if beside {
-            group.w_full().pr(8.0).key(format!("changes-tree-folder-{key}"))
-                .expanded(open).focusable(true).hover(l.c("hover-surface"))
+            group.w_full().pr(8.0).hover(l.c("hover-surface"))
         } else { group });
         if open {
             render_file_tree(child, files, closed, beside_folder, &key, depth + 1, p, out);
@@ -845,7 +855,8 @@ fn render_file_tree(
                     } else {
                         s.changes.folded.remove(&active);
                     }
-                    tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
+                    // ChangesPanel.tsx:100 scrollIntoView({ block: "start" }).
+                    tx.scroll_key_to(format!("changes-file-{active}"), 0.0);
                 });
         out.push(if let Some(folder) = beside_folder {
             let folder = folder.to_owned();
@@ -882,8 +893,11 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: boo
                 // The commit on show keeps its ground under the pointer: Rune's hover lies over the fill, and a second wash would
                 // brighten it in Liquid glass.
                 .hover(if active { Color::TRANSPARENT } else { l.c("hover-surface") })
-                .child(text(words).font(if beside { description(&l) } else { type_::BODY })
+                .child(text(words.clone()).font(if beside { description(&l) } else { type_::BODY })
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
+            if sha != "all" {
+                commit = commit.help(words);
+            }
             if let Some(meta) = meta {
                 commit = commit.child(text(meta).font(rune::TextStyle { size: crate::look::type_::CHANGES_COMMIT_META_PX, line_height: crate::look::type_::CHANGES_COMMIT_META_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
             }
@@ -959,7 +973,7 @@ fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
                 .child(text(format!("{teammate}’s walkthrough")).font(label)
                     .key("changes-walk-who").color(l.c("text-secondary")))
                 .child(rune::spacer()).child(close))
-                .child(crate::reply_actions::walkthrough_prose(&walk.summary, p, type_::REPLY_LIST, l.c("text-primary"))
+                .child(crate::reply_actions::walkthrough_prose(&walk.summary, p, type_::REPLY_LIST.prose(), l.c("text-primary"))
                     .key("changes-walk-summary"));
         }
     }
@@ -1006,6 +1020,11 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                 .color(p.muted)
                 .wrap(),
             );
+            continue;
+        }
+        if record["undoUnknown"]==true{
+            body=body.child(text("Undo was started but its answer was not confirmed. Check the files before asking again.")
+                .color(p.muted).wrap());
             continue;
         }
         let count = checkpoints::changed(record).len();
@@ -1439,6 +1458,25 @@ pub(super) fn undo_light_scene(s: &mut State) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn light_changes_menu_paints_electrons_dropdown_shadow_ring() {
+        use super::*;
+        use rune::{Env, Runtime};
+
+        let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        let light = tokens.split_once(":root[data-theme='light'] {").unwrap().1;
+        let shadow = light.split_once("--lc-shadow-dropdown: ").unwrap().1.split(';').next().unwrap();
+        let ring = shadow.rsplit_once("rgba(").unwrap().1;
+        let expected = crate::look::parse_color(&format!("rgba({ring}")).unwrap().premul(1.0);
+        let mut rt = Runtime::new(State::default(), |s, _| {
+            el().w_full().h_full().child(more_menu(s, &Palette::new(false), true))
+        }, (600.0, 400.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (rect, _) = rt.presented("changes-menu").unwrap();
+        assert!(rt.instances.iter().any(|i| i.border == expected && i.rect[2] > rect[2]));
+    }
+
+
     // Syntax colour is the toolkit's job, so this check of a diff's two sides lives with the window.
     #[test]
     fn a_change_is_coloured_as_two_whole_sides() {

@@ -8,7 +8,9 @@
 //! the loop sees the flag and ends, and the wake connection is dropped unserved.
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::Path;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,6 +35,7 @@ impl Accepts for TcpListener {
     }
 }
 
+#[cfg(unix)]
 impl Accepts for UnixListener {
     type Connection = (UnixStream, std::os::unix::net::SocketAddr);
     fn accept_one(&self) -> io::Result<Self::Connection> {
@@ -83,6 +86,7 @@ pub(crate) fn wake_tcp(port: u16) {
 }
 
 /// Wakes a Unix socket listener's waiting `accept` with one connection to its path.
+#[cfg(unix)]
 pub(crate) fn wake_unix(path: &Path) {
     let _ = UnixStream::connect(path);
 }
@@ -106,6 +110,7 @@ pub(crate) fn join_woken(thread: JoinHandle<()>) {
 #[cfg(test)]
 pub(crate) mod counted {
     use std::collections::HashMap;
+    #[cfg(unix)]
     use std::path::Path;
     use std::sync::Mutex;
 
@@ -127,6 +132,7 @@ pub(crate) mod counted {
     }
 
     /// A Unix socket listener's place, by its path.
+    #[cfg(unix)]
     pub(crate) fn unix(path: &Path) -> String {
         format!("unix:{}", path.display())
     }

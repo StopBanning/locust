@@ -198,6 +198,29 @@ fn the_list_headings_are_electrons_project_heads() {
     }
 }
 
+// `.lc-convlist` and `.lc-convgroup` (shell.css:19900,20383 at 3f8b2e0b2) set no gap, and a heading's words sit on the
+// body's line height: every heading and row starts where the one before it ends, however many are pinned.
+#[test]
+fn the_lists_headings_and_rows_touch() {
+    assert!(!SHELL_CSS.split(".lc-convgroup {").nth(1).unwrap().split('}').next().unwrap().contains("gap"), "as read");
+    let mut s = one("m_a", "Alpha");
+    conversation(&mut s, "m_b", "Bravo");
+    conversation(&mut s, "m_c", "Charlie");
+    conversation(&mut s, "m_w", "Waiting one").waiting_question = Some("Which folder?".into());
+    s.org.pins = vec!["m_b".into(), "m_c".into()];
+    let rt = draw(s);
+    let mut drawn: Vec<_> = ["sidebar-needs-you", "recent-m_w", "sidebar-head-pinned", "recent-m_b", "recent-m_c",
+        "sidebar-head-rest", "recent-m_a"].map(|key| (key, info(&rt, key).rect)).into();
+    drawn.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    for pair in drawn.windows(2) {
+        close(pair[1].1[1], bottom(pair[0].1), &format!("{} after {}", pair[1].0, pair[0].0));
+    }
+    let line = length(&css(".lc-project__head", "font-size")) * crate::look::type_::LEADING;
+    for key in ["sidebar-needs-you", "sidebar-head-pinned", "sidebar-head-rest"] {
+        close(info(&rt, key).rect[3], 8.0 + line + 4.0, key);
+    }
+}
+
 // `.lc-conv { color: var(--lc-text-secondary) }` (shell.css:19913 at 3f8b2e0b2), `:hover` raises it to text-name
 // (:19933): an idle title is the quieter grey until the pointer is on its row.
 #[test]
@@ -335,7 +358,7 @@ fn with_background() -> State {
 fn in_the_background_counts_the_live_runs_and_opens_their_panel() {
     let mut rt = draw(with_background());
     let place = info(&rt, "sidebar-place-background");
-    assert_eq!(place.help.as_deref(), Some("In the background -- Claude turns that keep going if you close Locust"));
+    assert_eq!(place.help.as_deref(), Some("In the background — Claude turns that keep going if you close Locust"));
     words_in(&rt, "In the background", place.rect);
     assert_eq!(info(&rt, "sidebar-background-count").text.as_deref(), Some("3"), "working, blocked, unknown");
     rt.update(|s, _| s.cloud.open = true);
@@ -404,7 +427,7 @@ fn benchmarks_say_how_many_comparisons_were_run_again() {
     s.compare.compares = vec![first, again];
     let rt = draw(s);
     assert_eq!(info(&rt, "sidebar-place-benchmarks").help.as_deref(),
-        Some("Benchmarks -- every comparison you ran again, and which model leads it"));
+        Some("Benchmarks — every comparison you ran again, and which model leads it"));
     assert_eq!(info(&rt, "sidebar-benchmarks-count").text.as_deref(), Some("1"));
 }
 
@@ -427,11 +450,22 @@ fn the_places_stand_4_under_the_search_and_brighten_under_the_pointer() {
     assert_eq!(css(".lc-sidebar__places button", "flex"), "1 1 auto");
     let rooms = info(&rt, "sidebar-place-rooms").rect;
     let routines = info(&rt, "sidebar-place-routines").rect;
-    let first = conversations[0] - (places[0] + bar[3]);
-    let last = right(places) - bar[1] - right(routines);
-    close(first, last, "a sixth of the spare room at each end");
-    close(rooms[0] - right(conversations), first + last, "a third between places");
-    close(routines[0] - right(rooms), first + last, "a third between places");
+    // The places fill the bar, so the line on Rooms' and Routines' left edge (:9584) stands halfway between two words.
+    close(conversations[0], places[0] + bar[3], "from the bar's own padding");
+    close(rooms[0], right(conversations), "one place ends where the next begins");
+    close(routines[0], right(rooms), "one place ends where the next begins");
+    close(right(routines), right(places) - bar[1], "to the bar's own padding");
+    let room = |words: &str, place: [f32; 4], line: f32| {
+        let drawn = words_in(&rt, words, place).rect;
+        // The 14 icon and its 4 gap stand before the word, inside the line and 3 of padding.
+        let before = drawn[0] - 18.0 - place[0] - line;
+        close(before, right(place) - right(drawn), "the word is centred in its place");
+        before
+    };
+    let sixth = room("Conversations", conversations, 0.0);
+    close(room("Rooms", rooms, 1.0), sixth, "the same room beside every word");
+    close(room("Routines", routines, 1.0), sixth, "the same room beside every word");
+    assert_eq!(css(".lc-sidebar__places button + button", "border-radius"), "0", "a straight line");
     near(ink(&rt, words_in(&rt, "Rooms", rooms).rect), rest, "at rest");
     point_at(&mut rt, rooms);
     near(ink(&rt, words_in(&rt, "Rooms", info(&rt, "sidebar-place-rooms").rect).rect), lit, "under the pointer");
@@ -821,5 +855,137 @@ fn the_team_pill_has_the_selected_surface_on_team_and_not_elsewhere() {
             "Team is semantically current only on the Team page");
         assert_eq!(info(&rt, "sidebar-faces-team-words").text_color, Some(if page == Page::Team { chosen } else { rest }), "Team ink follows the current page");
         assert_eq!(button.fill == chosen_ground, page == Page::Team, "Team selected surface follows the current page");
+    }
+}
+
+// shell.css:19933–19941 and 20081–20089: focus reveals Actions without lighting the old row.
+#[test]
+fn the_sidebar_focus_stays_on_the_pressed_row_when_another_conversation_opens() {
+    for dark in [true, false] {
+        let mut rt = list_during_conversation_open(dark, rune::FontSmoothing::On, (1215.0, 800.0), false, false);
+        click_and_watch_sidebar(&mut rt, "still-01", "still-00");
+        rt.update(|s, tx| {
+            let other = s.recent.iter().find(|row| row.id == "still-02").unwrap().clone();
+            open_recent(s, other, tx);
+        });
+        settle(&mut rt);
+        let p = Palette::new(dark);
+        let l = crate::window_glass::sidebar_look(&rt.state, dark);
+        assert_eq!(rt.painted_fill("recent-still-01"), Some(crate::window_glass::sidebar_row_ground(&rt.state, &p)));
+        assert_eq!(rt.painted_fill("conversation-open-still-01"), Some(Color::TRANSPARENT));
+        assert_eq!(rt.painted_fill("recent-still-02"), Some(l.c("bg-selected")));
+        assert_eq!(info(&rt, "org-menu-open-still-01").opacity, 1.0, "Actions still follows focus");
+        let (x, y) = rt.find("conversation-open-still-02").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.painted_fill("conversation-open-still-02"), Some(Color::TRANSPARENT), "selection wins over hover");
+    }
+}
+
+// Electron shell.css:20119–20127 and tokens.css:1007–1015 reserve the wash for hover and the ring for focus.
+#[test]
+fn a_focused_sidebar_face_keeps_its_ring_without_the_hover_wash() {
+    let mut s = one("quick", "A quick check");
+    s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_ada", "Ada")];
+    let mut rt = draw(s);
+    rt.set_tab_visits_controls(true);
+    let key = "teammate-tm_wren";
+    let rest = rt.painted_fill(key);
+    for _ in 0..30 {
+        if info(&rt, key).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    settle(&mut rt);
+    assert!(info(&rt, key).focus_visible);
+    assert_eq!(rt.painted_fill(key), rest);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert!(info(&rt, key).hover > 0.99, "an unselected face still takes pointer hover");
+}
+
+// Electron App.tsx:9477–9480,9544–9550 clears the picked teammate on Home.
+#[test]
+fn going_home_turns_off_the_last_teammate_face_while_the_turn_keeps_running() {
+    let mut s = State::default();
+    crate::team_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.selected = 0;
+    let id = s.teammates[0].id.clone();
+    s.flight = Some(crate::Flight {
+        teammate_id: id.clone(), conversation_id: None, header: None, after_tip: None, message: None,
+    });
+    let key = format!("teammate-{id}");
+    let mut rt = draw(s);
+    let selected = crate::window_glass::sidebar_look(&rt.state, true).c("bg-selected");
+    assert_eq!(info(&rt, &key).fill, selected);
+    rt.update(|s, _| crate::rail::go_home(s));
+    settle(&mut rt);
+    assert!(rt.state.flight.is_none(), "what is typed next is not a reply to it");
+    assert!(!rt.state.stopping.is_pending() && rt.state.stopping_turn.is_none(), "Home leaves the running turn alone");
+    assert_ne!(info(&rt, &key).fill, selected, "Home clears the painted selection");
+}
+
+// Sidebar.tsx:1168–1179 and 1183–1205 — six ordinary wide-place buttons.
+// tokens.css:1007–1015: a keyboard-only 2px border 2px outside the element.
+// The optional rows have held synthetic receipts; touching them would
+// invoke a provider in a real window, so this test tabs through them only.
+#[inline(never)]
+fn job243_wide_places_state()->State{
+    let mut s=with_background();
+    s.layout_pref="wide".into();
+    s.browser.initialized=true;
+    let mut first=comparison("cmp_job243_first","m_a","m_b");
+    first.reruns=vec!["cmp_job243_again".into()];
+    let mut again=comparison("cmp_job243_again","m_a2","m_b2");
+    again.rerun_of=Some("cmp_job243_first".into());
+    s.compare.compares=vec![first,again];
+    s.cloud.codex.tasks.push(locust_core::cloud_tasks::CloudTask {
+        task_id:"task_job243_fixture".into(),url:"https://chatgpt.com/codex/tasks/task_job243_fixture".into(),
+        runtime:"codex".into(),repo:"fixture/widgets".into(),branch:None,prompt:"Sample page".into(),
+        folder:"/tmp/fixture".into(),created_at:AT.into(),teammate_id:None,
+        status:locust_core::cloud_tasks::CloudStatus{state:locust_core::cloud_tasks::CloudState::Pending,title:None,added:None,removed:None,files:None},
+        applied_at:None,
+    });
+    s
+}
+
+#[inline(never)]
+fn job243_wide_places_window()->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::with_text(job243_wide_places_state(),crate::view,(1400.,1000.),Env::new(true,1.),fonts()));
+    rt.on_key=Some(crate::on_key);
+    rt.frame(0.0);
+    rt
+}
+#[test]
+fn job243_c2_task14_all_wide_places_have_actual_keyboard_focus_and_ring(){
+    let mut rt=job243_wide_places_window();
+    let places=[
+        ("sidebar-place-conversations","Conversations",Some(crate::pages::Page::Missions)),
+        ("sidebar-place-rooms","Rooms",Some(crate::pages::Page::Rooms)),
+        ("sidebar-place-routines","Routines",Some(crate::pages::Page::Routines)),
+        ("sidebar-place-cloud-tasks","Cloud tasks",None),
+        ("sidebar-place-background","In the background",None),
+        ("sidebar-place-benchmarks","Benchmarks",None),
+    ];
+    for (key,label,page) in places{
+        for _ in 0..160 {
+            if info(&rt,key).focused{break}
+            rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        }
+        let e=info(&rt,key);
+        assert!(e.focused&&e.focus_visible,"{label} must have the keyboard");
+        assert_eq!(e.role,"button");
+        assert_eq!(e.label.as_deref(),Some(label));
+        let bounds=[e.rect[0].round()-4.,e.rect[1].round()-4.,e.rect[2].round()+8.,e.rect[3].round()+8.];
+        let ink=crate::look::tokens(true).color("focus-ring").premul(1.);
+        assert!(rt.instances.iter().any(|i|(i.params[0]-2.).abs()<0.01
+            &&i.border.iter().zip(ink).all(|(a,b)|(a-b).abs()<0.001)
+            &&i.rect.iter().zip(bounds).all(|(a,b)|(a-b).abs()<1.01)),"{label} paints Electron's actual focus ring");
+        if let Some(page)=page{
+            rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+            assert!(crate::pages::is(&rt.state,page),"{label} takes the real keyboard press");
+        }
     }
 }

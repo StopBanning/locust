@@ -125,6 +125,7 @@ fn room(missions: &[&str]) -> locust_core::room_store::PublicRoom {
             at: "2026-11-21T09:00:00.000Z".into(),
             missions: missions.iter().enumerate().map(|(i, m)| (format!("tm_{i}"), (*m).to_string())).collect(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: Default::default(),
             to: Vec::new(),
         }],

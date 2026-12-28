@@ -305,3 +305,17 @@ fn carries_a_session_id_only_when_it_is_one_anything_else_is_never_passed_to_cmd
     assert_eq!(home("session_01Jed6HzK3Np9xeyKnSQ7oBG"), "/d /k \"\"C:\\c.cmd\" --teleport session_01Jed6HzK3Np9xeyKnSQ7oBG\"");
     assert_eq!(home("session_1 & calc"), "/d /k \"\"C:\\c.cmd\" --teleport\"");
 }
+
+#[test]
+// Not an Electron case: Electron's id is a random UUID's first 20 characters. Counted from 1, every run of the app gave its
+// first session the same id as the last run's, and every session was read into one folder.
+fn each_session_gets_an_id_and_a_reading_folder_of_its_own() {
+    let (dir, seen) = (TempDir::new(), Seen::default());
+    let ids: Vec<String> = (0..3)
+        .map(|_| started(cloud(&dir, &seen, Some(CREATED)).start("C:/work/app", "Do it", None, None)).id)
+        .collect();
+    let form = Regex::new("^cc_[a-f0-9]{20}$").unwrap();
+    assert!(ids.iter().all(|id| form.is_match(id)), "{ids:?}");
+    let folders: std::collections::HashSet<String> = ids.iter().map(|id| super::reading_worktree_name(id)).collect();
+    assert_eq!(folders.len(), 3, "each is read into its own folder: {ids:?}");
+}

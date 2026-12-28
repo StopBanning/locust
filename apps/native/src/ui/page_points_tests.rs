@@ -254,3 +254,38 @@ fn a_part_waits_with_a_message_queued_behind_a_running_turn_and_leaves_the_box_o
 
 #[path = "page_points_chip_sweep_tests.rs"]
 mod page_points_chip_sweep_tests;
+
+// BrowserPanel.tsx:154–166: a fresh shortcut points; its OS repeats do
+// nothing, and Escape cancels the same pick while the browser is visible.
+#[test]
+fn the_browser_point_shortcut_ignores_held_repeats_and_escape_cancels_the_pick() {
+    let mut s = State::default();
+    s.browser.initialized = true;
+    open_on(&mut s, URL);
+    let mut rt = panel(s);
+    rt.on_key = Some(crate::on_key);
+    let chord = rune::KeyEvent { key: Key::Command('c'), mods: rune::Mods { cmd: true, ctrl: true, shift: true, ..Default::default() } };
+    rt.key(chord.clone());
+    rt.frame(0.016);
+    let reply = {
+        let mut host = crate::invariants::lock(&rt.state.browser.host);
+        match host.tabs[0].commands.pop_front() {
+            Some(crate::browser::Command::Point { reply }) => reply,
+            _ => panic!("fresh shortcut did not ask the mounted browser to point"),
+        }
+    };
+    assert!(page_points_ui::control(&rt.state).pressed);
+    rt.repeat_key(chord);
+    rt.frame(0.016);
+    assert!(crate::invariants::lock(&rt.state.browser.host).tabs[0].commands.is_empty(), "a held chord must not cancel or start any pick");
+    assert!(page_points_ui::control(&rt.state).pressed);
+    rt.key(Key::Escape.into());
+    rt.frame(0.016);
+    assert!(matches!(crate::invariants::lock(&rt.state.browser.host).tabs[0].commands.pop_front(), Some(crate::browser::Command::CancelPoint)), "Escape did not cancel the pending pick");
+    reply.send(PointAnswer::Nothing).unwrap();
+    rt.update(|s, _| { assert!(page_points_ui::poll(s)); });
+    rt.frame(0.016);
+    assert!(!page_points_ui::control(&rt.state).pressed);
+    assert!(rt.state.page_points.chips.is_empty());
+    assert!(rt.find("browser-panel").is_some());
+}

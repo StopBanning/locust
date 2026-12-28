@@ -78,6 +78,8 @@ fn reads_every_call_off_the_api_and_finds_the_window_making_them() {
 }
 
 // case: is decided where the window makes it: held, left out, made to work, or quiet for a reason written here
+// case: answers only Locust's own window, on the first line
+// case: is one channel, named once, and reaches the window through the bridge
 #[test]
 fn is_decided_where_the_window_makes_it_held_left_out_made_to_work_or_quiet_for_a_reason_written_here()
 {

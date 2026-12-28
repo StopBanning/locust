@@ -236,6 +236,30 @@ fn terminal_narrows_the_real_composer_and_the_folder_steps_down_to_its_icon() {
     }
 }
 
+// shell.css:8765 `field-sizing: content`: an empty box is as tall as its hint wraps. Beside an open Terminal at a
+// larger window size the hint takes a second line, which used to be cut in half.
+#[test]
+fn a_narrow_empty_message_box_shows_its_whole_hint_and_shrinks_back_for_a_typed_letter() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let mut rt = collision_window(true, true, false);
+    let line = type_::COMPOSER_INPUT.line_height;
+    let field = |rt: &rune::Runtime<State>| item(rt, "composer").rect;
+    assert!((field(&rt)[3] - (line + 24.0)).abs() < 0.5, "one line in a box with room: {:?}", field(&rt));
+    rt.update(|s, _| s.teammates[0].name = "Wren from the evening shift".into()); // "Message Wren from the evening shift…"
+    rt.set_view_zoom(2.0736);
+    settle(&mut rt);
+    settle(&mut rt);
+    let narrow = field(&rt);
+    let lines = (narrow[3] - 24.0) / line;
+    assert!(lines > 1.5 && (lines - lines.round()).abs() < 0.05, "whole lines of the hint, got {lines}: {narrow:?}");
+    let around = item(&rt, "composer-box").rect;
+    assert!(narrow[1] >= around[1] - 0.5 && narrow[1] + narrow[3] <= around[1] + around[3] + 0.5, "inside its box: {narrow:?} in {around:?}");
+    rt.update(|s, _| s.draft = TextEdit::new("a"));
+    settle(&mut rt);
+    settle(&mut rt);
+    assert!((field(&rt)[3] - (line + 24.0)).abs() < 0.5, "a letter takes one line: {:?}", field(&rt));
+}
+
 // shell.css:9224–9246 caps the long word before it competes for space;
 // shell.css:13375–13387 gives the anchor its own shrinkable seat.
 #[test]
@@ -366,4 +390,26 @@ fn the_footer_is_wide_just_above_electrons_480px_composer_rule() {
     assert!(words.visible[2] > 0.0, "the wide footer paints the caption: {:?} at {width}px", words.rect);
     assert!(rt.find("model-chip-free").is_some(), "the wide footer keeps Free");
     assert_footer_model_cap(&rt, collision_css(".lc-composer__under .lc-control__model", "max-width", COLLISION_SHELL));
+}
+
+#[test]
+fn a_window_zoomed_until_the_row_does_not_fit_puts_the_model_under_the_mode_and_never_over_it() {
+    let mut lines = Vec::new();
+    for zoom in [1.0, 1.0954, 1.2, 1.3145, 1.44] {
+        let mut rt = collision_window(true, false, false);
+        rt.update(|s, tx| {
+            s.layout_pref = "auto".into();
+            crate::invariants::lock(&s.browser.host).open = true;
+            tx.set_view_zoom(zoom);
+        });
+        settle(&mut rt);
+        let [bx, _, bw, _] = item(&rt, "composer-box").rect;
+        let (folder, model) = (item(&rt, "folder-chip").rect, item(&rt, "model-chip").rect);
+        let under = model[1] >= folder[1] + folder[3];
+        assert!(under || folder[0] + folder[2] <= model[0], "at {zoom} in {bw}: {folder:?} {model:?}");
+        assert!(model[0] >= bx - 0.5 && model[0] + model[2] <= bx + bw + 0.5, "at {zoom} it stays with its box: {model:?}");
+        assert!(bx + bw - model[0] - model[2] < 12.0, "at {zoom} it keeps to the right: {model:?}");
+        lines.push((bw, under));
+    }
+    assert!(!lines[0].1 && lines[4].1, "one row while it fits: {lines:?}");
 }

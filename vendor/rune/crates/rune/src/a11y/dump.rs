@@ -32,6 +32,14 @@ pub(crate) fn json(update: &TreeUpdate, runs: bool) -> Value {
     tree.node(root, [0.0, 0.0], true).unwrap_or(Value::Null)
 }
 
+/// Exact names exposed by the existing accessibility dump, keyed by the
+/// retained AccessKit IDs. Diagnostic clients can join these to input routes.
+pub(crate) fn names(update: &TreeUpdate) -> HashMap<u64, String> {
+    let nodes = update.nodes.iter().map(|(id, n)| (id.0, n)).collect();
+    let tree = Tree { nodes, focus: update.focus, runs: false };
+    tree.nodes.iter().filter_map(|(&id, node)| tree.name(node).map(|name| (id, name))).collect()
+}
+
 fn super_root(update: &TreeUpdate) -> NodeId {
     update.nodes.first().map_or(NodeId(1), |(id, _)| *id)
 }

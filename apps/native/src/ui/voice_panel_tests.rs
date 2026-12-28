@@ -58,7 +58,7 @@ impl Audio for AudioFixture {
         Err("No peer in this fixture.".into())
     }
     fn can_call(&self) -> bool { true }
-    fn play(&self, _: &[u8]) -> Result<Box<dyn Playback>, String> {
+    fn prepare_play(&self, _: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn Playback>, String> {
         Err("No speaker in this fixture.".into())
     }
 }
@@ -87,7 +87,7 @@ fn state(platform: &'static str, with_key: bool, consent: bool) -> (State, Profi
     let store =
         store::Store::with_codex(root.join("native"), root.join("electron"), vec![]).unwrap();
     std::fs::create_dir_all(store.root()).unwrap();
-    let settings = VoiceSettings::new(&store, &Keychain, platform);
+    let settings = voice_typing::VoiceSettings::new(&store, &Keychain, platform);
     let mut change = json!({"mode":"openai"});
     if with_key {
         change["key"] = json!("synthetic-only");
@@ -391,12 +391,12 @@ fn talk_is_not_drawn_where_no_call_can_be_placed() {
 }
 
 // case: is not there where no call can be placed
-// The live app's own audio, which records and plays but has nothing to place a call with.
+// The live app's own audio as it is on Linux, which records and plays but has nothing to place a call with.
 #[test]
 fn the_live_app_does_not_draw_talk_until_its_audio_can_carry_a_call() {
     let (mut s, _profile, _) = state("darwin", false, false);
     let live = State::default();
-    s.voice.audio = live.voice.audio.clone();
+    s.voice.audio = Some(Arc::new(crate::voice_hw::NativeAudio::without_calls()));
     s.voice.transcriber = live.voice.transcriber.clone();
     assert!(!s.voice.audio.as_ref().unwrap().can_call(), "the live audio says so itself");
     let mut rt = window(s);
@@ -790,7 +790,7 @@ fn empty_transcription_reports_no_words_and_keeps_the_selection() {
     s.draft.focus = 10;
     let (send, receive) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
-    s.voice.capture = Some(Capture { cancel, target: conversation_draft_key(&s), state: CaptureState::Transcribing(receive) });
+    s.voice.capture = Some(Capture { cancel, target: conversation_draft_key(&s), generation: 0, state: CaptureState::Transcribing(receive) });
     let mut rt = window(s);
     send.send(Ok(" \n ".into())).unwrap();
     pump(&mut rt, "empty recognition", |s| s.voice.capture.is_none());
@@ -1034,7 +1034,7 @@ fn picture_voice(s: &mut State) {
                 RecordingClock { started: 0.0, seconds: 0 }),
         };
         s.voice.capture = Some(Capture {
-            cancel: Arc::default(), target: conversation_draft_key(s), state: capture_state
+            cancel: Arc::default(), target: conversation_draft_key(s), generation: 0, state: capture_state
         });
     }
     match state.as_str() {

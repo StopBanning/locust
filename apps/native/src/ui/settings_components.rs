@@ -36,6 +36,13 @@ pub(crate) fn settings_box(l: &Look, key: &str, content: El) -> El {
         }).child(content)
 }
 
+/// The inset settings rule: primary ink at 8%, not the app's ordinary
+/// hairline (shell.css:25606–25610,25635–25640). Each owner provides
+/// its inset and either a painted overlay or its allotted point of layout.
+pub(crate) fn joined_rule(l: &Look) -> El {
+    el().h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden()
+}
+
 /// The chrome of a line joined to the next Settings section (shell.css:25628–25645).
 /// In the middle it starts with the inset rule, and only the first row has top corners.
 pub(crate) fn joined_box(l: &Look, key: &str, first: bool, top_pad: f32, content: El) -> El {
@@ -48,7 +55,7 @@ pub(crate) fn joined_box(l: &Look, key: &str, first: bool, top_pad: f32, content
         view = view.box_shadow(rune::Shadow { y: 0.5, color: edge, inset: true, ..Default::default() });
     } else {
         // CSS's 1px rule is paint, not a point of layout height.
-        view = view.child(el().pin(Some(16.0), Some(0.0), Some(16.0), None).h(1.0).fill(l.c("text-primary").alpha(0.08)));
+        view = view.child(joined_rule(l).pin(Some(16.0), Some(0.0), Some(16.0), None));
     }
     view.child(content)
 }
@@ -140,10 +147,13 @@ pub(crate) fn segmented_choice_on_thumb(l: &Look, track: &str, key: &str, words:
 /// A font preview is itself the keyed radio. Install activation there before adding
 /// the ancestor that supplies the glyphs’ hover colour (shell.css:3624–3644).
 pub(crate) fn segmented_font_choice<S: 'static>(
-    l: &Look, key: &str, words: &str, checked: bool, family: rune::Family,
+    l: &Look, key: &str, words: &str, full: &str, checked: bool, family: rune::Family,
     press: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
-    let radio = choice(l, key, words, checked, Some(family), if checked { Raise::Whole } else { Raise::No })
+    // The face's whole name is read out and shown on hover; the row has room for the short one.
+    let mut radio = choice(l, key, words, checked, Some(family), if checked { Raise::Whole } else { Raise::No }).label(full.to_owned());
+    if words != full { radio = radio.help(full.to_owned()); }
+    let radio = radio
         .on_press_tx(press);
     crate::look::press::hover_fade(row().hover_group(), crate::look::press::Fade::SEGMENT).child(radio)
 }
@@ -340,7 +350,10 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
         if checked { e = e.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
         if active { e = e.fill(l.c("hover-surface-strong")); }
         if !disabled {
-            e = e.hover(l.c("hover-surface-strong")).on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
+            // Select.tsx:244–249 ends the choice on the trigger. Options do
+            // not take keyboard focus, so keep it there during the mouse press.
+            e = e.hover(l.c("hover-surface-strong")).preserve_focus_on_press(true)
+                .on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.select.open = None;
                     if !checked { choose(s, i); }
@@ -362,26 +375,41 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
 #[path = "settings_select_accessibility_tests.rs"]
 mod select_accessibility_tests;
 
+/// The marker in Electron's Settings More component (shell.css:12454–12460).
+pub(crate) fn more_marker(l: &Look, key: &str, open: bool) -> El {
+    text("›").key(format!("settings-{key}-more-marker")).font(type_::LABEL).w(10.0)
+        .color(l.c("text-muted"))
+        .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(rune::Curve::tween(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE))
+        .a11y_hidden()
+}
+
 /// Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
 /// The caller owns the collapsed top margin (e.g. the lede's 10px wins over
 /// details' 6px). The inline summary sits in a description-size line strut.
 pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
+    section_more_with(s, l, key, crate::how_it_works::words(key), move |s| s.settings_panel.folds.toggle(key))
+}
+
+pub(super) fn section_more_with(
+    s: &State, l: &Look, key: &'static str, paragraphs: &[&str], toggle: impl Fn(&mut State) + 'static,
+) -> El {
     let open = s.settings_panel.folds.is_open(key);
     let muted = l.c("text-muted");
-    let hover = l.c("text-secondary");
+    // The later pane-scoped color (shell.css:25775–25778) wins over :hover (12461).
     let summary = row().key(format!("how-it-works-{key}")).role("button")
         .label(crate::settings_pages::HOW_IT_WORKS).expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
-        .child(text("›").font(type_::LABEL).w(10.0).color(muted).group_color(hover)
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
-        .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(muted).group_color(hover))
-        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
+        .child(more_marker(l, key, open))
+        .child(text(crate::settings_pages::HOW_IT_WORKS).key(format!("settings-{key}-more-label"))
+            .font(type_::LABEL).color(muted))
+        .on_press(toggle);
     let mut details = col().w_full()
         .child(row().w_full().min_h(type_::BODY.line_height).center_y().child(summary));
     if open {
         let gap = l.t.px("space-3");
         let mut words = col().key(format!("how-it-works-{key}-text")).w_full().mt(gap).gap(gap);
-        for paragraph in crate::how_it_works::words(key) {
+        for paragraph in paragraphs {
             words = words.child(text(*paragraph).font(type_::BODY).color(muted).wrap().pretty_lines());
         }
         details = details.child(words);

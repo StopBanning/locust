@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SLACK_FILE: &str = "slack.json";
@@ -137,6 +137,9 @@ struct SlackTransport {
     local: bool,
     stopped: AtomicBool,
     sock: Mutex<SocketState>,
+    wake: Condvar,
+    #[cfg(test)]
+    wait_wakes: std::sync::atomic::AtomicUsize,
 }
 
 struct WsHandler {
@@ -165,13 +168,58 @@ impl SlackTransport {
             local,
             stopped: AtomicBool::new(false),
             sock: Mutex::new(SocketState { socket: None, conn_id: 0, hello_conn: None, backoff_ms: 1_000 }),
+            wake: Condvar::new(),
+            #[cfg(test)]
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
         });
         let t2 = t.clone();
         std::thread::spawn(move || t2.open());
         t
     }
 
+    /// Sleep for `delay` unless `self.stopped` becomes true.
+    fn wait_for(&self, delay: Duration) -> bool {
+        let deadline = std::time::Instant::now() + delay;
+        let mut sock = crate::invariants::lock(&self.sock);
+        loop {
+            #[cfg(test)]
+            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
+            if self.stopped.load(Ordering::SeqCst) {
+                return false;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return true;
+            };
+            if left.is_zero() {
+                return true;
+            }
+            sock = self
+                .wake
+                .wait_timeout(sock, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     fn open(self: &Arc<Self>) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_once())).is_err() {
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let wait = {
+                let mut s = crate::invariants::lock(&self.sock);
+                if s.socket.is_some() {
+                    return;
+                }
+                let w = s.backoff_ms;
+                s.backoff_ms = (s.backoff_ms * 2).min(60_000);
+                w
+            };
+            self.later(wait);
+        }
+    }
+
+    fn open_once(self: &Arc<Self>) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
@@ -237,12 +285,8 @@ impl SlackTransport {
         }
         let t = self.clone();
         std::thread::spawn(move || {
-            let steps = (ms / 50).max(1);
-            for _ in 0..steps {
-                if t.stopped.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+            if !t.wait_for(Duration::from_millis(ms)) {
+                return;
             }
             t.open();
         });
@@ -292,10 +336,14 @@ impl SlackTransport {
         let Ok(env) = serde_json::from_str::<Value>(raw) else { return };
         if let Some(eid) = env["envelope_id"].as_str() {
             if let Some(ws) = crate::invariants::lock(&self.sock).socket.clone() {
-                let _ = ws.send_text(&json!({ "envelope_id": eid }).to_string());
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = ws.send_text(&json!({ "envelope_id": eid }).to_string());
+                }));
             }
         }
-        match env["type"].as_str() {
+        // Envelope is already acknowledged above so one panicking message costs only that
+        // message and is never replayed.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match env["type"].as_str() {
             Some("hello") => {
                 {
                     let mut s = crate::invariants::lock(&self.sock);
@@ -344,7 +392,7 @@ impl SlackTransport {
                 });
             }
             _ => {}
-        }
+        }));
     }
 
     fn closed(self: &Arc<Self>, conn_id: u64) {
@@ -353,6 +401,9 @@ impl SlackTransport {
             if s.conn_id != conn_id {
                 return;
             }
+            // It can close before `connect` has handed it back: the next id keeps `open_once` from then storing a dead
+            // socket, which would make the retry below think it is connected and stay silent until Locust restarts.
+            s.conn_id += 1;
             s.socket = None;
             if self.stopped.load(Ordering::SeqCst) {
                 return;
@@ -368,7 +419,9 @@ impl SlackTransport {
             (was_hello, wait)
         };
         if !was_hello {
-            self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
+            }));
         }
         self.later(wait_ms);
     }
@@ -386,7 +439,11 @@ impl SlackTransport {
 impl ChatTransport for SlackTransport {
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        let ws = crate::invariants::lock(&self.sock).socket.take();
+        let ws = {
+            let mut sock = crate::invariants::lock(&self.sock);
+            self.wake.notify_all();
+            sock.socket.take()
+        };
         if let Some(ws) = ws {
             ws.close(1000, "stopped");
         }
@@ -799,5 +856,125 @@ mod tests {
         assert_eq!(started.lock().unwrap().as_slice(), &[("t_ada".into(), "check the build".into())]);
         link.dispose();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slack_panicking_message_costs_only_that_message_and_never_replays_it() {
+        static SEQ: AtomicU64 = AtomicU64::new(100);
+        let dir = std::env::temp_dir().join(format!("locust-sl-panic-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::create_dir_all(&dir);
+        let fake = FakeSlack::new();
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let panicked = Arc::new(AtomicBool::new(false));
+        let link = create_slack_link(
+            SlackOptions { http: fake.clone(), ws: fake.clone(), api: Some(Arc::new(|| "http://127.0.0.1:1".into())) },
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(FakeSecretBox),
+                refusal: Arc::new(|| None),
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: {
+                    let st = started.clone();
+                    let panicked = panicked.clone();
+                    Arc::new(move |tid, text, _| {
+                        st.lock().unwrap().push((tid.to_owned(), text.to_owned()));
+                        if !panicked.swap(true, Ordering::SeqCst) {
+                            panic!("boom while starting slack turn");
+                        }
+                        ChatStart::Ok { mission_id: "m2".into() }
+                    })
+                },
+                read: Arc::new(|_| None),
+                live: Arc::new(|_| false),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: None,
+                typing_ms: Some(100),
+            },
+        );
+        let ok = link.set_token(TokenInput::Slack(SlackTokens { bot: fake.bot_token.clone(), app: fake.app_token.clone() }));
+        let code = ok.code.unwrap().code;
+        for _ in 0..40 {
+            if fake.callbacks.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let cb = fake.callbacks.lock().unwrap().clone().unwrap();
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        cb.on_message(json!({
+            "type": "events_api",
+            "envelope_id": "env_pair",
+            "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": code, "ts": format!("{secs}.000001") } }
+        }).to_string());
+        cb.on_message(json!({
+            "type": "events_api",
+            "envelope_id": "env_bad",
+            "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": "Ada: first", "ts": format!("{secs}.000002") } }
+        }).to_string());
+        cb.on_message(json!({
+            "type": "events_api",
+            "envelope_id": "env_good",
+            "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": "Ada: second", "ts": format!("{secs}.000003") } }
+        }).to_string());
+        assert_eq!(
+            started.lock().unwrap().as_slice(),
+            &[("t_ada".into(), "first".into()), ("t_ada".into(), "second".into())]
+        );
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slack_later_wait_does_not_poll_and_stops_immediately() {
+        use std::sync::mpsc;
+
+        struct NoopEvents;
+        impl ChatEvents for NoopEvents {
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, _: bool) {}
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn message(&self, _: ChatIncoming) {}
+            fn press(&self, _: ChatPress) {}
+            fn offset(&self) -> Option<i64> { None }
+            fn set_offset(&self, _: i64) {}
+        }
+
+        let fake = FakeSlack::new();
+        let t = Arc::new(SlackTransport {
+            tokens: SlackTokens { bot: fake.bot_token.clone(), app: fake.app_token.clone() },
+            bot_id: "B1".into(),
+            options: SlackOptions { http: fake.clone(), ws: fake, api: None },
+            events: Arc::new(NoopEvents),
+            local: false,
+            stopped: AtomicBool::new(false),
+            sock: Mutex::new(SocketState { socket: None, conn_id: 0, hello_conn: None, backoff_ms: 1_000 }),
+            wake: Condvar::new(),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let t_bg = t.clone();
+        let h = std::thread::spawn(move || {
+            let ran = t_bg.wait_for(Duration::from_secs(60));
+            let _ = done_tx.send(ran);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "backoff wait must not finish early");
+        let wakes = t.wait_wakes.load(Ordering::Relaxed);
+        assert!(wakes >= 1, "slack backoff wait must have begun before measuring wake-ups");
+        assert!(wakes <= 2, "slack backoff wait woke {wakes} times in 250 ms instead of sleeping");
+
+        t.stop();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "stop() must end a 60 s Slack backoff wait immediately"
+        );
+        h.join().unwrap();
     }
 }

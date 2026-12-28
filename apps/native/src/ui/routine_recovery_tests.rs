@@ -50,11 +50,12 @@ fn draw(routine: Value, reviewed: bool) -> (String, Vec<String>) {
 fn review_acknowledgement_is_unchecked_and_both_decisions_wait_for_it_even_for_a_confirmed_step() {
     let confirmed = with_execution(json!({"canContinue": true}));
     let (said, _) = draw(confirmed.clone(), false);
-    assert!(said.contains("□ I reviewed the saved conversation and external work"), "{said}");
-    assert!(!said.contains("✓ I reviewed"));
+    assert!(said.contains("I reviewed the saved conversation and external work"), "{said}");
     assert!(said.contains("Continue remaining steps") && said.contains("Abandon attempt and remove schedule"));
     let mut closed = recovery_shelf(confirmed.clone());
     let tree = closed.accessibility_tree();
+    let box_ = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("routine-reviewed-rt_one")).expect("the review's checkbox");
+    assert_eq!(box_.1.toggled(), Some(rune::accesskit::Toggled::False), "it starts unticked");
     for key in ["routine-continue-rt_one", "routine-keep-schedule-rt_one", "routine-abandon-rt_one"] {
         let node = tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).expect(key);
         assert!(node.1.is_disabled(), "{key} must be disabled, not hidden");

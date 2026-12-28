@@ -573,12 +573,40 @@ fn a_teammates_tab_is_underlined_2_in_its_hue_inside_its_foot() {
     });
     let ids: Vec<u64> = host(&rt).tabs.iter().map(|t| t.id).collect();
     let own = info(&rt, &format!("browser-tab-row-{}", ids[1]));
-    assert_eq!((own.border, own.border_width), (hue, 2.0), "the hue line");
+    let line = info(&rt, &format!("browser-tab-underline-{}", ids[1]));
+    assert_eq!(line.fill, hue, "the hue line is drawn");
+    close(line.rect[0], own.rect[0], "line starts at title edge");
+    close(right(line.rect), right(own.rect), "line ends at close edge");
+    close(bottom(line.rect), bottom(own.rect), "line is inside the tab");
+    close(line.rect[3], 2.0, "line height");
     let words = info(&rt, &format!("browser-tab-{}", ids[1]));
     close(bottom(words.rect), bottom(own.rect), "inset: the line takes no room under the tab");
     let shared = info(&rt, &format!("browser-tab-row-{}", ids[0]));
     assert_eq!(shared.border_width, 0.0, "a shared tab has no line");
     assert_eq!(help(&rt, &format!("browser-tab-{}", ids[1])).as_deref(), Some("Wren's sign-ins · https://mail.example.com/"));
+}
+
+// `.lc-browser__tab { flex: none }` (shell.css:24689): alone in the strip, a teammate's tab still ends at its own ×, and
+// so does its line. Seen 23 Dec in the light theme: the line ran on under the empty part of the strip.
+#[test]
+fn a_teammates_only_tab_is_as_wide_as_its_title_and_its_close() {
+    assert_eq!(css(".lc-browser__tabs", "display"), "flex");
+    let rt = panel(|s| {
+        wren(s, "violet");
+        let mut h = crate::invariants::lock(&s.browser.host);
+        let id = h.add(Profile(Some("tm_wren".into()))).unwrap();
+        let t = h.tabs.iter_mut().find(|t| t.id == id).unwrap();
+        t.title = "Mail".into();
+        t.url = "https://mail.example.com/".into();
+    });
+    let id = host(&rt).tabs[0].id;
+    let own = info(&rt, &format!("browser-tab-row-{id}"));
+    let line = info(&rt, &format!("browser-tab-underline-{id}"));
+    close(line.rect[3], 2.0, "it has its owner's line");
+    close(line.rect[0], own.rect[0], "the line begins with the tab");
+    close(right(line.rect), right(own.rect), "the line spans the tab");
+    close(right(own.rect), right(info(&rt, &format!("browser-tab-close-{id}")).rect), "the line ends with the tab");
+    assert!(right(info(&rt, "browser-tabs").rect) > right(own.rect) + 100.0, "the strip goes on beyond it");
 }
 
 // BrowserPanel.tsx:203-390: head, the whose-tab row, the tabs, then one address bar; `.lc-browser__bar` (shell.css:24690)
@@ -1408,4 +1436,42 @@ fn a_new_browser_activity_alone_asks_the_window_to_look_again() {
     rt.update(|s, tx| changed = super::poll(s, tx));
     assert!(settled, "nothing new: the poll reports no change (else this test proves nothing)");
     assert!(changed, "a teammate starting to use the browser is a change");
+}
+
+// BrowserPanel.tsx:33–45: a pointer-down outside the + and its menu closes
+// it without taking the pressed control's own action or keyboard focus.
+#[test]
+fn pressing_outside_the_new_tab_menu_dismisses_it_and_still_edits_the_address() {
+    let mut rt = panel(|s| {
+        wren(s, "teal");
+        tab(s, "Already open", "https://example.com/");
+    });
+    press(&mut rt, "browser-new-tab");
+    assert!(has(&rt, "browser-new-tab-menu"));
+    // The + itself is excluded from the observer, so it still toggles closed
+    // instead of having the observer close first and the press reopen it.
+    press(&mut rt, "browser-new-tab");
+    assert!(!has(&rt, "browser-new-tab-menu"));
+    press(&mut rt, "browser-new-tab");
+    let (x,y) = hit_address(&rt);
+    rt.pointer_down(x,y);
+    rt.frame(0.016);
+    assert!(!has(&rt, "browser-new-tab-menu"), "outside pointer-down must dismiss before release");
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    assert!(info(&rt, "browser-address").focused, "the outside press still focused the real address field");
+    rt.paste("fixture"); rt.frame(0.016);
+    assert!(rt.state.browser.address.text.contains("fixture"));
+    assert_eq!(host(&rt).tabs.len(), 1, "dismissal must not make a tab");
+    press(&mut rt, "browser-new-tab");
+    let (x,y) = rt.find("middle").unwrap();
+    rt.pointer_down(x,y); rt.frame(0.016);
+    assert!(!has(&rt, "browser-new-tab-menu"), "a press elsewhere in the window also dismisses");
+    rt.pointer_up(x,y); rt.frame(0.016);
+}
+
+fn hit_address(rt: &Runtime<State>) -> (f32,f32) {
+    let (x,y) = rt.find("browser-address").unwrap();
+    assert!(rt.element_at(x,y).unwrap().path().split('/').any(|part| part == "browser-address"));
+    (x,y)
 }

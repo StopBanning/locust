@@ -470,6 +470,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+const UNEXPECTED_STOP: &str = "The update stopped unexpectedly; whether it finished is unknown.";
+
 pub struct Updates {
     fx: Box<dyn Effects>,
     saved: Mutex<Option<Saved>>,
@@ -537,10 +539,70 @@ impl Updates {
 
     /// One update, reported as it starts and as it ends; the view it leaves.
     fn update_one(&self, agent: &Agent, version: &str, others: &[View]) -> View {
+        struct UpdateGuard<'a> {
+            updates: &'a Updates,
+            runtime: String,
+            installed: String,
+            version: String,
+            others: Vec<View>,
+            recorded: bool,
+        }
+
+        impl Drop for UpdateGuard<'_> {
+            fn drop(&mut self) {
+                *lock(&self.updates.current) = None;
+                if !self.recorded {
+                    let at = iso(
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.updates.fx.now()))
+                            .unwrap_or(0),
+                    );
+                    let status = Status::Failed {
+                        version: self.version.clone(),
+                        what: UNEXPECTED_STOP.into(),
+                        at,
+                    };
+                    let view = View {
+                        runtime: self.runtime.clone(),
+                        installed: self.installed.clone(),
+                        latest: Some(self.version.clone()),
+                        status: status.clone(),
+                    };
+                    *lock(&self.updates.views) = self.others.iter().cloned().chain([view]).collect();
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut state = self.updates.saved_now();
+                        state.last.insert(self.runtime.clone(), status);
+                        self.updates.keep(state);
+                    }));
+                }
+            }
+        }
+
         *lock(&self.current) = Some(agent.id.clone());
-        *lock(&self.views) = others.iter().cloned().chain([View { runtime: agent.id.clone(), installed: agent.installed.clone(), latest: Some(version.to_owned()), status: Status::Updating { version: version.to_owned() } }]).collect();
-        self.fx.changed();
-        let outcome = self.fx.install(&agent.id, version);
+        let mut guard = UpdateGuard {
+            updates: self,
+            runtime: agent.id.clone(),
+            installed: agent.installed.clone(),
+            version: version.to_owned(),
+            others: others.to_vec(),
+            recorded: false,
+        };
+        *lock(&self.views) = others
+            .iter()
+            .cloned()
+            .chain([View {
+                runtime: agent.id.clone(),
+                installed: agent.installed.clone(),
+                latest: Some(version.to_owned()),
+                status: Status::Updating { version: version.to_owned() },
+            }])
+            .collect();
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.fx.changed())) {
+            Ok(()) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.fx.install(&agent.id, version))) {
+                Ok(res) => res,
+                Err(_) => Err(UNEXPECTED_STOP.into()),
+            },
+            Err(_) => Err(UNEXPECTED_STOP.into()),
+        };
         *lock(&self.current) = None;
         let at = iso(self.fx.now());
         let ok = outcome.is_ok();
@@ -548,14 +610,22 @@ impl Updates {
             Ok(()) => Status::Updated { from: agent.installed.clone(), to: version.to_owned(), at },
             Err(what) => Status::Failed { version: version.to_owned(), what, at },
         };
+        let view = View {
+            runtime: agent.id.clone(),
+            installed: if ok { version.to_owned() } else { agent.installed.clone() },
+            latest: Some(version.to_owned()),
+            status: status.clone(),
+        };
+        *lock(&self.views) = others.iter().cloned().chain([view.clone()]).collect();
         let mut state = self.saved_now();
-        state.last.insert(agent.id.clone(), status.clone());
+        state.last.insert(agent.id.clone(), status);
         self.keep(state);
+        guard.recorded = true;
         if ok {
             self.updated.store(true, Ordering::SeqCst);
             self.fx.updated(&agent.id);
         }
-        View { runtime: agent.id.clone(), installed: if ok { version.to_owned() } else { agent.installed.clone() }, latest: Some(version.to_owned()), status }
+        view
     }
 
     fn run(&self) {
@@ -592,6 +662,18 @@ impl Updates {
             let verdict = if matches!(provisional, Decided::Update(_)) { ask(self.fx.in_use(&agent.dir).unwrap_or(true)) } else { provisional };
             match verdict {
                 Decided::Update(version) => {
+                    if let Some(failed @ Status::Failed { version: v, what, .. }) = state.last.get(&agent.id)
+                        && v == &version
+                        && what.as_str() == UNEXPECTED_STOP
+                    {
+                        next.push(View {
+                            runtime: agent.id.clone(),
+                            installed: agent.installed.clone(),
+                            latest: Some(version),
+                            status: failed.clone(),
+                        });
+                        continue;
+                    }
                     let view = self.update_one(agent, &version, &next);
                     next.push(view);
                     state = self.saved_now();
@@ -607,7 +689,7 @@ impl Updates {
             }
         }
         *lock(&self.views) = next;
-        self.fx.changed();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.fx.changed()));
     }
 
     /// Look, if a look is due; then update whatever is behind and not in use. A tick that comes while another runs
@@ -619,7 +701,7 @@ impl Updates {
                 let _g = e.into_inner();
                 self.run()
             }
-            Err(std::sync::TryLockError::WouldBlock) => drop(lock(&self.ticking)),
+            Err(std::sync::TryLockError::WouldBlock) => drop(crate::invariants::gate(&self.ticking)),
         }
     }
 
@@ -636,7 +718,7 @@ impl Updates {
     /// The person pressed Update: this agent, now, unless something is using it. One lock for both (L12): this waits for
     /// a tick, then holds the lock itself, so a tick meanwhile waits for it.
     pub fn update_now(&self, runtime: &str) -> State {
-        let _g = lock(&self.ticking);
+        let _g = crate::invariants::gate(&self.ticking);
         self.press_update(runtime)
     }
 
@@ -657,7 +739,7 @@ impl Updates {
         }
         let view = self.update_one(&agent, &release.version, &others);
         *lock(&self.views) = with(view);
-        self.fx.changed();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.fx.changed()));
         self.state()
     }
 }

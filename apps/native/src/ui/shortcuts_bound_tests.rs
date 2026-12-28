@@ -277,3 +277,39 @@ fn plus_minus_0_and_1_zoom_the_picture_in_the_viewer_fit_it_and_show_its_actual_
     assert!((scale(&rt).unwrap() - 1.0).abs() < 1e-6, "1 is its actual size: {:?}", scale(&rt));
     assert!(rt.state.draft.text.is_empty(), "nothing typed into the message box");
 }
+
+// Composer.tsx:1137–1140, RoutePicker.tsx:421–430: the Effort
+// shortcut opens the picker *at the range input*, not at its search.
+// Use a recorded local model list; pressing the shortcut does not call an agent.
+#[test]
+fn effort_chord_focuses_the_real_range_and_its_arrow_changes_the_pick() {
+    struct Restore(Option<fn(&mut State, String)>);
+    impl Drop for Restore {
+        fn drop(&mut self) { crate::MODEL_REQUEST.with(|r| r.set(self.0)); }
+    }
+    let _restore = Restore(crate::MODEL_REQUEST.with(|r| r.replace(Some(|_, _| {}))));
+    let mut s = State::default();
+    crate::scenes::models_scene(&mut s);
+    s.model_menu = None;
+    s.demo = false;
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    let mut rt = Runtime::new(s, crate::view, (1400., 1100.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    let focus = |rt: &Runtime<State>, key: &str| rt.elements().iter()
+        .any(|e| !e.exiting && e.focused && e.key.as_deref() == Some(key));
+    // The model picker shortcut takes the search first.
+    accel_shift(&mut rt, 'i');
+    assert!(focus(&rt, "model-search"));
+    assert!(drawn(&rt, "effort-scale"));
+    assert_eq!(rt.state.picks["codec"].effort.as_deref(), Some("high"));
+    accel_shift(&mut rt, 'e');
+    assert!(focus(&rt, "effort-scale"), "the actual range takes the keys");
+    assert!(!focus(&rt, "model-search"));
+    press_with(&mut rt, Key::Right, Mods::default());
+    assert_eq!(rt.state.picks["codec"].effort.as_deref(), Some("xhigh"));
+    // Going back to model search works even when the same picker stays open.
+    accel_shift(&mut rt, 'i');
+    assert!(focus(&rt, "model-search"));
+    assert_eq!(rt.state.picks["codec"].effort.as_deref(), Some("xhigh"));
+}

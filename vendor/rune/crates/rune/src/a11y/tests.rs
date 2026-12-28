@@ -246,6 +246,52 @@ fn scrolling_changes_only_the_viewport_node() {
     assert!(update.nodes.iter().all(|(_, n)| n.role() != Role::Label), "rows keep their content-space bounds: {changed:?}");
 }
 
+struct HeaderList {
+    header_first: bool,
+    scale: f32,
+}
+
+fn header_list(s: &HeaderList, _: &mut Cx<HeaderList>) -> El {
+    let header = row().key("header").role("button").size(100.0, 40.0).absolute(0.0, 0.0);
+    let list = col().key("viewport").size(100.0, 80.0).absolute(0.0, 40.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(row().key("hidden-row").role("button").size(100.0, 20.0))
+        .child(row().key("half-row").role("button").size(100.0, 40.0))
+        .child(row().size(100.0, 200.0));
+    let frame = col().size(100.0, 120.0).scale(s.scale);
+    if s.header_first { frame.child(header).child(list) } else { frame.child(list).child(header) }
+}
+
+#[test]
+fn mac_hit_bounds_keep_scrolled_rows_out_of_the_header_in_either_order() {
+    for header_first in [true, false] {
+        for scale in [1.0, 1.5] {
+            let mut rt = Runtime::new(HeaderList { header_first, scale }, header_list,
+                (240.0, 200.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.a11y_activate_with_clipping("List", true);
+            rt.a11y_update().expect("initial tree");
+            let scroll = request(&rt, "viewport", Ak::SetScrollOffset,
+                Some(ActionData::SetScrollOffset(accesskit::Point { x: 0.0, y: 40.0 })));
+            assert!(rt.a11y_action(&scroll));
+            for _ in 0..4 { rt.frame(0.0); }
+            rt.a11y_update().expect("scrolled tree");
+
+            let tree = rt.accessibility_json();
+            let header = find(&tree, "header").unwrap();
+            let viewport = find(&tree, "viewport").unwrap();
+            let hidden = find(&tree, "hidden-row").unwrap();
+            let half = find(&tree, "half-row").unwrap();
+            assert!(actions(hidden).contains(&"scroll-into-view"));
+            assert_eq!(hidden["bounds"][3].as_f64().unwrap(), 0.0);
+            let clip_top = viewport["bounds"][1].as_f64().unwrap();
+            assert_eq!(half["bounds"][1].as_f64().unwrap(), clip_top);
+            assert_eq!(half["bounds"][3].as_f64().unwrap(),
+                header["bounds"][3].as_f64().unwrap() / 2.0);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Field {
     edit: TextEdit,
@@ -439,4 +485,60 @@ fn updates_report_structure_and_motion_beyond_accesskit_events() {
     rt.frame(1.0 / 60.0);
     assert!(rt.a11y_update().is_some(), "a scroll sends its viewport");
     assert!(rt.a11y_changes().moved, "a scroll moves boxes");
+}
+
+// The inline status occupies real shaped line space and names its state,
+// never the link's action. Its derived words do not enter the clipboard.
+#[test]
+fn inline_status_is_atomic_named_and_not_a_keyboard_or_copy_target() {
+    use crate::{Color,InlineStatusStyle,Link,Key,KeyEvent,Mods};
+    let mut rt=Runtime::new(Vec::<String>::new(),|_,_|text("leftOpen right")
+        .key("sentence").w_full().wrap_anywhere().selectable(true)
+        .link(Link::new(0..4,"first"))
+        .link(Link::new(9..14,"second"))
+        .on_link(|s:&mut Vec<String>,id,_|s.push(id.to_owned()))
+        .inline_status(4..8,"standing","Open · a very long title",InlineStatusStyle{
+            margin_before:4.0,padding:5.0,height:16.0,rise:0.5,
+            bg:Color::BLACK,fg:Color::WHITE,dot:Some((4.0,3.0,Color::WHITE))
+        }),(250.0,90.0),Env::new(true,1.0));
+    rt.set_tab_visits_controls(true);rt.window_focus(true);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let item=|rt:&Runtime<Vec<String>>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let status=item(&rt,"standing");let first=item(&rt,"first");let second=item(&rt,"second");
+    assert_eq!(status.role,"status");assert!(!status.focusable);
+    assert_eq!(status.label.as_deref(),Some("Open · a very long title"));
+    assert!(first.rect[0]+first.rect[2]<=status.rect[0]&&status.rect[0]+status.rect[2]<=second.rect[0]);
+    assert_eq!(status.rect[3],16.0);
+    let tree=rt.accessibility_tree();
+    let badge=tree.nodes.iter().find(|(_,n)|n.author_id()==Some("standing")).unwrap().1.clone();
+    assert_eq!(badge.role(),Role::Status);assert_eq!(badge.label(),Some("Open · a very long title"));
+    assert!(!rt.accessibility_action("standing",Ak::Focus,None));
+    assert!(!rt.accessibility_action("standing",Ak::Click,None));
+    rt.pointer_move(status.rect[0]+1.0,status.rect[1]+status.rect[3]/2.0);
+    rt.frame(0.0);rt.frame(1.0);
+    assert_eq!(rt.help_tooltip().map(|(words,_)|words),Some("Open · a very long title"));
+    rt.pointer_leave();rt.key(Key::Tab.into());rt.frame(0.016);
+    assert!(item(&rt,"first").focused);rt.key(Key::Enter.into());rt.frame(0.016);
+    rt.key(Key::Tab.into());rt.frame(0.016);
+    assert!(item(&rt,"second").focused);rt.key(Key::Enter.into());rt.frame(0.016);
+    assert_eq!(rt.state,["first","second"]);
+    let clipboard=crate::clipboard::memory();rt.use_clipboard(&clipboard);
+    rt.update(|_,tx|tx.select_all_text("sentence"));
+    rt.key(KeyEvent{key:Key::Command('c'),mods:Mods{cmd:true,..Mods::default()}});rt.frame(0.016);
+    assert_eq!(clipboard.text().as_deref().map(String::as_str),Some("left right"));
+}
+
+#[test]
+fn inline_status_geometry_is_not_reused_for_a_changed_badge_width() {
+    use crate::{Color,InlineStatusStyle,Link};
+    let mut rt=Runtime::new(4.0f32,|margin,_|text("oneOpen two")
+        .key("sentence").selectable(true).link(Link::new(8..11,"after"))
+        .inline_status(3..7,"standing","Open",InlineStatusStyle{
+            margin_before:*margin,padding:5.0,height:16.0,rise:0.0,bg:Color::BLACK,fg:Color::WHITE,dot:None
+        }),(280.0,100.0),Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let x=|rt:&Runtime<f32>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("after")).unwrap().rect[0];
+    let before=x(&rt);
+    rt.update(|margin,_|*margin=20.0);rt.settle_all();rt.frame(0.016);
+    assert!((x(&rt)-before-16.0).abs()<0.6,"the actual following text moves by the new reserved space");
 }

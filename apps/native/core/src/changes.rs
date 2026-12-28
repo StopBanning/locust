@@ -191,7 +191,21 @@ pub fn parse(text: &str) -> Vec<File> {
     }
     files
 }
+/// Why a git command gave no answer: there was nothing to start, or what it said.
+enum GitFailed {
+    Missing(String),
+    Said(String),
+}
+impl From<String> for GitFailed {
+    fn from(why: String) -> Self { Self::Said(why) }
+}
+impl From<&str> for GitFailed {
+    fn from(why: &str) -> Self { Self::Said(why.to_owned()) }
+}
 pub fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+    git_run(folder, args).map_err(|failed| match failed { GitFailed::Missing(why) | GitFailed::Said(why) => why })
+}
+fn git_run(folder: &Path, args: &[&str]) -> Result<String, GitFailed> {
     use std::{
         io::Read,
         process::Stdio,
@@ -206,7 +220,7 @@ pub fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { GitFailed::Missing(e.to_string()) } else { GitFailed::Said(e.to_string()) })?;
     let stdout = child.stdout.take().ok_or("No git output")?;
     let stderr = child.stderr.take().ok_or("No git error output")?;
     let out = std::thread::spawn(move || {
@@ -248,22 +262,31 @@ pub fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
         if !out.is_empty() {
             Ok(out)
         } else {
-            Err(String::from_utf8_lossy(&error).into_owned())
+            Err(GitFailed::Said(String::from_utf8_lossy(&error).into_owned()))
         }
     }
 }
 
-pub fn repository(folder: &Path) -> bool {
-    git(folder, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s.trim() == "true")
-        && git(folder, &["rev-parse", "--show-toplevel"]).is_ok_and(|s| {
-            s.trim().trim_end_matches('/').to_lowercase()
-                == folder
-                    .canonicalize()
-                    .unwrap_or_else(|_| folder.to_owned())
-                    .to_string_lossy()
-                    .trim_end_matches('/')
-                    .to_lowercase()
-        })
+/// Whether the folder is a repository's top, for the Changes button (folder-commit.ts:135 `repository`). Nothing when
+/// git cannot say, such as when it is too slow: the button stays then.
+pub fn repository(folder: &Path) -> Option<bool> {
+    repository_with(folder, &|args| git_run(folder, args))
+}
+fn repository_with(folder: &Path, git: &dyn Fn(&[&str]) -> Result<String, GitFailed>) -> Option<bool> {
+    let asked = git(&["rev-parse", "--is-inside-work-tree"]).and_then(|inside| {
+        if inside.trim() != "true" {
+            return Ok(false);
+        }
+        let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+        let plain = |path: &str| path.trim_end_matches('/').to_lowercase();
+        git(&["rev-parse", "--show-toplevel"]).map(|top| !top.trim().is_empty() && plain(top.trim()) == plain(&folder.to_string_lossy()))
+    });
+    match asked {
+        Ok(top) => Some(top),
+        // Git's own answer, or no git on the computer at all: either way there is no repository here.
+        Err(GitFailed::Missing(_)) => Some(false),
+        Err(GitFailed::Said(why)) => why.to_lowercase().contains("not a git repository").then_some(false),
+    }
 }
 pub fn new_file(path: &str, bytes: &[u8]) -> String {
     let head = format!("diff --git a/{path} b/{path}\nnew file mode 100644\n");
@@ -357,10 +380,28 @@ pub struct CommitDetail {
     pub at: String,
 }
 pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
-    if !repository(folder) {
+    read_inner(folder,sha,false)
+}
+
+/// Browser-only variant: keep the window's established handling of local
+/// symlinks, but never send a file from across the project boundary.
+pub fn read_for_browser(folder: &Path, sha: Option<&str>) -> Result<Folder,String> {
+    let folder=folder.canonicalize().map_err(|_|"The folder could not be read.")?;
+    read_inner(&folder,sha,true)
+}
+fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, String> {
+    if repository(folder) != Some(true) {
         return Err("This folder is not a git repository, so there are no changes to show.".into());
     }
-    let run = |a: &[&str]| git(folder, a).unwrap_or_default();
+    let run = |a: &[&str]| {
+        if browser && a.iter().any(|arg|matches!(*arg,"diff"|"show")) {
+            // A textconv driver can run code. Neither the browser nor
+            // this read asks to start one.
+            let mut args=a.to_vec();
+            if let Some(at)=args.iter().position(|arg|matches!(*arg,"diff"|"show")){args.insert(at+1,"--no-textconv");}
+            git(folder,&args).unwrap_or_default()
+        }else{git(folder,a).unwrap_or_default()}
+    };
     let branch = run(&["symbolic-ref", "--short", "-q", "HEAD"])
         .trim()
         .to_owned();
@@ -474,6 +515,15 @@ pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
                 break;
             }
             let full = folder.join(p);
+            if browser {
+                // Pathnames from git are not browser authority either.
+                // A checked descriptor, not stat/readFile across a link.
+                if let Ok(file)=crate::file_authority::checked_read(&full.to_string_lossy(),&[folder.to_owned()],|_|false) {
+                    if file.len>512*1024 {text.push_str(&format!("diff --git a/{p} b/{p}\nnew file mode 100644\n"));}
+                    else if let Ok(bytes)=file.bytes(512*1024){text.push_str(&new_file(p,&bytes));}
+                }
+                continue;
+            }
             // Follow symlinks to files like Electron's stat/readFile; skip directories.
             if let Ok(info) = std::fs::metadata(&full) {
                 if !info.is_file() {
@@ -804,14 +854,26 @@ mod tests {
         )
         .unwrap();
     }
+    // case: says no for a plain folder and yes for a repository
+    // case: says no for a folder inside a repository that is not its top, as the panel itself does
     #[test]
     fn a_folder_without_git_offers_no_changes() {
         let t = Temp::new();
-        assert!(!repository(&t.0));
+        assert_eq!(repository(&t.0), Some(false));
         init(&t.0, "main");
-        assert!(repository(&t.0));
+        assert_eq!(repository(&t.0), Some(true));
         fs::create_dir(t.0.join("src")).unwrap();
-        assert!(!repository(&t.0.join("src")));
+        assert_eq!(repository(&t.0.join("src")), Some(false));
+    }
+    // case: says no on a computer with no git at all
+    // case: cannot say when git fails another way, so the button stays
+    #[test]
+    fn no_git_is_a_plain_no_and_any_other_failure_says_nothing() {
+        let folder = Path::new("/work/shop");
+        assert_eq!(repository_with(folder, &|_| Err(GitFailed::Missing("No such file or directory (os error 2)".into()))), Some(false));
+        assert_eq!(repository_with(folder, &|_| Err("Git took longer than 30 s and was stopped.".into())), None);
+        // The second question failing is no answer either.
+        assert_eq!(repository_with(folder, &|args| if args.contains(&"--show-toplevel") { Err("killed".into()) } else { Ok("true\n".into()) }), None);
     }
     #[test]
     fn reads_master_merge_base_commits_untracked_unicode_and_excludes_locust() {

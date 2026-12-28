@@ -1,5 +1,39 @@
 use super::*;
 
+/// Keeps where the reply's viewport was last laid out; the window builds again when that moved.
+fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
+    let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
+    // SelectionAsk.tsx:74 hides its floating offer on window resize.
+    // Even a height-only resize may leave the selected reply's own rect unchanged.
+    if (2..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5)
+        && s.prompt_rail.viewport_rect[2] > 0.0 {
+        s.selection_ask = None;
+        s.selection_ask_rect = None;
+    }
+    s.prompt_rail.viewport_rect = r;
+    if !changed {
+        tx.live_only();
+    }
+}
+
+/// Whether this commit gives the reply another width than it was last drawn at.
+pub(super) fn reply_rewraps(s: &State, width: Option<f32>) -> bool {
+    let was = s.prompt_rail.viewport_rect[2];
+    was > 0.0 && width.is_some_and(|now| (now - was).abs() > 0.5)
+}
+
+/// The open conversation's reply is being written: its words land several times a second.
+fn words_arriving(s: &State) -> bool {
+    s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running
+        && pane.snapshot.live.as_ref().is_some_and(|live| live.register == "writing"))
+}
+
+/// Arriving words land where they belong at once, as Electron's do. Rune glides a box that grows, at the screen's own
+/// refresh; words ten times a second kept that glide going for the whole reply, 240 drawings a second on a fast screen.
+fn landing(at_once: bool, page: El) -> El {
+    if at_once { page.instant_changes() } else { page }
+}
+
 fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
     let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
@@ -20,6 +54,98 @@ fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str
             .map(|a| a.id.as_str());
     }
     None
+}
+
+struct ComposerRoute<'a> {
+    runtime: &'a str,
+    model: &'a str,
+    picked: Option<&'a TurnPick>,
+    fresh_model: Option<&'a str>,
+    account: Option<&'a str>,
+    effort: Option<&'a str>,
+    shown_effort: Option<String>,
+    family: Option<locust_core::models::ChipFamily>,
+    reading: Option<locust_core::models::ChipFamily>,
+}
+
+// App.tsx:6187–6202: Resume uses the route on the composer, including its
+// effort and account. Share the chip's resolution, not the source turn's route.
+fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRoute<'a> {
+    let teammate = target.teammate;
+    let id = teammate.id.clone();
+    let pane = target.ledger;
+    let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
+    let running = pane.is_some_and(|pane| pane.snapshot.running);
+    let picked = (!running).then(|| target.pick(s)).flatten();
+    let agents = s.models.get(&id);
+    // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
+    let runtime = picked.and_then(|p| p.runtime.as_deref())
+        .or_else(|| tip.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
+        .or(teammate.runtime.as_deref())
+        .unwrap_or_else(|| default_composer_runtime(s));
+    let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
+    let fresh_model = target.fresh_account_default(runtime);
+    let model = picked.map(|p| p.model.as_str())
+        .or(fresh_model)
+        .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
+        .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
+        .or(teammate.model.as_deref())
+        .or_else(|| current.and_then(|a| a.model.as_deref()))
+        .filter(|m| !m.is_empty())
+        .unwrap_or(locust_core::models::ACCOUNT_DEFAULT);
+    let saved_effort = || match s.people_panel.team["teammates"].as_array().into_iter().flatten()
+        .find(|entry| entry["teammateId"] == id && entry["route"]["runtime"] == runtime)
+    {
+        Some(entry) => entry["route"]["effort"].as_str(),
+        None => current.and_then(|a| a.effort.as_deref()),
+    };
+    let recorded = tip.filter(|m| m.runtime == runtime);
+    // Electron opens from history before readTurnsOf (App.tsx:7619–7626 at 3f8b2e0b2).
+    // The summary already has this run's route; use its effort until the native reader lands too.
+    // A waiting follow-up must not borrow its parent's summary. A parked or fully read pane wins.
+    let listed_effort = pane
+        .and_then(|pane| opening_summary(s, pane))
+        .filter(|summary| summary.runtime == runtime && summary.model == model)
+        .and_then(|summary| summary.effort.as_deref());
+    let effort = match picked {
+        Some(p) => p.effort.as_deref(),
+        None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
+        // Native follow-ups retain the effort from their record. Electron headers
+        // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
+        None if fresh_model.is_some() => None,
+        None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
+    };
+    // The all-agent door listing has names only. A model-specific reply can
+    // actually list no levels; that is not the same as not having a reply.
+    let chip_row = current.and_then(|a| a.models.iter().find(|m| m.id == model));
+    let listed_levels = chip_row.map(|m| m.efforts.as_slice())
+        .filter(|levels| !levels.is_empty() || current.is_some_and(|a| a.teammate.is_some()));
+    let family = locust_core::models::chip_family_as_read(runtime, model);
+    let reading = locust_core::models::chip_levels(listed_levels, family.clone());
+    let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
+    let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
+    let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
+    let active_account = account_on_route(s, &target, runtime, picked);
+    ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading }
+}
+
+/// The agent, model, account and effort the chip under the box names for its next message. Everything that asks what
+/// the box would run on asks this, so the chip, Send and "Use current" never name different agents.
+pub(super) fn route_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> (String, String, Option<String>, Option<String>) {
+    let route = composer_route(s, target);
+    (route.runtime.to_owned(), route.model.to_owned(), route.account.map(str::to_owned), route.effort.map(str::to_owned))
+}
+
+pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
+    let target = composer_target(s)?;
+    let route = composer_route(s, &target);
+    let folder = target.teammate.folder.as_ref().or(s.home.folder_path.as_ref())
+        .map(std::path::PathBuf::from).unwrap_or_default();
+    Some(native::ResumeRequest {
+        mission, runtime: route.runtime.to_owned(), mode: target.mode(s, route.runtime),
+        model: (route.model != locust_core::models::ACCOUNT_DEFAULT).then(|| route.model.to_owned()),
+        effort: route.shown_effort, account: route.account.map(str::to_owned), folder,
+    })
 }
 
 // The account default is the runtime alone until a run names the model.
@@ -110,8 +236,16 @@ fn start_screen_shown(s: &State) -> bool {
         // App.tsx:9954,10159–10161: a starting run also owns its workroom
         // header, before its ledger or the first recorded turn is available.
         && !terminal_panel::has_shown_run(s)
-        && !crate::pages::is(s, crate::pages::Page::Home)
+        && !crate::home_panel::workroom_home(s)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
+}
+
+/// Runs one part of a big view in a stack frame of its own. An unoptimised build gives every temporary `El` of a
+/// function its own room for as long as the function runs, so one long builder took 608 KB, all of it held while the
+/// transcript under it was built, of the 2 MB a test's thread has.
+#[inline(never)]
+pub(super) fn apart<T>(part: impl FnOnce() -> T) -> T {
+    part()
 }
 
 pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> El {
@@ -199,8 +333,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // The greeting has its own measure, even with the sidebar in rail mode.
             let greeting_width = cx.and_then(|cx| cx.layout_with("app-body", |r| thread_width(r[2], false)))
                 .unwrap_or(THREAD_MAX - 48.0);
-            crate::idle_teammate::view(s, teammate, p, greeting_width).children(crate::approval_card::cards(s, p))
-        } else if items.is_empty() {
+            apart(|| crate::idle_teammate::view(s, teammate, p, greeting_width)
+                .children(crate::failed_turn_cards::persistence_card(s, p)).children(crate::approval_card::cards(s, p)))
+        } else if items.is_empty() { apart(|| {
             let title = if let Some(pane) = &s.ledger {
                 if pane.loading {
                     LOADING_CONVERSATION.into()
@@ -212,6 +347,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             };
             let mut empty = col()
                 .key("messages")
+                .on_layout_tx(note_reply_box)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -240,9 +376,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .wrap_anywhere(),
                 );
             }
-            empty.children(crate::approval_card::cards(s, p))
-        } else {
-            rune_kit::ScrollBar::scroll_bar_styled(
+            empty.children(crate::failed_turn_cards::persistence_card(s, p)).children(crate::approval_card::cards(s, p))
+        }) } else {
+            let column = apart(|| message_column_mounted(items, &teammate.name, p, s, width));
+            apart(|| rune_kit::ScrollBar::scroll_bar_styled(
                 col()
                     .key("messages")
                     .w_full()
@@ -253,29 +390,26 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .on_at_bottom(|s: &mut State, at| {
                         s.thread_away = !at;
                     })
-                    .on_layout_tx(|s: &mut State, r, tx| {
-                        let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
-                        s.prompt_rail.viewport_rect = r;
-                        if !changed {
-                            tx.live_only();
-                        }
-                    })
+                    .on_layout_tx(note_reply_box)
                     .child(
-                        row().w_full().justify_center().child(
-                            col()
+                        landing(words_arriving(s), row().w_full().justify_center()).child(
+                            searched(s, p, col()
                                 .w_full()
                                 .items_center()
-                                .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
-                                .children(crate::free_offer::view(s, p))
-                                .children(crate::busy_continue::view(s, p))
-                                .children(crate::failure_offers::view(s, p, width)),
+                                .child(column)
+                                .children(crate::free_offer::view(s, p, width))
+                                .children(crate::busy_continue::view(s, p, width))
+                                .children(crate::failure_offers::view(s, p, width))),
                         ),
                     ),
                 // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.
                 crate::look::content_scrollbar(p.dark),
-            )
+            ))
         };
+        // Keyed: a row that comes or goes above it (an exchange strip, a kept comparison) would otherwise
+        // make this a new scroller, and a reader scrolled up would land back at the bottom.
         let mut transcript_box = col()
+            .key("thread-transcript")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -297,6 +431,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // mounts the workroom actions (even after it settles); history or a run
         // owned by another conversation does not. Terminal and Browser are
         // title-bar controls instead while no run is held (App.tsx:9379–9380).
+        let stacked_header = cx.is_some_and(|cx| cx.view_zoom()>1.0
+            && cx.layout_with("thread-header", |r| r[2]<380.0).unwrap_or(false));
         let actions = (crate::pages::is(s, crate::pages::Page::Conversation)
             && terminal_panel::has_shown_run(s)).then(|| {
             // App.tsx:10341–10454; shell.css:15847–15862: gaps only between
@@ -308,7 +444,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .center_y()
                 .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
-                .child(commit_panel::control(s, p, header_is_narrow(cx)))
+                .child(commit_panel::control(s, p, header_is_narrow(cx) || crate::workroom_wide_viewer(s)))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
                 .child(terminal_panel::toggle(s, p))
                 .children(review_changes::control(s, p).map(head_icon_box))
@@ -328,19 +464,37 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             placeholder_for_target(s, Some(&target))
         };
-        let field = text_input(&s.draft, type_::COMPOSER_INPUT)
+        let field = apart(|| text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
+            .label("Message")
             .tab_index(1)
             .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
+            // shell.css:8765 `field-sizing: content`: a hint that wraps in a narrow box is shown whole.
+            .fits_placeholder()
             .color(p.text)
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
             .py(12.0)
-            .on_edit(|s: &mut State| &mut s.draft)
+            .on_edit_field(|s: &mut State| &mut s.draft)
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
-            .on_input_key(composer_input_key)
+            .on_input_key(|s: &mut State, event, tx| {
+                let text_key = event.mods == rune::Mods::default()
+                    && (matches!(&event.key, Key::Text(words) if !words.is_empty() && !words.chars().any(char::is_control))
+                        || matches!(event.key, Key::Backspace | Key::Delete));
+                let handled = composer_input_key(s, event, tx);
+                if text_key && !handled {
+                    // The declined ordinary key only notes typing for the
+                    // listening face. The column memo excludes living faces.
+                    tx.allow_ordinary_text_edit();
+                }
+                handled
+            })
             .on_input_paste(|s: &mut State, content, _| {
+                // Composer.tsx:1431–1437 leaves a paste alone while this
+                // turn runs. Return false so the field still receives text
+                // in the clipboard (without copying or attaching a file).
+                if composer_running(s) { return false; }
                 let files = content.files();
                 if !files.is_empty() {
                     crate::composer_wiring::attach_pasted_paths(s, files);
@@ -353,9 +507,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 }
                 // An oversized clipboard file was handled even when not attached.
                 !files.is_empty()
-            });
+            }));
         let l = crate::look::controls::Look::of(p);
-        let composer = rune::auto_grow(
+        let composer = apart(|| rune::auto_grow(
             field,
             composer::COMPOSER_MIN_LINES,
             composer::COMPOSER_MAX_LINES,
@@ -363,7 +517,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         .max_h(composer::COMPOSER_MAX_HEIGHT_PX)
         .grow(1.0)
         .shrink()
-        .on_drop_files(|s: &mut State, files, _| attach_dropped_paths(s, files));
+        .on_drop_files(|s: &mut State, files, _| attach_dropped_paths(s, files)));
 
         let queueing = can_queue(s);
         let stopping = target.conversation.is_some()
@@ -374,7 +528,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let blocked = send_blocked_now(s);
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
-                && !(stopping && cancelling);
+                && !(stopping && cancelling)
+                && !crate::cloud_window::pending_here(s);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
         let (send_state, button_label) = if stopping {
@@ -386,6 +541,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             (SendState::Idle, "Send")
         };
+        let button = apart(|| {
         let mut button = crate::look::controls::send_circle(&l, send_state, button_label)
             .key("send").disabled(!send_enabled);
         if stopping && cancelling {
@@ -401,6 +557,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             } else {
                 button.on_press_tx(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             };
+        } else {
+            // A disabled button keeps its press from the box behind it (Composer.tsx:1403, `closest('button')`).
+            button = button.hit();
         }
         if stopping {
             let mode = crate::look::stop_beam::mode(cancelling, s.reduced_motion.get());
@@ -417,66 +576,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 button = crate::look::controls::plain_disabled_send_inset(&l, button);
             }
         }
+        button
+        });
 
         let id = teammate.id.clone();
-        let pane = target.ledger;
-        let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
-        let running = pane.is_some_and(|pane| pane.snapshot.running);
-        let picked = (!running).then(|| target.pick(s)).flatten();
-        let agents = s.models.get(&id);
-        // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
-        let runtime = picked.and_then(|p| p.runtime.as_deref())
-            .or_else(|| tip.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
-            .or(teammate.runtime.as_deref())
-            .unwrap_or_else(|| default_composer_runtime(s));
-        let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
-        let fresh_model = target.fresh_account_default(runtime);
-        let model = picked.map(|p| p.model.as_str())
-            .or(fresh_model)
-            .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
-            .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
-            .or(teammate.model.as_deref())
-            .or_else(|| current.and_then(|a| a.model.as_deref()))
-            .filter(|m| !m.is_empty())
-            .unwrap_or(locust_core::models::ACCOUNT_DEFAULT);
-        let saved_effort = || match s.people_panel.team["teammates"].as_array().into_iter().flatten()
-            .find(|entry| entry["teammateId"] == id && entry["route"]["runtime"] == runtime)
-        {
-            Some(entry) => entry["route"]["effort"].as_str(),
-            None => current.and_then(|a| a.effort.as_deref()),
-        };
-        let recorded = tip.filter(|m| m.runtime == runtime);
-        // Electron opens from history before readTurnsOf (App.tsx:7619–7626 at 3f8b2e0b2).
-        // The summary already has this run's route; use its effort until the native reader lands too.
-        // A waiting follow-up must not borrow its parent's summary. A parked or fully read pane wins.
-        let listed_effort = pane
-            .and_then(|pane| opening_summary(s, pane))
-            .filter(|summary| summary.runtime == runtime && summary.model == model)
-            .and_then(|summary| summary.effort.as_deref());
-        let effort = match picked {
-            Some(p) => p.effort.as_deref(),
-            None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
-            // Native follow-ups retain the effort from their record. Electron headers
-            // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
-            None if fresh_model.is_some() => None,
-            None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
-        };
+        let ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading } = composer_route(s, &target);
+        let current = s.models.get(&id).and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
         let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
         let default_model_name = (model == locust_core::models::ACCOUNT_DEFAULT)
             .then_some(resolved_id)
             .flatten()
             .map(|id| locust_core::teammate_tooltip::route_model_name(runtime, id));
-        // The all-agent door listing has names only. A model-specific reply can
-        // actually list no levels; that is not the same as not having a reply.
-        let chip_row = current.and_then(|a| a.models.iter().find(|m| m.id == model));
-        let listed_levels = chip_row.map(|m| m.efforts.as_slice())
-            .filter(|levels| !levels.is_empty() || current.is_some_and(|a| a.teammate.is_some()));
-        let family = locust_core::models::chip_family_as_read(runtime, model);
-        let reading = locust_core::models::chip_levels(listed_levels, family.clone());
-        let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
-        let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
-        let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
-        let active_account = account_on_route(s, &target, runtime, picked);
         let (model_name, chip_is_free) = composer_model_name(
             runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
             default_model_name.as_deref(), shown_effort.as_deref(), active_account.is_some(),
@@ -509,6 +619,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // takes its cue from the actual box when Terminal (or another pane)
         // leaves less room. A wide window can still hold a narrow composer.
         let narrow = cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 480.0)).unwrap_or(false);
+        // Narrower than any pane leaves it at full size: only a window zoomed in gets here.
+        let tight = narrow && cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 320.0)).unwrap_or(false);
         let shown = if no_agent { "No AI agent" } else { base_name.as_str() };
         let (runtime_word, model_word) = if model == locust_core::models::ACCOUNT_DEFAULT && active_account.is_none() {
             shown.split_once(" / ").map_or((None, shown), |(runtime, model)| (Some(runtime), model))
@@ -517,6 +629,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         // Composer.tsx:3024,3041: a comparison's models speak for the route chip, with no mark, level or usage of one.
         let asking = crate::compare_view::asking_label(s);
+        let chip_account = active_account;
+        let chip = apart(|| {
         let mut chip = match &asking {
             Some(asking) => crate::look::controls::composer_route_chip(
                 &l, None, asking, None, asking, false, None, narrow, s.chip_hover, true),
@@ -527,7 +641,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             ),
         }
             .key("model-chip")
-            .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
+            .focusable(!handoff.locked())
             .expanded(s.model_menu.as_deref() == Some(id.as_str()) || crate::compare_view::checklist_open(s))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
@@ -546,7 +660,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if handoff.locked() { chip = chip.disabled(true); }
         if let Some(reason) = handoff.title() { chip = chip.help(reason); }
         // Its usage on hover (Composer.tsx, 2026-10-30): the agent's card above the chip, aligned to its right.
-        let chip_account = active_account;
         // From 80% the chip wears an amber dot after its chevron, and its usage is read aloud as its description
         // (`.lc-control.is-pressing::after`, `aria-description`).
         let chip_reading = s.usage_readings.get(&locust_core::agent_accounts::usage_key(runtime, chip_account)).map(String::as_str)
@@ -592,6 +705,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             (None, Some(reason)) => chip = crate::hover::tip(s, &l, "model-chip-tip", reason, el().child(chip)),
             (None, None) => {}
         }
+        chip
+        });
         let picker = col().w_full().px(24.0);
         // The footer's menus, each over its own chip as Electron's open (`.lc-menu`, `.lc-picker`, the gooey +): out of
         // the flow, drawn after the message box so they lie over it, and the thread never moves for them.
@@ -610,31 +725,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // shell.css:8624–8625 and tokens.css:577–578: keep the clear 12px above the
         // composer as well as the 16px under the chip row.
-        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
+        let mut composer_stack = col().key("composer-column").w_full().gap(COMPOSER_ROW_GAP).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::call_notices(s, p));
+        composer_stack = composer_stack.children(crate::home_panel::workspace_notice_view(s,p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
             composer_stack = composer_stack.child(question);
         }
 
         // Slash / @ popups
         // `.lc-slash` is one of the frosted floats (shell.css:25494): its unpicked rows let the glass through.
-        let completion_ground = if crate::window_glass::liquid(s) { Color::TRANSPARENT } else { p.raised };
         let slash = slash_choices_now(s);
         let at = at_choices_now(s);
-        if !slash.is_empty() {
-            let mut menu = col()
-                .key("slash-menu")
-                .w_full()
-                .max_h(220.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .gap(2.0)
-                .padding(8.0)
-                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_MENU)
-                .fill(p.raised)
-                .border(1.0, p.hairline);
+        if !slash.is_empty() { composer_stack = apart(|| {
+            let mut menu = completion_menu(p, "slash-menu").role("listbox").label("Commands");
             for (index, command) in slash.iter().enumerate() {
                 if command.group.as_ref().is_some_and(|g| {
                     slash
@@ -643,7 +747,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         != Some(g)
                 }) && let Some(group) = &command.group
                 {
-                    menu = menu.child(text(group.clone()).font(type_::LABEL).color(p.muted));
+                    menu = menu.child(completion_group(p, group.clone()));
                 }
                 let active = index == s.slash_at.min(slash.len().saturating_sub(1));
                 let name = if let Some(hint) = &command.hint {
@@ -654,48 +758,28 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let detail = command.detail.clone();
                 let cmd = command.clone();
                 menu = menu.child(
-                    el().w_full()
-                        .padding(6.0)
-                        .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                        .fill(if active { p.selected } else { completion_ground })
-                        .child(
-                            col()
-                                .w_full()
-                                .gap(2.0)
-                                .child(text(name).font(type_::LABEL).color(if command.weighted {
-                                    p.amber
-                                } else {
-                                    p.text
-                                }))
-                                .child(
-                                    text(detail).font(type_::LABEL).color(if command.weighted {
-                                        p.amber
-                                    } else {
-                                        p.muted
-                                    }),
-                                ),
-                        )
-                        .on_press(move |s: &mut State| run_slash_command(s, &cmd)),
+                    completion_row(p, format!("/{}", command.name), command.hint.as_deref(), detail.clone(), active, command.weighted)
+                        .key(crate::composer_wiring::slash_row_key(index))
+                        .help(format!("{name} — {detail}"))
+                        .role("option").label(name).focus_selected(active)
+                        .on_hover(move |s: &mut State| s.slash_at = index)
+                        // Composer.tsx:1006–1011: a runtime's command leaves the actual
+                        // text field focused, so the next words become its arguments.
+                        .on_press_tx(move |s: &mut State, tx| {
+                            run_slash_command(s, &cmd);
+                            if matches!(cmd.action, composer::SlashAction::Runtime) {
+                                tx.focus_key("composer");
+                            }
+                        }),
                 );
             }
-            composer_stack = composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu));
-        } else if !at.is_empty()
+            composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu))
+        }); } else if !at.is_empty()
             || (composer::at_query(&s.draft.text).is_some_and(|q| !q.is_empty())
                 && s.files_partial
                 && s.at_dismissed.as_deref() != Some(s.draft.text.as_str()))
-        {
-            let mut menu = col()
-                .key("at-menu")
-                .w_full()
-                .max_h(220.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .gap(2.0)
-                .padding(8.0)
-                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_MENU)
-                .fill(p.raised)
-                .border(1.0, p.hairline);
+        { composer_stack = apart(|| {
+            let mut menu = completion_menu(p, "at-menu").role("listbox").label("Files");
             let mut saw_file = false;
             let mut saw_mate = false;
             if at.is_empty() && s.files_partial {
@@ -708,11 +792,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     composer::FILES_HEADING.into()
                 };
                 menu = menu
-                    .child(text(heading).font(type_::LABEL).color(p.muted))
+                    .child(completion_group(p, heading))
                     .child(
-                        text(composer::NO_MATCH_PARTIAL)
-                            .font(type_::LABEL)
-                            .color(p.muted),
+                        text(composer::NO_MATCH_PARTIAL).font(type_::BODY.lh(type_::BODY.size * 1.4))
+                            .color(p.muted).w_full().px(10.0).pt(2.0).pb(8.0).wrap(),
                     );
             }
             for (index, choice) in at.iter().enumerate() {
@@ -722,9 +805,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         if !saw_mate {
                             saw_mate = true;
                             menu = menu.child(
-                                text(composer::TEAMMATES_HEADING)
-                                    .font(type_::LABEL)
-                                    .color(p.muted),
+                                completion_group(p, composer::TEAMMATES_HEADING),
                             );
                         }
                         let title = format!("@{name}");
@@ -732,35 +813,30 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         let tag_title = format!("Tag {name}: they are sent this message too");
                         let picked = choice.clone();
                         menu = menu.child(
-                            el().w_full()
-                                .padding(6.0)
-                                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                                .fill(if active { p.selected } else { completion_ground })
-                                .child(
-                                    col()
-                                        .gap(2.0)
-                                        .child(text(title).font(type_::LABEL).color(p.text))
-                                        .child(text(detail).font(type_::LABEL).color(p.muted)),
-                                )
+                            completion_row(p, title, None, detail.clone(), active, false)
                                 .key(format!("tag-choice-{id}"))
-                                .help(tag_title)
-                                .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
+                                .role("option").label(format!("@{name}: {detail}")).focusable(true).focus_selected(active)
+                                .help(tag_title).on_hover(move |s: &mut State| s.at_at = index)
+                                // Composer.tsx:949–954,963–980: the clicked completion closes
+                                // and the next typing belongs to the message field.
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    pick_at_choice(s, picked.clone());
+                                    tx.focus_key("composer");
+                                }),
                         );
                     }
                     AtChoice::File { path } => {
                         if !saw_file {
                             saw_file = true;
                             menu = menu.child(
-                                text(if s.files_partial {
+                                completion_group(p, if s.files_partial {
                                     format!(
                                         "Files in this folder, the first {} found",
                                         s.project_files.len()
                                     )
                                 } else {
                                     composer::FILES_HEADING.into()
-                                })
-                                .font(type_::LABEL)
-                                .color(p.muted),
+                                }),
                             );
                         }
                         let cut = path.rfind('/').map(|i| i as isize).unwrap_or(-1);
@@ -776,58 +852,43 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         };
                         let picked = choice.clone();
                         menu = menu.child(
-                            el().w_full()
-                                .padding(6.0)
-                                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                                .fill(if active { p.selected } else { completion_ground })
-                                .child(
-                                    col()
-                                        .gap(2.0)
-                                        .child(text(base).font(type_::LABEL).color(p.text))
-                                        .child(text(detail).font(type_::LABEL).color(p.muted)),
-                                )
-                                .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
+                            completion_row(p, base, None, detail, active, false)
+                                .key(format!("file-completion-{index}"))
+                                .role("option").label(path.clone()).focusable(true).focus_selected(active)
+                                .help(path.clone()).on_hover(move |s: &mut State| s.at_at = index)
+                                // Composer.tsx:949–954,963–980: the clicked completion closes
+                                // and the next typing belongs to the message field.
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    pick_at_choice(s, picked.clone());
+                                    tx.focus_key("composer");
+                                }),
                         );
                     }
                 }
             }
-            composer_stack = composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu));
-        }
+            composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu))
+        }); }
 
         // Queued follow-up strip
-        if let Some(front) = queued_front {
+        if let Some(front) = queued_front { composer_stack = apart(|| {
             let key = front.key.clone();
             let queued_id = front.id.clone();
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
             let (waiting_run, verdict) = queue_verdict_for(s, &front);
             let note = composer::queue_note(&verdict, &working_name(s), count);
-            let mut strip = col()
-                .key("queued")
-                .w_full()
-                .gap(6.0)
-                .padding(10.0)
-                .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_QUEUED)
-                .fill(p.raised)
-                .border(1.0, p.hairline)
-                .child(
-                    text(front.text.clone())
-                        .font(type_::BODY)
-                        .color(p.text)
-                        .w_full()
-                        .wrap(),
-                )
-                .child(text(note).font(type_::LABEL).color(p.muted));
-            let mut actions = row().gap(8.0);
+            // Composer.tsx:1918–1977 and shell.css:17869–17952.
+            let held = matches!(verdict, composer::QueuedVerdict::Held { .. });
+            let strip = queued_strip(p, "queued".into(), front.text.clone());
+            let mut actions = queued_meta(p, note, held);
             // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
             if queue_on_screen_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
                 let look = crate::look::controls::Look::of(p);
-                let send_now = el()
+                let steer_key=key.clone();let steer_id=queued_id.clone();
+                let send_now = queued_action(p, composer::SEND_NOW_LABEL)
                     .key("queued-steer-now")
-                    .padding(6.0)
-                    .child(text(composer::SEND_NOW_LABEL).font(type_::LABEL).color(p.text))
-                    .on_press(|s: &mut State| {
-                        steer_queued_now(s);
+                    .on_press(move |s: &mut State| {
+                        if queue_front(s).is_some_and(|held|held.key==steer_key&&held.id==steer_id){steer_queued_now(s);}
                     });
                 actions = actions.child(super::hover::tip(
                     s,
@@ -841,12 +902,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let send_id = queued_id.clone();
             if queue_on_screen_running(s) {
                 actions = actions.child(
-                    el().padding(6.0)
-                        .child(
-                            text(composer::STOP_AND_SEND_NOW_LABEL)
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
+                    queued_action(p, composer::STOP_AND_SEND_NOW_LABEL)
+                        .key("queued-stop-and-send")
+                        .role("button").label(composer::STOP_AND_SEND_NOW_LABEL).focusable(true)
+                        .help(format!("Stops {} and sends this now ({} while typing)", working_name(s), crate::sidebar::window_keys("Ctrl+Enter")))
                         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                             press_queue_send(s, tx, &send_key, &send_id, true);
                         }),
@@ -854,69 +913,46 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             } else if !waiting_run {
                 let label = composer::SEND_NOW_LABEL;
                 actions = actions.child(
-                    el().padding(6.0)
-                        .child(text(label).font(type_::LABEL).color(p.text))
+                    queued_action(p, label)
                         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                             press_queue_send(s, tx, &send_key, &send_id, false);
                         }),
                 );
             }
+            let edit_key=key.clone();let edit_id=queued_id.clone();
             actions = actions
                 .child(
-                    el().padding(6.0)
-                        .child(text(composer::EDIT_LABEL).font(type_::LABEL).color(p.text))
-                        .on_press(|s: &mut State| {
-                            unqueue(s, true);
+                    queued_action(p, composer::EDIT_LABEL)
+                        .key("queued-edit").role("button").label(composer::EDIT_LABEL).focusable(true)
+                        .on_press(move |s: &mut State| {
+                            if queue_front(s).is_some_and(|held| held.key==edit_key&&held.id==edit_id){unqueue(s, true);}
                         }),
                 )
                 .child(
-                    el().padding(6.0)
+                    queued_action(p, composer::DISCARD_LABEL)
                         .key("queued-discard")
                         .role("button").focusable(true).label("Discard the queued message")
-                        .child(
-                            text(composer::DISCARD_LABEL)
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
                         .on_press(move |s: &mut State| {
                             if queue_front(s).is_some_and(|held| held.key == key && held.id == queued_id) {
                                 unqueue(s, false);
                             }
                         }),
                 );
-            strip = strip.child(actions);
-            composer_stack = composer_stack.child(strip);
-        }
+            composer_stack.child(strip.child(actions))
+        }); }
         // An app's message (app_queue.rs): it goes on its own when the turn finishes; the person may drop it
         // (Composer.tsx@3dd0bca:1997-2015).
         for queued in app_queued_here(s) {
             let id = queued.id.clone();
             let note = composer::app_queued_note(None, queued.held.as_deref(), &working_name(s));
-            composer_stack = composer_stack.child(
-                col()
-                    .key(format!("app-queued-{}", queued.id))
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED)
-                    .fill(p.raised)
-                    .border(1.0, p.hairline)
-                    .child(text(queued.text.clone()).font(type_::BODY).color(p.text).w_full().wrap())
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(text(note).font(type_::LABEL).color(p.muted).grow(1.0).shrink().min_w(0.0).wrap())
-                            .child(
-                                el().key(format!("app-queued-discard-{}", queued.id))
-                                    .padding(6.0)
-                                    .label(composer::DISCARD_APP_QUEUED_LABEL)
-                                    .child(text(composer::DISCARD_LABEL).font(type_::LABEL).color(p.text))
-                                    .on_press(move |s: &mut State| {
-                                        discard_app_queued(s, &id);
-                                    }),
-                            ),
-                    ),
-            );
+            composer_stack = apart(|| composer_stack.child(
+                queued_strip(p, format!("app-queued-{}", queued.id), queued.text.clone())
+                    .child(queued_meta(p, note, queued.held.is_some()).child(
+                        queued_action(p, composer::DISCARD_LABEL).key(format!("app-queued-discard-{}", queued.id))
+                            .label(composer::DISCARD_APP_QUEUED_LABEL)
+                            .on_press(move |s: &mut State| { discard_app_queued(s, &id); }),
+                    )),
+            ));
         }
         if !has_queued && s.off_the_queue {
             let note = if composer_running(s) {
@@ -944,14 +980,36 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .wrap(),
             );
         }
-        if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref()) {
-            composer_stack = composer_stack.child(
-                text(note.clone())
-                    .font(type_::LABEL)
-                    .color(p.amber)
-                    .w_full()
-                    .wrap(),
-            );
+        if let Some(phase) = crate::cloud_window::phase_words(s) {
+            composer_stack = composer_stack.child(status_line(&phase, p.muted).key("cloud-send-phase"));
+        }
+        if let Some(held) = crate::cloud_window::uncertain_here(s) {
+            // Never restore an unconfirmed transport answer as a new send.
+            composer_stack = composer_stack.child(col().key("cloud-send-uncertain").w_full()
+                .child(text("Your cloud computer did not answer. Your message may already have been sent — check the conversation before pressing Send.")
+                    .font(type_::LABEL).color(p.amber).wrap())
+                .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
+                .children((!held.files.is_empty()).then(|| text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted)))
+                .children(crate::cloud_window::restore_handle(s).map(|handle|
+                    apart(|| crate::look::controls::ghost_button(&l, "Put back in the box")
+                        .key("cloud-send-restore").on_press_tx(move |s: &mut State, tx| crate::cloud_window::restore_uncertain_here(s, tx, handle))))));
+        }
+        if let Some((held,handle)) = crate::named_project_send::unknown_here(s) {
+            composer_stack=composer_stack.child(col().key("named-project-send-uncertain").w_full()
+                .child(text("Your message may already have been sent — check the conversation before pressing Send.").font(type_::LABEL).color(p.amber).wrap())
+                .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
+                .children((!held.files.is_empty()).then(||text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted)))
+                .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
+                    .on_press_tx(move |s:&mut State,tx|crate::named_project_send::restore(s,tx,handle)))));
+        }
+        let refused=crate::send_away::refusal(s);
+        let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
+        if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
+            // A known send refusal speaks as a failure. A draft transfer or a
+            // plain host note is a fact, not an unsuccessful send.
+            let failure=refused.is_some() || note.starts_with("Not sent:");
+            let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
+            composer_stack=composer_stack.child(apart(||composer_notice(p,"composer-refusal",note,icon,failure)));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
@@ -961,7 +1019,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(fresh_model)
             .or(teammate.model.as_deref())
             .or_else(|| current.and_then(|a| a.model.as_deref()));
-        if effective_runtime == "claude"
+        if note.is_none() && effective_runtime == "claude"
             && id != LEDGER_TARGET
             && s.teammate_connectors.get(&id).is_none_or(Vec::is_empty)
             && !s.connector_names.is_empty()
@@ -969,17 +1027,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             && let Some(named) =
                 locust_core::connectors_off::connector_mentioned(&s.draft.text, &s.connector_names)
         {
-            composer_stack = composer_stack.child(
-                text(locust_core::connectors_off::connectors_off_hint(
-                    &teammate.name,
-                    &named,
-                ))
-                .key("connectors-off-hint")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .w_full()
-                .wrap(),
-            );
+            composer_stack = composer_stack.child(composer_notice(
+                p,"connectors-off-hint",
+                &locust_core::connectors_off::connectors_off_hint(&teammate.name,&named),
+                &crate::look::icons::PLUG,false,
+            ));
         }
         let oc_models = s
             .models
@@ -988,7 +1040,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .and_then(|agents| agents.iter().find(|a| a.runtime == "opencode"))
             .map(|a| a.models.as_slice())
             .unwrap_or(&[]);
-        if let Some(dropped_id) = effective_model
+        if note.is_none() && let Some(dropped_id) = effective_model
             && locust_core::connectors_off::dropped_free_model(
                 effective_runtime,
                 Some(dropped_id),
@@ -1025,32 +1077,28 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let switch_id = id.clone();
             let dropped_key = dropped_id.to_owned();
             let next_model = next_id;
-            composer_stack = composer_stack.child(
+            composer_stack = apart(|| composer_stack.child(
                 row()
-                    // Composer.tsx:1825–1830, shell.css:8640–8651,8662–8681.
+                    // Composer.tsx:1815–1819, shell.css:8640–8651,8662–8681.
+                    // The composer stack already supplies the notice's eight-point
+                    // bottom margin; keep the visible card itself a CSS border box.
                     .key("model-dropped-offer").role("status").live_region(rune::LiveRegion::Polite)
                     .w_full().flex_wrap()
                     .gap(l.t.px("space-4"))
                     .px(l.t.px("space-5")).py(l.t.px("space-4"))
-                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card"))
+                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
                     .center_y()
-                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))))
+                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))).key("model-dropped-mark"))
                     .child(
-                        text(banner_text)
+                        text(banner_text).key("model-dropped-words")
                             .font(type_::BODY)
                             .color(l.c("text-muted"))
                             .grow(1.0).flex_basis(type_::BODY.size * 16.0).min_w(0.0)
                             .wrap(),
                     )
                     .child(
-                        text(button_label)
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .px(l.t.px("space-3")).h(28.0).shrink_weight(0.0)
-                            .radius(crate::look::shape::THREAD_VIEW_REPLACEMENT_MODEL_BUTTON)
-                            .fill(p.raised)
-                            .border(1.0, p.hairline)
-                            .role("button").focusable(true)
+                        crate::look::controls::button(&l,&button_label,crate::look::controls::Tone::Neutral,false)
+                            .h(28.0).shrink_weight(0.0)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;
@@ -1105,7 +1153,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 }
                             }),
                     ),
-            );
+            ));
         }
         if blocked.is_some() && s.scene_popup == ComposerScenePopup::Blocked {
             composer_stack = composer_stack.child(
@@ -1121,71 +1169,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack = composer_stack.child(banner);
         }
 
-        if !s.tagged.is_empty() {
-            // Composer.tsx:2144–2165; shell.css:13789–13814.
-            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0)
-                .flex_wrap().center_y().role("group").label("Tagged");
-            for id in &s.tagged {
-                let name = s
-                    .teammates
-                    .iter()
-                    .find(|t| t.id == *id)
-                    .map(|t| t.name.clone())
-                    .unwrap_or_else(|| "Someone".to_owned());
-                let tid = id.clone();
-                let drawn_target = conversation_draft_key(s);
-                let untag = format!("Untag {name}");
-                tags = tags.child(
-                    el().py(3.0).px(8.0)
-                        .radius(crate::look::shape::COMPOSER_TAGGED_CHIP)
-                        .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).border_layout()
-                        .hover_border(l.c("lime-border-strong")).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
-                        .role("button").focusable(true).label(untag.clone()).help(untag)
-                        .key(format!("untag-{id}"))
-                        .child(text(format!("@{name} ×")).font(type_::BODY.mono()).color(l.c("text-primary")))
-                        .on_press(move |s: &mut State| {
-                            if conversation_draft_key(s) == drawn_target {
-                                s.tagged.retain(|t| t != &tid);
-                            }
-                        }),
-                );
-            }
-            let note = if crate::pages::is(s, crate::pages::Page::Home) {
-                "this goes to them"
-            } else {
-                "they are sent this too, each in a conversation of their own"
-            };
-            composer_stack = composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()));
-        }
-
-        // Composer.tsx:2175,2190–2203: the count labels the group, and Remove names its own file.
-        if !s.attached.is_empty() {
-            let mut chips = row().gap(6.0).w_full().key("composer-attachments").role("group")
-                .label(format!("{} attached", composer::attachment_label(s.attached.len())));
-            for path in &s.attached {
-                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-                let drawn_file = path.clone();
-                let drawn_target = conversation_draft_key(s);
-                // A PDF is a card: its name and how many pages, never its path (pdf_pages_ui, Electron PdfTile).
-                let face = if crate::pdf::is_pdf_path(path) { crate::pdf_pages_ui::card(s, path, p) } else { text(name).font(type_::LABEL).color(p.text) };
-                chips = chips.child(
-                    el().padding(4.0)
-                        .radius(crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP)
-                        .fill(p.raised)
-                        .border(1.0, p.hairline)
-                        .key(format!("remove-attachment-{path}"))
-                        .role("button").focusable(true).label(format!("Remove {path}"))
-                        .help(format!("{path} — click to remove"))
-                        .child(face)
-                        .on_press(move |s: &mut State| {
-                            if conversation_draft_key(s) == drawn_target {
-                                s.attached.retain(|held| held != &drawn_file);
-                            }
-                        }),
-                );
-            }
-            composer_stack = composer_stack.child(chips);
-        }
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
         // `.lc-composer__box` and its footer row).
@@ -1217,9 +1200,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let system = std::env::var("SystemRoot").ok();
         // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
         // (`.lc-control:disabled`, shell.css:9153-9156).
-        let mode_locked = composer_running(s);
+        // The mode of a comparison on screen is that comparison's, and fixed (Composer.tsx:1142-1147).
+        let mode_locked = composer_running(s) || crate::compare_view::asked(s).is_some();
+        let slots = crate::compare_view::composer_slots(s, &l, narrow);
+        let footer = apart(|| {
         let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
+            .focusable(!mode_locked)
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
@@ -1235,7 +1222,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
         // A chip per model in the route chip's place while a comparison is set up (Composer.tsx:2790). Then this group
         // gives way too, and the folder is its icon alone (shell.css:25226,25230–25243).
-        let slots = crate::compare_view::composer_slots(s, &l, narrow);
         let comparing_slots = slots.is_some();
         let mut right = row().center_y().min_w(0.0).gap(2.0)
             // ContextRing.tsx: how full the model's context is, a ring just before the model chip.
@@ -1244,9 +1230,19 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if comparing_slots {
             right = right.shrink();
         }
+        let mut under = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0);
+        // Cmd and + in a small window leave a box where the two groups do not fit side by side. The second one then goes
+        // under the first, still at the right (as shell.css:9014-9037 has it for the buttons in the box), and never over it.
+        let stack_footer = tight && !comparing_slots && cx.is_some_and(|cx|cx.view_zoom()>1.0);
+        if tight && !comparing_slots {
+            under = under.flex_wrap();
+            right = if stack_footer {right.w_full().justify_end()} else {right.grow_from_content(1.0).justify_end()};
+        }
         // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
-        let footer = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0)
-            .child(row().center_y().min_w(0.0).shrink().gap(2.0)
+        let left = row().center_y().min_w(0.0).shrink().gap(2.0);
+        let left = if stack_footer { left.w_full().flex_wrap() } else { left };
+        under
+            .child(left
                 .child(crate::compare_view::composer_mode_chip(s, &l))
                 .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
                 .child(
@@ -1257,6 +1253,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
                             new_folder.as_deref(), s.folder_chip_hover, narrow || comparing_slots)
                             .expanded(s.reference_menu)
+                            .focusable(true)
                             .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
                             .on_press(|s: &mut State| {
                                 let open = s.reference_menu;
@@ -1266,32 +1263,168 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             }),
                     ),
                 ))
-            .child(right);
-        if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
-            composer_stack = composer_stack.child(chips);
-        }
+            .child(right)
+        });
         if let Some(note) = crate::link_open::note(s, &l) {
             composer_stack = composer_stack.child(note);
         }
         if let Some(list) = crate::issue_list::view(s, p) {
             composer_stack = composer_stack.child(list);
         }
-        if let Some(points) = crate::page_points_ui::chips(s, p) {
-            composer_stack = composer_stack.child(points);
-        }
-        if let Some(tile) = crate::diff_notes_ui::tile(s, p) {
-            composer_stack = composer_stack.child(row().w_full().child(tile));
-        }
         if let Some(form) = crate::claude_cloud_panel::start_form(s, p) {
             composer_stack = composer_stack.child(form);
         }
-        composer_stack = composer_stack
+        composer_stack = apart(|| composer_stack
             .children(crate::update_banner::view(s, p))
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
-            .children(target.ledger.and_then(|_| crate::edit_message::line(s, p)))
+            .children(target.ledger.and_then(|_| crate::edit_message::line(s, p))));
+        // Composer.tsx:2142–2224; the reference, tagged and page-point rows
+        // precede the one wrapping attached row. Give back the surrounding
+        // composer's 8pt gap: these trays have their own CSS margins.
+        if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
+            composer_stack = composer_stack.child(chips.mb(-COMPOSER_ROW_GAP));
+        }
+        if !s.tagged.is_empty() { composer_stack = apart(|| {
+            // Composer.tsx:2144–2165; shell.css:13789–13814.
+            let mut tags = row().key("composer-tagged").w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0).mb(-COMPOSER_ROW_GAP)
+                .flex_wrap().center_y().role("group").label("Tagged");
+            for id in &s.tagged {
+                let name = s
+                    .teammates
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "Someone".to_owned());
+                let tid = id.clone();
+                let drawn_target = conversation_draft_key(s);
+                let untag = format!("Untag {name}");
+                tags = tags.child(
+                    el().py(3.0).px(8.0)
+                        .radius(crate::look::shape::COMPOSER_TAGGED_CHIP)
+                        .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).border_layout()
+                        .hover_border(l.c("lime-border-strong")).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+                        .role("button").focusable(true).label(untag.clone()).help(untag)
+                        .key(format!("untag-{id}"))
+                        .child(text(format!("@{name} ×")).font(type_::BODY.mono()).color(l.c("text-primary")))
+                        .on_press(move |s: &mut State| {
+                            if conversation_draft_key(s) == drawn_target {
+                                s.tagged.retain(|t| t != &tid);
+                            }
+                        }),
+                );
+            }
+            let note = if crate::pages::is(s, crate::pages::Page::Home) {
+                "this goes to them"
+            } else {
+                "they are sent this too, each in a conversation of their own"
+            };
+            composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()))
+        }); }
+
+        if let Some(points) = crate::page_points_ui::chips(s, p) {
+            composer_stack = composer_stack.child(points.mb(l.t.px("space-2") - COMPOSER_ROW_GAP));
+        }
+        // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
+        // attachment wraps within the row and its own path yields before the
+        // action. Unlike Electron, as Claude and ChatGPT do (Big Brother, 26 Dec: yes): a press on
+        // the file opens it, a checked press of its own; only the x takes it out of the message. The x is pressed
+        // anywhere in the tile's last 24 points, as tall as the tile, and lights up alone.
+        if !s.attached.is_empty() || !s.diff_notes.waiting.is_empty() { composer_stack = apart(|| {
+            let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
+                .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
+                .label(format!("{} attached", composer::attachment_label(s.attached.len())))
+                .children(crate::diff_notes_ui::tile(s, p));
+            for (at, path) in s.attached.iter().enumerate() {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+                let picked=path.clone();
+                let drawn_target=conversation_draft_key(s);
+                let drawn_workspace=crate::composer_wiring::attachment_workspace(s);
+                let picture_workspace=crate::activity_drawers::foot_workspace(s).map(std::path::PathBuf::from);
+                let thumbnail=(locust_core::image_files::is_image_path(path) && picture_workspace==drawn_workspace)
+                    .then(|| crate::step_pictures::thread_picture(s,path)).flatten()
+                    .and_then(|image| {
+                        let [w,h]=image.size()?;
+                        let (w,h)=(w.max(1) as f32,h.max(1) as f32);
+                        let scale=(40.0/w).max(40.0/h);
+                        let (w,h)=(w*scale,h*scale);
+                        let radius=crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP;
+                        Some(el().key(format!("attachment-image-{path}")).size(40.0,40.0).shrink_weight(0.0)
+                            .radius(radius).clip_rounded(radius)
+                            .child(el().absolute((40.0-w)/2.0,(40.0-h)/2.0).size(w,h).pixels(image.pixels())))
+                    });
+                let has_thumb=thumbnail.is_some();
+                let face=if crate::pdf::is_pdf_path(path) {
+                    crate::pdf_pages_ui::card(s,path,p)
+                } else {
+                    row().gap(l.t.px("space-2")).center_y().min_w(0.0).shrink()
+                        .child(thumbnail.unwrap_or_else(||crate::look::controls::glyph(&l,&crate::look::icons::FILE,13.0,Some(l.c("text-secondary")))))
+                        .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                            .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
+                };
+                let opening=path.clone();
+                let open_target=drawn_target.clone();
+                let open_workspace=drawn_workspace.clone();
+                // Composer.tsx:2191–2217; shell.css:13844–13866.
+                // A completed copy receipt, not the path's spelling, owns the fact.
+                let copied=drawn_target.as_deref().zip(drawn_workspace.as_deref())
+                    .is_some_and(|(key,folder)|s.drafts.copied_in(key,folder,path));
+                let why=if copied {format!("{path} — copied into {} so your teammate can read it.",locust_core::attachments::ATTACHMENT_DIR)}
+                    else {path.clone()};
+                let fact=copied.then(||row().key(format!("attachment-copied-{path}")).center_y().gap(4.0)
+                    .ml(2.0).pl(l.t.px("space-2")).shrink_weight(0.0)
+                    .border_sides([0.0,0.0,0.0,1.0],l.c("border-control")).border_layout()
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::COPY,10.0,Some(l.c("text-muted"))))
+                    .child(text("copied in").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).single_line()));
+                let show=move |s:&mut State,_:&mut Tx| {
+                    if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
+                        && crate::composer_wiring::attachment_workspace(s)==open_workspace {
+                        crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
+                    }
+                };
+                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y().py(4.0)
+                    .gap(l.t.px("space-2")).hover_group()
+                    .role("button").label(format!("Open {path}")).help(why.clone()).focusable(true)
+                    .child(face).children(fact)
+                    .on_key(sidebar::enter_on_conversation_button(show.clone())).on_press_tx(show);
+                // Where the keyboard goes when this one is taken off: the file after it, else the one before, else the words.
+                let then=s.attached.get(at+1).or_else(||at.checked_sub(1).and_then(|before|s.attached.get(before)))
+                    .map_or_else(||"composer".to_owned(),|other|format!("remove-attachment-{other}"));
+                let take_off=move |s:&mut State,tx:&mut Tx| {
+                    if conversation_draft_key(s)==drawn_target && s.attached.contains(&picked) {
+                        s.attached.retain(|held|held!=&picked);
+                        if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
+                        tx.focus_key(then.clone());
+                    }
+                };
+                let remove=row().key(format!("remove-attachment-{path}")).center_y().w(ATTACHMENT_REMOVE_WIDTH).min_h(24.0).pl(2.5)
+                    .shrink_weight(0.0).hover_group()
+                    .role("button").focusable(true)
+                    .label(if copied {format!("Remove {path}, copied into the workspace")}else{format!("Remove {path}")})
+                    .help(if copied {format!("{why} Click to remove.")}else{format!("{path} — click to remove")})
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+                    .on_key(sidebar::enter_on_conversation_button(take_off.clone())).on_press_tx(take_off);
+                chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
+                    .gap(l.t.px("space-2")).items_stretch().pl(if has_thumb {4.0}else{8.0})
+                    .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
+                    .hover_border(l.c("border-strong")).child(open).child(remove));
+            }
+            composer_stack.child(chips)
+        }); }
+
+        composer_stack = apart(|| composer_stack
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
                 col().key("composer-form-layout").w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
+                    // Composer.tsx:1387–1396: a press on the box itself (its
+                    // text field and actionable children own their own presses)
+                    // focuses the field at the end, unless typing is disabled.
+                    .on_press_tx(|s: &mut State, tx| {
+                        if !(composer_running(s) && queue_front(s).is_some()) {
+                            let end = s.draft.text.len();
+                            s.draft.set_selection(end, end);
+                            tx.focus_key("composer");
+                        }
+                    }).role("group").cursor(rune::Cursor::Text) // shell.css:8707
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -1303,7 +1436,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .child(button.transition(rune::Transition::none()).instant_changes()),
                     ))
                     .child(footer),
-            );
+            ));
         overlays.extend(crate::voice_panel::mic_notice(s, p));
         overlays.extend(crate::reference_chips::folder_menu(s, &l));
         overlays.extend(crate::compare_view::comparison_effort_menu(s, &l));
@@ -1336,13 +1469,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        if crate::pages::is(s, crate::pages::Page::Home) {
+        let above = if crate::home_panel::workroom_home(s) {
+            Some(crate::home_panel::home_view(s, p))
+        } else {
+            crate::compare_view::on_screen(s).map(|_| crate::compare_view::view(s, p))
+        };
+        if let Some(above) = above {
             return col()
                 .grow(1.0)
                 .shrink()
                 .h_full()
                 .child(menus_press_away(s))
-                .child(crate::home_panel::home_view(s, p))
+                .child(above)
                 // App.tsx:10758,10837–10838: full main-column diagnostic, then the composer.
                 .children(keychain_note())
                 .child(column(picker, width))
@@ -1359,8 +1497,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children((!start_screen_shown(s)).then(|| {
                 let owner = shown_header_owner(s, teammate);
                 // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
-                row()
-                    .key("thread-header")
+                let identity = row()
                     .w_full()
                     .h(60.0)
                     .px(20.0)
@@ -1394,14 +1531,26 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
                     })
-                    .child(conversation_header_identity(s, teammate, owner, &l, cx))
-                    .children(actions)
+                    .child(conversation_header_identity(s, teammate, owner, &l, cx));
+                if stacked_header && actions.is_some() {
+                    col().key("thread-header").w_full()
+                        .child(identity)
+                        .children(actions.map(|a|a.w_full().scroll_x().px(20.0)))
+                } else {
+                    identity.key("thread-header").children(actions)
+                }
             }))
             .children(crate::exchange_strip::view_in(s, p, cx))
             .children(compare_view::kept_in_conversation(s, p))
             .child(transcript_box)
-            .child(terminal_panel::commands(s, p))
+            .child(if let Some(cap)=cx.filter(|cx|cx.view_zoom()>1.0)
+                .and_then(|cx|Some((cx.layout_with("app-panes",|r|r[3])?
+                    -cx.layout_with("thread-header",|r|r[3]).unwrap_or(0.0)
+                    -cx.layout_with("composer-column",|r|r[3])?-40.0).max(24.0))) {
+                terminal_panel::commands_with_cap(s,p,Some(cap))
+            } else {terminal_panel::commands(s,p)})
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
+            .children(crate::row_notices::view(s, p))
             .children(keychain_note())
             .child(column(picker, width))
             .child(column(composer_with_status(composer_stack, status, has_queued), width).key("thread-composer-layout"))
@@ -1420,6 +1569,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .w_full()
                     .wrap(),
             )
+            .children(crate::row_notices::view(s, p))
             .children(keychain_note())
     }
 }
@@ -1553,16 +1703,24 @@ pub(super) fn model_picker_for(
             .radius(l.t.px("radius-control"))
             // RoutePicker.tsx:603: `.lc-picker__check`, before the dot.
             .children(ticked.map(|ticked| crate::compare_view::pick_check(l, ticked)))
-            .child(dot)
-            .child(text(label).font(l.ty.control).color(l.c("text-primary")));
+            .child(dot);
+        // .lc-picker__text and .lc-picker__label (shell.css:14276–14294):
+        // the name has at most 60% of the text seat, not of the window or
+        // the row including its dot and tag. Keep the full name for the
+        // row's own tooltip/choice; only its drawing gives way to detail.
+        let mut words = row().grow(1.0).min_w(0.0).gap(10.0).center_y()
+            .child(text(label).font(l.ty.control).color(l.c("text-primary"))
+                .max_w_frac(0.6).truncate().shrink_weight(0.0));
         let spare = col().grow(1.0);
         if plain {
-            r = r.min_h(PICKER_PLAIN_ROW_MIN_H).child(spare);
+            r = r.min_h(PICKER_PLAIN_ROW_MIN_H);
+            words = words.child(spare);
         } else {
             // .lc-picker__detail (shell.css:14296–14304) shrinks and ellipsizes; the tag stays in the row.
-            r = r.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
+            words = words.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
                 .color(l.c("text-muted")).shrink().truncate()));
         }
+        r = r.child(words);
         if active {
             // Picking what to compare, the route in use is only named (RoutePicker.tsx:523 `!comparing`).
             if ticked.is_none() {
@@ -1572,7 +1730,7 @@ pub(super) fn model_picker_for(
         }
         // `.lc-picker__row:disabled { opacity: 0.75 }`, and no hover (shell.css:14250–14262).
         r = if can { r.hover(l.c("bg-selected")) } else { r.opacity(0.75).disabled(true) };
-        r.role("button")
+        r.role("button").focusable(can)
     };
     // Presses of the rows a search leaves: Enter takes the one model left (RoutePicker.tsx:505–518).
     let presses: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn(&mut State)>>> = Default::default();
@@ -1598,7 +1756,9 @@ pub(super) fn model_picker_for(
             None => teammate.account.as_deref(),
         }
     };
-    let every_agent = for_team || comparing.is_some() || handoff_source.is_some();
+    // A conversation nobody owns goes on with its own agent; one not started yet may start on any.
+    let every_agent = for_team || comparing.is_some() || handoff_source.is_some()
+        || composer_target(s).is_some_and(|target| target.ledger.is_none());
     // A route nobody chose marks no row; a compared model is always one that was.
     let marked = for_team || comparing.is_some() || picked.is_some() || active_account.is_some();
     // The record is news where models are ticked, and nowhere else (RoutePicker.tsx:535, App.tsx:4916).
@@ -1669,13 +1829,14 @@ pub(super) fn model_picker_for(
                 digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
-            list = list.child(crate::hover::tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
+            list = list.child(crate::hover::row_tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
             continue;
         }
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
         let can = !needs_sign_in(&agent.runtime, None);
         let look = RowLook { active, plain: false, can, ticked: None };
-        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id));
+        let said = compared_row_label(&label, active, if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
+        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).label(said);
         if !can {
             list = list.child(drawn);
             continue;
@@ -1858,10 +2019,11 @@ pub(super) fn model_picker_for(
                 None => row_key,
             };
             let tip_key = format!("{row_key}-tip");
-            let said = compared.is_some().then(|| compared_row_label(&row_label, active && !checklist,
-                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref()));
-            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key);
-            if let Some(said) = said { drawn = drawn.label(said); }
+            // RoutePicker.tsx:547–555: an ordinary route is a named button
+            // just as a compared route is. The name and state are said once.
+            let said = compared_row_label(&row_label, active && !checklist,
+                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref());
+            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key).label(said);
             if let Some(ticked) = ticked { drawn = drawn.checked(ticked); }
             if group_auth_required {
                 drawn = drawn.child(text("SIGN IN").font(l.ty.mono).color(l.c("red-text")));
@@ -1883,7 +2045,7 @@ pub(super) fn model_picker_for(
                 digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
-            crate::hover::tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
+            crate::hover::row_tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
         };
         for m in shown.into_iter().map(|i| matched[i]) {
             list = list.child(draw_row(m));
@@ -1945,7 +2107,10 @@ pub(super) fn model_picker_for(
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
-        foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
+        // The fixed standalone slider leaves nearly half the 420-point picker unused.
+        // The footer has one point of card border and its own horizontal padding on each side.
+        let effort_width = PICKER_W - 2.0 - 2.0 * l.t.px("space-5");
+        foot = foot.child(crate::effort_slider::effort_panel_wide(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick, effort_width));
     }
     let foot = comparing.and_then(|place| crate::compare_view::picker_foot(s, l, place)).unwrap_or_else(||
         foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted"))));
@@ -1968,6 +2133,7 @@ pub(super) fn model_picker_for(
         .child(
             text_input(&s.model_query, l.ty.control.lh(l.ty.control.size * type_::LEADING))
                 .key("model-search")
+                .label("Search runtimes and models")
                 .grow(1.0)
                 .color(l.c("text-primary"))
                 .placeholder("Search runtimes and models", l.c("text-muted"))
@@ -1992,7 +2158,8 @@ pub(super) fn model_picker_for(
     // keeps its keys, as `isTypingTarget` leaves them. A press anywhere else in the picker gives it the keys, as a press
     // off the field leaves Electron's focus on the page.
     let digit_rows = digit_rows.into_inner();
-    let card = picker_card_with(l, Some(head), list, Some(foot)).focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
+    let card = picker_card_with(l, Some(head), list, Some(foot))
+        .label("Choose runtime and model").focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
         use crate::look::select_keys::{Held, menu_row_from_digit};
         let Key::Text(typed) = &event.key else { return false };
         let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
@@ -2046,13 +2213,13 @@ fn picker_card(l: &crate::look::controls::Look, list: El, foot: Option<El>) -> E
 
 fn picker_card_with(l: &crate::look::controls::Look, head: Option<El>, list: El, foot: Option<El>) -> El {
     // `.lc-picker` (shell.css:14080): 420 wide, 11 round and clipped, as `.lc-menu` is.
-    let mut card = keeps_its_presses(col()
+    let mut card = col()
         .w(PICKER_W)
         .radius(MENU_RADIUS)
         .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
-        .border_layout());
+        .border_layout();
     for shadow in l.t.shadows("shadow-menu") {
         card = card.box_shadow(shadow);
     }
@@ -2174,11 +2341,16 @@ pub(crate) fn own_group_name(runtime: &str, name: &str) -> String {
 
 /// One `.lc-menu`, `width` wide, open over the chip keyed `chip`.
 pub(crate) fn menu_card(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
+    menu_card_overflow_visible(l, key, width, chip).clip_rounded(MENU_RADIUS)
+}
+
+/// The same shell, without an overflow mask where a later Electron rule
+/// explicitly sets `overflow: visible` (the standalone effort menu, 18302).
+pub(crate) fn menu_card_overflow_visible(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
     let mut card = col()
         .key(key.to_owned())
         .w(width)
         .radius(MENU_RADIUS)
-        .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         // CSS's border box: the edge takes its pixel, and the items start inside it.
@@ -2223,12 +2395,14 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
 /// Settings first.
 fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
     let runtime = mode_menu_runtime(s, teammate);
-    let mut menu = crate::window_glass::frosted_surface(s, l.dark, keeps_its_presses(menu_card(l, "mode-menu", MENU_W, "mode-chip"))).label("Permission mode");
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
-    let own = locust_core::mode_facts::own_agent_modes(&runtime);
+    let (offered, chosen) = if runtime == "acp" {
+        locust_core::runtime::acp_modes::snapshot_for(&runtime)
+    } else { Default::default() };
+    let own = locust_core::mode_facts::own_modes_from(&offered);
     if !own.is_empty() {
-        let chosen = locust_core::runtime::acp_modes::chosen_for(&runtime);
         for mode in own {
             let said = mode.description.clone().unwrap_or_default();
             let desc = (!said.is_empty()).then(|| (said.as_str(), l.c("text-muted")));
@@ -2251,11 +2425,22 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
         let tone = if unavailable.is_none() && fact.mode == "auto" { l.c("amber-text") } else { l.c("text-muted") };
         let mut item = menu_item(l, &format!("mode-{}", fact.mode), fact.name, Some((&said, tone)), fact.mode == current, unavailable.is_none())
             .role("menuitemradio");
-        if unavailable.is_none() {
+        if let Some(reason) = unavailable {
+            // Composer.tsx:2549–2550: disabled, with the refusal in the title.
+            item = item.disabled(true).help(reason.clone()).description(reason);
+        } else {
             let mode = fact.mode;
             item = item.on_press(move |s: &mut State| choose_mode(s, mode));
         }
         menu = menu.child(item);
+    }
+    // Composer.tsx:2597–2599, shell.css:18148–18154: the current mode's connector
+    // explanation is a ruled footer, not only a hover word on the launcher.
+    let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
+    if let Some(note) = locust_core::mode_facts::connectors_note(&runtime, current, has_connectors) {
+        menu = menu.child(col().w_full().key("mode-connectors-note").py(l.t.px("space-4")).px(l.t.px("space-5"))
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()));
     }
     menu
 }
@@ -2280,14 +2465,20 @@ fn choose_mode(s: &mut State, mode: &str) {
 /// One of your own agent's modes chosen in the menu, by a press or by its digit: kept for its next turn, which sets it
 /// with session/set_mode (core native.rs `with_agent_mode`). Locust's own mode for the run is left as it was.
 fn choose_own_mode(s: &mut State, id: &str) {
-    locust_core::runtime::acp_modes::choose_for("acp", Some(id));
-    s.mode_menu = false;
+    if locust_core::runtime::acp_modes::choose_for("acp", Some(id)) {
+        s.mode_menu = false;
+    } else {
+        s.status = "The agent's mode could not be saved. Choose an offered mode again.".into();
+        s.status_tone = StatusTone::Red;
+    }
 }
 
 /// The name of the mode your own agent was set to from the menu, while it still offers it: what the chip says.
 fn own_mode_chosen(runtime: &str) -> Option<String> {
-    let chosen = locust_core::runtime::acp_modes::chosen_for(runtime)?;
-    locust_core::mode_facts::own_agent_modes(runtime).into_iter().find(|mode| mode.id == chosen).map(|mode| mode.label)
+    if runtime != "acp" { return None; }
+    let (offered, chosen) = locust_core::runtime::acp_modes::snapshot_for(runtime);
+    let chosen = chosen?;
+    locust_core::mode_facts::own_modes_from(&offered).into_iter().find(|mode| mode.id == chosen).map(|mode| mode.label)
 }
 
 /// 1-9 in the open mode menu (Composer.tsx over `menuRowFromDigit`): the nth row that can be chosen, counting from the
@@ -2329,13 +2520,10 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
 /// Settings' Auto switch, turned on where the person chose Auto (Electron's onEnableAutoMode).
 pub(super) fn enable_auto_mode(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
-    if let Ok(mut settings) = crate::workspace_settings::load(&store)
-        && !settings.auto_mode
+    if crate::workspace_settings::load(&store).is_ok_and(|settings| !settings.auto_mode)
+        && crate::workspace_settings::write_settings(&store, &serde_json::json!({"autoMode": true})).is_ok()
     {
-        settings.auto_mode = true;
-        if crate::workspace_settings::save(&store, &settings).is_ok() {
-            s.settings_panel.settings.auto_mode = true;
-        }
+        s.settings_panel.settings.auto_mode = true;
     }
 }
 
@@ -2345,7 +2533,7 @@ pub(super) fn enable_auto_mode(s: &mut State) {
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
     if let Some(why) = send_away::failed_stop(s) {
-        return Some(status_line(why, p.status(StatusTone::Red)));
+        return Some(composer_notice(p,"composer-status",why,&crate::look::icons::SHIELD,true));
     }
     // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
     // provisional run speaks in the thread. Composer.tsx:1821–1828
@@ -2356,9 +2544,92 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let working = locust_core::thread_view::sweep_text("working");
+    // The engine's ordinary Green progress can be prefixed with the teammate's name.
+    // The live row already speaks for that run. Preserve every error/refusal.
+    if s.status_tone == StatusTone::Green && words == working { return None; }
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
-    Some(status_line(said, p.status(s.status_tone)))
+    Some(if matches!(s.status_tone,StatusTone::Red) {
+        composer_notice(p,"composer-status",said,&crate::look::icons::SHIELD,true)
+    } else {status_line(said,p.status(s.status_tone))})
+}
+
+// Composer.tsx:2040–2123, shell.css:13937–14047,25932–25952.
+// The same menu and row serve slash commands and @ completions.
+fn completion_menu(p: &Palette, key: &str) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let mut menu = col().key(key.to_owned()).shrink().min_h(0.0).self_stretch().ml(4.0).mr(4.0).max_h(384.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .corners([11.0, 11.0, 0.0, 0.0])
+        .fill(l.c("bg-raised-2"))
+        .border_sides([1.0, 1.0, 0.0, 1.0], l.c("border-strong")).border_layout();
+    for shadow in l.t.shadows("shadow-menu") { menu = menu.box_shadow(shadow); }
+    menu
+}
+fn completion_group(p: &Palette, group: impl Into<String>) -> El {
+    text(group.into()).font(type_::GROUP_LABEL.lh(type_::GROUP_LABEL.size * type_::LEADING))
+        .color(p.secondary).w_full().px(10.0).pt(8.0).pb(4.0)
+}
+fn completion_row(p: &Palette, name: String, hint: Option<&str>, detail: String, active: bool, weighted: bool) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let mut words = row().items_baseline().gap(5.0).shrink().min_w(74.0).max_w_frac(0.55);
+    if weighted {
+        words = words.child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 11.0, Some(p.text)));
+    }
+    words = words.child(text(name).font(type_::COMPOSER_CHIP.mono().lh(type_::COMPOSER_CHIP.size * type_::LEADING))
+        .color(p.text).truncate());
+    if let Some(hint) = hint {
+        words = words.child(text(format!(" {hint}")).font(type_::BODY.mono())
+            .color(p.muted).shrink().min_w(0.0).truncate());
+    }
+    let mut item = row().w_full().items_baseline().gap(8.0).px(12.0).py(8.0)
+        .fill(if active { l.c("hover-surface-strong") } else if weighted { l.c("amber-tint") } else { Color::TRANSPARENT })
+        .child(words)
+        .child(text(detail).font(type_::BODY.lh(type_::BODY.size * 1.4))
+            .color(if weighted { l.c("amber-text") } else { p.muted }).grow(1.0).min_w(0.0).shrink().truncate());
+    if weighted {
+        item = item.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-strong")).border_layout();
+    }
+    item
+}
+
+/// A queue receipt retains all its words. Only the preview is clipped, and every
+/// existing press still operates on the exact row and id it was drawn for.
+fn queued_strip(p: &Palette, key: String, words: String) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let style = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
+    col().key(key).w_full().items_end().gap(4.0).role("status")
+        .live_region(rune::LiveRegion::Polite)
+        .child(col().key("queued-bubble").max_w_frac(0.78).min_w(0.0)
+            .px(12.0).py(6.0).radius(l.t.px("radius-card"))
+            .border(1.0, l.c("border-strong")).border_dash(4.0, 3.0).border_layout()
+            .child(text(words).font(style).color(p.secondary).pretty_lines().max_lines(3)))
+}
+fn queued_meta(p: &Palette, note: String, held: bool) -> El {
+    let l = crate::look::controls::Look::of(p);
+    row().key("queued-meta").max_w_frac(1.0).min_w(0.0).px(4.0).gap(6.0).center_y()
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 12.0, Some(p.muted)))
+        .child(text(note).font(type_::BODY).color(if held { l.c("amber-text") } else { p.muted })
+            .mr(4.0).min_w(0.0).shrink().wrap())
+}
+fn queued_action(p: &Palette, words: &str) -> El {
+    row().role("button").focusable(true).label(words.to_owned()).hover_group()
+        .child(text(words.to_owned()).font(type_::BODY).color(p.secondary).group_color(p.text))
+}
+
+/// Composer.tsx:1794–1827; shell.css:8640–8664. A status announces the
+/// complete words; the icon is the reason's own, never another reading.
+fn composer_notice(p:&Palette,key:&str,said:&str,icon:&'static rune::Icon,failure:bool)->El {
+    let l=crate::look::controls::Look::of(p);
+    let ink=l.c(if failure {"red-text"}else{"text-muted"});
+    row().key(key.to_owned()).role("status").live_region(rune::LiveRegion::Polite)
+        .w_full().min_w(0.0).center_y().gap(l.t.px("space-4"))
+        .px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .radius(l.t.px("radius-button"))
+        .border(1.0,l.c(if failure {"red-border"}else{"border-card"})).border_layout()
+        .fill(if failure {l.c("red-tint")}else{Color::TRANSPARENT})
+        .child(crate::look::controls::glyph(&l,icon,13.0,Some(ink)).key(format!("{key}-icon")).shrink_weight(0.0).a11y_hidden())
+        .child(text(said.to_owned()).font(type_::BODY).color(ink).grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
 fn status_line(said: &str, color: Color) -> El {
@@ -2368,9 +2639,15 @@ fn status_line(said: &str, color: Color) -> El {
             .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
+/// The room between two rows over the message box. Electron's rows each bring their own margin instead
+/// (shell.css:13789-13821), so a row with a smaller one gives the rest back.
+const COMPOSER_ROW_GAP: f32 = 8.0;
+
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
+/// The x of an attached file: its press runs to the tile's right edge.
+const ATTACHMENT_REMOVE_WIDTH: f32 = 24.0;
 fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> El {
     // Composer.tsx:1791–1828 keeps the same parent, and :1950–1978 mounts
     // queued Send now and Edit at once. Land the new bounds with the action:
@@ -2473,7 +2750,13 @@ fn shown_header_owner<'a>(s: &'a State, opened: &'a Teammate) -> Option<&'a Team
     let started_for = s.own_turn.as_ref()
         .filter(|turn| turn.tip.as_deref().is_some_and(|tip| Some(tip) == shown))
         .and_then(|turn| recent_run_owner(s, &turn.conversation));
-    let id = started_for.or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
+    // App.tsx:7631–7637: the already named run that the sidebar opened
+    // also supplied its owner. Only that exact run beats the held profile;
+    // a follow-up's new tip still uses its own recorded owner.
+    let captured = s.opened_live_owner.as_ref()
+        .filter(|(mission,_)| Some(mission.as_str()) == shown)
+        .map(|(_,owner)| owner.as_str());
+    let id = started_for.or(captured).or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
         .unwrap_or(opened.id.as_str());
     s.teammates.iter().find(|mate| mate.id == id)
 }
@@ -2518,6 +2801,86 @@ const DROPLET_ICON: f32 = 16.0;
 const PLUS_OPEN_TURN: f32 = std::f32::consts::FRAC_PI_4;
 /// `.lc-plusmenu__button:disabled { opacity: 0.4 }` (shell.css:21998).
 const PLUS_DISABLED: f32 = 0.4;
+/// shell.css:21968,22110–22120: the surface and main droplet dip 5px
+/// at 30% of the closing anticipation, then settle in their original seat.
+const PLUS_ANTICIPATION_DIP: f32 = 5.0;
+
+enum DipPhase {
+    NextFrame,
+    Started(f64),
+}
+
+pub(super) struct PlusDip {
+    phase: Option<DipPhase>,
+    offset: rune::Live<[f32; 2]>,
+}
+
+impl Default for PlusDip {
+    fn default() -> Self {
+        Self { phase: None, offset: rune::Live::new([0.0, 0.0]) }
+    }
+}
+
+impl PlusDip {
+    fn clear(&mut self) {
+        self.phase = None;
+        self.offset.snap([0.0, 0.0]);
+    }
+}
+
+// PlusMenu.tsx:124–134,153–155: a person's close (including an outside
+// press, Escape or a satellite) plays anticipation; becoming disabled merely
+// unmounts its menu. The keyed main droplet keeps its layout and moves only
+// with its own Live transform, so the field and Send do not ride the dip.
+pub(super) fn close_plus(s: &mut State) {
+    if !std::mem::take(&mut s.plus_menu) {
+        return;
+    }
+    s.plus_dip.clear();
+    if !s.reduced_motion.get() && !plus_disabled(s) {
+        s.plus_dip.phase = Some(DipPhase::NextFrame);
+    }
+}
+
+pub(super) fn poll_plus_dip(s: &mut State, now: f64, tx: &mut Tx) {
+    let Some(phase) = &s.plus_dip.phase else { return };
+    let page = crate::page_shown(s);
+    let visible = matches!(page, crate::pages::Page::Home | crate::pages::Page::Conversation)
+        || page == crate::pages::Page::Compare && crate::compare_view::on_screen(s).is_some();
+    if !visible || crate::composer_target(s).is_none() || s.reduced_motion.get()
+        || (s.load_error.is_some() && s.ledger.is_none())
+    {
+        s.plus_dip.clear();
+        return;
+    }
+    let began = match phase {
+        DipPhase::NextFrame => {
+            s.plus_dip.phase = Some(DipPhase::Started(now));
+            now
+        }
+        DipPhase::Started(began) => *began,
+    };
+    let elapsed = (now - began).max(0.0);
+    let total = crate::look::motion::PLUS_ANTICIPATION_SECONDS;
+    if elapsed >= total {
+        s.plus_dip.clear();
+        return;
+    }
+    let fraction = (elapsed / total) as f32;
+    let peak = crate::look::motion::PLUS_ANTICIPATION_PEAK;
+    let easing = crate::look::motion::PLUS_ANTICIPATION_EASE;
+    let amount = if fraction <= peak {
+        easing.eval(fraction / peak)
+    } else {
+        1.0 - easing.eval((fraction - peak) / (1.0 - peak))
+    };
+    s.plus_dip.offset.snap([0.0, PLUS_ANTICIPATION_DIP * amount]);
+    if tx.shown() {
+        // Like the CSS animation: visual frames only, never another data poll
+        // for the sake of an idle menu. Do not ask for a frame past the end.
+        tx.paint_after(Duration::from_secs_f64((1.0 / 60.0_f64).min(total - elapsed)));
+    }
+}
 /// `.lc-plusmenu { top: -104px }` (shell.css:21959): the liquid's room above the seat, where the satellites go.
 const LIQUID_ABOVE: f32 = 104.0;
 /// `.lc-plusmenu__label[data-satellite]` (shell.css:22082, 22087): each word's left and middle from the seat's corner
@@ -2556,47 +2919,56 @@ fn droplet(l: &crate::look::controls::Look) -> El {
 pub(super) fn close_composer_menus(s: &mut State) {
     s.model_menu = None;
     s.mode_menu = false;
-    s.plus_menu = false;
+    close_plus(s);
     s.reference_menu = false;
     s.compare.mode_menu = false;
     s.compare.model_menu = None;
     s.compare.effort_menu = None;
     s.effort_held = None;
-    // The menus go, and the pointer is over none of them.
-    s.compare.pointer_on_menu = false;
 }
 
-/// A press inside a menu over the box is the menu's own (useDismissOnOutsidePress.ts:39-43 leaves a press on the panel
-/// alone): the menu says while the pointer is over it, and the press-away below leaves such a press alone. Hover takes no
-/// press and no focus, so the menu's rows and the box keep theirs.
-pub(crate) fn keeps_its_presses(card: El) -> El {
-    card.on_hover_change(|s: &mut State, over, _| s.compare.pointer_on_menu = over)
-}
+/// The menus over the box, by key. A press inside one is that menu's own (useDismissOnOutsidePress.ts:39-43).
+const BOX_MENUS: [&str; 6] = ["model-picker", "compare-model-picker", "mode-menu", "comparison-mode-menu", "compare-mode-menu",
+    "compare-effort-menu"];
 
 /// A press on the workroom where nothing takes it puts the box's menus away (Composer.tsx:822-839,
 /// useDismissOnOutsidePress.ts:29-70). It lies under everything else in the column, so a press on a control is still that
 /// control's. It takes a press only while a menu is open, but it is always there: the page under it has no key, so a
 /// child that came and went before it would make the page a new one each time, and it would fade out and slide in again.
+/// A press on a menu's own padding reaches it too, since nothing there takes it, so it looks at what is drawn under the
+/// pointer and leaves a press inside one of the menus alone.
 fn menus_press_away(s: &State) -> El {
-    // The menus that keep their own presses (`keeps_its_presses`); the + and folder menus close as they did.
+    // The + and folder menus close as they did.
     let open = s.model_menu.is_some() || s.mode_menu || crate::compare_view::compare_menu_open(s);
     let layer = el().key("composer-press-away").absolute(0.0, 0.0).w_full().h_full().role("presentation");
     if !open {
         return layer;
     }
-    layer.cursor(rune::Cursor::Default).on_press(|s: &mut State| {
-        if !s.compare.pointer_on_menu {
-            close_composer_menus(s);
+    layer.cursor(rune::Cursor::Default).on_drag(|_: &mut State, drag: &mut rune::Drag, tx: &mut Tx| {
+        if drag.phase != rune::Phase::Up || drag.cancelled() {
+            return;
         }
+        let [x, y] = drag.window_point();
+        tx.element_at(x, y, |s: &mut State, picked, _| {
+            let on_menu = picked.is_some_and(|at| at.path().split('/').any(|part| BOX_MENUS.contains(&part)));
+            if !on_menu {
+                close_composer_menus(s);
+            }
+        });
     })
 }
 
+fn plus_disabled(s: &State) -> bool {
+    // Composer.tsx:2274: disabled={running || attaching}.
+    turn_running(s) || s.attaching
+}
+
 fn plus_is_open(s: &State) -> bool {
-    s.plus_menu && !turn_running(s)
+    s.plus_menu && !plus_disabled(s)
 }
 
 fn toggle_plus(s: &mut State) {
-    if turn_running(s) {
+    if plus_disabled(s) {
         return;
     }
     let open = !s.plus_menu;
@@ -2607,9 +2979,10 @@ fn toggle_plus(s: &mut State) {
 /// PlusMenu.tsx:153–155,207–215; Composer.tsx:2281–2286. A running turn disables
 /// both the trigger and its satellites, and closes the menu for the next idle turn.
 fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
-    let running = turn_running(s);
+    let disabled = plus_disabled(s);
     let open = plus_is_open(s);
     let glyph = crate::look::controls::glyph(l, &PLUS_GLYPH, DROPLET_ICON, Some(l.c("chip-text")))
+        .key("plus-mark")
         .rotate(if open { PLUS_OPEN_TURN } else { 0.0 });
     let mut plus = droplet(l)
         .key("plus")
@@ -2617,16 +2990,35 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .role("button")
         .label(if open { "Close the menu" } else { "Attach files or choose a folder" })
         .expanded(open)
-        .focusable(!running)
-        .disabled(running);
-    if running {
-        plus = plus.opacity(PLUS_DISABLED);
+        .focusable(!disabled)
+        // shell.css:21993–21996: both the main and satellite buttons have
+        // the same keyboard-only ring, 2px wide and 2px clear of the circle.
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .disabled(disabled);
+    if !s.reduced_motion.get() {
+        plus = plus.live_offset(&s.plus_dip.offset);
+    }
+    if matches!(&s.plus_dip.phase, Some(DipPhase::NextFrame)) {
+        // A close_composer_menus caller may have no Tx at hand (switching
+        // mode, for example). When the main droplet is still mounted, ask
+        // for the animation's first sample on the next paint frame.
+        plus = plus.child(el().key("plus-anticipation-start")
+            .absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
+            .on_layout_tx(|s: &mut State, _, tx| {
+                if matches!(&s.plus_dip.phase, Some(DipPhase::NextFrame)) {
+                    tx.paint_after(Duration::ZERO);
+                }
+            }));
+    }
+    if disabled {
+        // Off, it keeps its press from the box behind it (Composer.tsx:1403).
+        plus = plus.opacity(PLUS_DISABLED).hit();
         if s.plus_menu {
             // This marker only mounts for the transition from open to disabled. It
             // clears the held state even though no satellites survive that draw.
             plus = plus.child(el().key("plus-close-for-run").absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
                 .on_layout(|s: &mut State, _| {
-                    if turn_running(s) {
+                    if plus_disabled(s) {
                         s.plus_menu = false;
                     }
                 }));
@@ -2634,6 +3026,14 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
     } else {
         if !open {
             plus = plus.help("Attach files, or choose the folder teammates work in");
+        } else {
+            // PlusMenu.tsx:137–150: close on outside pointer-down, but the
+            // separately anchored satellites are part of the same seat.
+            plus = plus.on_press_outside(|s: &mut State, target, _| {
+                if !target.is_some_and(|path| path.split('/').any(|part| part == "plus-menu")) {
+                    close_plus(s);
+                }
+            });
         }
         // Chromium's native button (PlusMenu.tsx:207–215) also activates on Return.
         // Rune reserves Return on a plain button for the window default; Space still uses on_press.
@@ -2650,22 +3050,30 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
 /// folder; a file outside it is attached as the drop path attaches one) and Choose a folder (Home's folder dialog), each
 /// a droplet with its words beside it on the liquid's own surface, outside the liquid.
 fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) -> El {
-    let folder = teammate.folder.clone().or_else(|| s.home.folder_path.clone());
+    let folder = conversation_folder(s).map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| teammate.folder.clone()).or_else(|| s.home.folder_path.clone());
     let attach = {
         let folder = folder.clone();
         move |s: &mut State, tx: &mut rune::Tx| {
             if !plus_is_open(s) {
                 return;
             }
-            s.plus_menu = false;
+            close_plus(s);
+            let Some(origin) = crate::composer_wiring::attachment_origin(s) else { return };
+            s.attaching = true;
             let options = rune::FileDialogOptions {
                 title: "Attach a file".into(),
                 directory: folder.clone().map(std::path::PathBuf::from),
                 ..Default::default()
             };
-            tx.open_file(options, |s: &mut State, answer, _tx| {
-                if let Ok(Some(path)) = answer {
-                    crate::composer_wiring::attach_dropped_paths(s, &[path]);
+            tx.open_file(options, move |s: &mut State, answer, _tx| {
+                // Composer.tsx:1773 clears attaching on every answer.
+                s.attaching = false;
+                match answer {
+                    Ok(Some(path)) => crate::composer_wiring::attach_paths_at(s, &[path], false, origin),
+                    Ok(None) => {} // Cancelling the picker does not say that it failed.
+                    // Composer.tsx:1772: the rejected picker leaves the message untouched.
+                    Err(_) => s.composer_note = Some("Those files could not be attached. Your message is untouched.".into()),
                 }
             });
         }
@@ -2674,7 +3082,7 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
         if !plus_is_open(s) {
             return;
         }
-        s.plus_menu = false;
+        close_plus(s);
         crate::restored_folders_card::choose_workspace(s, tx);
     };
     let size = WORDS_SIZE;
@@ -2702,6 +3110,7 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
             // PlusMenu.tsx:186–195: each mounted droplet is its own button in Tab order.
             .role("button")
             .focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .label(label.to_owned())
             .absolute(at.0, LIQUID_ABOVE + at.1)
     };
@@ -2728,17 +3137,7 @@ pub(crate) fn conversation_run_folder(s: &State, teammate: Option<&Teammate>) ->
 /// The open conversation's run folder (as above) and, beside it, where a NEW conversation would start (the same choice
 /// with no earlier turn), for the chip's hover when the two differ.
 pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (native::RunFolder, native::RunFolder) {
-    let recorded = s
-        .ledger
-        .as_ref()
-        .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))
-        // The runner reads only the turn it continues (the last one: resolve_run_folder's turn_records), never an
-        // earlier turn's folder.
-        .and_then(|pane| match pane.snapshot.turn_metas.last() {
-            Some(turn) => turn.workspace_id.clone(),
-            // App.tsx:7551–7556 starts the folder change from the history row, not the later transcript.
-            None => opening_summary(s, pane).and_then(|summary| summary.workspace_id.clone()),
-        });
+    let recorded = recorded_workspace(s, teammate);
     let mate = teammate.or_else(|| s.ledger.as_ref().map(|pane| &pane.header));
     // Nothing to ask the runner (no data folder or no teammate): where a new turn would start. An empty path means
     // no folder is known at all; chip_folder names it as none (the chip's "No folder").
@@ -2752,19 +3151,54 @@ pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (n
     };
     let turns = s.ledger.as_ref().map_or((0, false), |pane| (pane.snapshot.turn_metas.len(), pane.snapshot.running));
     let key = (store.root().to_path_buf(), mate.folder.clone(), s.home.folder_path.clone(), recorded.clone(), turns);
-    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow_mut().get(&key).cloned()) {
         return known;
     }
     let choose = |recorded: Option<&str>| native::run_folder_choice(store, store.electron(), mate, None, recorded).unwrap_or_else(|_| open());
     let chosen = (choose(recorded.as_deref()), choose(None));
     RUN_FOLDERS.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() >= 64 {
-            m.clear();
-        }
-        m.insert(key, chosen.clone());
+        m.borrow_mut().insert(key, chosen.clone());
     });
     chosen
+}
+
+/// The folder the open conversation's last turn recorded, by its id.
+pub(crate) fn recorded_workspace(s: &State, teammate: Option<&Teammate>) -> Option<String> {
+    s.ledger
+        .as_ref()
+        .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))
+        // The runner reads only the turn it continues (the last one: resolve_run_folder's turn_records), never an
+        // earlier turn's folder.
+        .and_then(|pane| match pane.snapshot.turn_metas.last() {
+            Some(turn) => turn.workspace_id.clone(),
+            // App.tsx:7551–7556 starts the folder change from the history row, not the later transcript.
+            None => opening_summary(s, pane).and_then(|summary| summary.workspace_id.clone()),
+        })
+}
+
+/// The folder everything beside the open conversation is about: Changes, the Folder button, its pull request, Undo and
+/// the files its replies name. Electron has one folder for all of these because opening a conversation takes the window
+/// to its folder (App.tsx:7618–7623, 0.458). This window keeps its own folder for new conversations
+/// (KNOWN-DIFFERENCES, 2 Dec), so they read where the conversation ran, as the title and the folder chip do. None when
+/// that folder is gone or unknown: another folder's changes are never shown as this conversation's.
+pub(crate) fn conversation_folder(s: &State) -> Option<std::path::PathBuf> {
+    // "native" is the placeholder of a record that names no folder (native::run_folder_choice).
+    if s.data.is_some() && recorded_workspace(s, None).is_some_and(|id| id != "native") {
+        return match conversation_run_folder(s, None) {
+            native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path),
+            _ => None,
+        };
+    }
+    selected_conversation(s)
+        .and_then(|(mate, _)| mate.folder.as_deref())
+        .or(s.home.folder_path.as_deref())
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        // Neither names one: the runner's own choice, which reads the saved folder (native::folder_for).
+        .or_else(|| match conversation_run_folder(s, selected_conversation(s).map(|(mate, _)| mate)) {
+            native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path),
+            _ => None,
+        })
 }
 
 type RunFolderKey = (std::path::PathBuf, Option<String>, Option<String>, Option<String>, (usize, bool));
@@ -2778,8 +3212,8 @@ pub(crate) fn forget_run_folders() {
 thread_local! {
     /// Choices already made, so a frame reads no file: keyed by what the window holds that the choice reads (the
     /// files it reads are seen again on focus, when a send is refused, and when a turn starts or ends).
-    static RUN_FOLDERS: std::cell::RefCell<std::collections::HashMap<RunFolderKey, (native::RunFolder, native::RunFolder)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static RUN_FOLDERS: std::cell::RefCell<locust_core::recent_cache::RecentCache<RunFolderKey, (native::RunFolder, native::RunFolder)>> =
+        std::cell::RefCell::new(locust_core::recent_cache::RecentCache::new(64));
 }
 
 /// The chip's folder, and the runner's refusal when it would refuse (said on hover, the name in the warning tone).
@@ -3106,7 +3540,7 @@ mod home_composer_tests {
 
     // case: App.tsx composerRouteFor reads a fresh pick on Home independently of followRouteOf
     #[test]
-    fn the_home_model_chip_reads_its_own_pick_and_the_teammates_saved_route() {
+    fn the_home_model_chip_reads_its_own_pick_and_no_teammates_saved_route() {
         let mut s = State::default();
         scenes::team_scene(&mut s);
         scenes::seed_picture_agents(&mut s);
@@ -3126,8 +3560,8 @@ mod home_composer_tests {
                 .and_then(|el| el.label).expect("model chip")
         };
         let saved = chip(&rt);
-        assert!(saved.contains("DeepSeek") && !saved.contains("Neon"), "{saved}");
-        rt.update(|s, _| pick_composer_model(s, "scout", TurnPick {
+        assert!(!saved.contains("DeepSeek") && !saved.contains("Neon"), "Home is nobody's box: {saved}");
+        rt.update(|s, _| pick_composer_model(s, LEDGER_TARGET, TurnPick {
             model: "gpt-6.1-sol".into(), effort: None, runtime: Some("codex".into()), account: None,
         }));
         rt.frame(0.0);

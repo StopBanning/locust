@@ -287,3 +287,56 @@ fn refuses_a_second_run_in_the_same_column_while_its_first_is_going() {
     let next = send_from(wren_turn(&t, "Three", "synthetic-model"), column(key, None)).unwrap();
     finished(&next.conversation_id);
 }
+
+#[test]
+fn job221_compare_slot_follow_up_records_its_exact_send_marker_in_the_real_ledger(){
+    let t=Temp::new();
+    let _g=hooks::install(t.store(),codex_commands_hook(&t));
+    wren_with_standing_words(&t);
+    let first=send_from(wren_turn(&t,"First ask.","synthetic-model"),column("compare:fixture:a".into(),None)).unwrap();
+    finished(&first.conversation_id);
+    let mut ask=wren_turn(&t,"Follow-up words.","synthetic-model");
+    ask.conversation=Some(first.conversation_id);
+    let mut origin=column("compare:fixture:a".into(),None);
+    origin.window_send_id=Some("compare_send_fixture_followup".into());
+    let next=send_from(ask,origin).unwrap();
+    let id=next.turn.as_deref().unwrap();
+    finished(id);
+    let recorded=turn_records(id).unwrap();
+    assert_eq!(recorded.metadata["windowSendId"],"compare_send_fixture_followup");
+}
+
+// The browser's ordinary queue cannot target a column whose mission was
+// admitted but whose CompareStore::add_turn receipt has not landed yet.
+#[test]
+fn job221_comparison_slot_admission_is_never_an_ordinary_queue_destination() {
+    let t=Temp::new();
+    let store=t.store();
+    let _g=hooks::install(store.clone(),codex_commands_hook(&t));
+    // This address check uses the public roster's checked reader, unlike
+    // the comparison driver's narrower test hook. Supply a complete entry
+    // (not the earlier tests' deliberately minimal standing-words record).
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"tm_wren","name":"Wren","role":"Code & Migrations","hue":"lime",
+        "createdAt":"2026-09-05T05:00:00Z","folder":t.0.join("work").canonicalize().unwrap(),
+        "instructions":"Saved standing words.","route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}
+    }],"missionOwners":{},"settings":{}})).unwrap();
+    let hold=turns_wait(&t);
+    let started=send_from(wren_turn(&t,"Check this fixture.","synthetic-model"),
+        column(compare_slot_key(Some("tm_wren"),"cmp_1",CompareSlotId::A),None)).unwrap();
+    let id=started.turn.as_deref().unwrap();
+    let path=store.ledger_dir().unwrap().join(format!("{id}.jsonl"));
+    assert_eq!(crate::ledger::read_ledger(&path).unwrap().records[0]["metadata"]["panelSlot"],true);
+    assert!(crate::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(),
+        "the independent comparison receipt has deliberately not been written");
+    release(hold,&[&started]);
+    // Check after the writer has finished, not just while an incomplete
+    // tail might independently refuse. This record still has no comparison
+    // store entry. An ordinary recorded turn in exactly the same folder is
+    // a positive control for the address check.
+    assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),id).is_err());
+    let ordinary=send_from(wren_turn(&t,"Ordinary fixture.","synthetic-model"),Origin::default()).unwrap();
+    finished(&ordinary.conversation_id);
+    let ordinary_address=crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),ordinary.turn.as_deref().unwrap());
+    assert!(ordinary_address.is_ok(),"{ordinary_address:?}");
+}

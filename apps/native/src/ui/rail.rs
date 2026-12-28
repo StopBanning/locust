@@ -12,6 +12,10 @@
 use super::*;
 use crate::conversation_list::{SidebarMission, by_live_then_recent};
 
+fn conversations_hint() -> String {
+    crate::keyboard_shortcuts::keycaps(&crate::sidebar::window_keys("Ctrl 1"), cfg!(target_os = "macos"))[0].join(" ")
+}
+
 /// COMPACT_MAX_WIDTH: at or below this width `auto` chooses the rail.
 pub(super) const COMPACT_MAX_WIDTH: f32 = 1199.0;
 /// RAIL_ROWS_SHOWN: the card lists this many conversations.
@@ -20,8 +24,15 @@ pub(super) const RAIL_ROWS_SHOWN: usize = 6;
 pub(super) const RAIL_WIDTH: f32 = 64.0;
 /// `--lc-titlebar-height`.
 pub(super) const TITLEBAR_HEIGHT: f32 = 38.0;
-/// How long the card waits after the pointer leaves before it closes (Sidebar.tsx railLeave).
-const CLOSE_AFTER_MS: u128 = crate::look::motion::RAIL_FLYOUT_CLOSE_MS;
+/// Sidebar.tsx:424,434: wait for intent to hover, then allow the pointer to cross to the card.
+const OPEN_AFTER: f64 = 0.120;
+const CLOSE_AFTER: f64 = crate::look::motion::RAIL_FLYOUT_CLOSE_MS as f64 / 1000.0;
+
+#[derive(Clone, Copy)]
+pub(super) enum HoverDelay {
+    Open(f64),
+    Close(f64),
+}
 
 /// resolveLayout: a chosen preference wins at every width; `auto` asks the width.
 pub(super) fn compact_for(preference: &str, width: f32) -> bool {
@@ -85,19 +96,22 @@ fn owned_by(s: &State, teammate: &Teammate) -> Vec<SidebarMission> {
 /// Settings › Appearance › Sidebar: Electron's `layout` setting, kept in the Rust app's own copy of the workspace
 /// settings (seeded once from Electron's, then separate: changing it in one app does not change the other).
 pub(super) fn choose_layout(s: &mut State, preference: &str) {
-    s.layout_pref = preference.to_owned();
-    s.settings_panel.settings.layout = preference.to_owned();
-    if let Some(store) = s.data.clone() {
-        match workspace_settings::load(&store) {
-            Ok(mut settings) => {
-                settings.layout = preference.to_owned();
-                if let Err(e) = workspace_settings::save(&store, &settings) {
-                    s.settings_panel.error = e;
-                }
+    // App.tsx:1892–1898: a rejected changeWorkspaceSettings leaves the previous choice.
+    // The local write answers synchronously, so commit only its accepted, normalized layout.
+    let accepted = if let Some(store) = s.data.clone() {
+        match workspace_settings::write_settings(&store, &serde_json::json!({"layout": preference})) {
+            Ok(settings) => settings.layout,
+            Err(e) => {
+                s.settings_panel.error = e;
+                return;
             }
-            Err(e) => s.settings_panel.error = e,
         }
-    }
+    } else {
+        preference.to_owned()
+    };
+    crate::settings_panel::local_focus_choice(s,"layout");
+    s.layout_pref = accepted.clone();
+    s.settings_panel.settings.layout = accepted;
 }
 
 /// The Sidebar line's words (Screens.tsx), saying which layout `auto` picked for this window.
@@ -109,22 +123,89 @@ pub(super) fn layout_lede(preference: &str, compact_now: bool) -> String {
     }
 }
 
-fn close(s: &mut State) {
+pub(super) fn close(s: &mut State) {
     s.rail_open = None;
     s.rail_pinned = false;
-    s.rail_left_at = None;
+    s.rail_delay = None;
+    s.rail_over_card = false;
 }
 
-/// Closes a card the pointer left, once it has been gone long enough to not be on its way into the card.
-pub(super) fn poll(s: &mut State) -> bool {
-    if s.rail_pinned || s.rail_open.is_none() || s.rail_over_face.is_some() || s.rail_over_card
-        || s.row_menu.is_some() || s.rename_id.is_some()
-    {
+fn ask_delay(s: &mut State, opening: bool, tx: &mut Tx) {
+    let delay = if opening { OPEN_AFTER } else { CLOSE_AFTER };
+    // Rune polls before routing the frame's queued pointer events. The
+    // exact clock sampled by that poll (not the rounded motion clock)
+    // is the current event frame, even after a long idle. Ask one wake
+    // from that frame; no extra frame to start a second clock.
+    let due = s.rail_clock + delay;
+    s.rail_delay = Some(if opening { HoverDelay::Open(due) } else { HoverDelay::Close(due) });
+    tx.wake_after(std::time::Duration::from_secs_f64(delay));
+}
+
+/// Sidebar.tsx:407–435: both rail and wide-strip faces use the same two deadlines.
+pub(super) fn hover_face(s: &mut State, id: &str, over: bool, tx: &mut Tx) {
+    if over {
+        s.rail_over_face = Some(id.to_owned());
+        if !s.rail_pinned {
+            ask_delay(s, true, tx);
+        }
+    } else if s.rail_over_face.as_deref() == Some(id) {
+        s.rail_over_face = None;
+        s.rail_delay = None;
+        if !s.rail_pinned && s.rail_open.is_some() && !s.rail_over_card {
+            ask_delay(s, false, tx);
+        }
+    }
+}
+
+fn hover_card(s: &mut State, over: bool, tx: &mut Tx) {
+    s.rail_over_card = over;
+    if over {
+        if matches!(s.rail_delay, Some(HoverDelay::Close(_))) {
+            s.rail_delay = None;
+        }
+    } else if !s.rail_pinned && s.rail_open.is_some() && s.rail_over_face.is_none() {
+        ask_delay(s, false, tx);
+    }
+}
+
+/// Read the clock only while a deadline exists. A superseded deadline may
+/// wake once, but cannot open or close a card and never schedules another wake.
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.rail_clock = now;
+    if s.rail_pinned {
+        s.rail_delay = None;
         return false;
     }
-    if s.rail_left_at.is_some_and(|t| t.elapsed().as_millis() >= CLOSE_AFTER_MS) {
+    if !tx.shown() {
+        let changed = s.rail_open.is_some();
         close(s);
-        return true;
+        s.rail_over_face = None;
+        return changed;
+    }
+    match s.rail_delay {
+        Some(HoverDelay::Open(due)) if now >= due - 1e-6 => {
+            s.rail_delay = None;
+            if s.row_menu.is_none() && s.rename_id.is_none()
+                && let Some(id) = &s.rail_over_face
+                && s.teammates.iter().any(|mate| &mate.id == id)
+            {
+                let changed = s.rail_open.as_ref() != Some(id);
+                s.rail_open = Some(id.clone());
+                return changed;
+            }
+        }
+        Some(HoverDelay::Close(due)) if now >= due - 1e-6 => {
+            // Keep the existing hold while a menu or rename field is open;
+            // its next user event resumes the close, not a repeating timer.
+            if s.row_menu.is_none() && s.rename_id.is_none() {
+                s.rail_delay = None;
+                if s.rail_open.is_some() && s.rail_over_face.is_none() && !s.rail_over_card {
+                    close(s);
+                    return true;
+                }
+            }
+        }
+        _ => {}
     }
     false
 }
@@ -137,7 +218,7 @@ fn place(l: &crate::look::controls::Look, icon: &'static rune::Icon, words: &str
         .radius(crate::look::shape::RAIL_PLACE_CORNER)
         .hover(l.c("hover-surface"))
         .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-        .role("button")
+        .role("button").focusable(true)
         .key(format!("rail-place-{}", words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")))
         .label(words.to_owned())
         .help(words.to_owned())
@@ -180,7 +261,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                         .color(l.c("text-primary").alpha(0.95))
                         .a11y_hidden(),
                 )
-                .role("button")
+                .role("button").focusable(true)
                 .label("Home")
                 .help("Home")
                 .on_press(|s: &mut State| {
@@ -242,7 +323,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                     .h(48.0)
                     .center()
                     .radius(crate::look::shape::RAIL_CORNER)
-                    .fill(if open { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
+                    .fill(if open { crate::window_glass::sidebar_open_row(s, p, &l) } else { crate::window_glass::sidebar_row_ground(s, p) })
                     .hover(l.c("hover-surface"))
                     .child(crate::sidebar::roster_face(s, "rail", teammate, views.get(&teammate.id), glances.get(&teammate.id).copied(), 32.0, &l)),
             );
@@ -268,26 +349,20 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         // The rail hides the row's words, the state among them, so it is said here (Sidebar.tsx 1466-1468): the label
         // is the hover's, the description the state in words.
         let state_words = views.get(&teammate.id).map(locust_core::face_status::state_in_words).unwrap_or_else(|| "idle".into());
+        let menu_id = teammate.id.clone();
         faces = faces.child(
-            slot.role("button")
+            slot.role("button").focusable(true).expanded(open)
+                .on_secondary_press(move |s: &mut State, at, _| {
+                    context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
+                })
                 .help(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .label(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .description(state_words)
-                .on_hover_change(move |s: &mut State, over, _| {
-                    // Which face the pointer is on: leaving one after entering the next, in either order, keeps a card.
-                    if over {
-                        s.rail_over_face = Some(hover_id.clone());
-                        if !s.rail_pinned {
-                            s.rail_open = Some(hover_id.clone());
-                        }
-                    } else if s.rail_over_face.as_deref() == Some(hover_id.as_str()) {
-                        s.rail_over_face = None;
-                        s.rail_left_at = Some(std::time::Instant::now());
-                    }
-                })
+                .on_hover_change(move |s: &mut State, over, tx| hover_face(s, &hover_id, over, tx))
                 .on_press_tx(move |s: &mut State, tx| {
                     let pinned_here = s.rail_pinned && s.rail_open.as_deref() == Some(id.as_str());
                     select_teammate(s, &id, tx);
+                    s.rail_delay = None;
                     if pinned_here {
                         close(s);
                     } else {
@@ -430,7 +505,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .pt(12.0)
         .px(12.0)
         .pb(10.0)
-        .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 30.0, s.settings_panel.settings.terminal_faces, &l))
+        .child(crate::look::faces::worn_face(s, "rail-flyout", &teammate.id, &teammate.name, s.looks.get(&teammate.id), 30.0, &l))
         .child(
             col()
                 .grow(1.0)
@@ -449,9 +524,12 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         .radius(crate::look::shape::RAIL_FLYOUT_RAIL_FLYOUT)
-        .shadow(if p.dark { 24.0 } else { 18.0 }, if p.dark { 60.0 } else { 48.0 }, Color::BLACK.alpha(if p.dark { 0.6 } else { 0.16 }))
         .child(head)
         .child(rule());
+    // shell.css:18539, tokens.css:589,912 include Light's outer hairline.
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
     if owned.is_empty() {
         card = card.child(text(empty_line(&teammate.name)).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_EMPTY_PX, 400.0)).color(l.c("text-muted")).w_full().px(12.0).py(10.0).wrap());
     } else {
@@ -507,7 +585,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
             }
             line = line.child(
-                text(mission.title.clone()).key(format!("rail-title-{}", mission.mission_id))
+                text(sidebar::conversation_row_title(&mission.title).as_ref()).key(format!("rail-title-{}", mission.mission_id))
                     .font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_PX, 400.0))
                     .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
                     .grow(1.0)
@@ -562,7 +640,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             .gap(1.0)
             .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name))
                 .key("rail-all-theirs")
-                .child(text("Ctrl 1").font(l.ty.mono).color(l.c("text-muted")))
+                .child(text(conversations_hint()).font(l.ty.mono).color(l.c("text-muted")))
                 .focusable(true).on_press({
                     let name = teammate.name.clone();
                     move |s: &mut State| {
@@ -586,13 +664,20 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 })
             })),
     );
-    let card = card.on_hover_change(|s: &mut State, over, _| {
-        s.rail_over_card = over;
-        if !over {
-            s.rail_left_at = Some(std::time::Instant::now());
-        }
-    });
-    let card = if s.rail_pinned { card.modal(true, close) } else { card };
+    let card = card.on_hover_change(hover_card);
+    // RailFlyout.tsx:95–107: the pinned card is not modal. An outside
+    // press closes it without swallowing the control being pressed, and
+    // another rail slot changes the pin itself.
+    let card = if s.rail_pinned {
+        card.on_press_outside(|s: &mut State, target, _| {
+            let rail_seat = target.is_some_and(|path| s.teammates.iter().any(|mate| {
+                let rail = format!("rail-{}", mate.id);
+                let face = format!("teammate-{}", mate.id);
+                path.split('/').any(|part| part == rail || part == face)
+            }));
+            if !rail_seat { close(s); }
+        })
+    } else { card };
     // Beside the rail, or beside the wide sidebar's faces row.
     let left = if s.layout_compact.get() { crate::window_glass::rail_width(s) } else { crate::window_glass::sidebar_width(s) };
     Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(crate::window_glass::frosted_surface(s, p.dark, card)))
@@ -602,9 +687,19 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
 /// ended turns' open decisions, urgent Scout cards, waiting routines, and proposed memory suggestions.
 pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYouItem> {
     use locust_core::needs_you::{ApprovalInput, ConversationInput, RoutineInput, ScoutCardInput, needs_you};
-    let approvals: Vec<ApprovalInput<'_>> = s
-        .pending_approvals
+    // App.tsx:8536–8543 feeds the title bar every approval, not only
+    // the card in the selected thread. Use the held presentation answer
+    // from the data pass (including during an unknown generation); never
+    // read the engine again merely to draw or open this menu.
+    let waiting = if s.engine == Some(Kind::Native) {
+        s.engine_presentation.as_ref().map(|held| held.waiting.as_slice())
+            .unwrap_or(&s.pending_approvals)
+    } else {
+        &s.pending_approvals
+    };
+    let approvals: Vec<ApprovalInput<'_>> = waiting
         .iter()
+        .filter(|req| !s.approval_delivered.contains(&req.approval_id))
         .map(|req| ApprovalInput {
             approval_id: &req.approval_id,
             run_id: &req.mission_id,
@@ -751,8 +846,7 @@ pub(super) fn run_needs_you_action(s: &mut State, action: &str, tx: &mut Tx) -> 
         return true;
     }
     if let Some(card_id) = action.strip_prefix("needs-you:home:") {
-        s.scout.focus_card_id = Some(card_id.to_owned());
-        go_home(s);
+        crate::scout_cards::reveal_card(s, card_id, tx);
         return true;
     }
     if let Some(routine_id) = action.strip_prefix("needs-you:routines:") {
@@ -849,12 +943,16 @@ fn build_title_bar(
                 .child(el().key("titlebar-needs-you-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("amber-text")))
                 .child(text(chip.clone()).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("amber-text"))
                     .key("titlebar-needs-you-words"))
-                .role("button")
+                .role("button").focusable(true)
                 .label(chip)
                 .on_press(|s: &mut State| open_needs_you_menu(s)),
         );
     }
-    if running > 0 {
+    if crate::startup_running_unknown(s) {
+        right = right.child(text("Running not known yet")
+            .key("titlebar-running-unknown").role("status")
+            .font(crate::look::type_::TITLE_RUN_STATE).color(l.c("text-muted")));
+    } else if running > 0 {
         // TitleBar.tsx:44–48 mounts the dot only with a run. shell.css:478–492,7632–7635
         // pulse its primary ink from that mount with CSS's default ease, opacity only.
         let pulse = rune::LoopSpec::shifted_cycle(running_dot(), &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE);
@@ -873,6 +971,16 @@ fn build_title_bar(
                     .key("titlebar-running-words")),
         );
     }
+    let mut left=el().w(0.0).grow(1.0);
+    let title=text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate();
+    let mut controls=row().w(0.0).grow(1.0).justify_end();
+    if let Some(seat)=crate::window_glass::zoomed_leading_seat(s) {
+        // The twelve-point padding is already outside the seat. At extreme
+        // zoom the title and right controls must give way, not paint or hit
+        // under the OS buttons. Controls remain in a real scroll lane.
+        left=left.min_w((seat-12.0).max(0.0));
+        controls=controls.min_w(0.0).scroll_x();
+    }
     row()
         .key("titlebar")
         .w_full()
@@ -882,9 +990,9 @@ fn build_title_bar(
         .fill(crate::window_glass::title_bar_ground(s, p, &l))
         .border_sides([0.0, 0.0, 1.0, 0.0], crate::window_glass::edge(s, l.c("border-hairline")))
         .window_drag()
-        .child(el().w(0.0).grow(1.0))
-        .child(text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
-        .child(row().w(0.0).grow(1.0).justify_end().child(right.no_window_drag()))
+        .child(left)
+        .child(title)
+        .child(controls.child(right.no_window_drag()))
 }
 
 #[cfg(test)]
@@ -948,6 +1056,70 @@ mod tests {
             let read = locust_core::workspace_settings::parse_settings(&serde_json::json!({"layout": bad}));
             assert_eq!(read.layout, "auto", "{bad}");
         }
+    }
+
+    // App.tsx:1892–1898: chooseLayout restores the previous choice when the settings write refuses.
+    // Press the actual Appearance radios against a private malformed file and a refusal to acquire its write lock.
+    #[test]
+    fn job208_layout_write_refusal_keeps_the_drawn_previous_sidebar_choice() {
+        use rune::{Env, Runtime};
+        let dir = crate::tests::TempDir::new();
+        let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+        workspace_settings::write_settings(&store, &serde_json::json!({"layout":"wide"})).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.layout_pref = "wide".into();
+        s.settings_panel.settings.layout = "wide".into();
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
+        fn draw(s: &State, _: &mut Cx<State>) -> El {
+            crate::settings_panel::view(s, &Palette::new(true))
+        }
+        let mut rt = Runtime::new(s, draw, (1200.0, 4000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} on screen"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.pointer_move(0.0, 0.0);
+            for _ in 0..30 { rt.frame(0.016); }
+        };
+        let assert_drawn_choice = |rt: &Runtime<State>, picked: &str, lede: &str| {
+            let elements = rt.elements();
+            let raised = crate::look::tokens(true).color("segment-thumb");
+            for choice in ["auto", "wide", "compact"] {
+                let key = format!("settings-sidebar-{choice}");
+                let radio = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).unwrap();
+                assert_eq!(radio.role, "radio");
+                assert!(radio.visible[2] > 0.0 && radio.visible[3] > 0.0, "the radio is drawn");
+                assert_eq!(radio.fill == raised, choice == picked, "selected radio: {choice}");
+            }
+            assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(lede)), "missing drawn choice: {lede}");
+        };
+
+        // A working press proves this mounted control actually saves and changes what is drawn.
+        press(&mut rt, "settings-sidebar-compact");
+        assert_drawn_choice(&rt, "compact", "Rail. Faces only, whatever the window.");
+        assert_eq!(workspace_settings::load(&store).unwrap().layout, "compact");
+
+        let file = store.root().join("teammates.json");
+        let valid = std::fs::read(&file).unwrap();
+        std::fs::write(&file, b"not JSON").unwrap();
+        press(&mut rt, "settings-sidebar-wide");
+        assert_drawn_choice(&rt, "compact", "Rail. Faces only, whatever the window.");
+        assert_eq!((rt.state.layout_pref.as_str(), rt.state.settings_panel.settings.layout.as_str()), ("compact", "compact"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"not JSON");
+
+        // The record is readable again, but the writer cannot open its lock. No permission-dependent fixture or wait.
+        std::fs::write(&file, &valid).unwrap();
+        let lock = store.root().join("teammates.json.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(workspace_settings::load(&store).unwrap().layout, "compact");
+        press(&mut rt, "settings-sidebar-wide");
+        assert_drawn_choice(&rt, "compact", "Rail. Faces only, whatever the window.");
+        assert_eq!((rt.state.layout_pref.as_str(), rt.state.settings_panel.settings.layout.as_str()), ("compact", "compact"));
+        assert_eq!(std::fs::read(&file).unwrap(), valid);
     }
 
     #[test]

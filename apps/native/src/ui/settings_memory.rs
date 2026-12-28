@@ -43,14 +43,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .on_press(move |s: &mut State| {
                 if !is_showing(s) { return; }
                 // App.tsx:4726–4734 writes only memoryMode and keeps the prior choice on a refusal.
-                let Some(store) = s.data.as_ref().filter(|store| Some(store.root()) == profile.as_deref()) else { return };
-                match workspace_settings::write_settings(store, &serde_json::json!({ "memoryMode": value })) {
-                    Ok(saved) => {
-                        s.settings_panel.settings.memory_mode = saved.memory_mode;
-                        s.settings_panel.error.clear();
-                    }
-                    Err(error) => s.settings_panel.error = error,
-                }
+                if !s.data.as_ref().is_some_and(|store|Some(store.root())==profile.as_deref()){return;}
+                super::write_patch(s,serde_json::json!({"memoryMode":value}));
             })
     };
     let note = |key, words: String| text(words).key(key).font(type_::BODY.lh(type_::BODY.size * 1.42))
@@ -58,8 +52,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let modes = components::segmented(&l, "settings-memory-modes", MEMORY_WHEN, [
         choice("auto", MEMORY_KEEP), choice("ask", MEMORY_ASK), choice("off", MEMORY_OFF),
     ]);
+    // shell.css:12584–12594, 25795–25803, tokens.css:578: `.lc-settingrow` keeps its 16px (`--lc-space-6`) gap and
+    // 44px minimum height (not `.lc-settingline`'s 24px gap / 24px minimum).
+    let row_gap = l.t.px("space-6");
     let policy = components::setting_row("settings-memory-policy", note("settings-memory-label", MEMORY_WHEN.to_owned()), modes)
-        .py(11.0);
+        .min_h(44.0).gap(row_gap).py(11.0);
     let browse = ghost_button(&l, "Open memory").key("open-memory-from-settings")
         .help(crate::keyboard_shortcuts::keys_on("Ctrl 5", if cfg!(target_os = "macos") { "darwin" } else { "" }, false))
         .on_press(|s: &mut State| {
@@ -69,16 +66,16 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         "settings-memory-history",
         note("settings-memory-receipt", receipt(&s.people_panel.memories)),
         browse,
-    ).py(11.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
+    ).min_h(44.0).gap(row_gap).py(11.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
     let open = s.settings_panel.folds.is_open("memory");
     // Screens.tsx:1395–1400, 3021–3030; shell.css:12435–12469, 13125–13131,
     // 25738–25739 and 25757–25764. The inline summary occupies an anonymous line
     // whose leading comes from its 13px description parent, not its own 12px type.
     let summary = row().key("how-it-works-memory").role("button").label("How it works").expanded(open)
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).gap(6.0).center_y().hover_group()
-        .child(text("›").font(type_::LABEL).w(10.0).color(l.c("text-muted")).group_color(l.c("text-secondary"))
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
-        .child(text("How it works").font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        .child(components::more_marker(&l, "memory", open))
+        // The later pane rule at shell.css:25775–25778 also wins while hovered.
+        .child(text("How it works").key("settings-memory-more-label").font(type_::LABEL).color(l.c("text-muted")))
         .on_press(|s: &mut State| {
             if is_showing(s) { s.settings_panel.folds.toggle("memory"); }
         });

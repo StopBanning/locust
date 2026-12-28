@@ -1,6 +1,7 @@
 //! Locust's engine: everything the app does that is not drawing. It must never depend on the UI toolkit;
 //! `cargo tree -p locust-core` shows no Rune.
 
+pub mod about_you;
 pub mod agents;
 pub mod buddy;
 pub mod discovery_service;
@@ -129,6 +130,7 @@ pub mod command_guard;
 pub mod command_plain;
 pub mod command_reach;
 pub mod commit_draft;
+pub mod conversation_names;
 pub mod panel_runs;
 pub mod compare;
 pub mod compare_chart;
@@ -146,6 +148,15 @@ mod free_start_tests;
 pub mod context_usage;
 pub mod claude_context;
 pub mod desk;
+pub mod desk_actions;
+pub mod desk_recovery;
+pub mod desk_project;
+pub mod desk_team;
+pub mod desk_team_extra;
+pub mod desk_local_extras;
+pub mod desk_compare;
+pub mod desk_cloud;
+pub mod desk_maker_cloud;
 #[cfg(test)]
 mod desk_access_tests;
 #[cfg(test)]
@@ -153,6 +164,9 @@ mod desk_decided_tests;
 #[cfg(test)]
 mod desk_settings_tests;
 pub mod desk_host;
+pub mod desk_history;
+pub mod desk_live;
+pub mod desk_reads;
 mod voice_desk;
 #[cfg(test)]
 mod desk_host_tests;
@@ -174,6 +188,7 @@ pub mod door_routines;
 pub mod edit_check;
 pub mod engine;
 pub mod engine_api;
+mod quit_receipt;
 pub mod engine_process;
 pub mod folder_commit;
 pub mod diff_notes;
@@ -200,19 +215,24 @@ pub mod ledger;
 pub mod ledger_fit;
 pub mod ledger_write;
 pub mod history_check;
-#[cfg(test)]
+// Soak tests spawn Unix-socket engine servers and signal them with libc.
+#[cfg(all(test, unix))]
 mod soak_tests;
 pub mod long_answer_batch;
 pub mod limits;
 pub mod linux_install;
 pub mod login_item;
 pub mod mac_self_update;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod update_exchange;
 #[cfg(all(test, target_os = "macos"))]
 mod bundle_mac_tests;
 pub mod mission_export;
 pub mod models;
 pub mod model_lists;
 pub mod named_files;
+pub mod file_authority;
+pub mod desk_files;
 pub mod named_folder;
 pub mod npm_check;
 pub mod native;
@@ -231,6 +251,7 @@ pub mod people;
 #[cfg(test)]
 mod teammate_store_tests;
 pub mod phone_alerts;
+pub mod phone_alert_owner;
 pub mod phone_anywhere;
 #[cfg(test)]
 mod phone_anywhere_tests;
@@ -318,6 +339,9 @@ pub mod skills;
 pub mod spend;
 pub mod stop_press;
 pub mod store;
+mod shared_write;
+#[cfg(test)]
+mod shared_write_tests;
 pub mod team_card;
 pub mod teammate_setup;
 pub mod teammate_skills;
@@ -463,6 +487,7 @@ mod reply_session_tests;
 #[cfg(test)]
 mod turn_words_tests;
 
+pub mod recent_cache;
 pub mod recent_edits;
 pub mod recent_routes;
 pub mod start_timing;
@@ -603,6 +628,8 @@ mod recorded_routes_tests;
 #[cfg(test)]
 mod recorded_words_tests;
 #[cfg(test)]
+mod recorded_steps_tests;
+#[cfg(test)]
 mod recorded_cost_tests;
 #[cfg(test)]
 mod recorded_failure_tests;
@@ -621,6 +648,7 @@ pub mod voice_audio;
 pub mod voice_capture;
 pub mod voice_assets;
 pub mod voice_preview;
+pub mod voice_greeting;
 pub mod talk_shortcut;
 #[cfg(test)]
 mod window_bounds_tests;

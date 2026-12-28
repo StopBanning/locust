@@ -172,14 +172,18 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     assert!(near(chip.rect[3], px(&l, &decl_in(body, "height"))));
     assert!(same(chip.fill, l.c(token(&decl_in(body, "background")))), "chip-bg: {:?}", chip.fill);
     assert!(chip.radius >= chip.rect[3] / 2.0 - 0.5, "a pill: radius 50");
-    // The plus is typed into the words here (empty_home_team_tests pins "+  New teammate"); Electron draws a 13px icon.
-    let words = text_in(&rt, "home-new-teammate", "+  New teammate");
+    // HomeTeam.tsx:97–98: a separate icon precedes the words.
+    let plus = info(&rt, "home-new-teammate-plus");
+    let words = text_in(&rt, "home-new-teammate", "New teammate");
+    assert_eq!(chip.label.as_deref(), Some("New teammate"));
+    assert!(near(plus.rect[2], 13.0) && near(plus.rect[3], 13.0));
     assert!(same(words.text_color.unwrap(), l.c(token(&decl_in(body, "color")))));
     let size = px(&l, &decl_in(body, "font-size"));
-    assert!(wide(words.rect[2], advance("+  New teammate", size, 400.0)), "{:?} against {}", words.rect, advance("+  New teammate", size, 400.0));
+    assert!(wide(words.rect[2], advance("New teammate", size, 400.0)), "{:?} against {}", words.rect, advance("New teammate", size, 400.0));
     let lead = rule(".lc-chipbutton");
     let pad: Vec<f32> = decl_in(lead, "padding").split_whitespace().map(|v| px(&l, v)).collect();
-    assert!(near(words.rect[0] - chip.rect[0], pad[3]), "11px before the plus: {}", words.rect[0] - chip.rect[0]);
+    assert!(near(plus.rect[0] - chip.rect[0], pad[3]), "11px before the plus: {}", plus.rect[0] - chip.rect[0]);
+    assert!(near(words.rect[0] - plus.rect[0] - plus.rect[2], 6.0));
     assert!(near(chip.rect[0] + chip.rect[2] - (words.rect[0] + words.rect[2]), pad[1]), "14px after the words");
     // `box-shadow: inset 0 0 0 1px var(--lc-chip-ring), inset 0 1px 0 var(--lc-chip-highlight)`.
     let pose = rt.presented_pose("home-new-teammate").expect("the chip's pose");
@@ -195,7 +199,10 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.05);
-    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Home), "Home gives way to the team page");
+    // App.tsx:10107–10110: the button opens New teammate over Home
+    // without replacing the workroom. The whole-window witness mounts it.
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    assert!(crate::people_panel::teammate_dialog(&rt.state, &Palette::new(true)).is_some(), "the real form is offered over Home");
 }
 
 // case: stacks its team cards one to a row below 600px of section
@@ -506,4 +513,150 @@ fn leaving_a_card_after_the_next_one_lit_keeps_the_next_one_lit() {
     rt.pointer_move(2.0, 2.0);
     rt.frame(0.016);
     assert_eq!(rt.state.home.hovered_card.as_deref(), Some("tm_b"), "the first card's leave put out the second");
+}
+
+// Electron shell.css:7394–7402,7588–7593 separates hover paint from the focus ring and chevron.
+#[test]
+fn a_focused_home_teammate_card_keeps_the_ring_and_chevron_without_the_hover_wash() {
+    let mut rt = window(four(), 1215.0);
+    rt.set_tab_visits_controls(true);
+    let key = "home-card-tm_a";
+    let rest = rt.painted_fill(key);
+    for _ in 0..80 {
+        if info(&rt, key).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    for _ in 0..12 { rt.frame(0.05); }
+    let card = info(&rt, key);
+    assert!(card.focus_visible, "keyboard focus reaches the card");
+    assert_eq!(rt.painted_fill(key), rest);
+    assert!(same(card.border, Look::new(true).c("border-card")));
+    assert!(info(&rt, "home-card-go-tm_a").opacity > 0.99, "focus still reveals the chevron");
+}
+
+// App.tsx:8966–8982,10091–10103 and HomeTeam.tsx:105,139–141 (3f8b2e0b2):
+// the held live step's action, not the Conversations row's register/label/detail.
+// The existing approval has priority and a red card keeps its role.
+fn home_live_pane(mate: &Teammate, id: &str, action_file: &str) -> LedgerPane {
+    let events = [serde_json::json!({"type":"tool.started","payload":{
+        "itemId":"read","name":"Read","toolKind":"tool_use","command":format!("src/{action_file}")
+    }})];
+    let live = locust_core::thread_view::live_line(&events, true, "2026-11-26T12:00:00Z", false).unwrap();
+    assert_eq!(live.action.as_deref(), Some(format!("Reading {action_file}").as_str()));
+    LedgerPane {
+        header: mate.clone(),
+        conversation: Conversation { conversation_id: Some(id.into()), turns: Vec::new() },
+        items: Vec::new(), dir: std::path::PathBuf::new(), worker: None,
+        snapshot: ledger::Snapshot { tip:id.into(),running:true,live:Some(live),..Default::default() },
+        cold_tip: None, due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    }
+}
+
+fn home_with_two_held_actions() -> State {
+    let mut s = State::default();
+    // The same display name is deliberate; ownership comes from the recorded id.
+    mates(&mut s, &[("tm_a","Mate","Docs",true),("tm_b","Mate","QA",true)]);
+    s.mission_owners = HashMap::from([("m_tm_a".into(),"tm_a".into()),("m_tm_b".into(),"tm_b".into())]);
+    s.seen_live = vec!["m_tm_a".into(),"m_tm_b".into()];
+    s.parked_ledgers.push(home_live_pane(&s.teammates[0],"m_tm_a","cart.py"));
+    s.ledger = Some(home_live_pane(&s.teammates[1],"m_tm_b","tests.py"));
+    s
+}
+
+/// A teammate card is one accessible button, so the nested role text need
+/// not appear as its own accessibility node. The element's help is its
+/// title (Rune el.rs:1325–1334); actually hover that node as well.
+fn assert_home_doing_title(rt: &mut Runtime<State>, key: &str, expected: &str) {
+    let line = info(rt, key);
+    assert_eq!(line.help.as_deref(), Some(expected), "whole title on {key}");
+    let [x,y,w,h] = line.rect;
+    rt.pointer_move(x+w/2.0, y+h/2.0);
+    // Advance the view's clock, not wall time. The system tooltip delay
+    // differs by platform and a previous card's tooltip may still be fading.
+    for _ in 0..80 {
+        rt.frame(0.05);
+        if rt.help_tooltip().is_some_and(|(words, _)| words == expected) {
+            return;
+        }
+    }
+    panic!("hovering {key} did not show {expected:?}: {:?}", rt.help_tooltip());
+}
+
+#[test]
+fn a_home_card_says_its_own_held_live_action_instead_of_the_role() {
+    let l = Look::new(true);
+    let s = home_with_two_held_actions();
+    let mut rt = window(s,1215.0);
+    for (id, action) in [("tm_a","Reading cart.py"),("tm_b","Reading tests.py")] {
+        let key = format!("home-card-role-{id}");
+        let line = info(&rt,&key);
+        assert_eq!(line.text.as_deref(), Some(action));
+        assert!(same(line.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role.is-doing","color")))));
+        assert_home_doing_title(&mut rt,&key,action);
+    }
+}
+
+#[test]
+fn a_home_approval_line_wins_over_the_held_live_action() {
+    let mut s = home_with_two_held_actions();
+    s.home.waiting_for.insert("m_tm_a".into(),"Run checks".into());
+    s.home.asks.insert("m_tm_a".into(),BoardAsk {
+        approval_id:"approval_1".into(),kind:"command".into(),command:Some("pnpm test".into()),where_:None,
+        shown:std::time::Instant::now(),
+    });
+    let mut rt = window(s,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Wants to run pnpm test"));
+    assert_home_doing_title(&mut rt,"home-card-role-tm_a","Wants to run pnpm test");
+    assert_eq!(info(&rt,"home-card-role-tm_b").text.as_deref(),Some("Reading tests.py"));
+}
+
+#[test]
+fn a_home_card_keeps_the_role_when_its_held_action_is_stale_absent_or_blocked() {
+    let l = Look::new(true);
+    for case in ["stale", "ended", "no_action", "blocked"] {
+        let mut s = home_with_two_held_actions();
+        match case {
+            // A stale held transcript remains running in memory, but its mission
+            // is no longer in the engine's cached active list.
+            "stale" => s.seen_live.retain(|id| id != "m_tm_a"),
+            "ended" => s.parked_ledgers[0].snapshot.running = false,
+            "no_action" => s.parked_ledgers[0].snapshot.live.as_mut().unwrap().action = None,
+            "blocked" => s.settings_panel.agents = Some(vec![locust_core::agents::Found {
+                id: "codex".into(), display_name: "Codex".into(), installed: true, version: None,
+                auth: locust_core::agents::Auth::Unauthenticated, ready: false,
+                status: locust_core::agents::Probe::AuthRequired,
+                unsupported_note: None, through_cli: false, checking: false,
+            }]),
+            _ => unreachable!(),
+        }
+        let rt = window(s,1215.0);
+        let role = info(&rt,"home-card-role-tm_a");
+        assert_eq!(role.text.as_deref(),Some("Docs"),"{case}");
+        assert!(same(role.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role","color")))),"{case}");
+    }
+}
+
+#[test]
+fn home_live_actions_also_reuse_the_held_compare_and_room_readings() {
+    let mut s = home_with_two_held_actions();
+    // The running IDs and their owners are already known. Move the two
+    // existing projections to the other places Missions reads from.
+    let pane = s.parked_ledgers.pop().unwrap();
+    s.compare.snapshots.insert("m_tm_a".into(),pane.snapshot);
+    let live = s.ledger.take().unwrap().snapshot.live.unwrap();
+    s.rooms.transcripts.insert("m_tm_b".into(),crate::room_screen::RoomTranscriptView {
+        phase:"running".into(),
+        live:Some(locust_core::room_exchange::LiveTurn {
+            thinking:live.waiting || live.register=="thinking",
+            register:live.register,label:Some(live.label),action:live.action,
+            detail:live.detail,started_at:live.started_at,
+        }),
+        ..Default::default()
+    });
+    // A list's old busy flag is not the live step; the held active action is.
+    for mate in &mut s.teammates { mate.busy=false; }
+    let rt=window(s,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Reading cart.py"));
+    assert_eq!(info(&rt,"home-card-role-tm_b").text.as_deref(),Some("Reading tests.py"));
 }

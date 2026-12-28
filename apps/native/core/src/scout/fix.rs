@@ -184,6 +184,7 @@ pub trait ScoutFixDeps: Send + Sync {
     fn start(&self, input: FixStartRequest<'_>) -> Result<FixStarted, String>;
     fn stop(&self, run_id: &str);
     fn end_of(&self, mission_id: &str) -> FixTurnEnd;
+    fn has_ended(&self, _mission_id: &str) -> bool { false }
     fn git(&self, args: &[&str], cwd: &Path) -> Result<String, String> {
         default_fix_git(args, cwd)
     }
@@ -257,6 +258,7 @@ pub struct ScoutFixes {
     deps: Arc<dyn ScoutFixDeps>,
     scheduler: Arc<dyn ScoutScheduler>,
     state: Mutex<FixEngineState>,
+    copy_actions: Mutex<()>,
 }
 
 impl ScoutFixes {
@@ -272,6 +274,7 @@ impl ScoutFixes {
             deps,
             scheduler,
             state: Mutex::new(FixEngineState::new()),
+            copy_actions: Mutex::new(()),
         })
     }
 
@@ -294,6 +297,10 @@ impl ScoutFixes {
             if let Some(run) = st.running.as_mut() {
                 run.wakes.push(signal.clone());
             }
+        }
+        // A shared-engine end can precede the wait registration or arrive while its feed is absent.
+        if self.deps.has_ended(mission_id) {
+            wake_with(&signal, true);
         }
         let timer_sig = signal.clone();
         let delay = ms.max(0) as u64;
@@ -556,6 +563,7 @@ impl ScoutFixes {
     /// Into the person's folder, beside their own edits; refused, file by file, where they changed
     /// the same files since.
     pub fn apply(&self, fix_id: &str) -> FixApplyResult {
+        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
         if !is_fix_id(fix_id) {
             return FixApplyResult::Gone;
         }
@@ -577,7 +585,32 @@ impl ScoutFixes {
         }
     }
 
+    pub(super) fn check_folder(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        self.deps.copies().checked_source(fix_id,folder).map(drop)
+    }
+
+    pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        let _copy=match self.copy_actions.try_lock() {
+            Ok(guard)=>guard,
+            // A dead worker does not own a live copy lease. The current
+            // call still checks its exact source and pre-change hashes.
+            Err(std::sync::TryLockError::Poisoned(error))=>{
+                let guard=error.into_inner();self.copy_actions.clear_poison();guard
+            }
+            Err(std::sync::TryLockError::WouldBlock)=>return Err("Scout is already working on a fix. Try again.".into()),
+        };
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        let copies=self.deps.copies();
+        Ok(match copies.keep_in(fix_id,folder)?{
+            BringIn::Brought(files)=>{let _=copies.discard(fix_id);FixApplyResult::Brought(files)},
+            BringIn::YourChanges(files)=>FixApplyResult::YourChanges(files),
+            BringIn::Nothing=>FixApplyResult::Nothing,
+        })
+    }
+
     pub fn discard(&self, fix_id: &str) {
+        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
         if is_fix_id(fix_id) {
             let _ = self.deps.copies().discard(fix_id);
         }
@@ -607,6 +640,13 @@ impl ScoutFixes {
             .unwrap_or_else(|e| e.into_inner())
             .running
             .is_some()
+    }
+
+    pub fn reconcile_waiting(&self) {
+        let ids: Vec<String> = self.state.lock().unwrap_or_else(|e| e.into_inner()).waiting.keys().cloned().collect();
+        for id in ids {
+            if self.deps.has_ended(&id) { self.on_run_ended(&id); }
+        }
     }
 
     /// Every run's end: a fix's turn is waited on here.

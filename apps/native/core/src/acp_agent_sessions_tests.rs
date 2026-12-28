@@ -590,3 +590,98 @@ fn the_editor_cannot_select_allow_after_its_permission_expires() {
     let decisions: Vec<_> = calls.iter().filter(|(name, _)| name == "cli/decide").map(|(_, args)| args.clone()).collect();
     assert_eq!(decisions, [json!({"sessionId":"fake-1","key":"secret-fake-key","approvalId":"card-1","approve":false})]);
 }
+
+#[test]
+fn the_keepalive_loop_keeps_beating_sessions_after_a_panicking_keepalive() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let d = door(vec![ok("Done.", json!({"status": "done"}))]);
+    let beats = Arc::new(AtomicUsize::new(0));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (d2, beats2, s2) = (d.clone(), beats.clone(), sent.clone());
+    let client = LocustClient::for_test(Arc::new(move |name, args| {
+        if name == "cli/keepalive" {
+            if beats2.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom during acp keepalive");
+            }
+            return Ok(json!({"ok": true}));
+        }
+        d2.call(name, args)
+    }));
+    let out: Out = Arc::new(move |message| s2.lock().unwrap().push(message));
+    let a = Arc::new(AcpAgent::new(client, out, None).quick());
+    let _session = open(&a, &sent);
+
+    let stop = Abort::new();
+    let worker = {
+        let (agent, stop) = (a.clone(), stop.clone());
+        std::thread::spawn(move || heartbeat_loop(agent, stop, Duration::from_millis(15)))
+    };
+
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while beats.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stop.abort();
+    worker.join().unwrap();
+    a.close();
+    assert!(
+        beats.load(Ordering::SeqCst) >= 3,
+        "keepalive loop should survive a panicking beat (got {} beats)",
+        beats.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn keepalive_keeps_beating_remaining_sessions_after_a_panicking_beat() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let d = door(vec![ok("Done.", json!({"status": "done"}))]);
+    let beaten = Arc::new(Mutex::new(Vec::<String>::new()));
+    let panic_first = Arc::new(AtomicBool::new(true));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (d2, beaten2, panic2, s2) = (d.clone(), beaten.clone(), panic_first.clone(), sent.clone());
+    let client = LocustClient::for_test(Arc::new(move |name, args| {
+        if name == "cli/keepalive" {
+            let sid = args["sessionId"].as_str().unwrap().to_owned();
+            beaten2.lock().unwrap().push(sid);
+            if panic2.swap(false, Ordering::SeqCst) {
+                panic!("boom during per-session keepalive");
+            }
+            return Ok(json!({"ok": true}));
+        }
+        d2.call(name, args)
+    }));
+    let out: Out = Arc::new(move |message| s2.lock().unwrap().push(message));
+    let a = Arc::new(AcpAgent::new(client, out, None).quick());
+
+    let _s1 = open(&a, &sent);
+    a.accept(&rpc(3, "session/new", json!({"cwd": "/work/app", "mcpServers": []})));
+    let _s2 = answer(&sent, 3)["result"]["sessionId"].as_str().unwrap().to_owned();
+
+    // One direct keepalive pass must catch the panic on the first session and still beat the second.
+    a.keepalive();
+    let mut first_pass = beaten.lock().unwrap().clone();
+    first_pass.sort();
+    assert_eq!(
+        first_pass,
+        vec!["fake-1".to_owned(), "fake-2".to_owned()],
+        "keepalive should beat the second session in the same pass after the first panics"
+    );
+
+    // A second direct keepalive pass beats both sessions cleanly.
+    a.keepalive();
+    let mut both_passes = beaten.lock().unwrap().clone();
+    both_passes.sort();
+    assert_eq!(
+        both_passes,
+        vec![
+            "fake-1".to_owned(),
+            "fake-1".to_owned(),
+            "fake-2".to_owned(),
+            "fake-2".to_owned(),
+        ],
+        "keepalive should keep beating both sessions on the next pass"
+    );
+    a.close();
+}

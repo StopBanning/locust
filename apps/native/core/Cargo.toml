@@ -15,12 +15,18 @@ path = "src/lib.rs"
 test-hooks = []
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ctrlc = "3"
 regex = "1"
+# Read reply summaries as text using the same Markdown parser as the window.
+pulldown-cmark = { version = "0.13", default-features = false }
+# Look-around, for the command guard's patterns (command_guard.rs BY_NAME). Already in the tree through the math renderer.
+fancy-regex = "0.14"
 portable-pty = "0.9"
 vt100 = "0.18"
+vte = { version = "0.15.0", default-features = false }
 sha2 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"

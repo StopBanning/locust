@@ -23,7 +23,7 @@ pub struct CloudSpawnCall {
     pub cwd: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudPrepareRequest {
     pub mission_id: String,
     pub folder: String,
@@ -33,7 +33,7 @@ pub struct CloudPrepareRequest {
     pub set_up: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudDispatchError {
     RuntimeStartFailed {
         message: String,
@@ -46,6 +46,11 @@ pub enum CloudDispatchError {
         message: String,
         sign_in: CloudSignIn,
     },
+    /// Preparation already published this mission's cloud receipt. A failed
+    /// local admission is not proof that Send can be retried.
+    AdmissionUncertain {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +61,8 @@ pub struct CloudDispatchInput<'a> {
     pub cli_version: Option<&'a str>,
     pub model: Option<&'a str>,
     pub prompt: &'a str,
+    /// The message's own files, already in `folder`, that go to the copy there before the agent starts.
+    pub files: &'a [String],
     pub follows: Option<&'a str>,
     pub side: bool,
     pub set_up: bool,
@@ -69,37 +76,20 @@ pub trait CloudTurnHooks {
     ) -> CloudPrepared;
     fn carry(&self, mission_id: &str, folder: &Path, files: &[String]);
     fn settled(&self, mission_id: &str);
-    fn record_mission(&self, prompt: &str);
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String>;
     fn brief_hint(&self, own_folder: Option<&str>);
     fn spawn_cloud_claude(&self, target: &CloudTarget, call: CloudSpawnCall);
     fn spawn_cloud_codex(&self, target: &CloudTarget, bin: &str, args: &[String]);
     fn spawn_cloud_opencode(&self, target: &CloudTarget, args: &[String]);
 }
 
-/// Extracts `.locust/attachments/...` file paths listed in a message's attachment header.
+/// Only the real composer's leading attachment preamble belongs to this
+/// message. Use its shared reader (including "Read these N files"), not a
+/// scan of the person's prose. The cloud's anchored carry still validates
+/// each path and its bytes at the disk boundary.
 pub fn prompt_attachment_files(prompt: &str) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut in_header = false;
-    for line in prompt.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("Read this file in the workspace before you answer:")
-            || trimmed.starts_with("Read these files in the workspace before you answer:")
-        {
-            in_header = true;
-            continue;
-        }
-        if in_header {
-            if let Some(rest) = trimmed.strip_prefix("- ") {
-                let candidate = rest.trim();
-                if carried_path(candidate) {
-                    files.push(candidate.to_string());
-                }
-            } else if trimmed.is_empty() {
-                in_header = false;
-            }
-        }
-    }
-    files
+    crate::attachments::split_attachments(prompt).1.into_iter()
+        .filter(|path| carried_path(path)).collect()
 }
 
 /// Builds the Claude Code CLI arguments for a cloud turn: never includes local-computer
@@ -114,6 +104,17 @@ pub fn cloud_claude_args(model: Option<&str>) -> Vec<String> {
         args.push(m.into());
     }
     args
+}
+
+/// The native Claude command recorded in the ledger and sent over the guarded
+/// transport. Unlike a local command it never has local settings, tools or paths.
+pub(crate) fn cloud_claude_print_args(
+    mode: crate::approval::Mode, model: Option<&str>, effort: Option<&str>, resume: Option<&str>,
+) -> Result<Vec<String>, String> {
+    crate::runtime::claude::print_args(&crate::runtime::claude::PrintOptions {
+        mode, model: model.filter(|m| !m.is_empty() && *m != "account-default"), effort, resume,
+        ..Default::default()
+    })
 }
 
 /// Dispatches a turn sent with Cloud through the cloud computer seams.
@@ -170,6 +171,9 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
             setup,
             sign_in,
         } => {
+            if message == crate::cloud_turns::ALREADY_ADMITTED {
+                return Err(CloudDispatchError::AdmissionUncertain { message });
+            }
             if let Some(sign_in) = sign_in {
                 return Err(CloudDispatchError::CloudSignInNeeded { message, sign_in });
             }
@@ -181,25 +185,31 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     };
 
     if agent.is_some() && bin.is_none() {
-        return Err(CloudDispatchError::RuntimeStartFailed {
-            message: "Your cloud computer did not say where its copy of the agent is. Send again.".into(),
+        return Err(CloudDispatchError::AdmissionUncertain {
+            message: "Your cloud computer did not say where its copy of the agent is. It was not started again.".into(),
         });
     }
 
     // Carry the message's own files before the agent starts; nothing sent if none.
-    let files = prompt_attachment_files(input.prompt);
-    if !files.is_empty() {
-        hooks.carry(input.mission_id, input.folder, &files);
+    if !input.files.is_empty() {
+        hooks.carry(input.mission_id, input.folder, input.files);
     }
 
     // Brief stands in the cloud copy, never this computer's folder.
     hooks.brief_hint(Some(&dir));
-    hooks.record_mission(input.prompt);
-
     let target = CloudTarget {
         codespace,
         dir: dir.clone(),
     };
+    // Electron codex-mission.ts:2986–3069: createMission is awaited, and
+    // a persistence failure returns before the provider launch. The cloud
+    // receipt already exists; keep it for reconciliation rather than
+    // presenting this as a known-unsent draft that can be sent twice.
+    if hooks.record_mission(input.mission_id, &target, input.prompt).is_err() {
+        return Err(CloudDispatchError::AdmissionUncertain {
+            message: "Locust could not confirm the cloud mission in the durable local ledger. It was not started again.".into(),
+        });
+    }
     match input.runtime {
         "claude" => {
             let call = CloudSpawnCall {

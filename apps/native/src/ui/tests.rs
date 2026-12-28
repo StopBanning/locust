@@ -663,6 +663,9 @@ fn idle_ledger_stops_polling_errors_back_off_without_rebuilding_and_after_tip_ti
     let mut now = 100.0;
     s.ledger.as_mut().unwrap().loading = true;
     s.ledger.as_mut().unwrap().due = now;
+    // A scan interval no new Session has: the one that is kept still has it.
+    let mine = s.ledger.as_ref().unwrap().worker.as_ref().unwrap().rescan() + Duration::from_nanos(1);
+    s.ledger.as_mut().unwrap().worker.as_mut().unwrap().set_rescan(mine);
     for expected in [2.0, 4.0, 8.0, 16.0, 30.0, 30.0] {
         ledger_tick(&mut s, now, &mut tx);
         wait_job(&mut s);
@@ -670,8 +673,7 @@ fn idle_ledger_stops_polling_errors_back_off_without_rebuilding_and_after_tip_ti
         let pane = s.ledger.as_ref().unwrap();
         assert_eq!(pane.backoff, expected);
         assert_eq!(pane.due, now + expected);
-        // If Session had been rebuilt after `other.jsonl` was removed, cached_headers() would be 0.
-        assert_eq!(pane.worker.as_ref().unwrap().cached_headers(), 2);
+        assert_eq!(pane.worker.as_ref().unwrap().rescan(), mine, "the Session was rebuilt");
         now += expected;
     }
 }

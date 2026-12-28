@@ -43,6 +43,8 @@ pub(crate) struct WindowTray {
     mount: Mount,
     mounted: Option<Mounted>,
     background_start: bool,
+    dock_count: usize,
+    set_badge: Box<dyn Fn(&str)>,
     waker: Option<Waker>,
     words: Latest<Words>,
     now_local: fn() -> chrono::DateTime<chrono::Local>,
@@ -59,7 +61,7 @@ impl WindowTray {
     fn new(window: impl Window + 'static, mount: impl Fn(Pick) -> Result<Host, String> + 'static, background_start: bool) -> Self {
         Self {
             window: Box::new(window), mount: Box::new(mount), mounted: None,
-            background_start, waker: None, words: Latest::default(), now_local: chrono::Local::now,
+            background_start, dock_count: 0, set_badge: Box::new(|_| {}), waker: None, words: Latest::default(), now_local: chrono::Local::now,
         }
     }
 
@@ -82,6 +84,13 @@ impl WindowTray {
         Ok(())
     }
 
+    fn badge(&mut self, count: usize) {
+        if count != self.dock_count {
+            self.dock_count = count;
+            (self.set_badge)(&if count == 0 { String::new() } else { count.to_string() });
+        }
+    }
+
     fn leave(&mut self) {
         self.mounted = None;
         self.words.cancel();
@@ -97,10 +106,34 @@ impl TrayDoor for RefCell<&mut WindowTray> {
 
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<State> {
+    #[cfg(target_os = "macos")]
+    let app = app.standard_menus_with_file_close()
+        // Electron v44.7.0 lib/browser/api/menu-item-roles.ts:89–92,101–103,211–217,229–231.
+        .menu_item(rune::MenuItem::new("Delete", |_, tx| {
+            tx.send_key(rune::KeyEvent { key: rune::Key::Delete, mods: rune::Mods::default() });
+        }).menu("Edit").before_action("selectAll:"))
+        // Electron v44.7.0 menu-item-roles.ts:164–170,233–247,318–331.
+        .menu_item(rune::MenuItem::new("Actual Size", crate::workroom_zoom::reset).menu("View")
+            .key_equivalent("cmd+0".parse().expect("actual size equivalent")))
+        .menu_item(rune::MenuItem::new("Zoom In", crate::workroom_zoom::larger).menu("View")
+            .key_equivalent("cmd+shift+equal".parse().expect("zoom in equivalent")))
+        .menu_item(rune::MenuItem::new("Zoom Out", crate::workroom_zoom::smaller).menu("View")
+            .key_equivalent("cmd+minus".parse().expect("zoom out equivalent")))
+        .menu_item(rune::MenuItem::separator().menu("View"))
+        .menu_item(rune::MenuItem::new("Toggle Full Screen", |_, tx| tx.toggle_full_screen())
+            .menu("View").key_equivalent("ctrl+cmd+f".parse().expect("full screen equivalent")).keys_first())
+        .menu_item(rune::MenuItem::new("Zoom", |_, tx| tx.toggle_maximized()).menu("Window"))
+        .menu_item(rune::MenuItem::separator().menu("Window"))
+        .menu_item(rune::MenuItem::new("Bring All to Front", |_, _| crate::os_hosts::bring_all_to_front()).menu("Window"));
     let handle = app.handle();
     let app = app.init(move || {
         let mut s = State::default();
-        s.quit_guard.tray = Some(WindowTray::new(handle, |pick| crate::os_hosts::menu_bar(pick), background));
+        #[cfg(target_os = "macos")]
+        { s.native_appearance = Some(crate::os_hosts::set_app_appearance); }
+        let tray = WindowTray::new(handle, |pick| crate::os_hosts::menu_bar(pick), background);
+        #[cfg(target_os = "macos")]
+        let tray = WindowTray { set_badge: Box::new(crate::os_hosts::set_dock_badge), ..tray };
+        s.quit_guard.tray = Some(tray);
         s
     }).on_close_request(close_requested).on_reopen(reopen);
     // The windowless host still runs setup and poll. Normal closes are intercepted and only
@@ -109,7 +142,7 @@ pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<
 }
 
 pub(crate) fn close_requested(s: &mut State, tx: &mut Tx) -> bool {
-    crate::quit_guard_dialog::request_close(s, tx);
+    crate::quit_guard_dialog::request_window_close(s, tx);
     true
 }
 
@@ -147,11 +180,69 @@ pub(crate) fn hide(s: &mut State) -> bool {
     }
 }
 
-pub(crate) fn reopen(s: &mut State, _has_visible: bool, _: &mut Tx) -> bool {
-    let Some(tray) = s.quit_guard.tray.as_mut().filter(|tray| tray.mounted.is_some()) else { return false };
-    act(OPEN, &RefCell::new(tray));
-    s.quit_guard.kept_in_background = false;
+/// The window closed with nothing to ask about: it goes, and Locust stays in the Dock with no menu bar icon.
+/// Rune restores a quiet window on Dock reopen; a waiting conversation can also direct the reopen.
+pub(crate) fn close_to_dock(s: &mut State) -> bool {
+    let Some(tray) = &s.quit_guard.tray else { return false };
+    let was_visible = tray.window.visible();
+    tray.window.hide();
+    if let Some(wake) = &tray.waker { wake(); }
+    if was_visible {
+        crate::home_panel::save_attention(s);
+        crate::save_window_bounds();
+    }
     true
+}
+
+/// Use the same list as the title bar. The existing data wake also runs while the window is hidden.
+pub(crate) fn sync_badge(s: &mut State) {
+    if s.quit_guard.tray.is_some() {
+        let count = crate::rail::needs_you_items(s).len();
+        if let Some(tray) = &mut s.quit_guard.tray {
+            tray.badge(count);
+        }
+    }
+}
+
+/// A notification without a mission still brings the window forward.
+pub(crate) fn bring_forward(s: &mut State) {
+    if let Some(tray) = &mut s.quit_guard.tray {
+        tray.leave();
+        tray.window.show();
+        tray.window.focus();
+        s.quit_guard.kept_in_background = false;
+    }
+}
+
+/// Electron main/index.ts:11240–11252,11508–11516 and App.tsx:8684–8687: a Dock activation
+/// opens the first conversation wait, even with the window already visible. Tray menu Open is separate.
+pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
+    use locust_core::needs_you::NeedsYouItem;
+
+    let waiting = crate::rail::needs_you_items(s).into_iter().find_map(|item| match item {
+        NeedsYouItem::Approval { mission_id, .. } | NeedsYouItem::Decision { mission_id, .. } => Some(mission_id),
+        _ => None,
+    });
+    if let Some(id) = waiting.as_deref() {
+        let already_open = crate::pages::is(s, crate::pages::Page::Conversation)
+            && (s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == id)
+                || crate::selected_conversation(s).is_some_and(|(_, conv)| conv.conversation_id.as_deref() == Some(id)));
+        if !already_open {
+            crate::open_notification_target(s, tx, Some(id.to_owned()));
+        }
+    }
+    let Some(tray) = &mut s.quit_guard.tray else { return false };
+    if tray.mounted.is_some() {
+        act(OPEN, &RefCell::new(tray));
+        s.quit_guard.kept_in_background = false;
+        return true;
+    }
+    if waiting.is_some() && !tray.window.visible() {
+        tray.window.show();
+        tray.window.focus();
+        return true;
+    }
+    false
 }
 
 fn read_words(
@@ -181,6 +272,8 @@ fn read_words(
 }
 
 pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.quit_guard.tray.is_none() { return false; }
+    let engine = crate::drawn_engine_presentation(s);
     let Some(tray) = &mut s.quit_guard.tray else { return false };
     let Some(mounted) = &mut tray.mounted else { return false };
     if let Ok(id) = mounted.picks.try_recv() {
@@ -216,7 +309,8 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if now >= mounted.next_beat {
         mounted.next_beat = now + BEAT.as_secs_f64();
         let store = s.data.clone();
-        let running = locust_core::engine_api::api().running();
+        let Some(answer) = engine else { tx.wake_after(BEAT); return false };
+        let running = answer.running.clone();
         let flight = s.flight.as_ref().map(|flight| flight.teammate_id.clone());
         let roster = s.teammates.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
         let away = locust_core::away::away_line(s.home.away.as_ref().map(locust_core::away::away_counts));
@@ -230,6 +324,7 @@ pub(crate) fn dispose(s: &mut State) -> bool {
     let Some(tray) = &mut s.quit_guard.tray else { return false };
     let was_visible = tray.window.visible();
     tray.leave();
+    tray.badge(0);
     was_visible
 }
 

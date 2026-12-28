@@ -64,6 +64,8 @@ fn the_persons_own_only_when_settings_lends_them_as_the_plugin_personal() {
     assert!(home.join(".claude/skills/shipcheck/SKILL.md").is_file());
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn only_folders_holding_a_skill_md_with_a_name_a_skill_can_have_and_never_a_link() {
     let t = Temp::new();
@@ -80,6 +82,8 @@ fn only_folders_holding_a_skill_md_with_a_name_a_skill_can_have_and_never_a_link
     assert_eq!(skill_folders_in(&root), ["good"]);
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_link_inside_a_skill_is_not_copied_so_removing_the_copy_cannot_reach_past_it() {
     let t = Temp::new();

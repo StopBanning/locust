@@ -76,7 +76,7 @@ fn the_first_list_refresh_does_not_draw_a_second_copy_of_a_home_send() {
 
     assert!(!crate::pages::is(&rt.state, crate::pages::Page::Home), "the press leaves Home");
     assert!(rt.state.flight.as_ref().is_some_and(|f| f.conversation_id.is_none()));
-    assert_eq!(drawn_rows(&rt), ["conversation-open-pending:codec"], "one starting row, immediately");
+    assert_eq!(drawn_rows(&rt), ["conversation-open-pending:@ledger"], "one starting row, immediately");
     // main.rs `send` gave the Home press its own marker (main.rs:1219) and passes it to the send worker;
     // the fake history below is the engine's, carrying that same marker.
     let marker = rt.state.window_send_id.clone().expect("the Home press marks itself");
@@ -107,7 +107,7 @@ fn the_first_list_refresh_does_not_draw_a_second_copy_of_a_home_send() {
 
     let drawn = drawn_rows(&rt);
     assert_eq!(drawn.len(), 1, "the first refresh still draws one row, got {drawn:?}");
-    assert_eq!(drawn, ["conversation-open-pending:codec"], "the live row still stands for this send");
+    assert_eq!(drawn, ["conversation-open-pending:@ledger"], "the live row still stands for this send");
 
     // Two separate sends, by the same teammate, may happen to have exactly the same title.
     const OTHER: &str = "mission_another_window";
@@ -118,7 +118,7 @@ fn the_first_list_refresh_does_not_draw_a_second_copy_of_a_home_send() {
     rt.frame(0.016);
     let mut drawn = drawn_rows(&rt);
     drawn.sort();
-    assert_eq!(drawn, [format!("conversation-open-{OTHER}"), "conversation-open-pending:codec".into()]);
+    assert_eq!(drawn, [format!("conversation-open-{OTHER}"), "conversation-open-pending:@ledger".into()]);
 }
 
 #[test]

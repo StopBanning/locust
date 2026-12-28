@@ -49,14 +49,14 @@ impl Drawn {
 }
 
 /// The thread drawn in a window: `turns` in order, on `runtime`, the newest one `cold` if so.
-fn draw(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool) -> (rune::Runtime<State>, Drawn) {
+fn draw(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool) -> (Box<rune::Runtime<State>>, Drawn) {
     draw_with(turns, runtime, cold, busy_continue, |_| {})
 }
 
 /// The whole conversation view, as the person sees it: the failure card's offers stand under the thread there.
-fn draw_whole(turns: &[Vec<ledger::Item>], runtime: &str, tweak: impl FnOnce(&mut State)) -> (rune::Runtime<State>, Drawn) {
+fn draw_whole(turns: &[Vec<ledger::Item>], runtime: &str, tweak: impl FnOnce(&mut State)) -> (Box<rune::Runtime<State>>, Drawn) {
     let (rt, _) = draw_with(turns, runtime, false, false, tweak);
-    let mut rt = rune::Runtime::new(rt.state, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)), (1200.0, 3000.0), rune::Env::new(true, 1.0));
+    let mut rt = Box::new(rune::Runtime::new(rt.state, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)), (1200.0, 3000.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
     rt.frame(0.05);
     let d = drawn(&rt);
@@ -68,7 +68,7 @@ fn drawn(rt: &rune::Runtime<State>) -> Drawn {
     Drawn { texts: els.iter().filter_map(|e| e.text.clone()).collect(), keys: els.iter().filter_map(|e| e.key.clone()).collect() }
 }
 
-fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool, tweak: impl FnOnce(&mut State)) -> (rune::Runtime<State>, Drawn) {
+fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool, tweak: impl FnOnce(&mut State)) -> (Box<rune::Runtime<State>>, Drawn) {
     let items: Vec<ledger::Item> = turns.concat();
     let metas: Vec<ledger::Metadata> = turns
         .iter()
@@ -92,12 +92,13 @@ fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_contin
         due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
     });
     tweak(&mut s);
-    let mut rt = rune::Runtime::new(
+    // The window's whole state lives on the heap: a test's thread has 2 MB.
+    let mut rt = Box::new(rune::Runtime::new(
         s,
-        |s, _| col().w_full().child(message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s)).children(crate::busy_continue::view(s, &Palette::new(true))),
+        |s, _| col().w_full().child(message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s)).children(crate::busy_continue::view(s, &Palette::new(true), 720.0)),
         (800.0, 3000.0),
         rune::Env::new(true, 1.0),
-    );
+    ));
     rt.frame(0.0);
     rt.frame(0.05);
     let d = drawn(&rt);
@@ -203,7 +204,16 @@ fn keeps_a_stopped_turn_that_said_something_or_that_was_followed_by_other_words(
 // case: says a kept turn that was stopped before it replied was stopped, and only that one
 #[test]
 fn says_a_kept_turn_that_was_stopped_before_it_replied_was_stopped_and_only_that_one() {
-    let (_, d) = draw(&[stopped("Summarize the turns", "claude", &[]), said("Something else", "Done.")], "claude", false, false);
+    let (rt, d) = draw(&[stopped("Summarize the turns", "claude", &[]), said("Something else", "Done.")], "claude", false, false);
+    let nodes=rt.elements();
+    let words=nodes.iter().find(|e|e.text.as_deref()==Some("Stopped before it replied")).unwrap();
+    // message_column assigns the enclosing ledger row its stable item key.
+    // Measure the actual parent of these specific words, not a replaced key.
+    let note=&nodes[words.parent.expect("stopped note has a drawn parent")];
+    assert_eq!(note.role,"note");
+    assert_eq!(words.text_style.unwrap().size,type_::BODY.size);
+    assert!((words.rect[0]-note.rect[0]-12.0).abs()<0.6);
+    assert!(note.rect[2]<=640.5);
     assert!(d.has("Stopped before it replied"), "{:?}", d.texts);
     // The kept turn's note is not the newest turn's receipt: no Send again under it.
     assert!(!d.has("Send again"), "{:?}", d.texts);
@@ -234,7 +244,7 @@ fn offers_nothing_of_the_kind_without_it() {
 }
 
 /// A turn on `runtime`/`model` that ended failed with `payload`, its snapshot read as the ledger reads it.
-fn failed_turn(runtime: &str, model: &str, payload: Value, tweak: impl FnOnce(&mut State)) -> (rune::Runtime<State>, Drawn) {
+fn failed_turn(runtime: &str, model: &str, payload: Value, tweak: impl FnOnce(&mut State)) -> (Box<rune::Runtime<State>>, Drawn) {
     let events = [("run.started", json!({})), ("run.failed", payload)];
     let records: Vec<Value> = events.iter().map(|(kind, payload)| json!({ "type": kind, "payload": payload })).collect();
     let (next_model, sign_in) = (locust_core::failure_words::offers_next_model(&records, false), locust_core::failure_words::offers_sign_in(&records, false));

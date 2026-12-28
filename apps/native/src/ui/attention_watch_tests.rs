@@ -348,3 +348,111 @@ fn a_turn_that_ends_is_gathered_once_and_said_as_itself_when_its_four_seconds_ar
     say_finishes(&mut s, looked + std::time::Duration::from_millis(locust_core::attention::FINISH_WINDOW_MS), true, &mut recorder(&mut shown));
     assert_eq!(shown, vec![("Wren finished".to_owned(), "Moved the port to 3001. · took 4 min".to_owned(), Some("question".to_owned()))]);
 }
+
+/// main/index.ts:2733–2740 and attention-reader.ts:40–78: first wait for
+/// carry-on's decision, then read the actual ending outside the renderer.
+/// A second ending while the first read is held stays in its own order.
+#[test]
+fn job211_held_end_reads_keep_the_window_responsive_and_never_invent_an_end() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    let (mut s, _gone) = window("held-ending");
+    s.window_focused = false;
+    s.browser.initialized = true;
+    s.engine_presentation_poll = true;
+    let present = |running: &[&str]| {
+        let mut result = locust_core::engine_api::PresentationReads::default();
+        result.running = running.iter().map(|id| id.to_string()).collect();
+        result.end_attention = Some((vec![], vec![]));
+        Arc::new(result)
+    };
+    s.engine_presentation_known = true;
+    s.engine_presentation = Some(present(&["question", "approval"]));
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    let header = s.teammates[0].clone();
+    s.ledger = Some(LedgerPane {
+        header,
+        conversation: Conversation { conversation_id: Some("question".into()), ..Default::default() },
+        items: vec![ledger::Item::User("Question in the thread".into())],
+        dir: std::env::temp_dir(), worker: None,
+        snapshot: ledger::Snapshot { tip: "question".into(), ..Default::default() },
+        cold_tip: None, due: f64::INFINITY, loading: false, after_tip: None,
+        after_tip_deadline: None, backoff: 0.0,
+    });
+    let (called, calls) = mpsc::channel();
+    let (released, release) = mpsc::channel();
+    let release = Arc::new(Mutex::new(release));
+    s.attention_reads.test_read = Some(Arc::new(move |id| {
+        called.send(id.to_owned()).unwrap();
+        release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Some(turn(if id == "wrong" { "question" } else { id }, vec![
+            said("<locust-ask>\nWhich database?\n- SQLite :: local\n- Postgres :: server\n</locust-ask>"),
+            end("run.completed", None),
+        ]))
+    }));
+    let shown = Arc::new(Mutex::new(Shown::new()));
+    let notices = shown.clone();
+    s.attention_reads.test_notify = Some(Arc::new(move |title, body, opens| {
+        notices.lock().unwrap().push((title.to_owned(), body.to_owned(), opens.map(str::to_owned)));
+    }));
+    let (wake, woke) = mpsc::channel();
+    set_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = rune::Runtime::new(s, crate::view, (1440.0, 1300.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(|s, _, _| poll(s));
+    rt.frame(0.0);
+    rt.update(|s, _| s.engine_presentation = Some(present(&["approval"])));
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "question");
+    rt.update(|s, _| s.engine_presentation = Some(present(&[])));
+    rt.frame(0.0);
+    let (x, y) = rt.find("composer").expect("the window still draws its real input");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.key(rune::Key::Text("While the ledger is held".into()).into());
+    rt.frame(0.0);
+    assert_eq!(rt.state.draft.text, "While the ledger is held");
+    assert!(calls.try_recv().is_err(), "new ending waits behind the old read");
+    assert!(shown.lock().unwrap().is_empty());
+    assert!(woke.try_recv().is_err());
+    // A missing engine answer is not permission to show the now-read ending.
+    rt.update(|s, _| s.engine_presentation_known = false);
+    rt.frame(0.0);
+    released.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(shown.lock().unwrap().is_empty());
+    assert!(calls.try_recv().is_err());
+    rt.update(|s, _| s.engine_presentation_known = true);
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "approval", "the exact first mission was read only once");
+    {
+        let shown = shown.lock().unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].0, "Wren is asking you something · Choose storage");
+        assert_eq!(shown[0].2.as_deref(), Some("question"));
+    }
+    released.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    {
+        let shown = shown.lock().unwrap();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1].0, "Sage is asking you something · Check storage");
+        assert_eq!(shown[1].2.as_deref(), Some("approval"));
+    }
+    for _ in 0..3 { rt.frame(0.0); }
+    assert!(calls.try_recv().is_err());
+    assert_eq!(shown.lock().unwrap().len(), 2);
+    // A file bearing another mission's metadata is not this ending, even
+    // if the same valid decision words happen to be in it.
+    rt.update(|s, _| s.engine_presentation = Some(present(&["wrong"])));
+    rt.frame(0.0);
+    rt.update(|s, _| s.engine_presentation = Some(present(&[])));
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "wrong");
+    released.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert_eq!(shown.lock().unwrap().len(), 2, "a mismatched ledger cannot say another mission ended");
+}

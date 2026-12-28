@@ -3,6 +3,9 @@
 //! exited without ending it: 18 engines orphaned to launchd. The real binary is run here on its own data folder, forced
 //! onto the native engine as the capture is, and the engine socket in that folder must not answer once it has exited.
 
+// Probes the separate engine process over its Unix domain socket (`engine.sock`).
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

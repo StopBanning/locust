@@ -328,3 +328,37 @@ fn a_turn_whose_ledger_is_electrons_gets_no_checkpoint_and_its_file_is_untouched
     assert_eq!(fs::read(&path).unwrap(), before, "Electron's ledger is left byte for byte as it was");
     assert!(checkpoints_in(&path).is_empty());
 }
+
+// The same stop register the engine uses for a follow-up has both its
+// old anchor and its own mission; browser restore takes only the latter.
+#[test]
+fn job219_presentation_names_each_actual_running_mission_not_its_stop_alias() {
+    use crate::engine_api::{EngineApi, InProcess};
+    const CHILD: &str = "LOCUST_JOB219_LIVE_IDS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::quit_checkpoint::job219_presentation_names_each_actual_running_mission_not_its_stop_alias", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let old = new_id();
+    let tip = new_id();
+    let another = new_id();
+    let first_flag = Arc::new(AtomicBool::new(false));
+    let second_flag = Arc::new(AtomicBool::new(false));
+    with_running(|runs| {
+        assert!(runs.is_empty());
+        runs.insert(old.clone(), first_flag.clone());
+        runs.insert(tip.clone(), first_flag);
+        runs.insert("side-slot:fixture".into(), second_flag.clone());
+        runs.insert(another.clone(), second_flag);
+    });
+    let answer = InProcess.presentation_snapshot().unwrap();
+    assert!(answer.running.contains(&old) && answer.running.contains(&tip));
+    assert!(answer.running.iter().any(|id| id == "side-slot:fixture"));
+    assert_eq!(answer.live_mission_ids, Some(vec![tip, another]));
+    with_running(|runs| runs.clear());
+    assert_eq!(InProcess.presentation_snapshot().unwrap().live_mission_ids, Some(Vec::<String>::new()));
+}

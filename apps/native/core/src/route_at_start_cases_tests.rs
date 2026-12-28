@@ -272,3 +272,20 @@ fn a_route_saved_without_a_model_is_not_a_saved_route() {
     let with_model = json!({"teammates": [{"teammateId": "tm_codec", "route": {"runtime": "codex", "model": "gpt-5.6-luna"}}]});
     assert_eq!(saved_route_in(&with_model, "tm_codec").unwrap().model, "gpt-5.6-luna");
 }
+
+// shared/runtimes.ts:12-32 (3f8b2e0b2): the runtimes a mission can start on, Apple's on-device model among them. On a Mac
+// where nothing else is ready, a teammate nobody chose an agent for starts on it (status.ts:98-116).
+#[test]
+fn a_mac_with_only_apple_intelligence_ready_starts_on_it() {
+    for runtime in ["codex", "claude", "cursor", "gemini", "opencode", "copilot", "antigravity", "muse", "kilo", "acp", "apple"] {
+        assert!(is_mission_runtime(runtime), "{runtime}");
+    }
+    assert!(!is_mission_runtime("omniroute"));
+    let found = |id: &str, ready: bool| crate::agents::Found {
+        id: id.into(), display_name: id.into(), installed: ready, version: None, auth: crate::agents::Auth::NotApplicable, ready,
+        status: if ready { crate::agents::Probe::Ready } else { crate::agents::Probe::Missing },
+        unsupported_note: None, through_cli: false, checking: false,
+    };
+    assert_eq!(default_route_runtime(&[found("claude", false), found("apple", true)]), "apple");
+    assert_eq!(default_route_runtime(&[found("apple", true), found("codex", true)]), "codex");
+}

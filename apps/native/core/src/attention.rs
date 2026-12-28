@@ -36,10 +36,28 @@ pub fn decision_text(teammate: Option<&str>, question: &str, conversation: Optio
     (title, format!("{} · the run waits for your answer.", clip(question, 140)))
 }
 
+/// main/index.ts:4433 and attention.ts:188–192.
+pub fn routine_question(name:Option<&str>,routine:&str,step:u64)->(String,String){
+    decision_text(name,&format!("Routine \"{routine}\": step {step} waits for your OK. Go ahead under Routines."),None)
+}
+
+/// main/attention.ts:193–197.
+pub fn connect_text(name:&str)->(String,String){
+    (format!("{} wants to use your Locust team",name.chars().take(60).collect::<String>()),
+     "Allow or deny it in Locust’s window. Nothing is connected until you do.".to_owned())
+}
+
 /// conversationAttentionTitle (index.ts): the conversation's name as the sidebar's titles keep it, the turn's own or,
 /// walking back through what each turn continued (500 at most, a loop stopped), the oldest one titled; else the first
 /// turn's words; else "Conversation". One line, 100 characters at most. `metadata_of` reads a turn's record.
 pub fn conversation_title(mission_id: &str, titles: &serde_json::Value, metadata_of: impl Fn(&str) -> Option<serde_json::Value>) -> String {
+    conversation_title_or(mission_id, titles, &Default::default(), metadata_of)
+}
+
+/// The same, with the short names Locust gave (conversation_names.rs) beneath every title the person did.
+pub fn conversation_title_or(mission_id: &str, titles: &serde_json::Value, named: &std::collections::HashMap<String, String>,
+    metadata_of: impl Fn(&str) -> Option<serde_json::Value>) -> String {
+    let mut root = mission_id.to_owned();
     let mut record = metadata_of(mission_id);
     let mut title = titles[mission_id].as_str().map(str::to_owned);
     let mut seen = std::collections::HashSet::new();
@@ -51,11 +69,11 @@ pub fn conversation_title(mission_id: &str, titles: &serde_json::Value, metadata
             title = Some(named.to_owned());
         }
         match metadata_of(&parent) {
-            Some(older) => record = Some(older),
+            Some(older) => { record = Some(older); root = parent; }
             None => break,
         }
     }
-    let said = title.or_else(|| record.as_ref().and_then(|m| m["prompt"].as_str().map(str::to_owned))).unwrap_or_else(|| "Conversation".into());
+    let said = title.or_else(|| named.get(&root).cloned()).or_else(|| record.as_ref().and_then(|m| m["prompt"].as_str().map(str::to_owned))).unwrap_or_else(|| "Conversation".into());
     said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
 }
 
@@ -169,16 +187,24 @@ pub fn finished_toast(completed: bool, failed: bool, started_by_person: bool, to
     if !started_by_person || (!completed && !failed) || took_ms < FINISH_WORTH_TELLING_MS {
         return None;
     }
-    // finishFrom: a title is one line of at most 120 characters, whatever the teammate is named.
-    let one_line = |t: String| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>();
     let who = teammate.unwrap_or("A teammate");
     if failed {
         let why = error.and_then(|e| e.lines().next()).map(str::trim).unwrap_or("");
         let said = if why.is_empty() { "The run did not finish.".to_owned() } else { clip(why, 140) };
-        return Some((one_line(format!("{who} stopped")), format!("{said} · after {}", took_text(took_ms))));
+        return Some((toast_title(format!("{who} stopped")), format!("{said} · after {}", took_text(took_ms))));
     }
-    let line = last_said.and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).map(|l| clip(l, 140));
-    Some((one_line(format!("{who} finished")), format!("{} · took {}", line.unwrap_or_else(|| "Done.".into()), took_text(took_ms))))
+    finished_saying(took_ms, who, last_said.and_then(crate::away::first_reply_line))
+}
+
+/// "Wren finished" with the one line it said, already read and cut; none for a turn too short to tell of.
+pub(crate) fn finished_saying(took_ms: u64, who: &str, line: Option<String>) -> Option<(String, String)> {
+    (took_ms >= FINISH_WORTH_TELLING_MS)
+        .then(|| (toast_title(format!("{who} finished")), format!("{} · took {}", line.unwrap_or_else(|| "Done.".into()), took_text(took_ms))))
+}
+
+/// finishFrom: a title is one line of at most 120 characters, whatever the teammate is named.
+fn toast_title(title: String) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
 }
 
 /// What a turn that ended says to a person who stepped away (attention-reader.ts): the two ways a run ends WAITING FOR

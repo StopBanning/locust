@@ -26,6 +26,9 @@ struct Host {
     release: Mutex<Receiver<()>>,
 }
 impl EngineApi for Host {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, origin: native::Origin) -> Result<engine::Started, String> {
         assert_eq!(job.conversation.as_deref(), Some(ANCHOR));
         assert_eq!(job.prompt, WORDS);
@@ -127,7 +130,7 @@ fn fixture(queued: bool) {
         let saved = composer::QueuedRow {
             id: "issue_row".into(), key: ANCHOR.into(), wait_for: None, text: WORDS.into(),
             origin: composer::queue::Origin::Person, issue: Some(issue().to_json()),
-            attachments: Vec::new(), restored: false, held: None, retry_at: None, tries: None,
+            attachments: Vec::new(), restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
         };
         composer::write_queue(&store, &[saved]).unwrap();
         s.queue_io.set_waker(queue_waker);

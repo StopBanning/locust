@@ -117,3 +117,38 @@ fn job181_a45_drafting_disables_its_own_judge_even_after_the_person_types() {
     rt.frame(0.05);
     assert!(judge(&rt).focusable, "another comparison's drafting does not disable this Judge");
 }
+
+#[test]
+fn job234_ask_a_judge_has_the_real_input_height_and_row_gaps() {
+    let mut rt=Box::new(window(state(3,false,"")));
+    let elements=rt.elements();
+    let get=|key:&str|elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+    let picker=get("compare-judge-model");
+    let criteria=get("compare-judge-criteria");
+    let judge=get(JUDGE);
+    let note=get("compare-judge-note");
+    let same=|a:f32,b:f32|assert!((a-b).abs()<0.6,"{a} != {b}");
+    same(picker.rect[3],34.0);
+    same(criteria.rect[3],34.0);
+    same(judge.rect[3],30.0);
+    same(judge.rect[1],criteria.rect[1]);
+    same(picker.rect[1],criteria.rect[1]);
+    same(criteria.rect[0]-picker.rect[0]-picker.rect[2],4.0);
+    same(judge.rect[0]-criteria.rect[0]-criteria.rect[2],4.0);
+    same(note.rect[1]-criteria.rect[1]-criteria.rect[3],4.0);
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(picker.fill,l.c("bg-raised"));
+    assert_eq!(picker.border,l.c("border-card"));
+    assert_eq!(criteria.fill,l.c("bg-raised"));
+    assert_eq!(criteria.border,l.c("border-card"));
+    same(picker.radius,l.t.px("radius-button"));
+    same(criteria.radius,l.t.px("radius-button"));
+    rt.update(|s,_|s.compare.criteria.get_mut(COMPARE).unwrap().replace_text("First point\nSecond point\nThird point"));
+    rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+    let elements=rt.elements();
+    let get=|key:&str|elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+    let criteria=get("compare-judge-criteria");
+    assert!(criteria.rect[3]>34.0);
+    same(get(JUDGE).rect[1],criteria.rect[1]);
+    same(get("compare-judge-model").rect[1],criteria.rect[1]);
+}

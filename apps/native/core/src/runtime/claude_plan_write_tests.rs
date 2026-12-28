@@ -2,7 +2,9 @@
 //! ExitPlanMode. Locust gives Plan Write and Edit beside the bridge, and the bridge lets them reach that folder and
 //! nothing else, with no card (docs/KNOWN-DIFFERENCES.md, "Claude: the turn's model and window").
 use super::*;
+#[cfg(unix)]
 use crate::approval::Channel;
+use std::fs;
 
 /// A fresh folder for one test, with `config/plans` and a `project` beside it.
 fn folders(name: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -81,6 +83,8 @@ fn a_relative_path_is_read_from_the_runs_folder() {
     let _ = fs::remove_dir_all(root);
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_link_out_of_the_plans_folder_is_refused() {
     let (root, plans, project) = folders("link");
@@ -95,6 +99,8 @@ fn a_link_out_of_the_plans_folder_is_refused() {
     let _ = fs::remove_dir_all(root);
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_plans_folder_reached_through_a_link_still_takes_its_plan() {
     // macOS's temp folder is itself a link (/var -> /private/var): both sides are read through their links.
@@ -136,6 +142,7 @@ fn the_plans_folder_is_the_runs_config_folders() {
 }
 
 /// Sends one request to the bridge and reads its answer.
+#[cfg(unix)]
 fn ask(bridge: &Bridge, tool: &str, input: Value) -> std::thread::JoinHandle<Value> {
     let mut stream = UnixStream::connect(bridge.dir.join("host")).unwrap();
     writeln!(stream, "{}", json!({"tool_name": tool, "input": input, "tool_use_id": "toolu_1"})).unwrap();
@@ -146,6 +153,8 @@ fn ask(bridge: &Bridge, tool: &str, input: Value) -> std::thread::JoinHandle<Val
     })
 }
 
+// The permission bridge listens on a private Unix socket.
+#[cfg(unix)]
 #[test]
 fn a_plan_runs_bridge_answers_writes_itself_and_asks_the_rest() {
     let (root, plans, project) = folders("bridge");
@@ -168,6 +177,8 @@ fn a_plan_runs_bridge_answers_writes_itself_and_asks_the_rest() {
     let _ = fs::remove_dir_all(root);
 }
 
+// The permission bridge listens on a private Unix socket.
+#[cfg(unix)]
 #[test]
 fn a_bridge_outside_plan_asks_about_a_plans_folder_write_too() {
     let (root, plans, project) = folders("bridge-ask");

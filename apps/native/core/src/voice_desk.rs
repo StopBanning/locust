@@ -1,4 +1,4 @@
-//! Shelf wiring for the computer side of browser voice typing.
+//! The computer side of browser voice typing.
 //! Electron shared/desk-calls.ts:244,269,345–346 / main/desk-host.ts:106–119.
 use crate::{
     desk_host::DeskValue,

@@ -20,6 +20,7 @@ pub(super) struct Panel {
     pub range: UsageRange,
     pub summary: Option<Result<UsageSummary, String>>,
     readings: Vec<(String, String)>,
+    late_usage_revision: u64,
     body_width: f32,
     pub loading: bool,
     saved: [Option<UsageSummary>; 3],
@@ -107,11 +108,23 @@ fn settle(panel: &mut Panel, (range, result): ReadAnswer) {
 
 pub(super) fn poll(s: &mut State) -> bool {
     let panel = &mut s.usage_panel;
-    if let Some(answer) = panel.read_job.take() {
-        settle(panel, answer);
-        return panel.open;
+    let landed = panel.read_job.take().map(|answer| settle(panel, answer)).is_some();
+    let revision = locust_core::antigravity_usage::late_usage_revision();
+    let fresh = panel.late_usage_revision != revision;
+    panel.late_usage_revision = revision;
+    let mut changed = landed && panel.open;
+    if panel.open && (fresh || landed)
+        && let Some(reading) = locust_core::antigravity_usage::cached_usage_text()
+    {
+        if let Some((_, old)) = panel.readings.iter_mut().find(|(key, _)| key == "antigravity") {
+            if *old != reading { *old = reading; changed = true; }
+        } else {
+            panel.readings.push(("antigravity".into(), reading));
+            panel.readings.sort_by(|a,b| a.0.cmp(&b.0));
+            changed = true;
+        }
     }
-    false
+    changed
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
@@ -171,7 +184,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         .child(crate::settings_panel::components::segmented(&l, "usage-range", "Which days", choices))
         .child(controls::dialog_close_motion(&l, row().key("usage-close-head").ml(4.0).size(28.0, 28.0).center().radius(l.t.px("radius-button"))
             .role("button").label("Close").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-            .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+            .child(controls::glyph(&l, &crate::look::icons::CLOSE, 13.0, Some(l.c("text-muted"))).key("usage-close-glyph")
                 .group_color(l.c("text-primary"))))
             .on_press(close));
 
@@ -298,7 +311,7 @@ fn models(summary: &UsageSummary, p: &Palette, l: &crate::look::controls::Look, 
     const INLINE_GAP: f32 = 8.0; // shell.css:24366,24386.
     const SHARE_WIDTH: f32 = 72.0; // shell.css:24390.
     const SHARE_HEIGHT: f32 = 5.0; // shell.css:24391.
-    const SHARE_CORNER: f32 = 3.0; // shell.css:24393.
+    use crate::look::shape::USAGE_MODEL_SHARE_RADIUS;
     const SHARE_NUMBER_MIN: f32 = 30.0; // shell.css:24405.
     let minimum_name = rune::text::advance("…", face);
     let mut widths = std::array::from_fn::<_, 6, _>(|i| {
@@ -345,13 +358,15 @@ fn models(summary: &UsageSummary, p: &Palette, l: &crate::look::controls::Look, 
                 .child(text(words[0].clone()).font(face).color(l.c("text-primary"))
                     .min_w(0.0).shrink().truncate().help(model.model.clone()))
                 .child(text(runtime.to_owned()).font(caption_face).color(l.c("text-muted")));
-            let track = row().key("usage-model-share-track").size(SHARE_WIDTH, SHARE_HEIGHT).radius(SHARE_CORNER)
+            let track = row().key("usage-model-share-track").size(SHARE_WIDTH, SHARE_HEIGHT)
+                .radius(USAGE_MODEL_SHARE_RADIUS).clip_rounded(USAGE_MODEL_SHARE_RADIUS)
                 .fill(l.c("border-card")).a11y_hidden()
                 .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full()
-                    .radius(SHARE_CORNER).fill(l.c("text-secondary")));
+                    .radius(USAGE_MODEL_SHARE_RADIUS).fill(l.c("text-secondary")));
             let ratio = row().role("cell").center_y().gap(INLINE_GAP).child(track)
                 .child(text(words[1].clone()).min_w(SHARE_NUMBER_MIN).font(numeric_face).color(l.c("text-muted")));
-            let line = row().role("row").w_full().py(10.0).center_y()
+            let line = row().key(format!("usage-model-{}:{}", model.runtime, model.model))
+                .role("row").w_full().py(10.0).center_y()
                 .child(size_cell(who, 0)).child(size_cell(ratio, 1))
                 .children(words.into_iter().enumerate().skip(2).map(|(i, word)| {
                     size_cell(text(word).role("cell").font(cell_face(i)).align(align(i)).color(l.c("text-secondary")), i)
@@ -404,7 +419,7 @@ fn limit_card(
     let head = row().key(format!("{key}-head")).w_full().gap(8.0).center_y()
         .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-name"))
             .map(|mark| mark.key(format!("{key}-mark"))))
-        .child(text(label).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-name")).min_w(0.0).wrap());
+        .child(text(label).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-name")).shrink().min_w(0.0).wrap());
     col().key(&key).w_full().min_w(0.0).gap(12.0).px(16.0).pt(14.0).pb(13.0)
         .radius(l.t.px("radius-card")).border(1.0, l.c("border-hairline")).border_layout().fill(l.c("chip-bg"))
         .child(head)
@@ -427,7 +442,7 @@ fn plan_meter(l: &crate::look::controls::Look, account_key: &str, window: UsageW
     let key = format!("{account_key}-{}", window.name);
     let mut line = col().gap(6.0).w_full().child(
         row().key(format!("{key}-head")).w_full().gap(12.0).items_baseline()
-            .child(text(name.clone()).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).min_w(0.0).wrap())
+            .child(text(name.clone()).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).shrink().min_w(0.0).wrap())
             .child(text(figure).font((rune::TextStyle { weight: 500.0, ..type_::BODY }).features("'tnum' 1")).color(l.c("text-secondary"))),
     );
     if !window.expired {

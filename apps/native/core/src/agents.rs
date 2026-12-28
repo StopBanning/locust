@@ -232,6 +232,37 @@ pub fn install_package(id: &str) -> Option<String> {
     }
 }
 
+/// The makers' own installers, for a computer with no npm. Electron carries an npm for one (main/bundled-npm.ts, "Locust
+/// did nothing until he installed Node.js"); this app carries no Node, and these need none. OpenCode stays on the release
+/// npm's `opencode-ai` gives, so that Install puts the same agent on every computer.
+const MAKER_LINES: &[(&str, &str)] = &[
+    ("claude", "curl -fsSL https://claude.ai/install.sh | bash"),
+    ("codex", "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"),
+    ("opencode", "curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 1.19.6"),
+];
+
+/// The line of `id`'s own maker, where it has one: a Mac and Linux. Windows has no such shell.
+pub fn maker_line(id: &str) -> Option<&'static str> {
+    if cfg!(windows) { return None; }
+    MAKER_LINES.iter().find(|(agent, _)| *agent == id).map(|(_, line)| *line)
+}
+
+/// Whether `line` is one of the makers' own, whole.
+pub(crate) fn is_maker_line(line: &str) -> bool {
+    MAKER_LINES.iter().any(|(_, own)| *own == line)
+}
+
+/// The line Install runs for `id` here: npm's, or its maker's where npm cannot be run.
+pub fn install_line(id: &str, npm: bool) -> Option<String> {
+    let line = install_command(id)?;
+    Some(if npm { line } else { maker_line(id).map_or(line, str::to_owned) })
+}
+
+/// Whether `id` can only be installed through an npm this computer has not got.
+pub fn waits_for_npm(id: &str, npm: bool) -> bool {
+    !npm && install_command(id).is_some() && maker_line(id).is_none()
+}
+
 /// installSentence: what a NOT INSTALLED row says, standing on its own (no terminal in it: the row's Install does it).
 pub fn install_sentence(id: &str, display_name: &str) -> String {
     let Some(facts) = runtime_install_facts(id) else {
@@ -426,7 +457,7 @@ fn never_unsupported(_: &crate::runtime::version::Version) -> Option<String> {
     None
 }
 
-fn re(pattern: &'static str) -> regex::Regex {
+fn re(pattern: &'static str) -> &'static regex::Regex {
     crate::invariants::regex(pattern)
 }
 
@@ -1448,6 +1479,35 @@ fn outstanding() -> std::sync::Arc<std::sync::Mutex<std::collections::HashMap<St
 /// The beat between one agent's check starting and the next (index.ts `staggerMs: 70`).
 pub const SWEEP_STAGGER: std::time::Duration = std::time::Duration::from_millis(70);
 
+/// The real narrative is attached before launching any check. Joined
+/// outstanding checks retain their original watcher (Electron index.ts:
+/// 957–975); a late completion may appear after the sweep's finished event.
+fn logged_sweep(machine:&Machine,extra:Vec<SweepCheck>,plan:&SweepPlan,
+    log:std::sync::Arc<crate::discovery_service::DiscoveryLog>,before:&[Found],publish:impl FnOnce(&[Found]))->Vec<Found>{
+    log.start();
+    let extra=extra.into_iter().map(|check|{
+        // Electron emits Antigravity's probe events itself; Apple's
+        // optional helper has no corresponding log row (index.ts:840–865,965–968).
+        if check.id!="antigravity"{return check;}
+        let SweepCheck{id,run,pending}=check;
+        let watch=log.clone();
+        SweepCheck{id,run:Box::new(move|located|{
+            watch.started("antigravity","Antigravity","antigravity");
+            let answer=run(located);
+            if let Some(ref found)=answer{watch.finished("antigravity",found);}
+            answer
+        }),pending}
+    }).collect();
+    let plan=SweepPlan{deadline:plan.deadline,
+        each:EachOptions{watch:Some(log.clone()),..plan.each.clone()},
+        outstanding:plan.outstanding.clone(),late:plan.late.clone()};
+    let settled=sweep(machine,extra,&plan);
+    let answers=keep_what_was_answered(&settled,before);
+    publish(&answers);
+    log.finish(&answers);
+    answers
+}
+
 /// Every agent, checked for real: each one found on PATH (the window adopts the terminal's PATH at launch) is asked
 /// its version, its help and its sign-in check, a beat apart and overlapping, bounded by `FIRST_SCREEN_DEADLINE` so
 /// one slow agent never stalls the first screen. One that answers later is patched into the held answer, and the
@@ -1492,11 +1552,7 @@ pub fn discover_with_deadline(deadline: std::time::Duration) -> Vec<Found> {
         }),
     };
     let before = crate::invariants::lock(&HELD_DISCOVERY).as_ref().map(|h| h.value.clone()).unwrap_or_default();
-    let settled = sweep(&machine, extra, &plan);
-    // An agent the sweep went on without keeps its last definite answer (keepWhatWasAnswered).
-    let answers = keep_what_was_answered(&settled, &before);
-    held_a_sweep(&answers);
-    answers
+    logged_sweep(&machine,extra,&plan,crate::discovery_service::discovery_log(),&before,held_a_sweep)
 }
 
 /// index.ts `answeredLate`: the held answer gets the late one, a start reads it as asked now, and the window is told
@@ -1511,9 +1567,13 @@ fn answered_late(id: &str, found: Option<&Found>) {
 /// One agent asked alone, for real: the same lookups and bounded checks a sweep gives it (discoverInstalledRuntimes
 /// with `only`).
 pub fn discover_one_now(id: &str) -> Option<Found> {
-    let machine = Machine::this_mac();
+    discover_one_logged(&Machine::this_mac(),id,&crate::discovery_service::discovery_log())
+}
+fn discover_one_logged(machine:&Machine,id:&str,log:&crate::discovery_service::DiscoveryLog)->Option<Found>{
     let find = |c: &str| (machine.find)(c);
-    discover_one(id, &machine.seams(&find))
+    let answer=discover_one(id, &machine.seams(&find));
+    if answer.is_some(){log.reasked(id);}
+    answer
 }
 
 /// The last full sweep's answer, as Electron's `discoveryCache` holds it: what a start reads first.

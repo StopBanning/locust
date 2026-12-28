@@ -32,51 +32,47 @@ fn workflow_case(case: &str) {
 
 // case: does nothing more while Locust is open on the PC
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_does_not_query_github_while_the_pc_is_open() { workflow_case("open"); }
 
 // case: only notes what is open the first time, then tells and rings for a check that starts failing
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_records_a_baseline_then_requests_one_check_alert() { workflow_case("first"); }
 
 // case: does not tell again what the PC told before it went off
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_uses_the_last_receipt_from_the_pc() { workflow_case("pc-told"); }
 
 // case: keeps quiet hours, in the person’s own time zone
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_keeps_quiet_hours_in_the_persons_time_zone() { workflow_case("quiet"); }
 
 // case: brings the morning brief once a day from its hour on, and rings for it
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_requests_the_morning_brief_alert_only_once() { workflow_case("brief"); }
 
 // case: says GitHub could not be read, rings nothing, and keeps what was known for the next look
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_preserves_its_previous_receipt_when_github_cannot_be_read() { workflow_case("unreadable"); }
 
 // case: stops quietly once the away look is off in Locust
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_stops_before_github_when_locust_turns_it_off() { workflow_case("off"); }
 
 // case: reads its settings only as Locust wrote them
 #[test]
-#[ignore = "requires Node; explicitly run scout_away_workflow_tests with --ignored"]
 fn workflow_rejects_settings_locust_did_not_write() { workflow_case("settings"); }
 
 // case: is what its source builds to
 #[test]
-#[ignore = "requires Node and the desktop's installed build dependencies"]
+#[cfg_attr(not(target_os = "macos"), ignore = "the Linux job installs no desktop packages; the Mac job does")]
 fn the_packaged_away_workflow_matches_its_source() {
     // scout-away-comes-in-by-a-pull-request.test.ts:283–287 calls builtScoutAway. Use its read-only CLI check
     // against the very resource PACKAGED_AWAY_SCRIPT embeds; never run the workflow here.
     let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
+    if std::env::var_os("CI").is_none() && !desktop.join("node_modules").exists() {
+        eprintln!("skipped: this checkout has no desktop packages (pnpm install)");
+        return;
+    }
     let node = std::env::var_os("LOCUST_TEST_NODE").unwrap_or_else(|| "node".into());
     let output = Command::new(node)
         .current_dir(desktop)

@@ -71,25 +71,24 @@ fn gemini_file_link_is_quiet_mono_without_underline_and_hovers_the_path() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     assert_eq!(local_rule("font-family"), "var(--lc-font-mono)");
     assert_eq!(local_rule("border-bottom"), "0");
-    let token = local_rule("color").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    // Known difference (27 Dec 2026): a file name has its sentence's own ink, where Electron has the secondary one.
     for dark in [true, false] {
         let source = format!("[wire.log]({FILE})\n\n[docs](https://example.com/guide)");
         let mut rt = draw(&source, dark);
         let el = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("wire.log")).expect("the painted file label");
-        let ink = crate::look::tokens(dark).color(token);
+        let ink = Palette::new(dark).text;
         let glyphs = glyphs(&rt, el.rect);
         assert_eq!(glyphs.len(), "wire.log".len(), "only the file label is drawn");
         assert!(glyphs.iter().all(|g| [ink.premul(1.0), ink.premul_srgb(1.0)].iter().any(|c|
-            c.iter().zip(g.fill).all(|(c, f)| (c - f).abs() < 0.002))), "file label uses Electron's secondary ink");
+            c.iter().zip(g.fill).all(|(c, f)| (c - f).abs() < 0.002))), "the file label is in the reply's own ink");
         let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
         let mut expected = Runtime::with_text(
             (State::default(), "wire.log".to_owned(), dark),
             |(_, words, dark), _| {
                 let font = type_::prose("standard");
                 let scale: f32 = local_rule("font-size").strip_suffix("em").unwrap().parse().unwrap();
-                let key = local_rule("color").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
                 rune::rich(words.clone(), vec![rune::Span::new(0, words.len()).mono().size(font.size * scale)])
-                    .font(font).color(crate::look::tokens(*dark).color(key)).w_full().exact_lines()
+                    .font(font).color(Palette::new(*dark).text).w_full().exact_lines()
             },
             (700.0, 90.0), Env::new(dark, 1.0), fonts,
         );
@@ -152,16 +151,14 @@ fn inline_code_keeps_the_list_markers_and_wrapped_lines_on_normal_leading() {
         .max_by_key(|i| i.path.len()).unwrap();
     let no_code = painted_lines(&rt, find("Trade-offs (Sure):").rect);
     assert!(no_code.len() >= 2, "the control actually wraps: {no_code:?}");
-    // The CSS unitless body leading times the inherited li size is the line pitch.
+    // Known differences (Colin, 23 and 24 Dec): a reply's list is set at the paragraph's size, not the body's 13.5, so
+    // its line is the paragraph's own (`look::reading_size`).
     // Mixed faces can move the subpixel ascent/descent: compare actual glyph bands and
-    // require every item's average line height within half a point of the CSS strut.
-    let t = crate::look::tokens(true);
-    let body = t.px("text-body");
-    let css = include_str!("../../../desktop/src/renderer/src/tokens.css");
-    let leading: f32 = css.split("--lc-leading-prose:").nth(1).unwrap().split(';').next().unwrap().trim().parse().unwrap();
-    let ideal = body * leading;
-    assert!((find("Sure:").rect[0] - find("Free key").rect[0] - t.px("space-5")).abs() < 0.05,
-        "the Sure and Trade-offs bullets are indented from their parent, as shell.css:19224–19227");
+    // require every item's average line height within half a point of that line.
+    let ideal = crate::look::reading_size::line("standard");
+    // Known difference (27 Dec 2026): a nested list is a letter and a half in from its parent's words (24 at 16), where Electron has 12.
+    assert!((find("Sure:").rect[0] - find("Free key").rect[0] - 24.0).abs() < 0.05,
+        "the Sure and Trade-offs bullets are indented from their parent");
     assert!(find("Free key").rect[1] < find("Sure:").rect[1] && find("Sure:").rect[1] < find("Trade-offs (Sure):").rect[1]);
     for prefix in ["Free key", "Sure:", "Trade-offs (Sure):", "Gemini CLI"] {
         let words = find(prefix);
@@ -195,10 +192,7 @@ fn an_inline_code_chip_keeps_its_horizontal_room_without_raising_the_line() {
     let mut ink = glyphs(&rt, el.rect);
     ink.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
     let [left, code, right] = ink.as_slice() else { panic!("expected only X, a and X in the paragraph") };
-    let css = CSS.split("\n.lc-code--inline {").skip(1).filter_map(|part| part.split('}').next()).find_map(|part| {
-        let padding = part.split(';').find_map(|line| line.trim().strip_prefix("padding:"))?.trim();
-        padding.split_whitespace().nth(1)?.strip_suffix("px")?.parse::<f32>().ok()
-    }).unwrap();
+    let pad = crate::look::reading_size::CHIP_PAD[0];
     let gap_l = code.rect[0] - left.rect[0] - left.rect[2];
     let gap_r = right.rect[0] - code.rect[0] - code.rect[2];
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
@@ -211,11 +205,10 @@ fn an_inline_code_chip_keeps_its_horizontal_room_without_raising_the_line() {
     let mut bare: Vec<_> = raw.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
     bare.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
     let [a, b, c] = bare.as_slice() else { panic!("probe paints X, a and X") };
-    let border = type_::INLINE_CODE_BORDER;
-    let want_l = b.rect[0] - a.rect[0] - a.rect[2] + css + border;
-    let want_r = c.rect[0] - b.rect[0] - b.rect[2] + css + border;
+    let want_l = b.rect[0] - a.rect[0] - a.rect[2] + pad;
+    let want_r = c.rect[0] - b.rect[0] - b.rect[2] + pad;
     assert!((gap_l - want_l).abs() <= 1.0 && (gap_r - want_r).abs() <= 1.0,
-        "the CSS's padding keeps neighboring prose out of the chip: {gap_l}/{gap_r} vs {want_l}/{want_r}");
+        "the chip's padding keeps neighboring prose out of the chip: {gap_l}/{gap_r} vs {want_l}/{want_r}");
     assert!((el.rect[3] - type_::prose("standard").line_px()).abs() < 0.05, "chip does not raise the paragraph's ordinary line");
 }
 

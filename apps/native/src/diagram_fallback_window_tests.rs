@@ -2,7 +2,7 @@ use crate::{Palette, State};
 
 #[test]
 fn an_undrawable_diagram_keeps_its_source_and_caption_after_a_diff() {
-    const REPLY: &str = "Here is the change:\n\n```diff\n-old\n+new\n```\n\n```mermaid\nkanban\n  Todo\n```\n\n```js\nconst a = 1\n```";
+    const REPLY: &str = "Here is the change:\n\n```diff\n-old\n+new\n```\n\n```mermaid\narchitecture-beta\n  service todo(server)[Todo]\n```\n\n```js\nconst a = 1\n```";
     let mut window = rune::Runtime::new(
         State::default(),
         |s, _| crate::reply_actions::reply_markdown_for_tests(s, REPLY, &Palette::new(false)),
@@ -19,7 +19,7 @@ fn an_undrawable_diagram_keeps_its_source_and_caption_after_a_diff() {
         let y = e.rect[1] + e.rect[3] / 2.0;
         y >= figure[1] && y <= figure[1] + figure[3] && e.text.as_deref().is_some_and(|t| t.contains(wanted))
     });
-    assert!(inside("kanban"));
+    assert!(inside("architecture-beta"));
     assert!(inside(caption));
     assert!(!inside("const a = 1"));
     assert!(elements.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("const a = 1"))));
@@ -28,7 +28,7 @@ fn an_undrawable_diagram_keeps_its_source_and_caption_after_a_diff() {
 
 #[test]
 fn a_code_fence_inside_a_quote_does_not_steal_the_next_diagrams_caption() {
-    const REPLY: &str = "> A quoted example:\n>\n> ```text\n> quoted_source\n> ```\n\n```mermaid\nkanban\n  Todo\n```\n";
+    const REPLY: &str = "> A quoted example:\n>\n> ```text\n> quoted_source\n> ```\n\n```mermaid\narchitecture-beta\n  service todo(server)[Todo]\n```\n";
     const CAPTION: &str = "Not drawn as a diagram (Locust could not draw it). Its text is above, as written.";
     let mut window = rune::Runtime::new(
         State::default(),
@@ -48,7 +48,7 @@ fn a_code_fence_inside_a_quote_does_not_steal_the_next_diagrams_caption() {
         y >= parent.rect[1] && y <= parent.rect[1] + parent.rect[3]
     };
     assert!(in_box(source("quoted_source"), quote));
-    assert!(in_box(source("kanban"), diagram), "the captioned figure must contain the diagram source");
+    assert!(in_box(source("architecture-beta"), diagram), "the captioned figure must contain the diagram source");
     assert!(in_box(source(CAPTION), diagram));
     assert!(!in_box(source(CAPTION), quote), "the earlier quoted fence must not get the caption");
     assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some(CAPTION)).count(), 1);

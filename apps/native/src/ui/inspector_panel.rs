@@ -2,6 +2,7 @@
 //! (Electron `renderer/src/components/Inspector.tsx`, PARITY row 26).
 
 use super::*;
+use std::path::{Path, PathBuf};
 use crate::look::controls::Look;
 use locust_core::ran_on::{folder_name, ran_on_line};
 use locust_core::inspector::{
@@ -57,6 +58,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     .on_press(|s: &mut State| {
         s.inspector_open = !s.inspector_open;
         if s.inspector_open {
+            s.inspector_artifact_refusal = None;
             s.review = None;
             crate::changes_panel::close(s);
             s.terminal.open = false;
@@ -69,17 +71,13 @@ fn reports_for_state(s: &State) -> Vec<RunReport> {
     let Some(pane) = &s.ledger else {
         return Vec::new();
     };
-    let workspace = pane
-        .header
-        .folder
-        .as_deref()
-        .or(s.home.folder_path.as_deref());
+    let workspace = crate::thread_view::conversation_folder(s).map(|path| path.to_string_lossy().into_owned());
     let inputs = pane
         .worker
         .as_ref()
         .map(|w| w.inspector_inputs())
         .unwrap_or_default();
-    build_conversation_reports(&inputs, workspace)
+    build_conversation_reports(&inputs, workspace.as_deref())
 }
 
 fn tone_color(tone: SignalTone, l: &Look) -> Color {
@@ -119,19 +117,23 @@ fn receipt_wait(l: &Look, running: bool) -> El {
 
 /// shell.css:2826–2849 and 25915–25954. The late field-label override wins over the
 /// original .lc-receipt dt rule: sentence case, 12/600 UI, secondary instead of stamped mono.
-fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>) -> El {
+fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>, titles: &[(&str, String)]) -> El {
     let label_style = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
     let description = prose(l, "text-description", 400.0);
     let label_width = facts.iter().map(|(label, _, _, _)| rune::text::measure(label, &[], label_style, None).0)
         .fold(0.0, f32::max);
-    let max_value = 60.0 * rune::text::measure("0", &[], description, None).0;
+    let max_value = crate::look::controls::ch_width(description,60.0);
     // Inspector.tsx gives the dl .lc-receipt--flush (no padding) and leaves its one-em margins.
     let mut grid = col().key("inspector-facts").w_full().mt(description.size).mb(description.size).gap(l.t.px("space-3"));
     for (label, value, mono, colour) in facts {
+        let mut shown = text(value).font(if mono { description.mono() } else { description }).color(l.c(colour))
+            .grow(1.0).shrink().max_w(max_value).wrap_anywhere().key(format!("inspector-value-{label}"));
+        if let Some((_, title)) = titles.iter().find(|(name, _)| *name == label) {
+            shown = shown.help(title.clone());
+        }
         grid = grid.child(row().w_full().gap(l.t.px("space-6"))
             .child(text(label).w(label_width).pt(2.0).font(label_style).color(l.c("text-secondary")).key(format!("inspector-fact-{label}")))
-            .child(text(value).font(if mono { description.mono() } else { description }).color(l.c(colour))
-                .grow(1.0).shrink().max_w(max_value).wrap_anywhere().key(format!("inspector-value-{label}"))));
+            .child(shown));
     }
     grid
 }
@@ -221,7 +223,95 @@ fn signal_rail(report: &RunReport, l: &Look) -> El {
     rail
 }
 
-pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
+const FILE_GONE: &str = "That file is not there. The teammate named it but did not write it.";
+const FILE_OUTSIDE: &str = "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.";
+const FILE_UNREACHABLE: &str = "That file could not be shown. It is still where it was written.";
+
+// Inspector.tsx:239–255; main/index.ts:6574–6621, reveals, never opens.
+// Unlike a display name, a mission's admitted cwd is authority. A copy
+// can be outside the current conversation's folder. Do not guess which
+// folder a historical or remote path meant, and do not follow links out.
+fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'static str> {
+    if path.trim().is_empty() { return Err("There is no file to show."); }
+    if crate::messages::cloud_files_here(s, mission) == Some(false) { return Err(FILE_GONE); }
+    let meta = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref())
+        .and_then(|worker| worker.inspector_metadata(mission)).ok_or(FILE_UNREACHABLE)?;
+    // A ledger may be imported or damaged: its cwd alone cannot grant
+    // access. Require a folder the host knows (including the host's
+    // compare root). A retained old record without cwd can identify its
+    // folder by the stored workspace id, never by the current selection.
+    let known_folders = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok())
+        .unwrap_or_default();
+    let mut allowed: Vec<PathBuf> = s.teammates.iter().filter_map(|t| t.folder.as_deref())
+        .chain(s.home.folder_path.as_deref()).map(PathBuf::from).collect();
+    allowed.extend(known_folders.iter().map(|folder| PathBuf::from(&folder.path)));
+    let copy_root = s.data.as_ref().map(locust_core::compare_copies::compare_root);
+    if let Some(store) = &s.data {
+        if let Ok(ledger) = store.ledger_dir() { allowed.push(ledger); }
+        allowed.push(store.electron().join("mission-ledger"));
+    }
+    let cwd = meta.cwd.as_deref().filter(|path| !path.is_empty()).or_else(|| {
+        let id = meta.workspace_id.as_deref()?;
+        known_folders.iter().find(|folder| folder.id == id).map(|folder| folder.path.as_str())
+    }).map(Path::new).filter(|path| path.is_absolute());
+
+    let disk_root = |cwd: &Path, known: &[PathBuf]| -> Result<PathBuf, &'static str> {
+        let lexical: Vec<_> = known.iter().filter(|root| root.is_absolute()
+            && crate::file_menu::contains(root, cwd)).collect();
+        if lexical.is_empty() { return Err(FILE_OUTSIDE); }
+        let real = cwd.canonicalize().map_err(|_| FILE_GONE)?;
+        if !lexical.into_iter().filter_map(|root| root.canonicalize().ok())
+            .any(|root| crate::file_menu::contains(&root, &real)) { return Err(FILE_OUTSIDE); }
+        Ok(real)
+    };
+    let wanted = Path::new(path);
+    let real = if wanted.is_relative() {
+        let cwd = cwd.ok_or(FILE_UNREACHABLE)?;
+        let mut known = allowed.clone();
+        if let Some(root) = &copy_root { known.push(root.clone()); }
+        let root = disk_root(cwd, &known)?;
+        let requested = cwd.join(wanted);
+        if !crate::file_menu::contains(cwd, &requested) { return Err(FILE_OUTSIDE); }
+        let real = requested.canonicalize().map_err(|_| FILE_GONE)?;
+        if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
+        real
+    } else if let Some(copy) = &copy_root
+        && crate::file_menu::contains(copy, wanted) {
+        // The copy's root alone is not authority for another column.
+        let cwd = cwd.ok_or(FILE_UNREACHABLE)?;
+        let root = disk_root(cwd, std::slice::from_ref(copy))?;
+        if !crate::file_menu::contains(cwd, wanted) { return Err(FILE_OUTSIDE); }
+        let real = wanted.canonicalize().map_err(|_| FILE_GONE)?;
+        if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
+        real
+    } else {
+        // Electron's host also accepts an absolute named file in another
+        // known workspace. No current conversation folder is guessed.
+        disk_root(wanted, &allowed)?
+    };
+    if !real.is_file() { return Err(FILE_GONE); }
+    Ok(real)
+}
+
+fn show_artifact(s: &mut State, dir: &Path, mission: &str, path: &str) {
+    if !s.inspector_open || s.inspector_tab != Tab::Artifacts
+        || s.ledger.as_ref().is_none_or(|pane| pane.dir != dir)
+        || s.file_view.is_some() || crate::beside::beside_shown(s) || s.review.is_some()
+    { return; }
+    // The press target may be from the last paint: never act on a
+    // different report, or an artifact no longer in that report.
+    let reports = reports_for_state(s);
+    let index = s.inspector_turn.unwrap_or_else(|| reports.len().saturating_sub(1))
+        .min(reports.len().saturating_sub(1));
+    if reports.get(index).is_none_or(|report| report.mission_id != mission
+        || !report.artifacts.iter().any(|art| art.path == path)) { return; }
+    let answer = artifact_on_disk(s, mission, path).map_err(str::to_owned)
+        .and_then(|file| crate::activity_drawers::reveal_finished_file(&file));
+    s.inspector_artifact_refusal = answer.err().map(|why| (dir.to_owned(), mission.to_owned(), why));
+}
+
+pub(super) fn panel(s: &State, p: &Palette) -> Option<El> { panel_with_tabs(s,p,false) }
+pub(super) fn panel_with_tabs(s: &State, p: &Palette, scroll_tabs:bool) -> Option<El> {
     if !s.inspector_open {
         return None;
     }
@@ -234,6 +324,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     let l = Look::of(p);
     let header = inspector_head(&l);
     let tabs = inspector_tabs(s.inspector_tab, &l);
+    let tabs = if scroll_tabs {tabs.scroll_x()} else {tabs};
     let mut body = col().key("inspector-scroll").w_full().grow(1.0).min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).px(14.0).pt(14.0).pb(18.0);
 
@@ -253,7 +344,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
             .min(reports.len().saturating_sub(1));
 
         if reports.len() > 1 {
-            let mut switcher = row().w_full().gap(4.0).wrap().mb(10.0);
+            let mut switcher = row().w_full().gap(4.0).flex_wrap().mb(10.0);
             for (idx, r) in reports.iter().enumerate() {
                 let on = idx == selected_idx;
                 let label = format!("Turn {} · {}", idx + 1, inspector::runtime_display_name(&r.runtime));
@@ -266,8 +357,11 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         .py(4.0)
                         .fill(if on { p.selected } else { p.field })
                         .radius(crate::look::shape::INSPECTOR_PANEL_BUTTON)
-                        .on_press(move |s: &mut State| {
+                        .on_press_tx(move |s: &mut State, tx| {
                             s.inspector_turn = Some(idx);
+                            // Like the adjacent tabs, a report's own rows
+                            // replace the previous report immediately.
+                            tx.instant();
                         }),
                 );
             }
@@ -343,6 +437,11 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         format!("{} recorded in this view", report.event_count)
                     }, false, secondary),
                     (report.cost_label, report.cost_line.clone(), true, secondary),
+                ], &[
+                    ("Runtime", format!("{} {}", report.runtime, report.cli_version.as_deref().unwrap_or("")).trim().to_owned()),
+                    ("Model", report.model.clone()),
+                    ("Account", report.resolved_route_id.clone()),
+                    ("Run", report.mission_id.clone()),
                 ]));
             }
             Tab::Artifacts => {
@@ -355,28 +454,38 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                             .wrap(),
                     );
                 } else {
-                    for art in &report.artifacts {
-                        body = body.child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .padding(6.0)
-                                .fill(p.field)
-                                .radius(crate::look::shape::INSPECTOR_PANEL_CORNER)
-                                .child(
-                                    text(art.shown.clone())
-                                        .font(type_::LABEL)
-                                        .color(p.text)
-                                        .grow(1.0)
-                                        .shrink()
-                                        .wrap_anywhere(),
-                                )
-                                .children(
-                                    art.status
-                                        .as_ref()
-                                        .map(|st| text(st.clone()).font(type_::LABEL).color(p.muted)),
-                                ),
-                        );
+                    for (i, art) in report.artifacts.iter().enumerate() {
+                        let name = format!("Show {} in the file manager", art.shown);
+                        let (dir, mission, path) = (s.ledger.as_ref().unwrap().dir.clone(),
+                            report.mission_id.clone(), art.path.clone());
+                        // Inspector.tsx:235–255; shell.css:18033–18060,
+                        // 2168–2199. Reuse the Activity card's own reveal control.
+                        let row_key = format!("inspector-artifact-row-{mission}-{i}");
+                        let show = crate::activity_drawers::foot_icon(&l, format!("inspector-artifact-show-{mission}-{i}"),
+                            name, &crate::look::icons::FOLDER).mr(l.t.px("space-4"))
+                            .cursor(rune::Cursor::Pointer)
+                            .on_press_tx(move |s: &mut State, tx| {
+                                show_artifact(s, &dir, &mission, &path);
+                                tx.instant();
+                            });
+                        let mut line = row().key(row_key).w_full().center_y().gap(l.t.px("space-4")).py(l.t.px("space-3"))
+                            .child(text(art.shown.clone()).help(art.path.clone())
+                                .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                                .grow(1.0).shrink().min_w(0.0).truncate())
+                            .children(art.status.as_ref().map(|st| text(st.clone())
+                                .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted"))))
+                            .child(show);
+                        if i + 1 != report.artifacts.len() {
+                            line = line.border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
+                        }
+                        body = body.child(line);
+                    }
+                    if let Some((dir, mission, why)) = &s.inspector_artifact_refusal
+                        && s.ledger.as_ref().is_some_and(|pane| &pane.dir == dir)
+                        && mission == &report.mission_id
+                    {
+                        body = body.child(text(why.clone()).font(type_::BODY)
+                            .color(l.c("amber-text")).wrap().role("status").key("inspector-artifact-refusal"));
                     }
                 }
             }
@@ -410,7 +519,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         ("Checkpoints", cp_line, false, secondary),
                         ("Events", report.event_count.to_string(), false, secondary),
                         ("Ledger", report.ledger_label.to_owned(), false, verified),
-                    ]));
+                    ], &[]));
                 }
             }
         }

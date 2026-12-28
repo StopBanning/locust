@@ -251,7 +251,8 @@ pub struct WorkspaceBrief {
 
 /// Reads and bounds `LOCUST.md` with its text (`readWorkspaceBrief`).
 pub fn read_workspace_brief_text(folder: &Path, runtime: Option<&str>) -> Option<WorkspaceBrief> {
-    let raw = std::fs::read_to_string(folder.join(WORKSPACE_BRIEF)).ok()?;
+    // Read as Node reads 'utf8': a byte that is not UTF-8 becomes U+FFFD, and the rest of the file is still given.
+    let raw = String::from_utf8_lossy(&std::fs::read(folder.join(WORKSPACE_BRIEF)).ok()?).into_owned();
     let filtered = match runtime {
         Some(r) => brief_for_runtime(&raw, r),
         None => raw,

@@ -35,6 +35,8 @@ pub struct LiveHost {
     skew_ms: Arc<AtomicI64>,
     /// Checkpoint records already read, per project folder; the first look is a baseline.
     turns_seen: Mutex<HashMap<PathBuf, HashSet<String>>>,
+    #[cfg(test)]
+    send_fixture: Option<Arc<dyn Fn(Send, Origin) -> Result<crate::engine::Started, String> + std::marker::Send + Sync>>,
 }
 
 /// A turn's record, read from its ledger.
@@ -74,7 +76,15 @@ impl LiveHost {
             updates: Mutex::default(),
             skew_ms,
             turns_seen: Mutex::default(),
+            #[cfg(test)]
+            send_fixture: None,
         }
+    }
+
+    fn send_on_engine(&self, job: Send, origin: Origin) -> Result<crate::engine::Started, String> {
+        #[cfg(test)]
+        if let Some(send) = &self.send_fixture { return send(job, origin); }
+        crate::engine_api::api().send(job, origin)
     }
 
     pub fn hooks(&self) -> &Arc<RoutineHooks> {
@@ -125,6 +135,7 @@ impl LiveHost {
             })
             .collect();
         if watching.is_empty() {
+            self.turns_seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
             return false;
         }
         let now = self.now().timestamp_millis();
@@ -132,14 +143,21 @@ impl LiveHost {
         // What each turn wrote, from its checkpoint record: none of it is an arrival.
         let mut seen = self.turns_seen.lock().unwrap_or_else(|e| e.into_inner());
         let projects: HashSet<&PathBuf> = watching.iter().map(|w| &w.project).collect();
+        // Drop projects no longer watched; if watched again later, the first poll re-baselines cleanly.
+        seen.retain(|project, _| projects.contains(project));
         for project in projects {
-            let records = crate::checkpoints::records(&self.store, project).unwrap_or_default();
+            // Skip pruning on transient read errors so existing checkpoints are never treated as new on recovery.
+            let Ok(records) = crate::checkpoints::records(&self.store, project) else {
+                continue;
+            };
             let first = !seen.contains_key(project);
             let known = seen.entry(project.clone()).or_default();
-            for (id, record) in records {
-                if known.insert(id) && !first {
+            let current: HashSet<&str> = records.iter().map(|(id, _)| id.as_str()).collect();
+            known.retain(|id| current.contains(id.as_str()));
+            for (id, record) in &records {
+                if known.insert(id.clone()) && !first {
                     let workspace = record["workspace"].as_str().map(PathBuf::from).unwrap_or_else(|| project.clone());
-                    arrivals.wrote(&workspace, &crate::checkpoints::changed(&record));
+                    arrivals.wrote(&workspace, &crate::checkpoints::changed(record));
                 }
             }
         }
@@ -174,15 +192,15 @@ impl Host for LiveHost {
         self.teammate(teammate).map(|t| Peer { teammate_id: t.id, name: t.name })
     }
 
-    /// A step's turn, through the engine. `send` answers Err only before the agent's process is started -- the
-    /// process is spawned on the turn's own thread, and a failure there is written in the turn's ledger -- so an Err
-    /// proves nothing ran: a preflight refusal in Electron's terms.
+    /// A step's turn through the same engine as a manual Send. A definite
+    /// local preflight refusal proves nothing ran, but losing the shared
+    /// engine's reply does not. The latter keeps the dispatch intent for
+    /// review, as routine-runner.ts keeps an unanswered start.
     fn start(&self, request: StartRequest) -> Result<Begun, StartError> {
         let Some(mut teammate) = self.teammate(&request.peer.teammate_id) else {
             return Err(StartError::Refused { code: "POLICY_REFUSED".into(), message: "That teammate no longer exists.".into() });
         };
         teammate.runs_in = request.mode.clone();
-        let routine = request.started_by["routineId"].as_str().map(str::to_owned);
         let folder = request.cwd.clone().or_else(|| self.folder(&request.home));
         let follow_up = request.follow_up_of.clone();
         let job = Send { teammate, conversation: follow_up.clone(), prompt: request.prompt, model: request.model, effort: request.effort };
@@ -193,19 +211,16 @@ impl Host for LiveHost {
             runtime: Some(request.runtime),
             ..Default::default()
         };
-        match crate::engine_api::api().send(job, origin) {
+        match self.send_on_engine(job, origin) {
             Ok(started) => {
                 // A follow-up's own id: the conversation's newest turn now.
                 let mission = match follow_up {
                     Some(_) => crate::native::real_tip(&started.conversation_id).map_err(StartError::Threw)?,
                     None => started.conversation_id,
                 };
-                // The door's routine_status reads the newest step each routine started (index.ts routineLastStep).
-                if let Some(routine) = &routine {
-                    crate::door_routines::step_started(routine, &mission);
-                }
                 Ok(Begun { run_id: format!("run_{mission}"), mission_id: mission })
             }
+            Err(message) if crate::desk_actions::unknown(&message) => Err(StartError::Threw(message)),
             Err(message) => Err(StartError::Refused { code: refusal_code(&message).into(), message }),
         }
     }
@@ -251,6 +266,16 @@ impl Host for LiveHost {
     fn notify(&self, update: Update) {
         self.updates.lock().unwrap_or_else(|e| e.into_inner()).push(update);
     }
+
+    fn asks_first(&self,name:Option<&str>,routine:&str,step:u64,mission:&str){
+        self.notify(Update::AskFirst{name:name.map(str::to_owned),routine:routine.to_owned(),step});
+        crate::engine_api::changed();
+        // Routine runner's worker, never the window. An uncertain alert
+        // is not an uncertain run admission and is never attempted again.
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::RoutineOk{
+            mission:mission.to_owned(),step,name:name.map(str::to_owned)});
+    }
+
 
     fn copies(&self) -> Option<&RoutineCopies> {
         Some(&self.copies)
@@ -336,8 +361,35 @@ mod tests {
     use crate::routines::progress::StoreRoutines;
     use std::sync::Arc;
 
+    // The runner's worker asks; a window at rest must wake to show the question. In a process of its own: the wake is
+    // the whole process's.
+    #[test]
+    fn a_step_that_asks_first_wakes_the_window_with_the_question_already_there() {
+        const CHILD: &str = "LOCUST_TEST_ROUTINE_ASKS_WAKES";
+        if std::env::var_os(CHILD).is_some() {
+            use std::sync::atomic::AtomicUsize;
+            let (root, store) = fixture();
+            let host = Arc::new(LiveHost::new(store, Utc::now()));
+            let (asked, seen) = (Arc::new(AtomicUsize::new(0)), host.clone());
+            let told = asked.clone();
+            crate::engine_api::wake_for_test(Arc::new(move || { told.fetch_add(seen.take_updates().len(), Ordering::SeqCst); }));
+            crate::routine_runner::Host::asks_first(&*host, Some("Codec"), "Door steps", 2, "mission_step");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let _ = std::fs::remove_dir_all(root);
+            return;
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::a_step_that_asks_first_wakes_the_window_with_the_question_already_there");
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD, "1").output().unwrap();
+        assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    }
+
     fn fixture() -> (PathBuf, Store) {
-        let root = std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap()));
+        fixture_at(std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap())))
+    }
+
+    fn fixture_at(root: PathBuf) -> (PathBuf, Store) {
         let electron = root.join("electron");
         std::fs::create_dir_all(electron.join("mission-ledger")).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
@@ -359,6 +411,60 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    // A browser's lost action reply is protected by DeskHost's call-id
+    // gate; the *engine's* lost start reply must also preserve the real
+    // runner's durable dispatch, including a new call id on a later press.
+    #[test]
+    fn job220_d3_routine_host_keeps_an_uncertain_engine_start_and_will_not_replay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (root, store) = fixture();
+        let saved = crate::routines::save_with_receipt(&store,json!({"name":"Uncertain","teammateId":"codec","steps":["Read"]})).unwrap();
+        let id = saved["routineId"].as_str().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mut host = LiveHost::new(store.clone(),Utc::now());
+        host.send_fixture = Some(Arc::new(move |_,origin| {
+            assert_eq!(origin.started_by.as_ref().unwrap()["kind"],"routine");
+            count.fetch_add(1,Ordering::SeqCst);
+            Err("Locust's engine did not answer: fixture lost the start receipt".into())
+        }));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        assert!(runner.run(id,None).unwrap_err().contains("did not answer"));
+        let pending = crate::routines::progress::get(&store,id).unwrap().unwrap();
+        assert_eq!(pending["execution"]["status"],"dispatching","the uncertain start keeps its durable intent");
+        // A new Run must not make a second engine call. Reconciliation
+        // turns the uncertain dispatch into review, never another start.
+        let next = runner.run(id,None).unwrap().unwrap_err();
+        assert!(next.contains("waiting for review"),"{next}");
+        let held = crate::routines::progress::get(&store,id).unwrap().unwrap();
+        assert_eq!(held["execution"]["status"],"held");
+        assert_eq!(held["execution"]["attemptId"],pending["execution"]["attemptId"]);
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job220_d3_routine_host_clears_a_definite_preflight_refusal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (root, store) = fixture();
+        let saved = crate::routines::save_with_receipt(&store,json!({"name":"Definite","teammateId":"codec","steps":["Read"]})).unwrap();
+        let id = saved["routineId"].as_str().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mut host = LiveHost::new(store.clone(),Utc::now());
+        host.send_fixture = Some(Arc::new(move |_,_| {
+            count.fetch_add(1,Ordering::SeqCst);
+            Err("That teammate no longer exists.".into())
+        }));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        for _ in 0..2 {
+            assert_eq!(runner.run(id,None).unwrap().unwrap_err(),"That teammate no longer exists.");
+            assert!(crate::routines::progress::get(&store,id).unwrap().unwrap().get("execution").is_none());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst),2);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The live host over the native engine and the fake Codex: two steps run as one conversation, recorded as the
@@ -426,16 +532,186 @@ mod tests {
         assert_eq!((ran["routine_id"].as_str(), ran["steps"].as_u64()), (Some(id.as_str()), Some(2)));
         let first = ran["first_conversation_id"].as_str().unwrap().to_owned();
         assert_eq!(read_turn(&first).unwrap().started_by, json!({"kind": "routine", "routineId": id, "step": 1}));
-        assert_eq!(crate::door_routines::last_step(&id).as_deref(), Some(first.as_str()), "kept as the step starts");
+        assert_eq!(crate::routines::progress::last_step(&store, &id).unwrap().as_deref(), Some(first.as_str()), "kept as the step starts");
+        // A separately opened store can read precisely the admitted mission,
+        // before the routine finishes; no process-local map is needed.
+        let reopened = Store::new(store.root().to_path_buf(), store.electron().to_path_buf()).unwrap();
+        let on_disk = || serde_json::from_slice::<Value>(&std::fs::read(store.root().join("routines.json")).unwrap()).unwrap();
+        assert_eq!(on_disk()["routines"][0]["lastStepMissionId"], first);
+        assert_eq!(crate::routines::progress::last_step(&reopened, &id).unwrap(), Some(first.clone()));
         wait("the run to finish", || {
             runner.ended().unwrap();
             crate::routines::progress::get(&store, &id).unwrap().unwrap()["runs"] == 1
         });
-        let second = crate::door_routines::last_step(&id).unwrap();
+        let second = crate::routines::progress::last_step(&store, &id).unwrap().unwrap();
         assert_ne!(second, first, "step 2 started and was kept");
         assert_eq!(tools.call("routine_status", &json!({"routine": id})).text, "Unknown cards scenario");
+        assert_eq!(on_disk()["routines"][0]["lastStepMissionId"], second);
+        assert!(on_disk()["routines"][0].get("execution").is_none());
+        assert_eq!(crate::routines::progress::last_step(&reopened, &id).unwrap(), Some(second.clone()));
+        // Exercise the door's actual read even if a record becomes damaged
+        // after the successful start: this is not "no answer".
+        let saved = on_disk();
+        let mut unreadable = saved.clone();
+        unreadable["routines"][0]["lastStepMissionId"] = json!("../not-a-mission");
+        store.save_json("routines.json", &unreadable).unwrap();
+        let answer = tools.call("routine_status", &json!({"routine": id}));
+        assert!(answer.is_error);
+        assert_eq!(answer.text, "The run ended, but its last step receipt could not be read.");
+        store.save_json("routines.json", &saved).unwrap();
+        assert_eq!(tools.call("routine_status", &json!({"routine": id})).text, "Unknown cards scenario");
+        crate::routines::remove(&store, &id).unwrap();
+        assert!(on_disk()["routines"].as_array().unwrap().is_empty());
+        assert!(crate::routines::progress::last_step(&reopened, &id).is_err());
+        assert!(tools.call("routine_status", &json!({"routine": id})).is_error);
         drop(_hook);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// index.ts:10425–10428 exposes the same routine runner to outside apps. The window offers
+    /// its runner in a separate process; the engine's actual door still lists/runs/reads it.
+    fn split_routine_door(tcp: bool, test_name: &str) {
+        use crate::engine_api::{DoorChange, EngineApi};
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "LOCUST_ROUTINE_SPLIT_TEST";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(path);
+            let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+            // Linux cannot bind AF_UNIX. Its separate window child runs fake turns locally and
+            // carries the exact same private callback protocol over a test-only loopback stream.
+            let fake = tcp.then(|| ("python3".into(), vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), "cards-routine".into()]));
+            let _guard = crate::native::hooks::install(store.clone(), fake);
+            if !tcp {
+                let client = Arc::new(crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET)));
+                crate::engine_api::install(client).unwrap();
+            }
+            let host = Arc::new(LiveHost::new(store.clone(), Utc::now()));
+            let runner = Arc::new(RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host));
+            crate::door_routines::offer(runner.clone());
+            if tcp {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                println!("ROUTINE_WINDOW_READY {}", listener.local_addr().unwrap());
+                let owned = store.clone();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        crate::door_routines::test_serve_one(&owned, &mut stream.unwrap());
+                    }
+                });
+            } else {
+                println!("ROUTINE_WINDOW_READY");
+            }
+            std::io::stdout().flush().unwrap();
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "finish");
+            wait("the outside run to finish", || {
+                runner.ended().unwrap();
+                crate::routines::progress::all(&store).unwrap().iter().any(|r| r["runs"] == 1)
+            });
+            println!("ROUTINE_WINDOW_FINISHED");
+            std::io::stdout().flush().unwrap();
+            line.clear();
+            std::io::stdin().lock().read_line(&mut line).unwrap();
+            return;
+        }
+        // A short socket pathname even beneath the isolated runner's canonical /private/tmp.
+        let short = std::env::temp_dir().join(format!("rt-{}", crate::invariants::unique_nanos() % 10_000_000));
+        let (root, store) = fixture_at(short);
+        let _guard = crate::native::hooks::install(
+            store.clone(),
+            Some(("python3".into(), vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), "cards-routine".into()])),
+        );
+        crate::routines::save(&store, json!({"name": "Door steps", "teammateId": "codec", "steps": ["First.", "Second."]})).unwrap();
+        let id = crate::routines::progress::all(&store).unwrap()[0]["routineId"].as_str().unwrap().to_owned();
+        let server = (!tcp).then(|| crate::engine_process::Server::start(store.root()).unwrap());
+        let client = server.as_ref().map(|_| crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET)));
+        let direct_door = tcp.then(|| crate::door::Door::for_store(store.clone(), "fixture-locust"));
+        if let Some(client) = &client {
+            client.door(DoorChange::Load).unwrap();
+            assert!(client.door(DoorChange::Enabled(true)).unwrap().settings.enabled);
+        } else {
+            let door = direct_door.as_ref().unwrap();
+            door.load();
+            assert!(door.set_enabled(true).settings.enabled);
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD, &root).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Child(child);
+        let mut to = child.0.stdin.take().unwrap();
+        let from = BufReader::new(child.0.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in from.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() { break; }
+            }
+        });
+        let read_marker = |marker: &str| loop {
+            let line = rx.recv_timeout(std::time::Duration::from_secs(40)).expect("window did not answer");
+            if line.contains(marker) { break line; }
+        };
+        let ready = read_marker("ROUTINE_WINDOW_READY");
+        if tcp {
+            let addr = ready.split_whitespace().last().unwrap().parse().unwrap();
+            crate::door_routines::test_remote_at(&store, addr);
+        }
+        let connection = store.root().join(crate::door::CONNECTION_FILE);
+        let call = |name: &str, args: Value| {
+            let v = crate::door::bridge_call(&connection, name, &args);
+            (v["isError"].as_bool().unwrap_or(false), v["content"][0]["text"].as_str().unwrap().to_owned())
+        };
+        let listed = call("list_routines", json!({}));
+        assert!(!listed.0, "engine door has no window runner: {}", listed.1);
+        assert!(serde_json::from_str::<Value>(&listed.1).unwrap().as_array().unwrap().iter().any(|r| r["id"] == id));
+        // Talk straight to the private callback, simulating a stale sender or a local app
+        // bypassing the outside HTTP door. The receiving owner applies the saved door rules.
+        let find = |name: &str| crate::routines::progress::all(&store).unwrap().into_iter()
+            .find(|row| row["name"] == name).unwrap()["routineId"].as_str().unwrap().to_owned();
+        crate::routines::pause(&store, &id, true, "2026-12-22T00:00:00Z").unwrap();
+        assert!(crate::door_routines::run(&store, &id, None).unwrap_err().contains("is paused in Locust"));
+        crate::routines::pause(&store, &id, false, "2026-12-22T00:00:00Z").unwrap();
+        crate::routines::save(&store, json!({"name": "Folder rule", "teammateId": "codec", "steps": ["Read {{folder}}."],
+            "inputs": [{"key":"folder","label":"Folder","kind":"folder","required":true}]})).unwrap();
+        assert!(crate::door_routines::run(&store, &find("Folder rule"), None).unwrap_err().contains("asks for a folder"));
+        crate::routines::save(&store, json!({"name": "Write rule", "teammateId": "codec", "mode":"accept-edits","steps": ["Write it."]})).unwrap();
+        assert!(crate::door_routines::run(&store, &find("Write rule"), None).unwrap_err().contains("Use each teammate's own mode"));
+        let ran = call("run_routine", json!({"routine": id}));
+        assert!(!ran.0, "{}", ran.1);
+        let first = serde_json::from_str::<Value>(&ran.1).unwrap()["first_conversation_id"].as_str().unwrap().to_owned();
+        assert_eq!(read_turn(&first).unwrap().started_by, json!({"kind": "routine", "routineId": id, "step": 1}));
+        assert_eq!(crate::door_routines::steps(&store), vec![(id.clone(), 1, 2, first)]);
+        assert_eq!(call("routine_status", json!({"routine": id})), (false, "Still working: step 1 of 2.".into()));
+        writeln!(to, "finish").unwrap();
+        read_marker("ROUTINE_WINDOW_FINISHED");
+        assert_eq!(call("routine_status", json!({"routine": id})), (false, "Unknown cards scenario".into()));
+        writeln!(to, "close").unwrap();
+        assert!(child.0.wait().unwrap().success());
+        assert_eq!(call("list_routines", json!({})), (true, "This Locust does not offer routines to other apps.".into()));
+        if let Some(client) = client {
+            client.shut_down();
+            client.wait_for_shutdown();
+        }
+        if let Some(door) = direct_door { door.dispose(); }
+        drop(server);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_engines_outside_door_reaches_the_windows_routine_runner() {
+        split_routine_door(false, "routine_host::tests::the_engines_outside_door_reaches_the_windows_routine_runner");
+    }
+
+    #[test]
+    fn the_outside_door_uses_the_routine_owner_over_loopback() {
+        split_routine_door(true, "routine_host::tests::the_outside_door_uses_the_routine_owner_over_loopback");
     }
 
     // apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts:185
@@ -468,6 +744,107 @@ mod tests {
         assert!(host.watch(&routines));
         let id = routines[0]["routineId"].as_str().unwrap();
         assert_eq!(host.arrivals_ready(id, host.now().timestamp_millis()), vec!["invoice.pdf"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn turns_seen_drops_unwatched_projects_and_removed_checkpoints_while_keeping_active_ones() {
+        let (root, store) = fixture();
+        let work_a = root.join("work").canonicalize().unwrap();
+        let work_b = root.join("work-b");
+        std::fs::create_dir_all(work_a.join("inbox")).unwrap();
+        std::fs::create_dir_all(work_b.join("inbox")).unwrap();
+        let work_b = work_b.canonicalize().unwrap();
+        std::fs::write(
+            store.electron().join("teammates.json"),
+            json!({"schemaVersion": 1, "teammates": [
+                {"teammateId": "codec", "name": "Codec", "hue": "blue", "role": "Custom",
+                 "createdAt": "2026-11-01T00:00:00Z", "folder": work_a.to_string_lossy(),
+                 "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}},
+                {"teammateId": "active", "name": "Active", "hue": "teal", "role": "Custom",
+                 "createdAt": "2026-11-01T00:00:00Z", "folder": work_b.to_string_lossy(),
+                 "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        crate::routines::save(&store, json!({"name": "Inbox A", "teammateId": "codec", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        crate::routines::save(&store, json!({"name": "Inbox B", "teammateId": "active", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        let all = crate::routines::progress::all(&store).unwrap();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let host = LiveHost::new(store.clone(), Utc::now());
+
+        // Write 15 checkpoints in each project through the real checkpoint path.
+        for i in 0..15 {
+            let ta = crate::checkpoints::Turn::begin(&store, &work_a);
+            std::fs::write(work_a.join(format!("a_{i}.txt")), format!("{i}\n")).unwrap();
+            ta.finish_reporting_edits(&store, &format!("mission_a_{i:02}")).unwrap();
+
+            let tb = crate::checkpoints::Turn::begin(&store, &work_b);
+            std::fs::write(work_b.join(format!("b_{i}.txt")), format!("{i}\n")).unwrap();
+            tb.finish_reporting_edits(&store, &format!("mission_b_{i:02}")).unwrap();
+        }
+        assert!(!host.watch(&all));
+        {
+            let seen = host.turns_seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[&work_b].len(), 15);
+        }
+
+        // Remove the oldest 10 checkpoint files from work_b on disk and stop watching work_a.
+        let checkpoints_root = store.root().join("checkpoints");
+        for entry in std::fs::read_dir(&checkpoints_root).unwrap().flatten() {
+            let turns_dir = entry.path().join("turns");
+            for i in 0..10 {
+                let _ = std::fs::remove_file(turns_dir.join(format!("mission_b_{i:02}.json")));
+            }
+        }
+        let active_only: Vec<Value> = all.iter().filter(|r| r["teammateId"] == "active").cloned().collect();
+        assert!(!host.watch(&active_only));
+        {
+            let seen = host.turns_seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "unwatched project must be dropped from turns_seen");
+            assert!(seen.contains_key(&work_b), "active watched project must stay");
+            assert_eq!(seen[&work_b].len(), 5, "removed checkpoint ids must be pruned from turns_seen");
+            assert!(seen[&work_b].contains("mission_b_14"), "newest active checkpoint must stay");
+        }
+
+        // When no routines watch files, turns_seen is cleared completely.
+        assert!(!host.watch(&[]));
+        assert!(host.turns_seen.lock().unwrap().is_empty(), "turns_seen must clear when nothing is watched");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn turns_seen_keeps_active_checkpoints_so_a_later_person_file_is_not_suppressed() {
+        let (root, store) = fixture();
+        let work = root.join("work").canonicalize().unwrap();
+        std::fs::create_dir_all(work.join("inbox")).unwrap();
+        crate::routines::save(&store, json!({"name": "First", "teammateId": "codec", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        let first_only = crate::routines::progress::all(&store).unwrap();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let host = LiveHost::new(store.clone(), Utc::now());
+
+        assert!(!host.watch(&first_only));
+        let turn = crate::checkpoints::Turn::begin(&store, &work);
+        std::fs::write(work.join("inbox/report.md"), "from turn\n").unwrap();
+        turn.finish_reporting_edits(&store, "mission_turn_active").unwrap();
+        assert!(!host.watch(&first_only));
+
+        // The file is cleared, then a second routine begins watching the same inbox.
+        std::fs::remove_file(work.join("inbox/report.md")).unwrap();
+        crate::routines::save(&store, json!({"name": "Second", "teammateId": "codec", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        let both = crate::routines::progress::all(&store).unwrap();
+        let second_id = both.iter().find(|r| r["name"] == "Second").unwrap()["routineId"].as_str().unwrap().to_owned();
+        assert!(!host.watch(&both));
+
+        // A person now places a new file with the same name: the old turn's checkpoint must still be remembered as seen
+        // so watch() does not re-apply it and suppress the person's arrival.
+        std::fs::write(work.join("inbox/report.md"), "from person\n").unwrap();
+        assert!(!host.watch(&both));
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(host.watch(&both));
+        assert_eq!(host.arrivals_ready(&second_id, host.now().timestamp_millis()), vec!["report.md"]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

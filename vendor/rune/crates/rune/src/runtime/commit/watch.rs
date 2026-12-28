@@ -8,7 +8,10 @@ impl<S: 'static> Runtime<S> {
         self.commit_why |= why;
         if crate::tooling::interaction::on() { self.watch.interaction.committed(why); }
         self.watch.cause = why;
-        self.commit(tx);
+        if why != CommitWhy::INPUT || tx.ordinary_edits == 0 {
+            crate::runtime::cx::non_text_edit();
+        }
+        self.commit_counted(tx);
         self.watch.cause = 0;
     }
 

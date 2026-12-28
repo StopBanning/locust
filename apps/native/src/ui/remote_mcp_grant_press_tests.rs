@@ -100,7 +100,7 @@ fn press_pending_card(on_settings: bool, allow: bool) {
     if on_settings {
         state.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     }
-    assert!(poll(&mut state));
+    assert!(poll_landed(&mut state));
     let mut window = rune::Runtime::new(
         state,
         crate::view,
@@ -170,4 +170,152 @@ fn pressing_allow_on_home_completes_the_waiting_apps_grant() {
 #[test]
 fn pressing_deny_in_settings_ends_the_request_without_a_grant() {
     press_pending_card(true, false);
+}
+
+// RemoteMcpSettings.tsx:47–64,80–87 and remote-mcp.ts:324–335.
+// The fake relay never sends anything away. The actual mounted switch,
+// Allow/Deny card, OAuth code/token exchange and persisted-grant reader do.
+#[derive(Default)]
+struct Job248Relay {
+    opened: std::sync::Mutex<Vec<bool>>,
+    shared: std::sync::Mutex<Vec<Value>>,
+}
+impl McpRelay for Job248Relay {
+    fn address(&self) -> Option<String> { Some("https://fixture.invalid/relay/mcp".into()) }
+    fn open(&self, on: bool) -> bool { self.opened.lock().unwrap().push(on); true }
+    fn share(&self, keys: Value) { self.shared.lock().unwrap().push(keys); }
+}
+struct Job248Profile(PathBuf);
+impl Drop for Job248Profile { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+#[inline(never)]
+fn job248_remote_window(data: &locust_core::store::Store, relay: Arc<Job248Relay>) ->
+    (Box<rune::Runtime<State>>, mpsc::Receiver<()>) {
+    let mut s = State::default();
+    s.demo = true;
+    s.engine = Some(Kind::Native);
+    s.data = Some(data.clone());
+    s.browser.initialized = true;
+    s.remote_mcp_read.relay = Some(relay);
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+    s.reduced_motion.set(true);
+    let (wake, heard) = mpsc::channel();
+    set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1280.0, 3600.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    job248_remote_until(&mut rt, &heard, |s| s.remote_mcp.is_some());
+    (rt, heard)
+}
+fn job248_remote_until(rt: &mut rune::Runtime<State>, wake: &mpsc::Receiver<()>, done: impl Fn(&State)->bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done(&rt.state) {
+        rt.update_if(|s, _| poll(s));
+        if !done(&rt.state) {
+            assert!(std::time::Instant::now() < until, "Remote MCP receipt never landed");
+            let _ = wake.recv_timeout(std::time::Duration::from_millis(20));
+        }
+    }
+    rt.invalidate(); rt.settle_all(); rt.frame(0.016);
+}
+fn job248_remote_press(rt: &mut rune::Runtime<State>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    rt.settle_all(); rt.frame(0.016);
+    let (x,y) = rt.find(key).expect(key);
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+}
+fn job248_fake_sign_in(rt: &mut rune::Runtime<State>, wake: &mpsc::Receiver<()>,
+    remote: Arc<RemoteMcp>, allow: bool) -> RemoteMcpReply {
+    let (sent, received) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = remote.answer(&ask(AskKind::Connect, json!({
+            "client_id":CLIENT,"client":"Fixture app","redirect":REDIRECT,
+            "challenge":sha256_b64url(VERIFIER),"match":"482913"
+        })));
+        let _ = sent.send(result);
+    });
+    job248_remote_until(rt, wake, |s| s.remote_mcp.as_ref().is_some_and(|s|!s.asking.is_empty()));
+    assert!(rt.find("remote-connect").is_some());
+    job248_remote_press(rt, if allow {"remote-connect-allow"} else {"remote-connect-deny"});
+    let result = received.recv_timeout(std::time::Duration::from_secs(30)).expect("the real card answered its own request");
+    worker.join().unwrap();
+    assert!(rt.find("remote-connect").is_none());
+    result
+}
+fn job248_list_status(remote: &RemoteMcp, access: &str) -> u16 {
+    remote.answer(&RemoteMcpAsk {
+        ask:"fixture-list".into(),kind:AskKind::Call,
+        body:json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
+        auth:Some(access.into()),
+    }).status
+}
+
+#[test]
+fn job248_remote_allow_deny_fresh_grant_failed_remove_retry_even_off() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = Job248Profile(std::env::temp_dir().join(format!("locust-job248-remote-{}-{}",
+        std::process::id(), NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
+    let data = locust_core::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    std::fs::create_dir_all(data.root()).unwrap();
+    let relay = Arc::new(Job248Relay::default());
+    let (mut rt,wake) = job248_remote_window(&data, relay.clone());
+    assert!(!rt.state.remote_mcp.as_ref().unwrap().enabled);
+    job248_remote_press(&mut rt,"remote-mcp-switch");
+    job248_remote_until(&mut rt,&wake,|s|s.remote_mcp.as_ref().is_some_and(|s|s.enabled));
+    assert!(rt.find("remote-mcp-address").is_some());
+    assert_eq!(*relay.opened.lock().unwrap(),[true]);
+    let remote = service(&rt.state).unwrap();
+    let denied = job248_fake_sign_in(&mut rt,&wake,remote.clone(),false);
+    assert_eq!(denied.status,403);
+    assert!(remote.look().apps.is_empty());
+    let allowed = job248_fake_sign_in(&mut rt,&wake,remote.clone(),true);
+    assert_eq!(allowed.status,200);
+    let answer:Value=serde_json::from_str(&allowed.body).unwrap();
+    let code=answer["code"].as_str().unwrap();
+    let traded=remote.answer(&ask(AskKind::Token,json!({
+        "grant_type":"authorization_code","client_id":CLIENT,"redirect_uri":REDIRECT,
+        "code":code,"code_verifier":VERIFIER,
+    })));
+    assert_eq!(traded.status,200);
+    let keys:Value=serde_json::from_str(&traded.body).unwrap();
+    let access=keys["access_token"].as_str().unwrap();
+    job248_remote_until(&mut rt,&wake,|s|s.remote_mcp.as_ref().is_some_and(|s|s.apps.len()==1));
+    let id=rt.state.remote_mcp.as_ref().unwrap().apps[0].id.clone();
+    let remove=format!("remote-mcp-remove-{id}");
+    assert!(rt.find(&remove).is_some());
+    drop(rt); drop(remote);
+    let (mut fresh,wake)=job248_remote_window(&data,relay.clone());
+    let owner=service(&fresh.state).unwrap();
+    assert!(fresh.find(&remove).is_some());
+    assert_eq!(job248_list_status(&owner,access),200);
+
+    let obstruction=data.root().join(format!("{REMOTE_MCP_FILE}.tmp"));
+    std::fs::create_dir(&obstruction).unwrap();
+    job248_remote_press(&mut fresh,&remove);
+    job248_remote_until(&mut fresh,&wake,|s|s.phone_anywhere_link.remote_mcp_change.is_none());
+    assert!(fresh.find("remote-mcp-apps").is_none(),"revoked app is never drawn as authorized");
+    assert!(fresh.find("remote-mcp-revocations").is_some());
+    assert!(fresh.find(&remove).is_some(),"retry remains a real pressable");
+    assert!(fresh.elements().iter().any(|e|!e.exiting && e.text.as_deref()==Some(locust_core::remote_mcp::REMOVAL_NOT_SAVED)));
+    assert_eq!(job248_list_status(&owner,access),401);
+    assert_eq!(relay.shared.lock().unwrap().last(),Some(&json!([])));
+
+    // Off may itself fail to reach disk. The already-revoked app still
+    // must not look active, and its retry is available while off.
+    job248_remote_press(&mut fresh,"remote-mcp-switch");
+    job248_remote_until(&mut fresh,&wake,|s|s.phone_anywhere_link.remote_mcp_change.is_none());
+    assert!(!fresh.state.remote_mcp.as_ref().unwrap().enabled);
+    assert!(fresh.find(&remove).is_some());
+    std::fs::remove_dir(&obstruction).unwrap();
+    job248_remote_press(&mut fresh,&remove);
+    job248_remote_until(&mut fresh,&wake,|s|s.phone_anywhere_link.remote_mcp_change.is_none());
+    assert!(fresh.find("remote-mcp-revocations").is_none());
+    assert!(fresh.find(&remove).is_none());
+    assert!(fresh.find("remote-mcp-message").is_none(), "the successful retry saved the off setting and the removal");
+    drop(fresh);drop(owner);
+    let (after,_)=job248_remote_window(&data,relay);
+    assert!(after.find(&remove).is_none());
+    assert!(after.state.remote_mcp.as_ref().unwrap().apps.is_empty());
+    assert!(!after.state.remote_mcp.as_ref().unwrap().enabled);
+    assert_eq!(job248_list_status(&service(&after.state).unwrap(),access),401);
 }

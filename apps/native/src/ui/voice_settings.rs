@@ -8,7 +8,8 @@ use super::*;
 use crate::look::controls::Look;
 use crate::people_panel::voice_preview::{self, Picker, Preview};
 use crate::settings_panel::components::{self, Select, SelectOption};
-use locust_core::voice_typing::{Mode, Settings, VoiceSettings};
+use locust_core::voice_typing::{Mode, Settings};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub(super) const DEFAULT_TALK_VOICE: &str = "cove";
 pub(super) const HEADING: &str = "Voice typing";
@@ -25,8 +26,10 @@ pub(super) struct Line {
     pub message: String,
     /// The platform in Node's names; None is this computer (tests name one).
     pub platform: Option<&'static str>,
-    #[cfg(test)]
-    test_box: Option<std::sync::Arc<dyn locust_core::own_models::SecretBox>>,
+    /// The owner's read, on a worker (voice_host.rs `settings`); a save drops it.
+    reading: Option<Receiver<Result<Settings, String>>>,
+    /// Saves asked of the owner (`save_async`), answered in the order they were made; with whether each set a key.
+    saving: std::collections::VecDeque<(Option<bool>, Receiver<Result<Settings, String>>)>,
     pub(crate) talk_choice: Option<String>,
     pub(crate) talk_preview: Preview,
     reference_talk: bool,
@@ -43,18 +46,6 @@ fn platform(s: &State) -> &'static str {
     s.settings_panel.voice.platform.unwrap_or_else(locust_core::machine_words::this_platform)
 }
 
-/// The box keys go to. The window's tests never reach the real keychain: without a stand-in, nothing keeps a key.
-fn secrets(_line: &Line) -> std::sync::Arc<dyn locust_core::own_models::SecretBox> {
-    #[cfg(test)]
-    if let Some(box_) = &_line.test_box {
-        return box_.clone();
-    }
-    #[cfg(test)]
-    return std::sync::Arc::new(locust_core::own_models::NoBox);
-    #[cfg(not(test))]
-    locust_core::own_models::secrets()
-}
-
 /// Read what voice typing has saved (when Settings opens).
 pub(super) fn read(s: &mut State) {
     s.settings_panel.voice.talk_error.clear();
@@ -66,30 +57,79 @@ pub(super) fn read(s: &mut State) {
             s.settings_panel.voice.talk_error = TALK_READ_FAILED.into();
         }
     }
-    let box_ = secrets(&s.settings_panel.voice);
-    s.settings_panel.voice.settings = Some(VoiceSettings::new(&store, box_.as_ref(), platform(s)).settings());
+    // Voice typing's own settings come from its owner, read on a worker; none, and the picker waits as it does.
+    let Some(host) = crate::voice_panel::host(s) else { return };
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(host.settings());
+    });
+    s.settings_panel.voice.reading = Some(answer);
 }
 
-/// VoiceSettings.tsx `save`: a mode, or a key (empty removes it). Says what happened, and clears the field.
+/// VoiceSettings.tsx `save`: a mode, or a key (empty removes it), asked of the owner (`save_async`), which writes it
+/// on a worker; `poll` says what happened, and clears the field, as each answers in turn.
 fn save(s: &mut State, change: serde_json::Value) {
-    let Some(store) = s.data.clone() else { return };
-    let box_ = secrets(&s.settings_panel.voice);
+    let Some(host) = crate::voice_panel::host(s) else { return };
     let keyed = change.get("key").and_then(|k| k.as_str()).map(|k| !k.is_empty());
-    let answer = VoiceSettings::new(&store, box_.as_ref(), platform(s)).save(&change);
+    let answer = host.save_async(change);
     let line = &mut s.settings_panel.voice;
-    match answer {
-        Ok(settings) => {
-            line.settings = Some(settings);
-            line.message = match keyed {
-                None => String::new(),
-                Some(true) => "API key saved on this computer.".into(),
-                Some(false) => "API key removed.".into(),
-            };
-        }
-        Err(why) => line.message = why,
-    }
-    line.key = TextEdit::default();
+    // A read made before this save would put back what the save changed.
+    line.reading = None;
+    line.saving.push_back((keyed, answer));
 }
+
+/// The window's poll: the read, then each save in the order it was made. True when the line changed.
+pub(super) fn poll(s: &mut State) -> bool {
+    let line = &mut s.settings_panel.voice;
+    let mut changed = false;
+    if let Some(reading) = &line.reading {
+        match reading.try_recv() {
+            Err(TryRecvError::Empty) => {}
+            Ok(Ok(settings)) => {
+                line.settings = Some(settings);
+                line.reading = None;
+                changed = true;
+            }
+            Ok(Err(why)) => {
+                line.message = why;
+                line.reading = None;
+                changed = true;
+            }
+            Err(TryRecvError::Disconnected) => line.reading = None,
+        }
+    }
+    while let Some((keyed, answer)) = line.saving.front() {
+        let answer = match answer.try_recv() {
+            Err(TryRecvError::Empty) => break,
+            Ok(answer) => answer,
+            Err(TryRecvError::Disconnected) => Err(SAVE_FAILED.into()),
+        };
+        let keyed = *keyed;
+        line.saving.pop_front();
+        match answer {
+            Ok(settings) => {
+                line.settings = Some(settings);
+                line.message = match keyed {
+                    None => String::new(),
+                    Some(true) => "API key saved on this computer.".into(),
+                    Some(false) => "API key removed.".into(),
+                };
+            }
+            Err(why) => line.message = why,
+        }
+        line.key = TextEdit::default();
+        changed = true;
+    }
+    changed
+}
+
+/// Whether a read or a save is still out.
+pub(super) fn waiting(s: &State) -> bool {
+    s.settings_panel.voice.reading.is_some() || !s.settings_panel.voice.saving.is_empty()
+}
+
+/// voice_host.rs's words when a save could not be made.
+const SAVE_FAILED: &str = "Voice typing settings could not be saved. Your message is unchanged.";
 
 const MODES: [Mode; 3] = [Mode::Fast, Mode::Accurate, Mode::OpenAi];
 

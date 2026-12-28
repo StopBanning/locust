@@ -84,6 +84,13 @@ impl MarkdownStyle {
         self.table_head_fill = Color::TRANSPARENT;
         self
     }
+    /// Whether a [`Self::table_unwrapped`] table wider than the text wraps its cells to fit, each column
+    /// giving room by how much longer its longest line is than its longest word, as a browser lays out
+    /// `table-layout: auto`. It scrolls sideways only when the longest words alone are too wide. Off by default.
+    pub fn table_wraps(mut self, on: bool) -> Self {
+        self.table_wraps = on;
+        self
+    }
     /// The rounded outline around a table, or `None` for none; a rule then runs under the
     /// last row too, as on a web page. A [`Self::table_frame`] draws in its place.
     pub fn table_outline(mut self, outline: Option<Color>) -> Self {
@@ -267,7 +274,11 @@ impl Renderer {
         if s.table_unwrapped {
             let header = self.table_row(&t.head, head_maps, t, &cols, Some(&cols.natural), self.head_font(), s.table_head_text, self.head_pad(), "columnheader").key("th");
             let sep = |key: String| el().key(key).w_full().h(1.0).fill(s.table_rule).a11y_hidden();
-            let mut table = col().role("table").w(total).child(header).child(sep("s-head".into()));
+            let mut table = col().role("table").w(total);
+            if s.table_wraps {
+                table = table.max_w_frac(1.0).min_w(cols.fit.iter().sum());
+            }
+            table = table.child(header).child(sep("s-head".into()));
             for (i, cells) in t.rows.iter().enumerate() {
                 let map = row_maps.get(i).map_or(&[][..], Vec::as_slice);
                 table = table.child(self.table_row(cells, map, t, &cols, Some(&cols.natural), self.body_font(), s.text, s.table_pad, "cell").key(format!("r{i}")));
@@ -417,12 +428,18 @@ impl Renderer {
                         .align(align),
                 )
                 .w_full();
-            let content = if self.s.table_unwrapped { content.no_wrap() } else { content };
+            let content = if self.s.table_unwrapped && !self.s.table_wraps { content.no_wrap() } else { content };
             // Full width: each column's share of the row is its share of the natural width, so
             // a wider row widens columns in proportion and a narrower one shrinks them as
             // without it. A table that scrolls never shrinks a column below its content.
             let cell = col().key(format!("c{j}")).role(cell_role);
             let cell = match (widths.and_then(|w| w.get(j)), self.s.table_full_width && total > 0.0, self.scroll_wide) {
+                // The weight is scaled up because flex hands out only part of the room when the weights add up to
+                // less than one.
+                (Some(w), ..) if self.s.table_unwrapped && self.s.table_wraps => {
+                    let fit = cols.fit[j].min(*w);
+                    cell.w(*w).min_w(fit).shrink_weight(if *w > 0.0 { (*w - fit) / *w * 1000.0 } else { 0.0 })
+                }
                 (Some(w), ..) => cell.w(*w),
                 (None, false, _) => cell.w(*natural).shrink().min_w(*min),
                 (None, true, false) => cell.w_frac(natural / total).shrink().min_w(*min),
@@ -431,7 +448,7 @@ impl Renderer {
             r = r.child(
                 // Clipped: a word wider than a shrunk column (or a row still streaming in) must
                 // not run into the next column.
-                cell.pl(self.pad_left(j, pad_x)).pr(pad_x).py(pad_y).clip_soft(0.0).child(self.select_inline(content, inl, maps.get(j))),
+                cell.pl(self.pad_left(j, pad_x)).pr(pad_x).py(pad_y).clip_soft(0.0).child(self.select_inline(content, inl, maps.get(j), font.size)),
             );
         }
         r
@@ -469,7 +486,8 @@ impl Renderer {
             self.s.table_flush_left,
             (link_styles, rune::text::font_epoch()),
         ));
-        if let Some(hit) = WIDTHS.with_borrow_mut(|c| c.get(&key).cloned()) {
+        let with_status=t.head.iter().chain(rows.iter().flatten()).any(|i| i.spans.iter().any(|s|matches!(s.2,Style::LinkStatus)));
+        if !with_status && let Some(hit) = WIDTHS.with_borrow_mut(|c| c.get(&key).cloned()) {
             return hit;
         }
         // Each line's widest cell per column, the header's apart from the body's: their
@@ -484,7 +502,12 @@ impl Renderer {
                     let spans = self.spans(inl, font);
                     // Unrounded, as a browser's table layout sums them; a hair over, so a cell at
                     // its column's natural width never wraps its last word.
-                    let (min, max) = rune::text::content_widths(&inl.text, &spans, font);
+                    let (min, max) = if let Some(status)=self.link_status.as_ref().filter(|_|inl.spans.iter().any(|x|matches!(x.2,Style::LinkStatus))) {
+                        let measured=link_notes::wire_statuses(rich(inl.text.clone(),spans.clone()).font(font),inl,font.size,status);
+                        rune::text::inline_content_widths(&measured).expect("the same measured cell text")
+                    }else{
+                        rune::text::content_widths(&inl.text, &spans, font)
+                    };
                     natural[j] = natural[j].max(max + 0.01);
                     fit[j] = fit[j].max(min + 0.01);
                 }
@@ -505,7 +528,7 @@ impl Renderer {
                 .collect()
         };
         let cols = Rc::new(Columns { natural: padded(&head_natural, &body_natural), min: padded(&head_min, &body_min), fit: padded(&head_fit, &body_fit) });
-        WIDTHS.with_borrow_mut(|c| c.insert(key, cols.clone(), 12 * n + 64));
+        if !with_status { WIDTHS.with_borrow_mut(|c| c.insert(key, cols.clone(), 12 * n + 64)); }
         cols
     }
 }

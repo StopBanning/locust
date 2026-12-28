@@ -476,6 +476,8 @@ fn a_name_too_short_or_too_long_is_never_looked_for() {
 }
 
 // A link in Claude Code's folders is never followed: the file read is always one Claude Code wrote there.
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_transcript_that_is_a_link_is_not_read() {
     let root = temp_root("transcript-link");

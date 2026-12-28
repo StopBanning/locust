@@ -92,6 +92,7 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    if key == "missions-delete" { crate::sidebar::wait_for_delete_test(rt); }
     settle(rt);
 }
 
@@ -354,6 +355,10 @@ fn delete_sits_at_the_far_end() {
     let (_dirs, _store, _ledger, _hook, mut rt) = with_records(six);
     click(&mut rt, "missions-pick-c1");
     let bar = element(&rt, "missions-pickbar").rect;
+    let filters = element(&rt, "missions-filters").rect;
+    let list = element(&rt, "missions-rows").rect;
+    assert!((bar[1] - filters[1] - filters[3] - 6.0).abs() < 0.6, "selection bar has breathing room below All");
+    assert!((bar[0] - list[0]).abs() < 0.6 && (bar[2] - list[2]).abs() < 0.6, "selection bar shares the list's edges: {bar:?}, {list:?}");
     let delete = element(&rt, "missions-delete").rect;
     let clear = element(&rt, "missions-clear").rect;
     let all = element(&rt, "missions-select-all").rect;
@@ -591,7 +596,7 @@ fn a_conversation_the_engine_runs_is_not_offered() {
     drop(dirs);
 }
 
-/// shell.css's container query: below 960 points of list a row takes two lines, the title keeping room to be read
+/// shell.css's container query: below `NARROW_BELOW` points of list a row takes two lines, the title keeping room to be read
 /// (at 1120 with the sidebar the one-line row measured the title 1 point wide).
 #[test]
 fn a_narrow_list_takes_two_lines_and_keeps_the_title() {
@@ -605,4 +610,368 @@ fn a_narrow_list_takes_two_lines_and_keeps_the_title() {
     assert!(title[2] > 200.0, "the title keeps room: {title:?}");
     assert!(route[1] > title[1] + title[3] - 1.0 && stats[1] > title[1] + title[3] - 1.0, "route and counts on the second line");
     assert!((route[0] - title[0]).abs() < 1.0, "the route sits under the title");
+}
+
+// ---- running conversation doing line (App.tsx:9030-9060, 9594; ThreadItems.tsx:1309-1318) ----
+
+fn held_pane(id: &str, events: &[serde_json::Value], starting_label: Option<&str>) -> LedgerPane {
+    let mut t = ledger::Transcript::default();
+    let mut records = vec![serde_json::json!({
+        "schemaVersion": 1,
+        "recordType": "mission.created",
+        "occurredAt": "2026-12-20T10:00:00.000Z",
+        "metadata": {
+            "missionId": id,
+            "runId": format!("run_{id}"),
+            "prompt": "Fix the login redirect",
+            "runtime": "codex",
+            "model": "account-default",
+            "createdAt": "2026-12-20T10:00:00.000Z"
+        }
+    })];
+    for (i, event) in events.iter().enumerate() {
+        let mut e = event.clone();
+        e["sequence"] = serde_json::json!(i as u64 + 1);
+        e["occurredAt"] = serde_json::json!("2026-12-20T10:00:01.000Z");
+        records.push(serde_json::json!({
+            "schemaVersion": 1,
+            "recordType": "mission.event",
+            "event": e,
+        }));
+    }
+    t.apply(records);
+    if let Some(label) = starting_label {
+        t.set_starting_label(Some(label.into()));
+    }
+    LedgerPane {
+        header: wren(),
+        conversation: Conversation { conversation_id: Some(id.into()), turns: Vec::new() },
+        items: t.items,
+        dir: PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot {
+            tip: id.into(),
+            running: t.running,
+            live: t.live,
+            ..Default::default()
+        },
+        cold_tip: None,
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    }
+}
+
+fn approval_request(mission_id: &str, summary: &str) -> approval::Request {
+    approval::Request {
+        approval_id: format!("ap_{mission_id}"),
+        mission_id: mission_id.into(),
+        runtime: "codex".into(),
+        kind: approval::Kind::Command,
+        summary: summary.into(),
+        detail: "npm test".into(),
+        cwd: None,
+        requested_at: "2026-12-20T10:01:00.000Z".into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        skippable: false,
+        answer_in: None,
+        claude_input: None,
+        questions: Vec::new(),
+    }
+}
+
+/// App.tsx:9049-9060 `missionDoing` + ThreadItems.tsx:1309-1318 `REGISTER_WORD`: a running conversation held in the
+/// open pane or parked panes shows `word · label · detail`.
+#[test]
+fn running_conversation_with_a_tool_says_register_label_and_detail() {
+    let mut s = State::default();
+    turn(&mut s, "m_tool", None, "Check the tests", 5, 1);
+    turn(&mut s, "m_conn", None, "Look up the issue", 6, 2);
+    s.missions.running.insert("m_tool".into());
+    s.missions.running.insert("m_conn".into());
+    s.ledger = Some(held_pane(
+        "m_tool",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_conn",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "c1", "name": "mcp__github__search", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    let rt = drawn(s);
+    assert_eq!(said(&rt, "missions-doing-m_tool"), "using a tool · Read");
+    assert_eq!(said(&rt, "missions-doing-m_conn"), "using a connector · search · github");
+}
+
+/// App.tsx:9057-9059: a label that is only thinking, working, or starting is omitted so the line reads `thinking`
+/// rather than `thinking · Thinking`, while a specific starting label is kept.
+#[test]
+fn running_conversation_while_only_thinking_omits_generic_label() {
+    let mut s = State::default();
+    turn(&mut s, "m_think", None, "Think through the plan", 5, 1);
+    turn(&mut s, "m_work", None, "Carry on", 6, 2);
+    turn(&mut s, "m_start", None, "Boot up", 7, 3);
+    turn(&mut s, "m_start_named", None, "Boot Codex", 8, 4);
+    for id in ["m_think", "m_work", "m_start", "m_start_named"] {
+        s.missions.running.insert(id.into());
+    }
+    s.ledger = Some(held_pane(
+        "m_think",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "step.started", "payload": {"stepKind": "reasoning", "itemType": "reasoning", "message": "Thinking"}}),
+        ],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_work",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "step.started", "payload": {"stepKind": "turn", "itemType": "turn", "message": "Working"}}),
+        ],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_start",
+        &[serde_json::json!({"type": "run.started", "payload": {}})],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_start_named",
+        &[serde_json::json!({"type": "run.started", "payload": {}})],
+        Some("Starting Codex"),
+    ));
+    let rt = drawn(s);
+    assert_eq!(said(&rt, "missions-doing-m_think"), "thinking");
+    assert_eq!(said(&rt, "missions-doing-m_work"), "working");
+    assert_eq!(said(&rt, "missions-doing-m_start"), "starting");
+    assert_eq!(said(&rt, "missions-doing-m_start_named"), "starting · Starting Codex");
+}
+
+/// App.tsx:9050-9053: a waiting approval beats what the live turn is doing.
+#[test]
+fn pending_request_beats_running_doing_line() {
+    let mut s = State::default();
+    turn(&mut s, "m_ask", None, "Run the suite", 5, 1);
+    s.missions.running.insert("m_ask".into());
+    s.ledger = Some(held_pane(
+        "m_ask",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    s.pending_approvals.push(approval_request("m_ask", "Run npm test"));
+    let rt = drawn(s);
+    assert_eq!(said(&rt, "missions-doing-m_ask"), "Pending: Run npm test");
+}
+
+/// App.tsx:9032 `liveRunIsActive`: a finished conversation says nothing, even if its pane is still held.
+#[test]
+fn finished_conversation_says_nothing_even_when_held() {
+    let mut s = State::default();
+    turn(&mut s, "m_done", None, "Settled run", 5, 1);
+    turn(&mut s, "m_stale", None, "Settled parked run", 6, 2);
+    // Neither is in s.missions.running.
+    s.ledger = Some(held_pane(
+        "m_done",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}}),
+            serde_json::json!({"type": "run.completed", "payload": {}}),
+        ],
+        None,
+    ));
+    // Parked pane still carrying a live snapshot after the engine no longer reports the turn running.
+    s.parked_ledgers.push(held_pane(
+        "m_stale",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t2", "name": "Read", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    let rt = drawn(s);
+    assert!(!has(&rt, "missions-doing-m_done"));
+    assert!(!has(&rt, "missions-doing-m_stale"));
+}
+
+/// App.tsx:9030-9032: a running conversation whose transcript is not held in memory says nothing and never loads its
+/// ledger file from disk.
+#[test]
+fn running_conversation_not_held_says_nothing() {
+    let (_dirs, _store, ledger, _hook, mut rt) = with_records(|s| {
+        turn(s, "m_disk", None, "Running elsewhere", 5, 1);
+        s.missions.running.insert("m_disk".into());
+    });
+    // Write a live tool event into the ledger on disk; the screen must not read it.
+    let event = serde_json::json!({
+        "schemaVersion": 1,
+        "recordType": "mission.event",
+        "event": {
+            "sequence": 1,
+            "type": "tool.started",
+            "occurredAt": "2026-12-20T10:00:01.000Z",
+            "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}
+        }
+    });
+    let path = ledger.join("m_disk.jsonl");
+    let mut contents = std::fs::read_to_string(&path).unwrap();
+    contents.push_str(&format!("{event}\n"));
+    std::fs::write(&path, contents).unwrap();
+    settle(&mut rt);
+    assert_eq!(said(&rt, "missions-tag-m_disk"), "Running");
+    assert!(!has(&rt, "missions-doing-m_disk"));
+}
+
+// ---- hover titles on "when" and cost (Screens.tsx:574, Screens.tsx:596) ----
+
+/// Screens.tsx:574: `title={new Date(mission.lastUpdatedAt).toLocaleString()}` on the "when" column.
+#[test]
+fn when_cell_carries_local_timestamp_hover_title() {
+    let mut s = State::default();
+    let updated = "2026-12-20T15:30:45.000Z";
+    s.recent.push(ConversationRow {
+        id: "m_ts".into(),
+        teammate: "Wren".into(),
+        title: "Check timestamps".into(),
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: updated.into(),
+    });
+    s.recent.push(ConversationRow {
+        id: "m_bad_ts".into(),
+        teammate: "Wren".into(),
+        title: "Missing timestamp".into(),
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: String::new(),
+    });
+    let rt = drawn(s);
+    let expected = chrono::DateTime::parse_from_rfc3339(updated)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%-m/%-d/%Y, %-I:%M:%S %p")
+        .to_string();
+    assert_eq!(element(&rt, "missions-when-m_ts").help.as_deref(), Some(expected.as_str()));
+    assert_eq!(element(&rt, "missions-when-m_bad_ts").help, None);
+}
+
+/// Screens.tsx:596: `title="What the runtime reported this run cost"` on the cost column in wide and narrow layouts.
+#[test]
+fn cost_cell_carries_electron_hover_title_in_wide_and_narrow_rows() {
+    let mut s = State::default();
+    turn(&mut s, "m_cost", None, "Measure spend", 5, 1);
+    let wide = drawn(s);
+    assert_eq!(
+        element(&wide, "missions-cost-m_cost").help.as_deref(),
+        Some("What the runtime reported this run cost")
+    );
+    let mut s_narrow = State::default();
+    turn(&mut s_narrow, "m_cost", None, "Measure spend", 5, 1);
+    let mut narrow = Runtime::new(
+        s_narrow,
+        |s, _| missions_screen::view(s, &Palette::new(true), true),
+        (900.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut narrow);
+    assert_eq!(
+        element(&narrow, "missions-cost-m_cost").help.as_deref(),
+        Some("What the runtime reported this run cost")
+    );
+}
+
+// Screens.tsx:397–418,448–460,545–559: native buttons and the separate checkbox
+// are all keyboard controls. The destructive action is only visited, never pressed.
+#[test]
+fn job227_missions_selection_and_filters_are_real_keyboard_controls() {
+    let mut s=State::default();
+    s.demo=true;
+    s.reduced_motion.set(true);
+    s.teammates=vec![wren()];
+    six(&mut s);
+    s.mission_owners.insert("c6".into(),"other".into());
+    s.missions.owner=Some("tm_wren".into());
+    let mut rt=Box::new(drawn(s));
+    rt.set_tab_visits_controls(true);
+    fn tab_to(rt:&mut Runtime<State>,key:&str){
+        for _ in 0..120{
+            if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some(key)){return;}
+            rt.key(Key::Tab.into());rt.frame(0.016);
+        }
+        panic!("Tab never reached {key}");
+    }
+    fn activate(rt:&mut Runtime<State>,key:Key){rt.key(key.into());rt.frame(0.016);}
+    let pressed=|rt:&Runtime<State>,key:&str| {
+        rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some(key)).unwrap().1.toggled()
+    };
+    tab_to(&mut rt,"missions-everyone");
+    assert_eq!(pressed(&rt,"missions-everyone"),Some(rune::accesskit::Toggled::True));
+    rt.repeat_key(KeyEvent { key:Key::Enter,mods:Default::default() });rt.frame(0.016);
+    assert_eq!(rt.state.missions.owner.as_deref(),Some("tm_wren"));
+    rt.key(KeyEvent { key:Key::Enter,mods:rune::Mods { shift:true,..Default::default() } });rt.frame(0.016);
+    assert_eq!(rt.state.missions.owner.as_deref(),Some("tm_wren"));
+    activate(&mut rt,Key::Enter);
+    assert!(rt.state.missions.owner.is_none()&&has(&rt,"missions-row-c6"));
+    tab_to(&mut rt,"missions-filter-running");
+    activate(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.missions.filter,"Running");
+    assert_eq!(pressed(&rt,"missions-filter-running"),Some(rune::accesskit::Toggled::True));
+    assert_eq!(pressed(&rt,"missions-filter-all"),Some(rune::accesskit::Toggled::False));
+    assert!(rows(&rt).is_empty());
+    tab_to(&mut rt,"missions-filter-all");
+    activate(&mut rt,Key::Enter);
+    assert_eq!(rows(&rt).len(),6);
+    tab_to(&mut rt,"missions-pick-c1");
+    activate(&mut rt,Key::Text(" ".into()));
+    assert_eq!(said(&rt,"missions-pickbar-count"),"1 selected");
+    tab_to(&mut rt,"missions-select-all");
+    activate(&mut rt,Key::Enter);
+    assert_eq!(said(&rt,"missions-pickbar-count"),"6 selected");
+    tab_to(&mut rt,"missions-delete"); // no activation, even a first destructive-confirmation press
+    assert!(!rt.state.missions.armed);
+    let delete_key_handler=|rt:&Runtime<State>|rt.keyboard_audit().iter()
+        .find(|row|row["key"]=="missions-delete").unwrap()["custom_key"].as_bool().unwrap();
+    assert!(delete_key_handler(&rt),"the focused control has the local HTML-button Return route");
+    rt.update(|s,_|s.conversation_delete_waiting=true);rt.frame(0.016);
+    assert!(!element(&rt,"missions-delete").focusable);
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("missions-delete")).unwrap().1.is_disabled());
+    assert!(!delete_key_handler(&rt),"the disabled control has no Return route");
+    rt.update(|s,_|s.conversation_delete_waiting=false);rt.frame(0.016);
+    tab_to(&mut rt,"missions-clear");
+    activate(&mut rt,Key::Enter);
+    assert!(rt.state.missions.picked.is_empty()&&!has(&rt,"missions-pickbar"));
+    assert_eq!(rows(&rt).len(),6);
+}
+
+// Screens.tsx:554–559: the conversation title button opens its actual newest turn.
+// Use the existing all-local temporary ledger fixture; no run starts.
+#[test]
+fn job227_missions_conversation_opens_with_keyboard_activation() {
+    let (_dirs,_store,_ledger,_hook,rt)=with_records(six);
+    let mut rt=Box::new(rt);
+    rt.set_tab_visits_controls(true);
+    for _ in 0..120 {
+        if rt.elements().iter().any(|e| !e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some("missions-open-c2")){break;}
+        rt.key(Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(element(&rt,"missions-open-c2").focused);
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Conversation));
+    assert_eq!(rt.state.ledger.as_ref().and_then(|pane|pane.conversation.conversation_id.as_deref()),Some("c2"));
 }

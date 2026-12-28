@@ -65,9 +65,12 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
     let Some(pane) = &s.ledger else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let links = &pane.snapshot.peer_links;
-    let indices = pane.snapshot.peer_link_index.as_ref().map(|index| index.get(mission_id).map_or(&[][..], Vec::as_slice));
+    messages_for_snapshot(s,&pane.snapshot,mission_id)
+}
+pub(super) fn messages_for_snapshot(s:&State,snapshot:&ledger::Snapshot,mission_id:&str)->Vec<PeerMsgView>{
+    let mut out=Vec::new();
+    let links=&snapshot.peer_links;
+    let indices=snapshot.peer_link_index.as_ref().map(|index| index.get(mission_id).map_or(&[][..], Vec::as_slice));
     let indexed = indices.into_iter().flatten().map(|&i| &links[i]);
     // Hand-built snapshots in tooling and tests have not come through the ledger reader.
     let legacy = indices.is_none().then_some(links.iter()).into_iter().flatten();
@@ -169,8 +172,7 @@ fn peer_ink(l: &crate::look::controls::Look, hue: &str) -> Color {
 fn peer_face(s: &State, id: &str, name: &str, size: f32, l: &crate::look::controls::Look) -> El {
     let fallback = locust_core::native::FaceLook { hue: "clay".into(), ..Default::default() };
     let look = s.looks.get(id).filter(|_| s.teammates.iter().any(|t| t.id == id)).unwrap_or(&fallback);
-    crate::look::faces::face(s.image_cache.as_deref(), id, name, Some(look), size,
-        s.settings_panel.settings.terminal_faces, l)
+    crate::look::faces::worn_face(s, &format!("peer-{id}-{size}"), id, name, Some(look), size, l)
 }
 
 pub(super) fn cards_for_mission(
@@ -184,6 +186,12 @@ pub(super) fn cards_for_mission(
 }
 
 fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msgs: &[PeerMsgView], p: &Palette, now: i64) -> Vec<El> {
+    cards_at(s,self_teammate_id,mission_id,msgs,p,now,None)
+}
+pub(super) fn cards_beside(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p:&Palette,side:&super::beside::BesideFiles)->Vec<El>{
+    cards_at(s,self_teammate_id,mission_id,msgs,p,clock_seconds(),Some(side))
+}
+fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p:&Palette,now:i64,side:Option<&super::beside::BesideFiles>)->Vec<El>{
     if msgs.is_empty() {
         return Vec::new();
     }
@@ -205,7 +213,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
 
     let mut out = Vec::new();
     for (peer_id, peer_name, group) in groups {
-        let toggle_key = format!("{mission_id}:{peer_id}");
+        let toggle_key = if let Some(side)=side{format!("{}/{mission_id}:{peer_id}",side.key_prefix())}else{format!("{mission_id}:{peer_id}")};
         let open = s
             .peer_thread_open
             .get(&toggle_key)
@@ -226,11 +234,14 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
 
         let tk = toggle_key.clone();
         let tk_by_key = tk.clone();
+        let side_press=side.cloned();
         let toggle = move |s: &mut State, key: &str| {
+            if side_press.as_ref().is_some_and(|side|!side.active(s)){return;}
             let current = s.peer_thread_open.get(key).copied()
                 .unwrap_or_else(|| locust_core::peer_thread::exchange_starts_open(count));
             s.peer_thread_open.insert(key.to_owned(), !current);
         };
+        let toggle_by_key=toggle.clone();
         let mut toggle_row = row()
             .key(format!("peer-toggle-{toggle_key}"))
             .w_full()
@@ -239,10 +250,12 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
             .role("button")
             .focusable(true)
             .expanded(open)
-            .hover(l.c("hover-surface"))
+            .px(11.0).py(5.0).radius(crate::look::shape::CARDS_FOR_MISSION_PEER_THREAD)
+            .fill(if open{l.c("chip-bg")}else{Color::TRANSPARENT})
+            .hover(l.c(if open{"chip-bg-hover"}else{"hover-surface"}))
             .on_key(move |s: &mut State, event, tx| {
                 if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
-                if !tx.key_repeat() { toggle(s, &tk_by_key); }
+                if !tx.key_repeat() { toggle_by_key(s, &tk_by_key); }
                 true
             })
             .on_press(move |s: &mut State| toggle(s, &tk))
@@ -254,7 +267,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
             .child(text(peer_name.clone()).key("peer-header-name").font(l.ty.label)
                 .color(peer_ink(&l, peer_hue(s, &peer_id))));
         if let Some(age) = (count == 1).then(|| waited_label(&group[0].posted_at, now)).flatten() {
-            toggle_row = toggle_row.child(text(age).key("peer-age").font(l.ty.label.mono()).color(l.c("text-muted")));
+            toggle_row = toggle_row.child(text(age).key("peer-age").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")));
         }
         if let Some(snip) = snippet
             && !snip.is_empty()
@@ -274,6 +287,8 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
             .rev()
             .find(|m| m.direction == "received" && m.from_mission.is_some())
             .and_then(|m| m.from_mission.clone());
+        // BesideConversation.tsx:81 explicitly provides a no-op onOpenPeerRun.
+        let navigate=side.is_none();
         if let Some(origin_mission) = sender_mission {
             header_bar = header_bar.child(
                 crate::look::controls::button(
@@ -285,7 +300,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
                 .key(format!("peer-open-sender-{mission_id}-{peer_id}"))
                 .label(format!("Open {peer_name}'s conversation"))
                 .on_press_tx(move |s: &mut State, tx| {
-                    open_mission_by_id(s, origin_mission.clone(), tx);
+                    if navigate{open_mission_by_id(s, origin_mission.clone(), tx);}
                 }),
             );
         }
@@ -313,31 +328,25 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
                     .text
                     .clone()
                     .unwrap_or_else(|| "This message is no longer in the workroom.".to_owned());
-                if let Some(target_mission) = received_in.get(&msg.message_id).cloned() {
-                    msg_col = msg_col.child(
-                        text(body)
-                            .font(l.ty.body)
-                            .color(l.c("text-primary"))
-                            .w_full()
-                            .wrap()
-                            .role("button")
-                            .focusable(true)
-                            .help("Open the conversation this message reached")
-                            .hover(l.c("hover-surface"))
-                            .on_press_tx(move |s: &mut State, tx| {
-                                open_mission_by_id(s, target_mission.clone(), tx);
-                            }),
-                    );
-                } else {
-                    msg_col = msg_col.child(
-                        text(body)
-                            .font(l.ty.body)
-                            .color(l.c("text-primary"))
-                            .w_full()
-                            .wrap()
-                            .selectable(true),
-                    );
-                }
+                // PeerThread.tsx:222–234, shell.css:15619–15632. A
+                // peer's words sit in their own prose bubble, not in the
+                // UI caption face. A missing record is explicitly muted italic.
+                let font=type_::prose(&s.settings_panel.settings.reply_size);
+                let missing=msg.text.is_none();
+                let mut bubble=text(body).key(format!("peer-bubble-{}",msg.message_id)).w_full()
+                    .px(l.t.px("space-6")).py(l.t.px("space-5"))
+                    .radius(l.t.px("radius-card")).fill(l.c("bg-bubble-peer"))
+                    .font(if missing{font.italic()}else{font})
+                    .color(l.c(if missing{"text-muted"}else{"text-primary"})).wrap_anywhere().pretty_lines();
+                if let Some(target_mission)=received_in.get(&msg.message_id).cloned(){
+                    bubble=bubble.role("button").focusable(true)
+                        .help("Open the conversation this message reached")
+                        .hover(l.c("hover-surface-strong"))
+                        .on_press_tx(move |s:&mut State,tx:&mut Tx|{
+                            if navigate{open_mission_by_id(s,target_mission.clone(),tx);}
+                        });
+                }else{bubble=bubble.selectable(true);}
+                msg_col=msg_col.child(bubble);
                 card = card.child(row().key(format!("peer-message-{}", msg.message_id)).items_start().gap(10.0)
                     .child(peer_face(s, &msg.from_id, &msg.from_name, 26.0, &l).key("peer-message-face")) // botSizes.ts:37
                     .child(msg_col.grow(1.0).min_w(0.0)));
@@ -372,7 +381,8 @@ pub(super) fn live_relay_rows(s: &State, p: &Palette) -> Vec<El> {
         );
     }
     for notice in &s.relay_live.notices {
-        if chain_ids.is_empty() || chain_ids.contains(&notice.mission_id.as_str()) {
+        if (chain_ids.is_empty() || chain_ids.contains(&notice.mission_id.as_str()))
+            && !crate::failed_turn_cards::persistence_says_notice(s, notice) {
             let ink = if notice.level == "warning" {
                 p.amber
             } else {

@@ -375,7 +375,11 @@ fn job180_ai_agents_title_and_more_lead_the_installed_rows() {
         assert!(lede.text.as_deref().unwrap().ends_with("Claude Code and Codex can also use accounts you add here."));
         let more = first_section_more(&rt, "how-it-works-agents", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
-        assert!(more.target[1] + more.target[3] <= element(&rt, "agents-settings-list").target[1]);
+        let list=element(&rt, "agents-settings-list");
+        let gap=list.target[1]-more.target[1]-more.target[3];
+        assert!(gap>=6.0, "the disclosure is clear of the following card: {gap}");
+        let check=element(&rt,"agents-check-again");
+        assert!(check.target[1]-(list.target[1]+list.target[3])>=6.0, "Check again is clear of the card");
         press(&mut rt, "how-it-works-agents");
         let detail = element(&rt, "how-it-works-agents-text");
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "agents-settings-list").target[1]);
@@ -397,8 +401,137 @@ fn job180_own_models_title_lede_and_more_lead_the_empty_form() {
         let more = first_section_more(&rt, "how-it-works-own-models", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
         assert!(more.target[1] + more.target[3] <= element(&rt, "own-model-form").target[1]);
+        let marker = "settings-own-models-more-marker";
+        let angle = |rt: &Runtime<State>| rt.presented_pose(marker).unwrap().rotation();
+        assert_eq!(angle(&rt), 0.0);
+        let transition = rule(".lc-settings__more > summary::before", "transition");
+        let milliseconds: f64 = transition.strip_prefix("transform ").unwrap()
+            .strip_suffix("ms ease").unwrap().parse().unwrap();
         press(&mut rt, "how-it-works-own-models");
+        rt.frame(milliseconds / 2000.0);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert!(angle(&rt) > 0.0 && angle(&rt) < quarter);
+        for _ in 0..2 { rt.frame(milliseconds / 2000.0); }
+        near(angle(&rt), quarter);
         let detail = element(&rt, "how-it-works-own-models-text");
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "own-model-form").target[1]);
     }
+}
+
+#[test]
+fn connector_boxes_keep_the_late_css_section_margin_at_both_widths() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line";
+    let margin: f32 = rule(selector, "margin").strip_prefix("0 0 ").unwrap()
+        .strip_suffix("px").unwrap().parse().unwrap();
+    for width in [976.0, 640.0] {
+        let mut rt = window(SettingsPageId::Connectors, true, FontSmoothing::Off);
+        rt.set_viewport((width, 1500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let boxes = ["settings-section-github", "settings-connectors-box", "settings-section-add-a-connector"]
+            .map(|key| element(&rt, key).rect);
+        for pair in boxes.windows(2) {
+            near(pair[1][1] - pair[0][1] - pair[0][3], margin);
+        }
+    }
+}
+
+#[test]
+fn general_and_appearance_fit_with_the_full_sidebar_at_minimum_window_width() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name: &str| -> f32 {
+        tokens.split_once(name).unwrap().1.split_once("px;").unwrap().0.trim().parse().unwrap()
+    };
+    let outer_sidebar = token("--lc-sidebar-width:");
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - outer_sidebar;
+    for (page, pairs) in [
+        (SettingsPageId::App, [
+            ("settings-updates-box", "settings-update-check"),
+            ("settings-updates-box", "settings-update-install"),
+        ]),
+        (SettingsPageId::Appearance, [
+            ("settings-theme", "settings-reply-size"),
+            ("settings-line-boot-screen", "settings-boot-screen"),
+        ]),
+    ] {
+        let mut rt = window(page, true, FontSmoothing::Off);
+        rt.update(|s, _| {
+            s.settings_panel.update.phase = locust_core::updates::AppUpdatePhase::Ready;
+            s.settings_panel.update.available_version = Some("1.2.3".into());
+        });
+        rt.set_viewport((width, 3500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let nav = element(&rt, "settings-nav");
+        let pane = element(&rt, "settings-pane");
+        near(nav.rect[2], px(".lc-settings__nav", "width"));
+        near(pane.rect[0] - nav.rect[0] - nav.rect[2], token("--lc-space-7:"));
+        for (card, control) in pairs {
+            let card = element(&rt, card).rect;
+            let control = element(&rt, control).rect;
+            assert!(control[0] >= card[0] + 15.75);
+            assert!(control[0] + control[2] <= card[0] + card[2] - 15.75);
+        }
+        if page == SettingsPageId::App {
+            let row = element(&rt, "settings-update-control-row").rect;
+            let status = element(&rt, "settings-update-line").rect;
+            let check = element(&rt, "settings-update-check").rect;
+            let install = element(&rt, "settings-update-install").rect;
+            // The wrapped status and the buttons may share a line only when
+            // their combined widths and both CSS gaps fit that line.
+            let gap = token("--lc-space-3:");
+            let mut lines: Vec<(f32, f32, f32)> = vec![];
+            for part in [status, check, install] {
+                let (top, bottom) = (part[1], part[1] + part[3]);
+                match lines.last_mut().filter(|line| top < line.1 && bottom > line.0) {
+                    Some(line) => *line = (line.0.min(top), line.1.max(bottom), line.2 + gap + part[2]),
+                    None => lines.push((top, bottom, part[2])),
+                }
+            }
+            assert!(lines.iter().all(|line| line.2 <= row[2] + 0.25), "{lines:?} in {row:?}");
+        }
+    }
+}
+
+#[test]
+fn the_default_general_sections_keep_their_controls_inside_the_pane_at_minimum_width() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let sidebar = tokens.split_once("--lc-sidebar-width:").unwrap().1
+        .split_once("px;").unwrap().0.trim().parse::<f32>().unwrap();
+    let sections = [
+        "settings-section-let-your-other-ai-apps-use-locust", "settings-section-your-account",
+        "settings-section-your-phone", "settings-section-chat-apps", "settings-section-voice-typing",
+        "settings-section-scout-keeps-watch", "settings-section-startup", "settings-section-updates",
+        "settings-section-report-a-problem", "settings-section-help",
+    ];
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - sidebar;
+    let mut rt = window(SettingsPageId::App, true, FontSmoothing::On);
+    rt.set_viewport((width, 3500.0), 1.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let pane = element(&rt, "settings-pane");
+    let nodes = rt.elements();
+    let mut previous_end = pane.rect[1];
+    for key in sections {
+        let section = element(&rt, key);
+        assert!(section.rect[1] >= previous_end - 0.25, "{key} overlaps the preceding section");
+        previous_end = section.rect[1] + section.rect[3];
+        let prefix = format!("{}/", section.path);
+        for control in nodes.iter().filter(|e| !e.exiting && e.path.starts_with(&prefix)
+            && e.focusable && e.rect[2] > 0.0) {
+            assert!(control.rect[0] >= section.rect[0] - 0.25, "{key} clips {:?}", control.key);
+            assert!(control.rect[0] + control.rect[2] <= section.rect[0] + section.rect[2] + 0.25,
+                "{key} clips {:?}", control.key);
+        }
+    }
+}
+
+#[test]
+fn job232_short_workspace_uses_the_same_card_measure_as_the_other_pane(){
+    let mut rt=Box::new(window(SettingsPageId::Workspace,true,FontSmoothing::Off));
+    rt.update(|s,tx|{crate::settings_reference_scenes::workspace(s);s.settings_panel.landed=(Some(SettingsPageId::Workspace),None);tx.instant();});
+    rt.frame(0.016);
+    let work=element(&rt,"settings-project-card").rect;
+    rt.update(|s,tx|{crate::settings_reference_scenes::agents(s);s.settings_panel.landed=(Some(SettingsPageId::Runtimes),None);tx.instant();});
+    rt.frame(0.016);
+    let agents=element(&rt,"agents-settings-list").rect;
+    near(work[0],agents[0]);
+    near(work[2],agents[2]);
 }

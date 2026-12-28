@@ -160,11 +160,18 @@ if [ "$MODE" = release ]; then
   # Made in the system's temp folder and moved, not made where it ends up: on 26 Nov a destination on the big drive made
   # hdiutil answer "No space left on device" (with 89 GB free), and -quiet hid it, so the script just stopped.
   IMAGE="$STAGE.dmg"
-  if ! SAID="$(hdiutil create -volname Locust -srcfolder "$STAGE" -format UDZO -ov "$IMAGE" 2>&1)"; then
+  # "Directory not empty" is macOS tidying up after another image made at the same moment (27 Dec: 7 of 340, ten at once):
+  # the same command goes through when asked again. Any other refusal stops here, and so does a fifth of these.
+  TRY=1
+  until SAID="$(hdiutil create -volname Locust -srcfolder "$STAGE" -format UDZO -ov "$IMAGE" 2>&1)"; do
+    if [ "$TRY" -lt 5 ] && [ "${SAID%Directory not empty*}" != "$SAID" ]; then
+      TRY=$((TRY + 1))
+      continue
+    fi
     echo "bundle-mac.sh: the disk image could not be made: $SAID" >&2
     rm -rf "$STAGE" "$IMAGE"
     exit 1
-  fi
+  done
   # This script built the Rust app above. Bind its release receipt to the
   # finished image bytes, not to a publish flag or an image's shared name.
   if ! CHECKSUM="$(shasum -a 256 < "$IMAGE")"; then

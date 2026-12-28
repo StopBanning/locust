@@ -270,6 +270,15 @@ fn a_press_cannot_resume_on_a_replaced_runtime() {
     });
 }
 
+// The answer may land while the old actionable card is still drawn.
+#[test]
+fn job229_resume_a_stale_press_cannot_repeat_an_unconfirmed_request() {
+    assert_stale_press_ignored(|s| {
+        let mission=s.ledger.as_ref().unwrap().snapshot.tip.clone();
+        locust_core::invariants::lock(&s.turn_undo.resume_unknown).insert(mission);
+    });
+}
+
 // Only opted into by a selected test process: no app setup, fake engine or poll.
 #[test]
 fn render_resume_card_for_parity() {

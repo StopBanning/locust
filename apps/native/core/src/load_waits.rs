@@ -31,3 +31,36 @@ pub fn note_time(name: &str, took: Duration) {
         let _ = writeln!(file, "{name}\t{}", took.as_millis());
     }
 }
+
+/// Python's `HTTPServer` asks the machine for its full name (`socket.getfqdn`) before it can say where it listens. On
+/// one GitHub Mac (27 Dec 2026) that answer took over 30 seconds each time, and 90 tests with a stand-in OpenCode server
+/// failed on unchanged source. No stand-in needs the name, so each one answers it itself.
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    fn walk(dir: &Path, seen: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, seen);
+            } else if path.extension().is_some_and(|e| e == "rs" || e == "py")
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && text.lines().any(|l| l.starts_with("from http.server import"))
+            {
+                assert!(text.contains("socket.getfqdn = lambda"), "{}: its server waits for a name lookup", path.display());
+                seen.push(path.display().to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn no_stand_in_server_waits_for_a_name_lookup() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut seen = Vec::new();
+        for dir in ["core/src", "src", "scripts", "tests"] {
+            walk(&root.join(dir), &mut seen);
+        }
+        assert!(seen.len() >= 8, "the scan found only {seen:?}");
+    }
+}

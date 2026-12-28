@@ -79,3 +79,53 @@ fn a_quiet_board_says_so_and_still_lists_what_is_done() {
     assert!(!words.iter().any(|w| w == "Working"), "{words:?}");
     assert!(words.iter().any(|w| w == "Yesterday"), "{words:?}");
 }
+
+#[test]
+fn job231_unowned_board_card_has_the_small_placeholder_and_body_title() {
+    let mut unowned = conversation("unowned", "A finished reply", "completed", 30);
+    unowned.teammate.clear();
+    let mut s = State::default();
+    s.recent.push(unowned);
+    crate::pages::show(&mut s, crate::pages::Page::Board);
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| board_view(s, &Palette::new(true)), (1200.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let key = |name: &str| els.iter().find(|e| e.key.as_deref() == Some(name)).unwrap();
+    let title = key("board-card-title-unowned");
+    assert_eq!(title.text_style.unwrap().size, 13.5);
+    let nobody = key("board-nobody-unowned");
+    assert_eq!([nobody.rect[2], nobody.rect[3]], [16.0, 16.0]);
+    assert_eq!(nobody.border_width, 1.0);
+    assert_eq!(nobody.radius, 4.0);
+    let seat = &els[nobody.parent.unwrap()];
+    assert_eq!([seat.rect[2], seat.rect[3]], [20.0, 20.0]);
+    assert_eq!(nobody.rect[0] - seat.rect[0], 2.0);
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+        i.rect.iter().zip(nobody.rect).all(|(a,b)| (*a-b).abs()<0.6)), "actual painted dashed placeholder");
+}
+
+#[test]
+fn job231_board_wait_action_grows_to_hold_words_in_a_narrow_card() {
+    let mut rt = Box::new(rune::Runtime::new(false, |_,_| {
+        let l = crate::look::controls::Look::new(true);
+        col().child(col().w(112.0).child(crate::conversation_board::wait_card(&l,
+            "waiting-card".into(), text("Waiting"), vec![], vec![
+                crate::conversation_board::wait_boxed(&l, "Change it first").key("reply")
+                    .on_press(|held: &mut bool| *held = true),
+                crate::conversation_board::wait_boxed(&l, "Dismiss").key("dismiss")
+            ])))
+    }, (280.0, 400.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let entry = |key| els.iter().find(|e| e.key.as_deref()==Some(key)).unwrap();
+    let reply = entry("reply");
+    let dismiss = entry("dismiss");
+    let card = entry("waiting-card");
+    assert!(reply.rect[3] >= 32.0 && dismiss.rect[3] >= 32.0);
+    assert!(reply.rect[3] > 32.0, "the long label can grow instead of clipping");
+    assert!(dismiss.rect[1] >= reply.rect[1]+reply.rect[3]);
+    assert!(reply.rect[0]+reply.rect[2] <= card.rect[0]+card.rect[2]+0.5);
+    let (x,y) = rt.find("reply").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    assert!(rt.state);
+}

@@ -73,12 +73,12 @@ fn skills_pick_all_never_picks_a_held_skill_and_pick_none_clears_the_selection()
     assert!(words(&rt).contains("Keep 0 skills"));
 }
 
-fn keep_ready() -> (super::tests::Temp, rune::Runtime<State>) {
+fn keep_ready() -> (super::tests::Temp, Box<rune::Runtime<State>>) {
     let (temp, mut state) = with_store();
     state.skills_from_github.client = Some(Arc::new(Pack));
     state.skills_from_github.preview = Some(preview());
     state.skills_from_github.picked = vec!["review".into()];
-    (temp, page(state))
+    (temp, Box::new(page(state)))
 }
 
 fn queued_press(rt: &mut rune::Runtime<State>, key: &str) {
@@ -121,7 +121,7 @@ fn skills_keep_press_installs_only_the_selected_pack() {
     ));
 }
 
-fn remove_ready() -> (super::tests::Temp, rune::Runtime<State>, std::path::PathBuf) {
+fn remove_ready() -> (super::tests::Temp, Box<rune::Runtime<State>>, std::path::PathBuf) {
     let (temp, mut rt) = keep_ready();
     click(&mut rt, KEEP);
     settle(&mut rt);
@@ -183,6 +183,51 @@ fn kept_badges_say_kept_at_the_original_short_sha() {
     taken.skills[1].kept_at = Some("ba987fa05ad".into());
     state.skills_from_github.preview = Some(taken);
     let words: Vec<_> = page(state).elements().into_iter().filter_map(|item| item.text).collect();
-    assert!(words.iter().any(|text| text == "kept"), "the current commit's badge says kept");
-    assert!(words.iter().any(|text| text == "kept at ba987fa"), "the older commit's badge preserves the short SHA");
+    // Written "kept"; .lc-tag raises the first letter (shell.css:26142–26169).
+    assert!(words.iter().any(|text| text == "Kept"), "the current commit's badge says kept");
+    assert!(words.iter().any(|text| text == "Kept at ba987fa"), "the older commit's badge preserves the short SHA");
+}
+
+#[test]
+fn repository_field_focuses_in_the_middle_and_look_uses_the_button_states() {
+    let mut rt = page(State::default());
+    let get = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let look = get(&rt, "skills-look");
+    assert!(!look.focusable && (look.opacity - 0.5).abs() < 0.01);
+    click(&mut rt, "skills-link");
+    rt.paste("example/skills");
+    rt.frame(0.0);
+    let input = get(&rt, "skills-link");
+    let [_, y, _, height] = input.rect;
+    let [_, caret_y, _, caret_height] = input.caret.expect("repository field takes focus");
+    assert!((caret_y + caret_height * 0.5 - (y + height * 0.5)).abs() < 2.0, "{input:?}");
+    assert!(get(&rt, "skills-look").focusable);
+    rt.update(|s, _| s.skills_from_github.busy = Some(LOOKING));
+    rt.frame(0.0);
+    rt.settle_all(); // the button fades to its waiting look
+    rt.frame(0.0);
+    let waiting = get(&rt, "skills-look");
+    assert_eq!(waiting.label.as_deref(), Some(LOOKING));
+    assert!(!waiting.focusable && (waiting.opacity - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn preview_keeps_held_rows_visible_and_off_inside_the_css_frame() {
+    let mut state = State::default();
+    state.skills_from_github.preview = Some(preview());
+    let mut rt = page(state);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let get = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let shell = get("skills-preview");
+    let head = get("skills-preview-head");
+    // shell.css:12783–12798 includes the border outside the 8px/12px padding.
+    assert!((head.rect[0] - shell.rect[0] - 13.0).abs() < 0.25);
+    assert!((head.rect[1] - shell.rect[1] - 9.0).abs() < 0.25);
+    assert!(get("skills-skill-review").focusable);
+    assert!(!get("skills-skill-held").focusable);
+    assert!(!get("skills-keep").focusable);
+    assert!(words(&rt).contains("That name is held."));
 }

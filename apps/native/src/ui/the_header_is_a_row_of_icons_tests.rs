@@ -90,7 +90,19 @@ fn header_buttons(rt: &Runtime<State>) -> Vec<String> {
 }
 
 fn opened() -> Vec<std::path::PathBuf> {
-    crate::header_menu::OPENED_FOLDERS.with(|o| o.borrow().clone())
+    crate::header_menu::OPENED_FOLDERS.with(|o| o.lock().unwrap().clone())
+}
+
+// The two existing receipt checks now wait for the real opener's worker
+// answer, rather than relying on synchronous file-manager completion.
+fn await_folder_open(rt: &mut Runtime<State>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.folder_open.busy {
+        assert!(std::time::Instant::now() < until, "the folder-open answer never landed");
+        rt.update_if(|s, _| crate::header_menu::poll_folder_open(s));
+        std::thread::yield_now();
+    }
+    rt.frame(0.05);
 }
 
 // Measured against App.tsx 0.797 and the drive's "in Claude Code's order, the menu last": Activity, Terminal, Browser,
@@ -134,6 +146,7 @@ fn the_folder_button_names_the_folder_and_opens_it_in_the_file_manager() {
     assert!(!words.iter().any(|w| w.contains("file manager")), "an icon: its words are for hover and screen readers");
     assert!(opened().is_empty());
     press(&mut rt, "thread-header-folder");
+    await_folder_open(&mut rt);
     assert_eq!(opened(), [shop.path().to_path_buf()]);
     assert_eq!(rt.state.composer_note, None, "nothing to say when it opened");
 }
@@ -145,6 +158,7 @@ fn a_folder_no_longer_there_is_said_and_nothing_opens() {
     let gone = shop.path().join("gone");
     let mut rt = window(Some(&gone));
     press(&mut rt, "thread-header-folder");
+    await_folder_open(&mut rt);
     assert!(opened().is_empty(), "nothing is handed to the file manager");
     assert_eq!(rt.state.composer_note.as_deref(), Some("That folder is not there any more. Choose it again in the chat box."));
 }
@@ -192,4 +206,76 @@ fn ask_on_the_side_is_not_offered_where_the_runtime_cannot_copy_its_session() {
     press(&mut rt, "thread-header-more");
     let labels: Vec<String> = rt.state.row_menu.as_ref().unwrap().items.iter().map(|i| i.label.clone()).collect();
     assert!(!labels.iter().any(|l| l == "Ask on the side"), "{labels:?}");
+}
+
+
+// case: App.tsx:10419–10429. The header icon asks the host about its own folder,
+// and the reply can come after another page is drawn without holding the window.
+#[test]
+fn job210_header_folder_open_does_not_hold_the_window_and_wakes_for_its_answer() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let shop = Shop::new("worker-open");
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (answer, hold) = mpsc::channel::<()>();
+    let hold = Mutex::new(hold);
+    let open: FolderOpener = Arc::new(move |path| {
+        let thread = std::thread::current().id();
+        started.send((path.to_path_buf(), thread)).unwrap();
+        // The red witness never freezes the testing harness.
+        if thread == here { return Err("It waited on the window.".into()); }
+        hold.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("the test releases the opener");
+        Err("The file manager refused the folder.".into())
+    });
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_FOLDER_OPENER.with(|slot| slot.borrow_mut().take()); }
+    }
+    TEST_FOLDER_OPENER.with(|slot| *slot.borrow_mut() = Some(open));
+    let _reset = Reset;
+    let (wake, woke) = mpsc::channel();
+    let mut s = State::default();
+    s.demo = true; // only the pressed host operation ever leaves the fixture
+    s.browser.initialized = true;
+    s.home.folder_path = Some(shop.path().display().to_string());
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    let mut rt = Runtime::new(s, |s, _| {
+        col().w_full().children(crate::pages::is(s, crate::pages::Page::Conversation)
+            .then(|| folder_control(s, &Palette::new(true))).flatten())
+            .child(rune::text_input(&s.draft, type_::BODY).key("held-folder-draft").w(320.0)
+                .on_edit(|s: &mut State| &mut s.draft))
+    }, (850.0, 360.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    while woke.try_recv().is_ok() {}
+    press(&mut rt, "thread-header-folder");
+    let (path, worker) = observed.recv_timeout(Duration::from_secs(30)).expect("the real folder icon asks it to open");
+    assert_eq!(path, shop.path());
+    assert_ne!(worker, here, "the window's own thread cannot wait for Finder");
+    assert!(!info(&rt, "thread-header-folder").focusable, "the same icon is held");
+    press(&mut rt, "thread-header-folder");
+    assert!(observed.try_recv().is_err(), "second press starts no other opener");
+    press(&mut rt, "held-folder-draft");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("still typing")));
+    // Electron's folderProblem belongs to App, not the icon branch; leaving the page
+    // doesn't cancel an already-requested open, nor discard its eventual answer.
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    for _ in 0..5 { rt.frame(0.05); }
+    assert!(rt.find("thread-header-folder").is_none());
+    while woke.try_recv().is_ok() {}
+    answer.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the opener's final answer wakes the window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    rt.frame(0.02);
+    // The existing Native receipt remains readable; the old press cannot send another.
+    assert_eq!(rt.state.composer_note.as_deref(), Some("The file manager refused the folder."));
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+    for _ in 0..5 { rt.frame(0.05); }
+    assert!(info(&rt, "thread-header-folder").focusable, "the answer re-enables the icon");
+    assert_eq!(info(&rt, "thread-header-folder").help.as_deref(), Some("The file manager refused the folder."));
+    assert!(observed.try_recv().is_err());
 }

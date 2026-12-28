@@ -38,9 +38,23 @@ pub fn folder_name(path: &str) -> String {
 /// offers to make something rather than to read a project that is not there. The first real file ends it, and a folder
 /// that cannot be read, or an entry that cannot be, is never called empty.
 pub fn holds_nothing_yet(folder: &Path) -> bool {
-    std::fs::read_dir(folder).is_ok_and(|mut entries| {
-        entries.all(|entry| entry.is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with('.')))
-    })
+    checked_holds_nothing_yet(folder).unwrap_or(false)
+}
+
+/// The window remembers its last answer on an unreadable folder. A failed
+/// walk establishes neither an empty folder nor a nonempty one.
+pub fn checked_holds_nothing_yet(folder: &Path) -> Option<bool> {
+    only_dot_files(std::fs::read_dir(folder).ok()?.map(|entry| entry.map(|e| e.file_name())))
+}
+
+/// An entry that cannot be read may be the one real file, so the walk that met it says nothing.
+fn only_dot_files(names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>) -> Option<bool> {
+    for name in names {
+        if !name.ok()?.to_string_lossy().starts_with('.') {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 // Electron's path.resolve keeps a symlink's spelling; identity checks are separate.
@@ -133,7 +147,7 @@ pub fn absolute_anywhere(path: &str) -> bool {
     path.starts_with(['/', '\\']) || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
 }
 
-fn parse_folders(value: &Value) -> Vec<KnownFolder> {
+pub(crate) fn parse_folders(value: &Value) -> Vec<KnownFolder> {
     value
         .get("folders")
         .and_then(|v| v.as_array())
@@ -536,7 +550,8 @@ mod review_tests {
 #[path = "folders_nothing_yet_tests.rs"]
 mod folders_nothing_yet_tests;
 
-#[cfg(test)]
+// Same-folder fixture creates a directory symlink, which requires elevation on Windows.
+#[cfg(all(test, unix))]
 #[path = "folders_same_folder_tests.rs"]
 mod same_folder_tests;
 

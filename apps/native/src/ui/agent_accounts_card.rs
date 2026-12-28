@@ -4,8 +4,14 @@
 //! `locust_core::agent_accounts`'s.
 
 use super::*;
-use locust_core::agent_accounts::{Account, AccountState, Accounts, Agent};
-use std::sync::{Arc, Mutex, mpsc};
+use locust_core::agent_accounts::{Account, AccountState, Agent, Change, Snapshot};
+#[cfg(any(test, feature = "tooling"))]
+use locust_core::agent_accounts::Accounts;
+use std::sync::mpsc;
+#[cfg(any(test, feature = "tooling"))]
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// State that disappears when this agent's account section unmounts (Electron's local useState).
@@ -32,14 +38,25 @@ pub(super) struct Card {
     pub read_at: Option<Instant>,
     /// The added accounts new conversations run on, one per agent at most (`Accounts::for_new`, Electron `forNew`).
     pub for_new: Vec<String>,
+    waker: Option<rune::Waker>,
     jobs: std::collections::HashMap<Agent, Pending>,
+    reading: Option<(Option<std::path::PathBuf>, mpsc::Receiver<Result<Snapshot, String>>)>,
+    chip: Option<ChipChange>,
+    #[cfg(test)]
+    pub(super) hold_chip: Option<Box<dyn FnOnce()+Send>>,
+    #[cfg(test)]
+    hold_read: Option<mpsc::Receiver<()>>,
     #[cfg(test)]
     jobs_started: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "tooling"))]
     fixture_accounts: Option<Arc<Accounts>>,
 }
 
 impl Card {
+    pub(super) fn set_waker(&mut self, waker: rune::Waker) {
+        self.waker = Some(waker);
+    }
+
     pub(super) fn form(&self, agent: Agent) -> &Form {
         match agent { Agent::Claude => &self.claude, Agent::Codex => &self.codex }
     }
@@ -73,9 +90,6 @@ impl Card {
     fn busy(&self, agent: Agent) -> bool { self.jobs.contains_key(&agent) }
 }
 
-#[cfg(not(test))]
-static ACCOUNTS: Mutex<Option<Arc<Accounts>>> = Mutex::new(None);
-
 #[cfg(test)]
 thread_local! {
     /// A test's own accounts: the process-wide slot handed one window's fixture to another test running beside it
@@ -83,47 +97,69 @@ thread_local! {
     static TEST_ACCOUNTS: std::cell::RefCell<Option<Arc<Accounts>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// This computer's accounts, under the native data folder. Tests never run an agent's sign-in: without accounts of
-/// their own there is no card.
-fn accounts(s: &State) -> Option<Arc<Accounts>> {
-    #[cfg(test)]
-    if let Some(accounts) = &s.agent_accounts.fixture_accounts {
-        return Some(accounts.clone());
-    }
-    #[cfg(test)]
-    {
-        TEST_ACCOUNTS.with_borrow(Clone::clone)
-    }
-    #[cfg(not(test))]
-    {
-        let mut held = ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_none() {
-            let store = s.data.clone()?;
-            let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|agent: Agent, home: &std::path::Path, env: &[(&'static str, String)], done| {
-                let program = crate::runtime::find_executable(agent.as_str()).map_err(|e| e.to_string())?;
-                locust_core::agent_accounts::start_login(&program, agent, home, env, done)
-            });
-            let shared = locust_core::agent_accounts::shared(
-                store.root(),
-                login,
-                Box::new(|| locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "accounts")),
-                Box::new(|agent, id| locust_core::engine_api::api().account_in_use(agent, id)),
-            );
-            *held = Some(shared);
+enum Access {
+    /// The accounts themselves, for tests and pictures: the app always asks its engine.
+    #[cfg(any(test, feature = "tooling"))]
+    Here(Arc<Accounts>),
+    /// A window beside a separate engine; tests hold their accounts themselves.
+    #[cfg_attr(test, allow(dead_code))]
+    Local(locust_core::store::Store),
+}
+
+impl Access {
+    fn request(&self, change: Change) -> Result<Snapshot, String> {
+        match self {
+            #[cfg(any(test, feature = "tooling"))]
+            Self::Here(accounts) => accounts.request(change),
+            Self::Local(store) => {
+                if locust_core::engine_api::shared() {
+                    locust_core::engine_api::api().accounts(change)
+                } else {
+                    locust_core::native::accounts_for(store).request(change)
+                }
+            }
         }
-        held.clone()
+    }
+    fn home_for(&self, id: &str) -> std::path::PathBuf {
+        match self {
+            #[cfg(any(test, feature = "tooling"))]
+            Self::Here(accounts) => accounts.home_for(id),
+            Self::Local(store) => store.root().join(locust_core::agent_accounts::FOLDER).join(id),
+        }
+    }
+    fn add(&self, runtime: &str, name: &str) -> Result<(), String> {
+        self.request(Change::Add { runtime: runtime.into(), name: name.into() }).map(|_| ())
+    }
+    fn rename(&self, id: &str, name: &str) -> Result<(), String> {
+        self.request(Change::Rename { id: id.into(), name: name.into() }).map(|_| ())
+    }
+    fn login(&self, id: &str) -> Result<(), String> { self.request(Change::Login(id.into())).map(|_| ()) }
+    fn cancel(&self, id: &str) -> Result<(), String> { self.request(Change::Cancel(id.into())).map(|_| ()) }
+    fn remove(&self, id: &str) -> Result<(), String> { self.request(Change::Remove(id.into())).map(|_| ()) }
+    fn use_for_new(&self, runtime: &str, id: Option<&str>) -> Result<(), String> {
+        self.request(Change::UseForNew { runtime: runtime.into(), id: id.map(str::to_owned) }).map(|_| ())
     }
 }
 
-#[cfg(any(test, feature = "tooling"))]
-/// Keeps `accounts` as the ones this window reads: the shared slot in the app, the test's own in a test.
-fn hold_accounts(accounts: Arc<Accounts>) {
+/// The process that can admit turns holds the account owner. In a separately
+/// running engine the window never constructs a second live sign-in handle.
+fn accounts(s: &State) -> Option<Access> {
+    #[cfg(any(test, feature = "tooling"))]
+    if let Some(accounts) = &s.agent_accounts.fixture_accounts {
+        return Some(Access::Here(accounts.clone()));
+    }
     #[cfg(test)]
-    TEST_ACCOUNTS.with_borrow_mut(|held| *held = Some(accounts));
+    {
+        TEST_ACCOUNTS.with_borrow(Clone::clone).map(Access::Here)
+    }
     #[cfg(not(test))]
     {
-        *ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(accounts);
+        s.data.clone().map(Access::Local)
     }
+}
+
+fn profile(s: &State) -> Option<std::path::PathBuf> {
+    s.data.as_ref().map(|store| store.root().to_path_buf())
 }
 
 #[cfg(test)]
@@ -159,50 +195,69 @@ pub(super) fn reload(s: &mut State) {
         s.agent_accounts.reload_after_changes = true;
         return;
     }
-    let accounts = accounts(s).or_else(|| {
-        let store = s.data.as_ref().filter(|store| {
-            store.root().join(locust_core::agent_accounts::FOLDER).join("accounts.json").exists()
-        })?;
-        let login: Arc<locust_core::agent_accounts::Login> =
-            Arc::new(|_, _, _, _| Err(locust_core::agent_accounts::NO_SIGN_IN.into()));
-        Some(Arc::new(Accounts::new(
-            store.root(),
-            login,
-            Box::new(|| locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "accounts")),
-            Box::new(|agent, id| locust_core::engine_api::api().account_in_use(agent, id)),
-        )))
-    });
-    let Some(accounts) = accounts else {
+    let Some(accounts) = accounts(s) else {
         s.agent_accounts.accounts.clear();
         return;
     };
-    match accounts.list() {
-        Ok(list) => {
-            s.agent_accounts.accounts = list;
+    // Older window fixtures seed their initial snapshot synchronously. Fixtures
+    // with a presentation waker exercise the same worker path as the app.
+    #[cfg(test)]
+    if s.agent_accounts.waker.is_none() {
+        land_read(s, accounts.request(Change::Read));
+        return;
+    }
+    if s.agent_accounts.reading.is_none() {
+        let (send, receive) = mpsc::channel();
+        s.agent_accounts.reading = Some((profile(s), receive));
+        let wake = s.agent_accounts.waker.clone();
+        #[cfg(test)]
+        let hold = s.agent_accounts.hold_read.take();
+        let _ = std::thread::Builder::new().name("locust-account-read".into()).spawn(move || {
+            let _wake = CompletionWake(wake);
+            let send = send;
+            #[cfg(test)]
+            if let Some(hold) = hold { let _ = hold.recv(); }
+            let _ = send.send(accounts.request(Change::Read));
+        });
+    }
+}
+
+fn land_read(s: &mut State, answer: Result<Snapshot, String>) {
+    match answer {
+        Ok(snapshot) => {
+            s.agent_accounts.accounts = snapshot.accounts;
+            s.agent_accounts.for_new = snapshot.for_new;
             s.agent_accounts.read_error = None;
         },
         Err(why) => s.agent_accounts.read_error = Some(why),
     }
-    s.agent_accounts.for_new = [Agent::Claude, Agent::Codex]
-        .into_iter()
-        .filter_map(|agent| accounts.for_new(agent.as_str()).ok().flatten())
-        .collect();
     s.agent_accounts.read_at = Some(Instant::now());
 }
 
 /// Called from the Settings tick already reached by the window. A worker never needs an
 /// input event to land. After that, Electron refreshes waiting sign-ins once per second.
 pub(super) fn schedule(s: &State, tx: &mut Tx) {
-    if !s.agent_accounts.jobs.is_empty() {
-        tx.wake_after(Duration::from_millis(16));
-    } else if waiting_here(s) {
+    if s.agent_accounts.jobs.is_empty() && s.agent_accounts.reading.is_none() && waiting_here(s) {
         let age = s.agent_accounts.read_at.map(|at| at.elapsed()).unwrap_or_default();
         tx.wake_after(Duration::from_secs(1).saturating_sub(age));
     }
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = poll_chip(s);
+    if let Some(answer) = s.agent_accounts.reading.as_ref().and_then(|(_, r)| match r.try_recv() {
+        Ok(answer) => Some(answer),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(CHANGE_FAILED.into())),
+    }) {
+        let (requested, _) = s.agent_accounts.reading.take().unwrap();
+        if requested == profile(s) {
+            land_read(s, answer);
+            changed = true;
+        } else {
+            reload(s);
+        }
+    }
     for agent in [Agent::Claude, Agent::Codex] {
         let answer = s.agent_accounts.jobs.get(&agent).and_then(|pending| match pending.answer.try_recv() {
             Ok(answer) => Some(answer),
@@ -249,10 +304,21 @@ enum ChangesForm {
     Remove(u64),
 }
 
+pub(super) struct CompletionWake(pub(super) Option<rune::Waker>);
+
+impl Drop for CompletionWake {
+    fn drop(&mut self) {
+        if let Some(wake) = &self.0 {
+            wake();
+        }
+    }
+}
+
 struct Pending {
     answer: mpsc::Receiver<Answer>,
     changed_form: ChangesForm,
     form_is_mounted: bool,
+    profile: Option<std::path::PathBuf>,
 }
 
 struct Answer {
@@ -267,25 +333,39 @@ struct Refreshed {
 
 /// AgentAccountsSettings.tsx:51–55. Busy belongs to this runtime; the store does every
 /// mutation and its policy checks off the frame, and remains the source of the visible list.
-fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: impl FnOnce(&Accounts) -> Result<(), String> + Send + 'static) {
+fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: impl FnOnce(&Access) -> Result<(), String> + Send + 'static) {
     if s.agent_accounts.busy(agent) { return; }
     let Some(accounts) = accounts(s) else { return };
     let (send, answer) = mpsc::channel();
+    s.agent_accounts.reading = None; // an older snapshot cannot overwrite this change
     s.agent_accounts.form_mut(agent).message = None;
-    s.agent_accounts.jobs.insert(agent, Pending { answer, changed_form, form_is_mounted: true });
+    s.agent_accounts.jobs.insert(agent, Pending { answer, changed_form, form_is_mounted: true, profile: profile(s) });
     #[cfg(test)]
     { s.agent_accounts.jobs_started += 1; }
     schedule(s, tx);
+    let wake = s.agent_accounts.waker.clone();
     let _ = std::thread::Builder::new().name("locust-account-change".into()).spawn(move || {
+        let _wake = CompletionWake(wake);
+        let send = send;
         let result = f(&accounts);
-        let list = accounts.list().map(|all| all.into_iter().filter(|a| a.agent == agent).collect());
-        let for_new = accounts.for_new(agent.as_str());
+        let (list, for_new) = match accounts.request(Change::Read) {
+            Ok(snapshot) => {
+                let only: Vec<_> = snapshot.accounts.into_iter().filter(|a| a.agent == agent).collect();
+                let picked = snapshot.for_new.into_iter().find(|id| only.iter().any(|a| &a.id == id));
+                (Ok(only), Ok(picked))
+            }
+            Err(why) => (Err(why.clone()), Err(why)),
+        };
         let _ = send.send(Answer { result, refreshed: Some(Refreshed { list, for_new }) });
     });
 }
 
 fn finish(s: &mut State, agent: Agent, answer: Answer) {
     let Some(pending) = s.agent_accounts.jobs.remove(&agent) else { return; };
+    if pending.profile != profile(s) {
+        s.agent_accounts.reload_after_changes = true;
+        return;
+    }
     let card = &mut s.agent_accounts;
     // A worker that never replied has no replacement snapshot. Like a rejected action in
     // AgentAccountsSettings.tsx:51–55, its receipt belongs only to the runtime that sent it.
@@ -325,6 +405,13 @@ fn finish(s: &mut State, agent: Agent, answer: Answer) {
 
 #[cfg(test)]
 pub(super) fn complete_in_test(s: &mut State, agent: Agent) {
+    if let Some(chip) = &mut s.agent_accounts.chip {
+        let answer = chip.answer.recv().expect("chip worker sent its answer");
+        let (send, next) = mpsc::channel();
+        send.send(answer).unwrap();
+        chip.answer = next;
+        poll_chip(s);
+    }
     if let Some(job) = s.agent_accounts.jobs.get_mut(&agent) {
         let answer = job.answer.recv().expect("account fixture worker sent its answer");
         let (send, next) = mpsc::channel();
@@ -419,7 +506,7 @@ fn same_account(s: &State, drawn: &Account) -> bool {
     active(s, drawn.agent) && s.agent_accounts.accounts.contains(drawn)
 }
 
-fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Accounts, &str) -> Result<(), String>) {
+fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Access, &str) -> Result<(), String>) {
     if same_account(s, drawn) && !blocked() {
         let id = drawn.id.clone();
         act(s, tx, drawn.agent, ChangesForm::None, move |a| command(a, &id));
@@ -483,16 +570,54 @@ fn rename_submit(s: &mut State, tx: &mut Tx, drawn: &Account, key: u64) {
     act(s, tx, drawn.agent, ChangesForm::Rename(key), move |a| a.rename(&id, &name));
 }
 
-fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
-    if !active(s, agent) || s.settings_panel.settings.account_on_chip != shown
-        || !s.agent_accounts.accounts.iter().any(|a| a.agent == agent) { return; }
-    let Some(store) = &s.data else { return; };
-    match locust_core::workspace_settings::write_settings(store, &serde_json::json!({ "accountOnChip": !shown })) {
-        Ok(kept) => s.settings_panel.settings.account_on_chip = kept.account_on_chip,
-        Err(why) => {
-            s.agent_accounts.form_mut(agent).message = Some(why);
+struct ChipChange {
+    root: std::path::PathBuf,
+    shown: bool,
+    agent: Agent,
+    answer: mpsc::Receiver<Result<bool, String>>,
+}
+
+fn poll_chip(s: &mut State) -> bool {
+    let Some(pending) = &s.agent_accounts.chip else { return false };
+    let answer = match pending.answer.try_recv() {
+        Ok(answer) => answer,
+        Err(mpsc::TryRecvError::Empty) => return false,
+        Err(mpsc::TryRecvError::Disconnected) => Err(CHANGE_FAILED.into()),
+    };
+    let pending = s.agent_accounts.chip.take().unwrap();
+    if s.data.as_ref().is_some_and(|store| store.root() == pending.root)
+        && s.settings_panel.settings.account_on_chip == pending.shown
+    {
+        match answer {
+            Ok(kept) => s.settings_panel.settings.account_on_chip = kept,
+            Err(why) if active(s, pending.agent) => s.agent_accounts.form_mut(pending.agent).message = Some(why),
+            Err(_) => {}
         }
     }
+    true
+}
+
+pub(super) fn chip_write_pending(s:&State)->bool{s.agent_accounts.chip.is_some()}
+
+fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
+    if s.agent_accounts.chip.is_some() || !active(s, agent) || s.settings_panel.settings.account_on_chip != shown
+        || !s.agent_accounts.accounts.iter().any(|a| a.agent == agent) { return; }
+    let Some(store) = s.data.clone() else { return; };
+    let (send, answer) = mpsc::channel();
+    crate::settings_panel::local_focus_choice(s,"accountOnChip");
+    s.agent_accounts.chip = Some(ChipChange { root: store.root().to_path_buf(), shown, agent, answer });
+    let wake = s.agent_accounts.waker.clone();
+    #[cfg(test)]
+    let hold=s.agent_accounts.hold_chip.take();
+    let _ = std::thread::Builder::new().name("locust-account-chip".into()).spawn(move || {
+        let _wake = CompletionWake(wake);
+        #[cfg(test)]
+        if let Some(hold)=hold{hold();}
+        let send = send;
+        let result = locust_core::workspace_settings::write_settings(&store, &serde_json::json!({ "accountOnChip": !shown }))
+            .map(|kept| kept.account_on_chip);
+        let _ = send.send(result);
+    });
 }
 
 /// shell.css `.lc-agentaccounts__confirm` border: 1px solid var(--lc-border-hairline).
@@ -632,7 +757,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
             let asked = account.clone();
             let words = if account.state == AccountState::Ready { "Sign in again" } else { "Sign in" };
             actions = actions.child(may_press(l, words, format!("account-sign-in-{short}"), locked, move |s: &mut State, tx| {
-                button_allowed(s, tx, &asked, Accounts::login);
+                button_allowed(s, tx, &asked, Access::login);
             }));
         }
         let for_new = account.state == AccountState::Ready && card.for_new.contains(&account.id);
@@ -737,7 +862,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
         let shown = s.settings_panel.settings.account_on_chip;
         block = block.child(row().w_full().center_y().gaps(6.0, 8.0).flex_wrap().py(8.0)
             .child(who(l, WORDS, "Adds its name beside the model, for every agent. The model menu names it either way.", false))
-            .child(crate::look::controls::switch(l, s.settings_panel.settings.account_on_chip, WORDS, false)
+            .child(crate::look::controls::switch(l, s.settings_panel.settings.account_on_chip, WORDS, card.chip.is_some())
                 .key(format!("account-on-chip-{a}"))
                 .on_press(move |s: &mut State| choose_account_on_chip(s, agent, shown))));
     }
@@ -792,7 +917,7 @@ pub(super) fn scene(s: &mut State) {
         accounts.login(&work)?;
         Ok(max)
     })();
-    hold_accounts(locust_core::agent_accounts::register(Arc::new(accounts)));
+    s.agent_accounts.fixture_accounts = Some(locust_core::agent_accounts::register(Arc::new(accounts)));
     reload(s);
     match made {
         Ok(max) => {

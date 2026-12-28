@@ -92,33 +92,13 @@ impl Agents for Real {
     }
 }
 
-static AGENTS_IN_USE: std::sync::Mutex<Option<std::sync::Arc<dyn Agents>>> = std::sync::Mutex::new(None);
-
-/// Tests answer for the agents themselves; without that, a test never runs a real CLI (it finds none installed).
-/// One test at a time answers for the agents: the stand-in is the whole process's, so every test that sets it holds
-/// this while it runs (both test files share it).
-#[cfg(test)]
-pub(super) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-pub(super) fn use_agents(agents: std::sync::Arc<dyn Agents>) {
-    *AGENTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = Some(agents);
-}
-
-fn agents() -> Option<std::sync::Arc<dyn Agents>> {
-    let held = AGENTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    #[cfg(test)]
-    return held;
-    #[cfg(not(test))]
-    Some(held.unwrap_or_else(|| std::sync::Arc::new(Real)))
-}
-
+/// A stand-in belongs only to the window which supplied it. Discovery,
+/// Add and Undo capture that same owner when they start a worker.
 fn agents_for(_form: &Form) -> Option<std::sync::Arc<dyn Agents>> {
     #[cfg(test)]
-    if let Some(host) = &_form.test_agents {
-        return Some(host.clone());
-    }
-    agents()
+    return _form.test_agents.clone();
+    #[cfg(not(test))]
+    Some(std::sync::Arc::new(Real))
 }
 
 /// Look for the installed agents off the window's thread, once.
@@ -269,7 +249,7 @@ fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
         .px(11.0).py(line_inset)
         .border(1.0, if edit.focused { l.c("focus-edge") } else { l.c("border-card") })
         .border_layout()
-        .focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
         .radius(l.t.px("radius-button"))
         .on_submit(|s: &mut State, _: &mut Tx| add(s))
 }
@@ -309,6 +289,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .focusable(true).focus_ring(2.0, 0.0, l.c("focus-ring")).center()
                 .min_w(34.0).h(32.0).px(l.t.px("space-5")).radius(crate::look::shape::ADD_CONNECTOR_SECTION_CORNER)
                 .child(if on { ink } else { ink.group_color(l.c("text-secondary")) })
+                .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE).press_motion(rune::Anim::INSTANT)
                 .on_press(move |s: &mut State| s.connectors.add.kind = kind);
             if on {
                 e = e.fill(l.c("segment-thumb"));
@@ -360,6 +341,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             );
         }
         let count = picked.len();
+        let submit_disabled = busy || count == 0;
         let add_label = if form.busy == Some(Busy::Adding) {
             "Adding…".to_owned()
         } else {
@@ -376,11 +358,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                         .child(field_label(&l, "Name"))
                         .child(input(&l, &form.name, "add-connector-name", "Name", "rea").on_edit(|s: &mut State| &mut s.connectors.add.name)))
                     .child(col().gap(l.t.px("space-2")).child(field_label(&l, "It runs as")).child(
-                        row().key("add-connector-track").role("radiogroup").label("It runs as")
-                            .gap(2.0).padding(2.0).radius(crate::look::shape::ADD_CONNECTOR_SECTION_ADD_CONNECTOR_TRACK).border(1.0, l.c("border-hairline"))
-                            .fill(l.c("segment-track"))
-                            .child(segment("A command", Kind::Command, "add-connector-command"))
-                            .child(segment("A web address", Kind::Url, "add-connector-url")),
+                        crate::settings_panel::components::segmented(&l, "add-connector-track", "It runs as", [
+                            segment("A command", Kind::Command, "add-connector-command"),
+                            segment("A web address", Kind::Url, "add-connector-url"),
+                        ]).self_start(),
                     )))
                 .child(
                     col()
@@ -421,7 +402,9 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                                 s.connectors.add.open = false;
                             }
                         }))
-                        .child(primary_button(&l, &add_label, busy || count == 0).key("add-connector-add").on_press(add)),
+                        .child(primary_button(&l, &add_label, submit_disabled)
+                            .opacity(if submit_disabled { 0.38 } else { 1.0 })
+                            .border(1.0, Color::TRANSPARENT).border_layout().key("add-connector-add").on_press(add)),
                 ),
         );
     }
@@ -451,8 +434,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .key(format!("add-connector-result-{agent}")).label(state)
                 .child(row().w_full().gap(gap).items_baseline().key(format!("add-connector-receipt-head-{agent}")).child(status).child(who));
             if let Some(detail) = detail {
-                result = result.child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
-                    .ml(112.0 + gap).wrap().key(format!("add-connector-detail-{agent}")));
+                result = result.child(col().w_full().pl(112.0 + gap).child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
+                    .wrap().key(format!("add-connector-detail-{agent}"))));
             }
             list = list.child(result);
         }

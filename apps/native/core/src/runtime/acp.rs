@@ -239,6 +239,7 @@ pub struct Acp {
     agent_mode: Option<String>,
     /// The modes the agent offered when its session opened, in its own words.
     modes_offered: Vec<super::acp_modes::AgentMode>,
+    modes_observed: bool,
     /// The chosen mode plans or asks: Locust keeps its read-only lock, and refuses anything but reading unasked.
     reads_only: bool,
 }
@@ -362,6 +363,7 @@ impl Acp {
             prompt_started: None,
             agent_mode: None,
             modes_offered: Vec::new(),
+            modes_observed: false,
             reads_only: false,
         })
     }
@@ -374,6 +376,11 @@ impl Acp {
     pub fn modes_offered(&self) -> &[super::acp_modes::AgentMode] {
         &self.modes_offered
     }
+    /// True only after a successful session/new or session/load answer carried
+    /// the session's modes. A transport failure is not an empty offering.
+    pub fn observed_modes(&self) -> Option<&[super::acp_modes::AgentMode]> {
+        self.modes_observed.then_some(self.modes_offered.as_slice())
+    }
     pub fn set_profile(&mut self, profile: Profile) {
         self.profile = profile;
     }
@@ -381,7 +388,7 @@ impl Acp {
         self.admitted
     }
     pub fn confirm_exit(&mut self, timeout: Duration) -> bool {
-        let _guard = crate::invariants::lock(&self.reap_lock);
+        let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
         if self.reaped {
             return true;
@@ -424,7 +431,7 @@ impl Acp {
         let deadline = Instant::now() + budget;
         loop {
             {
-                let _guard = crate::invariants::lock(&self.reap_lock);
+                let _guard = crate::invariants::gate(&self.reap_lock);
                 if self.reaped {
                     return true;
                 }
@@ -775,6 +782,7 @@ impl Acp {
         // The agent's own modes, and the one the person chose from them (round 32, Colin's ask 50). A mode it no longer
         // offers starts nothing, rather than running the turn in a mode nobody chose.
         self.modes_offered = super::acp_modes::offered(&session);
+        self.modes_observed = true;
         if let Some(id) = self.agent_mode.clone() {
             let Some(mode) = self.modes_offered.iter().find(|m| m.id == id).cloned() else {
                 return Err(err("The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again."));
@@ -923,7 +931,7 @@ impl Runtime for Acp {
 }
 impl Drop for Acp {
     fn drop(&mut self) {
-        let _guard = crate::invariants::lock(&self.reap_lock);
+        let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
         if !self.reaped {
             kill(self.child.id());

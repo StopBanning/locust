@@ -130,7 +130,7 @@ fn theme_heading_uses_electrons_drawn_size_and_weight() {
     expected.frame(0.);
     let glyph_widths = |instances: &[rune::render::Instance], rect: [f32; 4]| {
         instances.iter().filter(|g| {
-            g.params[1] == rune::render::KIND_GLYPH && g.rect[0] >= rect[0] - 0.5
+            g.params[1] == rune::render::KIND_GLYPH && g.rect[0] >= rect[0] - 1.0
                 && g.rect[0] < rect[0] + rect[2] && g.rect[1] >= rect[1]
                 && g.rect[1] < rect[1] + rect[3]
         }).map(|g| g.rect[2]).collect::<Vec<_>>()

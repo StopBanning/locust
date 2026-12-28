@@ -127,6 +127,8 @@ pub struct State {
     visible: bool,
     demo: bool,
     appearance: Option<bool>,
+    font_settings: locust_core::workspace_settings::WorkspaceSettings,
+    font_job: Latest<Option<locust_core::workspace_settings::WorkspaceSettings>>,
     top: f32,
     teammates: Vec<Teammate>,
     selected: usize,
@@ -167,6 +169,8 @@ impl Default for State {
             visible: false,
             demo: false,
             appearance: None,
+            font_settings: Default::default(),
+            font_job: Latest::default(),
             top: 160.0,
             teammates: Vec::new(),
             selected: 0,
@@ -196,6 +200,7 @@ impl Default for State {
 
 fn setup(s: &mut State, waker: Waker) {
     s.team.set_waker(waker.clone());
+    s.font_job.set_waker(waker.clone());
     s.sending.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.stream.set_waker(waker);
@@ -211,6 +216,9 @@ fn begin_show_at(s: &mut State, now: Instant) {
     s.draft.clear();
     s.draft.focused = true;
     expire(s, now);
+    if !s.demo && !s.font_job.is_pending() {
+        s.font_job.request((), |()| locust_core::native::store().and_then(|store| locust_core::workspace_settings::load(&store).ok()));
+    }
 
     // Fix: a re-show never restarts a pending load or reloads an active flight.
     if s.flight.is_none() && !s.team.is_pending() {
@@ -922,6 +930,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now: Instant) -> bool {
         changed |= deny_own_cards(s);
     }
 
+    if let Some(Some(settings)) = s.font_job.take() {
+        if s.font_settings != settings { s.font_settings = settings; changed = true; }
+    }
     if let Some(result) = s.team.take() {
         changed = true;
         // The flight in the air keeps the Locust it was sent to.
@@ -996,6 +1007,7 @@ fn focus(s: &mut State, focused: bool, _: &mut Tx) {
 fn close(s: &mut State, _: &mut Tx) {
     s.visible = false;
     s.team.cancel();
+    s.font_job.cancel();
     stop_watching(s);
 }
 
@@ -1043,6 +1055,7 @@ fn sweeping(s: &State) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::look::configure_fonts(&s.font_settings, false);
     s.reduced_motion.set(cx.is_reduced_motion());
     let p = Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark()));
     let teammate = if let Some(flight) = &s.flight {
@@ -1056,11 +1069,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .map(|f| f.name.as_str())
         .or_else(|| teammate.map(|t| t.name.as_str()))
         .unwrap_or("Locust");
-    let initial = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect::<String>())
-        .unwrap_or_else(|| "?".into());
+    let face_id = s.flight.as_ref().map(|f| f.teammate_id.as_str())
+        .or_else(|| teammate.map(|t| t.id.as_str())).unwrap_or("quick-locust");
+    let l = crate::look::controls::Look::new(p.dark);
 
     let header = row()
         .key("quick-header")
@@ -1068,11 +1079,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .center_y()
         .gap(10.0)
         .child(
-            el().size(22.0, 22.0)
-                .radius(crate::look::shape::QUICK_TILE)
-                .center()
-                .fill(p.raised)
-                .child(text(initial).font(type_::LABEL).color(p.secondary)),
+            // The same teammate's face as working_line, not its initial.
+            row().key("quick-header-face").child(crate::look::faces::face(None, face_id, name, None, 22.0, false, &l)),
         )
         .child(
             text(name)
@@ -1084,6 +1092,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             text_input(&s.draft, type_::BODY)
                 .key("quick-composer")
+                // The same spoken message seat as Composer.tsx:2239.
+                .label("Message")
                 .placeholder(format!("Ask {name}…"), p.muted)
                 .color(p.text)
                 .grow(1.0)
@@ -1114,7 +1124,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.question.is_empty() {
         output = output.child(
             text(s.question.clone())
-                .font(type_::BODY)
+                .font(type_::BODY.prose())
                 .color(p.secondary)
                 .w_full()
                 .wrap_anywhere()
@@ -1171,7 +1181,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Markdown::new(answer.clone())
                     .streaming(s.flight.is_some())
                     .selectable(true)
-                    .render(&markdown_style(&p))
+                    .render(&markdown_style(&p).prose_family())
                     .key("quick-answer")
                     .w_full(),
             );
@@ -1281,7 +1291,7 @@ pub fn scenes() -> AppSpec<State> {
             ("quick-answer", answer_scene),
             ("quick-answer-light", answer_light_scene),
         ],
-        fonts: crate::look::FONTS,
+        fonts: crate::look::BASE_FONTS,
         families: crate::look::FAMILIES,
         ..AppSpec::new("Locust", (WIDTH, 420.0), State::default, view)
     }
@@ -1385,6 +1395,17 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn job229_quick_composer_has_the_messages_spoken_name() {
+        let mut s=State::default();empty_scene(&mut s);
+        let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+        let mut rt=Box::new(rune::Runtime::with_text(s,view,(560.0,340.0),rune::Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        assert!(rt.accessibility_tree().nodes.iter().any(|(_,n)|n.author_id()==Some("quick-composer")
+            &&n.label()==Some("Message")&&matches!(n.role(),rune::accesskit::Role::TextInput|rune::accesskit::Role::MultilineTextInput)));
+    }
 
     fn working(now: Instant) -> State {
         let mut s = State::default();
@@ -2178,6 +2199,15 @@ mod tests {
         // The face is the teammate's own drawn bot (look::faces::face for `codec`), not the old initial in a disc.
         assert!(all.iter().any(|e| e.key.as_deref() == Some("bot-static-codec-34")), "the face drawn is Codec's");
         assert!(!all.iter().any(|e| e.text.as_deref() == Some("Codec is working…")), "the old plain line is gone");
+    }
+
+    #[test]
+    fn job232_quick_header_draws_the_teammates_face() {
+        let all = drawn(working(Instant::now()));
+        let header = all.iter().find(|e| e.key.as_deref() == Some("quick-header")).unwrap();
+        let face = all.iter().find(|e| e.key.as_deref() == Some("bot-static-codec-22")).expect("Codec's face in header");
+        assert!(rect_in(face.rect, header.rect), "{:?} in {:?}", face.rect, header.rect);
+        assert_eq!((face.rect[2], face.rect[3]), (22.0, 22.0));
     }
 
     // Lane check of small-2 row 4: shell.css:10321-10326 drops only the sweep's highlight under `prefers-reduced-motion:

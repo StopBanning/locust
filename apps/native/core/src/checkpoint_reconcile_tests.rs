@@ -283,3 +283,39 @@ fn an_unsafe_checkpoint_is_not_written_even_on_a_whole_ledger() {
     assert!(crate::ledger_write::append_checkpoint(&path, &checkpoint).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+// checkpoint.ts boundedSummary and actionNameOf cut by UTF-16 units, the unit the reader counts in. A long reply full of
+// emoji, or a command with many in it, still gives a checkpoint the reader keeps.
+#[test]
+fn a_reply_full_of_emoji_still_gives_a_checkpoint_the_reader_keeps() {
+    let mut events = settled();
+    let command = format!("echo {}", "🚀".repeat(400));
+    events[1] = started(&command);
+    events[2] = event(3, "tool.completed", json!({ "itemId": "call_1", "toolKind": "command_execution", "name": "shell", "command": command,
+        "exitCode": 0, "phase": "completed", "status": "completed" }));
+    events[3] = event(4, "message.delta", json!({ "itemId": "answer", "operation": "replace", "text": "😀".repeat(3000), "final": true }));
+    let checkpoint = reconcile(&metadata(), &events, false, "route-switch", 1, CHECKPOINT_AT);
+    assert!(crate::checkpoint_reader::parsed_checkpoint(&checkpoint, &metadata()).is_some(), "the reader refuses its own checkpoint");
+    let summary = checkpoint["assistantSummary"].as_str().unwrap();
+    assert_eq!(summary.encode_utf16().count(), 4_000);
+    let name = checkpoint["settledNames"][0].as_str().unwrap();
+    assert!(name.starts_with("command_execution: shell: echo 🚀"), "{name}");
+    assert!(name.encode_utf16().count() <= 300, "{}", name.encode_utf16().count());
+}
+
+// The same reply on disk: carrying the turn on writes its checkpoint, and the turn's ledger still reads whole after it.
+#[test]
+fn a_checkpoint_after_a_reply_full_of_emoji_leaves_the_ledger_whole() {
+    let root = std::env::temp_dir().join(format!("locust-checkpoint-emoji-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    let _t = Temp(root.clone());
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mut writer = crate::ledger_write::LedgerWriter::create_runtime(&store, "mission_1", "Inspect the workspace without changing it.", "account-default", "codex", "codex", &[], None).unwrap();
+    writer.append("run.started", json!({ "runtimeThreadId": "thread_1" }), Some("thread_1")).unwrap();
+    writer.append("message.delta", json!({ "itemId": "answer", "operation": "replace", "text": "😀".repeat(3000), "final": true }), Some("thread_1")).unwrap();
+    let path = writer.path.clone();
+    drop(writer);
+    crate::ledger_write::append_checkpoint(&path, &checkpoint_of(&path, "route-switch", 1, CHECKPOINT_AT)).unwrap();
+    let read = crate::ledger::read_ledger(&path).unwrap();
+    assert!(read.issues.is_empty(), "{:?}", read.issues);
+    assert!(read.records.iter().any(|r| r["recordType"] == "mission.checkpoint"));
+}

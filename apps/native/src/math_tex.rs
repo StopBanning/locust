@@ -9,15 +9,38 @@ use ratex_parser::parser::parse;
 use ratex_render::{render_to_png, RenderOptions};
 use ratex_types::color::Color;
 use ratex_types::math_style::MathStyle;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// Image source prefix used inside rewritten Markdown (`![…](locust-math:HEX)`).
 pub const MATH_SRC_PREFIX: &str = "locust-math:";
 
-static PNG_CACHE: Mutex<Option<HashMap<u64, (Arc<[u8]>, f32)>>> = Mutex::new(None);
+type PngEntry = (Arc<[u8]>, f32);
+const MAX_RETAINED_PNGS: usize = 256;
+const MAX_RETAINED_PNG_BYTES: usize = 32 * 1024 * 1024;
+#[derive(Default)]
+struct PngCache {
+    images: HashMap<u64, PngEntry>,
+    order: VecDeque<u64>,
+    bytes: usize,
+}
+impl PngCache {
+    // Each prepared reply already owns its Arc, so this is only a memo of reusable renderings.
+    // Never make a drawing disappear to stay within a cache budget.
+    fn keep(&mut self, key: u64, entry: PngEntry, count: usize, byte_limit: usize) {
+        if self.images.contains_key(&key) || entry.0.len() > byte_limit { return; }
+        while self.images.len() >= count || self.bytes.saturating_add(entry.0.len()) > byte_limit {
+            let Some(old) = self.order.pop_front() else { return };
+            if let Some(discarded) = self.images.remove(&old) { self.bytes -= discarded.0.len(); }
+        }
+        self.bytes += entry.0.len();
+        self.order.push_back(key);
+        self.images.insert(key, entry);
+    }
+}
+static PNG_CACHE: Mutex<Option<PngCache>> = Mutex::new(None);
 
-fn cache_map() -> std::sync::MutexGuard<'static, Option<HashMap<u64, (Arc<[u8]>, f32)>>> {
+fn cache_map() -> std::sync::MutexGuard<'static, Option<PngCache>> {
     PNG_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -67,7 +90,7 @@ fn render_in_ink(tex: &str, display: bool, ink: MathInk) -> Option<(Arc<[u8]>, f
     {
         let guard = cache_map();
         if let Some(map) = guard.as_ref()
-            && let Some(hit) = map.get(&key)
+            && let Some(hit) = map.images.get(&key)
         {
             return Some(hit.clone());
         }
@@ -105,8 +128,8 @@ fn render_in_ink(tex: &str, display: bool, ink: MathInk) -> Option<(Arc<[u8]>, f
     let arc: Arc<[u8]> = Arc::from(png.into_boxed_slice());
     let entry = (arc, baseline);
     let mut guard = cache_map();
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert(key, entry.clone());
+    let map = guard.get_or_insert_with(PngCache::default);
+    map.keep(key, entry.clone(), MAX_RETAINED_PNGS, MAX_RETAINED_PNG_BYTES);
     Some(entry)
 }
 
@@ -143,54 +166,43 @@ pub fn prepare_math_with_inline(
     let mut images = HashMap::new();
     let mut inline_baselines = HashMap::new();
     let mut out = String::with_capacity(body.len());
-    let mut fenced = false;
-    let mut fence_ticks = 0usize;
+    let mut fence = crate::markdown_prep::Fenced::default();
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let mut index = 0usize;
     while index < lines.len() {
         let line = lines[index];
         index += 1;
+        if fence.holds(line) {
+            out.push_str(line);
+            continue;
+        }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         let newline = &line[trimmed.len()..];
-        if !fenced {
-            if let Some(ticks) = opening_fence(trimmed.trim_start()) {
-                fenced = true;
-                fence_ticks = ticks;
-                out.push_str(line);
-                continue;
-            }
-            // A quote's `> ` or a list item's indent: math drawn on such a line stays inside it.
-            let (prefix, content) = line_prefix(trimmed);
-            let pad = prefix.is_empty();
-            let ink = MathInk { dark, quoted: prefix.contains('>') };
-            // A displayed equation opening the line, closed on it or on a later one (agentText.ts's
-            // 'math' block): only when nothing but punctuation follows the close.
-            if let Some((tex, last)) = take_display_block(&lines, index - 1) {
-                out.push_str(prefix);
-                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
-                let end = lines[last];
-                out.push_str(&end[end.trim_end_matches(['\r', '\n']).len()..]);
-                index = last + 1;
-                continue;
-            }
-            // Display math that opens the line.
-            if let Some((tex, rest)) = take_display_line(content) {
-                out.push_str(prefix);
-                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
-                out.push_str(rest);
-                out.push_str(newline);
-                continue;
-            }
+        // A quote's `> ` or a list item's indent: math drawn on such a line stays inside it.
+        let (prefix, content) = line_prefix(trimmed);
+        let pad = prefix.is_empty();
+        let ink = MathInk { dark, quoted: prefix.contains('>') };
+        // A displayed equation opening the line, closed on it or on a later one (agentText.ts's
+        // 'math' block): only when nothing but punctuation follows the close.
+        if let Some((tex, last)) = take_display_block(&lines, index - 1) {
             out.push_str(prefix);
-            rewrite_inline(&mut out, &mut images, &mut inline_baselines, content, ink, pad);
-            out.push_str(newline);
-        } else {
-            if closing_fence(trimmed.trim_start(), fence_ticks) {
-                fenced = false;
-                fence_ticks = 0;
-            }
-            out.push_str(line);
+            push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
+            let end = lines[last];
+            out.push_str(&end[end.trim_end_matches(['\r', '\n']).len()..]);
+            index = last + 1;
+            continue;
         }
+        // Display math that opens the line.
+        if let Some((tex, rest)) = take_display_line(content) {
+            out.push_str(prefix);
+            push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
+            out.push_str(rest);
+            out.push_str(newline);
+            continue;
+        }
+        out.push_str(prefix);
+        rewrite_inline(&mut out, &mut images, &mut inline_baselines, content, ink, pad);
+        out.push_str(newline);
     }
     (out, images, inline_baselines)
 }
@@ -223,24 +235,6 @@ fn push_math(
         }
         None => out.push_str(&fallback_tex(tex, display)),
     }
-}
-
-fn opening_fence(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut ticks = 0usize;
-    while ticks < bytes.len() && bytes[ticks] == b'`' {
-        ticks += 1;
-    }
-    if ticks >= 3 { Some(ticks) } else { None }
-}
-
-fn closing_fence(line: &str, ticks: usize) -> bool {
-    let bytes = line.as_bytes();
-    let mut n = 0usize;
-    while n < bytes.len() && bytes[n] == b'`' {
-        n += 1;
-    }
-    n >= ticks && line[n..].trim().is_empty()
 }
 
 /// A line's quote markers and indent, and what follows them.
@@ -608,3 +602,44 @@ mod math_in_a_reply_tests;
 #[cfg(test)]
 #[path = "math_ink_port_tests.rs"]
 mod math_ink_port_tests;
+
+#[cfg(test)]
+#[test]
+fn job225_math_memo_keeps_its_budget_without_dropping_a_prepared_reply() {
+    let prepared = render_png("x^2", false, true).expect("draw the equation");
+    let mut cache = PngCache::default();
+    let small = |n: u8| (Arc::<[u8]>::from(vec![n; 3]), 4.0);
+    let budget = prepared.len() + 5;
+    cache.keep(1, (prepared.clone(), 10.0), 2, budget);
+    cache.keep(2, small(2), 2, budget);
+    // The byte limit, not just the count, evicts the old reusable image.
+    cache.keep(3, small(3), 3, budget);
+    assert!(!cache.images.contains_key(&1));
+    assert_eq!(&prepared[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(cache.bytes, 6);
+    cache.keep(3, small(9), 3, budget);
+    assert_eq!(cache.images.get(&3).unwrap().0.as_ref(), &[3,3,3]);
+    assert_eq!(cache.bytes, 6);
+    // A new entry at the row cap removes the oldest remaining row, not the latest one.
+    cache.keep(4, small(4), 2, budget);
+    assert_eq!(cache.images.len(), 2);
+    assert!(!cache.images.contains_key(&2));
+    assert!(cache.images.contains_key(&3) && cache.images.contains_key(&4));
+    cache.keep(5, (Arc::<[u8]>::from(vec![0; budget + 1]), 0.0), 2, budget);
+    assert!(!cache.images.contains_key(&5));
+    assert_eq!(cache.bytes, 6);
+}
+
+#[cfg(test)]
+#[test]
+fn job225_math_renderer_records_the_actual_image_in_the_budget() {
+    let tex = "x_{225017}^2";
+    let key = tex_key(tex, false, true);
+    let drawn = render_png(tex, false, true).expect("draw");
+    let cache = cache_map();
+    let cache = cache.as_ref().expect("renderer memo");
+    assert!(cache.order.contains(&key));
+    assert!(cache.images.get(&key).is_some_and(|(bytes, _)| Arc::ptr_eq(bytes, &drawn)));
+    assert!(cache.bytes >= drawn.len());
+    assert!(cache.bytes <= MAX_RETAINED_PNG_BYTES);
+}

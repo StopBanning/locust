@@ -184,8 +184,8 @@ fn said_line(s: &State, l: &Look, call: &serde_json::Value, person: bool, words:
         .and_then(|id| s.teammates.iter().find(|t| t.id == id))
     {
         let look = s.looks.get(&teammate.id);
-        gutter = gutter.child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, "",
-            look, 20.0, s.settings_panel.settings.terminal_faces, l).key("call-face").self_center());
+        gutter = gutter.child(crate::look::faces::worn_face(s, &format!("call-{}", teammate.id), &teammate.id, "",
+            look, 20.0, l).key("call-face").self_center());
     }
     let size = type_::prose_px(reply);
     let mut body = col().min_w(0.0).grow(1.0).gap(4.0)

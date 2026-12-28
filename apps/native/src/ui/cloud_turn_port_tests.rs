@@ -646,3 +646,54 @@ fn the_thread_draws_the_card_under_the_turns_work_and_not_while_the_turn_runs() 
     let _ = std::fs::remove_dir_all(&root);
 }
 
+
+#[test]
+fn job214_d3_the_existing_engine_generation_refreshes_the_mounted_change_card_even_with_the_same_file_metadata() {
+    use locust_core::engine_api::PresentationReads;
+    let root = std::env::temp_dir().join(format!("locust-cloud-revision-{}", locust_core::invariants::unique_nanos()));
+    let native = root.join("native");
+    let file = sidecar(&native, serde_json::json!({
+        "m_revision": {"missionId": "m_revision", "taskId": "t_ab12cd34ef56", "state": "working"}
+    }));
+    let first = std::fs::read_to_string(&file).unwrap();
+    // Hold the observed metadata exactly equal, as on a filesystem whose
+    // timestamp precision cannot distinguish consecutive same-size writes.
+    let before = std::fs::metadata(&file).unwrap();
+    let after = first.replace("\"working\"", "\"none\"   ");
+    assert_ne!(first, after);
+    assert_eq!(first.len(), after.len());
+    let mut s = State::default();
+    s.data = Some(locust_core::store::Store::new(native, root.join("electron")).unwrap());
+    let presentation = |revision| {
+        let mut answer = PresentationReads::default();
+        answer.cloud_revision = Some(revision);
+        Arc::new(answer)
+    };
+    s.engine_presentation = Some(presentation(1));
+    // Off still reads historical attribution as before, but does not key a
+    // new read to the cloud generation even if a stand-in supplies one.
+    let view = |s: &State, _: &mut rune::Cx<State>| {
+        col().w(640.0).child(in_thread(s, "m_revision", &Palette::new(true)).unwrap_or_else(col))
+    };
+    let said = |rt: &Runtime<State>, words| {
+        rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
+    };
+    let mut rt = Runtime::new(s, view, (700.0, 400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(said(&rt, READING_WHAT_IT_CHANGED));
+
+    std::fs::write(&file, after).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(before.modified().unwrap()).unwrap();
+    let metadata = std::fs::metadata(&file).unwrap();
+    assert_eq!(metadata.modified().unwrap(), before.modified().unwrap());
+    assert_eq!(metadata.len(), before.len());
+    rt.update(|s, _| s.engine_presentation = Some(presentation(2)));
+    rt.frame(1.0);
+    assert!(said(&rt, READING_WHAT_IT_CHANGED), "off adds no generation-based read");
+    rt.update(|s, _| s.cloud_computer.switch = true);
+    rt.frame(1.0);
+    assert!(said(&rt, NOTHING_CHANGED), "the existing presentation revision refreshes the real sidecar-backed card");
+    assert!(!said(&rt, READING_WHAT_IT_CHANGED));
+    drop(rt);
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -35,7 +35,7 @@ impl Drop for Fixture {
     }
 }
 
-fn window() -> (Fixture, Runtime<State>) {
+fn window_state() -> (Fixture, State) {
     use locust_core::activity_entries::Patch;
     let folder = std::env::temp_dir().join(format!("locust-column-worktree-{}", locust_core::invariants::unique_nanos()));
     let conversation = folder.join("conversation");
@@ -90,9 +90,14 @@ fn window() -> (Fixture, Runtime<State>) {
     }
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(compare.clone());
-    let mut rt = Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0));
+    (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, s)
+}
+
+fn window() -> (Fixture, Box<Runtime<State>>) {
+    let (fixture,s)=window_state();
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0)));
     settle(&mut rt);
-    (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, rt)
+    (fixture, rt)
 }
 
 fn settle(rt: &mut Runtime<State>) {
@@ -139,6 +144,8 @@ fn job183_a46_an_open_in_the_second_column_uses_its_own_worktree() {
         "the result's diff says what this turn recorded, not the conversation's current disk text: {words}");
     let open = key(&rt, OPEN).expect("Open for the checked column file");
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
     assert!(rt.find("file-reader").is_some(), "the real viewer mounts beside Compare");
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, text)| text.as_deref().ok()), Some("the second column's current words"));
@@ -164,6 +171,8 @@ fn job183_a46_a_removed_or_kept_away_copy_cannot_open_a_stale_action() {
     f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
     // Keep is already saved on disk, but the mounted view is still the one that offered Open.
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.is_none(), "a stale control cannot open a file from a dropped column");
 }
 
@@ -180,6 +189,8 @@ fn job183_a46_a_link_outside_the_column_is_not_opened_or_revealed() {
     std::fs::remove_file(&member).unwrap();
     std::os::unix::fs::symlink(f.folder.join("conversation/same.txt"), &member).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     press(&mut rt, &reveal);
     assert!(rt.state.file_view.is_none(), "the old Open cannot follow a replacement link out of the worktree");
     assert!(REVEALS.with_borrow(|targets| targets.as_ref().unwrap().is_empty()));
@@ -193,6 +204,8 @@ fn job183_a46_deleting_a_copy_does_not_fall_back_to_the_conversation() {
     let open = key(&rt, OPEN).expect("Open was available before the copy disappeared");
     std::fs::remove_dir_all(&f.worktree).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.is_none());
 }
 
@@ -204,6 +217,8 @@ fn job183_a46_only_the_missing_file_gets_a_refusal_in_the_retained_column() {
     let open = key(&rt, OPEN).expect("the second column's Open");
     std::fs::remove_file(f.worktree.join("same.txt")).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
     assert!(rt.find("file-reader/refused").is_some());
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, result)| result.as_ref().err()).map(String::as_str),
@@ -271,4 +286,226 @@ fn a_compared_replys_link_shows_its_host_in_the_line() {
     settle(&mut rt);
     let words = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
     assert!(words.contains("his essay (example.com) first."), "{words}");
+}
+
+// ActivityCard.tsx:570,1108 and CompareView.tsx:431–449: the file menu belongs to
+// the column that ran the call, not the conversation behind the comparison.
+#[test]
+fn job206_activity_file_menu_copies_the_second_columns_path_and_rejects_a_removed_copy() {
+    let (f, mut rt) = window();
+    open_activity(&mut rt);
+    let file = key(&rt, FILE).expect("disclosed file");
+    let open_menu = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find(&file).expect("actual file disclosure");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(rt);
+        assert_eq!(rt.state.row_menu.as_ref().map(|m| m.title.as_str()), Some("same.txt"));
+    };
+    let menu_key = |rt: &Runtime<State>, label: &str| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.role == "menuitem" && e.label.as_deref() == Some(label))
+        .and_then(|e| e.key).expect("drawn menu choice");
+    open_menu(&mut rt);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let copy_path = menu_key(&rt, "Copy path");
+    press(&mut rt, &copy_path);
+    for _ in 0..8 { rt.frame(0.016); }
+    let copied = board.text().expect("path copied").to_string();
+    assert_eq!(Path::new(&copied).canonicalize().unwrap(), f.worktree.join("same.txt"));
+    open_menu(&mut rt);
+    let attach = menu_key(&rt, "Add to my next message");
+    f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
+    press(&mut rt, &attach);
+    assert!(rt.state.attached.is_empty(), "the retained menu cannot act on a copy that was kept away");
+}
+
+/// The box is there with no conversation behind the comparison too, nobody's, so the menu still offers it (file-menu.ts
+/// `fileMenuChoices` asks only whether the file is in the folder).
+#[test]
+fn a_columns_file_menu_offers_the_next_message_with_or_without_a_conversation() {
+    let (_f, mut rt) = window();
+    open_activity(&mut rt);
+    for conversation in [true, false] {
+        if !conversation {
+            rt.update(|s, _| { s.row_menu = None; s.ledger = None; s.teammates.clear(); });
+            settle(&mut rt);
+        }
+        assert!(crate::composer_wiring::conversation_draft_key(&rt.state).is_some());
+        let file = key(&rt, FILE).expect("disclosed file");
+        let (x, y) = rt.find(&file).expect("actual file disclosure");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        let menu = rt.state.row_menu.as_ref().expect("the file's menu");
+        assert!(menu.items.iter().any(|item| item.label == "Add to my next message"), "behind it a conversation: {conversation}");
+    }
+}
+
+// CompareView.tsx:436–448: the column viewer resolves its picture in
+// the recorded copy. The first proof reads the durable comparison on a
+// worker, and a column kept away while that proof waits has no picture.
+#[test]
+fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_keep() {
+    for scenario in ["accepted", "kept-away", "other-comparison"] {
+        let kept_away = scenario == "kept-away";
+        let (f, mut rt) = window();
+        let name = "chart.png";
+        ::image::RgbaImage::from_pixel(17, 8, ::image::Rgba([32, 123, 200, 255])).save(f.worktree.join(name)).unwrap();
+        ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([232, 23, 20, 255])).save(f.folder.join("conversation").join(name)).unwrap();
+        let (wake, woke) = std::sync::mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+        let caller = std::thread::current().id();
+        let (entered, starts) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let compare = &f.compare;
+        let root = &f.worktree;
+        let mut column = None;
+        rt.update(|s,_| {
+            s.image_cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
+            crate::step_pictures::set_waker(s, waker);
+            crate::step_pictures::hold_first_for_test(s, move || {
+                let thread = std::thread::current().id(); entered.send(thread).unwrap();
+                if thread != caller { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+            });
+            let c = s.compare.compares.iter().find(|c| c.compare_id == *compare).unwrap();
+            let slot = c.slots.iter().find(|slot| slot.slot == CompareSlotId::B).unwrap();
+            let drawn = ColumnFiles::drawn(s, c, slot, "second", s.compare.snapshots.get("second").unwrap());
+            crate::reply_actions::install_view(s, crate::reply_actions::FileTarget { path: name.into(), start: 0, end: 0 }, Ok(String::new()), Some(root));
+            s.compare.file_column = Some(drawn.clone());
+            column = Some(drawn);
+        });
+        rt.frame(0.0);
+        assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), caller);
+        assert!(rt.find("viewer-picture:chart.png").is_none());
+        if scenario == "other-comparison" {
+            rt.update(|s,_| { s.compare.active_id = None; });
+            rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            assert!(!crate::step_pictures::column_reader_for_test(&rt.state, column.as_ref().unwrap(), name),
+                "retire the held column's worker as soon as its old comparison leaves the window");
+            release.send(()).unwrap();
+            rt.frame(0.0);
+            assert!(rt.find("viewer-picture:chart.png").is_none());
+            continue;
+        }
+        if kept_away {
+            // The view has not yet read the changed durable comparison;
+            // only the worker's actual authority can catch this.
+            f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
+        }
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            rt.frame(0.016);
+            // A receipt can land during either that poll or its frame.
+            // The transient return value of the poll is not its proof.
+            let receipt = crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name);
+            if kept_away && receipt.is_some() { break; }
+            assert_ne!(receipt, Some(false), "the accepted column's own copy must pass its recorded authority");
+            if !kept_away && rt.find("viewer-picture:chart.png").is_some() { break; }
+            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|_| panic!("the column's picture wakes the window ({scenario}, receipt {receipt:?}, viewer {:?})",
+                    rt.state.file_view.as_ref().map(|(target, _)| &target.path)));
+        }
+        if kept_away {
+            assert!(rt.find("viewer-picture:chart.png").is_none());
+            assert_eq!(crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name), Some(false),
+                "the actual worker refused the retained old column, rather than leaving a decoder in flight");
+            assert!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).is_none());
+        } else {
+            assert!(rt.find("viewer-picture:chart.png").is_some());
+            assert_eq!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).unwrap().size(), Some([17,8]));
+            // The teammate writes the picture again: the column shows the new one, not the one it first read.
+            ::image::RgbaImage::from_pixel(9, 5, ::image::Rgba([20, 200, 90, 255])).save(f.worktree.join(name)).unwrap();
+            let mut now = 2.0;
+            loop {
+                rt.update_if(|s,_| crate::step_pictures::poll_changed(s, now));
+                rt.frame(0.016);
+                now += 1.0;
+                let shown = crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).and_then(|picture| picture.size());
+                if shown == Some([9,5]) { break; }
+                assert!(std::time::Instant::now() < until, "the rewritten picture never replaced the first: {shown:?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+/// A comparison with no copies works in the folder its turn recorded. A column drawn before that record changed, or before
+/// it was lost, opens nothing: neither the old folder nor another one is a guess worth making.
+#[test]
+fn a_column_without_a_copy_opens_only_the_folder_its_turn_still_records() {
+    let (f, mut rt) = window();
+    let s = &mut rt.state;
+    let compare = f.store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Explain the file".into(),
+        routes: vec![CompareRoute::new("codex", "model-one"), CompareRoute::new("codex", "model-two")],
+        changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+    }).unwrap().compare_id;
+    f.store.add_turn(&compare, CompareSlotId::A, "asked").unwrap();
+    s.compare.compares.push(f.store.get(&compare).unwrap().unwrap());
+    s.compare.active_id = Some(compare.clone());
+    let recorded = |cwd: Option<&Path>| ledger::Snapshot {
+        tip: "asked".into(),
+        turn_metas: vec![ledger::Metadata { mission_id: "asked".into(), cwd: cwd.map(|p| p.to_string_lossy().into_owned()), ..Default::default() }],
+        ..Default::default()
+    };
+    let here = f.folder.join("conversation");
+    s.compare.snapshots.insert("asked".into(), recorded(Some(&here)));
+    let c = s.compare.compares.iter().find(|c| c.compare_id == compare).unwrap();
+    let slot = c.slots.iter().find(|slot| slot.slot == CompareSlotId::A).unwrap();
+    let column = ColumnFiles::drawn(s, c, slot, "asked", &s.compare.snapshots["asked"]);
+    assert_eq!(column.current_folder(s), Some(here.canonicalize().unwrap()));
+    assert_eq!(column.file_for_copy(s, "same.txt"), Ok(here.canonicalize().unwrap().join("same.txt")));
+    for changed in [Some(f.worktree.as_path()), None] {
+        s.compare.snapshots.insert("asked".into(), recorded(changed));
+        assert_eq!(column.current_folder(s), None, "{changed:?}");
+        assert_eq!(column.file_for_copy(s, "same.txt"), Err(None));
+    }
+}
+
+// CompareView.tsx:443–444, ColouredCode.tsx:12–30: a compared reply
+// also stays plain as it streams, and settles the same block into ink.
+#[test]
+fn job239_compare_fence_changes_ink_when_its_own_turn_settles() {
+    let (_fixture, mut s)=window_state();
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let source="const chosen = sum([4, 8]);";
+    let change=|s:&mut State,live:bool|{
+        let snap=s.compare.snapshots.get_mut("second").unwrap();
+        snap.running=live;
+        for item in &mut snap.items {
+            if let ledger::Item::Assistant {text,r#final,..}=item {
+                *text=format!("```typescript\n{source}\n```").into();
+                *r#final=!live;
+            }
+        }
+    };
+    change(&mut s,true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1450.0,1350.0),Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    settle(&mut rt);
+    let paint=|rt:&Runtime<State>|{
+        let [x,y,w,h]=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.trim_end()==source))
+            .expect("the compared code line").rect;
+        let mut glyphs:Vec<_>=rt.instances.iter().filter(|i|i.params[1]==rune::render::KIND_GLYPH
+            &&i.rect[0]+i.rect[2]*0.5>=x&&i.rect[0]+i.rect[2]*0.5<x+w
+            &&i.rect[1]+i.rect[3]*0.5>=y&&i.rect[1]+i.rect[3]*0.5<y+h).collect();
+        glyphs.sort_by(|a,b|a.rect[0].total_cmp(&b.rect[0]));
+        assert_eq!(glyphs.len(),source.chars().filter(|c|!c.is_whitespace()).count());
+        glyphs.into_iter().map(|i|i.fill).collect::<Vec<_>>()
+    };
+    let colour=|actual:&[[f32;4]],token:&str|{
+        let expected=crate::look::tokens(true).color(token);
+        let inks=[expected.premul(1.0),expected.premul_srgb(1.0)];
+        assert!(actual.iter().all(|got|inks.iter().any(|want|want.iter().zip(got).all(|(a,b)|(a-b).abs()<2e-3))),
+            "{token}: {actual:?}");
+    };
+    colour(&paint(&rt),"text-secondary");
+    rt.update(|s,_|change(s,false));settle(&mut rt);
+    colour(&paint(&rt)[..5],"violet-text");
+    rt.update(|s,_|change(s,true));settle(&mut rt);
+    colour(&paint(&rt),"text-secondary");
 }

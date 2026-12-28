@@ -692,9 +692,18 @@ impl<S: 'static> Runtime<S> {
             .and_then(|id| self.scrolls.get(id))
             .is_some_and(|st| st.glide.is_some());
         keeps.retain(|k| animating(&k.viewport));
+        // A centre request made on entering a page can precede the page's own first
+        // layout measurement (Home measures its cover and changes its spacing in the next
+        // commit). Keep the reveal through that queued feedback as well as actual motion.
+        // Pointer scrolling still clears it immediately, and no report means no extra frame.
+        let measuring = |viewport: &str| self.queue.iter().any(|action| {
+            let Action::Layout(path, _) = action else { return false };
+            path == viewport || path.strip_prefix(viewport).is_some_and(|suffix| suffix.starts_with('/'))
+        });
         // A glide keeps its reveal until it lands; otherwise a reveal lasts while its viewport's
-        // subtree moves with its target in it.
-        reveals.retain(|r| gliding(&r.viewport) || (animating(&r.viewport) && self.reveal_mounted(r)));
+        // subtree moves with its target in it, or an initial centre is awaiting its measurements.
+        reveals.retain(|r| gliding(&r.viewport)
+            || ((animating(&r.viewport) || (r.center && measuring(&r.viewport))) && self.reveal_mounted(r)));
         self.keeps = keeps;
         self.scroll_reveals = reveals;
     }

@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 thread_local! {
     static PAIRS: Cell<u32> = const { Cell::new(0) };
-    static READS: Cell<u32> = const { Cell::new(0) };
+    static READS: std::cell::RefCell<std::sync::Arc<std::sync::atomic::AtomicU32>> = std::cell::RefCell::new(Default::default());
 }
 
 fn bot(until: Option<&str>, chat: bool) -> ChatAppSettings {
@@ -26,12 +26,13 @@ fn bot(until: Option<&str>, chat: bool) -> ChatAppSettings {
 
 fn counting(s: &mut State) {
     PAIRS.with(|p| p.set(0));
-    READS.with(|r| r.set(0));
+    let reads=std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    READS.with(|r|*r.borrow_mut()=reads.clone());
     s.chat_apps.change_for_test = Some(|change, _| {
         if matches!(change, Change::Pair) { PAIRS.with(|p| p.set(p.get() + 1)); }
         None
     });
-    s.chat_apps.read_for_test = Some(|_| { READS.with(|r| r.set(r.get() + 1)); Some(ChatAppSettings::default()) });
+    s.chat_apps.read_for_test = Some(std::sync::Arc::new(move |_| { reads.fetch_add(1,std::sync::atomic::Ordering::SeqCst); Some(ChatAppSettings::default()) }));
 }
 
 const NOW: i64 = 1_796_083_200_000; // 2026-12-01T00:00:00Z
@@ -44,12 +45,13 @@ fn a_change_the_host_reports_is_read_again() {
     let mut s = State::default();
     counting(&mut s);
     assert_eq!(follow(&mut s, 0, NOW), (false, None), "nothing reported, nothing read");
-    assert_eq!(READS.with(Cell::get), 0);
+    assert_eq!(READS.with(|r|r.borrow().load(std::sync::atomic::Ordering::SeqCst)), 0);
     let (changed, _) = follow(&mut s, 1, NOW);
     assert!(changed);
-    assert_eq!(READS.with(Cell::get), 3, "each of the three apps read again");
+    finish_read_test(&mut s);
+    assert_eq!(READS.with(|r|r.borrow().load(std::sync::atomic::Ordering::SeqCst)), 3, "each of the three apps read again");
     follow(&mut s, 1, NOW);
-    assert_eq!(READS.with(Cell::get), 3, "the same count is not read twice");
+    assert_eq!(READS.with(|r|r.borrow().load(std::sync::atomic::Ordering::SeqCst)), 3, "the same count is not read twice");
 }
 
 // case: ChatAppRow.tsx:33-37 a bot with no chat and no pairing asks for one link, once per mount
@@ -98,7 +100,7 @@ fn the_window_follows_the_apps_only_while_the_app_section_is_shown() {
     let mut rt = window(|s| {
         counting(s);
         // Opening the section reads every app again (settings_panel.rs land): the host answers with the bot.
-        s.chat_apps.read_for_test = Some(|app| Some(if app == ChatAppId::Telegram { bot(None, false) } else { ChatAppSettings::default() }));
+        s.chat_apps.read_for_test = Some(std::sync::Arc::new(|app| Some(if app == ChatAppId::Telegram { bot(None, false) } else { ChatAppSettings::default() })));
         s.chat_apps.telegram = bot(None, false);
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
         s.settings_panel.search.text.clear(); // the helper searches "Chat apps", which lands on the App section
@@ -110,6 +112,8 @@ fn the_window_follows_the_apps_only_while_the_app_section_is_shown() {
         crate::settings_panel::land(s, tx);
         crate::poll(s, 0.0, tx);
     });
+    finish_read_test(&mut rt.state);
+    rt.update(|s,tx|{let _=crate::poll(s,0.0,tx);});
     assert_eq!(PAIRS.with(Cell::get), 1, "the window's own poll asked for the link");
 }
 

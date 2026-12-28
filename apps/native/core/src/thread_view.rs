@@ -41,6 +41,19 @@ pub fn sweep_text(word: &str) -> String {
     format!("{first}{}\u{2026}", chars.as_str())
 }
 
+/// Electron's `REGISTER_WORD` (ThreadItems.tsx:1309-1318): the standing word for a live step's register.
+pub fn register_word(register: &str) -> &'static str {
+    match register {
+        "starting" => "starting",
+        "working" => "working",
+        "thinking" => "thinking",
+        "writing" => "writing",
+        "tool" => "using a tool",
+        "connector" => "using a connector",
+        _ => "",
+    }
+}
+
 /// The plan's step under way (missionView.ts:4233-4239 `planAction` and `planAside`, at 3f8b2e0b2): its words with
 /// whitespace collapsed and without its own full stop (an ellipsis the model wrote stays), and "step 2 of 3".
 fn plan_step(steps: &[PlanStepView]) -> Option<(String, String)> {
@@ -574,6 +587,19 @@ pub fn mode_refused_a_tool(error: Option<&str>) -> bool {
 pub const MODE_REFUSED_SENTENCE: &str =
     "Ask mode does not change files, so this run stopped rather than write one. Nothing in the workspace has changed.";
 
+/// Beside "Build this plan" (Thread.tsx `wasPlan`).
+pub const PLAN_NOT_WORK_SENTENCE: &str = "This is the plan, not the work: nothing in the workspace has changed.";
+
+/// Beside "Run again with edits allowed" when an Ask reply carries code (Thread.tsx `answeredWithCode`).
+pub const ANSWERED_WITH_CODE_SENTENCE: &str =
+    "Ask mode answers in the conversation, so this stayed in the reply. Nothing in the workspace has changed.";
+
+/// Whether a reply has a fenced block of code (Thread.tsx `answeredWithCode`, agentText.ts `parseAgentText`).
+pub fn has_code_block(reply: &str) -> bool {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+    Parser::new(reply).any(|e| matches!(e, Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))))
+}
+
 #[cfg(test)]
 #[path = "run_again_tests.rs"]
 mod run_again_tests;
@@ -620,6 +646,17 @@ pub fn turn_text_of(items: &[Item]) -> String {
 #[cfg(test)]
 #[path = "thread_view_tests.rs"]
 mod tests;
+
+/// A turn as a room draws it (App.tsx:4552-4566 and 4602-4612): everything the teammate said, without the blocks the
+/// room shows elsewhere (what it shared, asked, moved on the board, remembered, handed over or proposed next).
+pub fn said_in_a_room(items: &[Item]) -> String {
+    let s = crate::peer_share::strip_share_blocks(&turn_text_of(items));
+    let s = crate::protocol_tags::strip_decision_blocks(&s);
+    let s = crate::room_task::strip_task_blocks(&s);
+    let s = crate::memory_tidy::strip_memory_blocks(&s);
+    let s = crate::protocol_tags::strip_file_blocks(&s);
+    crate::protocol_tags::strip_next_blocks(&s).trim().to_owned()
+}
 
 /// Only the newest ended turn offers the last provider-final question to answer.
 pub fn ended_question(items: &[Item], running: bool, latest_turn: bool) -> Option<crate::protocol_tags::DecisionRequest> {

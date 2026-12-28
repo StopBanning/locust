@@ -43,7 +43,7 @@ pub fn is_shell_tool(name: &str, tool_kind: Option<&str>) -> bool {
     let re = SHELL_RE.get_or_init(|| {
         invariants::regex(
             r"(?i)^(?:bash|shell|powershell|pwsh|cmd|run_command|run_terminal_cmd|execute_command)$",
-        )
+        ).clone()
     });
     re.is_match(name)
         || matches!(
@@ -61,25 +61,25 @@ pub(crate) fn is_edit_command(command: &str) -> bool {
 
     let text = command.trim();
     if EDIT_VERBS
-        .get_or_init(|| invariants::regex(r"^(?:apply_patch|patch|edit|write)(?-u:\b)"))
+        .get_or_init(|| invariants::regex(r"^(?:apply_patch|patch|edit|write)(?-u:\b)").clone())
         .is_match(text)
     {
         return true;
     }
     if SED_HEAD
-        .get_or_init(|| invariants::regex(r"^sed(?-u:\b)"))
+        .get_or_init(|| invariants::regex(r"^sed(?-u:\b)").clone())
         .is_match(text)
     {
         return SED_IN_PLACE
-            .get_or_init(|| invariants::regex(r"\s(?:-[a-zA-Z]*i[a-zA-Z.]*|--in-place(?-u:\b))"))
+            .get_or_init(|| invariants::regex(r"\s(?:-[a-zA-Z]*i[a-zA-Z.]*|--in-place(?-u:\b))").clone())
             .is_match(text);
     }
     if TEE_HEAD
-        .get_or_init(|| invariants::regex(r"^tee(?-u:\b)"))
+        .get_or_init(|| invariants::regex(r"^tee(?-u:\b)").clone())
         .is_match(text)
     {
         return TEE_FILE
-            .get_or_init(|| invariants::regex(r"^tee(?:\s+-[a-zA-Z-]+)*\s+[^-\s|]"))
+            .get_or_init(|| invariants::regex(r"^tee(?:\s+-[a-zA-Z-]+)*\s+[^-\s|]").clone())
             .is_match(text);
     }
     false
@@ -98,7 +98,7 @@ pub fn edit_tool_name(name: &str) -> bool {
     }
     if NOT_EDIT
         .get_or_init(|| {
-            invariants::regex(r"(?i)^(?:todowrite|todoread|todo_write|todo_read|write_agent|writeagent)$")
+            invariants::regex(r"(?i)^(?:todowrite|todoread|todo_write|todo_read|write_agent|writeagent)$").clone()
         })
         .is_match(trimmed)
     {
@@ -135,10 +135,10 @@ pub fn edit_tool_name(name: &str) -> bool {
         .collect()
     });
     let spaced = CAMEL_SPLIT
-        .get_or_init(|| invariants::regex(r"([a-z0-9])([A-Z])"))
+        .get_or_init(|| invariants::regex(r"([a-z0-9])([A-Z])").clone())
         .replace_all(trimmed, "$1 $2");
     let words: Vec<String> = NON_ALPHA
-        .get_or_init(|| invariants::regex(r"[^A-Za-z]+"))
+        .get_or_init(|| invariants::regex(r"[^A-Za-z]+").clone())
         .split(&spaced)
         .map(|w| w.to_ascii_lowercase())
         .collect();
@@ -621,7 +621,7 @@ fn approvals_section(
     }
 
     let denied_re =
-        DENIED_OR_PERM.get_or_init(|| invariants::regex(r"(?i)denied|permission"));
+        DENIED_OR_PERM.get_or_init(|| invariants::regex(r"(?i)denied|permission").clone());
     for event in events {
         if event.get("type").and_then(Value::as_str) != Some("adapter.diagnostic") {
             continue;
@@ -656,7 +656,7 @@ fn approvals_section(
     } else {
         let joined = lines.join("\n");
         MULTI_BLANK
-            .get_or_init(|| invariants::regex(r"\n\n\n+"))
+            .get_or_init(|| invariants::regex(r"\n\n\n+").clone())
             .replace_all(&joined, "\n\n")
             .into_owned()
     };
@@ -790,7 +790,7 @@ fn changes_section(calls: &[Call], pieces_replaced: &mut usize) -> String {
                 out.push(fenced(&scrubbed(&patch.text, pieces_replaced), "diff"));
             } else if let Some(rec) = recorded.as_deref()
                 && TOO_LARGE
-                    .get_or_init(|| invariants::regex(r"(?i)too large"))
+                    .get_or_init(|| invariants::regex(r"(?i)too large").clone())
                     .is_match(&format!(
                         "{} {rec}",
                         call.status.as_deref().unwrap_or("")
@@ -1503,7 +1503,7 @@ pub fn mission_record_markdown(source: &RecordSource<'_>) -> String {
 /// Runs of blank lines become one -- outside fenced blocks only: a command's output is kept as recorded.
 pub fn collapse_outside_fences(text: &str) -> String {
     static FENCE_START: OnceLock<Regex> = OnceLock::new();
-    let fence_re = FENCE_START.get_or_init(|| invariants::regex(r"^(`{3,}|~{3,})"));
+    let fence_re = FENCE_START.get_or_init(|| invariants::regex(r"^(`{3,}|~{3,})").clone());
     let mut kept: Vec<&str> = Vec::new();
     let mut fence: Option<String> = None;
     let mut blanks = 0usize;
@@ -1621,21 +1621,24 @@ fn push_issue(issues: &mut Vec<&'static str>, code: &'static str) {
     }
 }
 
-fn phase_after_event(current: &'static str, event_type: Option<&str>) -> &'static str {
-    match event_type {
-        Some("run.started" | "mission.started") => "running",
-        Some("run.completed" | "mission.completed") => "completed",
-        Some("run.failed" | "mission.failed") => "failed",
-        Some("run.cancelled" | "mission.aborted") => "cancelled",
-        _ => current,
-    }
+/// index.ts phaseFor: the runtime's own last word decides, whatever Locust recorded after it; with none, a failure to start
+/// or keep the runtime; with neither, no ending is recorded.
+fn phase_for(events: &[Value], host_failures: &[Value]) -> &'static str {
+    let ended = events.iter().rev().find_map(|event| match event["type"].as_str() {
+        Some("run.completed" | "mission.completed") => Some("completed"),
+        Some("run.failed" | "mission.failed") => Some("failed"),
+        Some("run.cancelled" | "mission.aborted") => Some("cancelled"),
+        _ => None,
+    });
+    ended.unwrap_or(if host_failures.is_empty() { "interrupted" } else { "failed" })
 }
 
 /// Rebuild a `RecoveredMission`-shaped JSON value from a single `.jsonl` ledger file on disk.
 /// Matches `packages/mission-store`'s `readLedgerFile` shape so `mission_record_markdown` and
 /// `raw_record_json` read strictly what was recorded on disk.
 pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    // index.ts reads the file as UTF-8 with replacement: a last line cut inside a character costs that line only.
+    let raw = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
     if raw.trim().is_empty() {
         return None;
     }
@@ -1661,9 +1664,14 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
     let mut peer_links: Vec<Value> = Vec::new();
     let mut edit_checks: Vec<Value> = Vec::new();
     let mut approvals: Vec<Value> = Vec::new();
-    let mut phase: &'static str = "pending";
     let mut last_updated_at = String::new();
     let mut ledger_sequence: u64 = 0;
+    // index.ts readLedgerFile: each record carries the next ledgerSequence (when the file numbers them at all), and the
+    // first record that does not, or that cannot be read, is kept out with everything after it.
+    let mut numbered: Option<bool> = None;
+    let mut expected: u64 = 1;
+    // The turn's own events count from 1 too: one missing or written twice keeps it and its tail out.
+    let mut events_numbered: Option<bool> = None;
 
     for line in complete_slice.lines() {
         let trimmed = line.trim();
@@ -1672,8 +1680,13 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         }
         let Ok(rec) = serde_json::from_str::<Value>(trimmed) else {
             push_issue(&mut issues, "invalid-record");
-            continue;
+            break;
         };
+        if *numbered.get_or_insert(rec.get("ledgerSequence").is_some()) && rec["ledgerSequence"].as_u64() != Some(expected) {
+            push_issue(&mut issues, "invalid-record");
+            break;
+        }
+        expected += 1;
         let kind = rec
             .get("recordType")
             .or_else(|| rec.get("type"))
@@ -1690,17 +1703,24 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     metadata = Some(meta.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.event") => {
                 if let Some(event) = rec.get("event").filter(|v| v.is_object()) {
+                    if *events_numbered.get_or_insert(event.get("sequence").is_some())
+                        && event["sequence"].as_u64() != Some(events.len() as u64 + 1)
+                    {
+                        push_issue(&mut issues, "invalid-record");
+                        break;
+                    }
                     if let Some(at) = event.get("occurredAt").and_then(Value::as_str) {
                         last_updated_at = at.to_owned();
                     }
-                    phase = phase_after_event(phase, event.get("type").and_then(Value::as_str));
                     events.push(event.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.host_failure") => {
@@ -1708,10 +1728,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     if let Some(at) = failure.get("occurredAt").and_then(Value::as_str) {
                         last_updated_at = at.to_owned();
                     }
-                    phase = "failed";
                     host_failures.push(failure.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.checkpoint") => {
@@ -1727,6 +1747,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     checkpoints.push(cp.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.peer") => {
@@ -1741,6 +1762,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     peer_links.push(peer.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.edit_check") => {
@@ -1757,6 +1779,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     edit_checks.push(check.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.approval") => {
@@ -1776,7 +1799,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                 }
                 approvals.push(approval.clone());
             }
-            _ => push_issue(&mut issues, "invalid-record"),
+            _ => {
+                push_issue(&mut issues, "invalid-record");
+                break;
+            }
         }
         if let Some(seq) = rec
             .get("ledgerSequence")
@@ -1788,9 +1814,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
     }
 
     let metadata = metadata?;
-    if phase == "running" {
-        phase = "interrupted";
-    }
+    let phase = phase_for(&events, &host_failures);
     Some(json!({
         "metadata": metadata,
         "events": events,
@@ -2366,6 +2390,7 @@ mod tests {
             .collect()
     }
 
+    // case: reads exactly as the golden file: every turn, every declined call, every command, every diff, how each ended
     #[test]
     fn golden_file_matches_byte_for_byte() {
         let turns = seed_turns(true);
@@ -2379,6 +2404,7 @@ mod tests {
         assert_eq!(record(&turns), record(&turns));
     }
 
+    // case: names a parent the ledger no longer holds instead of skipping it
     #[test]
     fn names_a_missing_parent_instead_of_skipping_it() {
         let turns = seed_turns(false);
@@ -2400,6 +2426,7 @@ mod tests {
         assert!(markdown.contains("holds no turn of this conversation"));
     }
 
+    // case: in a turn written before cards were recorded, lists a declined call as declined and does not say whether a click or a rule answered
     #[test]
     fn approvals_before_v20_lists_declined_without_claiming_click_or_rule() {
         let turns = seed_turns(false);
@@ -2433,6 +2460,7 @@ mod tests {
         assert!(markdown.contains("no answer from a person is recorded"));
     }
 
+    // case: in turns written before cards were recorded, says in every one that an allowed approval and who answered are not in the ledger
     #[test]
     fn approvals_before_v20_notes_allowed_approvals_missing_in_every_turn() {
         let turns = seed_turns(false);
@@ -2447,6 +2475,7 @@ mod tests {
         assert!(!lower.contains("allowed by"));
     }
 
+    // case: says a turn with no declined or refused call has none recorded, instead of leaving the section out
     #[test]
     fn approvals_before_v20_says_none_recorded_for_clean_turn() {
         let turns = seed_turns(false);
@@ -2541,6 +2570,7 @@ mod tests {
         ));
     }
 
+    // case: counts an answer the host could not write down, and does not claim every answer is there (0.587)
     #[test]
     fn cards_counts_unwritten_approval_note() {
         let mut turns = seed_turns(false);
@@ -2567,6 +2597,10 @@ mod tests {
         )));
     }
 
+    // case: gives a command as recorded, with its exit code, how long it took and its output
+    // case: gives a diff as the ledger holds it, with its counts
+    // case: says a diff the ledger kept short is too large to keep whole, and what the runtime reported for all of it
+    // case: quotes the ledger's own words where a result was too large to keep and no diff exists
     #[test]
     fn commands_and_changes_formatting() {
         let turns = seed_turns(false);
@@ -2592,6 +2626,7 @@ mod tests {
         assert!(record(&turns[..1]).contains("_No diff is recorded for this change._"));
     }
 
+    // case: keeps a code fence in a command from closing the fence around it
     #[test]
     fn code_fence_in_command_cannot_close_outer_fence() {
         let mut turns = seed_turns(false);
@@ -2605,6 +2640,10 @@ mod tests {
         assert!(record(&turns[..1]).contains("````sh\necho \"```\"\n````"));
     }
 
+    // case: names the runtime and model of every turn, and gives a switch to another runtime a line of its own
+    // case: records the hand-off with its checkpoint, and what the brief left out, and holds back the brief itself
+    // case: records a message between teammates by what the ledger holds, and says the text lives elsewhere
+    // case: says how each turn ended: finished, failed with the runtime's words, and the check the person ran
     #[test]
     fn who_answered_handoffs_and_endings() {
         let turns = seed_turns(false);
@@ -2628,6 +2667,7 @@ mod tests {
         assert!(markdown.contains("The person's check, `npm test`, after this turn: **passed**"));
     }
 
+    // case: says a mode was not recorded when it was not, rather than naming a default
     #[test]
     fn missing_mode_is_not_recorded() {
         let mut turns = seed_turns(false);
@@ -2635,6 +2675,7 @@ mod tests {
         assert!(record(&turns[..1]).contains("mode not recorded (this turn predates it)"));
     }
 
+    // case: says no ending is recorded for a turn that stops without one, and does not call it finished
     #[test]
     fn interrupted_turn_has_no_ending_recorded() {
         let mut turns = seed_turns(false);
@@ -2653,6 +2694,7 @@ mod tests {
         assert!(!markdown.contains("**Finished.**"));
     }
 
+    // case: does not present a prompt the host wrote as the person's words
     #[test]
     fn host_written_relay_prompt_is_not_presented_as_persons_words() {
         let mut turns = seed_turns(false);
@@ -2664,6 +2706,7 @@ mod tests {
         assert!(!markdown.contains("### The person said"));
     }
 
+    // case: says a hand-off nobody typed for carried the work on its own, and quotes nothing as the person's
     #[test]
     fn handoff_with_no_instruction_quotes_nothing_as_persons_words() {
         let mut turns = seed_turns(false);
@@ -2675,6 +2718,7 @@ mod tests {
         assert!(!markdown.contains("Brief the host wrote with no instruction"));
     }
 
+    // case: marks an edited turn as an edit and says the earlier version is not in the file
     #[test]
     fn edited_turn_is_marked_as_edit() {
         let mut turns = seed_turns(false);
@@ -2682,6 +2726,10 @@ mod tests {
         assert!(record(&turns).contains("This turn is an edit of an earlier message"));
     }
 
+    // case: says "record readable" for a clean ledger, and that this is not tamper evidence
+    // case: uses the words the app already says for the same two states
+    // case: names the teammate, the folder as it is now, when it started and ended, the Locust version, and what is not recorded
+    // case: does not put the dialog's warning in the file: that is said once, where the person decides
     #[test]
     fn self_check_and_header_fields() {
         let clean = record(&seed_turns(false));
@@ -2712,6 +2760,7 @@ mod tests {
         assert!(unnamed.contains("- **Folder:** not recorded. The ledger holds only the workspace id `ws_test`."));
     }
 
+    // case: quotes what was said so a heading in a reply cannot become part of the file's own outline
     #[test]
     fn quotes_headings_in_reply_so_outline_stays_clean() {
         let mut turns = seed_turns(false);
@@ -2725,6 +2774,7 @@ mod tests {
         assert!(!markdown.lines().any(|l| l == "# A heading"));
     }
 
+    // case: holds the events exactly as the ledger holds them
     #[test]
     fn raw_record_holds_events_and_metadata_as_recorded() {
         let turns = seed_turns(false);
@@ -2739,6 +2789,8 @@ mod tests {
         }
     }
 
+    // case: is Locust record - teammate - date.md
+    // case: carries nothing a file name cannot hold, and has a word when the teammate is unknown
     #[test]
     fn file_name_formats_and_sanitizes() {
         assert_eq!(
@@ -3163,6 +3215,119 @@ mod tests {
         assert!(md.contains("Checked from disk."));
         assert!(md.contains("**Finished.**"));
         assert!(md.contains("truncated-tail") || md.contains("incomplete"));
+    }
+
+    /// The header and events of a small turn, each record as the writer numbers it.
+    fn turn_lines(id: &str) -> (Vec<String>, Events) {
+        let meta = make_metadata(id, "Check the ledger.", "codex", iso(0, 1));
+        let mut ev = Events::new(&meta);
+        let record = |sequence: u64, at: String, event: Value| {
+            json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": sequence, "occurredAt": at, "event": event})
+                .to_string()
+        };
+        let lines = vec![
+            json!({"recordType": "mission.created", "schemaVersion": 22, "ledgerSequence": 1, "occurredAt": iso(0, 1), "metadata": meta})
+                .to_string(),
+            record(2, iso(0, 0), ev.started(0)),
+            record(3, iso(0, 5), ev.said("Checked from disk.", 0, "msg_1")),
+        ];
+        (lines, ev)
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_character_keeps_the_turn() {
+        // index.ts readLedgerFile reads the file as UTF-8 with replacement, then drops only the unfinished last line.
+        let dir = TestDir::new("torn-character");
+        let path = dir.0.join("m_1.jsonl");
+        let (lines, _) = turn_lines("m_1");
+        let mut bytes = format!("{}\n", lines.join("\n")).into_bytes();
+        // The app stopped while writing a line with a curly quote in it: only the quote's first two bytes landed.
+        bytes.extend_from_slice(b"{\"recordType\":\"mission.event\",\"text\":\"it\xE2\x80");
+        std::fs::write(&path, bytes).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("the turn is still read");
+        assert_eq!(recovered["issues"], json!(["truncated-tail"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_gap_in_the_ledger_is_not_called_readable() {
+        // index.ts readLedgerFile: a record out of sequence is "noncontiguous", and it and its tail are ignored.
+        let dir = TestDir::new("gap");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, mut ev) = turn_lines("m_1");
+        // Record 4 is lost; 5 and 6 follow.
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 5, "occurredAt": iso(0, 30),
+            "event": ev.said(" After the gap.", 0, "msg_2")}).to_string());
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 6, "occurredAt": iso(1, 0),
+            "event": ev.completed(1, Some("Done"))}).to_string());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+        let md = mission_record_markdown(&RecordSource {
+            missions: &[recovered],
+            teammate: Some("Wren"),
+            folder: None,
+            locust_version: "0.1.0",
+            saved_at: SAVED_AT,
+            missing_parent: None,
+        });
+        assert!(md.contains("record incomplete"), "{md}");
+        assert!(!md.contains("record readable"), "{md}");
+        assert!(!md.contains("After the gap."), "{md}");
+    }
+
+    #[test]
+    fn an_event_missing_between_two_good_records_is_not_called_readable() {
+        // index.ts readLedgerFile checks the event's own number as well as the record's.
+        let dir = TestDir::new("event-gap");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, mut ev) = turn_lines("m_1");
+        let _lost = ev.said(" Never written.", 0, "msg_2");
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 4, "occurredAt": iso(0, 30),
+            "event": ev.said(" After the gap.", 0, "msg_2")}).to_string());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn how_a_turn_ended_is_the_runtimes_own_last_word() {
+        // index.ts phaseFor. A turn that was only created read "(pending)", and one that finished before Locust failed to
+        // keep the runtime read as failed.
+        let dir = TestDir::new("phases");
+        let path = dir.0.join("m_1.jsonl");
+        let (lines, mut ev) = turn_lines("m_1");
+        let phase_of = |lines: &[String]| {
+            std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+            recover_mission_from_path(&path).expect("recovered mission")["phase"].clone()
+        };
+        let failure = |at: u64| json!({"recordType": "mission.host_failure", "schemaVersion": 22, "ledgerSequence": at, "occurredAt": iso(1, 10),
+            "failure": {"kind": "host", "message": "The runtime could not be kept.", "occurredAt": iso(1, 10)}}).to_string();
+        assert_eq!(phase_of(&lines[..1]), "interrupted", "only created");
+        assert_eq!(phase_of(&lines), "interrupted", "started and cut off");
+        assert_eq!(phase_of(&[lines[0].clone(), failure(2)]), "failed", "never started");
+        let done = json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 4, "occurredAt": iso(1, 0),
+            "event": ev.completed(1, Some("Done"))}).to_string();
+        let mut finished = lines.clone();
+        finished.push(done);
+        assert_eq!(phase_of(&finished), "completed");
+        finished.push(failure(5));
+        assert_eq!(phase_of(&finished), "completed", "a host failure after the runtime's own ending");
+    }
+
+    #[test]
+    fn a_record_written_twice_is_not_kept_twice() {
+        // The same ledgerSequence again is out of sequence too: the answer is not doubled.
+        let dir = TestDir::new("twice");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, _) = turn_lines("m_1");
+        lines.push(lines[2].clone());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
     }
 
     #[test]

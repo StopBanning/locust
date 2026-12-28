@@ -158,6 +158,8 @@ fn a_file_where_the_folder_should_be_cannot_be_listed() {
 }
 
 /// A file there that could not be opened is a file that could not be read; one gone before it was read is not there.
+// Making a file unreadable via chmod 000 is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_opened_is_counted_unreadable() {
     use std::os::unix::fs::PermissionsExt;

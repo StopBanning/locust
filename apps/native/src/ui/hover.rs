@@ -38,6 +38,21 @@ impl HoverState {
 
 /// Wraps `trigger` so resting the pointer on it for `HOVER_DELAY` opens a `rune_kit::Tooltip` with `label`.
 pub(crate) fn tip(s: &State, l: &crate::look::controls::Look, key: &str, label: &str, trigger: El) -> El {
+    let (built, layer) = tip_parts(s, l, key, label, trigger);
+    // The anchor row inside gives way with the wrapper, so a caller's `.shrink()` still reaches the trigger
+    // (handed_files.rs: a narrow reply cuts the pill's note).
+    row().child(built.shrink().min_w(0.0)).children(layer)
+}
+
+/// `tip` for a trigger as wide as the list it is in. `tip`'s wrapper is only as wide as what it holds, so a
+/// `.w_full()` row inside one is cut to its words, and its fill and its press with it.
+pub(crate) fn row_tip(s: &State, l: &crate::look::controls::Look, key: &str, label: &str, trigger: El) -> El {
+    let (built, layer) = tip_parts(s, l, key, label, trigger);
+    row().w_full().child(built.w_full().min_w(0.0)).children(layer)
+}
+
+/// The trigger in its anchor row, and what shows over it.
+fn tip_parts(s: &State, l: &crate::look::controls::Look, key: &str, label: &str, trigger: El) -> (El, Vec<El>) {
     let open = !label.is_empty() && s.hover.is_open(key);
     let key_owned = key.to_owned();
     let trigger = trigger
@@ -54,9 +69,7 @@ pub(crate) fn tip(s: &State, l: &crate::look::controls::Look, key: &str, label: 
         .build(&l.k, &mut layer);
     // One shape open or closed: wrapping the trigger only while the tip shows moved it under a new parent, which
     // Rune reads as the pointer leaving it, so the tip closed the frame after it opened and flickered every delay.
-    // The anchor row inside gives way with the wrapper, so a caller's `.shrink()` still reaches the trigger
-    // (handed_files.rs: a narrow reply cuts the pill's note).
-    row().child(built.shrink().min_w(0.0)).children(layer)
+    (built, layer)
 }
 
 #[cfg(test)]

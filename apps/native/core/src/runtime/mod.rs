@@ -145,6 +145,12 @@ pub trait Runtime {
 #[cfg(test)]
 mod antigravity_tests;
 #[cfg(test)]
+mod agy_stray_line_tests;
+#[cfg(test)]
+mod agy_stderr_tests;
+#[cfg(test)]
+mod the_programs_last_words_tests;
+#[cfg(test)]
 mod apple_tests;
 #[cfg(test)]
 mod compaction_tests;
@@ -154,6 +160,8 @@ mod copilot_tests;
 mod cursor_tests;
 #[cfg(test)]
 mod muse_tests;
+#[cfg(test)]
+mod muse_stray_line_tests;
 #[cfg(test)]
 mod tests;
 
@@ -192,6 +200,8 @@ mod side_question_fork_tests;
 mod opencode_2_step_tests;
 #[cfg(test)]
 mod opencode_parent_git_tests;
+#[cfg(test)]
+mod opencode_approve_each_worktree_tests;
 #[cfg(test)]
 mod acp_rename_tests;
 #[cfg(test)]

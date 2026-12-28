@@ -3,8 +3,9 @@
 //! offered in the mode menu in the agent's own words, and the one the person chose set with `session/set_mode`. A mode
 //! whose own words say it plans or asks keeps Locust's read-only lock: the agent is refused anything but reading.
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+#[cfg(any(test, feature = "test-hooks"))]
+use std::path::Path;
+use crate::store::Store;
 
 /// The most modes an agent is offered for, and the longest name and description kept: what a menu can show.
 const MOST_MODES: usize = 12;
@@ -65,8 +66,7 @@ pub fn reads_only(mode: &AgentMode) -> bool {
 
 /// What Locust keeps of each agent's modes: what it offered last, and the one the person chose.
 pub struct AcpModesStore {
-    path: PathBuf,
-    known: Map<String, Value>,
+    store: Store,
 }
 
 fn mode_json(mode: &AgentMode) -> Value {
@@ -78,63 +78,85 @@ fn mode_of(value: &Value) -> Option<AgentMode> {
 }
 
 impl AcpModesStore {
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn new(root: &Path) -> Self {
-        Self { path: root.join(FILE_NAME), known: Map::new() }
+        Self { store: Store::new(root.to_owned(), root.join("electron")).expect("test folder") }
     }
-    pub fn load(&mut self) {
-        let read: Value = std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-        self.known = if read["schemaVersion"] == SCHEMA_VERSION { read["agents"].as_object().cloned().unwrap_or_default() } else { Map::new() };
-    }
-    /// The modes `agent` offered at its last session; a choice it no longer offers is forgotten.
-    pub fn remember(&mut self, agent: &str, modes: &[AgentMode]) {
-        if modes.is_empty() && !self.known.contains_key(agent) {
-            return;
+    fn with_store(store: Store) -> Self { Self { store } }
+    /// Read one atomic snapshot, without taking a writer's lock. NotFound is
+    /// the agent's first launch; a bad or inaccessible file is not that.
+    fn read(&self) -> Result<Map<String, Value>, String> {
+        let path = self.store.check(&self.store.root().join(FILE_NAME)).map_err(|e| e.to_string())?;
+        let body = match std::fs::read(path) {
+            Ok(body) => body,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let read: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+        if read["schemaVersion"] != SCHEMA_VERSION {
+            return Err("The saved agent modes could not be read.".into());
         }
-        let chosen = self.chosen(agent).filter(|id| modes.iter().any(|m| &m.id == id));
-        self.known.insert(agent.into(), json!({"offered": modes.iter().map(mode_json).collect::<Vec<_>>(), "chosen": chosen}));
-        self.persist();
+        read["agents"].as_object().cloned().ok_or_else(|| "The saved agent modes could not be read.".into())
     }
-    /// The person's choice of one of the modes `agent` offered; false, and nothing kept, for a mode it never offered.
+    /// Compatibility for old tests which explicitly reopen the file.
+    #[cfg(test)]
+    pub fn load(&mut self) { let _ = self.read(); }
+    /// The modes the agent just offered, combined with the latest choice (which
+    /// another process may have made while the session was opening).
+    pub fn remember(&mut self, agent: &str, modes: &[AgentMode]) {
+        let _ = self.remember_checked(agent, modes);
+    }
+    fn remember_checked(&mut self, agent: &str, modes: &[AgentMode]) -> Result<(), String> {
+        let _gate = crate::shared_write::lock(&self.store, FILE_NAME)?;
+        let mut known = self.read()?;
+        if modes.is_empty() && !known.contains_key(agent) { return Ok(()); }
+        let chosen = known.get(agent).and_then(|e| e["chosen"].as_str()).filter(|id| modes.iter().any(|m| m.id == *id)).map(str::to_owned);
+        known.insert(agent.into(), json!({"offered": modes.iter().map(mode_json).collect::<Vec<_>>(), "chosen": chosen}));
+        self.persist(known)
+    }
+    /// The person's choice of one of the modes currently offered. A stale menu
+    /// cannot overwrite a newer offering, and a failed save is not success.
     pub fn choose(&mut self, agent: &str, id: Option<&str>) -> bool {
-        let Some(entry) = self.known.get_mut(agent) else { return id.is_none() };
+        self.choose_checked(agent, id).unwrap_or(false)
+    }
+    fn choose_checked(&mut self, agent: &str, id: Option<&str>) -> Result<bool, String> {
+        let _gate = crate::shared_write::lock(&self.store, FILE_NAME)?;
+        let mut known = self.read()?;
+        let Some(entry) = known.get_mut(agent) else { return Ok(id.is_none()) };
         if let Some(id) = id
             && !entry["offered"].as_array().into_iter().flatten().any(|m| m["id"] == id)
         {
-            return false;
+            return Ok(false);
         }
         entry["chosen"] = json!(id);
-        self.persist();
-        true
+        self.persist(known)?;
+        Ok(true)
+    }
+    fn snapshot(&self, agent: &str) -> Result<(Vec<AgentMode>, Option<String>), String> {
+        let known = self.read()?;
+        let modes = known.get(agent);
+        if modes.is_some_and(|e| !e["offered"].is_array() || !(e["chosen"].is_null() || e["chosen"].is_string())) {
+            return Err("The saved agent modes could not be read.".into());
+        }
+        let offered = modes.and_then(|e| e["offered"].as_array()).into_iter().flatten().filter_map(mode_of).collect();
+        let chosen = modes.and_then(|e| e["chosen"].as_str()).map(str::to_owned);
+        Ok((offered, chosen))
     }
     pub fn chosen(&self, agent: &str) -> Option<String> {
-        self.known.get(agent)?["chosen"].as_str().map(str::to_owned)
+        self.snapshot(agent).ok()?.1
     }
     pub fn offered_by(&self, agent: &str) -> Vec<AgentMode> {
-        self.known.get(agent).and_then(|e| e["offered"].as_array()).into_iter().flatten().filter_map(mode_of).collect()
+        self.snapshot(agent).map(|(m, _)| m).unwrap_or_default()
     }
-    /// Written whole beside the file and moved over it, so a reader never sees half of one; a failure is dropped.
-    fn persist(&self) {
-        let body = json!({"schemaVersion": SCHEMA_VERSION, "agents": Value::Object(self.known.clone())});
-        let Ok(body) = serde_json::to_string_pretty(&body) else { return };
-        let temp = PathBuf::from(format!("{}.{}.tmp", self.path.display(), std::process::id()));
-        if std::fs::write(&temp, body).is_ok() && std::fs::rename(&temp, &self.path).is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
+    fn persist(&self, known: Map<String, Value>) -> Result<(), String> {
+        self.store.save_json(FILE_NAME, &json!({"schemaVersion": SCHEMA_VERSION, "agents": known}))
     }
 }
 
-/// This app's store, in its own data folder, loaded the first time it is wanted.
-fn shared() -> Option<&'static Mutex<AcpModesStore>> {
-    static SHARED: OnceLock<Option<Mutex<AcpModesStore>>> = OnceLock::new();
-    SHARED
-        .get_or_init(|| {
-            let store = crate::store::Store::local().ok()?;
-            let root = store.check(store.root()).ok()?;
-            let mut kept = AcpModesStore::new(&root);
-            kept.load();
-            Some(Mutex::new(kept))
-        })
-        .as_ref()
+/// A fresh handle, not a first-loaded copy. It has no process-local mutable
+/// state to overwrite what the other process just chose.
+fn shared() -> Option<AcpModesStore> {
+    Some(AcpModesStore::with_store(Store::local().ok()?))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -159,13 +181,27 @@ fn with_store<R>(f: impl FnOnce(&mut AcpModesStore) -> R) -> Option<R> {
     if OWN.with_borrow(Option::is_some) {
         return OWN.with_borrow_mut(|own| own.as_mut().map(f));
     }
-    let mut store = shared()?.lock().ok()?;
+    let mut store = shared()?;
     Some(f(&mut store))
 }
 
 /// Keeps the modes `agent` offered at a session it just opened; never fails a turn.
 pub fn remember_offered(agent: &str, modes: &[AgentMode]) {
     with_store(|store| store.remember(agent, modes));
+}
+
+/// The agent's modes and choice read in a single snapshot, for the visible menu.
+pub fn snapshot_for(agent: &str) -> (Vec<AgentMode>, Option<String>) {
+    with_store(|s| s.snapshot(agent)).and_then(Result::ok).unwrap_or_default()
+}
+
+/// An unreadable mode file must not launch an agent in its own default mode,
+/// which may be a writing mode. The runner refuses before starting the agent.
+pub fn chosen_for_launch(agent: &str) -> Result<Option<String>, String> {
+    with_store(|s| s.snapshot(agent))
+        .ok_or_else(|| "The saved agent modes could not be read.".to_owned())?
+        .map(|(_, chosen)| chosen)
+        .map_err(|_| "The saved agent modes could not be read, so the agent was not started.".to_owned())
 }
 
 /// The mode the person chose for `agent`, if it still offers it.

@@ -17,7 +17,7 @@ fn target(s: &State) -> Option<(String, String)> {
     }
     Some((
         target.teammate.id.clone(),
-        s.home.folder_path.as_ref()?.clone(),
+        crate::named_project_send::effective_folder(s).or(s.home.folder_path.as_deref())?.to_owned(),
     ))
 }
 
@@ -57,9 +57,7 @@ pub(super) fn needs_fresh_answer(s: &State, teammate_folder: Option<&str>) -> bo
 }
 
 fn caution(s: &State, folder: &str) -> Option<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok();
+    let home = crate::named_project_send::home_for(s);
     let system = std::env::var("SystemRoot").ok();
     let why = locust_core::thread_view::folder_caution(folder, home.as_deref(), cfg!(windows), system.as_deref())?;
     let kept = s.data.as_ref().and_then(|store| confirmed(store).ok()).unwrap_or_default();
@@ -130,11 +128,11 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     Some(col().key("folder-question").w_full().gap(8.0).padding(12.0).role("group").label(title.clone())
         .child(text(format!("{title} This is {}, and a teammate here reads it as its project, sign-in files included.", question.why)).font(type_::BODY).color(p.text).w_full().wrap())
         .child(row().gap(12.0)
-            .child(text("Choose another folder").key("folder-question-choose").font(type_::LABEL).color(p.text).role("button").on_press_tx(|s: &mut State, tx| {
+            .child(text("Choose another folder").key("folder-question-choose").font(type_::LABEL).color(p.text).role("button").label("Choose another folder").focusable(true).on_press_tx(|s: &mut State, tx| {
                 // App.tsx:7275–7281: a cancelled picker leaves the old folder's question alone.
                 crate::restored_folders_card::choose_workspace(s, tx);
             }))
-            .child(text("Start here").key("folder-question-start").font(type_::LABEL).color(p.text).role("button").on_press_tx(|s: &mut State, tx| {
+            .child(text("Start here").key("folder-question-start").font(type_::LABEL).color(p.text).role("button").label("Start here").focusable(true).on_press_tx(|s: &mut State, tx| {
                 if keep_answer(s) { crate::composer_wiring::submit_composer(s, tx, false); }
             }))))
 }

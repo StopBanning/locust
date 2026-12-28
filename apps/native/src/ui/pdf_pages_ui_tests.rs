@@ -83,6 +83,7 @@ fn viewer_on_file(folder: &std::path::Path, path: &str) -> rune::Runtime<State> 
     s.conversations.insert("tm".into(), Default::default());
     s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: path.into(), start: 1, end: 1 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(
         s,
         |s, _| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap(),
@@ -354,4 +355,270 @@ fn job182_a34_ready_and_waiting_pdf_figures_fill_the_inset_with_electron_spacing
         job182_a34_near(figures[1].rect[1] - figures[0].rect[1] - figures[0].rect[3], stack_gap);
         job182_a34_near(more.rect[1] - figures[1].rect[1] - figures[1].rect[3], stack_gap);
     }
+}
+
+// FileViewer.tsx:337,350–352 keeps the chosen reader mounted; a failed local
+// disk action must not reset where the person is reading that PDF.
+#[test]
+fn a_refused_file_save_keeps_the_open_pdf_at_its_scroll_position() {
+    let dir = temp("scroll-refusal");
+    let path = "Book.pdf";
+    keep(&dir.0, path, crate::pdf::ReadablePdf {
+        pdf: path.into(), text: None,
+        pictures: (0..6).map(|i| format!("waiting-{i}.png")).collect(), pages: 6,
+    });
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.browser.initialized = true;
+    s.reduced_motion.set(true);
+    s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+        path: path.into(), start: 1, end: 1,
+    }, Ok("the cached PDF".into()), Some(&dir.0));
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..6 { rt.frame(0.016); }
+    let measure = |rt: &rune::Runtime<State>| {
+        let all = rt.elements();
+        let stack = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("pdf-pages")).unwrap();
+        let viewport = &all[stack.parent.unwrap()];
+        (stack.rect[1] - viewport.rect[1], viewport.rect)
+    };
+    let (top, [x,y,w,h]) = measure(&rt);
+    rt.wheel(x + w / 2.0, y + h / 2.0, -230.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let (scrolled, _) = measure(&rt);
+    assert!(scrolled < top - 20.0, "fixture actually scrolled: {scrolled} vs {top}");
+    // The earlier read is still drawn, but there is no file on disk. Save's
+    // actual press is refused before any file dialog or write can take place.
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let (x,y) = rt.find("file-reader/save").unwrap();
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("Save refusal wakes");
+    rt.update_if(crate::handed_files::poll_copies);
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(texts(&rt).iter().any(|t| t == "Locust could not reach that file. Nothing was changed."));
+    assert!((measure(&rt).0 - scrolled).abs() < 1.0, "the refusal is a sibling, not a replacement for the reader");
+}
+
+// FileViewer.tsx:350–352, PdfPages.tsx:39–55: a page remains in its
+// waiting frame while the host reads the picture from the viewer's own
+// folder. The draw must not resolve that local PNG on the window thread.
+#[test]
+fn job217_the_first_pdf_page_waits_for_its_own_folder_picture_worker() {
+    let dir = temp("job217");
+    ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([32, 123, 200, 255])).save(dir.0.join("page.png")).unwrap();
+    keep(&dir.0, "Report.pdf", crate::pdf::ReadablePdf {
+        pdf: "Report.pdf".into(), text: None, pictures: vec!["page.png".into()], pages: 1,
+    });
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    let (wake, woke) = std::sync::mpsc::channel();
+    let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
+    crate::step_pictures::set_waker(&s, waker);
+    let caller = std::thread::current().id();
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    crate::step_pictures::hold_first_for_test(&mut s, move || {
+        let thread = std::thread::current().id(); entered.send(thread).unwrap();
+        if thread != caller { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+    });
+    crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+        path: "Report.pdf".into(), start: 1, end: 1,
+    }, Ok("the recorded words".into()), Some(&dir.0));
+    let mut rt = Box::new(rune::Runtime::new(s,
+        |s,_| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap(),
+        (1200.0, 1000.0), rune::Env::new(false, 1.0)));
+    rt.frame(0.0);
+    assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), caller);
+    let says = |rt: &rune::Runtime<State>, word: &str| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some(word));
+    assert!(says(&rt, "Page 1, being drawn"));
+    assert_eq!(pages_drawn(&rt), 1);
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+        rt.frame(0.0);
+        if says(&rt, "Report.pdf, page 1") { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the PDF page worker wakes the window");
+    }
+    assert_eq!(pages_drawn(&rt), 1);
+}
+
+fn made_png(width: u32, height: u32, color: [u8;4]) -> Vec<u8> {
+    let image = ::image::RgbaImage::from_pixel(width, height, ::image::Rgba(color));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+fn install_owned_pdf(folder: &Path, path: &str, png: Vec<u8>, page_count: usize) -> Box<rune::Runtime<State>> {
+    let mut s = State::default();
+    s.teammates.push(Teammate { id: "tm".into(), name: "Wren".into(), role: String::new(), runtime: None, model: None, account: None, busy: false, runs_in: "ask".into(), folder: Some(folder.to_string_lossy().into_owned()) });
+    s.conversations.insert("tm".into(), Default::default());
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    // The parsed PDF is the file worker's answer (PdfKit isn't required to produce test pixels).
+    let readable = crate::pdf::ReadablePdf { pdf: path.into(), text: None, pictures: vec!["mutable-page.png".into()], pages: page_count };
+    let (words, viewer) = read_pdf_viewer_with(folder, path, path, s.image_cache.as_deref(), || Ok((readable,
+        crate::pdf::PdfReading { pages: page_count, text: vec!["Read this".into()], pictures: vec![png] }))).unwrap();
+    crate::reply_actions::install_read_document(&mut s, crate::reply_actions::FileTarget { path: path.into(), start: 1, end: 1 }, folder,
+        Ok(crate::reply_actions::ReadDocument::Pdf(words, viewer)));
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| row().w_full().h_full().children(crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[])), (1200.0, 1000.0), rune::Env::new(false, 1.0)));
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn job226_two_open_viewers_own_their_pdf_rasters_even_after_same_path_is_replaced() {
+    let dir = temp("two-owners");
+    let path = "same.pdf";
+    std::fs::write(dir.0.join(path), b"first PDF").unwrap();
+    let mut a = install_owned_pdf(&dir.0, path, made_png(4, 2, [32,123,200,255]), 1);
+    let image_id = |s: &State| {
+        let Some(crate::reply_actions::ViewerDocument::Pdf(pdf)) = s.file_document.as_ref() else { panic!("the viewer owns its PDF") };
+        pdf.picture(s, 0, &dir.0).expect("its own ready image").id()
+    };
+    let first = image_id(&a.state);
+    assert!(texts(&a).iter().any(|t| t == "1 of 1"));
+    // The shared attachment path need not even exist; a second viewer receives another revision.
+    std::fs::write(dir.0.join(path), b"replaced PDF with two pages").unwrap();
+    let b = install_owned_pdf(&dir.0, path, made_png(2, 4, [240,32,64,255]), 2);
+    assert_ne!(image_id(&b.state), first);
+    assert!(texts(&b).iter().any(|t| t == "1 of 2"));
+    a.frame(0.016);
+    assert_eq!(image_id(&a.state), first);
+    assert!(texts(&a).iter().any(|t| t == "1 of 1"));
+    assert!(a.elements().iter().any(|e| !e.exiting && e.role == "image" && e.label.as_deref() == Some("same.pdf, page 1")));
+    assert!(a.state.thread_pictures.borrow().is_empty(), "viewer rasters never become conversation lifetime entries");
+    // The actual close control releases the full decoded reading, leaving only the bounded card metadata.
+    let (x,y) = a.find("file-reader/close").expect("viewer close");
+    a.pointer_down(x,y); a.pointer_up(x,y); a.frame(0.016);
+    assert!(a.state.file_document.is_none() && a.state.file_view.is_none());
+    let key = (Some(dir.0.to_string_lossy().into_owned()), path.into());
+    assert_eq!(kept_for_card(&key, source_stamp(key.0.as_deref(), path).unwrap().as_ref()).unwrap().pages, Some(2));
+}
+
+#[test]
+fn job226_pdf_memo_bounds_rows_and_bytes_without_destroying_the_open_reading() {
+    let dir = temp("pdf-budget");
+    let make = |path: &str, pages| prepare_read(&dir.0,path,crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["page.png".into()],pages });
+    let a=(dir.0.clone(),"a.pdf".into());
+    let b=(dir.0.clone(),"b.pdf".into());
+    let c=(dir.0.clone(),"c.pdf".into());
+    let first=make("a.pdf", 1);
+    let mut cache=PdfMemo::default();
+    cache.keep(a.clone(),first.clone(),2,usize::MAX);
+    cache.keep(b.clone(),make("b.pdf",2),2,usize::MAX);
+    cache.keep(c.clone(),make("c.pdf",3),2,usize::MAX);
+    assert_eq!(cache.rows.len(),2);
+    assert!(!cache.rows.contains_key(&a));
+    assert_eq!(first.reading.pages,1, "open reader's Arc survives memo eviction");
+    let max=memo_charge(&a,&first);
+    let mut cache=PdfMemo::default();
+    cache.keep(a.clone(),first.clone(),9,max);
+    cache.keep(b.clone(),make("b.pdf",2),9,max);
+    assert_eq!(cache.rows.len(),1);
+    assert!(cache.rows.contains_key(&b));
+    assert_eq!(cache.bytes,max);
+    let big=make(&"x".repeat(4096),3);
+    cache.keep(c.clone(),big,9,max);
+    assert!(cache.rows.contains_key(&b) && !cache.rows.contains_key(&c));
+    // Replace below both limits, charging exactly the new complete metadata once.
+    let replacement=make("replacement.pdf",8);
+    let charged=memo_charge(&b,&replacement);
+    cache.keep(b.clone(),replacement,9,usize::MAX);
+    assert_eq!(cache.rows.len(),1);
+    assert_eq!(cache.order.len(),1);
+    assert_eq!(cache.bytes,charged);
+}
+
+#[test]
+fn job226_changed_pdf_source_during_read_cannot_publish_stale_card_as_new() {
+    let dir = temp("changed-source");
+    let path="changed.pdf";
+    std::fs::write(dir.0.join(path),b"old source").unwrap();
+    let (_,viewer)=read_pdf_viewer_with(&dir.0,path,path,None,|| {
+        // The PDF worker received old bytes while the local file was replaced.
+        std::fs::write(dir.0.join(path),b"new source with a different length").unwrap();
+        Ok((crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["old.png".into()],pages:1 },crate::pdf::PdfReading { pages:1,text:vec![],pictures:vec![] }))
+    }).unwrap();
+    keep_view_reading(&dir.0,path,&viewer);
+    let key=(Some(dir.0.to_string_lossy().into_owned()),path.into());
+    let new_stamp=source_stamp(key.0.as_deref(),path).unwrap().unwrap();
+    assert!(kept_for_card(&key,Some(&new_stamp)).is_none());
+    assert_eq!(viewer.total,1, "the already read viewer remains known");
+}
+
+#[test]
+fn job226_pdf_owner_limits_the_raster_count_and_compressed_input() {
+    let dir = temp("owner-raster-limit");
+    let png = made_png(1,1,[0,0,0,255]);
+    let limit = crate::pdf::MAX_PICTURES;
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    let mut pictures=vec![png; limit+1];
+    pictures[0] = vec![0; locust_core::image_files::MAX_PREVIEW_BYTES as usize + 1];
+    let viewer = viewer_reading(&dir.0,"scope.pdf",
+        crate::pdf::ReadablePdf { pdf:"scope.pdf".into(),text:None,pictures:vec!["page.png".into();limit+1],pages:limit+1 },
+        crate::pdf::PdfReading { pages:limit+1,text:vec![],pictures }, Some(&cache));
+    let images=viewer.images.as_ref().unwrap();
+    assert_eq!(images.len(),limit);
+    assert!(images[0].is_none(), "oversized compressed picture was never admitted to decoder");
+    assert!(images[1].is_some());
+    assert_eq!(viewer.memo.reading.pictures.len(),limit);
+    assert_eq!(viewer.total,limit+1);
+}
+
+#[test]
+fn job226_viewer_paths_are_not_thread_pictures_and_close_releases_them() {
+    let dir = temp("viewer-path-owner");
+    let path = "Scope.pdf";
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    let png = made_png(4,2,[32,123,200,255]);
+    std::fs::write(dir.0.join("page.png"), &png).unwrap();
+    // The file worker finished before the window had its image cache. Its page
+    // paths are known nevertheless; an unknown image cache isn't a zero-page PDF.
+    let (words,viewer)=read_pdf_viewer_with(&dir.0,path,path,None,|| {
+        Ok((crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["page.png".into()],pages:1 },
+            crate::pdf::PdfReading { pages:1,text:vec!["words".into()],pictures:vec![png] }))
+    }).unwrap();
+    crate::reply_actions::install_read_document(&mut s,crate::reply_actions::FileTarget { path:path.into(),start:1,end:1 },&dir.0,
+        Ok(crate::reply_actions::ReadDocument::Pdf(words,viewer)));
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| row().w_full().h_full().children(crate::reply_actions::viewer_on(s,&Palette::new(false),"darwin",&[])),(1200.,1000.),rune::Env::new(false,1.)));
+    rt.frame(0.0);
+    let actual = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Scope.pdf, page 1"));
+    assert!(actual(&rt));
+    assert!(rt.state.thread_pictures.borrow().is_empty());
+    rt.update(|s,_| {
+        // Start the conversation's own picture scope, then retire it with a different visit.
+        let _ = crate::step_pictures::thread_picture(s,"page.png");
+        s.page_visit += 1;
+        let _ = crate::step_pictures::poll_changed(s, 1.0);
+    });
+    rt.frame(0.016);
+    assert!(actual(&rt));
+    assert!(rt.state.thread_pictures.borrow().is_empty());
+    assert_eq!(crate::step_pictures::viewer_handles_for_test(&rt.state),1);
+    let (x,y)=rt.find("file-reader/close").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert_eq!(crate::step_pictures::viewer_handles_for_test(&rt.state),0);
+}
+
+#[test]
+fn job226_landed_pdf_decode_is_seen_by_the_existing_picture_poll() {
+    let dir = temp("pdf-ready-wake");
+    let mut rt=install_owned_pdf(&dir.0,"Ready.pdf",made_png(4,2,[32,123,200,255]),1);
+    assert!(rt.elements().iter().any(|e|!e.exiting && e.label.as_deref()==Some("Ready.pdf, page 1")));
+    // Headless draw held the decoder; the existing live poll must notice exactly this landed page.
+    assert!(crate::step_pictures::poll_changed(&mut rt.state,1.0));
+    assert!(!crate::step_pictures::poll_changed(&mut rt.state,1.0));
 }

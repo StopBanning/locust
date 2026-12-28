@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 mod inline_file_menu;
 #[path = "file_view_history.rs"]
 pub(super) mod history;
-pub(super) use inline_file_menu::run as run_inline_file_choice;
+pub(super) use inline_file_menu::{activity_row as activity_file_menu, run as run_inline_file_choice};
 
 pub(super) fn open_changes_file_menu(s: &mut State, folder: &Path, path: &str, at: rune::PointerPress) {
     inline_file_menu::open_changes(s, folder, path, at);
@@ -47,6 +47,7 @@ pub(crate) fn highlight_reply_code(
         Vec::new()
     } else {
         use rune_kit::syntax::{Paint, Syntax};
+        let language = language.map(str::trim);
         let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
         // The measured Shiki shellscript light and dark colors (codeColors.ts:34,65–70,
         // 136–143; shell.css:1544–1561): the command is a function, and bare flags and
@@ -54,8 +55,8 @@ pub(crate) fn highlight_reply_code(
         if is(&["bash", "sh", "shell", "zsh", "console", "shellscript"]) {
             return rune_kit::syntax::shell_with_arguments(code);
         }
-        let highlighted = rune_kit::syntax::highlight(language, code);
         if is(&["json", "jsonc"]) {
+            let highlighted = rune_kit::syntax::highlight(language, code);
             // The Shiki JSON grammars make keys keywords, colon/comma punctuation, and
             // leave the enclosing braces/brackets in the code block's foreground.
             let mut tokens = Vec::with_capacity(highlighted.len());
@@ -75,23 +76,16 @@ pub(crate) fn highlight_reply_code(
             }
             return tokens;
         }
-        // Shiki's TypeScript grammar scopes these built-ins as constants, as in the diff renderer
-        // (codeColors.ts:26–27,59–63,140–143 and shell.css:1552).
-        if !matches!(language, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
-            return highlighted.to_vec();
-        }
-        highlighted.iter().map(|(range, paint)| {
-            let paint = if *paint == Paint::Kind(Syntax::Type)
-                && matches!(&code[range.clone()],
-                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
-            {
-                Paint::Kind(Syntax::Number)
-            } else {
-                *paint
-            };
-            (range.clone(), paint)
-        }).collect()
+        crate::look::code_ink::reply_scopes(language, code)
     }
+}
+
+/// Shared by the thread and Compare. A closure's captured live state is
+/// not part of Rune's type-based highlighter identity unless named here.
+pub(crate) fn reply_highlighter(live: bool) -> rune_kit::syntax::Highlighter {
+    rune_kit::syntax::Highlighter::new(move |language, code| {
+        highlight_reply_code(live, language, code)
+    }).key(live)
 }
 
 /// A file's language from its name (`codeColors.ts` `languageOfPath`): `cart.py` -> `Some("py")`,
@@ -158,11 +152,9 @@ pub(super) fn request_copy(tx: &mut Tx, body: String) {
 
 /// The receipt can belong to a control whose source text is only read on press.
 pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
-    let expected = body.clone();
-    tx.copy(body);
-    // Write is flushed before reads in Rune's clipboard worker; confirm what landed.
-    tx.read_clipboard(move |s: &mut State, content, tx| {
-        let ok = content.text() == expected;
+    // CopyButton.tsx:31–37 settles from this write's receipt. An old
+    // identical clipboard value does not prove that this write succeeded.
+    tx.copy_with_status(body, move |s: &mut State, ok, tx| {
         s.copy_feedback = Some(settle_copy_feedback(&key, ok, Instant::now()));
         let hold = copy_said(ok).1;
         tx.wake_after(hold);
@@ -305,36 +297,182 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
     e.role("button")
         .label(copy_accessible_name(label, "this reply"))
         .help(help)
+        .focusable(true)
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
+}
+
+/// Copy for code that stands outside a code block's own corner; `what` is what it copies, as it is spoken.
+pub(super) fn copy_code_button(s: &State, code: &str, what: &str, p: &Palette) -> El {
+    let said = copy_label(s.copy_feedback.as_ref(), code, Instant::now());
+    let kept = code.to_owned();
+    copy_button_after_reading_label(said, kept.clone(), p)
+        .label(copy_accessible_name(said, what))
+        .on_key(crate::sidebar::enter_on_conversation_button(move |_, tx| request_copy(tx, kept.clone())))
 }
 
 pub(super) fn open_file(s: &mut State, target: FileTarget) {
     let root = if locust_core::image_files::is_image_path(&target.path) {
         crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
     } else {
-        selected_conversation(s).and_then(|(t, _)| {
-            t.folder.as_deref().map(PathBuf::from).or_else(|| {
-                locust_core::page_preview::is_page_path(Path::new(&target.path))
-                    .then(|| s.data.as_ref().and_then(|store| native::folder_for(t, store.electron()).ok())).flatten()
-            })
-        })
+        crate::thread_view::conversation_folder(s)
     };
     open_file_in(s, target, root.as_deref());
 }
 
-/// App.tsx:2268–2274,2326–2335: the caller's resolved folder owns both the read and the mounted viewer.
-/// The Files card passes the turn's checked worktree rather than asking this conversation for a new folder.
+/// App.tsx:2296–2348: a host read answers before its viewer is installed.
+/// Keep the last open file while the new read waits, not an invented loading
+/// pane or an empty document. The caller's exact folder owns the read.
 pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Path>) {
-    let body = folder
-        .ok_or_else(|| "This conversation has no folder.".into())
-        // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
-        .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(root, &target) });
-    install_view(s, target, body, folder);
+    if folder.is_none() || locust_core::image_files::is_image_path(&target.path) {
+        // Raster image decoding already has the picture worker. A missing
+        // folder has nothing on disk to ask for.
+        let body = folder.map(|_| String::new()).ok_or_else(|| "This conversation has no folder.".into());
+        install_view(s, target, body, folder);
+        return;
+    }
+    let folder = folder.unwrap().to_path_buf();
+    let read_target = target.clone();
+    let read_folder = folder.clone();
+    let images = s.image_cache.clone();
+    request_file(s, target, Some(folder), None, None, move || Some(read_at(read_target, read_folder, images.as_deref())));
+}
+
+/// The column's own worker checks the durable comparison and its file
+/// containment before providing the exact admitted folder/target.
+pub(super) fn open_file_for_column(
+    s: &mut State, target: FileTarget, column: crate::compare_view::ColumnFiles,
+    check: impl FnOnce() -> Option<(FileTarget, PathBuf, Option<String>)> + Send + 'static,
+) {
+    let folder = column.folder().map(Path::to_path_buf);
+    let images = s.image_cache.clone();
+    request_file(s, target, folder, Some(column), None, move || {
+        let (target, folder, refused) = check()?;
+        Some(match refused {
+            Some(why) => FileRead { target, folder, document: Err(why) },
+            None => read_at(target, folder, images.as_deref()),
+        })
+    });
+}
+
+/// A side file's read belongs to its recorded folder/membership, even if
+/// the middle's project has a different file of the same name.
+pub(super) fn open_file_for_beside(s:&mut State,target:FileTarget,side:crate::beside::BesideFiles){
+    let Some(folder)=side.folder().map(Path::to_path_buf) else {return;};
+    let read_folder=folder.clone();
+    let read_target=target.clone();
+    let images=s.image_cache.clone();
+    request_file(s,target,Some(folder),None,Some(side),move|| {
+        // Images normally defer reading to the viewer. Require the same
+        // physical containment proof before installing a side image.
+        if locust_core::image_files::is_image_path(&read_target.path) {
+            let safe=read_folder.canonicalize().ok().zip(read_folder.join(&read_target.path).canonicalize().ok())
+                .is_some_and(|(root,path)|path.starts_with(&root)&&path.is_file());
+            if !safe{return Some(FileRead{target:read_target,folder:read_folder,document:Err("This file could not be read in the conversation's folder.".into())});}
+        }
+        Some(read_at(read_target,read_folder,images.as_deref()))
+    });
+}
+
+#[derive(PartialEq, Eq)]
+struct OpenOrigin {
+    page: crate::pages::Page,
+    visit: u64,
+    draft: Option<String>,
+    folder: Option<String>,
+    project: Option<String>,
+}
+impl OpenOrigin {
+    fn current(s: &State) -> Self {
+        Self {
+            page: page_shown(s), visit: s.page_visit,
+            draft: crate::composer_wiring::conversation_draft_key(s),
+            folder: selected_conversation(s).and_then(|(t,_)| t.folder.clone()),
+            project: s.home.folder_path.clone(),
+        }
+    }
+}
+
+struct PendingFile {
+    target: FileTarget,
+    folder: Option<PathBuf>,
+    origin: OpenOrigin,
+    column: Option<crate::compare_view::ColumnFiles>,
+    side: Option<crate::beside::BesideFiles>,
+}
+#[derive(Default)]
+pub(super) struct FileReads {
+    // One independent serial Latest slot. Superseding an opening keeps its
+    // answer out, even if the old PDF extraction is still writing its pages.
+    job: Option<rune::Latest<Option<FileRead>>>,
+    pending: Option<PendingFile>,
+}
+
+fn request_file(
+    s: &mut State, target: FileTarget, folder: Option<PathBuf>,
+    column: Option<crate::compare_view::ColumnFiles>,
+    side: Option<crate::beside::BesideFiles>,
+    read: impl FnOnce() -> Option<FileRead> + Send + 'static,
+) {
+    let origin = OpenOrigin::current(s);
+    let column_key = column.as_ref().map(|column| column.menu_key());
+    if s.file_open.pending.as_ref().is_some_and(|pending|
+        pending.target == target && pending.folder == folder && pending.origin == origin
+            && pending.column.as_ref().map(|column| column.menu_key()) == column_key
+            && pending.side == side)
+    { return; }
+    #[cfg(test)]
+    let held = s.file_open_hold.take();
+    let panic_refusal = if column.is_none() { folder.as_ref().map(|folder| FileRead {
+        target: target.clone(), folder: folder.clone(),
+        document: Err("Locust could not read that file. Nothing was changed.".into()),
+    }) } else { None };
+    let job = s.file_open.job.get_or_insert_with(|| s.waiting.sibling().own_workers());
+    job.request((), move |()| {
+        #[cfg(test)]
+        if let Some(held) = held { held(); }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(panic_refusal)
+    });
+    s.file_open.pending = Some(PendingFile { target, folder, origin, column, side });
+}
+
+pub(super) fn cancel_file_open(s: &mut State) {
+    s.file_open.pending = None;
+    if let Some(job) = &s.file_open.job { job.cancel(); }
+}
+
+pub(super) fn poll_file_open(s: &mut State) -> bool {
+    let Some(job) = &s.file_open.job else { return false };
+    if job.is_pending() { return false; }
+    let Some(pending) = s.file_open.pending.take() else { return false };
+    let Some(Some(answer)) = job.take() else { return false };
+    if (pending.side.is_none() && pending.origin != OpenOrigin::current(s))
+        || pending.column.as_ref().is_some_and(|column| !column.active(s))
+        || pending.side.as_ref().is_some_and(|side| !side.active(s)) { return false; }
+    let FileRead { target, folder, document } = answer;
+    install_read_document(s, target, &folder, document);
+    s.compare.file_column = pending.column;
+    true
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_file_open_test(s: &mut State) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.file_open.pending.is_some() {
+        poll_file_open(s);
+        assert!(std::time::Instant::now() < until, "the file read never answered");
+        std::thread::yield_now();
+    }
 }
 
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
+    cancel_file_open(s);
     s.compare.file_column = None;
+    release_document(s);
+    #[cfg(test)]
+    let fixture = folder.and_then(|folder| crate::pdf_pages_ui::fixture_view(folder, &target.path));
     s.file_view = Some((target, body));
+    #[cfg(test)]
+    if let Some(pdf) = fixture { s.file_document = Some(ViewerDocument::Pdf(pdf)); }
     s.file_view_folder = folder.map(Path::to_path_buf);
     s.file_view_draft = crate::composer_wiring::conversation_draft_key(s);
     s.viewer_image_view = None;
@@ -342,50 +480,86 @@ pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<Strin
     crate::file_view_page::opened(s);
 }
 
+struct FileRead {
+    target: FileTarget,
+    folder: PathBuf,
+    document: Result<ReadDocument, String>,
+}
+fn read_at(target: FileTarget, folder: PathBuf, images: Option<&rune::ImageCache>) -> FileRead {
+    let document = if locust_core::image_files::is_image_path(&target.path) {
+        Ok(ReadDocument::Words(String::new()))
+    } else { read_document(&folder, &target, images) };
+    FileRead { target, folder, document }
+}
+
+// A viewer owns its installed parsed object. Another window can read the same spelling (or
+// a changed copy of that file) without replacing the first viewer's reading or selected tab.
+pub(super) enum ViewerDocument {
+    Pdf(crate::pdf_pages_ui::PdfViewer),
+    Office(crate::office::OfficeDocument),
+    Sheet(crate::sheet_view::WorkbookViewer),
+}
+
+pub(super) fn release_document(s: &mut State) {
+    s.file_document = None;
+    s.file_view_generation = s.file_view_generation.wrapping_add(1);
+    crate::step_pictures::clear_viewer(s);
+}
+
+// A superseded worker response never installs a document. The same success road is used by the
+// fixtures, including the parsed PDF fixture on hosts without PDFKit.
+pub(super) enum ReadDocument {
+    Words(String),
+    Pdf(String, crate::pdf_pages_ui::PdfViewer),
+    Office(String, crate::office::OfficeDocument),
+    Sheet(String, crate::office::Workbook),
+}
+
+pub(super) fn install_read_document(s: &mut State, target: FileTarget, folder: &Path, document: Result<ReadDocument, String>) {
+    let (body, owned) = match document {
+        Ok(ReadDocument::Words(words)) => (Ok(words), None),
+        Ok(ReadDocument::Pdf(words, pdf)) => {
+            crate::pdf_pages_ui::keep_view_reading(folder, &target.path, &pdf);
+            (Ok(words), Some(ViewerDocument::Pdf(pdf)))
+        }
+        Ok(ReadDocument::Office(words, doc)) => (Ok(words), Some(ViewerDocument::Office(doc))),
+        Ok(ReadDocument::Sheet(words, book)) => (Ok(words), Some(ViewerDocument::Sheet(crate::sheet_view::WorkbookViewer::new(book)))),
+        Err(why) => (Err(why), None),
+    };
+    install_view(s, target, body, Some(folder));
+    s.file_document = owned;
+}
+
 /// UTF-8 text, or extracted PDF/office/sheet words when the path is one of those.
-fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
+fn read_document(root: &Path, target: &FileTarget, images: Option<&rune::ImageCache>) -> Result<ReadDocument, String> {
     let ext = crate::file_menu::file_extension(&target.path);
     if ext == "pdf" || crate::pdf::is_pdf_path(&target.path) {
         let name = crate::file_menu::file_base_name(&target.path);
         // Write its text and page PNGs into .locust/attachments (Electron readablePdf, as pdf-pages.ts does), then show the text.
-        let abs = crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy())
-            .map_err(str::to_owned)?;
-        let readable = crate::pdf::readable_pdf(
-            root,
-            &target.path,
-            &name,
-            crate::pdf::MAX_PICTURES,
-        )?;
-        // Its pages, for the viewer to draw (pdf_pages_ui, Electron PdfPages).
-        crate::pdf_pages_ui::keep(root, &target.path, readable);
-        let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
-        let reading = crate::pdf::read_pdf_bytes(&bytes)?;
-        return Ok(crate::pdf::reading_text(&name, &reading));
+        crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy()).map_err(str::to_owned)?;
+        let (words, pages) = crate::pdf_pages_ui::read_pdf_viewer(root, &target.path, &name, images)?;
+        return Ok(ReadDocument::Pdf(words, pages));
     }
     if ext == "docx" || ext == "pptx" {
         let bytes = read_office_file(root, target)?;
         let doc = crate::office::read_office(&bytes, &ext)?;
         let words = crate::office::document_words(&crate::file_menu::file_base_name(&target.path), &doc);
-        keep_office_document(root, &target.path, doc);
-        return Ok(words);
+        return Ok(ReadDocument::Office(words, doc));
     }
     if ext == "xlsx" {
         let bytes = read_office_file(root, target)?;
         let book = crate::office::read_xlsx(&bytes)?;
         let words = format_workbook(&book);
-        // Its grid, for the viewer to draw (sheet_view, Electron SheetView).
-        crate::sheet_view::keep(root, &target.path, book);
-        return Ok(words);
+        return Ok(ReadDocument::Sheet(words, book));
     }
     if ext == "csv" || ext == "tsv" {
         let text = read_sheet_text(root, target)?;
         // Named after the file, as Electron's host names it (`csvWorkbook(name, ...)`).
         let book = crate::office::read_csv(crate::file_menu::file_base_name(&target.path).as_str(), &text, ext == "tsv");
         let words = format_workbook(&book);
-        crate::sheet_view::keep(root, &target.path, book);
-        return Ok(words);
+        return Ok(ReadDocument::Sheet(words, book));
     }
-    read_file(root, target)
+    read_file(root, target).map(ReadDocument::Words)
 }
 
 /// main/index.ts:7049–7066,7072–7090: Office and spreadsheet reads keep the same folder containment as text.
@@ -413,32 +587,15 @@ fn read_office_file(root: &Path, target: &FileTarget) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-type OfficeRead = (std::path::PathBuf, String, std::sync::Arc<crate::office::OfficeDocument>);
-
-static OFFICE_READS: std::sync::Mutex<Vec<OfficeRead>> = std::sync::Mutex::new(Vec::new());
-
-fn keep_office_document(root: &Path, path: &str, document: crate::office::OfficeDocument) {
-    let mut reads = crate::invariants::lock(&OFFICE_READS);
-    reads.retain(|(folder, name, _)| folder != root || name != path);
-    if reads.len() >= 16 {
-        reads.remove(0);
-    }
-    reads.push((root.to_path_buf(), path.to_owned(), std::sync::Arc::new(document)));
-}
-
 fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
     use crate::office::DocumentKind;
     if !matches!(crate::file_menu::file_extension(path).as_str(), "docx" | "pptx") {
         return None;
     }
-    let folder = viewer_folder(s)?;
-    let document = {
-        let reads = crate::invariants::lock(&OFFICE_READS);
-        reads.iter().find(|(root, name, _)| root == &folder && name == path)?.2.clone()
-    };
+    let ViewerDocument::Office(document) = s.file_document.as_ref()? else { return None };
     let slides = document.kind == DocumentKind::Slides;
     Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false })
-        .child(document_reading_view(&document, slides, &s.settings_panel.settings.reply_size, p)))
+        .child(document_reading_view(document, slides, &s.settings_panel.settings.reply_size, p)))
 }
 
 /// DocumentView.tsx. Each block is literal text, never reparsed as Markdown.
@@ -579,6 +736,10 @@ pub(super) fn reply_in_thread(s: &State, body: &str, live: bool, copy: bool, p: 
     reply_with(s, body, live, copy, true, true, p)
 }
 
+pub(super) fn reply_beside(s:&State,body:&str,live:bool,p:&Palette,side:&crate::beside::BesideFiles)->El{
+    reply_with_at(s,body,live,false,false,false,p,Some(side))
+}
+
 /// A status in a teammate's tracker, being changed: the reply it is in, its tone now, and the row it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StatusChange {
@@ -626,15 +787,24 @@ pub(super) fn status_pressed(s: &mut State, url: &str, can_draft: bool, reply: u
 
 /// The other statuses, under the reply whose chip was pressed: picking one writes "Mark <the row> as <status>." into the
 /// box for the person to send, never a change made behind the teammate's back.
-fn status_strip(change: &StatusChange, p: &Palette) -> El {
+fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
     // .lc-statusmenu is an ordered column (shell.css:8288–8295), not a wrapping toolbar.
     let mut strip = col()
         .key("status-change")
         .role("menu")
         .label(format!("Change the status of {}", change.item))
-        .gap(6.0)
+        .gap(2.0)
+        .padding(4.0)
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-hairline"))
+        .border_layout()
         .items_start()
         .child(text(format!("Change the status of {}", change.item)).font(type_::LABEL).color(p.muted));
+    for shadow in l.t.shadows("shadow-dropdown") {
+        strip = strip.box_shadow(shadow);
+    }
     for (label, tone) in crate::markdown_prep::STATUS_CHOICES.iter().filter(|(_, tone)| *tone != change.tone) {
         let ask = crate::markdown_prep::status_ask(&change.item, label);
         let look = crate::markdown_prep::reply_link_look(&crate::markdown_prep::status_link(tone, &change.item), p.dark);
@@ -649,7 +819,10 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
         }
         let held = change.clone();
         strip = strip.child(
-            chip.key(format!("status-change-{}", tone))
+            row().w_full().items_start().px(4.0).py(3.0)
+                .radius(l.t.px("radius-control")).hover(l.c("bg-control"))
+                .child(chip)
+                .key(format!("status-change-{}", tone))
                 .role("menuitem")
                 .label((*label).to_owned())
                 .focusable(true)
@@ -661,13 +834,17 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
                 }),
         );
     }
-    strip
+    crate::window_glass::frosted_surface(s, p.dark, strip)
 }
 
-fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette) -> El {
+fn reply_with(s:&State,body:&str,live:bool,copy:bool,can_draft:bool,pictures:bool,p:&Palette)->El{
+    reply_with_at(s,body,live,copy,can_draft,pictures,p,None)
+}
+fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette, side:Option<&crate::beside::BesideFiles>) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut start = 0;
     let mut offset = 0;
+    let mut code_offset = 0;
     let mut fence: Option<(char, usize)> = None;
     for line in body.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\r', '\n']);
@@ -686,20 +863,30 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pi
             .strip_prefix("<truncated ").and_then(|t| t.strip_suffix(" bytes>"))
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             if start < offset {
-                out = out.child(reply_markdown(s, &body[start..offset], live, false, can_draft, pictures, p));
+                out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true, side));
             }
-            out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
-                .key(format!("runtime-gap-{offset}"))
-                .role("note").font(type_::LABEL).color(p.muted).w_full().wrap());
+            // ThreadItems.tsx:577–578 and shell.css:10429–10436 at 3f8b2e0b2.
+            // The surrounding reply stack already supplies the eight-point gap.
+            let l = crate::look::controls::Look::of(p);
+            let px = l.t.px("text-mono-label");
+            let font = rune::TextStyle { weight: 400.0, ..l.ty.label }
+                .lh(px * type_::LEADING).tracking(0.02 * px);
+            out = out.child(col().key(format!("runtime-gap-{offset}")).w_full()
+                .child(el().key(format!("runtime-gap-rule-{offset}"))
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(2.0).fill(l.c("border-control")).a11y_hidden())
+                .child(col().w_full().pl(10.0).pr(8.0).py(6.0)
+                    .child(text(format!("{bytes} bytes the runtime did not keep"))
+                        .role("note").font(font).color(l.c("text-muted")).w_full().wrap())));
             start = offset + line.len();
         }
         offset += line.len();
     }
     if start == 0 {
-        return reply_markdown(s, body, live, copy, can_draft, pictures, p);
+        return reply_markdown_at(s,body,live,copy,can_draft,pictures,p,&mut 0,false,side);
     }
     if start < body.len() {
-        out = out.child(reply_markdown(s, &body[start..], live, false, can_draft, pictures, p));
+        out = out.child(reply_markdown_at(s, &body[start..], live, false, can_draft, pictures, p, &mut code_offset, false, side));
     }
     // A reply with a gap in it still copies whole, once.
     if copy {
@@ -719,16 +906,15 @@ pub(super) fn live_reply_markdown_for_tests(s: &State, body: &str, p: &Palette) 
     reply_markdown(s, body, true, true, true, true, p)
 }
 
-/// Sizes a rasterised math PNG (drawn at 2x in `math_tex::render_png`) to its point dimensions so
-/// `Markdown`'s layout does not measure the image at full column width and push the reply off-screen (LIVE2 #1).
+/// A displayed equation keeps its glyph dimensions, even when it is much
+/// wider than the reply. MathTex.tsx:31–33; shell.css:22392–22398:
+/// the equation scrolls within its own line, not the conversation.
 pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
     let [pw, ph] = px;
-    if pw == 0 || ph == 0 {
-        return None;
-    }
-    let scale = 2.0_f32;
-    let mut w = pw as f32 / scale;
-    let mut h = ph as f32 / scale;
+    if pw == 0 || ph == 0 { return None; }
+    let mut w = pw as f32 / 2.0;
+    let mut h = ph as f32 / 2.0;
+    // Inline mathematics is still a word in a wrapping paragraph.
     if w > max_w {
         h *= max_w / w;
         w = max_w;
@@ -736,14 +922,12 @@ pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
     Some((w, h))
 }
 
-fn math_image_el(image: &rune::Image, alt: &str) -> Option<El> {
-    let (w, h) = math_image_size(image.size()?, super::thread_view::THREAD_MAX)?;
-    Some(
-        el().role("image")
-            .label(if alt.is_empty() { "Math" } else { alt })
-            .size(w, h)
-            .pixels(image.pixels()),
-    )
+fn math_image_el(image: &rune::Image, alt: &str, scale: f32) -> Option<El> {
+    let (w, h) = math_image_size(image.size()?, f32::INFINITY)?;
+    Some(col().w_full().min_w(0.0).scroll_x().child(
+        el().role("image").label(if alt.is_empty() { "Math" } else { alt })
+            .size(w * scale, h * scale).pixels(image.pixels()),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -759,7 +943,7 @@ pub(super) enum InlinePiece {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ReplySegment {
     Markdown(String),
-    InlineMathPara { pieces: Vec<InlinePiece>, blank_lines_before: usize },
+    InlineMathPara { pieces: Vec<InlinePiece> },
 }
 
 fn is_block_starter(line: &str) -> bool {
@@ -869,10 +1053,8 @@ pub(super) fn split_inline_math_segments(
         }
         let para = std::mem::take(para_buf);
         if let Some(pieces) = parse_inline_math_pieces(para.trim_end_matches(['\r', '\n']), inline_math) {
-            // A blank-only buffer between two formulas will not draw any block.
-            let blank_lines_before = if md_buf.trim().is_empty() { md_buf.lines().count() } else { 0 };
             flush_md(segments, md_buf);
-            segments.push(ReplySegment::InlineMathPara { pieces, blank_lines_before });
+            segments.push(ReplySegment::InlineMathPara { pieces });
         } else {
             md_buf.push_str(&para);
         }
@@ -935,7 +1117,7 @@ pub(super) fn inline_markdown_spans(
     p: &Palette,
     font: rune::TextStyle,
 ) -> Vec<rune::Span> {
-    let style = reply_ink(p).emphasis_weight(REPLY_EMPHASIS_WEIGHT);
+    let style = reply_ink(p);
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
@@ -958,7 +1140,7 @@ pub(super) fn inline_markdown_spans(
                     .iter()
                     .find(|l| (l.0, l.1) == (a, b))
                     .map(|l| l.2.as_str());
-                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.secondary)
+                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.code)
                     .or_else(|| crate::markdown_prep::reply_link_look(u, p.dark).map(|(span, _)| span)))
                 {
                     sp = rune::Span {
@@ -973,6 +1155,7 @@ pub(super) fn inline_markdown_spans(
                 }
             }
             rune_kit::markdown::Style::LinkNote => sp = style.link_note_drawn(a, b, font.size),
+            rune_kit::markdown::Style::LinkStatus => sp = sp.size(font.size * 0.82).weight(500.0),
             rune_kit::markdown::Style::Strike => continue,
         }
         spans.push(sp);
@@ -1012,9 +1195,56 @@ fn status_help(url: &str, can_draft: bool) -> Option<String> {
     Some(format!("Change the status of {item}"))
 }
 
-fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64) {
+#[derive(Clone)]
+pub(super) struct ReplyLinkRefusal {
+    scope: Option<String>,
+    reply: u64,
+    url: String,
+    why: String,
+}
+
+fn reply_link_scope(s: &State, side: Option<&crate::beside::BesideFiles>) -> Option<String> {
+    side.map(|side| side.key_prefix()).or_else(|| crate::conversation_draft_key(s))
+}
+
+fn handle_scoped_reply_link(s:&mut State,url:&str,can_draft:bool,chip_reply:u64,tx:&mut Tx,side:Option<&crate::beside::BesideFiles>){
+    if let Some(side)=side {
+        if !side.active(s){return;}
+        if let Some(target)=file_target(url){
+            // RoomScreen.tsx:1308–1315 passes no onOpenFile, and
+            // ThreadItems.tsx:76–82 refuses a non-web address in place.
+            if side.is_room() {
+                s.reply_link_refusal=Some(ReplyLinkRefusal{scope:reply_link_scope(s,Some(side)),reply:chip_reply,
+                    url:url.into(),why:locust_core::published_links::NOT_OPENED.into()});
+            }else {side.open(s,target);}
+            return;
+        }
+        // Beside has no status editing or arbitrary-scheme action. Preserve its
+        // original web-only road, even when a URL happens to look like a mark.
+        if !locust_core::published_links::is_web_link(url){return;}
+    }
+    if side.is_some() || (crate::markdown_prep::status_of_link(url).is_none() && !crate::markdown_prep::is_own_mark(url) && file_target(url).is_none()) {
+        let scope = reply_link_scope(s, side);
+        crate::published_cards::open_web_link(s,url);
+        // ThreadItems.tsx:71–99: the web call's refusal belongs beside the link
+        // that was pressed, not to PublishedCards or the next reply.
+        if s.reply_link_refusal.as_ref().is_some_and(|old| old.scope==scope && old.reply==chip_reply && old.url==url) {
+            s.reply_link_refusal=None;
+        }
+        if let Some((address,why))=&s.link_refusal {
+            if address==url {
+                s.reply_link_refusal=Some(ReplyLinkRefusal{scope,reply:chip_reply,url:address.clone(),why:why.clone()});
+            }
+        }
+    } else if side.is_none() {handle_reply_link(s,url,can_draft,chip_reply,tx);}
+}
+
+fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64, tx: &mut Tx) {
     if crate::markdown_prep::status_of_link(url).is_some() {
         status_pressed(s, url, can_draft, chip_reply);
+        if can_draft && s.status_change.is_some() {
+            tx.scroll_into_view_in("messages", "status-change");
+        }
     } else if crate::markdown_prep::is_own_mark(url) {
         // A status chip or a colour swatch: drawn, never opened.
     } else if let Some(target) = file_target(url) {
@@ -1034,14 +1264,24 @@ pub(super) fn reply_link_hover(p: &Palette) -> rune::LinkPaint {
 // Electron's local labels are words, not primary links (ThreadItems.tsx:306–312).
 // shell.css:16356–16362 uses secondary mono at 0.92 of the surrounding text, without a rule.
 const FILE_LABEL_EM: f32 = 0.92;
+/// The language's icon before a file name, and the room after it (`Palette::for_client`).
+const FILE_ICON: f32 = 14.0;
+const FILE_ICON_GAP: f32 = 4.0;
 
 fn file_label_path(url: &str) -> Option<&str> {
     url.strip_prefix("file://").filter(|path| path.starts_with('/'))
 }
 
-pub(super) fn file_label(url: &str, base: f32, secondary: Color) -> Option<rune::Span> {
+/// The language's drawing for a file named in a reply, its size and the room after it.
+pub(super) fn file_label_icon(url: &str, dark: bool) -> Option<(rune::Pixels, f32, f32)> {
+    let name = file_label_path(url)?;
+    let name = file_target(name).map_or_else(|| name.to_owned(), |target| target.path);
+    super::file_icons::before_name(&name, dark).map(|pixels| (pixels, FILE_ICON, FILE_ICON_GAP))
+}
+
+pub(super) fn file_label(url: &str, base: f32, ink: Color) -> Option<rune::Span> {
     file_label_path(url)?;
-    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(secondary))
+    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(ink))
 }
 
 fn file_label_menu(s: &mut State, owner: Option<&inline_file_menu::Owner>, id: &str, at: rune::PointerPress) {
@@ -1062,6 +1302,7 @@ fn wire_inline_links(
     can_draft: bool,
     chip_reply: u64,
     owner: Option<&inline_file_menu::Owner>,
+    side:Option<&crate::beside::BesideFiles>,
 ) -> El {
     // Hover keeps the ink and draws the underline full (shell.css:16497 `.lc-link:hover`).
     let default_hover = reply_link_hover(p);
@@ -1081,7 +1322,8 @@ fn wire_inline_links(
         }
         item = item.link(link);
     }
-    item = item.on_link(move |s: &mut State, url, _tx| handle_reply_link(s, url, can_draft, chip_reply));
+    let side=side.cloned();
+    item = item.on_link(move |s: &mut State, url, tx| handle_scoped_reply_link(s,url,can_draft,chip_reply,tx,side.as_ref()));
     if has_file_label {
         let owner = owner.cloned();
         item = item.on_link_secondary(move |s: &mut State, id, at, _| inline_file_menu::open(s, owner.as_ref(), id, at));
@@ -1117,7 +1359,7 @@ pub(super) fn walkthrough_prose(words: &str, p: &Palette, font: rune::TextStyle,
     for (a, b, url) in &inline.links {
         if !locust_core::published_links::is_web_link(url) {
             if let Some(span) = spans.iter_mut().find(|span| span.start == *a as u32 && span.end == *b as u32) {
-                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.secondary);
+                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.code);
             }
         }
     }
@@ -1151,6 +1393,8 @@ fn prose_flex_items(
     can_draft: bool,
     chip_reply: u64,
     file_menu_owner: Option<&inline_file_menu::Owner>,
+    link_status: &rune_kit::markdown::LinkStatus,
+    side:Option<&crate::beside::BesideFiles>,
 ) -> Vec<El> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1161,16 +1405,23 @@ fn prose_flex_items(
         rune_kit::markdown::Block::Para(i) => Some(i),
         _ => None,
     });
-    let (plain, spans, strikes, links, rings, file_spans) = match inl {
+    let (plain, spans, strikes, links, rings, file_spans, statuses) = match inl {
         Some(mut i) => {
             rune_kit::markdown::add_link_notes(&mut i, crate::markdown_prep::link_host_note);
+            rune_kit::markdown::add_link_statuses(&mut i,link_status);
+            let statuses:Vec<_>=i.spans.iter().filter_map(|(a,b,kind)| {
+                if !matches!(kind,rune_kit::markdown::Style::LinkStatus){return None}
+                let (_,_,url)=i.links.iter().find(|l|l.1==*a)?;
+                let (_,said,style)=link_status(url,font.size)?;
+                Some((*a,*b,said,style))
+            }).collect();
             let sp = inline_markdown_spans(&i, p, font);
             let st = inline_strike_ranges(&i);
             let rg = inline_code_rings(&i, p);
             let files = inline_file_menu::spans(&i);
-            (i.text, sp, st, i.links, rg, files)
+            (i.text, sp, st, i.links, rg, files, statuses)
         }
-        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     if plain.is_empty() {
         return Vec::new();
@@ -1188,9 +1439,12 @@ fn prose_flex_items(
             item = item.strike(a, b, None);
         }
         if !links.is_empty() {
-            item = wire_inline_links(item, &links, p, can_draft, chip_reply, file_menu_owner);
+            item = wire_inline_links(item, &links, p, can_draft, chip_reply, file_menu_owner,side);
         }
         item = inline_file_menu::wire(item, &file_spans, 0..total, file_menu_owner);
+        for (i,(a,b,said,style)) in statuses.iter().enumerate(){
+            item=item.inline_status(*a..*b,format!("link-status-{i}"),said.clone(),*style);
+        }
         if trail_space {
             item = item.mr(space_w);
         }
@@ -1204,7 +1458,7 @@ fn prose_flex_items(
             idx += 1;
         }
         let start = idx;
-        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+        while idx < bytes.len() && (!bytes[idx].is_ascii_whitespace() || statuses.iter().any(|(a,b,_,_)|*a<=idx&&idx<*b)) {
             idx += 1;
         }
         if start < idx {
@@ -1256,9 +1510,14 @@ fn prose_flex_items(
                 })
                 .collect();
             if !word_links.is_empty() {
-                item = wire_inline_links(item, &word_links, p, can_draft, chip_reply, file_menu_owner);
+                item = wire_inline_links(item, &word_links, p, can_draft, chip_reply, file_menu_owner,side);
             }
             item = inline_file_menu::wire(item, &file_spans, start..end, file_menu_owner);
+            for (i,(a,b,said,style)) in statuses.iter().enumerate(){
+                if start<=*a && *b<=end {
+                    item=item.inline_status(a-start..b-start,format!("link-status-{i}"),said.clone(),*style);
+                }
+            }
             if k + 1 < count || trail_space {
                 item = item.mr(space_w);
             }
@@ -1278,11 +1537,17 @@ fn render_inline_math_para(
     can_draft: bool,
     chip_reply: u64,
     file_menu_owner: Option<&inline_file_menu::Owner>,
+    link_status: &rune_kit::markdown::LinkStatus,
+    side:Option<&crate::beside::BesideFiles>,
 ) -> El {
     let space_w = (rune::text::measure("x x", &[], font, None).0
         - rune::text::measure("xx", &[], font, None).0)
     .max(3.0);
     let (lh, text_base) = body_text_metrics(font);
+    // shell.css:22400–22402 uses em units for the equation in the
+    // paragraph. Preserve the standard-size raster and scale its actual
+    // box and baseline with the paragraph's reading size.
+    let math_scale = font.size / type_::prose_px("standard");
     let mut items: Vec<El> = Vec::new();
     let mut i = 0usize;
     let mut pending_prefix: Option<String> = None;
@@ -1298,14 +1563,14 @@ fn render_inline_math_para(
                     if let Some(ws) = slice.rfind(char::is_whitespace) {
                         let body = &slice[..ws];
                         let attach = &slice[ws..].trim_start();
-                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner));
+                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner, link_status,side));
                         pending_prefix = Some((*attach).to_owned());
                     } else {
                         pending_prefix = Some(slice.to_owned());
                     }
                 } else {
                     let trail = slice.ends_with(char::is_whitespace) || next_is_math;
-                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner));
+                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner, link_status,side));
                 }
             }
             InlinePiece::Math { alt, src, baseline } => {
@@ -1330,7 +1595,8 @@ fn render_inline_math_para(
                         let image = cache.load(bytes.clone());
                         let _ = image.wait();
                         let px = image.size()?;
-                        let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX)?;
+                        let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX / math_scale)?;
+                        let (w,h) = (w * math_scale, h * math_scale);
                         let scale_y = h / (px[1] as f32 / 2.0);
                         let base = *baseline * scale_y;
                         let d: f32 =
@@ -1356,11 +1622,11 @@ fn render_inline_math_para(
                     });
                 let mut unit = row().items_center();
                 if let Some(pre) = pending_prefix.take() {
-                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
+                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner, link_status,side));
                 }
                 unit = unit.child(img_el);
                 if let Some(suf) = suffix {
-                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
+                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner, link_status,side));
                 }
                 if after_space {
                     unit = unit.mr(space_w);
@@ -1392,49 +1658,37 @@ fn without_bare_header(body: &str) -> &str {
     if (at > 0 && piped(above_line)) || in_fence { body } else { &body[..at] }
 }
 
-// The reply's p, li and blockquote emphasis is upright at weight 500, without
-// synthetic slant (Electron shell.css:1504–1518).
-const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
-
+// A reply's emphasis slants, in the reply face's own italic. Electron keeps it upright at 500 because its reply face,
+// Anthropic Sans, ships there without one (shell.css:1476-1509, tokens.css:84-89, 489). Ours is Figtree, which has one.
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
-/// - headings 1.15em, 1.05em and 1em of 13.5 at 600 on a 1.3 line (`.lc-heading--1/2/3`);
+/// - headings at `REPLY_TITLE_EMS` of the words, at 600 on a 1.3 line, all in the reply's own ink;
 /// - fenced code in mono 11.5 on a 1.6 line, 12 by 10 inside its frame (`.lc-code`), inline code 0.92em of its words
 ///   (`.lc-code--inline`, set in `markdown_style`);
-/// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
+/// - lists two of the reply's ems in, their markers in the words' own ink and face half an em before them, 4 between
+///   items (Claude's: 2.5em, .5em and 4), so a two-figure number still stands inside the column;
 /// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
-/// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
+/// - list words and marker lines use the chosen paragraph line, and headings scale with it.
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
-    use rune_kit::syntax::Syntax;
     let t = crate::look::tokens(p.dark);
+    let [bullet, lift] = type_::reply_bullet(reply_size);
+    let size = type_::prose_px(reply_size);
     reply_ink(p)
-        // shell.css:1544–1561 gives reply fences and diffs one Shiki palette. Rune still scans
-        // the source; paint the categories both recognise without using Kit's unrelated hues.
-        .syntax(Syntax::Keyword, t.color("violet-text"))
-        .syntax(Syntax::String, t.color("green-text"))
-        .syntax(Syntax::Number, t.color("amber-text"))
-        .syntax(Syntax::Function, t.color("blue-text"))
-        .syntax(Syntax::Parameter, t.color("text-primary"))
-        .syntax(Syntax::Comment, t.color("text-muted"))
-        .syntax(Syntax::Punctuation, t.color("text-muted"))
-        .syntax(Syntax::Inserted, t.color("green-text"))
-        .syntax(Syntax::Deleted, t.color("red-text"))
-        .syntax(Syntax::Property, t.color("text-secondary"))
-        .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
-        .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
+        // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
         .table_unwrapped()
+        .table_wraps(true)
         .table_font(type_::reply_table(reply_size))
         .table_cell_padding(6.0, 4.0)
         .table_header_weight(500.0)
         .table_header_text(p.secondary)
         .table_rules(p.hairline)
         .table_tabular_figures(true)
-        .heading_font(1, type_::REPLY_HEADING_1)
-        .heading_font(2, type_::REPLY_HEADING_2)
-        .heading_font(3, type_::REPLY_HEADING_3)
+        .heading_font(1, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[0]))
+        .heading_font(2, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[1]))
+        .heading_font(3, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[2]))
         .code_block_font(type_::REPLY_CODE)
         .code_block(
             color(if p.dark { "#16191a" } else { "#f7f7f4" }),
@@ -1460,19 +1714,24 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
         .code_block_padding(13.0, 11.0)
-        .list(20.0, 4.0)
+        .list(size * 2.0, 4.0)
+        .list_marker_gap(size * 0.5)
         .list_markers_outside(true)
-        .list_nested_indent(12.0, 12.0)
+        .list_nested_indent(size * 1.5, size * 2.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
-        .list_font(type_::REPLY_LIST)
-        .list_marker_font(type_::REPLY_LIST_MARKER)
-        .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
+        .list_font(type_::prose(reply_size))
+        .list_marker_font(type_::prose(reply_size))
+        .list_marker_text(p.text)
+        .list_bullet_dot(bullet, lift)
         // ThreadItems.tsx:385–407, shell.css:16327–16343,19224–19227: nested <ul>s
         // keep Chromium's own circle/square shapes. Blink paints the circle with a 1px stroke.
         .browser_nested_bullets(1.0)
-        .small_heading(p.secondary)
         .rule_width(1.0)
+        // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
+        .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
+        .headings_balance(true)
         .block_flow(REPLY_FLOW)
+        .prose_family()
 }
 
 /// The same painted code chip in ordinary prose and prose laid out with inline maths.
@@ -1480,22 +1739,28 @@ fn reply_ink(p: &Palette) -> MarkdownStyle {
     markdown_style(p).inline_code_font_box(type_::REPLY_INLINE_CODE_PAD_Y)
 }
 
-/// How a reply's blocks sit: `.lc-agentline__body` is a flex column with `gap: var(--lc-space-4)` (8), and its blocks'
-/// own margins add to that: a paragraph and a list none (`.lc-agentline p`, `.lc-list`), a heading 4 above
-/// (`.lc-heading`), a code block 2 on each side (`.lc-code`), a quote 4 on each side (`.lc-quote`).
+/// How a reply's blocks sit, on Claude's own rhythm at 16 points (its `.prose` rules, 27 Dec 2026): 12 between two
+/// paragraphs, 24 over a title and 10 under it, more after a list than between its items, a rule well clear of both
+/// sides. Electron sets everything 8 apart, a title 4 more. The first and last block keep no outer margin.
 pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown::BlockFlow {
     gap: 8.0,
-    para: [0.0, 0.0],
-    heading: [4.0, 0.0],
-    code: [2.0, 2.0],
-    list: [0.0, 0.0],
-    quote: [4.0, 4.0],
-    table: [4.0, 4.0],
-    rule: [6.0, 6.0],
-    media: [0.0, 0.0],
+    trim: true,
+    para: [2.0, 2.0],
+    heading: [14.0, 0.0],
+    code: [2.0, 6.0],
+    list: [2.0, 6.0],
+    quote: [4.0, 6.0],
+    table: [4.0, 8.0],
+    rule: [12.0, 12.0],
+    media: [2.0, 6.0],
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
+    reply_markdown_at(s, body, live, copy, can_draft, pictures_linked, p, &mut 0, false,None)
+}
+
+fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette,
+    code_offset: &mut usize, more_reply: bool, side:Option<&crate::beside::BesideFiles>) -> El {
     let chip_reply = body_key(body);
     let feedback = s.copy_feedback.clone();
     let crate::markdown_prep::Prepared {
@@ -1504,9 +1769,17 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         math: math_pngs,
         inline_math,
     } = crate::markdown_prep::prepare_reply(if live { without_bare_header(body) } else { body }, p.dark);
+    // The local Markdown renderer starts its frame indices at zero. The
+    // reply does not: a reported gap or inline equation splits the render
+    // into chunks but does not start a new reply. Use the parser's own
+    // Code/Mermaid count (also used by take_undrawn_markers).
+    let reply_base = *code_offset;
+    if more_reply {
+        *code_offset += crate::diagram::count_framed_blocks(&prepared);
+    }
     let diagram_tabs = s.diagram_code_tab.clone();
     let image_cache = s.image_cache.clone();
-    let pictures = crate::step_pictures::reply_pictures(s, &prepared);
+    let pictures = if side.is_some(){Default::default()}else{crate::step_pictures::reply_pictures(s,&prepared)};
     // The pictures its links name, once the reply is final: nothing is read while the words are arriving (1 Dec 2026).
     // Only a teammate's reply in its thread has the strip; anywhere else the same words ask for nothing.
     let link_pictures = if live || !pictures_linked { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
@@ -1516,12 +1789,31 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         .collect();
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
+    let display_math_scale = type_::prose_px(&s.settings_panel.settings.reply_size) / type_::prose_px("standard");
     let dark = p.dark;
     let page = *p;
-    let secondary = p.secondary;
+    let ink = p.code;
+    // A room's own answers have no file to open (RoomScreen.tsx:1308-1315), so their file names stay words.
+    let (names_files, opens_files) = (p.names_files, p.names_files && side.is_none_or(|side| !side.is_room()));
 
-    let file_menu_owner = inline_file_menu::owner(s);
-    let render_md_chunk = |chunk: String| -> El {
+    let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
+    let standings=crate::pull_request_chip::reply_statuses(s,body,p);
+    let refusal=s.reply_link_refusal.as_ref().filter(|held| held.scope==reply_link_scope(s,side) && held.reply==chip_reply).cloned();
+    let amber=crate::look::controls::Look::of(p).c("amber-text");
+    let link_status:rune_kit::markdown::LinkStatus=std::rc::Rc::new(move |url,base| {
+        if let Some(held)=refusal.as_ref().filter(|r|r.url==url) {
+            // A plain annotation, not a standing badge. shell.css:16403–16406.
+            return Some((format!(" {}",held.why),held.why.clone(),rune::InlineStatusStyle{
+                margin_before:base*0.86*0.4,padding:0.0,height:0.0,rise:0.0,
+                bg:Color::TRANSPARENT,fg:amber,dot:None,
+            }));
+        }
+        standings(url,base)
+    });
+    let side_page_controls = side.is_none();
+    // A whole page in a teammate's reply runs in it (ThreadItems.tsx:438-441).
+    let stages = std::rc::Rc::new(std::cell::RefCell::new(if side.is_none() && pictures_linked { crate::reply_page_ui::stages(s, &prepared, p) } else { Default::default() }));
+    let render_md_chunk = |chunk: String, chunk_base: usize, last_chunk: bool| -> El {
         let frame_palette = page;
         let picture_palette = page;
         let feedback = feedback.clone();
@@ -1533,27 +1825,21 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         let framed = framed.clone();
         let link_refusals = link_refusals.clone();
         let file_menu_owner = file_menu_owner.clone();
+        let link_side=side.cloned();
         Markdown::new(chunk)
             .prose_lines()
-            .prose_paragraph_gaps()
             .streaming(live)
+            // ThreadItems.tsx:450,592,601,607; shell.css:1883–1889. The
+            // mark is a single laid-out inline rule, not a blinking timer or text.
+            .streaming_tail_rule((live && last_chunk && !more_reply).then(||
+                (7.0, 2.0, 1.5, crate::look::controls::Look::of(p).c("lime"))))
             .selectable(true)
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
-            .passive_links(move |url, base| file_label(url, base, secondary))
-            .on_link(move |s: &mut State, url| {
-                if crate::markdown_prep::status_of_link(url).is_some() {
-                    status_pressed(s, url, can_draft, chip_reply);
-                } else if crate::markdown_prep::is_own_mark(url) {
-                    // A status chip or a colour swatch: drawn, never opened.
-                } else if let Some(target) = file_target(url) {
-                    open_file(s, target);
-                } else {
-                    // A web address opens in the person's browser; any other scheme is refused, and says so.
-                    crate::published_cards::open_web_link(s, url);
-                }
-            })
+            .passive_links(move |url, base| (!opens_files).then(|| file_label(url, base, ink)).flatten())
+            .link_image(move |url| names_files.then(|| file_label_icon(url, dark)).flatten())
+            .on_link_tx(move |s: &mut State, url, tx| handle_scoped_reply_link(s,url,can_draft,chip_reply,tx,link_side.as_ref()))
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
             .link_help(move |url| {
@@ -1564,11 +1850,16 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
             })
             // The same host in the line, muted, when the link's own words do not name it (ThreadItems.tsx:85-94).
             .link_note(crate::markdown_prep::link_host_note)
+            .link_status(link_status.clone())
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
-            .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
+            .link_style(move |url| {
+                file_label_path(url).filter(|_| opens_files)
+                    .map(|_| (rune::Span::new(0, 0).mono().color(ink), rune::LinkPaint::new().color(ink).underline(ink)))
+                    .or_else(|| crate::markdown_prep::reply_link_look(url, dark))
+            })
             .image_frame(move |shown, frame| {
                 if frame.src.starts_with(crate::math_tex::MATH_SRC_PREFIX) {
-                    return math_image_el(frame.image, frame.alt).unwrap_or(shown);
+                    return math_image_el(frame.image, frame.alt, display_math_scale).unwrap_or(shown);
                 }
                 // A picture from the conversation's folder is a rounded card with its caption; math stays inline.
                 if !framed.contains(frame.src) {
@@ -1589,107 +1880,63 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 let _ = image.wait();
                 Some(image)
             })
-            .highlight(move |language, code| highlight_reply_code(live, language, code))
+            .highlighter(reply_highlighter(live))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
+                let side_key=side.map(|side|side.key_prefix());
                 let palette = page;
                 move |card, frame| {
-                    let key = body_key(frame.source);
+                    let index = reply_base + chunk_base + frame.index;
+                    let key = side_key.as_ref().map_or_else(||body_key(frame.source),|scope|body_key(&format!("{scope}/{}",frame.source)));
                     let code_on = tabs.get(&key).copied().unwrap_or(false);
                     let kind = crate::diagram::diagram_kind_words(crate::diagram::diagram_kind_of(
                         frame.source,
                     ));
-                    let p = &palette;
-                    let diagram_tab = el()
-                        .key(format!("diagram-{}/tab-diagram", frame.index))
-                        .role("tab")
-                        .label(crate::diagram::TAB_DIAGRAM)
-                        .focusable(true)
-                        .focus_selected(!code_on)
-                        .padding(6.0)
-                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                        .fill(if !code_on { p.selected } else { p.raised })
-                        .child(
-                            text(crate::diagram::TAB_DIAGRAM)
-                                .font(type_::LABEL)
-                                .color(if !code_on { p.text } else { p.secondary }),
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.diagram_code_tab.insert(key, false);
-                        });
-                    let code_tab = el()
-                        .key(format!("diagram-{}/tab-code", frame.index))
-                        .role("tab")
-                        .label(crate::diagram::TAB_CODE)
-                        .focusable(true)
-                        .focus_selected(code_on)
-                        .padding(6.0)
-                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                        .fill(if code_on { p.selected } else { p.raised })
-                        .child(
-                            text(crate::diagram::TAB_CODE)
-                                .font(type_::LABEL)
-                                .color(if code_on { p.text } else { p.secondary }),
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.diagram_code_tab.insert(key, true);
-                        });
-                    let mut bar = row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(
-                            row()
-                                .gap(4.0)
-                                .role("tablist")
-                                .label(crate::diagram::TABS_ARIA)
-                                .child(diagram_tab)
-                                .child(code_tab),
-                        )
-                        .child(text(kind).font(type_::LABEL).color(p.muted));
+                    // ReplyDiagram.tsx:54-84: one framed card, a bar with the two tabs in their track and the kind at its
+                    // right, a hairline under it, then the drawing's stage or its text (shell.css:23131-23228).
+                    let l = crate::look::controls::Look::of(&palette);
+                    let words = crate::reply_figure::words(&l);
+                    let tab = |name: &'static str, chosen: bool, code: bool, end: &str| {
+                        crate::reply_figure::tab(&l, format!("diagram-{index}/tab-{end}"), name, chosen, move |s: &mut State, _: &mut Tx| {
+                            s.diagram_code_tab.insert(key, code);
+                        })
+                    };
+                    let mut bar = crate::reply_figure::bar(&l, format!("diagram-{index}/bar")).child(
+                        crate::reply_figure::track(&l, format!("diagram-{index}/tabs"), crate::diagram::TABS_ARIA)
+                            .child(tab(crate::diagram::TAB_DIAGRAM, !code_on, false, "diagram"))
+                            .child(tab(crate::diagram::TAB_CODE, code_on, true, "code")),
+                    );
                     if frame.open {
                         // Electron shows this while its WebView draws. An unclosed Mermaid fence reaches the
                         // reply as plain code (diagram::prepare_reply_markdown), so this is only for a fence
                         // rune-kit still counts as open.
-                        bar = bar.child(
-                            text(crate::diagram::WAITING)
-                                .font(type_::LABEL)
-                                .color(p.muted),
-                        );
+                        bar = bar.child(text(crate::diagram::WAITING).font(words).color(l.c("text-muted")));
                     }
+                    bar = bar.child(rune::spacer())
+                        .child(text(kind).key(format!("diagram-{index}/kind")).pr(4.0).font(words).color(l.c("text-muted")));
                     let body = if code_on {
-                        // Plain source — do not re-enter a ```mermaid fence.
-                        col()
-                            .w_full()
-                            .gap(4.0)
-                            .child(text("mermaid").font(type_::LABEL).color(p.muted))
-                            .child(
-                                text(frame.source.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.text)
-                                    .wrap_anywhere(),
-                            )
+                        // Plain source, never a ```mermaid fence again.
+                        crate::reply_figure::code(&l, format!("diagram-{index}/code"), frame.source, Some("mermaid"), &palette)
                     } else {
-                        card
+                        // `.lc-replydiagram__stage`: the drawing on the frame's own ground, 20 and 18 around it.
+                        card.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).radius(crate::look::shape::REPLY_DIAGRAM_STAGE).clip_rounded(crate::look::shape::REPLY_DIAGRAM_STAGE).px(18.0).py(20.0)
                     };
-                    col()
-                        .key(format!("diagram-{}", frame.index))
-                        .w_full()
-                        .gap(8.0)
-                        .role("figure")
-                        .label("A diagram in this reply")
-                        .child(bar)
-                        .child(body)
+                    crate::reply_figure::frame(&l, format!("diagram-{index}")).label("A diagram in this reply").child(bar).child(body)
                 }
             })
             .code_frame({
                 let feedback = feedback.clone();
                 let undrawn = undrawn.clone();
+                let stages = stages.clone();
                 move |card, frame| {
+                    let local_index = chunk_base + frame.index;
+                    let index = reply_base + local_index;
                     let p = &frame_palette;
-                    if let Some(message) = undrawn.get(&frame.index) {
+                    if let Some(stage) = crate::reply_page_ui::stage_of(&stages, local_index, frame) { return stage; }
+                    if let Some(message) = undrawn.get(&local_index) {
                         let caption = crate::diagram::not_drawn_caption(message);
                         return col()
-                            .key(format!("diagram-text-{}", frame.index))
+                            .key(format!("diagram-text-{}", index))
                             .w_full()
                             .gap(4.0)
                             .role("figure")
@@ -1701,21 +1948,42 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                                     .wrap_anywhere(),
                             );
                     }
-                    let mut controls = row().w_full().justify_end().gap(8.0);
-                    if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, frame.index, p) {
+                    // ThreadItems.tsx:447–451 / shell.css:16263–16308: the
+                    // language label lives in a top-right corner of the code
+                    // card, not on a strip above it. Keep Native's extra
+                    // actions next to that label and reserve their actual
+                    // measured width outside the code's horizontal viewport.
+                    let l = crate::look::controls::Look::of(p);
+                    let gap = 8.0;
+                    let badge_width = frame.language
+                        .map(|lang| rune::text::measure(&lang.to_uppercase(), &[], type_::REPLY_CODE_BADGE, None).0 + 14.0)
+                        .unwrap_or(0.0);
+                    // Match the badge's own top/right seat (the CSS's 6/8
+                    // inside its 1px border; Rune Kit render.rs:438).
+                    let right = 9.0 + if frame.language.is_some() { badge_width + gap } else { 0.0 };
+                    let said = copy_label(feedback.as_ref(), frame.source, Instant::now());
+                    let copy_width = 24.0 + if said == "Copy" { 0.0 } else {
+                        rune::text::measure(said, &[], type_::BODY, None).0 + 2.0 * l.t.px("space-1")
+                    };
+                    let mut controls = row().key(format!("reply-code-actions-{index}"))
+                        // As tall as the badge (its line and 2 above and below), so the two share a middle.
+                        .h(type_::REPLY_CODE_BADGE.line_height + 4.0)
+                        .pin(None, Some(7.0), Some(right), None).gap(gap).center_y();
+                    let mut width = copy_width;
+                    if side_page_controls && let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
+                        width += rune::text::measure(crate::reply_page_ui::OPEN_THE_PAGE, &[], type_::LABEL, None).0 + gap;
                         controls = controls.child(open_page);
                     }
-                    // ThreadItems.tsx:462-466: a block named by a path is drawn as any named block is, the path its
-                    // label in the corner and nothing more (Colin's ask 41, 6 Dec).
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .child(controls.child(copy_button(
-                            feedback.as_ref(),
-                            frame.source.to_owned(),
-                            p,
-                        )))
-                        .child(card)
+                    let code = frame.source.to_owned();
+                    let copy_from_key = code.clone();
+                    let copy = copy_button_after_reading_label(said, code, p)
+                        .key(format!("reply-code-copy-{index}"))
+                        .label(copy_accessible_name(said, &format!("code block {}",index+1)))
+                        .on_key(crate::sidebar::enter_on_conversation_button(move |_,tx|request_copy(tx,copy_from_key.clone())));
+                    // The inner scroll seat runs through the remaining
+                    // card width; every code glyph is still scrollable, but
+                    // none can paint beneath a corner control.
+                    card.pr(right + width + gap).child(controls.child(copy))
                 }
             })
             .render(&style)
@@ -1725,22 +1993,29 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let body_el = if segments.len() == 1
         && matches!(segments.first(), Some(ReplySegment::Markdown(_)))
     {
-        render_md_chunk(prepared)
+        render_md_chunk(prepared, 0, true)
     } else {
         let mut stack = col().w_full();
         let prose_font = type_::prose(&s.settings_panel.settings.reply_size);
-        let blank = |line: &&str| line.trim_matches([' ', '\t']).is_empty();
-        let mut previous = None;
-        for seg in segments {
-            let (starts_prose, ends_prose, leading, trailing, shown) = match seg {
+        let mut previous: Option<f32> = None;
+        let mut chunk_base = 0;
+        let total=segments.len();
+        for (at, seg) in segments.into_iter().enumerate() {
+            let ([over, under], shown) = match seg {
                 ReplySegment::Markdown(md) => {
-                    let (first, last) = rune_kit::markdown::prose_edges(&md, live);
-                    let leading = md.lines().take_while(blank).count();
-                    let trailing = md.lines().rev().take_while(blank).count();
-                    (first, last, leading, trailing, render_md_chunk(md))
+                    let edges = rune_kit::markdown::flow_edges(&md, live, &REPLY_FLOW);
+                    let count = crate::diagram::count_framed_blocks(&md);
+                    let shown = render_md_chunk(md, chunk_base, at+1==total);
+                    chunk_base += count;
+                    // A chunk of nothing but a link's address draws no block, so it takes no room.
+                    let Some(edges) = edges else {
+                        stack = stack.child(shown);
+                        continue;
+                    };
+                    (edges, shown)
                 }
-                ReplySegment::InlineMathPara { pieces, blank_lines_before } => (
-                    true, true, blank_lines_before, 0,
+                ReplySegment::InlineMathPara { pieces } => (
+                    REPLY_FLOW.para,
                     render_inline_math_para(
                         &pieces,
                         &math_pngs,
@@ -1750,20 +2025,15 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         can_draft,
                         chip_reply,
                         file_menu_owner.as_ref(),
+                        &link_status,
+                        side,
                     )
                 ),
             };
-            // Math stays inline in its own paragraph. Its top-level prose edges
-            // follow agentText.ts:219–224,420–424 and shell.css:17152–17157 too.
-            let gap = match previous {
-                Some((true, written)) if starts_prose && (written + leading) > 0 => {
-                    (written + leading) as f32 * prose_font.line_px()
-                }
-                Some(_) => 12.0,
-                None => 0.0,
-            };
+            // Math stays inline in its own paragraph, spaced from the blocks beside it as any other one is.
+            let gap = previous.map_or(0.0, |before| before + REPLY_FLOW.gap + over);
             stack = stack.child(shown.mt(gap));
-            previous = Some((ends_prose, trailing));
+            previous = Some(under);
         }
         stack
     };
@@ -1777,7 +2047,9 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         out = out.child(cards);
     }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
-        out = out.child(crate::window_glass::frosted_surface(s, p.dark, status_strip(change, p)));
+        // Rich-text link actions do not expose their bounds. Give the menu room in the
+        // scroller so the last reply can reveal it without covering the composer.
+        out = out.child(row().w_full().child(status_menu(s, change, p)));
     }
     if !copy {
         return out;
@@ -1818,7 +2090,8 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
 
 pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
     s.file_view_folder.clone().or_else(|| {
-        selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from)
+        selected_conversation(s)?;
+        crate::thread_view::conversation_folder(s)
     })
 }
 
@@ -1840,8 +2113,10 @@ pub(super) fn viewer_in_slot(s: &State) -> bool {
 }
 
 fn close_view(s: &mut State, tx: &mut Tx) {
+    cancel_file_open(s);
     crate::file_view_page::close(s);
     s.file_view = None;
+    release_document(s);
     s.compare.file_column = None;
     s.file_view_folder = None;
     s.file_view_draft = None;
@@ -1948,12 +2223,14 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
     let office = if body.is_ok() { office_document_view(s, &target.path, p) } else { None };
     // FileViewer.tsx:337,350–358: these readers all sit inside the
     // FileViewer's scroll inset (shell.css:21192–21198), not on its left rule.
-    let scroll_content = |content| col().w_full().grow(1.0).min_h(0.0)
+    // The refusal and history strip above this reader may come and go while
+    // the existing file remains open. Keep each reader's scroll identity.
+    let scroll_content = |key, content| col().key(key).w_full().grow(1.0).min_h(0.0)
         .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).children(content);
     match body {
-        Ok(_) if pdf_pages.is_some() => pane = pane.child(scroll_content(pdf_pages)),
-        Ok(_) if sheet.is_some() => pane = pane.child(scroll_content(sheet)),
-        Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
+        Ok(_) if pdf_pages.is_some() => pane = pane.child(scroll_content("file-reader/pdf", pdf_pages)),
+        Ok(_) if sheet.is_some() => pane = pane.child(scroll_content("file-reader/sheet", sheet)),
+        Ok(_) if office.is_some() => pane = pane.child(scroll_content("file-reader/office", office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
             let image = if let Some(column) = &s.compare.file_column {
@@ -1962,7 +2239,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
                 crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None })
             };
             pane = match image.and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
-                Some(shown) => pane.child(col().w_full().grow(1.0).min_h(0.0)
+                Some(shown) => pane.child(col().key("file-reader/picture").w_full().grow(1.0).min_h(0.0)
                     .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).child(shown)),
                 None => pane.child(text("This picture cannot be shown here.").color(p.muted).wrap_anywhere()),
             };
@@ -2106,6 +2383,10 @@ mod code_path_header_tests;
 mod reply_file_rows_tests;
 
 #[cfg(test)]
+#[path = "reply_diagram_frame_tests.rs"]
+mod reply_diagram_frame_tests;
+
+#[cfg(test)]
 #[path = "blockers1_diagram_tabs_tests.rs"]
 mod blockers1_diagram_tabs_tests;
 
@@ -2152,3 +2433,7 @@ mod file_view_history_tests;
 #[cfg(test)]
 #[path = "file_view_chrome_tests.rs"]
 mod file_view_chrome_tests;
+
+#[cfg(test)]
+#[path = "job234_stream_caret_tests.rs"]
+mod job234_stream_caret_tests;

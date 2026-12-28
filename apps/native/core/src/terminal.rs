@@ -2,7 +2,6 @@
 use crate::runtime::process;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -12,6 +11,18 @@ use std::{
 
 #[path = "terminal_frames.rs"]
 mod terminal_frames;
+#[path = "terminal_protocol.rs"]
+mod terminal_protocol;
+pub use terminal_protocol::{LiveParser, TerminalColors};
+#[path = "terminal_mouse.rs"]
+mod terminal_mouse;
+pub use terminal_mouse::{MouseAction,MouseEncoding,MouseEvent,MouseMode,MouseModifiers,MouseProtocol};
+use terminal_protocol::{InputPipe, Responses, Spoken};
+#[cfg(test)]
+use terminal_protocol::{test_protocol, MAX_PENDING_INPUT};
+#[cfg(test)]
+#[path = "terminal_protocol_tests.rs"]
+mod terminal_protocol_tests;
 
 pub fn shell() -> PathBuf {
     std::env::var_os("SHELL")
@@ -21,9 +32,11 @@ pub fn shell() -> PathBuf {
 }
 pub struct Terminal {
     pub folder: PathBuf,
-    pub screen: Arc<Mutex<vt100::Parser>>,
+    pub screen: Arc<Mutex<LiveParser>>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: InputPipe,
+    spoken: Arc<Mutex<Spoken>>,
+    colors: Arc<Mutex<TerminalColors>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     eof: Arc<AtomicBool>,
     pub exit: Option<u32>,
@@ -31,11 +44,18 @@ pub struct Terminal {
 }
 impl Terminal {
     pub fn open(folder: &Path, file: &Path, args: &[&str]) -> Result<Self, String> {
-        Self::open_unless(check_policy().err(), folder, file, args)
+        Self::open_with_colors(folder,file,args,TerminalColors::default())
+    }
+    pub fn open_with_colors(folder:&Path,file:&Path,args:&[&str],colors:TerminalColors)->Result<Self,String>{
+        Self::open_colored_unless(check_policy().err(),folder,file,args,colors)
     }
     /// Opens a shell unless `refused` says why not: the refusal, or a folder that is not one, comes before anything is
     /// spawned (Electron's terminal host refuses a direct request the same way).
+    #[cfg(test)]
     pub(crate) fn open_unless(refused: Option<String>, folder: &Path, file: &Path, args: &[&str]) -> Result<Self, String> {
+        Self::open_colored_unless(refused,folder,file,args,TerminalColors::default())
+    }
+    fn open_colored_unless(refused: Option<String>, folder: &Path, file: &Path, args: &[&str], colors: TerminalColors) -> Result<Self, String> {
         if let Some(refused) = refused {
             return Err(refused);
         }
@@ -54,30 +74,45 @@ impl Terminal {
         cmd.env("TERM", "xterm-256color");
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
-        let screen = Arc::new(Mutex::new(parser(24, 80)));
+        let writer=InputPipe::start(writer);
+        let responses=Responses::new(writer.clone(),colors);
+        let colors=responses.colors();
+        let parser = LiveParser::new(responses);
+        let spoken = parser.spoken();
+        let screen=Arc::new(Mutex::new(parser));
         let drawn = screen.clone();
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
-        terminal_frames::read(reader, move |bytes| {
-            crate::invariants::lock(&drawn).process(bytes);
-        }, move || ended.store(true, Ordering::Release));
+        let ending_writer=writer.clone();
+        drive_frames(reader, drawn, |parser, bytes| parser.process(bytes), move || {
+            ending_writer.close();
+            ended.store(true, Ordering::Release);
+        });
         Ok(Self {
             folder: folder.into(),
             screen,
             master: pair.master,
             writer,
+            spoken,
+            colors,
             child,
             eof,
             exit: None,
             size: (80, 24),
         })
     }
+    pub fn set_colors(&self, colors: TerminalColors) {
+        *crate::invariants::lock(&self.colors)=colors;
+    }
     pub fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
         if !self.live() { return Ok(()); }
-        self.writer
-            .write_all(bytes)
-            .and_then(|_| self.writer.flush())
-            .map_err(|e| e.to_string())
+        self.writer.input(bytes)
+    }
+    /// Keyboard/paste echo is expected, never itself announced. Mouse reports
+    /// continue through input(), without changing an announcement.
+    pub fn key_input(&mut self, bytes: &[u8], echo: &str) -> Result<(), String> {
+        if !self.live() { return Ok(()); }
+        terminal_protocol::send_key(&self.spoken, &self.writer, bytes, echo)
     }
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
         if !self.live() { return Ok(()); }
@@ -115,6 +150,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
+        self.writer.close();
         if self.exit.is_none() {
             if let Some(pid) = self.child.process_id() {
                 #[cfg(unix)]
@@ -158,6 +194,14 @@ mod tests {
             vt100::Color::Idx(1)
         );
         assert_eq!(terminal.exit, Some(0));
+    }
+    /// The writer waits for keys on a thread of its own, so a program that ended has to let it go: nothing else would
+    /// while its tab stays open.
+    #[test]
+    fn a_program_that_ends_lets_its_writer_go() {
+        let terminal = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &["-c", "exit 0"]).unwrap();
+        crate::load_waits::wait_for("the program to end", || terminal.eof.load(Ordering::Acquire));
+        assert_eq!(terminal.writer.input(b"x").unwrap_err(), "The terminal is closed. Those keys were not sent.");
     }
     #[test]
     fn ansi_overwrite_unicode_and_scrollback() {
@@ -223,6 +267,96 @@ mod tests {
         let _ = std::fs::remove_file(&marker);
         assert!(!listed, "pty shell {pid} still listed after drop");
     }
+
+    #[test]
+    fn a_panicking_parser_costs_only_that_chunk_not_the_terminal() {
+        use std::{collections::VecDeque, sync::mpsc};
+
+        struct Feed(mpsc::Receiver<&'static [u8]>, VecDeque<u8>);
+        impl std::io::Read for Feed {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.is_empty() {
+                    let Ok(next) = self.0.recv() else { return Ok(0); };
+                    self.1.extend(next);
+                }
+                let n = self.1.len().min(buf.len());
+                for (i, b) in self.1.drain(..n).enumerate() {
+                    buf[i] = b;
+                }
+                Ok(n)
+            }
+        }
+
+        struct FlakyParser {
+            inner: vt100::Parser,
+            panicked: bool,
+        }
+
+        let screen = Arc::new(Mutex::new(FlakyParser {
+            inner: parser(24, 80),
+            panicked: false,
+        }));
+        let (feed_tx, feed_rx) = mpsc::channel();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        let wait = std::time::Duration::from_secs(3);
+
+        drive_frames(
+            Feed(feed_rx, VecDeque::new()),
+            screen.clone(),
+            move |p, bytes| {
+                if !p.panicked && bytes == b"bad" {
+                    p.panicked = true;
+                    let _ = seen_tx.send("panicking");
+                    panic!("bad terminal escape sequence");
+                }
+                p.inner.process(bytes);
+                let _ = seen_tx.send("applied");
+            },
+            move || {
+                let _ = eof_tx.send(());
+            },
+        );
+
+        feed_tx.send(b"before ").unwrap();
+        assert_eq!(seen_rx.recv_timeout(wait).unwrap(), "applied");
+
+        feed_tx.send(b"bad").unwrap();
+        assert_eq!(seen_rx.recv_timeout(wait).unwrap(), "panicking");
+
+        feed_tx.send(b"after").unwrap();
+        assert_eq!(
+            seen_rx.recv_timeout(wait).unwrap(),
+            "applied",
+            "later frame must apply after one panicking chunk instead of panicking on a poisoned lock"
+        );
+        drop(feed_tx);
+        eof_rx.recv_timeout(wait).unwrap();
+
+        let guard = crate::invariants::lock(&screen);
+        let text = guard.inner.screen().contents();
+        assert!(text.contains("before "), "text before bad chunk stayed: {text:?}");
+        assert!(text.contains("after"), "text after bad chunk rendered: {text:?}");
+    }
+}
+
+fn drive_frames<P: Send + 'static>(
+    reader: impl std::io::Read + Send + 'static,
+    screen: Arc<Mutex<P>>,
+    mut process: impl FnMut(&mut P, &[u8]) + Send + 'static,
+    on_eof: impl FnOnce() + Send + 'static,
+) {
+    terminal_frames::read(reader, move |bytes| {
+        // Catch a parser panic while the guard is still alive so dropping it does not poison `screen`
+        // for later frames, resize, or window paint.
+        let mut guard = screen.lock().unwrap_or_else(|poisoned| {
+            screen.clear_poison();
+            poisoned.into_inner()
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process(&mut *guard, bytes);
+        }));
+    }, on_eof);
 }
 
 pub fn nz(n: u16) -> std::num::NonZeroU16 {

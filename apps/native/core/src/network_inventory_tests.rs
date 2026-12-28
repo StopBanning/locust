@@ -20,9 +20,11 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/github_issues.rs", 1, "Pictures on a GitHub issue"),
     ("core/src/mac_self_update.rs", 2, "Its own updates (Mac)"),
     ("core/src/pet_gallery.rs", 1, "The pet gallery"),
+    ("core/src/phone_github.rs", 1, "Signing in with GitHub, for Locust in a browser"),
     ("core/src/phone_server.rs", 1, "Your phone"),
+    ("core/src/profile_sync.rs", 1, "Your account: a copy on Locust's relay"),
     ("core/src/runtime/opencode_commands.rs", 1, "OpenCode's local server"),
-    ("core/src/runtime/opencode_serve.rs", 3, "OpenCode's local server"),
+    ("core/src/runtime/opencode_serve.rs", 1, "OpenCode's local server"),
     ("core/src/voice_http.rs", 1, "OpenAI voice typing"),
     ("core/src/voice_typing.rs", 1, "OpenAI voice typing"),
     ("src/ui/backup_section.rs", 1, "Every connection, listed"),
@@ -36,7 +38,7 @@ fn source_root() -> &'static Path {
 }
 
 fn scan(dir: &Path, found: &mut BTreeMap<String, usize>) {
-    let reaches = crate::invariants::regex(r"(?:\bureq::AgentBuilder::new\(|\bTcpListener::bind\(|\bTcpStream::connect\(|\.ws\.connect\(|\btx\.open_url\(|\.send\(TranscriptionRequest\s*\{|\.request\(&req\.method)");
+    let reaches = crate::invariants::regex(r"(?:\bureq::AgentBuilder::new\(|\bureq::request\(|\bTcpListener::bind\(|\bTcpStream::connect\(|\.ws\.connect\(|\btx\.open_url\(|\.send\(TranscriptionRequest\s*\{|\.request\(&req\.method)");
     let test_module = crate::invariants::regex(r"(?m)^#\[cfg\(test\)\]\s*\n(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{");
     for item in fs::read_dir(dir).unwrap() {
         let path = item.unwrap().path();
@@ -168,9 +170,21 @@ fn the_html_file_viewer_runs_on_the_existing_local_preview_transport_only() {
     let host = include_str!("../../src/browser_mac.rs");
     assert!(NETWORK.contains("HTML FileViewer on Mac."));
     assert!(viewer.contains("fresh.open_page(tab, Path::new(&absolute), &place.folder)"));
-    assert!(viewer.contains("sync_file_preview(host, ") && host.contains("sync_in(shared, &FILE_PREVIEW, hint)"));
+    assert!(viewer.contains("sync_file_preview(host, ") && host.contains("sync_in(shared, &FILE_PREVIEW, hint, true)"));
     assert!(!viewer.contains("browser_tools::") && !viewer.contains(".navigate("));
     assert!(host.contains("WKWebsiteDataStore::nonPersistentDataStore"));
-    // The preview opens no new page: the browser's new-window handling only runs when it is not the preview.
-    assert!(host.contains("if !self.ivars().preview {\n                let url = unsafe { action.request().URL() }"));
+    // The preview opens no new page. Its delegate's mount must still be current,
+    // and only a non-preview may queue another load in the same tab.
+    let new_window = host.split_once("unsafe fn new_window(").unwrap().1
+        .split_once("unsafe fn alert(").unwrap().0;
+    let (ordinary, preview) = new_window.split_once("} else if current").unwrap();
+    assert!(ordinary.contains(".mount_matches(self.ivars().id, self.ivars().mount.as_deref())"));
+    assert!(ordinary.contains("if current && !self.ivars().preview {\n                let url = unsafe { action.request().URL() }"));
+    assert!(ordinary.contains("tab.commands.push_back(Command::Load("));
+    assert!(!preview.contains("Command::Load(") && preview.contains("dialogs::ask_to_open("));
+    // The scheme/resource and Save paths must take the same requesting mount,
+    // not the host's active tab or a token selected by the request URL.
+    assert!(host.contains("h.read_preview(self.ivars().id, mount, &address)"));
+    let save = include_str!("../../src/page_dialogs_mac.rs");
+    assert!(save.contains(".read_preview(id, mount, address)"));
 }

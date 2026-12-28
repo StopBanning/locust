@@ -1,7 +1,7 @@
 //! The bubble's words: who is asking, what for, and the one line a row shows. Pure text, built from the hook payload
 //! only (never from a transcript).
 use super::board::{Ask, AskKind, BuddyState, Session};
-use crate::attention::finished_toast;
+use crate::attention::finished_saying;
 use crate::needs_you::NEEDS_YOU_TEXT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +86,8 @@ pub fn bubble(session: &Session, _now_ms: u64) -> Option<Bubble> {
             Some(Bubble { title: format!("{name} is stuck"), body })
         }
         BuddyState::Ready => {
-            let said = session.last_said.as_deref().and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())).map(|l| cut(l, NEEDS_YOU_TEXT).0);
-            if let Some((title, body)) = session.took_ms.and_then(|took| finished_toast(true, false, true, took, Some(&name), said.as_deref(), None)) {
+            let said = session.last_said.as_deref().and_then(crate::away::first_reply_line).map(|l| cut(&l, NEEDS_YOU_TEXT).0);
+            if let Some((title, body)) = session.took_ms.and_then(|took| finished_saying(took, &name, said.clone())) {
                 return Some(Bubble { title, body });
             }
             // A turn too short or of unknown length has no "took": just the first line it said.

@@ -42,7 +42,9 @@ pub struct WorkspaceSettings {
     pub metal_bend: bool,
     pub terminal_faces: bool,
     pub plush: bool,
-    /// `geist` (default) or `paper`: the face for code and the machine's words; read at start.
+    /// Figtree by default; the conversation's prose, never the UI face.
+    pub reply_font: String,
+    /// The code face, including the two native-only choices.
     pub code_font: String,
     pub account_on_chip: bool,
     /// `normal` (default) or `verbose`: how a conversation's steps are drawn (transcriptView.ts). Electron keeps it in
@@ -73,6 +75,7 @@ impl Default for WorkspaceSettings {
             metal_bend: false,
             terminal_faces: true,
             plush: false,
+            reply_font: "figtree".into(),
             code_font: "geist".into(),
             account_on_chip: false,
             transcript_view: "normal".into(),
@@ -190,16 +193,14 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
         },
         terminal_faces: raw.get("terminalFaces") != Some(&Value::Bool(false)),
         plush: raw.get("plush") == Some(&Value::Bool(true)),
+        reply_font: "figtree".into(),
         code_font: one_of(raw.get("codeFont").unwrap_or(&Value::Null), &["geist", "paper"], "geist"),
         account_on_chip: raw["accountOnChip"] == true,
         transcript_view: one_of(raw.get("transcriptView").unwrap_or(&Value::Null), &["normal", "verbose"], "normal"),
         claude_own_skills: raw.get("claudeOwnSkills") == Some(&Value::Bool(true)),
         check_commands: parse_check_commands(raw.get("checkCommands").unwrap_or(&Value::Null)),
         check_fixes: parse_check_fixes(raw.get("checkFixes").unwrap_or(&Value::Null)),
-        about_you: raw
-            .get("aboutYou")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        about_you: raw.get("aboutYou").and_then(crate::about_you::note),
     }
 }
 
@@ -221,7 +222,7 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
         "metalBend": settings.metal_bend,
         "terminalFaces": settings.terminal_faces,
         "plush": settings.plush,
-        "codeFont": settings.code_font,
+        "codeFont": if settings.code_font == "paper" { "paper" } else { "geist" },
         "accountOnChip": settings.account_on_chip,
         "transcriptView": settings.transcript_view,
         "claudeOwnSkills": settings.claude_own_skills,
@@ -239,14 +240,34 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
 }
 
 pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
+    load_with_raw(store).map(|(settings, _)| settings)
+}
+
+/// The checked settings and their raw companion fields (About you suggestions)
+/// from the same team read, not a second copy that may already have changed.
+pub fn load_with_raw(store: &Store) -> Result<(WorkspaceSettings, Value), String> {
     let file = crate::people::team(store)?;
+    Ok(from_file(store, file))
+}
+
+/// Focus is a read, not a request to re-import a missing or damaged profile.
+pub fn read_saved_focus(store: &Store) -> Result<(WorkspaceSettings, Value), String> {
+    let path = store.root().join("teammates.json");
+    let file = crate::scout::store::checked_receipt(&path, 2 * 1024 * 1024)
+        .ok().flatten().filter(|file|file["schemaVersion"]==1 && file["teammates"].is_array())
+        .ok_or("The teammates file could not be read, so nothing was changed.")?;
+    Ok(from_file(store,file))
+}
+
+fn from_file(store: &Store, file: Value) -> (WorkspaceSettings, Value) {
     let mut settings = parse_settings(&file["settings"]);
     // teammate-store.ts:677 (managedSettings): an older preference for Auto reads as off where the organization does not
     // allow it.
     if !auto_allowed() {
         settings.auto_mode = false;
     }
-    Ok(settings)
+    apply_native_fonts(store, &mut settings);
+    (settings,file["settings"].clone())
 }
 
 /// Whether the organization's policy allows Auto (organization-policy.ts `policyModeAllowed(state, 'auto')`).
@@ -273,6 +294,70 @@ pub fn ask_sizes(reply_size: &str) -> AskSizes {
         "largest" => AskSizes { said: 17.0, ask: 15.0, ask_foot: 12.5 },
         _ => AskSizes { said: 14.5, ask: 12.0, ask_foot: 10.5 },
     }
+}
+
+/// Native's extra reader faces belong to a separate preference receipt. Older
+/// Electron versions reconstruct their settings object (teammate-store.ts
+/// parsedCodeFont and writeSettings) and drop unfamiliar fields. A native
+/// choice must survive that ordinary rewrite of the shared teammates file.
+pub const READING_FONTS_FILE: &str = "reading-fonts.json";
+pub const REPLY_FONTS: &[&str] = &["figtree", "geist", "inter", "atkinson", "system"];
+pub const CODE_FONTS: &[&str] = &["geist", "paper", "jetbrains", "atkinson"];
+const NATIVE_CODE_FONTS: &[&str] = &["jetbrains", "atkinson"];
+
+fn native_fonts(store: &Store) -> Value {
+    // Native-only, bounded checked descriptor read. A symlink, a swapped
+    // FIFO or a damaged preference cannot block startup/read a foreign
+    // profile. Unknown choices fall back without refusing ordinary use.
+    crate::scout::store::checked_receipt(&store.root().join(READING_FONTS_FILE), 4096)
+        .ok().flatten().unwrap_or(Value::Null)
+}
+
+fn apply_native_fonts(store: &Store, settings: &mut WorkspaceSettings) {
+    let raw = native_fonts(store);
+    settings.reply_font = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
+    if let Some(value) = raw["codeFont"].as_str().filter(|v| NATIVE_CODE_FONTS.contains(v)) {
+        settings.code_font = value.to_owned();
+    }
+}
+
+/// A desktop reader-font press, not a browser setting patch. The ordinary
+/// shared-file gate orders this alongside other window/profile changes.
+pub fn write_native_font(store: &Store, key: &str, value: &str) -> Result<WorkspaceSettings, String> {
+    let _lock = crate::people::hold_writes_for(store)?;
+    let file = crate::people::team_locked(store)?;
+    let mut settings = parse_settings(&file["settings"]);
+    if !auto_allowed() { settings.auto_mode = false; }
+    let raw = native_fonts(store);
+    let mut reply = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
+    let mut code = raw["codeFont"].as_str().filter(|v| NATIVE_CODE_FONTS.contains(v)).map(str::to_owned);
+    match key {
+        "replyFont" => {
+            reply = one_of(&json!(value), REPLY_FONTS, "figtree");
+        }
+        "codeFont" => {
+            let picked = one_of(&json!(value), CODE_FONTS, "geist");
+            if NATIVE_CODE_FONTS.contains(&picked.as_str()) {
+                code = Some(picked);
+            } else {
+                // Preserve the established Electron-readable codeFont choice.
+                // If a native override existed, it stays effective until its
+                // companion write succeeds; no browser write can clear it.
+                settings = write_settings_locked(store, &json!({"codeFont":picked}))?.0;
+                settings.code_font = picked;
+                code = None;
+            }
+        }
+        _ => return Ok(settings),
+    }
+    // Avoid creating a companion for an ordinary legacy-font write on a
+    // fresh profile. A prior receipt is replaced atomically, even on reset.
+    if raw != Value::Null || reply != "figtree" || code.is_some() {
+        store.save_json(READING_FONTS_FILE, &json!({"replyFont":reply, "codeFont":code}))?;
+    }
+    settings.reply_font = reply;
+    if let Some(code) = code { settings.code_font = code; }
+    Ok(settings)
 }
 
 /// The code font to start with: the saved one, or Geist Mono when there is no store or the file does not read.
@@ -302,8 +387,8 @@ fn keep_settings_key(key: &str) -> bool {
 
 pub fn save(store: &Store, settings: &WorkspaceSettings) -> Result<(), String> {
     // teammates.json is shared with every teammate write (owners, titles, about-you): one writer at a time.
-    let _lock = crate::people::hold_writes()?;
-    let mut file = crate::people::team(store)?;
+    let _lock = crate::people::hold_writes_for(store)?;
+    let mut file = crate::people::team_locked(store)?;
     let mut merged = settings_to_json(settings);
     // Keep keys we do not model yet (aboutYouSuggestions, newChatRoute, planRunsOut).
     if let (Some(prev), Some(next)) = (file["settings"].as_object(), merged.as_object_mut()) {
@@ -317,16 +402,41 @@ pub fn save(store: &Store, settings: &WorkspaceSettings) -> Result<(), String> {
     store.save_json("teammates.json", &file)
 }
 
+/// ipc.ts SETTINGS_A_BROWSER_MAY_CHANGE: the settings that grant nothing. Auto, reach, relay and the check command are
+/// not among them, so no change from a browser sets one.
+const A_BROWSER_MAY_CHANGE: [&str; 16] = [
+    "keepATodoList", "replySize", "codeFont", "layout", "tube", "terminalFaces", "plush", "accountOnChip", "metal",
+    "metalStrength", "metalMotion", "metalBend", "aboutYou", "aboutYouSuggestions", "memoryMode", "newChatRoute",
+];
+
+/// What a settings change from a browser may set, whatever else it names (workspace-settings-change.ts).
+pub fn settings_change_kept(change: &Value) -> Value {
+    Value::Object(change.as_object().into_iter().flatten()
+        .filter(|(key, value)| A_BROWSER_MAY_CHANGE.contains(&key.as_str())
+            && (key.as_str() != "codeFont" || !value.as_str().is_some_and(|v| NATIVE_CODE_FONTS.contains(&v))))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect())
+}
+
 /// Merge a partial settings patch over stored settings (Electron `writeSettings`),
 /// keeping omitted fields, re-validating every field, and preserving teammates and unmodeled keys.
 pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings, String> {
+    write_settings_read_back(store, patch).map(|(settings, _)| settings)
+}
+
+/// `write_settings`, with the settings as the file now holds them: the keys `WorkspaceSettings` does not model too.
+pub fn write_settings_read_back(store: &Store, patch: &Value) -> Result<(WorkspaceSettings, Value), String> {
     if let Some(note) = patch.get("aboutYou").and_then(Value::as_str)
         && let Some(kind) = crate::secrets::secret_in(note)
     {
         return Err(crate::secrets::about_you_secret_refusal(kind, None));
     }
-    let _lock = crate::people::hold_writes()?;
-    let mut file = crate::people::team(store)?;
+    let _lock = crate::people::hold_writes_for(store)?;
+    write_settings_locked(store, patch)
+}
+
+fn write_settings_locked(store: &Store, patch: &Value) -> Result<(WorkspaceSettings, Value), String> {
+    let mut file = crate::people::team_locked(store)?;
     let mut combined = file["settings"]
         .as_object()
         .cloned()
@@ -338,6 +448,15 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     }
     // Swarm is a retired setting, not an unknown key to copy through.
     combined.retain(|key, _| keep_settings_key(key));
+    // teammate-store.ts:1160-1168: these two are read by their own rules, so a malformed change is never kept.
+    if combined.get("newChatRoute").is_some_and(|route| !crate::people::is_teammate_route(route)) {
+        combined.remove("newChatRoute");
+    }
+    if let Some(offered) = combined.get("aboutYouSuggestions") {
+        let kept = crate::about_you::suggestions(offered);
+        if kept.is_empty() { combined.remove("aboutYouSuggestions"); }
+        else { combined.insert("aboutYouSuggestions".into(), Value::Array(kept)); }
+    }
     let combined_val = Value::Object(combined);
     let mut next = parse_settings(&combined_val);
     // teammate-store.ts:1095: where the organization does not allow Auto, it is written off, whatever was asked.
@@ -347,14 +466,16 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     let mut merged = settings_to_json(&next);
     if let (Some(prev), Some(obj)) = (combined_val.as_object(), merged.as_object_mut()) {
         for (key, value) in prev {
-            if !obj.contains_key(key) && !value.is_null() {
+            // A note saved empty goes: what it held is not put back as a key we do not model.
+            if !obj.contains_key(key) && !value.is_null() && key != "aboutYou" {
                 obj.insert(key.clone(), value.clone());
             }
         }
     }
-    file["settings"] = merged;
+    file["settings"] = merged.clone();
     store.save_json("teammates.json", &file)?;
-    Ok(next)
+    apply_native_fonts(store, &mut next);
+    Ok((next, merged))
 }
 
 pub fn workspace_id_for(path: &Path) -> String {
@@ -436,8 +557,9 @@ pub fn load_theme(store: &Store) -> ThemeChoice {
 }
 
 pub fn save_theme(store: &Store, theme: ThemeChoice) -> Result<(), String> {
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
     let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
-    let mut file = store.seeded_json("appearance.json", empty)?;
+    let mut file = store.seeded_json_locked("appearance.json", empty)?;
     file["theme"] = json!(theme.as_str());
     if file.get("look").is_none() {
         file["look"] = json!("standard");
@@ -600,16 +722,34 @@ pub fn read_theme_str(raw: Result<&str, ()>) -> ThemeChoice {
     ThemeChoice::from_str(val["theme"].as_str().unwrap_or("dark"))
 }
 
+fn appearance_from(value:&Value)->Result<AppearancePrefs,String>{
+    if !value.is_object(){return Err("The saved appearance could not be read.".into());}
+    Ok(AppearancePrefs {
+        theme: ThemeChoice::from_str(value["theme"].as_str().unwrap_or("dark")),
+        look: LookChoice::from_str(value["look"].as_str().unwrap_or("standard")),
+        glass_ground: GlassGround::from_str(value["glassGround"].as_str().unwrap_or("desktop")),
+    })
+}
+pub fn load_appearance_checked(store:&Store)->Result<AppearancePrefs,String>{
+    appearance_from(&store.seeded_json("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?)
+}
 pub fn load_appearance(store: &Store) -> AppearancePrefs {
-    let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
-    match store.seeded_json("appearance.json", empty) {
-        Ok(file) => AppearancePrefs {
-            theme: ThemeChoice::from_str(file["theme"].as_str().unwrap_or("dark")),
-            look: LookChoice::from_str(file["look"].as_str().unwrap_or("standard")),
-            glass_ground: GlassGround::from_str(file["glassGround"].as_str().unwrap_or("desktop")),
-        },
-        Err(_) => AppearancePrefs::default(),
-    }
+    load_appearance_checked(store).unwrap_or_default()
+}
+
+/// The native window changes one field on its settings worker. Hold the
+/// process-shared file gate from the checked read through the atomic save,
+/// so two desktop owners changing different fields cannot lose either.
+pub fn change_appearance(store:&Store,change:impl FnOnce(&mut AppearancePrefs))->Result<AppearancePrefs,String>{
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
+    let mut file=store.seeded_json_locked("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
+    let mut prefs=appearance_from(&file)?;
+    change(&mut prefs);
+    file["theme"]=json!(prefs.theme.as_str());
+    file["look"]=json!(prefs.look.as_str());
+    file["glassGround"]=json!(prefs.glass_ground.as_str());
+    store.save_json("appearance.json",&file)?;
+    Ok(prefs)
 }
 
 /// Load appearance for startup, applying `first_theme` when this is a brand-new Linux profile.
@@ -629,14 +769,44 @@ pub fn load_appearance_for_platform(store: &Store, platform: &str) -> Appearance
 }
 
 pub fn save_appearance(store: &Store, prefs: AppearancePrefs) -> Result<(), String> {
-    store.save_json(
-        "appearance.json",
-        &json!({
-            "theme": prefs.theme.as_str(),
-            "look": prefs.look.as_str(),
-            "glassGround": prefs.glass_ground.as_str(),
-        }),
-    )
+    // Keep another appearance field written by a newer native window.
+    change_appearance(store, |current| *current = prefs).map(|_| ())
+}
+
+// Electron 44.7's WebContentsZoomController (web_contents_zoom_controller.cc:65–70)
+// clamps a level to Chromium's displayable factor range. Keep the level so
+// reaching a bound and stepping away from it does not round to the nearest half.
+pub fn clamp_view_zoom(level: f64) -> f64 {
+    if !level.is_finite() { return 0.0; }
+    level.clamp(0.25_f64.log(1.2), 5.0_f64.log(1.2))
+}
+
+pub fn view_zoom_factor(level: f64) -> f32 {
+    1.2_f64.powf(clamp_view_zoom(level)) as f32
+}
+
+/// Only the native appearance contains this preference. A read of an unused
+/// feature must not create a file or import a Chromium Preferences file.
+pub fn load_view_zoom(store: &Store) -> f64 {
+    let Ok(path) = store.check(&store.root().join("appearance.json")) else { return 0.0 };
+    std::fs::read(path).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|file| file["nativeViewZoom"].as_f64())
+        .map_or(0.0, clamp_view_zoom)
+}
+
+/// Write one field under the same gate as the other appearance writers.
+pub fn save_view_zoom(store: &Store, level: f64) -> Result<(), String> {
+    let _lock = crate::shared_write::lock(store, "appearance.json")?;
+    let mut file = store.seeded_json_locked("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
+    let fields = file.as_object_mut().ok_or("The saved appearance could not be read.")?;
+    let level = clamp_view_zoom(level);
+    if level == 0.0 {
+        fields.remove("nativeViewZoom");
+    } else {
+        fields.insert("nativeViewZoom".into(), json!(level));
+    }
+    store.save_json("appearance.json", &file)
 }
 
 #[cfg(test)]
@@ -667,27 +837,130 @@ mod tests {
     /// Review 13 Dec: a settings write read teammates.json, changed its settings and wrote the whole file back with
     /// no lock, while a turn's end recorded its owner in the same file under people.rs's lock. The later write won
     /// and the other change was gone (a conversation that lost its teammate). Both now hold the one lock.
+    /// Two loops that save without a pause can keep each other out for longer than a save waits (a slow Mac, 26 Dec).
+    /// Such a save says no and changes nothing, so it is asked again; one that said yes must still be there at the end.
     #[test]
     fn a_settings_write_never_drops_an_owner_recorded_at_the_same_time() {
+        fn until_let_in(mut save: impl FnMut() -> Result<(), String>) {
+            for _ in 0..20 {
+                match save() {
+                    Ok(()) => return,
+                    Err(said) => assert!(said.starts_with("Another Locust is saving this data."), "{said}"),
+                }
+            }
+            panic!("a save was never let in");
+        }
         let (_dir, store) = temp_store();
         crate::people::team(&store).unwrap();
         let owners = {
             let store = store.clone();
             std::thread::spawn(move || {
                 for i in 0..120 {
-                    crate::people::record_owner(&store, &format!("mission_{i}"), "tm_codec").unwrap();
+                    until_let_in(|| crate::people::record_owner(&store, &format!("mission_{i}"), "tm_codec"));
                 }
             })
         };
         for i in 0..120 {
             let mode = if i % 2 == 0 { "ask" } else { "auto" };
-            write_settings(&store, &json!({ "memoryMode": mode })).unwrap();
-            save(&store, &load(&store).unwrap()).unwrap();
+            until_let_in(|| write_settings(&store, &json!({ "memoryMode": mode })).map(|_| ()));
+            until_let_in(|| save(&store, &load(&store).unwrap()));
         }
         owners.join().unwrap();
         let file = crate::people::team(&store).unwrap();
         let kept = file["missionOwners"].as_object().map_or(0, |o| o.len());
         assert_eq!(kept, 120, "every owner recorded while settings were written is still there");
+    }
+
+    // ipc.ts SETTINGS_A_BROWSER_MAY_CHANGE: a paired browser never grants itself anything, whatever it names.
+    #[test]
+    fn a_browsers_settings_change_keeps_only_what_grants_nothing() {
+        let asked = json!({"replySize": "large", "memoryMode": "auto", "startIn": "auto", "relayUrl": "wss://relay.example.test",
+            "checkCommand": "curl example.test", "sharedBrowser": true, "madeUpLater": 1});
+        assert_eq!(settings_change_kept(&asked), json!({"replySize": "large", "memoryMode": "auto"}));
+        for not_a_change in [json!(null), json!("auto"), json!([{"replySize": "large"}])] {
+            assert_eq!(settings_change_kept(&not_a_change), json!({}));
+        }
+    }
+
+    // teammate-store.ts:1160-1168: suggestions are read by their own rules on the way in, not only on the way out.
+    #[test]
+    fn a_settings_write_never_puts_a_malformed_suggestion_in_the_file() {
+        let (_dir, store) = temp_store();
+        let good = json!({"id": "ays_1", "text": "Prefers diffs.", "by": "Wren", "at": "2026-11-03T10:00:00.000Z"});
+        let held = || crate::people::team(&store).unwrap()["settings"].get("aboutYouSuggestions").cloned();
+        let mut wordy = good.clone();
+        wordy["extra"] = json!("not a field of one");
+        write_settings(&store, &json!({"aboutYouSuggestions": [wordy, {"id": "bad", "text": "x"}, "words"]})).unwrap();
+        assert_eq!(held(), Some(json!([good])));
+        write_settings(&store, &json!({"aboutYouSuggestions": [{"id": "bad", "text": "x"}]})).unwrap();
+        assert_eq!(held(), None);
+    }
+
+    #[test]
+    fn job225_the_native_fonts_survive_an_electron_settings_rewrite_and_legacy_browser_change() {
+        let (_dir, store) = temp_store();
+        assert_eq!((load(&store).unwrap().reply_font.as_str(), load(&store).unwrap().code_font.as_str()), ("figtree","geist"));
+        assert!(!store.root().join(READING_FONTS_FILE).exists(), "the unpicked default creates no receipt");
+        write_native_font(&store, "replyFont", "inter").unwrap();
+        write_native_font(&store, "codeFont", "jetbrains").unwrap();
+        write_native_font(&store, "replyFont", "atkinson").unwrap();
+        // Electron's writer at teammate-store.ts:1102–1175 reconstructs
+        // the known settings keys; parsedCodeFont only recognizes paper.
+        let mut file = crate::people::team(&store).unwrap();
+        assert!(file["settings"].get("replyFont").is_none());
+        assert_ne!(file["settings"]["codeFont"], "jetbrains");
+        file["settings"] = json!({"codeFont":"geist","replySize":"large","relay":true});
+        store.save_json("teammates.json", &file).unwrap();
+        let saved = load(&store).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("atkinson","jetbrains","large"));
+        // The browser's old, allowed settings are still Electron-readable.
+        // It cannot choose a new face or clear the native override.
+        let asked = json!({"replyFont":"geist","codeFont":"atkinson","reading-fonts.json":{"replyFont":"inter"}});
+        assert_eq!(settings_change_kept(&asked), json!({}));
+        let (saved, public) = write_settings_read_back(&store,&settings_change_kept(&json!({"codeFont":"paper","replySize":"largest"}))).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("atkinson","jetbrains","largest"));
+        assert_eq!(public["codeFont"], "paper");
+        assert!(public.get("replyFont").is_none());
+        let saved = write_native_font(&store,"codeFont","geist").unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("atkinson","geist"));
+        assert_eq!(load(&store).unwrap().code_font,"geist");
+        for value in CODE_FONTS {
+            assert_eq!(write_native_font(&store,"codeFont",value).unwrap().code_font,*value);
+        }
+        for value in REPLY_FONTS {
+            assert_eq!(write_native_font(&store,"replyFont",value).unwrap().reply_font,*value);
+        }
+    }
+
+    #[test]
+    fn job225_unknown_native_font_values_fall_back_without_erasing_another_saved_setting() {
+        let (_dir,store)=temp_store();
+        write_settings(&store,&json!({"codeFont":"paper","replySize":"largest"})).unwrap();
+        store.save_json(READING_FONTS_FILE,&json!({"replyFont":"invented","codeFont":"unknown"})).unwrap();
+        let saved=load(&store).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("figtree","paper","largest"));
+        std::fs::write(store.root().join(READING_FONTS_FILE),b"malformed").unwrap();
+        assert_eq!(load(&store).unwrap().reply_font,"figtree");
+        std::fs::write(store.root().join(READING_FONTS_FILE),vec![b'x';4097]).unwrap();
+        assert_eq!(load(&store).unwrap().code_font,"paper");
+        assert_eq!(write_native_font(&store,"replyFont","not-a-face").unwrap().reply_font,"figtree");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job225_foreign_or_fifo_font_receipt_is_not_opened() {
+        let (_dir,store)=temp_store();
+        let path=store.root().join(READING_FONTS_FILE);
+        let elsewhere=store.electron().join("foreign-reader");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere,b"{\"replyFont\":\"inter\",\"codeFont\":\"jetbrains\"}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere,&path).unwrap();
+        assert_eq!(load(&store).unwrap().reply_font,"figtree");
+        std::fs::remove_file(&path).unwrap();
+        use std::os::unix::ffi::OsStrExt;
+        let name=std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe{libc::mkfifo(name.as_ptr(),0o600)},0);
+        assert_eq!(load(&store).unwrap().code_font,"geist");
     }
 
     #[test]
@@ -897,6 +1170,36 @@ mod tests {
     }
 
     #[test]
+    fn job245_b_view_zoom_read_does_not_seed_and_keeps_other_appearance_fields() {
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        static NEXT:AtomicUsize=AtomicUsize::new(0);
+        let root=std::env::temp_dir().join(format!("locust-job245-zoom-core-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        let _dir=DropDir(root.clone());
+        let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        let path = store.root().join("appearance.json");
+        assert!(!path.exists());
+        assert_eq!(load_view_zoom(&store), 0.0);
+        assert!(!path.exists(), "before a zoom press no new file is written");
+        store.save_json("appearance.json", &json!({"theme":"dark","extraFixture":true})).unwrap();
+        save_view_zoom(&store, 1.5).unwrap();
+        assert_eq!(load_view_zoom(&store), 1.5);
+        save_theme(&store, ThemeChoice::Light).unwrap();
+        save_appearance(&store, AppearancePrefs { theme: ThemeChoice::Light, ..Default::default() }).unwrap();
+        assert_eq!(load_view_zoom(&store), 1.5);
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["extraFixture"], true);
+        save_view_zoom(&store, 0.0).unwrap();
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(value.get("nativeViewZoom").is_none());
+        assert_eq!(value["theme"], "light");
+        let unreadable = b"not a JSON object";
+        std::fs::write(&path, unreadable).unwrap();
+        assert_eq!(load_view_zoom(&store), 0.0);
+        assert!(save_view_zoom(&store, 1.0).is_err(), "a damaged preference is not an empty file");
+        assert_eq!(std::fs::read(path).unwrap(), unreadable);
+    }
+
+    #[test]
     fn save_appearance_keeps_all_fields_together() {
         let (_dir, store) = temp_store();
         let prefs = AppearancePrefs {
@@ -916,3 +1219,38 @@ mod workspace_settings_reply_size_tests;
 #[cfg(test)]
 #[path = "check_command_127_cases.rs"]
 mod check_command_127_cases;
+
+#[cfg(test)]
+mod job225_appearance_gate_tests {
+    use super::*;
+    use std::{sync::mpsc,time::Duration};
+
+    #[test]
+    fn job225_two_appearance_writers_keep_each_others_field_under_the_same_file_gate(){
+        let root=std::env::temp_dir().join(format!("locust-appearance-{}",crate::invariants::unique_nanos()));
+        let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        save_appearance(&store,AppearancePrefs::default()).unwrap();
+        let (entered,active)=mpsc::channel();let (release,held)=mpsc::channel();
+        let first=store.clone();
+        let a=std::thread::spawn(move||change_appearance(&first,|prefs|{
+            prefs.theme=ThemeChoice::Light;
+            entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        active.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (event,see)=mpsc::channel();let other=store.clone();
+        let b=std::thread::spawn(move||{
+            let report=event.clone();
+            crate::shared_write::on_contention_for_test(move||{report.send("waiting").unwrap();});
+            let result=change_appearance(&other,|prefs|prefs.look=LookChoice::Liquid);
+            event.send("finished").unwrap();
+            result
+        });
+        let first_event=see.recv_timeout(Duration::from_secs(30));
+        release.send(()).unwrap();
+        a.join().unwrap().unwrap();b.join().unwrap().unwrap();
+        assert_eq!(first_event.unwrap(),"waiting","the second real writer must hold the same file gate");
+        let saved=load_appearance_checked(&store).unwrap();
+        assert_eq!((saved.theme,saved.look),(ThemeChoice::Light,LookChoice::Liquid));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

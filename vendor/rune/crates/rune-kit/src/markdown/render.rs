@@ -10,11 +10,14 @@ pub(super) struct Renderer {
     pub(super) highlights: Vec<(Vec<Range<usize>>, Highlight)>,
     pub(super) reveal: f32,
     pub(super) streaming: bool,
+    pub(super) tail_rule: Option<(f32,f32,f32,Color)>,
+    pub(super) tail_active: Cell<bool>,
     pub(super) on_link: Option<LinkWire>,
     pub(super) on_link_secondary: Option<SecondaryWire>,
     pub(super) link_look: Option<LinkLook>,
     pub(super) passive_link: Option<PassiveLinkLook>,
     pub(super) link_help: Option<LinkHelp>,
+    pub(super) link_status: Option<link_notes::LinkStatus>,
     pub(super) on_task: Option<TaskWire>,
     pub(super) tasks_read_only: bool,
     pub(super) link_ring: Option<LinkRing>,
@@ -36,6 +39,7 @@ pub(super) struct Renderer {
     pub(super) code_frame: Option<CodeWire>,
     /// `Markdown::link_favicon`.
     pub(super) link_favicon: Option<link_icon::FaviconWire>,
+    pub(super) link_image: Option<link_icon::LinkImageWire>,
     /// `Markdown::images` and `Markdown::on_image`.
     pub(super) images: Option<image::ImageWire>,
     pub(super) omit_unavailable_images: bool,
@@ -109,7 +113,7 @@ fn block_key(i: usize, keys: &[String], used: &mut Vec<String>) -> String {
 }
 
 /// A direct child's margins in the outer flex column.
-fn flow_margins(b: &Block, f: &BlockFlow) -> [f32; 2] {
+pub(super) fn flow_margins(b: &Block, f: &BlockFlow) -> [f32; 2] {
     match b {
         Block::Para(_) => f.para,
         Block::Heading(..) => f.heading,
@@ -245,6 +249,10 @@ impl Renderer {
                 Style::Em if prose => sp = s.emphasis_span_drawn(a, b),
                 Style::Em => sp.italic = true,
                 Style::LinkNote => sp = s.link_note_drawn(a, b, base),
+                Style::LinkStatus => {
+                    let plain = inl.links.iter().find(|l| l.1==a).and_then(|l| self.link_status.as_ref()?.as_ref()(&l.2,base)).is_some_and(|(_,_,style)|style.height==0.0);
+                    sp = if plain { sp.size(base*0.86).weight(400.0) } else { sp.size(base*0.82).weight(500.0) };
+                },
                 Style::Strike | Style::Link => unreachable!(),
             }
             out.push(sp);
@@ -287,7 +295,7 @@ impl Renderer {
 
     /// `e`, the text of `inl`, with its strikethroughs, highlights, links and selectable, copying
     /// without inline code's padding.
-    pub(super) fn select_inline(&self, mut e: El, inl: &Inline, map: Option<&SpanMap>) -> El {
+    pub(super) fn select_inline(&self, mut e: El, inl: &Inline, map: Option<&SpanMap>, base: f32) -> El {
         for &(a, b, st) in &inl.spans {
             if matches!(st, Style::Strike) {
                 e = e.strike(a, b, None);
@@ -304,8 +312,16 @@ impl Renderer {
                 }
             }
         }
-        e = e.text_highlights(self.text_highlights_for(&inl.text, map));
-        let e = self.select(self.wire_link(self.link_icons(e, inl), inl));
+        let highlights = if let Some(map)=map.filter(|_| !self.highlights.is_empty() && inl.spans.iter().any(|s|matches!(s.2,Style::LinkStatus))) {
+            self.highlights.iter().enumerate().flat_map(|(idx,(src,hl))| {
+                link_notes::mapped_without_derived(inl,map,src).into_iter().map(move|r| self.make_text_highlight(idx,r,hl))
+            }).collect()
+        }else{self.text_highlights_for(&inl.text, map)};
+        e = e.text_highlights(highlights);
+        let mut e = self.select(self.wire_link(self.link_icons(e, inl), inl));
+        if let Some(status) = &self.link_status {
+            e = link_notes::wire_statuses(e, inl, base, status);
+        }
         if !self.selectable { return e; }
         inl.spans.iter().filter(|s| matches!(s.2, Style::CodePad)).fold(e, |e, s| e.uncopied(s.0..s.1))
     }
@@ -328,7 +344,18 @@ impl Renderer {
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
         let e = self.with_reveal(rich(inl.text.clone(), self.inline_spans(inl, style, prose)).font(style).color(color).exact_lines()).w_full();
-        self.select_inline(e, inl, map)
+        // Locust patch: a hash, a token or a long address breaks inside itself rather than running past the column, as a
+        // page's `overflow-wrap: break-word` does. Only a line holding one asks, so every other keeps its own wrapping.
+        let e = if has_long_word(&inl.text) { e.wrap_anywhere() } else { e };
+        let e = self.select_inline(e, inl, map, style.size);
+        self.tail_rule_on(e)
+    }
+
+    /// No copy or name is added; the actual final line reserves the rule's advance.
+    fn tail_rule_on(&self, e: El) -> El {
+        if let Some((w,gap,h,ink))=self.tail_rule.filter(|_|self.tail_active.get()) {
+            e.inline_tail_rule(w,gap,h,ink)
+        } else {e}
     }
 
     /// `blocks` in a column, spaced by their collapsed margins. A heading's bottom margin alone
@@ -346,6 +373,11 @@ impl Renderer {
         if let Some(f) = flow { c = c.gap(f.gap); }
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
+        if top_level && blocks.is_empty() && let Some((w,gap,h,ink))=self.tail_rule {
+            let above = self.s.body.line_px() - rune::text::line_descent(self.s.body) - h;
+            return c.child(row().w_full().h(self.s.body.line_px())
+                .child(el().size(w,h).offset(gap,above.max(0.0)).fill(ink).pixel_snap(false).a11y_hidden()));
+        }
         let empty = BlockMap::None;
         for ((i, b), key) in blocks.iter().enumerate().zip(names) {
             // A fence still arriving with no lines yet (its language may be half written:
@@ -358,7 +390,10 @@ impl Renderer {
                 }
             }
             let [mt, mb] = match (flow, b) {
-                (Some(f), b) => flow_margins(b, &f),
+                (Some(f), b) => {
+                    let [t, b] = flow_margins(b, &f);
+                    [if f.trim && i == 0 { 0.0 } else { t }, if f.trim && i + 1 == blocks.len() { 0.0 } else { b }]
+                }
                 (None, Block::Para(_)) if self.s.flow.is_some() => [0.0, 0.0],
                 (None, Block::Para(_)) if in_item => if i == 0 { [0.0, 0.0] } else { [8.0, 12.0] },
                 (None, Block::List { .. }) if in_item => [4.0, 4.0],
@@ -377,6 +412,7 @@ impl Renderer {
                 self.current_block_key.replace(key.clone().into());
             }
             // Locust patch: a list item's first paragraph in the list font, where one is set.
+            self.tail_active.set(top_level && i+1==blocks.len() && matches!(b,Block::Para(_)|Block::Code(_)));
             let shown = match (b, self.s.list_body) {
                 (Block::Image { src, alt, title }, _) => {
                     let Some(shown) = self.image(src, alt, title) else { continue };
@@ -391,6 +427,7 @@ impl Renderer {
                 }
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
             };
+            self.tail_active.set(false);
             let blanks = if top_level { i.checked_sub(1).and_then(|z| self.prose_blanks.get(z)).copied().unwrap_or(0) } else { 0 };
             // The column already contributes its ordinary gap. Replace it only at a
             // written prose boundary, not whenever a following block was separated in source.
@@ -418,7 +455,7 @@ impl Renderer {
             None => (s.code_block_fill, s.code_block_border, s.code_text.unwrap_or(s.text)),
         };
         let spans = if shell.is_some() { Vec::new() } else { self.syntax_spans(code, source) };
-        let body = self.with_reveal(tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink));
+        let body = self.tail_rule_on(self.with_reveal(tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink)));
         let (radius, stroke) = s.code_card.map_or((6.0, 0.5), |card| (card.radius, card.stroke));
         let frame = col().role("code").w_full().radius(radius).fill(fill).border(stroke, border);
         let frame = if s.code_card.is_some() { frame.clip_rounded(radius) } else { frame };
@@ -589,7 +626,7 @@ impl Renderer {
                 let ink = secondary.unwrap_or(if *l >= 4 { s.muted } else { s.text });
                 let heading = self.inline_line(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], ink, false)
                     .role("heading").level(u32::from(*l));
-                if secondary.is_some() { heading.balance_lines() } else { heading }
+                if secondary.is_some() || s.headings_balance { heading.balance_lines() } else { heading }
             }
             Block::Code(code) => {
                 let n = self.next_source.get();
@@ -632,8 +669,18 @@ impl Renderer {
                 // Locust patch: the marker stands in the item's own font, where `list_font` sets one.
                 let item_font = s.list_body.unwrap_or(s.body);
                 let marker_font = s.marker_font.unwrap_or(item_font);
-                let space = if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
+                let space = if let (true, Some(gap)) = (s.list_outside, s.marker_gap) { gap } else if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
+                // An ordered list has one marker column, large enough for the widest
+                // number in the actual marker face. An outside marker may stand to
+                // the left of that column, like CSS ::marker: do not move the item
+                // body (or the marker's right edge) to make a wider numeral fit.
+                let marker_width = start.map_or(indent, |first| (0..items.len()).fold(indent, |width, k| {
+                    let marker = format!("{}.", first + k as u64);
+                    width.max(rune::text::measure(&marker, &[], marker_font, None).0 + space)
+                }));
+                let indent = if s.list_outside { indent } else { marker_width };
                 self.flow.set(Flow { lists: flow.lists + 1, inset: flow.inset + indent, ..flow });
+                let marker_ink = s.marker_ink.unwrap_or(s.muted);
                 let mut c = col().role("list").w_full().gap(s.list_gap);
                 let n = items.len();
                 for (k, item) in items.iter().enumerate() {
@@ -650,9 +697,9 @@ impl Renderer {
                             let base = rune::text::ink("H", item_font).map_or(item_font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
                             let dot = el().key("bullet").w(d).h(d);
                             let dot = match (s.nested_bullet_stroke, flow.lists) {
-                                (Some(stroke), 1) => dot.radius(d / 2.0).border(stroke, s.muted),
-                                (Some(_), depth) if depth > 1 => dot.fill(s.muted),
-                                _ => dot.radius(d / 2.0).fill(s.muted),
+                                (Some(stroke), 1) => dot.radius(d / 2.0).border(stroke, marker_ink),
+                                (Some(_), depth) if depth > 1 => dot.fill(marker_ink),
+                                _ => dot.radius(d / 2.0).fill(marker_ink),
                             };
                             let m = row().w(indent).pt((base - lift - d).max(0.0)).child(dot);
                             if s.list_outside { m.justify_end().pr(space) } else { m.justify_center() }
@@ -662,8 +709,16 @@ impl Renderer {
                                 Some(n) => format!("{}.", n + k as u64),
                                 None => "•".into(),
                             };
-                            let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
-                            if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) }
+                            let marker = text(marker).font(marker_font).color(marker_ink).exact_lines().w(marker_width);
+                            if s.list_outside {
+                                let marker = marker.align(Align::End).pr(space);
+                                if marker_width > indent {
+                                    // Keep the old in-flow indent and line height. The full,
+                                    // right-aligned marker is an outside child of that seat.
+                                    el().w(indent).h(marker_font.line_px()).child(
+                                        self.with_reveal(marker.absolute(indent - marker_width, 0.0)).a11y_hidden())
+                                } else { marker }
+                            } else { marker.align(Align::Center) }
                         }
                     };
                     // The item's place in the list says what its marker shows.
@@ -727,4 +782,10 @@ pub(super) fn hash_of(v: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
+}
+
+/// Whether `text` holds a piece no ordinary break falls inside (a space, or after a slash or a hyphen) that could be wider
+/// than a narrow column: 30 characters are about 300 points at the largest reading size.
+fn has_long_word(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '/' | '-')).any(|piece| piece.chars().nth(29).is_some())
 }

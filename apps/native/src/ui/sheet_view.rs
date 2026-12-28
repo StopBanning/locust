@@ -6,8 +6,6 @@
 use super::*;
 use crate::office::{SheetCellKind, SheetTable, Workbook};
 use rune::TextStyle;
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
 
 /// Said once under a grid holding a formula with no stored result.
 pub(super) const FORMULA_SAID: &str = "A formula the file holds no result for is shown as written; Excel or Sheets works it out.";
@@ -27,19 +25,22 @@ const HEADER_FACE: TextStyle = type_::AWAY_LINE.lh(type_::AWAY_LINE.size * type_
 const FORMULA_FACE: TextStyle = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
 const CELL_FACE: TextStyle = type_::BODY.features("'tnum' 1");
 
-type WorkbookKey = (std::path::PathBuf, String);
+type WorkbookKey = (std::path::PathBuf, String, u64);
 
-/// What `read_document` read of each workbook it opened, by folder and path, for the viewer to draw as a grid.
-static READ: LazyLock<Mutex<HashMap<WorkbookKey, Workbook>>> = LazyLock::new(Default::default);
+/// One workbook and one tab selection belong to the exact open viewer. There is no inactive workbook memo.
+/// The reader has its existing 12 sheets, 500 rows, 40 columns and 300 UTF-16 units per cell bounds.
+pub(super) struct WorkbookViewer {
+    pub(super) book: Workbook,
+    pub(super) shown: usize,
+}
+impl WorkbookViewer {
+    pub(super) fn new(book: Workbook) -> Self { Self { book, shown: 0 } }
+}
 
-/// The sheet each open workbook shows, by folder and path: its tabs choose it.
-static SHOWN: LazyLock<Mutex<HashMap<WorkbookKey, usize>>> = LazyLock::new(Default::default);
-
-/// Keep the workbook read at `path` in `folder`, for [`grid`]; it opens on its first sheet.
-pub(super) fn keep(folder: &std::path::Path, path: &str, book: Workbook) {
-    let key = (folder.to_path_buf(), path.to_owned());
-    READ.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), book);
-    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+#[cfg(test)]
+fn install_sheet(s: &mut State, folder: &std::path::Path, path: &str, book: Workbook, words: &str, start: usize) {
+    crate::reply_actions::install_read_document(s, crate::reply_actions::FileTarget { path: path.into(), start, end: start }, folder,
+        Ok(crate::reply_actions::ReadDocument::Sheet(words.into(), book)));
 }
 
 /// What lay past the bounds and why a formula shows as written, in one line, or nothing when there is neither.
@@ -70,10 +71,9 @@ fn note(sheet: &SheetTable, more_sheets: usize, compact: bool) -> Option<String>
 /// The workbook at `path` in the viewer, as its grid (`SheetView`), when the viewer read one; `None` leaves its text.
 pub(super) fn grid(s: &State, path: &str, p: &Palette, viewport_height: Option<f32>) -> Option<El> {
     let folder = crate::reply_actions::viewer_folder(s)?;
-    let key = (folder, path.to_owned());
-    let book = READ.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned()?;
-    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied().unwrap_or(0);
-    Some(sheet_view(&book, shown, Some(key), p, viewport_height))
+    let key = (folder, path.to_owned(), s.file_view_generation);
+    let crate::reply_actions::ViewerDocument::Sheet(viewer) = s.file_document.as_ref()? else { return None };
+    Some(sheet_view(&viewer.book, viewer.shown, Some(key), p, viewport_height))
 }
 
 /// DocPreview.tsx:125–128 uses the same grid as FileViewer, in compact mode.
@@ -154,14 +154,15 @@ fn sheet_view(book: &Workbook, shown: usize, key: Option<WorkbookKey>, p: &Palet
     view
 }
 
-fn choose_sheet(s: &State, key: &WorkbookKey, index: usize) {
+fn choose_sheet(s: &mut State, key: &WorkbookKey, index: usize) {
     // A retained click from a viewer that was closed or replaced can't change this workbook.
     let current = s.file_view.as_ref().filter(|(_, body)| body.is_ok()).map(|(target, _)| target.path.as_str());
-    let folder = selected_conversation(s).and_then(|(teammate, _)| teammate.folder.as_deref());
-    if current != Some(key.1.as_str()) || folder.map(std::path::Path::new) != Some(key.0.as_path()) {
+    let folder = crate::reply_actions::viewer_folder(s);
+    if current != Some(key.1.as_str()) || folder.as_deref() != Some(key.0.as_path()) || s.file_view_generation != key.2 {
         return;
     }
-    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), index);
+    if let Some(crate::reply_actions::ViewerDocument::Sheet(viewer)) = s.file_document.as_mut()
+        && index < viewer.book.sheets.len() { viewer.shown = index; }
 }
 
 /// CSS blends the sRGB hover surface with the pane underneath (shell.css:21386–21389).

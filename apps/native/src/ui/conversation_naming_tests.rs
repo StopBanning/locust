@@ -44,9 +44,11 @@ fn rename_from_sidebar(store: &Store, title: &str) -> State {
         Env::new(true, 1.0),
     );
     rt.frame(0.05);
-    let (x, y) = rt.find("rename-save").expect("Save the conversation title");
+    let (x, y) = rt.find("rename-draft").expect("Sidebar.tsx:890–910 inline conversation editor");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.05);
+    rt.key(rune::Key::Enter.into());
     rt.frame(0.05);
     rt.state
 }
@@ -224,6 +226,11 @@ fn never_applies_ownership_from_a_roster_read_without_applying_titles_too() {
     let mut s = State::default();
     s.data = Some(store);
     s.org = load_org(s.data.as_ref().unwrap());
+    // The list's own read brings the owners; a row no longer opens the file itself.
+    let ((owners, _), read) = crate::recent_owner_answer(s.data.as_ref(), Default::default());
+    assert!(read, "the saved team file is readable");
+    s.mission_owners = owners;
+    s.mission_owners_known = true;
     s.recent.push(row());
     let rows = sidebar::recent_as_missions(&s);
     assert_eq!(sidebar::row_owner(&s, &rows[0]).as_deref(), Some("tm_ash"));

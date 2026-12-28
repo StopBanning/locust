@@ -25,6 +25,8 @@ locust-core = { path = "core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["native-file-dialog"] }
 # `mermaid` pulls rune-mermaid so ```mermaid fences draw natively (no WebView).
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96", features = ["markdown", "mermaid"] }
+# The paired browser exports the same vendored Mermaid scene; no extra renderer.
+rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "39301f6793266450a057f270da06b048a689be96" }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Match the runtime adapter’s secret redaction rules at the display boundary.
@@ -39,12 +41,27 @@ ratex-layout = "0.1.15"
 ratex-parser = "0.1.15"
 ratex-types = "0.1.15"
 # WebP pictures (pet thumbnails and sheets from openpets.dev): Rune decodes PNG and JPEG only. Pure Rust.
-image = { version = "0.25", default-features = false, features = ["webp"] }
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
 # Native microphone capture and audio playback (voice typing and previews).
 cpal = "0.18"
 rubato = "5.1"
-opus2 = { version = "0.4", default-features = false, features = ["backend-mousiki"] }
 webm-iterable = "0.7"
+# Talk's live connection (src/voice_rtc.rs): ICE, DTLS and SRTP with the socket left to us. Without its `rust-crypto`
+# feature, which brings aws-lc-sys (C and CMake) for one certificate; voice_rtc_crypto.rs hands it the crates below.
+str0m = { version = "0.26", default-features = false }
+dimpl = { version = "0.9", default-features = false, features = ["rust-crypto"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+aes = "0.9"
+aes-gcm = "0.11"
+ctr = "0.10"
+hmac = "0.13"
+sha1 = "0.11"
+mio = { version = "1", features = ["os-poll", "net"] }
+# Talk's codec both ways, and what plays a voice's kept hello. Not `opus2` with mousiki: it does not decode what libopus
+# makes (21 Dec 2026: correlation 0.2 to 0.4 with libopus's own decoding of speech; this one 1.00).
+opus-pure = { version = "0.2.6", default-features = false }
+# Talk's echo canceller, noise suppression and gain: WebRTC's own audio processing in Rust (src/voice_echo.rs).
+sonora = "0.3"
 
 [features]
 # The test tooling: named scenes (`--scene`, `--list-scenes`), Rune's headless renders and scripts (`--snap`, `--tree`,
@@ -90,6 +107,12 @@ block2 = "0.6"
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
 # System notifications for the app bundle (attention: a card waiting, a limit hit, a long turn ended).
 objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse", "block2"] }
+
+# No debug notes in the test build. With them the window's test program takes 23.5 GB and 7 min 30 s to compile on a
+# Mac, without them 12 GB and 1 min 44 s (26 Dec), and GitHub's 16 GB Linux machine ran out. A failing test still names
+# its file and line; for a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = false
 
 # Tests and day-to-day builds: the libraries (Rune, regex, zip...) built optimized once, our own two crates in debug so an
 # edit rebuilds in seconds. Measured 16 Nov: see notes/BUILD-SPEED-NOTES.md.

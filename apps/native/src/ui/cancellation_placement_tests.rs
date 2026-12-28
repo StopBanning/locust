@@ -218,7 +218,8 @@ fn stopped_receipt_uses_outside_discs_and_mono_list_lines_in_the_mounted_thread(
                 let span = fonts.measure(name, font, 1.0).0;
                 let x = line.rect[0];
                 let glyphs = rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH
-                    && g.rect[0] >= x && g.rect[0] < x + span + 2.0
+                    // A glyph is drawn on a whole pixel; its column begins on a fraction of one.
+                    && g.rect[0] > x - 1.0 && g.rect[0] < x + span + 2.0
                     && g.rect[1] >= line.rect[1] && g.rect[1] < line.rect[1] + line.rect[3])
                     .collect::<Vec<_>>();
                 assert_eq!(glyphs.len(), name.bytes().filter(|b| *b != b' ').count(), "the command's actual monospace glyphs");
@@ -387,7 +388,7 @@ fn the_stopped_picture_record_opens_with_a_cancelled_durable_receipt() {
     let card = keyed("durable-receipt").expect("the restored stop has a card, not Details");
     let title = keyed("receipt-title").expect("the words in the card's head");
     assert_eq!(title.text.as_deref(), Some("DURABLE RECEIPT"));
-    assert_eq!(keyed("receipt-tag").unwrap().text.as_deref(), Some("CANCELLED"));
+    assert_eq!(keyed("receipt-tag").unwrap().text.as_deref(), Some("Cancelled"), "shell.css:26156–26180: not capitals");
     assert_eq!(keyed("receipt-line").unwrap().text.as_deref(), Some("codex / gpt-6.1-sol · no checkpoints · record readable"));
     assert!(keyed("receipt-details").is_none());
     let stopped = keyed("stopped-rule").expect("CancellationCard before ReceiptCard");
@@ -412,7 +413,7 @@ fn stopped_fold_and_its_outcome_leave_the_css_room_before_the_turn_foot() {
         .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
     let padding = CSS.split_once("\n.lc-steps__line {").unwrap().1
         .split_once("padding: ").unwrap().1.split_once("px ").unwrap().0.parse::<f32>().unwrap();
-    let line = token("text-control") * token("leading-prose");
+    let line = crate::look::reading_size::line("standard"); // the step line is a paragraph's height
     let near = |actual: f32, expected: f32, label| {
         assert!((actual - expected).abs() < 0.1, "{label}: {actual} vs CSS {expected}")
     };

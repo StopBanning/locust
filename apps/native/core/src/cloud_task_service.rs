@@ -2,9 +2,13 @@
 //! persists cloud tasks started from Locust and drives start, refresh, diff,
 //! and apply through injected `codex` and `git` runners.
 
+use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use chrono::Utc;
 use regex::Regex;
@@ -12,11 +16,34 @@ use serde_json::{Value, json};
 
 use crate::cloud_tasks::{
     CloudEnvironment, CloudStartProblem, CloudState, CloudStatus, CloudTask, FolderOnGitHub, Ran,
-    StartAnswer,
-    environment_of, folder_on_github, leaving_no_log, refusal_for, start_answer, status_answer,
+    CLOUD_SIGN_IN, CLOUD_START_UNCERTAIN, CLOUD_THREAD_CHANGES, CloudCli, LEGACY_CLOUD_CHANGES,
+    CloudExecEvent, StartAnswer, cloud_cli_version, cloud_exec_event, is_cloud_thread,
+    environment_of, folder_on_github, refusal_for, start_answer, status_answer,
 };
 
 const KEEP: usize = 200;
+static TASK_FILE_WRITE: Mutex<()> = Mutex::new(());
+// Refresh/diff of the same task across desktop and paired browser must
+// not run two provider commands at once. Distinct tasks remain independent.
+static TASK_READS: OnceLock<Mutex<std::collections::HashSet<(PathBuf,String)>>> = OnceLock::new();
+struct TaskRead((PathBuf,String));
+impl Drop for TaskRead {
+    fn drop(&mut self) {
+        TASK_READS.get_or_init(Default::default).lock().unwrap_or_else(|e|e.into_inner()).remove(&self.0);
+    }
+}
+fn task_read(file:&Path,id:&str)->Result<TaskRead,String>{
+    let key=(file.to_path_buf(),id.to_owned());
+    let mut active=TASK_READS.get_or_init(Default::default).lock().unwrap_or_else(|e|e.into_inner());
+    if !active.insert(key.clone()){return Err("That cloud task is already being read.".into());}
+    Ok(TaskRead(key))
+}
+
+
+const CLOUD_STREAM_DISCONNECTED: &str =
+    "app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.";
+const CLOUD_MAY_STILL_BE_RUNNING: &str =
+    "The Cloud task may still be running. Reopen the conversation in Codex to reconnect.";
 
 fn valid_task_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -50,11 +77,15 @@ pub enum CloudApplyResult {
     Err { message: String },
 }
 
+type CloudExecRunner<'a> = dyn Fn(&[&str], &Path, &mut dyn FnMut(&str)) -> Result<Ran, String> + 'a;
+
 pub struct CloudTaskService<'a> {
     file: PathBuf,
     store: Option<crate::store::Store>,
     codex: Box<dyn Fn(&[&str], &Path) -> Result<Ran, String> + 'a>,
+    exec: Option<Box<CloudExecRunner<'a>>>,
     git: Box<dyn Fn(&[&str], &Path) -> Result<Ran, String> + 'a>,
+    cli: Box<dyn Fn(&Path) -> Option<CloudCli> + 'a>,
     ready: Box<dyn Fn() -> bool + 'a>,
     now: Box<dyn Fn() -> String + 'a>,
 }
@@ -67,21 +98,14 @@ pub fn store_path_of(store: &crate::store::Store) -> PathBuf {
 /// This computer's Codex cloud task service (Electron's `createCloudTaskService` in `index.ts`):
 /// keeps tasks in `store_path_of(store)`, runs `codex` wrapped in `leaving_no_log`, and runs `git`.
 pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static> {
-    let codex = leaving_no_log(|args: &[&str], cwd: &Path| {
-        let Ok(path) = crate::runtime::discovery::find() else {
-            return Ok(Ran::new(127, "", "Codex CLI is not installed or not signed in."));
-        };
-        let out = std::process::Command::new(path)
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .map_err(|e| e.to_string())?;
-        Ok(Ran::new(
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
-        ))
-    });
+    let path = crate::runtime::discovery::find().ok();
+    let command = path.clone();
+    let cloud_command = path.clone();
+    let ready = path.is_some();
+    let codex = move |args: &[&str], cwd: &Path| {
+        let executable = command.as_deref().ok_or("Codex CLI is not installed.")?;
+        run_codex(executable, args, cwd)
+    };
     let git = |args: &[&str], cwd: &Path| {
         let out = std::process::Command::new("git")
             .args(args)
@@ -95,9 +119,115 @@ pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static
         ))
     };
     let mut service = CloudTaskService::from_runners(store_path_of(store), codex, git)
-        .with_ready(|| crate::runtime::discovery::find().is_ok());
+        .with_cloud_exec(move |args, cwd, line| {
+            let executable = cloud_command.as_deref().ok_or("Codex CLI is not installed.")?;
+            run_cloud_exec(executable, args, cwd, line)
+        })
+        .with_ready(move || ready)
+        .with_cli_check(move |cwd| installed_cli(path.as_deref()?, cwd));
     service.store = Some(store.clone());
     service
+}
+
+fn run_codex(path: &Path, args: &[&str], cwd: &Path) -> Result<Ran, String> {
+    crate::cloud_tasks::run_leaving_no_log(args, cwd, |args, cwd| {
+        let mut command = std::process::Command::new(path);
+        command.args(args).current_dir(cwd);
+        let out = command.output().map_err(|err| err.to_string())?;
+        Ok(Ran::new(
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        ))
+    })
+}
+
+fn run_cloud_exec(
+    path: &Path,
+    args: &[&str],
+    cwd: &Path,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Ran, String> {
+    let mut child = Command::new(path)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let (status, stderr) = std::thread::scope(|scope| {
+        let diagnostics = scope.spawn(move || {
+            const TAIL_BYTES: usize = 64 * 1024;
+            let mut tail = Vec::new();
+            let mut chunk = [0; 8192];
+            loop {
+                let count = match stderr.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => count,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                tail.extend_from_slice(&chunk[..count]);
+                let excess = tail.len().saturating_sub(TAIL_BYTES);
+                tail.drain(..excess);
+            }
+            tail
+        });
+        let mut line = Vec::new();
+        loop {
+            match stdout.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    on_line(&String::from_utf8_lossy(&line));
+                    line.clear();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        drop(stdout);
+        let status = child.wait();
+        (status, diagnostics.join().expect("stderr reader"))
+    });
+    let status = status.map_err(|err| err.to_string())?;
+    Ok(Ran::new(status.code().unwrap_or(-1), "", String::from_utf8_lossy(&stderr)))
+}
+
+fn installed_cli(path: &Path, cwd: &Path) -> Option<CloudCli> {
+    #[derive(PartialEq, Eq)]
+    struct Executable {
+        modified: SystemTime,
+        len: u64,
+        #[cfg(unix)]
+        inode: u64,
+    }
+
+    static CHECKED: OnceLock<Mutex<HashMap<PathBuf, (Executable, Option<CloudCli>)>>> =
+        OnceLock::new();
+    let metadata = path.metadata().ok()?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let version = Executable {
+        modified: metadata.modified().ok()?,
+        len: metadata.len(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
+    };
+    let mut checked = CHECKED.get_or_init(Mutex::default).lock().unwrap_or_else(|err| err.into_inner());
+    if let Some((previous, cli)) = checked.get(path)
+        && *previous == version
+    {
+        return *cli;
+    }
+    let result = run_codex(path, &["--version"], cwd).ok()?;
+    let cli = cloud_cli_version(&result);
+    if result.code == 0 {
+        checked.insert(path.to_path_buf(), (version, cli));
+    }
+    cli
 }
 
 impl<'a> CloudTaskService<'a> {
@@ -122,10 +252,29 @@ impl<'a> CloudTaskService<'a> {
             file: file.into(),
             store: None,
             codex: Box::new(codex),
+            exec: None,
             git: Box::new(git),
+            cli: Box::new(|_| Some(CloudCli::Legacy)),
             ready: Box::new(|| true),
             now: Box::new(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
         }
+    }
+
+    fn with_cloud_exec(
+        mut self,
+        run: impl Fn(&[&str], &Path, &mut dyn FnMut(&str)) -> Result<Ran, String> + 'a,
+    ) -> Self {
+        self.exec = Some(Box::new(run));
+        self
+    }
+
+    fn with_cli_check(mut self, check: impl Fn(&Path) -> Option<CloudCli> + 'a) -> Self {
+        self.cli = Box::new(check);
+        self
+    }
+
+    pub fn supports_legacy_cloud(&self, cwd: &Path) -> bool {
+        (self.cli)(cwd) == Some(CloudCli::Legacy)
     }
 
     pub fn with_ready(mut self, ready: impl Fn() -> bool + 'a) -> Self {
@@ -143,7 +292,11 @@ impl<'a> CloudTaskService<'a> {
     }
 
     pub fn environment(&self, repo: &str, folder: &Path) -> CloudEnvironment {
-        environment_of(&*self.codex, repo, folder)
+        if self.supports_legacy_cloud(folder) {
+            environment_of(&*self.codex, repo, folder)
+        } else {
+            CloudEnvironment::Unknown
+        }
     }
 
     fn read(&self) -> Vec<CloudTask> {
@@ -163,10 +316,13 @@ impl<'a> CloudTaskService<'a> {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let body = serde_json::to_string(&kept).map_err(|e| e.to_string())?;
-        fs::write(&self.file, body).map_err(|e| e.to_string())
+        let staged = self.file.with_extension("json.tmp");
+        fs::write(&staged, body).map_err(|err| err.to_string())?;
+        fs::rename(&staged, &self.file).map_err(|err| err.to_string())
     }
 
     fn replace(&self, task: &CloudTask) -> Result<(), String> {
+        let _guard = TASK_FILE_WRITE.lock().unwrap_or_else(|err| err.into_inner());
         let mut tasks = self.read();
         for entry in &mut tasks {
             if entry.task_id == task.task_id {
@@ -176,8 +332,68 @@ impl<'a> CloudTaskService<'a> {
         self.write(&tasks)
     }
 
+    fn save(&self, task: &CloudTask) -> Result<(), String> {
+        let _guard = TASK_FILE_WRITE.lock().unwrap_or_else(|err| err.into_inner());
+        let mut tasks = self.read();
+        if let Some(entry) = tasks.iter_mut().find(|entry| entry.task_id == task.task_id) {
+            *entry = task.clone();
+        } else {
+            tasks.push(task.clone());
+        }
+        self.write(&tasks)
+    }
+
     fn find(&self, task_id: &str) -> Option<CloudTask> {
         self.read().into_iter().find(|t| t.task_id == task_id)
+    }
+
+    fn desk_rows(&self) -> Result<Vec<CloudTask>,String> {
+        let Some(v)=crate::desk_reads::read_json(&self.file)? else{return Ok(vec![]);};
+        let rows=v.as_array().ok_or("The saved cloud tasks could not be read.")?;
+        if rows.len()>KEEP{return Err("The saved cloud tasks could not be read.".into());}
+        let mut ids=std::collections::HashSet::new();
+        rows.iter().map(|row|{
+            if ["taskId","url","runtime","repo","prompt","folder","createdAt"].iter().any(|key|!row[*key].is_string())
+                || !row["status"]["state"].as_str().and_then(CloudState::from_str_opt).is_some() {
+                return Err("The saved cloud tasks could not be read.".into());
+            }
+            let task=task_from_json(row).filter(|t|t.runtime=="codex"&&!t.folder.is_empty()&&!t.created_at.is_empty())
+                .ok_or("The saved cloud tasks could not be read.")?;
+            if !ids.insert(task.task_id.clone()){return Err("The saved cloud tasks could not be read.".into());}
+            Ok(task)
+        }).collect()
+    }
+
+    /// Read the exact workspace, never case-fold paths from other projects.
+    pub(crate) fn desk_list(&self,folder:&Path)->Result<Vec<CloudTask>,String>{
+        Ok(self.desk_rows()?.into_iter().filter(|t|Path::new(&t.folder)==folder).collect())
+    }
+    fn desk_task(&self,folder:&Path,id:&str)->Result<Option<CloudTask>,String>{
+        Ok(self.desk_list(folder)?.into_iter().find(|t|t.task_id==id))
+    }
+
+    // Explicit read requests only. Scope and record are checked before
+    // touching the existing maker runner; no start or land belongs here.
+    pub(crate) fn desk_refresh(&self,folder:&Path,id:&str)->Result<Option<CloudTask>,String>{
+        let _read=task_read(&self.file,id)?;
+        let Some(task)=self.desk_task(folder,id)? else{return Ok(None);};
+        let next=self.refresh_task(&task);
+        if next!=task {
+            let _guard=TASK_FILE_WRITE.lock().unwrap_or_else(|e|e.into_inner());
+            let mut rows=self.desk_rows()?;
+            let Some(row)=rows.iter_mut().find(|t|**t==task) else{return Err("That cloud task changed while it was being read.".into());};
+            *row=next.clone();
+            self.write(&rows)?;
+        }
+        if self.desk_task(folder,id)?.as_ref()!=Some(&next){return Err("That cloud task changed while it was being read.".into());}
+        Ok(Some(next))
+    }
+    pub(crate) fn desk_diff(&self,folder:&Path,id:&str)->Result<Option<String>,String>{
+        let _read=task_read(&self.file,id)?;
+        let Some(task)=self.desk_task(folder,id)? else{return Ok(None);};
+        let result=self.diff_task(&task);
+        if self.desk_task(folder,id)?.as_ref()!=Some(&task){return Err("That cloud task changed while it was being read.".into());}
+        Ok(result)
     }
 
     pub fn list(&self, folder: Option<&str>) -> Vec<CloudTask> {
@@ -194,11 +410,33 @@ impl<'a> CloudTaskService<'a> {
         }
     }
 
+    pub(crate) fn desk_repo(&self,folder:&Path)->Result<Option<String>,String>{
+        let ran=(self.git)(&["remote","get-url","origin"],folder).map_err(|_|"The project repository could not be read.")?;
+        Ok((ran.code==0).then(||crate::cloud_tasks::github_repo_of(&ran.stdout)).flatten())
+    }
+    pub(crate) fn desk_where(&self,folder:&Path)->Result<FolderOnGitHub,String>{
+        let failed=std::cell::Cell::new(false);
+        let where_=folder_on_github(folder,&|args,cwd|{
+            let ran=(self.git)(args,cwd);
+            if ran.is_err(){failed.set(true);}
+            ran
+        });
+        if failed.get(){return Err("The project repository could not be read.".into());}
+        Ok(where_)
+    }
     pub fn where_folder(&self, folder: &Path) -> FolderOnGitHub {
         folder_on_github(folder, &*self.git)
     }
 
     pub fn start(&self, input: CloudStartInput) -> CloudStartResult {
+        self.start_with_receipt(input, |_, _| {})
+    }
+
+    pub fn start_with_receipt(
+        &self,
+        input: CloudStartInput,
+        on_receipt: impl FnMut(&CloudTask, &[String]),
+    ) -> CloudStartResult {
         let policy = crate::org_policy::current();
         // Like Electron's CLOUD_START_CHANNEL, check the model this launch actually uses. The cloud
         // chooses its own model; a picked local model cannot satisfy a restricted model policy.
@@ -256,31 +494,15 @@ impl<'a> CloudTaskService<'a> {
             );
         }
 
-        let mut args: Vec<&str> = vec!["cloud", "exec", "--env", &repo];
-        if let Some(branch) = where_gh.branch.as_deref() {
-            args.push("--branch");
-            args.push(branch);
-        }
-        args.push(&prompt);
-
-        let ran = (self.codex)(&args, folder_path).unwrap_or_else(|err| Ran::new(1, "", err));
-        let (task_id, url) = match start_answer(&ran, &repo) {
-            StartAnswer::Ok { task_id, url } => (task_id, url),
-            StartAnswer::Err(problem) => {
-                let no_environment = match &problem {
-                    CloudStartProblem::NoEnvironment { repo } => Some(repo.clone()),
-                    CloudStartProblem::Other { .. } => None,
-                };
-                return CloudStartResult::Err {
-                    message: refusal_for(&problem),
-                    no_environment,
-                };
-            }
+        let Some(cli) = (self.cli)(folder_path) else {
+            return CloudStartResult::Err {
+                message: "Locust could not check the installed Codex CLI version.".into(),
+                no_environment: None,
+            };
         };
-
-        let task = CloudTask {
-            task_id,
-            url,
+        let mut task = CloudTask {
+            task_id: String::new(),
+            url: String::new(),
             runtime: "codex".into(),
             repo,
             branch: where_gh.branch,
@@ -297,32 +519,156 @@ impl<'a> CloudTaskService<'a> {
             },
             applied_at: None,
         };
-        let mut tasks = self.read();
-        tasks.push(task.clone());
-        let _ = self.write(&tasks);
+        match cli {
+            CloudCli::Exec => return self.start_exec(task, notes, on_receipt),
+            CloudCli::Legacy => {
+                let mut args = vec!["cloud", "exec", "--env", &task.repo];
+                if let Some(branch) = task.branch.as_deref() {
+                    args.extend(["--branch", branch]);
+                }
+                if task.prompt.starts_with('-') {
+                    args.push("--");
+                }
+                args.push(&task.prompt);
+                let ran = match (self.codex)(&args, Path::new(&task.folder)) {
+                    Ok(ran) => ran,
+                    Err(_) => return uncertain_start(),
+                };
+                match start_answer(&ran, &task.repo) {
+                    StartAnswer::Ok { task_id, url } => {
+                        task.task_id = task_id;
+                        task.url = url;
+                    }
+                    StartAnswer::Err(CloudStartProblem::Other { .. })
+                        if ran.code <= 0 || ran.code >= 124
+                            || (ran.stdout.trim().is_empty() && ran.stderr.trim().is_empty()) =>
+                    {
+                        return uncertain_start();
+                    }
+                    StartAnswer::Err(problem) => {
+                        let no_environment = match &problem {
+                            CloudStartProblem::NoEnvironment { repo } => Some(repo.clone()),
+                            CloudStartProblem::Other { .. } => None,
+                        };
+                        return CloudStartResult::Err {
+                            message: refusal_for(&problem),
+                            no_environment,
+                        };
+                    }
+                }
+            }
+        }
+
+        if self.save(&task).is_err() {
+            notes.push("Locust could not save this Cloud task to its history.".into());
+        }
+        CloudStartResult::Ok { task, notes }
+    }
+
+    fn start_exec(
+        &self,
+        mut task: CloudTask,
+        mut notes: Vec<String>,
+        mut on_receipt: impl FnMut(&CloudTask, &[String]),
+    ) -> CloudStartResult {
+        task.branch = None;
+        notes.push("Codex Cloud chooses the starting branch.".into());
+        // Codex treats a bare dash as stdin even after the option terminator.
+        let prompt = if task.prompt == "-" { "-\n".into() } else { task.prompt.clone() };
+        let folder = PathBuf::from(&task.folder);
+        let args = ["exec", "--cloud", "--json", "--", &prompt];
+        let mut state = CloudState::Unknown;
+        let mut on_line = |line: &str| match cloud_exec_event(line) {
+            Some(CloudExecEvent::ThreadStarted(id)) if task.task_id.is_empty() => {
+                task.task_id = id;
+                if self.save(&task).is_err() {
+                    notes.push("Locust could not save this Cloud task to its history.".into());
+                }
+                on_receipt(&task, &notes);
+            }
+            Some(CloudExecEvent::Finished(finished)) if !task.task_id.is_empty() => state = finished,
+            _ => {}
+        };
+        let ran = if let Some(run) = &self.exec {
+            run(&args, &folder, &mut on_line)
+        } else {
+            (self.codex)(&args, &folder).map(|ran| {
+                ran.stdout.lines().for_each(&mut on_line);
+                ran
+            })
+        };
+        let (code, stderr) = ran.map_or((-1, String::new()), |ran| (ran.code, ran.stderr));
+        let diagnostic = |message| stderr.lines().any(|line| {
+            let line = line.trim();
+            line.strip_prefix("Error: ").unwrap_or(line) == message
+        });
+        let disconnected = diagnostic(CLOUD_STREAM_DISCONNECTED);
+        if task.task_id.is_empty() {
+            if disconnected {
+                return CloudStartResult::Err {
+                    message: "The Cloud task may have started and may still be running. Check your Cloud threads in Codex before sending again.".into(),
+                    no_environment: None,
+                };
+            }
+            if code != 0 && diagnostic(CLOUD_SIGN_IN) {
+                return CloudStartResult::Err { message: CLOUD_SIGN_IN.into(), no_environment: None };
+            }
+            return uncertain_start();
+        }
+
+        task.status.state = state;
+        if state == CloudState::Unknown {
+            let approval = format!(
+                "Cloud thread {} is waiting for approval or user input. Open it in an interactive client to continue.",
+                task.task_id
+            );
+            if stderr.contains(&approval) && !disconnected {
+                notes.push(approval);
+            } else {
+                notes.push(CLOUD_MAY_STILL_BE_RUNNING.into());
+            }
+        }
+        if self.save(&task).is_err() {
+            notes.push("Locust could not save the final Cloud task status.".into());
+        }
         CloudStartResult::Ok { task, notes }
     }
 
     pub fn refresh(&self, task_id: &str) -> Option<CloudTask> {
+        let _read=task_read(&self.file,task_id).ok()?;
         let task = self.find(task_id)?;
-        if task.applied_at.is_some() {
-            return Some(task);
-        }
-        let Ok(ran) = (self.codex)(&["cloud", "status", task_id], Path::new(&task.folder)) else {
-            return Some(task);
-        };
-        let status = status_answer(&format!("{}\n{}", ran.stdout, ran.stderr));
-        if status.state == CloudState::Unknown {
-            return Some(task);
-        }
-        let next = CloudTask { status, ..task };
-        let _ = self.replace(&next);
+        let next=self.refresh_task(&task);
+        if next!=task {let _=self.replace(&next);}
         Some(next)
     }
 
+    fn refresh_task(&self, task:&CloudTask) -> CloudTask {
+        if task.applied_at.is_some() || task.is_cloud_thread()
+            || !self.supports_legacy_cloud(Path::new(&task.folder))
+        {
+            return task.clone();
+        }
+        let Ok(ran) = (self.codex)(&["cloud", "status", &task.task_id], Path::new(&task.folder)) else {
+            return task.clone();
+        };
+        let status = status_answer(&format!("{}\n{}", ran.stdout, ran.stderr));
+        if status.state == CloudState::Unknown {
+            return task.clone();
+        }
+        CloudTask { status, ..task.clone() }
+    }
+
     pub fn diff(&self, task_id: &str) -> Option<String> {
+        let _read=task_read(&self.file,task_id).ok()?;
         let task = self.find(task_id)?;
-        let ran = (self.codex)(&["cloud", "diff", task_id], Path::new(&task.folder)).ok()?;
+        self.diff_task(&task)
+    }
+
+    fn diff_task(&self,task:&CloudTask)->Option<String>{
+        if task.is_cloud_thread() || !self.supports_legacy_cloud(Path::new(&task.folder)) {
+            return None;
+        }
+        let ran = (self.codex)(&["cloud", "diff", &task.task_id], Path::new(&task.folder)).ok()?;
         let has_diff = ran.stdout.lines().any(|l| l.starts_with("diff --git "));
         if ran.code == 0 && has_diff {
             Some(ran.stdout)
@@ -341,6 +687,14 @@ impl<'a> CloudTaskService<'a> {
             return CloudApplyResult::Err {
                 message: "Its change is already in this folder.".into(),
             };
+        }
+        if task.is_cloud_thread() || !self.supports_legacy_cloud(Path::new(&task.folder)) {
+            let message = if task.is_cloud_thread() {
+                CLOUD_THREAD_CHANGES
+            } else {
+                LEGACY_CLOUD_CHANGES
+            };
+            return CloudApplyResult::Err { message: message.into() };
         }
         let ran = (self.codex)(&["cloud", "apply", task_id], Path::new(&task.folder))
             .unwrap_or_else(|err| Ran::new(1, "", err));
@@ -370,7 +724,14 @@ impl<'a> CloudTaskService<'a> {
     }
 }
 
-fn task_to_json(task: &CloudTask) -> Value {
+fn uncertain_start() -> CloudStartResult {
+    CloudStartResult::Err {
+        message: CLOUD_START_UNCERTAIN.into(),
+        no_environment: None,
+    }
+}
+
+pub(crate) fn task_to_json(task: &CloudTask) -> Value {
     let mut status = serde_json::Map::new();
     status.insert("state".into(), json!(task.status.state.as_str()));
     if let Some(title) = &task.status.title {
@@ -410,7 +771,7 @@ fn task_to_json(task: &CloudTask) -> Value {
 fn task_from_json(value: &Value) -> Option<CloudTask> {
     let obj = value.as_object()?;
     let task_id = obj.get("taskId")?.as_str()?;
-    if !valid_task_id_re().is_match(task_id) {
+    if !valid_task_id_re().is_match(task_id) && !is_cloud_thread(task_id) {
         return None;
     }
     let status_obj = obj.get("status").and_then(Value::as_object);

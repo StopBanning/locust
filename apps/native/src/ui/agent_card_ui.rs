@@ -17,9 +17,21 @@ pub(super) fn request(s: &mut State) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let Some(readings) = s.usage_readings_job.take() else { return false };
-    s.usage_readings = readings;
-    true
+    let landed = if let Some(readings) = s.usage_readings_job.take() {
+        s.usage_readings = readings;
+        true
+    } else { false };
+    let revision = locust_core::antigravity_usage::late_usage_revision();
+    let fresh = s.late_usage_revision != revision;
+    s.late_usage_revision = revision;
+    if (fresh || (landed && revision != 0))
+        && let Some(reading) = locust_core::antigravity_usage::cached_usage_text()
+        && s.usage_readings.get("antigravity") != Some(&reading)
+    {
+        s.usage_readings.insert("antigravity".into(), reading);
+        return true;
+    }
+    landed
 }
 
 /// The card over the model chip, or None: no reading for this account, or the picker is open (it opens in the same
@@ -141,7 +153,8 @@ fn card_meters(
                     .fill(l.c("border-card")).a11y_hidden()
                     .child(el().key(format!("{meter_key}-fill")).w_frac(fraction).h(4.0).radius(crate::look::shape::USAGE_METER_FILL).fill(colour));
                 meter = meter
-                    .child(row().gap(8.0).items_baseline().child(name.grow(1.0).shrink().truncate()).child(figure))
+                    // shell.css:6882–6887: 1fr auto, no column gap.
+                    .child(row().items_baseline().child(name.grow(1.0).shrink().truncate()).child(figure))
                     .child(bar.w_full())
                     .children(window.resets_line().map(|said| text(said).font(card_caption).color(l.c("text-muted"))));
             }
@@ -152,9 +165,9 @@ fn card_meters(
     meters.children(card.read.clone().map(|read| {
         let font = card_caption.lh(caption.size * 1.4);
         // CSS ch is the advance of the zero in the current face, not a pixel constant.
-        let zero = rune::text::measure("0", &[], font, None).0;
+        let measure = crate::look::controls::ch_width(font,30.0);
         text(read).key("usage-meters-read").color(l.c("text-muted")).wrap()
-            .font(font).max_w(30.0 * zero).mt(4.0)
+            .font(font).max_w(measure).mt(4.0)
     }))
 }
 

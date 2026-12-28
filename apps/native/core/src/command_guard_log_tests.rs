@@ -19,6 +19,24 @@ fn names_the_guard_on_windows_the_way_codex_runs_a_hook_there_in_powershell_on_l
     assert_eq!(hook_command_logged(mac, None, false), hook_command(mac), "no log named: the same line");
 }
 
+/// Both lines name Locust's own process, as Electron's two tests hold (a-codex-…:41, a-copilot-…:43).
+#[test]
+fn codex_and_copilot_are_told_which_process_is_locust() {
+    let exe = std::path::Path::new("C:\\L\\Locust.exe");
+    assert_eq!(hook_command_for(exe, Some(4242), None, true), "$env:LOCUST_GUARD_PARENT='4242'; & 'C:/L/Locust.exe' '--command-guard'");
+    assert_eq!(
+        hook_command_for(std::path::Path::new("/L/Locust"), Some(4242), Some("/tmp/a.jsonl"), false),
+        "LOCUST_GUARD_PARENT=4242 LOCUST_GUARD_LOG=\"/tmp/a.jsonl\" \"/L/Locust\" --command-guard"
+    );
+    // What a Codex turn is really given.
+    let home = std::env::temp_dir().join(format!("locust-guard-parent-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(&home).unwrap();
+    let given = codex_config_for_home(&home, Some(&home)).unwrap();
+    let line = given["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_owned();
+    assert!(line.contains("LOCUST_GUARD_PARENT=") && line.contains(&std::process::id().to_string()), "{line}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // case: is written only when LOCUST_GUARD_LOG names a file, one per question, with what was decided
 #[test]
 fn is_written_only_when_locust_guard_log_names_a_file_one_per_question_with_what_was_decided() {
@@ -70,4 +88,22 @@ fn names_it_elsewhere_as_claude_codes_is_named_and_never_fails() {
     let exe = std::path::Path::new("/Applications/Locust.app/Contents/MacOS/Locust");
     let claude: serde_json::Value = serde_json::from_str(&claude_settings(exe)).unwrap();
     assert_eq!(copilot_line(false), format!("{} || true", claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap()));
+}
+
+/// A name is a word of its own without taking its neighbours (locust-command-guard.mjs NAME): what stands right beside
+/// it still counts, both for ending it and for being another command.
+#[test]
+fn what_stands_right_beside_a_name_is_still_read() {
+    let stopped = |command: &str| stopped_because(command, &GuardContext { fix_copy: false, started_pids: Vec::new() }).is_some();
+    for command in ["tskill chrome", "tskill.exe chrome", "Get-Process chrome|kill", "gps msedge|spps", "taskkill chrome.exe /IM", "osascript -e 'quit app Safari'"] {
+        assert!(stopped(command), "{command}");
+    }
+    for command in ["killall helper;firefox --version", "pkill -f my-server&firefox index.html", "Get-Process firefox;ls | kill -l", "pkill chrome-helper-of-mine", "tskill mychrome"] {
+        assert!(!stopped(command), "{command}");
+    }
+    // A long command is still answered at once.
+    let started = std::time::Instant::now();
+    let long = format!("echo {} && killall helper firefoxes", "chrome grep ps kill ".repeat(2_000));
+    let _ = stopped(&long);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
