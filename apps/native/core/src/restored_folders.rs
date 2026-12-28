@@ -191,23 +191,28 @@ pub fn apply_move(store: &crate::store::Store, ledgers: &[PathBuf], one: &Folder
         }
     }
     let message = format!("Folder moved from {} to {}.", one.old_path, one.path);
+    // One conversation that cannot be written to does not keep the rest from being told: the folder has moved, so this
+    // is not run again.
+    let mut failed = None;
     for dir in ledgers {
         let Ok(files) = std::fs::read_dir(dir) else { continue };
         for file in files.filter_map(Result::ok).map(|e| e.path()) {
             if file.extension().is_none_or(|ext| ext != "jsonl") || !in_workspace(&file, &one.id) {
                 continue;
             }
-            crate::ledger_write::append_events(&file, |run, mission, adapter, sequence, at| {
+            let told = crate::ledger_write::append_events(&file, |run, mission, adapter, sequence, at| {
                 vec![serde_json::json!({
                     "id": format!("{run}:folder:{sequence}"), "runId": run, "missionId": mission, "sequence": sequence,
                     "type": "adapter.diagnostic", "occurredAt": at, "sourceAdapter": adapter,
                     "payload": {"level": "info", "code": "host.folder_moved", "message": message, "terminal": false, "evidence": {"redacted": true}}
                 })]
-            })
-            .map_err(|e| e.to_string())?;
+            });
+            if let Err(why) = told {
+                failed.get_or_insert(why.to_string());
+            }
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// Whether a conversation's first record names this folder.
