@@ -355,3 +355,32 @@ fn job249_room_does_not_open_another_rename_while_the_previous_write_is_held(){
     assert!(!rt.state.rooms.change_job.is_pending());
     assert_eq!(room_read(&store).name,RENAMED);
 }
+
+#[test]
+fn job253_switching_rooms_resets_the_audience_the_submit_button_promises() {
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    let first=create(&mut rt,&store);
+    let second=room_store::create(&store,"Other room",&["tm_observer".into()]).unwrap();
+    rt.update(|s,_| crate::room_screen::refresh(s));
+    pump(&mut rt,"second room in the shared list",|s|s.rooms.rooms.iter().any(|r|r.room_id==second.room_id));
+    settle(&mut rt);
+    click(&mut rt,"room-composer");
+    rt.paste("@Cod");settle(&mut rt);
+    type_key(&mut rt,Key::Enter);
+    assert_eq!(node(&rt,"room-ask-to").label.as_deref(),Some("Asking Codec only"));
+    click(&mut rt,"room-menu-btn");
+    click(&mut rt,"room-menu-all");
+    pump(&mut rt,"All rooms shows both rooms",|s|matches!(s.rooms.active,crate::room_screen::RoomView::List)
+        &&s.rooms.rooms.iter().any(|r|r.room_id==second.room_id)&&!s.rooms.load_job.is_pending());
+    settle(&mut rt);
+    click(&mut rt,&format!("room-list-card-{}",second.room_id));
+    pump(&mut rt,"Other room selected",|s|matches!(&s.rooms.active,crate::room_screen::RoomView::Room(id) if id==&second.room_id)
+        &&!s.rooms.load_job.is_pending());
+    settle(&mut rt);
+    assert_ne!(first,second.room_id);
+    assert!(has_in(&rt,"room-header","Other room"));
+    assert_eq!(node(&rt,"room-send").label.as_deref(),Some("Post to Other room"),
+        "the submit control must not promise a private message to someone outside the new room");
+    assert!(rt.find("room-ask-to").is_none());
+}

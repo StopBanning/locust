@@ -583,6 +583,11 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     // Before the page is shown: showing it leaves the room that was open.
     box_for(s, &room_id);
     crate::pages::show(s, crate::pages::Page::Rooms);
+    if !matches!(&s.rooms.active, RoomView::Room(id) if id == &room_id) {
+        s.rooms.ask_to.clear();
+        s.rooms.at_dismissed = None;
+        s.rooms.mention_index = 0;
+    }
     s.rooms.active = RoomView::Room(room_id);
     s.rooms.menu_open = false;
     s.rooms.confirming_remove = false;
