@@ -1001,7 +1001,7 @@ impl<'a> ClaudeCloud<'a> {
         if base.code != 0 {
             return None;
         }
-        let diff = (self.git)(&["diff", "--binary", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base.stdout.trim(), "HEAD"], place, None);
+        let diff = (self.git)(&["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base.stdout.trim(), "HEAD"], place, None);
         (diff.code == 0 && !diff.stdout.trim().is_empty()).then_some(diff.stdout)
     }
 
@@ -1601,13 +1601,15 @@ fn run_exec_within(file: &str, args: &[String], options: &ExecOptions, limit: st
 }
 
 /// git, its output apart, with what it reads on stdin.
-fn git_run(args: &[&str], cwd: &str, input: Option<&str>) -> GitRan {
+pub(crate) fn git_run(args: &[&str], cwd: &str, input: Option<&str>) -> GitRan {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let cwd=match crate::child_paths::ordinary(Path::new(cwd)){
         Ok(path)=>path,Err(error)=>return GitRan{code:-1,stdout:String::new(),stderr:error.to_string()},
     };
     let child = Command::new("git")
+        // Never the program a folder's own settings name for git to run at each look.
+        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())

@@ -95,6 +95,21 @@ pub fn store_path_of(store: &crate::store::Store) -> PathBuf {
     store.root().join("cloud-tasks.json")
 }
 
+pub(crate) fn git_here(args: &[&str], cwd: &Path) -> Result<Ran, String> {
+    let out = std::process::Command::new("git")
+        // Never the program a folder's own settings name for git to run at each look.
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(Ran::new(
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    ))
+}
+
 /// This computer's Codex cloud task service (Electron's `createCloudTaskService` in `index.ts`):
 /// keeps tasks in `store_path_of(store)`, runs `codex` wrapped in `leaving_no_log`, and runs `git`.
 pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static> {
@@ -106,19 +121,7 @@ pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static
         let executable = command.as_deref().ok_or("Codex CLI is not installed.")?;
         run_codex(executable, args, cwd)
     };
-    let git = |args: &[&str], cwd: &Path| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
-            .output()
-            .map_err(|e| e.to_string())?;
-        Ok(Ran::new(
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
-        ))
-    };
-    let mut service = CloudTaskService::from_runners(store_path_of(store), codex, git)
+    let mut service = CloudTaskService::from_runners(store_path_of(store), codex, git_here)
         .with_cloud_exec(move |args, cwd, line| {
             let executable = cloud_command.as_deref().ok_or("Codex CLI is not installed.")?;
             run_cloud_exec(executable, args, cwd, line)
