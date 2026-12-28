@@ -829,7 +829,11 @@ fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
                 .on_press(move |s: &mut State| {
                     if s.status_change.as_ref() != Some(&held) { return; }
                     s.status_change = None;
-                    s.draft.replace_text(&ask);
+                    // Below what is being written, never over it.
+                    let gap = if s.draft.text.trim().is_empty() { "" } else { "\n\n" };
+                    let end = s.draft.text.len();
+                    s.draft.set_caret(end);
+                    s.draft.insert(&format!("{gap}{ask}"));
                     s.draft.focused = true;
                 }),
         );
