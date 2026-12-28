@@ -451,3 +451,14 @@ fn a_limit_is_read_from_only_its_own_lines_in_a_long_ledger() {
     let store = Store::new(t.0.clone(), t.0.join("electron")).unwrap();
     assert_eq!(recorded_limits_at(&store, now), only("antigravity", OUT));
 }
+
+// Codex names its reset as a clock time, which says nothing about the day: its limit once never lifted by itself.
+#[test]
+fn a_codex_limit_lifts_when_the_moment_it_named_has_passed() {
+    let event = |at: &str| json!({"event": {"type": "route.limit_detected", "occurredAt": "2026-11-16T04:29:59Z", "sourceAdapter": "codex",
+        "payload": {"kind": "quota-exhausted", "message": "weekly limit reached, resets 3:05 PM", "resetsAt": at}}});
+    let missions = vec![vec![json!({"recordType": "mission.created", "metadata": {"runtime": "codex"}}), event("2026-11-20T20:05:00.000Z")]];
+    let before = limited_runtimes_from_at(&missions, parse_ms("2026-11-20T20:04:59Z"));
+    assert_eq!(before.get("codex").map(String::as_str), Some("weekly limit reached, resets 2026-11-20T20:05:00.000Z"));
+    assert!(limited_runtimes_from_at(&missions, parse_ms("2026-11-20T20:05:00Z")).is_empty());
+}

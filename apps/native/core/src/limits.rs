@@ -70,7 +70,13 @@ pub fn limited_runtimes_from_at(missions: &[Vec<Value>], now_ms: i64) -> HashMap
             let (relevant, said) = if kind == "route.limit_detected"
                 && payload.get("kind").and_then(Value::as_str) == Some("quota-exhausted")
             {
-                (true, payload.get("message").and_then(Value::as_str).map(str::to_owned))
+                (true, payload.get("message").and_then(Value::as_str).map(|said| match payload["resetsAt"].as_str() {
+                    // Codex's message names a clock time; its moment is beside it, and is said as the others say theirs.
+                    Some(at) if reset_millis(said).is_none() => {
+                        format!("{}, resets {at}", said.split(", resets ").next().unwrap_or(said))
+                    }
+                    _ => said.to_owned(),
+                }))
             } else if kind == "run.completed" {
                 (true, None)
             } else {

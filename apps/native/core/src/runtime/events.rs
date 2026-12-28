@@ -731,10 +731,12 @@ impl Normalizer {
                             } else {
                                 format!("{name} limit {}% used{until}", used.round())
                             };
-                            out.push(self.event(
-                                "route.limit_detected",
-                                json!({"kind":kind,"message":message,"evidence":evidence}),
-                            ));
+                            let mut said = json!({"kind":kind,"message":message,"evidence":evidence});
+                            // The message gives a clock time for a person; what lifts the limit needs the moment itself.
+                            if let Some(at) = reset {
+                                said["resetsAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                            }
+                            out.push(self.event("route.limit_detected", said));
                         }
                     }
                 }
