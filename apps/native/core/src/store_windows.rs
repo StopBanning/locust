@@ -568,15 +568,35 @@ impl WorkspaceUndo {
         Ok((chain,leaf))
     }
 
+    pub(crate) fn read(&self,relative:&str)->io::Result<Option<Vec<u8>>>{
+        use std::io::Read;
+        let (chain,name)=self.parent(relative)?;
+        let mut file=match open_relative(Some(chain.top()),&name,READ_ATTR|READ_DATA|READ_CONTROL,
+            SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
+            Ok(file)=>file,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
+        let id=checked_kind(&file,false)?;
+        if id.volume!=chain.held[0].1.volume{return Err(refused());}
+        let actual=final_name(&file)?;
+        if ordinal_same(actual.file_name().and_then(OsStr::to_str).ok_or_else(refused)?,name.to_str().ok_or_else(refused)?)!=Some(true){return Err(refused());}
+        let mut bytes=Vec::new();
+        (&mut file).take(crate::checkpoints::MAX_FILE+1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64>crate::checkpoints::MAX_FILE{return Err(io::Error::other("file too large"));}
+        Ok(Some(bytes))
+    }
+
     /// Missing destinations use an exclusive, synced ordinary sibling and
     /// a handle-relative NO-REPLACE publication. Deletion is by the exact
-    /// unchanged held file. An existing edited destination cannot safely
-    /// be replaced by ordinary rename on Windows: dropping its held handle
-    /// to permit replacement would lose compare-and-swap authority.
-    pub(crate) fn restore(&self,relative:&str,expected:Option<&String>,content:Option<&[u8]>)->io::Result<()>{
-        use std::io::{Read,Write};
+    /// unchanged held file. For an existing edited file, preserve that
+    /// exact handle and journal the in-place overwrite before touching bytes.
+    pub(crate) fn restore(&self,relative:&str,expected:Option<&String>,content:Option<&[u8]>,
+        resume:Option<(Identity,&[u8])>,before_write:impl FnOnce(Identity)->io::Result<()>)->io::Result<()>{
+        use std::io::{Read,Write,Seek,SeekFrom};
         let (chain,name)=self.parent(relative)?;
-        let current=match open_relative(Some(chain.top()),&name,READ_ATTR|READ_DATA|READ_CONTROL|DELETE,
+        let access=READ_ATTR|READ_DATA|READ_CONTROL|if content.is_some(){WRITE_DATA}else{DELETE};
+        let current=match open_relative(Some(chain.top()),&name,access,
             SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
             Ok(mut file)=>{
                 let id=checked_kind(&file,false)?;
@@ -586,19 +606,23 @@ impl WorkspaceUndo {
                 let mut bytes=Vec::new();
                 (&mut file).take(crate::checkpoints::MAX_FILE+1).read_to_end(&mut bytes)?;
                 if bytes.len() as u64>crate::checkpoints::MAX_FILE{return Err(io::Error::other("file too large"));}
-                if expected!=Some(&crate::checkpoints::hash(&bytes)){return Err(io::Error::other("changed since the turn"));}
+                if let Some((recorded,old))=resume{
+                    let wanted=content.ok_or_else(refused)?;
+                    if id!=recorded || !crate::store_windows_rules::possible_interrupted_overwrite(&bytes,old,wanted){
+                        return Err(io::Error::other("changed since Undo was interrupted"));
+                    }
+                }else if expected!=Some(&crate::checkpoints::hash(&bytes)){
+                    return Err(io::Error::other("changed since the turn"));
+                }
                 Some((file,id))
             }
             Err(e) if e.kind()==io::ErrorKind::NotFound=>{
-                if expected.is_some(){return Err(io::Error::other("removed since the turn"));}
+                if expected.is_some() || resume.is_some(){return Err(io::Error::other("removed since the turn"));}
                 None
             }
             Err(e)=>return Err(e),
         };
-        if let Some((file,id))=current{
-            if content.is_some(){
-                return Err(io::Error::other("Safe Undo cannot replace an existing file on Windows."));
-            }
+        if let Some((mut file,id))=current{
             // A checked parent does not alone establish the identity of a
             // leaf. Recheck the named file while still denying ordinary
             // write/delete opens, and remove by the original file handle.
@@ -607,6 +631,38 @@ impl WorkspaceUndo {
                 FILE_OPEN,OPEN_REPARSE,false)?;
             if checked_kind(&named,false)?!=id{return Err(refused());}
             drop(named);
+            if let Some(wanted)=content{
+                before_write(id)?;
+                #[cfg(test)]
+                crate::checkpoints::pause_undo_write("job251-undo-journal");
+                // The previous comparison and this write use the same held
+                // file. Seek to offset zero; truncating first would expose
+                // arbitrary missing bytes, so cut only AFTER writing.
+                let write=(||->io::Result<()>{
+                    file.seek(SeekFrom::Start(0))?;
+                    #[cfg(test)]
+                    {
+                        let half=(wanted.len()+1)/2;
+                        file.write_all(&wanted[..half])?;
+                        crate::checkpoints::pause_undo_write("job251-undo-mid-write");
+                        file.write_all(&wanted[half..])?;
+                    }
+                    #[cfg(not(test))]
+                    file.write_all(wanted)?;
+                    file.set_len(wanted.len() as u64)?;
+                    file.sync_all()?;
+                    Ok(())
+                })();
+                if write.is_err(){return Err(undo_uncertain());}
+                // The source handle is still held. The directory name
+                // must identify the same object before confirming.
+                let named=open_relative(Some(chain.top()),&name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,
+                    FILE_OPEN,OPEN_REPARSE,false);
+                return match named.and_then(|named|checked_kind(&named,false)){
+                    Ok(found) if found==id=>Ok(()),
+                    _=>Err(undo_uncertain()),
+                };
+            }
             #[cfg(test)]
             BEFORE_UNDO_DELETE.with(|slot|if let Some(f)=slot.borrow_mut().take(){f();});
             let delete:u8=1;
