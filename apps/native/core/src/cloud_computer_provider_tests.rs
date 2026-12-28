@@ -821,6 +821,37 @@ fn unfamiliar_reasons_drop_every_potential_secret_instead_of_a_partial_line() {
     }
 }
 
+#[test]
+fn a_refused_pull_request_does_not_ask_for_the_codespaces_permission() {
+    let gh = |_: GhRequest<'_>| failed("HTTP 403: Resource not accessible by integration");
+    let host = CloudComputerHost::new(&gh, &never_git, []);
+    let opened = host.open_pull_request(REPO, "locust/x", "main", "Title", "Body").unwrap_err();
+    assert!(opened.starts_with("GitHub did not open the pull request") && opened != MISSING_PERMISSION, "{opened}");
+    let read = host.pull_request_open(REPO, 12).unwrap_err();
+    assert!(read.starts_with("GitHub did not say whether the pull request is open"), "{read}");
+}
+
+#[test]
+fn a_folder_past_the_limit_is_said_to_be_too_big_and_its_temporary_ref_still_goes() {
+    let calls = Mutex::new(Vec::new());
+    let common = ScratchIndex::new().unwrap();
+    let git = |r: GitRequest<'_>| {
+        calls.lock().unwrap().push(r.args.to_vec());
+        match r.args.get(1).map(String::as_str) {
+            Some("--path-format=absolute") => answer(common.0.to_str().unwrap()),
+            Some("--verify") => CommandAnswer { code: 1, ..answer("") },
+            // What the runner answers for a program that wrote more than it may.
+            Some("create") => CommandAnswer { code: 125, ..answer("") },
+            _ => fake_bundle(r),
+        }
+    };
+    let gh = |_: GhRequest<'_>| panic!("nothing is sent");
+    let host = CloudComputerHost::new(&gh, &git, receipt());
+    let why = host.bring(NAME, REPO, Path::new("fixture-folder"), TASK).unwrap_err();
+    assert!(why.contains("more than 100 MB"), "{why}");
+    assert_eq!(calls.into_inner().unwrap().last().unwrap()[..3], words(&["update-ref", "--no-deref", "-d"]));
+}
+
 // Electron cloud-computer.ts:865–871 accepts a pull number only as digits.
 #[test]
 fn pull_request_address_rejects_a_signed_number() {

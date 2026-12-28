@@ -534,22 +534,31 @@ impl<'a> CloudComputerHost<'a> {
             ],
             &[],
         )?;
-        let bundle = step(
-            &[
+        const TOO_BIG: &str = "This folder is too big to send in one go: more than 100 MB that GitHub does not have yet.";
+        let bundle = self.git(
+            folder,
+            words(&[
                 "bundle",
                 "create",
                 "-",
                 &reference,
                 "--not",
                 "--remotes=origin",
-            ],
+            ]),
             &[],
         );
         let removed = step(&["update-ref", "--no-deref", "-d", &reference, &base], &[]);
-        let bytes = bundle?.stdout;
+        // `runner::once` stops an answer past its limit with 125, and hands none of it over.
+        if bundle.code == 125 {
+            return Err(TOO_BIG.into());
+        }
+        if bundle.code != 0 {
+            return Err(explained_refusal(&bundle, "This folder could not be sent", false));
+        }
+        let bytes = bundle.stdout;
         removed?;
         if bytes.len() > MAX_BUNDLE_BYTES {
-            return Err("This folder is too big to send in one go: more than 100 MB that GitHub does not have yet.".into());
+            return Err(TOO_BIG.into());
         }
         Ok((base, bytes))
     }
@@ -1026,7 +1035,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             format!("--body={body}"),
         ]);
         let what = "GitHub did not open the pull request";
-        let answer = checked(self.gh(args, None, 60), what)?;
+        let answer = checked_elsewhere(self.gh(args, None, 60), what)?;
         let prefix = format!("https://github.com/{repo}/pull/");
         answer
             .stdout()
@@ -1048,7 +1057,7 @@ impl CloudComputers for CloudComputerHost<'_> {
 
     fn pull_request_open(&self, repo: &str, number: u64) -> Result<bool, String> {
         check_repo(repo)?;
-        let answer = checked(
+        let answer = checked_elsewhere(
             self.gh(
                 words(&[
                     "pr",
@@ -1330,6 +1339,11 @@ fn checked(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {
     } else {
         Err(error_text(refusal(&answer, what)))
     }
+}
+
+/// The same for a call that has nothing to do with codespaces: a 403 there is not that permission missing.
+fn checked_elsewhere(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {
+    if answer.code == 0 { Ok(answer) } else { Err(explained_refusal(&answer, what, true)) }
 }
 
 fn commit_id(id: &str) -> bool {
