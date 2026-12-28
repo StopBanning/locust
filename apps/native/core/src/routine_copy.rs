@@ -95,8 +95,13 @@ pub(crate) fn measure(folder: &Path, limits: Limits) -> std::io::Result<bool> {
 }
 
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_tree_in(&from.canonicalize()?, Path::new(""), to)
+}
+
+/// The folder `inside` of `root`, copied to `to`.
+fn copy_tree_in(root: &Path, inside: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
+    for entry in fs::read_dir(root.join(inside))? {
         let entry = entry?;
         let name = entry.file_name();
         if LEFT_OUT.iter().any(|l| name == *l) {
@@ -105,18 +110,41 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         let (source, target) = (entry.path(), to.join(&name));
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_tree(&source, &target)?;
+            copy_tree_in(root, &inside.join(&name), &target)?;
         } else if kind.is_file() {
             if entry.metadata()?.len() <= MAX_COPIED_FILE_BYTES {
                 fs::copy(&source, &target)?;
             }
         } else if kind.is_symlink() {
-            // Copied as the link it is, as Node's `cp` does.
+            // Copied as the link it is, as Node's `cp` does, when it leads to a place the copy has too. Any other would
+            // lead a run in the copy to the person's real files, and is left out.
             #[cfg(unix)]
-            std::os::unix::fs::symlink(fs::read_link(&source)?, &target)?;
+            {
+                let aim = fs::read_link(&source)?;
+                if stays_inside(inside, &aim) && source.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+                    std::os::unix::fs::symlink(aim, &target)?;
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Whether a link in the folder `inside` of a tree, read step by step, never leaves the tree. One that climbs out and
+/// comes back by the project's own name (`../project/a.md`) leads somewhere else from a copy.
+#[cfg(unix)]
+fn stays_inside(inside: &Path, aim: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = inside.components().count();
+    for part in aim.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub(crate) fn hash_of(path: &Path) -> std::io::Result<String> {
@@ -593,6 +621,31 @@ pub(crate) mod tests {
         assert!(copies.changes("rt_abc").unwrap_err().contains("notes.md is a link"));
         assert!(copies.keep("rt_abc").is_err());
         assert_eq!(fs::read_to_string(folder.0.join("notes.md")).unwrap(), "mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_holds_no_link_that_leads_out_of_it() {
+        use std::os::unix::fs::symlink;
+        let (folder, root, away) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"), temp("locust-rtcopy-away-"));
+        fs::write(away.0.join("real.md"), "mine\n").unwrap();
+        fs::create_dir_all(folder.0.join("notes")).unwrap();
+        fs::write(folder.0.join("a.md"), "a\n").unwrap();
+        symlink(&away.0, folder.0.join("docs")).unwrap();
+        symlink(folder.0.join("a.md"), folder.0.join("full.md")).unwrap();
+        let own_name = Path::new("..").join(folder.0.file_name().unwrap()).join("a.md");
+        symlink(own_name, folder.0.join("around.md")).unwrap();
+        symlink("a.md", folder.0.join("b.md")).unwrap();
+        symlink("../a.md", folder.0.join("notes/up.md")).unwrap();
+        let copy = RoutineCopies::new(&root.0).make("rt_abc", &folder.0).unwrap();
+        for out in ["docs", "full.md", "around.md"] {
+            assert!(fs::symlink_metadata(copy.join(out)).is_err(), "{out}");
+        }
+        // What leads to the copy's own files stays a link, and changing it changes the copy only.
+        assert_eq!(fs::read_link(copy.join("b.md")).unwrap(), Path::new("a.md"));
+        fs::write(copy.join("notes/up.md"), "changed\n").unwrap();
+        assert_eq!(fs::read_to_string(copy.join("a.md")).unwrap(), "changed\n");
+        assert_eq!(fs::read_to_string(folder.0.join("a.md")).unwrap(), "a\n");
     }
 
     #[cfg(unix)]
