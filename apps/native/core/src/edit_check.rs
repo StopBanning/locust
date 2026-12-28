@@ -275,17 +275,20 @@ fn stop_check_tree(child:&mut crate::runtime::process::OwnedChild) {
 // ended. The worker must not join that pipe forever after its deadline.
 fn finish_readers(readers:Vec<std::thread::JoinHandle<()>>)->bool{
     #[cfg(windows)]
-    {
-        let until=Instant::now()+Duration::from_secs(1);
-        while readers.iter().any(|r|!r.is_finished())&&Instant::now()<until{
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let drained=readers.iter().all(|r|r.is_finished());
-        for r in readers{if r.is_finished(){let _=r.join();}}
-        drained
-    }
+    { finish_readers_bounded(readers) }
     #[cfg(not(windows))]
     {for r in readers{let _=r.join();}true}
+}
+
+#[cfg(any(windows,test))]
+fn finish_readers_bounded(readers:Vec<std::thread::JoinHandle<()>>)->bool{
+    let until=Instant::now()+Duration::from_secs(1);
+    while readers.iter().any(|r|!r.is_finished())&&Instant::now()<until{
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let drained=readers.iter().all(|r|r.is_finished());
+    for r in readers{if r.is_finished(){let _=r.join();}}
+    drained
 }
 
 fn encode_uri(input: &str) -> String {

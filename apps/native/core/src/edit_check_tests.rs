@@ -933,11 +933,30 @@ fn job252_timed_check_ends_the_actual_descendant_that_keeps_its_pipe_open(){
     assert!(start.elapsed()<std::time::Duration::from_secs(8),"{:?}",start.elapsed());
 }
 
-#[cfg(windows)]
 #[test]
 fn job252_a_reader_with_no_close_does_not_hold_the_check_forever(){
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
     let (release,held)=std::sync::mpsc::channel::<()>();
-    let reader=std::thread::spawn(move||{let _=held.recv_timeout(std::time::Duration::from_secs(3));});
-    assert!(!finish_readers(vec![reader]),"an unclosed pipe is not a drained pipe");
+    let (entered,ready)=std::sync::mpsc::channel::<()>();
+    let completed=Arc::new(AtomicBool::new(false));
+    let seen=completed.clone();
+    let reader=std::thread::spawn(move||{
+        entered.send(()).unwrap();
+        // Safety bound only: a planted unbounded join must return red, not
+        // hang the test process. The ordinary road returns before this gate.
+        let _=held.recv_timeout(std::time::Duration::from_secs(8));
+        seen.store(true,Ordering::Release);
+    });
+    ready.recv().unwrap();
+    let drained=finish_readers_bounded(vec![reader]);
+    let ended_before_release=completed.load(Ordering::Acquire);
     let _=release.send(());
+    assert!(!drained,"an unclosed pipe is not a drained pipe");
+    assert!(!ended_before_release,"the drain returned only after the held reader ended");
+
+    let completed=Arc::new(AtomicBool::new(false));
+    let seen=completed.clone();
+    let reader=std::thread::spawn(move||seen.store(true,Ordering::Release));
+    assert!(finish_readers_bounded(vec![reader]),"an actual finished pipe is drained");
+    assert!(completed.load(Ordering::Acquire));
 }
