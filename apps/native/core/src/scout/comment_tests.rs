@@ -1725,6 +1725,64 @@ fn a_comment_dated_just_before_the_last_read_is_raised_once() {
     let (second, _) = electron_read(&reader, &first.watch, vec![late]);
     assert!(second.facts.is_empty());
 }
+#[test]
+fn another_account_signed_in_to_gh_is_noticed_ten_minutes_later() {
+    let reader = CommentReader::new();
+    electron_read(&reader, &electron_watch(), vec![]);
+    let (_, soon) = electron_read(&reader, &electron_watch(), vec![]);
+    assert!(!soon.iter().any(|a| a[1] == "user"));
+    reader.forget_login_for_test();
+    let (_, later) = electron_read(&reader, &electron_watch(), vec![]);
+    assert!(later.iter().any(|a| a[1] == "user"));
+}
+#[test]
+fn a_thread_of_a_hundred_and_one_comments_still_gives_its_last_three() {
+    let said = |n: u64| json!({ "user": { "login": "alice" }, "body": format!("comment {n}") });
+    let result = CommentReader::new().read(
+        |args, _| {
+            Ok(match args[1] {
+                "user" => "colin".to_owned(),
+                "view" => "acme/app".to_owned(),
+                "repos/acme/app/issues/212" => json!({ "title": "Long thread", "body": "", "comments": 101 }).to_string(),
+                "repos/acme/app/issues/212/comments?per_page=100&page=1" => json!((1..=100).map(said).collect::<Vec<_>>()).to_string(),
+                "repos/acme/app/issues/212/comments?per_page=100&page=2" => json!([said(101)]).to_string(),
+                _ => json!([electron_row()]).to_string(),
+            })
+        },
+        Path::new("/tmp/repo"),
+        &electron_watch(),
+        &team_sample(),
+        "2026-09-16T10:01:00Z",
+    );
+    let message = &result.facts[0].comment_ask.as_ref().unwrap().message;
+    assert!(message.contains("alice: comment 99\nalice: comment 100\nalice: comment 101"), "{message}");
+}
+#[test]
+fn a_repository_whose_name_begins_with_a_dot_is_read() {
+    let lists = |name: &str| {
+        let mut asked = 0;
+        CommentReader::new().read(
+            |args, _| {
+                if args[1] == "user" {
+                    return Ok("colin".to_owned());
+                }
+                if args[0] == "repo" {
+                    return Ok(name.to_owned());
+                }
+                asked += 1;
+                Ok("[]".to_owned())
+            },
+            Path::new("/tmp/repo"),
+            &electron_watch(),
+            &team_sample(),
+            "2026-09-16T10:01:00Z",
+        );
+        asked
+    };
+    assert_eq!(lists("acme/.github"), 1);
+    assert_eq!(lists("acme/.."), 0);
+    assert_eq!(lists("acme/."), 0);
+}
 // case: ignores another author, an old comment edited today, and an inline trigger
 #[test]
 fn ignores_another_author_an_old_comment_edited_today_and_an_inline_trigger() {

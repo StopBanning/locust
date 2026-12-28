@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::DateTime;
 use regex::Regex;
@@ -164,7 +165,8 @@ fn login_re() -> &'static Regex {
 }
 
 fn repo_re() -> &'static Regex {
-    regex(r"^[A-Za-z0-9_-]+/[A-Za-z0-9_][\w.-]*$")
+    // A name may begin with a dot (`acme/.github`), but is never only dots.
+    regex(r"^[A-Za-z0-9_-]+/\.?[A-Za-z0-9_-][\w.-]*$")
 }
 
 fn trigger_re() -> &'static Regex {
@@ -205,9 +207,12 @@ pub(super) fn named_first<'a, 't>(raw: &'a str, team: &'t [ScoutTeammate]) -> Op
     found
 }
 
-/// One cached signed-in `gh` login per window, and one since-bounded comments list call per look.
+/// How long the signed-in `gh` login is trusted: another account can be signed in while Locust is open.
+const LOGIN_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// One signed-in `gh` login, read again after ten minutes, and one since-bounded comments list call per look.
 pub struct CommentReader {
-    login: Mutex<Option<String>>,
+    login: Mutex<Option<(String, Instant)>>, // and until when
 }
 
 impl Default for CommentReader {
@@ -220,6 +225,14 @@ impl CommentReader {
     pub fn new() -> Self {
         Self {
             login: Mutex::new(None),
+        }
+    }
+
+    /// As if ten minutes had passed since the login was read.
+    #[cfg(test)]
+    pub(super) fn forget_login_for_test(&self) {
+        if let Some((_, until)) = self.login.lock().unwrap().as_mut() {
+            *until = Instant::now();
         }
     }
 
@@ -240,7 +253,7 @@ impl CommentReader {
         };
         let own = {
             let cached = self.login.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(login) = cached {
+            if let Some((login, _)) = cached.filter(|(_, until)| Instant::now() < *until) {
                 login
             } else {
                 let Ok(raw) = gh(&["api", "user", "--jq", ".login"], folder) else {
@@ -250,7 +263,7 @@ impl CommentReader {
                 if !login_re().is_match(&trimmed) {
                     return none();
                 }
-                *self.login.lock().unwrap_or_else(|e| e.into_inner()) = Some(trimmed.clone());
+                *self.login.lock().unwrap_or_else(|e| e.into_inner()) = Some((trimmed.clone(), Instant::now() + LOGIN_KEPT));
                 trimmed
             }
         };
@@ -393,29 +406,30 @@ impl CommentReader {
             };
             let comment_count = issue.get("comments").and_then(Value::as_u64).unwrap_or(0);
             let comments_page = ((comment_count.saturating_add(99)) / 100).max(1);
-            let Ok(recent_text) = gh(
-                &[
-                    "api",
-                    &format!(
-                        "repos/{repository}/issues/{number_text}/comments?per_page=100&page={comments_page}"
-                    ),
-                ],
-                folder,
-            ) else {
-                return none();
-            };
-            let recent_mapped: Vec<Value> = match serde_json::from_str::<Value>(&recent_text) {
-                Ok(Value::Array(arr)) => arr
-                    .into_iter()
-                    .map(|c| {
+            // The last page of a long thread can hold one or two comments: read the page before it too, so the
+            // brief has the last three.
+            let last_page_thin = comments_page > 1 && matches!(comment_count % 100, 1 | 2);
+            let first_page = if last_page_thin { comments_page - 1 } else { comments_page };
+            let mut recent_mapped: Vec<Value> = Vec::new();
+            for page in first_page..=comments_page {
+                let Ok(recent_text) = gh(
+                    &[
+                        "api",
+                        &format!("repos/{repository}/issues/{number_text}/comments?per_page=100&page={page}"),
+                    ],
+                    folder,
+                ) else {
+                    return none();
+                };
+                if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&recent_text) {
+                    recent_mapped.extend(arr.into_iter().map(|c| {
                         json!({
                             "author": c["user"]["login"].clone(),
                             "body": c["body"].clone(),
                         })
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
+                    }));
+                }
+            }
             let view_json = json!({
                 "title": issue["title"].clone(),
                 "body": issue["body"].clone(),
