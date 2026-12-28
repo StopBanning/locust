@@ -339,7 +339,20 @@ pub(super) fn view(
                     if !may_start(s) {
                         return;
                     }
+                    // App.tsx:10647–10656: an unowned source only fills a
+                    // new draft; it cannot start as the selected teammate.
+                    let has_owner = selected_conversation(s).is_some_and(|(header, _)|
+                        s.teammates.iter().any(|teammate| teammate.id == header.id));
                     fresh_conversation(s);
+                    if !has_owner {
+                        if s.draft.text.is_empty() && s.attached.is_empty() {
+                            s.draft.replace_text(protocol_tags::next_step_prompt(&st));
+                            s.next_steps_gone.insert(start_key.clone());
+                        } else {
+                            s.composer_note = Some("That was not sent. Your own message is still in the box.".into());
+                        }
+                        return;
+                    }
                     send_task(s, tx, &st, &start_key);
                 }),
         );
