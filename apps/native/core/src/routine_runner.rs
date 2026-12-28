@@ -684,7 +684,10 @@ impl Inner {
         let id = text(&routine["routineId"]).to_owned();
         let steps = steps_of(routine);
         let saved = steps.get((step as usize).wrapping_sub(1)).cloned();
-        let hook = matches!(arrived, Some(Arrival::Hook(_))) || routine["execution"]["hook"] == true;
+        let prior = execution_of(routine);
+        let fresh = prior.is_none() || abandoned(&prior);
+        let hook = matches!(arrived, Some(Arrival::Hook(_)))
+            || (!fresh && prior.as_ref().is_some_and(|p| p["hook"] == true));
         let prompt = match (&fix, &saved, arrived) {
             (Some((p, _)), _, _) => Some(p.clone()),
             (None, Some(s), Some(Arrival::Files { folder, files })) if step == 1 => {
@@ -698,7 +701,6 @@ impl Inner {
         let Some(prompt) = prompt else {
             return Ok(Err(Refusal { message: format!("Routine has no step {step}.") }));
         };
-        let prior = execution_of(routine);
         // A STEP TOO LONG TO SEND IS REFUSED HERE, BEFORE ANYTHING IS RECORDED (A5.1).
         if let Some(too_long) = hand_off::step_too_long_notice(&prompt) {
             let message = format!("Step {step} is too long to send: {too_long} Shorten it in Edit, then run the routine again. Nothing was started.");
@@ -745,7 +747,6 @@ impl Inner {
             let task = if step > 1 { steps.first().map(String::as_str) } else { None };
             hand_off::hand_off_prompt(&prompt, from, check, task)
         };
-        let fresh = prior.is_none() || abandoned(&prior);
         let now = iso(self.host.now());
         let mut intent = serde_json::Map::new();
         if hook {
@@ -774,7 +775,7 @@ impl Inner {
             intent.insert("goalTry".into(), json!(goal_try));
         }
         intent.insert("workspaceId".into(), json!(self.host.workspace_id(&home)));
-        if prior.as_ref().is_some_and(|p| p["recovered"] == true) {
+        if !fresh && prior.as_ref().is_some_and(|p| p["recovered"] == true) {
             intent.insert("recovered".into(), json!(true));
         }
         let started_at = match &prior {

@@ -1112,6 +1112,51 @@ mod until_check {
     }
 
     #[test]
+    fn f1305_an_abandoned_recovered_link_run_cannot_make_the_next_manual_attempt_read_only() {
+        let Set { mem, host, _dirs, .. } = set_up(vec![passing()], 3, false);
+        mem.edit("rt_tests", |routine| {
+            routine["schedule"] = json!({"kind":"hook"});
+            routine["steps"] = json!(["Fix the cart total.", "Explain it."]);
+        });
+        let arrived = Arrival::Hook(crate::routine_hooks::HookBatch {
+            ids: vec!["made_up_fixture".into()], count: 1, at: 0, body: "fixture body".into(), content_type: "text/plain".into(),
+        });
+        let first = runner(&mem, &host);
+        ok(first.run("rt_tests", Some(&arrived)));
+        assert_eq!(host.starts()[0].mode, "ask");
+        let original = mem.execution("rt_tests");
+        host.phase("mission_1", Phase::Completed);
+        drop(first);
+        let r = runner(&mem, &host);
+        r.reconcile().unwrap();
+        let held = mem.execution("rt_tests");
+        assert_eq!(held["canContinue"], true);
+        ok(r.recover(&decide("rt_tests", &held["attemptId"], &held["step"], Decision::Continue)));
+        assert_eq!(host.starts()[1].mode, "ask", "the link's own recovery stays read-only");
+        assert_eq!(mem.execution("rt_tests")["recovered"], true);
+        host.phase("mission_2", Phase::Failed);
+        r.on_run_ended("mission_2").unwrap();
+        let held = mem.execution("rt_tests");
+        ok(r.recover(&decide("rt_tests", &held["attemptId"], &held["step"], Decision::Abandon)));
+        let abandoned = mem.execution("rt_tests");
+        assert_eq!(abandoned["hook"], true);
+        assert_eq!(abandoned["recovered"], true);
+        ok(r.run("rt_tests", None));
+        let fresh = mem.execution("rt_tests");
+        assert_ne!(fresh["attemptId"], original["attemptId"]);
+        assert_eq!(host.starts()[2].mode, "accept-edits");
+        assert!(fresh.get("hook").is_none());
+        assert!(fresh.get("recovered").is_none());
+        host.phase("mission_3", Phase::Completed);
+        r.on_run_ended("mission_3").unwrap();
+        assert_eq!(host.starts()[3].mode, "accept-edits");
+        host.phase("mission_4", Phase::Completed);
+        r.on_run_ended("mission_4").unwrap();
+        assert_eq!(host.goal.as_ref().unwrap().lock().unwrap().1, 1);
+        assert_eq!(mem.runs(), ["rt_tests"]);
+    }
+
+    #[test]
     fn asks_the_same_teammate_to_fix_what_the_check_said_in_the_same_conversation_then_finishes_when_it_passes() {
         let Set { mem, host, _dirs, .. } = set_up(vec![failing(), passing()], 3, false);
         let r = runner(&mem, &host);
