@@ -1075,8 +1075,18 @@ fn prefers_what_path_says_over_install_root() {
     let npm_dir = root.join("npm-bin");
     std::fs::create_dir_all(&on_path_dir).unwrap();
     std::fs::create_dir_all(&npm_dir).unwrap();
+    #[cfg(not(windows))]
     let on_path = make_exec(&on_path_dir, "codex");
+    #[cfg(not(windows))]
     let _in_npm = make_exec(&npm_dir, "codex");
+    #[cfg(windows)]
+    let on_path=on_path_dir.join("codex.exe");
+    #[cfg(windows)]
+    {
+        let executable=std::env::current_exe().unwrap();
+        std::fs::copy(&executable,&on_path).unwrap();
+        std::fs::copy(&executable,npm_dir.join("codex.exe")).unwrap();
+    }
     let found = discovery::find_beyond_path(
         "codex",
         on_path_dir.as_os_str(),
