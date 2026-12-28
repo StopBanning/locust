@@ -3933,6 +3933,7 @@ fn job256_s1_archive_held_by_another_program_is_refused_and_unknown_receipt_is_n
 }
 
 // case: never sends one twice, even when the relay hands the same note back after a restart
+#[test]
 fn never_sends_a_note_twice_when_the_relay_hands_it_back_after_a_restart_and_writes_it_down_before_it_sends() {
     let relay = MemoryRelay::new(None);
     let mut off = off_with_a_phone(&relay);
