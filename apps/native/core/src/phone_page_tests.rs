@@ -423,3 +423,14 @@ fn job255_f2307_detached_note_card_has_no_current_visit_or_pairing_authority() {
 fn job255_f2307_old_discard_receipt_cannot_speak_for_a_new_pairing() {
     phone_ui_case("discardReceiptCannotSpeakForNewPairing");
 }
+
+
+#[test]
+fn job255_f2304_an_older_read_never_reverts_the_current_composer_or_arms_a_second_timer() {
+    phone_ui_case("overlappingReadsCannotRevertTheCurrentComposer");
+}
+
+#[test]
+fn job255_f2304_an_older_list_success_or_refusal_never_replaces_the_latest_list() {
+    phone_ui_case("overlappingListReadsLeaveOnlyTheLatestReceipt");
+}

@@ -68,10 +68,14 @@ function phoneFixture(source) {
   const conversations = ['a', 'b'].map(id => ({ missionId: id, title: id, agent: 'Made-up teammate', phase: 'completed' }));
   const turns = Object.fromEntries(conversations.map(c => [c.missionId, [{ ...c, asked: 'Local question', answer: 'Local answer' }]]));
   const reads = [];
+  const heldTurns = [], heldStates = [];
+  let timerId = 0;
+  const timers = new Map();
   let answerSend = null, refuseSend = null, changed;
   const transport = {
     paired: () => true, problem: () => '',
     off: false, offline() { return this.off; },
+    holdTurns: false, holdStates: false,
     heldNotes: [], removed: [], removalFails: false,
     notes() { return this.heldNotes.slice(); },
     takeBack(entry) {
@@ -83,17 +87,24 @@ function phoneFixture(source) {
     start(onChange) { changed = onChange; },
     api(path, body) {
       reads.push({ path, body });
-      if (path === '/api/state') return Promise.resolve({ conversations: conversations.slice(), waiting: [], scout: [] });
+      if (path === '/api/state') {
+        const result = { conversations: conversations.slice(), waiting: [], scout: [] };
+        if (this.holdStates) return new Promise((resolve,reject) => heldStates.push({ok:()=>resolve(result),fail:()=>reject(new Error('Local older read unavailable'))}));
+        return Promise.resolve(result);
+      }
       if (path.startsWith('/api/turns?id=')) {
         if (this.off) return Promise.reject(new Error('Local read unavailable'));
-        return Promise.resolve({ turns: turns[decodeURIComponent(path.split('=')[1])].slice() });
+        const result = { turns: turns[decodeURIComponent(path.split('=')[1])].slice() };
+        if (this.holdTurns) return new Promise(resolve => heldTurns.push(() => resolve(result)));
+        return Promise.resolve(result);
       }
       if (path === '/api/send') return new Promise((resolve,reject) => { assert.equal(answerSend, null); answerSend = resolve; refuseSend = reject; });
       throw Error('Unexpected local fixture request');
     }
   };
   const page = new Function('document', 'window', 'navigator', 'transport', 'setTimeout', 'clearTimeout',
-    source + '\nreturn { refresh, render };')(document, window, {}, transport, () => 0, () => {});
+    source + '\nreturn { refresh, render };')(document, window, {}, transport,
+      (fn, delay) => { const id = ++timerId; timers.set(id, delay); return id; }, id => timers.delete(id));
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const box = () => root.querySelector('textarea');
   const send = () => root.querySelector('form').querySelector('button');
@@ -107,7 +118,8 @@ function phoneFixture(source) {
   };
   const back = async () => { root.querySelector('.back').fire('click'); await flush(); };
   return { document, root, transport, page, turns, conversations, reads, box, send, submit, input, open, back, flush,
-    reset: () => changed(true),
+    reset: () => changed(true), heldTurns, heldStates,
+    refreshTimers: () => [...timers.values()].filter(delay => delay === 3000).length,
     resolveSend: answer => { assert(answerSend); const resolve = answerSend; answerSend = refuseSend = null; resolve(answer); },
     rejectSend: error => { assert(refuseSend); const reject = refuseSend; answerSend = refuseSend = null; reject(error); } };
 }
@@ -359,5 +371,48 @@ async function discardReceiptCannotSpeakForNewPairing(source) {
     f.reset(); await f.flush();
     assert.equal(f.document.querySelector('.toast'), null, 'an old discard receipt may not speak for a new pairing');
     assert.deepEqual(f.transport.removed,['note-fixture']);
+  }
+}
+
+
+async function overlappingReadsCannotRevertTheCurrentComposer(source) {
+  const f = phoneFixture(source);
+  f.page.refresh(); await f.flush(); await f.open('a');
+  const oldBox = f.input('Local draft');
+  f.transport.holdTurns = true;
+  f.page.refresh();
+  f.turns.a[0] = { ...f.turns.a[0], phase: 'running' };
+  f.page.refresh();
+  assert.equal(f.heldTurns.length, 2);
+  f.heldTurns[1](); await f.flush();
+  assert.equal(f.send().disabled, true);
+  f.heldTurns[0](); await f.flush();
+  assert.equal(f.send().disabled, true, 'an older read cannot make the current running turn sendable');
+  assert.equal(f.box(), oldBox);
+  assert.equal(f.box().value, 'Local draft');
+  assert.equal(f.refreshTimers(), 1, 'overlapping reads leave one poll timer only');
+  f.transport.holdTurns = false;
+  f.turns.a[0] = { ...f.turns.a[0], phase: 'completed' };
+  f.page.refresh(); await f.flush();
+  assert.equal(f.send().disabled, false);
+  assert.equal(f.refreshTimers(), 1);
+}
+
+async function overlappingListReadsLeaveOnlyTheLatestReceipt(source) {
+  for (const refusal of [false, true]) {
+    const f = phoneFixture(source);
+    f.page.refresh(); await f.flush();
+    f.transport.holdStates = true;
+    f.page.refresh();
+    f.conversations[0] = {...f.conversations[0], title:'New local heading'};
+    f.page.refresh();
+    assert.equal(f.heldStates.length, 2);
+    f.heldStates[1].ok(); await f.flush();
+    const names = () => f.root.querySelectorAll('.convo').map(b=>b.children[0].textContent);
+    assert.deepEqual(names(), ['New local heading','b']);
+    if (refusal) f.heldStates[0].fail(); else f.heldStates[0].ok();
+    await f.flush();
+    assert.deepEqual(names(), ['New local heading','b'], 'an older list receipt must not replace the latest list');
+    assert.equal(f.refreshTimers(), 1, 'only the newest read owns a timer');
   }
 }

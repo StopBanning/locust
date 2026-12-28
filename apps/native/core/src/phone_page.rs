@@ -773,6 +773,7 @@ const UI: &str = r####"
   var openTitle = '';
   var state = null;
   var timer = null;
+  var refreshId = 0;
   // A draft follows only addresses that an actual turns read has joined.
   // The draft object, not whichever box is visible, owns the receipt.
   var drafts = new Map();
@@ -1226,10 +1227,11 @@ const UI: &str = r####"
   function refresh() {
     clearTimeout(timer);
     if (!transport.paired()) return;
-    var asked = open, askedVisit = visit;
+    var asked = open, askedVisit = visit, askedRead = ++refreshId;
+    function currentRead() { return visit === askedVisit && refreshId === askedRead && transport.paired(); }
     var work = asked
       ? transport.api('/api/turns?id=' + encodeURIComponent(asked)).then(function (r) {
-          if (open !== asked || visit !== askedVisit) return;
+          if (open !== asked || !currentRead()) return;
           var before = turns === null ? 0 : turns.length;
           turns = r.turns;
           followDraft(asked, turns);
@@ -1241,18 +1243,18 @@ const UI: &str = r####"
           if (turns.length !== before || atEnd) window.scrollTo(0, document.body.scrollHeight);
         })
       : transport.api('/api/state').then(function (r) {
-          if (visit !== askedVisit) return;
+          if (!currentRead()) return;
           state = r; if (transport.keepState) transport.keepState(r); render();
         });
     work.catch(function (e) {
-      if (visit !== askedVisit || e.message === 'unpaired') return;
+      if (!currentRead() || e.message === 'unpaired') return;
       // Seen again, the line is still opening: what was on screen stays until it answers (0.827).
       if (e.message === 'Reaching Locust…') return;
       if (!asked) { state = null; render(); }
       // The computer went off with a conversation open: it shows as the phone last saw it, with a way to leave a message.
       else if (open === asked && turns !== null && transport.offline && transport.offline()) { turns = null; render(); }
     }).then(function () {
-      if (visit === askedVisit && transport.paired() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
+      if (currentRead() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
     });
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') refresh(); });
