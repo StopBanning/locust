@@ -208,6 +208,8 @@ struct PhoneWorkReply {
     // A pushed snapshot after that read was begun may be newer than its
     // receipt (notably the first successful auth). Do not erase that push.
     push_floor: Option<u64>,
+    /// A button's own explanation, independent of an async connection push.
+    local_note: Option<String>,
     failure: Option<&'static str>,
 }
 
@@ -1535,7 +1537,9 @@ fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
     // operation has answered. Drain the existing receiver then; discard
     // delayed older pushes, and retain the same link's newer notification.
     if reply.is_some() || !s.phone_anywhere_link.phone_job.as_ref().is_some_and(|job| job.hold_updates) {
-        let floor = reply.as_ref().and_then(|reply| reply.push_floor);
+        let current_reply = s.phone_anywhere_link.phone_job.as_ref().is_some_and(|job|
+            job.generation == s.phone_anywhere_link.live_generation && !job.cancelled.load(Ordering::Acquire));
+        let floor = reply.as_ref().filter(|_| current_reply).and_then(|reply| reply.push_floor);
         if let Some(floor) = floor {
             s.phone_anywhere_link.seen_push = s.phone_anywhere_link.seen_push.max(floor);
         }
@@ -1549,7 +1553,7 @@ fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
             }
         }
         if let Some(next) = latest {
-            if let Some(reply) = reply.as_mut().filter(|reply| reply.push_floor.is_some()) {
+            if let Some(reply) = reply.as_mut().filter(|_| floor.is_some()) {
                 reply.settings = Some(next);
             } else {
                 // The answer to a pairing or a phone's removal was read before this news: only its own words are kept.
@@ -1908,11 +1912,12 @@ pub(crate) fn read(s: &mut State) {
         Some(READ_FAILED)
     } else { s.phone_anywhere_link.settings_failure };
     let off = s.phone_anywhere.is_none() && s.data.is_some();
-    start_phone_job(s, false, move |_| PhoneWorkReply {
-        wifi: host.map(|host| host.settings()),
-        settings: live.map(|pa| pa.settings()).or_else(|| off.then(disabled_anywhere)),
-        failure,
-        ..PhoneWorkReply::default()
+    let revision = s.phone_anywhere_link.push_revision.clone();
+    start_phone_job(s, false, move |_| {
+        let wifi = host.map(|host| host.settings());
+        let push_floor = live.as_ref().map(|_| revision.load(Ordering::Acquire));
+        let settings = live.map(|pa| pa.settings()).or_else(|| off.then(disabled_anywhere));
+        PhoneWorkReply { wifi, settings, failure, push_floor, ..PhoneWorkReply::default() }
     });
 }
 
@@ -2021,7 +2026,17 @@ fn request_phone_work(
         return;
     };
     s.phone_anywhere_link.settings_failure = None;
-    start_phone_job(s, false, move |cancelled| work(live, cancelled));
+    let revision = s.phone_anywhere_link.push_revision.clone();
+    start_phone_job(s, false, move |cancelled| {
+        let mut reply = work(live.clone(), cancelled);
+        if reply.settings.is_some() && !reply.discard_live {
+            // Capture the floor before the last observation, as for a
+            // mode change. A later push still wins over that observation.
+            reply.push_floor = Some(revision.load(Ordering::Acquire));
+            reply.settings = Some(live.settings());
+        }
+        reply
+    });
 }
 
 // The LAN host has work even without an Anywhere room. Both roads use the
@@ -2065,7 +2080,10 @@ fn poll_phone_work(s: &mut State, reply: PhoneWorkReply) -> bool {
         *s.phone_anywhere_link.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = s.phone_anywhere_link.live.clone();
     }
     s.phone_anywhere_link.away_gone |= reply.away_gone;
-    if let Some(settings) = reply.settings { s.phone_anywhere = Some(settings); }
+    if let Some(mut settings) = reply.settings {
+        if let Some(note) = reply.local_note { settings.message = Some(note); }
+        s.phone_anywhere = Some(settings);
+    }
     if let Some(wifi) = reply.wifi { s.settings_panel.phone = Some(wifi); }
     s.phone_anywhere_link.settings_failure = reply.failure;
     if std::mem::take(&mut s.phone_anywhere_link.read_again) && phone_settings_showing(s) {
@@ -2132,18 +2150,16 @@ fn open_in_browser(s: &mut State) {
             }
         }
         if !wait_for_relay(&pa, &cancelled) {
-            let mut next = pa.settings();
-            next.message = Some("Locust could not reach its relay. Check this computer\u{2019}s connection, then try again.".into());
-            reply.settings = Some(next);
+            reply.settings = Some(pa.settings());
+            reply.local_note = Some("Locust could not reach its relay. Check this computer\u{2019}s connection, then try again.".into());
             return reply;
         }
         if let Some(url) = pa.desk_code() {
             if !cancelled.load(Ordering::Acquire) { open_for_person(open.as_ref(), &url); }
             reply.settings = Some(pa.settings());
         } else {
-            let mut next = pa.settings();
-            next.message = Some("Locust\u{2019}s relay did not open a code for this browser. Try again in a moment.".into());
-            reply.settings = Some(next);
+            reply.settings = Some(pa.settings());
+            reply.local_note = Some("Locust\u{2019}s relay did not open a code for this browser. Try again in a moment.".into());
         }
         reply
     });
@@ -4635,6 +4651,29 @@ mod tests {
         let refused = read(2, "other-folder");
         assert_eq!(refused["ok"], false, "a previous project's receipt is not this project's list: {refused}");
         drop(manager);
+    }
+
+    #[test]
+    fn job253_a_new_relay_disconnect_survives_a_finished_phone_press_on_the_same_poll() {
+        let (_root, store) = temp_store("job253-later-disconnect");
+        let relay = FakeRelay::new();
+        let mut rt = Box::new(headless_phone_window(store, &relay));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let browser = pair_desk_browser(&mut rt, &relay);
+        press_key(&mut rt, &format!("phone-desk-{}",browser.device));
+        // Do not let the window consume the completed button receipt yet. The
+        // actual relay closes in between the press finishing and the next tick.
+        let job = rt.state.phone_anywhere_link.phone_job.as_ref().expect("Full window started its write");
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while job.answer.is_pending() {assert!(std::time::Instant::now() < end); std::thread::yield_now();}
+        relay.goes_out_of_reach();
+        let live = rt.state.phone_anywhere_link.live.as_ref().unwrap().clone();
+        assert!(!live.settings().connected, "the link really disconnected");
+        rt.update(|s,tx| {crate::poll(s,0.0,tx);});
+        assert!(!rt.state.phone_anywhere.as_ref().unwrap().connected,
+            "the older successful press hid the newer relay disconnect");
+        assert!(!rt.state.phone_anywhere.as_ref().unwrap().devices.iter().any(|d|d.desk == Some(true)));
     }
 
     #[test]
