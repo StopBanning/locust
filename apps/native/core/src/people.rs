@@ -3189,6 +3189,8 @@ pub fn record_reply_changes(
                     proposal["memoryId"] = json!(id("mem")?);
                     proposal["status"] = json!("proposed");
                     proposal["forgets"] = target["memoryId"].clone();
+                    // What it would forget, as it was: a memory corrected since is not forgotten by an old suggestion.
+                    proposal["basis"] = json!(fingerprint(std::slice::from_ref(&target)));
                     proposal["by"] = by.clone();
                     proposal["createdAt"] = json!(now());
                     match mission {
