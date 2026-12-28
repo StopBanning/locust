@@ -197,7 +197,8 @@ fn remove_from(file: &mut Value, id: &str, by: &Value) -> Result<(), String> {
     let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
     let at = rows.iter().position(|m| m["memoryId"] == id).ok_or("That memory no longer exists.")?;
     let gone = rows.remove(at);
-    rows.retain(|m| m["replaces"] != id && m["forgets"] != id);
+    // Every suggestion about it goes with it, a merge that named it among others too.
+    rows.retain(|m| m["replaces"] != id && m["forgets"] != id && !m["merges"].as_array().is_some_and(|all| all.iter().any(|one| one == id)));
     hold(file, vec![gone], by);
     Ok(())
 }
@@ -2882,7 +2883,8 @@ fn workspace_sections(
         // The brief names the file only when it is there and says what the store says (write_brief_memory_file).
         let named_file = (!cloud && crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text))
             .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
-        let workspace_name = (!cloud).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
+        // A copy of its own is not the folder it was made from, so that folder is not named to it (index.ts:2344).
+        let workspace_name = (!cloud && !stands_apart).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
         let ask_first = file["settings"]["memoryMode"] == "ask";
         let similarity = recalled.and_then(|r| r.for_rows(&applicable));
         sections.push(memory_section_by(
@@ -4095,6 +4097,20 @@ mod tests {
         assert!(live.contains(about_you_section(note).as_str()));
         assert!(live.contains("- applies (this folder, by the person,"));
         assert!(live.ends_with("\n\nrun"));
+    }
+    #[test]
+    fn a_run_in_its_own_copy_is_not_told_the_project_folders_name() {
+        let (dir, store) = fixture();
+        let (folder, copy) = (dir.0.join("shop-of-mine"), dir.0.join("copy"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        save_teammate(&store, person("Codec")).unwrap();
+        let who = team(&store).unwrap()["teammates"][0]["teammateId"].as_str().unwrap().to_owned();
+        let told = |stands_in: Option<&Path>| workspace_sections(&store, &who, &folder, None, None, None, None, stands_in, None, false).unwrap().join("\n\n");
+        assert!(told(None).contains("What is remembered for the folder \"shop-of-mine\""));
+        let apart = told(Some(&copy));
+        assert!(apart.contains("What is remembered for this project and everywhere:"), "{apart}");
+        assert!(!apart.contains("shop-of-mine"), "{apart}");
     }
     #[cfg(windows)]
     #[test]
