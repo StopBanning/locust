@@ -17,7 +17,7 @@ use locust_core::room_store::{
     self, MAX_ROOM_TEAMMATES, PublicRoom, RoomPost, RoomTask, RoomTaskRequest,
 };
 use locust_core::rooms::{self, RoomPostOutcome};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Past this many rendered answers under one post, switch from grid/cards to a compact list.
@@ -26,6 +26,7 @@ pub const ANSWERS_BEFORE_A_LIST: usize = 6;
 const NO_WORD_BACK_SECS: i64 = 20;
 /// Width floor per answer column when side-by-side mode is enabled.
 pub const SIDE_BY_SIDE_COL_MIN_W: f32 = 320.0;
+const NOBODY_NAMED_LEFT: &str = "The teammate this was for is no longer in this room, so nothing was posted. Press again to ask everyone.";
 const MERGE_DRAFT: &str = "Merge the answers to my last post into one: keep what they agree on, say plainly where they differ, and name whose each part was.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -89,8 +90,19 @@ pub(super) enum RoomActionOutcome {
         snapshot: RoomsSnapshot,
     },
     TaskUpdated {
+        /// The room and the words of a task this added: only that field is emptied when it lands.
+        added: Option<(String, String)>,
         snapshot: RoomsSnapshot,
     },
+}
+
+/// What was left in a room's box when another room was opened.
+#[derive(Default)]
+struct RoomDraft {
+    words: String,
+    ask_to: Vec<String>,
+    /// A task half written, while its field was open.
+    task: Option<String>,
 }
 
 #[derive(Default)]
@@ -116,6 +128,15 @@ pub(super) struct RoomsState {
     pub draft: TextEdit,
     /// The words a post took from the box, until its answer: a post that never landed puts them back.
     sending: Option<String>,
+    /// The room that post left from, and who it named.
+    sent_from: Option<(String, Vec<String>)>,
+    /// The room the box now belongs to, and what was left in the others' boxes.
+    draft_room: Option<String>,
+    left: HashMap<String, RoomDraft>,
+    /// Task changes pressed while another change was being saved, in the order they were pressed.
+    next_tasks: VecDeque<RoomTaskRequest>,
+    /// The room whose new name is being saved, so a refusal opens the editor on it again.
+    rename_sent: Option<String>,
     pub ask_to: Vec<String>,
     pub at_dismissed: Option<usize>,
     mention_index: usize,
@@ -503,8 +524,64 @@ pub(super) fn open_new(s: &mut State) {
     s.rooms.renaming = false;
 }
 
+/// Each room keeps its own box: the words, who they are for and a half-written task stay in the room they were written
+/// in, so none of them can be sent to another one.
+fn box_for(s: &mut State, room_id: &str) {
+    let r = &mut s.rooms;
+    let was = r.draft_room.replace(room_id.to_owned()).or_else(|| match &r.active {
+        RoomView::Room(id) => Some(id.clone()),
+        _ => None,
+    });
+    let Some(was) = was.filter(|was| was != room_id) else { return };
+    let left = RoomDraft {
+        words: r.draft.text.clone(),
+        ask_to: std::mem::take(&mut r.ask_to),
+        task: r.adding_task.then(|| r.new_task_draft.text.clone()),
+    };
+    r.left.insert(was, left);
+    let next = r.left.remove(room_id).unwrap_or_default();
+    r.draft.replace_text(&next.words);
+    r.ask_to = next.ask_to;
+    r.at_dismissed = None;
+    r.mention_index = 0;
+    r.adding_task = next.task.is_some();
+    r.new_task_draft.replace_text(next.task.as_deref().unwrap_or(""));
+}
+
+/// The words of a post that never landed go back to the room it left from, above anything written there since.
+fn give_back(r: &mut RoomsState, sent: Option<&(String, Vec<String>)>, words: &str) {
+    let elsewhere = sent.filter(|sent| r.draft_room.as_ref().is_some_and(|open| *open != sent.0));
+    if let Some((room_id, asked)) = elsewhere {
+        let left = r.left.entry(room_id.clone()).or_default();
+        left.words = crate::composer::drafts::Drafts::restored_text(words, &left.words);
+        if left.ask_to.is_empty() {
+            left.ask_to = asked.clone();
+        }
+        return;
+    }
+    let both = crate::composer::drafts::Drafts::restored_text(words, &r.draft.text);
+    r.draft.replace_text(&both);
+    if r.ask_to.is_empty() && let Some((_, asked)) = sent {
+        r.ask_to = asked.clone();
+    }
+}
+
+/// What a post came to, naming its room when that is not the one on screen.
+fn in_room(s: &State, room_id: Option<&str>, words: String) -> String {
+    let Some(id) = room_id else { return words };
+    if matches!(&s.rooms.active, RoomView::Room(open) if open == id) {
+        return words;
+    }
+    match s.rooms.rooms.iter().find(|r| r.room_id == id) {
+        Some(room) => format!("In {}: {words}", room.name),
+        None => words,
+    }
+}
+
 /// Open a specific room by ID cleanly.
 pub(super) fn open_room(s: &mut State, room_id: String) {
+    // Before the page is shown: showing it leaves the room that was open.
+    box_for(s, &room_id);
     crate::pages::show(s, crate::pages::Page::Rooms);
     s.rooms.active = RoomView::Room(room_id);
     s.rooms.menu_open = false;
@@ -719,7 +796,10 @@ pub(super) fn heard_room_notices(s: &mut State, notices: Vec<locust_core::room_t
     let mut msgs = Vec::new();
     for n in notices.into_iter().filter(|n| !n.message.trim().is_empty()) {
         s.room_toasts.changed(&n.room_id, &n.room_name, &n.message, now);
-        msgs.push(n.message);
+        // What one room said is not said in another; the desk's toast names its room.
+        if matches!(&s.rooms.active, RoomView::Room(id) if *id == n.room_id) {
+            msgs.push(n.message);
+        }
     }
     if !msgs.is_empty() {
         s.rooms.notice = Some(msgs.join(" · "));
@@ -767,6 +847,8 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         }
     }
 
+    // Asked before its answer is taken: free here means nothing can land behind the next change's back.
+    let change_free = !s.rooms.change_job.is_pending();
     let posted = s.rooms.action_job.take().map(|res| (true, res));
     let done = s.rooms.change_job.take().map(|res| (false, res));
     // Each read the rooms as it ended: with both in at once, or one still out, the screen reads them again.
@@ -775,53 +857,74 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         changed = true;
         match res {
             Ok(RoomActionOutcome::Created { room, snapshot }) => {
-                // The result selects the room without taking the current page away from the user.
-                s.rooms.active = RoomView::Room(room.room_id);
+                // The result selects the room without taking the current page away from the user, nor a room they have
+                // opened since.
+                if !matches!(s.rooms.active, RoomView::Room(_)) {
+                    box_for(s, &room.room_id);
+                    s.rooms.active = RoomView::Room(room.room_id);
+                    s.rooms.error = None;
+                }
                 apply_snapshot(s, snapshot);
                 s.rooms.create_error = None;
-                s.rooms.error = None;
                 s.rooms.create_name.replace_text("");
                 s.rooms.create_picks.clear();
             }
             Ok(RoomActionOutcome::Renamed { snapshot }) => {
                 apply_snapshot(s, snapshot);
+                s.rooms.rename_sent = None;
                 s.rooms.renaming = false;
                 s.rooms.error = None;
             }
             Ok(RoomActionOutcome::Removed { snapshot }) => {
+                // This leaves the room only when it is the one that has gone.
                 apply_snapshot(s, snapshot);
                 s.rooms.menu_open = false;
                 s.rooms.confirming_remove = false;
-                if crate::pages::is(s, crate::pages::Page::Rooms) {
-                    crate::pages::show(s, crate::pages::Page::Conversation);
-                } else {
-                    s.rooms.active = RoomView::None;
-                }
             }
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
                 s.rooms.sending = None;
-                s.rooms.ask_to.clear();
-                s.rooms.at_dismissed = None;
                 s.rooms.error = None;
-                s.rooms.notice = outcome.refusal_message;
+                // The names went with the post when it was sent: any here now are for the next one.
+                let from = s.rooms.sent_from.take().map(|(id, _)| id);
+                s.rooms.notice = outcome.refusal_message.map(|said| in_room(s, from.as_deref(), said));
             }
-            Ok(RoomActionOutcome::TaskUpdated { snapshot }) => {
+            Ok(RoomActionOutcome::TaskUpdated { added, snapshot }) => {
                 apply_snapshot(s, snapshot);
                 s.rooms.open_task_menu = None;
                 s.rooms.confirming_task_remove = None;
-                s.rooms.adding_task = false;
-                s.rooms.new_task_draft.replace_text("");
                 s.rooms.error = None;
-            }
-            Err(e) => {
-                // Theirs to try again with, unless they have written something else since (RoomScreen.tsx:573).
-                if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
-                    s.rooms.draft.replace_text(words);
+                // Only the task that was added leaves its field: another change must not take a half-written one along.
+                if let Some((room_id, words)) = added {
+                    if s.rooms.draft_room.as_ref().is_none_or(|open| *open == room_id) {
+                        if s.rooms.new_task_draft.text.trim() == words {
+                            s.rooms.adding_task = false;
+                            s.rooms.new_task_draft.replace_text("");
+                        }
+                    } else if let Some(left) = s.rooms.left.get_mut(&room_id)
+                        && left.task.as_deref().map(str::trim) == Some(words.as_str())
+                    {
+                        left.task = None;
+                    }
                 }
+            }
+            Err(mut e) => {
                 // The post may already be in the record. Keep the words
                 // and the explicit uncertainty, never auto-send them.
                 if is_post && e==rooms::POST_UNCONFIRMED {need_refresh=true;}
+                if is_post {
+                    // Theirs to try again with, in the room they were written in and with what was written there since.
+                    let sent = s.rooms.sent_from.take();
+                    if let Some(words) = s.rooms.sending.take() {
+                        give_back(&mut s.rooms, sent.as_ref(), &words);
+                    }
+                    e = in_room(s, sent.as_ref().map(|(id, _)| id.as_str()), e);
+                } else if let Some(id) = s.rooms.rename_sent.take()
+                    && matches!(&s.rooms.active, RoomView::Room(open) if *open == id)
+                {
+                    // A refused name is still in its editor to be put right.
+                    s.rooms.renaming = true;
+                }
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
                     s.rooms.create_error = Some(e);
                 } else {
@@ -829,6 +932,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 }
             }
         }
+    }
+    if change_free && let Some(next) = s.rooms.next_tasks.pop_front() {
+        submit_task(s, next);
     }
 
     let viewing_live = if crate::pages::is(s, crate::pages::Page::Rooms)
@@ -953,6 +1059,7 @@ pub(super) fn submit_rename(s: &mut State, room_id: String) {
     if s.rooms.change_job.is_pending() {
         return;
     }
+    s.rooms.rename_sent = Some(room_id.clone());
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
     s.rooms.change_job.request((), move |()| {
@@ -989,12 +1096,17 @@ pub(super) fn submit_post(s: &mut State) {
     if text.trim().is_empty() || s.rooms.action_job.is_pending() {
         return;
     }
-    // Only members still in this room: a name from another room is not asked, and nobody left named is everyone
-    // (RoomScreen.tsx:565-568).
+    // Only members still in this room are asked (RoomScreen.tsx:565-568). With nobody named left in it the box still says
+    // "Ask ..." and an empty list would ask everyone, so that is said and left to the next press.
     let naming: Vec<String> = match s.rooms.rooms.iter().find(|room| room.room_id == room_id) {
         Some(room) => s.rooms.ask_to.iter().filter(|id| room.teammate_ids.contains(id)).cloned().collect(),
         None => s.rooms.ask_to.clone(),
     };
+    if naming.is_empty() && !s.rooms.ask_to.is_empty() {
+        s.rooms.ask_to.clear();
+        s.rooms.error = Some(NOBODY_NAMED_LEFT.to_owned());
+        return;
+    }
     let to = (!naming.is_empty()).then_some(naming);
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
@@ -1004,6 +1116,9 @@ pub(super) fn submit_post(s: &mut State) {
     // as a message that had not gone (RoomScreen.tsx:555-564).
     s.rooms.draft.replace_text("");
     s.rooms.sending = Some(text.clone());
+    // Who it names goes with it, so a name picked while it is on its way is for the next post.
+    s.rooms.sent_from = Some((room_id.clone(), std::mem::take(&mut s.rooms.ask_to)));
+    s.rooms.at_dismissed = None;
     #[cfg(test)]
     let stand_in=s.phone_anywhere_link.room_test_engine();
     s.rooms.action_job.request((), move |()| {
@@ -1022,14 +1137,22 @@ pub(super) fn submit_task(s: &mut State, request: RoomTaskRequest) {
         return;
     };
     if s.rooms.change_job.is_pending() {
+        // Done as soon as that one is saved. An added task keeps its words in its field, to be pressed again.
+        if !matches!(request, RoomTaskRequest::Add { .. }) && !s.rooms.next_tasks.contains(&request) {
+            s.rooms.next_tasks.push_back(request);
+        }
         return;
     }
+    let added = match &request {
+        RoomTaskRequest::Add { room_id, text, .. } => Some((room_id.clone(), text.trim().to_owned())),
+        _ => None,
+    };
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
     s.rooms.change_job.request((), move |()| {
         room_store::update_task(&store, request)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
-        Ok(RoomActionOutcome::TaskUpdated { snapshot })
+        Ok(RoomActionOutcome::TaskUpdated { added, snapshot })
     });
 }
 
