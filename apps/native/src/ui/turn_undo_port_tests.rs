@@ -767,4 +767,9 @@ fn job210_finished_card_retries_undo_during_a_follow_up() {
     settle(&mut rt);
     assert!(rt.state.turn_undo.asking.contains(old), "the press reached the older card");
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Keep them")), "a real press on the older card asks for confirmation");
+    // Undo on the older card puts back the older turn's own file, with the follow-up still working.
+    press(&mut rt, "/undo-go");
+    received.recv_timeout(Duration::from_secs(30)).expect("Undo's answer");
+    rt.frame(0.0);
+    assert_eq!(std::fs::read_to_string(work.join("report.md")).unwrap(), "x\n", "the older card undid its own turn");
 }
