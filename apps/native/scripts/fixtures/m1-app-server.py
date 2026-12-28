@@ -89,7 +89,7 @@ for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get('method'), msg.get('params', {})
     if os.environ.get('M1_ASKED_FILE') and method and 'id' in msg:
-        with open(os.environ['M1_ASKED_FILE'], 'a') as f:
+        with open(os.environ['M1_ASKED_FILE'], 'a', newline='\n') as f:
             f.write(method + '\n')
     if method == 'initialize':
         assert p['clientInfo']['name'] == 'locust'

@@ -33,6 +33,17 @@ impl Drop for Temp {
     }
 }
 
+// The local bare-repository argument is not a network URL. Git for
+// Windows expects an ordinary drive path here, not the canonical NT
+// namespace spelling which can be read as a remote hostname.
+fn local_remote(path: &Path) -> String {
+    let name = crate::child_paths::text(path).expect("ordinary local fixture path");
+    #[cfg(windows)]
+    { name.replace('\\', "/") }
+    #[cfg(not(windows))]
+    { name }
+}
+
 fn sh(args: &[&str], cwd: &Path) -> String {
     let out = Command::new("git").args(args).current_dir(cwd).output().expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -154,7 +165,7 @@ fn a_checkout_hook_that_fails_after_the_switch_leaves_the_person_on_their_branch
     let bare = Temp::new("remote");
     sh(&["init", "-q", "--bare", "-b", "main"], &bare.0);
     sh(&["remote", "add", "origin", "https://github.com/someone/pebble.git"], &folder.0);
-    sh(&["remote", "set-url", "--push", "origin", &bare.0.to_string_lossy()], &folder.0);
+    sh(&["remote", "set-url", "--push", "origin", &local_remote(&bare.0)], &folder.0);
     sh(&["push", "-q", "-u", "origin", "main"], &folder.0);
     sh(&["remote", "set-head", "origin", "main"], &folder.0);
     hook(&folder.0, "post-checkout", "#!/bin/sh\nexit 1\n");

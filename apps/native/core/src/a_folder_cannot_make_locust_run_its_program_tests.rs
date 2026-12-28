@@ -28,7 +28,10 @@ fn hostile() -> (Temp, PathBuf) {
     std::fs::write(root.0.join("NOTES.md"), "# notes\n").unwrap();
     git(&["add", "NOTES.md"], &root.0);
     git(&["commit", "-q", "-m", "first"], &root.0);
-    git(&["config", "core.fsmonitor", &format!("echo ran >> \"{}\"; exit 1", marker.display())], &root.0);
+    let hook_path = crate::child_paths::text(&marker).unwrap();
+    #[cfg(windows)]
+    let hook_path = hook_path.replace('\\', "/");
+    git(&["config", "core.fsmonitor", &format!("echo ran >> \"{hook_path}\"; exit 1")], &root.0);
     (root, marker)
 }
 

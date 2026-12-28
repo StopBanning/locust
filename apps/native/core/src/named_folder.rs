@@ -309,23 +309,26 @@ mod tests {
     // case: finds the checkout a path is in, and the repository a worktree shares
     #[test]
     fn worktree_repository_resolves_shared_git() {
-        let mut files = map_files();
-        files.dirs.insert("/Users/colin/work/app-wt".into(), true);
-        files.files.insert(
-            "/Users/colin/work/app-wt/.git".into(),
-            "gitdir: /Users/colin/work/app/.git/worktrees/app-wt\n".into(),
-        );
-        files
-            .dirs
-            .insert("/Users/colin/work/app/.git/worktrees/app-wt".into(), true);
-        assert_eq!(
-            repository_of(Path::new("/Users/colin/work/app-wt"), &files),
-            Some(PathBuf::from("/Users/colin/work/app/.git"))
-        );
-        let source=files.files.keys().find(|path|path.ends_with("/src/main.rs")).unwrap();
-        let source=Path::new(source);
-        assert_eq!(checkout_of(source, &files),source.parent().and_then(Path::parent).map(Path::to_owned));
-        assert!(checkout_of(&source.with_file_name("missing.md"),&files).is_none());
-        let _ = RealFiles;
+        // The .git file written by Git names a real absolute path;
+        // a leading slash alone is drive-relative on Windows.
+        let root = std::env::temp_dir().join(format!("named-worktree-{}", crate::invariants::unique_nanos()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let worktree = root.join("app-wt");
+        let shared = root.join("app/.git");
+        let gitdir = shared.join("worktrees/app-wt");
+        let source = root.join("app/src/main.rs");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "fn main() {}").unwrap();
+        assert!(gitdir.is_absolute());
+        std::fs::write(worktree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        assert_eq!(repository_of(&worktree, &RealFiles), Some(shared));
+        assert_eq!(checkout_of(&source, &RealFiles), source.parent().and_then(Path::parent).map(Path::to_owned));
+        assert!(checkout_of(&source.with_file_name("missing.md"), &RealFiles).is_none());
     }
 }
