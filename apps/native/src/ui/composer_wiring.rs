@@ -137,6 +137,12 @@ pub(super) fn sync_draft_key(s: &mut State) {
 }
 
 pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
+    if previous != next {
+        // App.tsx:8699–8720: the saved diff notes belong to the
+        // same conversation/draft key as the ordinary composer packet.
+        if let Some(key) = previous.as_deref() { s.diff_notes.put(key); }
+        s.diff_notes.switch(next.clone());
+    }
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
         // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
         s.recall_at = -1;
