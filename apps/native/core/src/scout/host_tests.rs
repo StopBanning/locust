@@ -52,6 +52,29 @@ impl Drop for HostTemp {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn job255_scout_reads_each_saved_look_in_the_local_offset_of_that_day() {
+    // TZ is private to this child, not a process-global mutation beside other tests.
+    if std::env::var_os("LOCUST_JOB255_SCOUT_TIME_CHILD").is_none() {
+        let result=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","scout::host_tests::job255_scout_reads_each_saved_look_in_the_local_offset_of_that_day","--nocapture"])
+            .env("TZ","America/New_York").env("LOCUST_JOB255_SCOUT_TIME_CHILD","1")
+            .output().unwrap();
+        assert!(result.status.success(),"{}{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    let t=HostTemp::new("historic_look_time");
+    let teammate="tm_fixture";
+    fs::write(t.store.root().join("scout.json"),json!({"settings":{"on":true,"teammateId":teammate}}).to_string()).unwrap();
+    fs::write(t.store.root().join("scout-looks.json"),json!([
+        {"at":"2026-10-31T16:00:00Z","until":"2026-11-01T17:00:00Z","looks":2,"raised":[],"aside":[],"off":[]}
+    ]).to_string()).unwrap();
+    let slot=super::host::asking_scout_slot(&t.store,teammate,None).expect("the saved Scout route");
+    let brief=slot.instructions.expect("the record is attached to the question");
+    assert!(brief.contains("The 2 looks from Sat Oct 31, 12:00 PM to Sun Nov 1, 12:00 PM:"),"{brief}");
+}
+
 #[test]
 fn is_free_route_matches_opencode_kilo_and_acp_free_routes() {
     assert!(is_free_route(
