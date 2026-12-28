@@ -193,12 +193,14 @@ pub(crate) fn fit_in(
     }
     if fit == Some(crate::SurfaceFit::Fit) {
         let k = (w / iw).min(h / ih);
-        let (dw, dh) = ((iw * k).clamp(1.0, w), (ih * k).clamp(1.0, h));
+        // At least a pixel, but never past the box: one less than a pixel wide (an element scaled away) is filled.
+        let side = |length: f32, most: f32| length.max(1.0).min(most);
+        let (dw, dh) = (side(iw * k, w), side(ih * k, h));
         let exact = [x + (w - dw) * kx, y + (h - dh) * ky, dw, dh];
         if u <= 0.0 {
             return (exact, whole);
         }
-        let (sw, sh) = ((iw * k).round().clamp(1.0, w), (ih * k).round().clamp(1.0, h));
+        let (sw, sh) = (side((iw * k).round(), w), side((ih * k).round(), h));
         let snapped = [x + ((w - sw) * kx).round(), y + ((h - sh) * ky).round(), sw, sh];
         return (blend(exact, snapped), whole);
     }
@@ -462,6 +464,15 @@ impl ImagePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_fits_a_box_smaller_than_a_pixel() {
+        let place = crate::native_surface::place::SurfacePlace::default();
+        for side in [0.875, 0.5, 0.001] {
+            let (drawn, _) = fit(Some(crate::SurfaceFit::Fit), place, [3.0, 4.0, side, side], (192, 208));
+            assert!(drawn[2] <= side && drawn[3] <= side && drawn[0] >= 3.0 && drawn[1] >= 4.0, "{drawn:?} in {side}");
+        }
+    }
 
     #[test]
     fn gpu_pages_interleave_with_video_and_retained_springs() {
