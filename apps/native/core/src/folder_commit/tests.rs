@@ -452,3 +452,52 @@ fn pull_request_cache_does_not_drop_unexpired_folder_early() {
     assert_eq!(c.pull_request_at(&hot.0, mid).map(|p| p.number), Some(7));
     assert_eq!(hot_views(), 1, "unexpired folder entry must not be evicted before one minute");
 }
+
+#[cfg(unix)]
+fn hook(folder: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder.join(".git/hooks").join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("hook");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_was_made_before_a_slow_hook_ran_out_of_time_is_done_and_keeps_its_branch() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    hook(&folder.0, "post-commit", "sleep 20");
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    COMMIT_LIMIT.set(Duration::from_secs(5));
+    let (c, _) = commits();
+    let done = c.commit(&folder.0, "Fix the cart total", Then::PullRequest, None, None);
+    COMMIT_LIMIT.set(SLOW_TIMEOUT);
+    let CommitResult::Done { sha, new_branch: Some(branch), .. } = &done else { panic!("{done:?}") };
+    assert_ne!(sha.as_str(), before.trim());
+    assert_eq!(sh(&["rev-parse", branch], &folder.0).trim(), sha);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_a_hook_leaves_running_does_not_hold_the_commit() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    hook(&folder.0, "pre-commit", "sleep 40 &");
+    let begun = Instant::now();
+    let (c, _) = commits();
+    let done = c.commit(&folder.0, "Fix the cart total", Then::Commit, None, None);
+    assert!(matches!(done, CommitResult::Done { .. }), "{done:?}");
+    assert!(begun.elapsed() < Duration::from_secs(35), "{:?}", begun.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_could_not_be_signed_is_not_blamed_on_a_hook() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    sh(&["config", "commit.gpgsign", "true"], &folder.0);
+    sh(&["config", "gpg.program", "/usr/bin/false"], &folder.0);
+    let (c, _) = commits();
+    let CommitResult::Refused(why) = c.commit(&folder.0, "Fix the cart total", Then::Commit, None, None) else { panic!("it was made") };
+    assert!(why.starts_with("git could not sign the commit: "), "{why}");
+}

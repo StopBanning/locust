@@ -128,6 +128,8 @@ pub fn parse(text: &str) -> Vec<File> {
             continue;
         }
         if let Some(old) = line.strip_prefix("--- ") {
+            // git ends a name with a space in it with a tab, for patch programs.
+            let old = old.strip_suffix('\t').unwrap_or(old);
             if file.as_ref().is_some_and(|f| !f.hunks.is_empty())
                 && let Some(f) = file.take()
             {
@@ -144,6 +146,7 @@ pub fn parse(text: &str) -> Vec<File> {
         }
         let Some(f) = file.as_mut() else { continue };
         if let Some(new) = line.strip_prefix("+++ ") {
+            let new = new.strip_suffix('\t').unwrap_or(new);
             if new == "/dev/null" {
                 f.status = "DELETED".into()
             } else {
@@ -391,6 +394,14 @@ pub struct CommitDetail {
     pub author: String,
     pub at: String,
 }
+/// The empty tree, in a repository with no commit yet: what is there has nothing else to be compared with.
+pub fn nothing_yet(folder: &Path) -> Option<&'static str> {
+    if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+        return None;
+    }
+    ["4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"]
+        .into_iter().find(|tree| git(folder, &["cat-file", "-t", tree]).is_ok())
+}
 pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
     read_inner(folder,sha,false)
 }
@@ -405,15 +416,18 @@ fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, 
     if repository(folder) != Some(true) {
         return Err("This folder is not a git repository, so there are no changes to show.".into());
     }
-    let run = |a: &[&str]| {
-        if browser && a.iter().any(|arg|matches!(*arg,"diff"|"show")) {
+    let asked = |a: &[&str]| {
+        let mut args = a.to_vec();
+        if let Some(at) = args.iter().position(|arg| matches!(*arg, "diff" | "show")) {
+            // Named as `parse` reads them, whatever the person set `diff.noprefix` or `diff.mnemonicPrefix` to.
+            args.splice(at + 1..at + 1, ["--src-prefix=a/", "--dst-prefix=b/"]);
             // A textconv driver can run code. Neither the browser nor
             // this read asks to start one.
-            let mut args=a.to_vec();
-            if let Some(at)=args.iter().position(|arg|matches!(*arg,"diff"|"show")){args.insert(at+1,"--no-textconv");}
-            git(folder,&args).unwrap_or_default()
-        }else{git(folder,a).unwrap_or_default()}
+            if browser { args.insert(at + 1, "--no-textconv"); }
+        }
+        git(folder, &args)
     };
+    let run = |a: &[&str]| asked(a).unwrap_or_default();
     let branch = run(&["symbolic-ref", "--short", "-q", "HEAD"])
         .trim()
         .to_owned();
@@ -480,8 +494,9 @@ fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, 
         .collect::<Vec<_>>()
     };
     let one = sha.filter(|s| commits.iter().any(|c| c.0 == *s));
+    let changed_since = if since == "HEAD" { nothing_yet(folder).unwrap_or("HEAD") } else { &since };
     let mut text = if let Some(s) = one {
-        run(&[
+        asked(&[
             "-c",
             "core.quotePath=false",
             "show",
@@ -495,19 +510,21 @@ fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, 
             ":(exclude).locust",
         ])
     } else {
-        run(&[
+        asked(&[
             "-c",
             "core.quotePath=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
             "-M",
-            &since,
+            changed_since,
             "--",
             ".",
             ":(exclude).locust",
         ])
-    };
+    }
+    // Nothing read is not nothing changed.
+    .map_err(|why| format!("The changes in this folder could not be read. {}", why.trim().chars().take(300).collect::<String>()))?;
     let mut truncated = false;
     if one.is_none() {
         let listed = run(&[

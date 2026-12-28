@@ -149,19 +149,15 @@ pub fn pending(folder: &Path) -> Option<Pending> {
     let git = |args: &[&str]| crate::changes::git(folder, args).unwrap_or_default();
     const NOT_LOCUST: [&str; 3] = ["--", ".", ":(exclude).locust"];
     let plain = ["-c", "core.quotePath=false"];
-    let born = crate::changes::git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
-    let mut diff = String::new();
-    let mut counted = String::new();
-    if born {
-        let mut args = plain.to_vec();
-        args.extend(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "HEAD"]);
-        args.extend(NOT_LOCUST);
-        diff = git(&args);
-        let mut stat = plain.to_vec();
-        stat.extend(["diff", "--stat=100", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "HEAD"]);
-        stat.extend(NOT_LOCUST);
-        counted = git(&stat).trim_end().to_owned();
-    }
+    let from = crate::changes::nothing_yet(folder).unwrap_or("HEAD");
+    let mut args = plain.to_vec();
+    args.extend(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", from]);
+    args.extend(NOT_LOCUST);
+    let mut diff = git(&args);
+    let mut stat = plain.to_vec();
+    stat.extend(["diff", "--stat=100", "--no-color", "--no-ext-diff", "--no-textconv", "-M", from]);
+    stat.extend(NOT_LOCUST);
+    let mut counted = git(&stat).trim_end().to_owned();
     let mut ls = vec!["ls-files", "--others", "--exclude-standard", "-z"];
     ls.extend(NOT_LOCUST);
     let others: Vec<String> = git(&ls).split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect();
