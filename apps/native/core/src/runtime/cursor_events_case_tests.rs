@@ -669,3 +669,43 @@ fn closes_four_oversized_edits_on_their_own_ids() {
     assert_eq!(targets, [&json!("src/app.ts"), &json!("src/view.ts"), &json!("src/main.ts"), &json!("src/notes.ts")]);
     assert!(of(&events, "run.failed").is_empty());
 }
+
+// ---- what Locust itself stopped
+
+/// The events of a turn whose program had printed `line` when the connection to it failed with `why`.
+fn cut_off_after(line: Value, why: &str) -> Vec<Event> {
+    let mut rt = Cursor::spawn(Command::new("python3").args(["-c", "import time; time.sleep(30)"])).unwrap();
+    let (sent, lines) = mpsc::sync_channel(4);
+    sent.send(Ok(Line::Json(line))).unwrap();
+    rt.lines = lines;
+    rt.control.fail(why);
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    let mut events = vec![];
+    while !(rt.normal.ended && rt.queued.is_empty()) {
+        assert!(Instant::now() < deadline, "the turn never ended");
+        events.extend(rt.next_event().unwrap());
+    }
+    events
+}
+
+#[test]
+fn words_sent_before_the_connection_failed_are_kept() {
+    let events = cut_off_after(assistant("Half an answer", None, None), "Cursor stdin write failed");
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    let said = events.iter().position(|e| e.kind == "message.delta" && e.payload["text"] == "Half an answer");
+    let why = events.iter().position(|e| e.payload["code"] == "native.transport");
+    assert!(said.is_some() && said < why, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| matches!(**k, "run.failed" | "run.completed" | "run.cancelled")).count(), 1, "{kinds:?}");
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed");
+    assert_eq!(last.payload["process"]["outputLimitExceeded"], false);
+}
+
+#[test]
+fn a_flood_locust_could_not_record_is_said_to_be_why_the_run_ended() {
+    let events = cut_off_after(assistant("Half an answer", None, None), OVERFLOW);
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed");
+    assert!(last.payload["message"].as_str().unwrap().contains("more output than Locust could take in"), "{}", last.payload);
+    assert_eq!(last.payload["process"]["outputLimitExceeded"], true);
+}

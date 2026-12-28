@@ -38,6 +38,9 @@ pub struct Cursor {
     exit_code: Option<i32>,
 }
 
+const OVERFLOW: &str = "Cursor notification queue overflow (2048 records); terminating run";
+const LINE_TOO_LONG: &str = "Cursor stream-json line exceeds 8 MiB";
+
 enum Line {
     Json(Value),
     Raw(String),
@@ -430,7 +433,7 @@ impl Cursor {
                 match result {
                     Ok(0) => break, // clean EOF — do not spam the channel
                     Ok(_) if line.len() as u64 > MAX_LINE => {
-                        let _ = tx.try_send(Err(err("Cursor stream-json line exceeds 8 MiB")));
+                        let _ = tx.try_send(Err(err(LINE_TOO_LONG)));
                         break;
                     }
                     Ok(_) => {
@@ -460,9 +463,7 @@ impl Cursor {
                         match tx.try_send(value) {
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
-                                reader_control.fail(
-                                    "Cursor notification queue overflow (2048 records); terminating run",
-                                );
+                                reader_control.fail(OVERFLOW);
                                 break;
                             }
                             Err(mpsc::TrySendError::Disconnected(_)) => break,
@@ -536,18 +537,25 @@ impl Cursor {
         }
     }
 
-    fn transport_failure(&mut self, message: &str) -> Event {
-        self.queued.clear();
+    /// What it said before the connection failed, then why, then the run's end.
+    fn transport_failure(&mut self, message: &str) -> Option<Event> {
+        while let Ok(Ok(line)) = self.lines.try_recv() {
+            self.handle_line(line);
+        }
         self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
-        let diagnostic = self.normal.diagnostic("error", "native.transport", message);
+        if message == OVERFLOW {
+            self.normal.note_output_limit_exceeded();
+        }
+        let why = self.normal.diagnostic("error", "native.transport", message);
+        self.queued.push_back(why);
         let terminal = self
             .normal
             .finish(self.stopping.is_some() || self.cancelled(), self.exit_code);
         self.queued.push_back(terminal);
-        diagnostic
+        self.queued.pop_front()
     }
 
-    fn handle_line(&mut self, line: Line) -> io::Result<()> {
+    fn handle_line(&mut self, line: Line) {
         match line {
             Line::Json(v) => {
                 let is_result = v["type"].as_str() == Some("result");
@@ -570,7 +578,6 @@ impl Cursor {
                 }
             }
         }
-        Ok(())
     }
 
     fn poll_exit(&mut self) {
@@ -627,7 +634,7 @@ impl Runtime for Cursor {
             return Ok(self.queued.pop_front());
         }
         if let Some(message) = self.control.failure() {
-            return Ok(Some(self.transport_failure(&message)));
+            return Ok(self.transport_failure(&message));
         }
         if self
             .stopping
@@ -644,19 +651,18 @@ impl Runtime for Cursor {
         self.poll_exit();
         match self.receive() {
             Ok(Some(line)) => {
-                if let Err(e) = self.handle_line(line) {
-                    return Ok(Some(self.transport_failure(&e.to_string())));
-                }
+                self.handle_line(line);
                 Ok(self.queued.pop_front())
             }
             Ok(None) => Ok(None),
-            Err(_) => {
+            Err(why) => {
+                if [LINE_TOO_LONG, OVERFLOW].contains(&why.to_string().as_str()) {
+                    self.normal.note_output_limit_exceeded();
+                }
                 // Reader finished (EOF). Drain anything still queued on the channel, then finish.
                 loop {
                     match self.lines.try_recv() {
-                        Ok(Ok(line)) => {
-                            let _ = self.handle_line(line);
-                        }
+                        Ok(Ok(line)) => self.handle_line(line),
                         Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => break,
                         Err(mpsc::TryRecvError::Empty) => break,
                     }
