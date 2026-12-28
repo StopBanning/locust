@@ -269,7 +269,11 @@ pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: 
 /// Puts a copy's changes into the folder, all of them or none: what they replace is set aside in `aside` first, and put
 /// back when a step fails. What goes is removed before what comes is written, so a file can become a folder.
 pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<(), String> {
-    let _ = fs::remove_dir_all(aside);
+    // Only a Keep that could not finish leaves this folder, and it can hold the only copy of the person's files.
+    if fs::symlink_metadata(aside).is_ok() {
+        let held = aside.with_extension(format!("before-{}", crate::invariants::unique_nanos()));
+        fs::rename(aside, &held).map_err(|e| format!("Files from an earlier Keep are in {} and could not be set aside: {e}", aside.display()))?;
+    }
     let (mut kept, mut made) = (Vec::new(), Vec::new());
     let mut put = || -> Result<(), String> {
         for path in changes.deleted.iter().chain(&changes.changed) {
@@ -698,6 +702,17 @@ pub(crate) mod tests {
         assert_eq!(copies.keep("rt_abc").unwrap(), BringIn::Brought(vec!["a.md".into(), "made/b.md".into()]));
         assert_eq!(fs::read_to_string(folder.0.join("made/b.md")).unwrap(), "b, new\n");
         assert!(!copy.with_extension("before").exists());
+    }
+
+    #[test]
+    fn files_left_by_a_keep_that_could_not_finish_outlive_the_next_keep() {
+        let (_folder, root, copies, copy) = one_file("a.md", "a\n");
+        let aside = copy.with_extension("before");
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join("0"), "the only copy\n").unwrap();
+        fs::write(copy.join("a.md"), "b\n").unwrap();
+        assert!(matches!(copies.keep("rt_abc").unwrap(), BringIn::Brought(_)));
+        assert!(fs::read_dir(&root.0).unwrap().flatten().any(|e| fs::read_to_string(e.path().join("0")).is_ok_and(|t| t == "the only copy\n")));
     }
 
     #[test]

@@ -180,7 +180,9 @@ pub fn remove_compare_copies(compare_id: &str, root: &Path) -> Result<(), String
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
-        if name_str.starts_with(&prefix) {
+        // What a Keep that could not finish set aside can be the only copy of the person's files.
+        let set_aside = name_str.ends_with(".before") || name_str.contains(".before-");
+        if name_str.starts_with(&prefix) && !set_aside {
             let path = entry.path();
             if path.is_dir() {
                 let _ = fs::remove_dir_all(path);
@@ -759,6 +761,19 @@ mod tests {
         for dir in [&folder, &root, &away] {
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn closing_a_comparison_leaves_what_an_unfinished_keep_set_aside() {
+        let root = temp_dir("aside-root");
+        for name in ["cmp_aside1-a", "cmp_aside1-a.before", "cmp_aside1-b.before-12"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("0"), "words\n").unwrap();
+        }
+        remove_compare_copies("cmp_aside1", &root).unwrap();
+        assert!(!root.join("cmp_aside1-a").exists());
+        assert!(root.join("cmp_aside1-a.before/0").is_file() && root.join("cmp_aside1-b.before-12/0").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
