@@ -3,11 +3,11 @@ use super::*;
 use crate::look::controls::Look;
 use std::path::{Path, PathBuf};
 
-const WARN: &str = "Locust reopens in the folder you choose. Stop anything running first.";
+const WARN: &str = "New conversations start in the folder you choose. Anything running keeps going in its own folder.";
 const PICK: &str = "Choose the folder your teammates work in";
 // Screens.tsx:2125–2133. Native's old fold first said there was no folder picker.
 const MORE_WORDS: &[&str] = &[
-    "Changing the folder reopens Locust, so stop anything running first.",
+    "Changing the folder changes where new conversations start. Anything running keeps going in its own folder.",
     "A notes file named LOCUST.md at the folder’s root is given to every teammate, on every AI agent, before each run. A teammate with Own copy on works in its own copy of the folder (a git worktree of its repository), kept under .locust/worktrees. Each turn it finishes is saved on its branch as a commit; Review changes in its conversation shows them and lands them on your branch as one commit of yours. Removing one here keeps its branch.",
 ];
 
@@ -132,7 +132,7 @@ pub(crate) fn folder_row(s: &State, l: &Look, folder: Option<String>) -> El {
                 .font(if missing { type_::BODY_INHERITED } else { type_::BODY_INHERITED.mono() })
                 .color(l.c("text-primary")).wrap_anywhere()))
         .child(action(l, "settings-project-choose", if missing {"Choose folder"} else {"Change"}, s.data.is_none())
-            .help(if missing {PICK} else {"Choose another folder. Locust reopens in it."})
+            .help(if missing {PICK} else {"Choose another folder for new conversations."})
             .on_press_tx(move |s: &mut State, tx| choose(s, tx, folder.clone(), generation)))
 }
 
