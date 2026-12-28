@@ -345,3 +345,17 @@ fn job242_a_ledgers_live_tail_is_not_forgotten_when_other_tails_arrive() {
     assert_eq!(counts::whole_reads(&hot), before);
     assert_whole(&hot);
 }
+
+/// A record the reader would stop at, or one that takes the ledger past what is read at all, is refused before a byte
+/// of it is written: the turn already there stays readable.
+#[test]
+fn a_record_the_reader_would_refuse_is_never_written() {
+    let (_t, path) = ledger("limit", 10);
+    append_note(&path, "host.relay_ended", "Before.").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let error = append_note(&path, "host.relay_ended", &"x".repeat(crate::ledger::MAX_RECORD_BYTES)).unwrap_err();
+    assert_eq!(error.to_string(), "The mission ledger is at its size limit.");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+    append_note(&path, "host.relay_ended", "After.").unwrap();
+    assert_whole(&path);
+}

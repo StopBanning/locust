@@ -191,3 +191,22 @@ fn words_held_back_are_written_before_the_ending() {
     let text = std::fs::read_to_string(&w.path).unwrap();
     assert!(text.lines().last().unwrap().contains("run.completed"), "{text}");
 }
+
+/// A drive that has gone away is not asked once a second for ever: the ledger is left after a while, and the next
+/// write asks again.
+#[test]
+fn a_sync_that_keeps_failing_is_left_until_the_next_write() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (_t, w) = writer("failing");
+    let file = std::fs::OpenOptions::new().append(true).open(&w.path).unwrap();
+    let unsynced = Unsynced::default();
+    unsynced.written.store(1, SeqCst);
+    SYNC_FAILS.with(|fails| fails.set(true));
+    let tries = (1..=1_000).find(|_| !unsynced.sync(&file, &w.path));
+    SYNC_FAILS.with(|fails| fails.set(false));
+    assert_eq!(tries, Some(30));
+    // Written to again with the drive back, everything reaches it, and a later failure is given its full time again.
+    unsynced.written.store(2, SeqCst);
+    assert!(!unsynced.sync(&file, &w.path), "nothing waits");
+    assert_eq!((unsynced.synced.load(SeqCst), unsynced.failed.load(SeqCst)), (2, 0));
+}

@@ -133,9 +133,19 @@ pub(crate) fn run_end_of(path: &std::path::Path) -> io::Result<Option<Option<&'s
     ledger_turn(path, || Ok(known_tail(path)?.map(|tail| tail.state.run_end)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every sync this thread makes fails (a test's drive that has gone away).
+    static SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// One sync of a ledger, counted.
 fn sync_ledger(file: &File, path: &std::path::Path) -> io::Result<()> {
     counts::note_sync(path);
+    #[cfg(test)]
+    if SYNC_FAILS.with(std::cell::Cell::get) {
+        return Err(io::Error::other("The drive did not answer."));
+    }
     file.sync_all()
 }
 
@@ -419,6 +429,13 @@ fn write_after(path: &std::path::Path, tail: Tail, records: Vec<Value>) -> io::R
         serde_json::to_writer(&mut bytes, record)?;
         sizes.push(bytes.len() - start);
         bytes.push(b'\n');
+    }
+    // Asked before a byte is written: the reader stops at a record too long for it, and reads nothing at all of a
+    // ledger past its limit, so writing either would cost the person the turn that is already there.
+    if sizes.iter().any(|size| *size > crate::ledger::MAX_RECORD_BYTES)
+        || tail.len + bytes.len() as u64 > crate::ledger::MAX_LEDGER_BYTES
+    {
+        return Err(io::Error::other("The mission ledger is at its size limit."));
     }
     let written = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut file| {
         file.write_all(&bytes)?;
@@ -1551,9 +1568,35 @@ struct Unsynced {
     written: std::sync::atomic::AtomicU64,
     synced: std::sync::atomic::AtomicU64,
     queued: std::sync::atomic::AtomicBool,
+    /// Syncs that failed one after another.
+    failed: std::sync::atomic::AtomicU32,
 }
 
+/// Failed syncs in a row after which a ledger is left until its next write asks again: about half a minute.
+const SYNC_TRIES: u32 = 30;
+
 impl Unsynced {
+    /// Sync everything written before now, and say whether the ledger is to be looked at again in `SYNC_WITHIN`.
+    fn sync(&self, file: &File, path: &std::path::Path) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Let a write after this point queue itself again, then sync everything written before it.
+        self.queued.store(false, SeqCst);
+        let written = self.written.load(SeqCst);
+        if written > self.synced.load(SeqCst) {
+            match sync_ledger(file, path) {
+                Ok(()) => {
+                    self.synced.fetch_max(written, SeqCst);
+                    self.failed.store(0, SeqCst);
+                }
+                Err(error) => {
+                    self.failed.fetch_add(1, SeqCst);
+                    eprintln!("A turn's record was not synced to the drive: {error}");
+                }
+            }
+        }
+        // A write that landed while it synced, and found it still queued, waits for the next round.
+        self.waits() && self.failed.load(SeqCst) < SYNC_TRIES
+    }
     fn waits(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.written.load(SeqCst) > self.synced.load(SeqCst)
@@ -1597,7 +1640,6 @@ fn sync_later(file: &std::sync::Arc<File>, path: &std::path::Path, unsynced: &st
 
 impl Flusher {
     fn run(&'static self) {
-        use std::sync::atomic::Ordering::SeqCst;
         let mut due = crate::invariants::lock(&self.due);
         loop {
             let now = std::time::Instant::now();
@@ -1612,19 +1654,7 @@ impl Flusher {
             }
             drop(due);
             for (_, file, path, unsynced) in ready {
-                // Let a write after this point queue itself again, then sync everything written before it.
-                unsynced.queued.store(false, SeqCst);
-                let written = unsynced.written.load(SeqCst);
-                if written > unsynced.synced.load(SeqCst) {
-                    match sync_ledger(&file, &path) {
-                        Ok(()) => {
-                            unsynced.synced.fetch_max(written, SeqCst);
-                        }
-                        Err(error) => eprintln!("A turn's record was not synced to the drive: {error}"),
-                    }
-                }
-                // A write that landed while it synced, and found it still queued, waits for the next round.
-                if unsynced.waits() {
+                if unsynced.sync(&file, &path) {
                     sync_later(&file, &path, &unsynced);
                 }
             }
