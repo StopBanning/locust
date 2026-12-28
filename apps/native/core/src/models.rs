@@ -1256,7 +1256,7 @@ pub fn kept_catalog(cache: &std::sync::Mutex<Option<(Instant, Vec<Value>)>>, rea
 /// The catalog `local` read last, with the moment it was read.
 static LOCAL_CATALOG: std::sync::Mutex<Option<(Instant, Vec<Value>)>> = std::sync::Mutex::new(None);
 
-/// The last catalog that listed anything, for a reader that must not wait: `LOCAL_CATALOG` stays locked for as long as
+/// The last whole catalog, for a reader that must not wait: `LOCAL_CATALOG` stays locked for as long as
 /// every agent takes to list its models.
 static LAST_READ: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
@@ -1264,8 +1264,10 @@ static LAST_READ: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new(
 pub fn local() -> Vec<Value> {
     local_over(&LOCAL_CATALOG, || {
         let read = read_listed_checked();
-        let models = catalog(&read.0);
-        if !models.is_empty() {
+        let (listed, incomplete) = &read;
+        let models = catalog(listed);
+        // As `kept_catalog` keeps it: a list with an agent missing never takes the place of a whole one.
+        if !incomplete && !models.is_empty() {
             *crate::invariants::lock(&LAST_READ) = models;
         }
         read
