@@ -28,6 +28,8 @@ pub const MAX_CARDS_KEPT: usize = 50;
 const MAX_CARD_POSTS_KEPT: usize = 200;
 /// Room kept on a card for the line its answer adds later (`settle`): 'Answered: ' and an option of up to 60.
 const SETTLED_ROOM: usize = 120;
+/// The most messages that wait at once for the person to say who each is for.
+const MAX_HELD: usize = 8;
 pub const MAX_TURNS_KEPT: usize = 20;
 /// A turn answered here, whose carry-on or check-fix still counts as from here, for this long.
 pub const SUCCESSOR_MS: u64 = 30 * 60_000;
@@ -316,6 +318,7 @@ struct Saved {
     alerts: bool,
 }
 
+#[derive(Clone)]
 struct LinkCode {
     code: String,
     until: u64,
@@ -344,7 +347,7 @@ struct State {
     transport: Option<Arc<dyn ChatTransport>>,
     commands_set: String,
     commands_at: u64,
-    held: Option<HeldMessage>,
+    held: Vec<HeldMessage>,
     answering_here: HashSet<String>,
     // A host can finish before its start receipt arrives. The incoming-message
     // gate serializes starts; retain named ends until the receipt and working mark are installed.
@@ -355,6 +358,8 @@ struct State {
     seen: Vec<String>,
     ticker_stop: Option<Arc<StopSignal>>,
     typing_stop: Option<Arc<StopSignal>>,
+    /// The organization's policy, and nothing else, keeps this link from its bot: it starts again when that allows it.
+    off_by_policy: bool,
     disposed: bool,
 }
 
@@ -552,7 +557,7 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             transport: None,
             commands_set: String::new(),
             commands_at: 0,
-            held: None,
+            held: Vec::new(),
             answering_here: HashSet::new(),
             opening_ends: None,
             ending: HashSet::new(),
@@ -561,6 +566,7 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             seen: Vec::new(),
             ticker_stop: None,
             typing_stop: None,
+            off_by_policy: false,
             disposed: false,
         }),
         turn_lock: Mutex::new(()),
@@ -1111,16 +1117,38 @@ impl ChatLink {
             s.secret = valid_secret;
         }
         if (self.options.refusal)().is_some() {
+            crate::invariants::lock(&self.state).off_by_policy = true;
             return;
         }
+        self.go_on_with(&loaded.turns);
+    }
+
+    /// Chat was turned off by the organization while Locust ran, or before it started, and is allowed again.
+    pub fn start_if_allowed(self: &Arc<Self>) {
+        let off = crate::invariants::lock(&self.state).off_by_policy;
+        if !off || (self.options.refusal)().is_some() {
+            return;
+        }
+        let turns = {
+            let mut s = crate::invariants::lock(&self.state);
+            s.off_by_policy = false;
+            s.message = None;
+            s.saved.as_ref().map(|sv| sv.turns.clone()).unwrap_or_default()
+        };
+        self.go_on_with(&turns);
+        self.emit_changed(self.settings());
+    }
+
+    /// The bot is connected, and the turns it was waiting on are told of or waited for.
+    fn go_on_with(self: &Arc<Self>, turns: &[SavedTurn]) {
         self.start_transport();
-        for turn in &loaded.turns {
+        for turn in turns {
             if (self.options.live)(&turn.mission_id) || turn.carried {
                 continue;
             }
             self.run_ended(&turn.mission_id);
         }
-        if loaded.turns.iter().any(|t| (self.options.live)(&t.mission_id)) {
+        if turns.iter().any(|t| (self.options.live)(&t.mission_id)) {
             self.typing_on();
         }
     }
@@ -1179,7 +1207,6 @@ impl ChatLink {
             out.message = Some("The chat service returned unreadable bot settings. Nothing changed.".into());
             return out;
         }
-        self.stop_transport();
         let sealed = match self.options.secrets.seal(&secret) {
             Ok(s) => s,
             Err(_) => {
@@ -1188,9 +1215,11 @@ impl ChatLink {
                 return out;
             }
         };
+        self.stop_transport();
 
-        let snapshot = {
+        let (before, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
+            let before = (s.saved.clone(), s.secret.clone(), s.link.clone());
             let same = s.saved.as_ref().filter(|prev| prev.bot.id == bot.id).cloned();
             let mut next = same.unwrap_or_else(|| Saved {
                 token: sealed.clone(),
@@ -1217,15 +1246,17 @@ impl ChatLink {
                 s.wrong_codes = 0;
             }
             s.saved = Some(next.clone());
-            Some(next)
+            (before, Some(next))
         };
 
         if self.persist_snapshot(snapshot).is_err() {
-            let mut s = crate::invariants::lock(&self.state);
-            s.saved = None;
-            s.secret = None;
-            s.link = None;
-            let mut out = self.settings_from(&s);
+            {
+                let mut s = crate::invariants::lock(&self.state);
+                (s.saved, s.secret, s.link) = before;
+            }
+            // The bot that was working goes on working.
+            self.start_transport();
+            let mut out = self.settings();
             out.message = Some("The token could not be kept on this computer. Nothing changed.".into());
             return out;
         }
@@ -1271,7 +1302,7 @@ impl ChatLink {
             let ksec = s.secret.take();
             s.link = None;
             s.message = None;
-            s.held = None;
+            s.held.clear();
             (ks, ksec, self.settings_from(&s))
         };
         let _ = self.persist_snapshot(None);
@@ -1439,6 +1470,7 @@ impl ChatLink {
                         {
                             let mut s = crate::invariants::lock(&link.state);
                             s.message = Some(refused);
+                            s.off_by_policy = true;
                         }
                         link.stop_transport();
                         let settings = link.settings();
@@ -1610,7 +1642,7 @@ impl ChatLink {
             s.link = None;
             s.wrong_codes = 0;
             s.message = None;
-            s.held = None;
+            s.held.clear();
             s.saved.clone()
         };
         let _ = self.persist_snapshot(snapshot);
@@ -1844,8 +1876,16 @@ impl ChatLink {
         let _ = self.persist_snapshot(snapshot);
         if let Some(r) = reply {
             if r.pending() {
-                let msg = format!("{}: {}", self.app.bold(&format!("To {}", teammate.name)), self.app.escape(text));
-                let _ = r.say(&msg, false, None);
+                let to = self.app.bold(&format!("To {}", teammate.name));
+                // Longer than the app takes, the reply would be refused and the command left waiting for one.
+                let room = self.app.card_max().saturating_sub(to.encode_utf16().count() + 2);
+                let said = crate::chat_apps::whole_within(
+                    text,
+                    room,
+                    |part| self.app.escape(part),
+                    |_| self.app.italic("The whole message was sent."),
+                );
+                let _ = r.say(&format!("{to}: {said}"), false, None);
             }
         }
         if let (Some(p), Some(t)) = (place, transport) {
@@ -1951,7 +1991,7 @@ impl ChatLink {
     fn post_card_now(&self, request: &Request, name: Option<&str>, place: &str, transport: &Arc<dyn ChatTransport>, key: String) {
         let who = name.unwrap_or("A teammate");
         let words = self.app.words();
-        let mut text: String;
+        let text: String;
         let mut buttons: ChatButtons = Vec::new();
         let mut question: Option<SavedQuestion> = None;
 
@@ -1966,18 +2006,15 @@ impl ChatLink {
                         .flatten()
                         .filter(|p| !p.is_empty())
                         .collect();
-                    self.app.escape(&scrub_secrets(&parts.join(": ")).0)
+                    scrub_secrets(&parts.join(": ")).0
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let body = if said.is_empty() {
-                self.app.escape(&scrub_secrets(&request.summary).0)
-            } else {
-                said
-            };
-            text = format!("{}\n{body}", self.app.bold(&format!("{who} is asking you")));
+            let asking = if said.is_empty() { scrub_secrets(&request.summary).0 } else { said };
+            let head = self.app.bold(&format!("{who} is asking you"));
+            let mut tail = String::new();
             if only.is_none_or(|q| q.is_secret) {
-                text.push_str(&format!("\n\n{}", self.app.italic("Answer it in Locust on your computer.")));
+                tail.push_str(&format!("\n\n{}", self.app.italic("Answer it in Locust on your computer.")));
             } else if let Some(only) = only {
                 let labels: Vec<String> = only.options.iter().take(8).map(|o| o.label.clone()).collect();
                 let free = only.options.is_empty() || only.is_other;
@@ -1992,12 +2029,28 @@ impl ChatLink {
                         }]
                     })
                     .collect();
+                let more = only.options.len() - labels.len();
+                if more > 0 {
+                    tail.push_str(&format!("\n\n{}", self.app.italic(&format!("{more} more to choose from in Locust on your computer."))));
+                }
                 if free {
                     let hint = if labels.is_empty() { words.reply_to_card_only } else { words.reply_to_card_or_own };
-                    text.push_str(&format!("\n\n{}", self.app.italic(hint)));
+                    tail.push_str(&format!("\n\n{}", self.app.italic(hint)));
                 }
                 question = Some(SavedQuestion { id: only.id.clone(), options: labels, words: free });
             }
+            // A question can be longer than the app takes in one message, which would be refused and never seen.
+            let room = self
+                .app
+                .card_max()
+                .saturating_sub(SETTLED_ROOM + head.encode_utf16().count() + tail.encode_utf16().count() + 1);
+            let body = crate::chat_apps::whole_within(
+                &asking,
+                room,
+                |part| self.app.escape(part),
+                |more| self.app.italic(&self.app.escape(&crate::chat_apps::chat_more_in_locust(more))),
+            );
+            text = format!("{head}\n{body}{tail}");
         } else {
             // WHAT IS ALLOWED IS SAID (Electron chat-link.ts, 0.837): the detail goes with the card, the whole of it
             // since 13 Dec 2026, folded where the app folds and cut only where a message cannot hold it, saying how
@@ -2272,7 +2325,7 @@ impl ChatLink {
             let mut s = crate::invariants::lock(&self.state);
             if s.disposed { return; }
             let Some(bot) = s.saved.as_ref().map(|sv| sv.bot.clone()) else { return };
-            let key = format!("{}:{}", incoming.place, incoming.id);
+            let key = format!("{}:{}:{}", bot.id, incoming.place, incoming.id);
             if s.seen.contains(&key) {
                 return;
             }
@@ -2353,6 +2406,14 @@ impl ChatLink {
                 let waiting = (self.options.waiting)();
                 if waiting.is_empty() {
                     let _ = reply.say("Nothing is waiting on you.", false, None);
+                    return;
+                }
+                let all_here = {
+                    let s = crate::invariants::lock(&self.state);
+                    s.saved.as_ref().is_some_and(|sv| waiting.iter().all(|(r, _)| sv.cards.iter().any(|c| c.approval_id == r.approval_id)))
+                };
+                if all_here {
+                    let _ = reply.say("Everything waiting on you is already above. Answer it on its card.", false, None);
                     return;
                 }
                 if reply.pending() {
@@ -2526,20 +2587,25 @@ impl ChatLink {
         }
 
         let choices: Vec<&ChatTeammate> = team.iter().take(8).collect();
+        // Each question's buttons name the message it asks about: another one can come before they are pressed.
+        let held_id = incoming.id.clone();
         let buttons: ChatButtons = choices
             .iter()
             .enumerate()
-            .map(|(i, m)| vec![ChatButton { label: m.name.chars().take(60).collect(), data: format!("t:{i}"), style: None }])
+            .map(|(i, m)| vec![ChatButton { label: m.name.chars().take(60).collect(), data: format!("t:{i}:{held_id}"), style: None }])
             .collect();
         {
             let mut s = crate::invariants::lock(&self.state);
-            s.held = Some(HeldMessage {
+            s.held.push(HeldMessage {
                 text: text.to_owned(),
                 origin_id: incoming.id,
                 origin_answer_to: incoming.answer_to,
                 at: self.now(),
                 choices: choices.iter().map(|m| m.teammate_id.clone()).collect(),
             });
+            if s.held.len() > MAX_HELD {
+                s.held.remove(0);
+            }
         }
         let _ = reply.say("Who is this for?", true, Some(&buttons));
     }
@@ -2556,13 +2622,15 @@ impl ChatLink {
             return;
         }
 
-        if let Some(idx_str) = press.data.strip_prefix("t:") {
+        if let Some(rest) = press.data.strip_prefix("t:") {
+            let (idx_str, held_id) = rest.split_once(':').unwrap_or((rest, ""));
             if idx_str.len() == 1 && idx_str.bytes().all(|b| b.is_ascii_digit()) {
                 let idx: usize = idx_str.parse().unwrap_or(99);
                 let team = (self.options.team)();
                 let waited = {
                     let mut s = crate::invariants::lock(&self.state);
-                    s.held.take()
+                    let at = s.held.iter().position(|w| w.origin_id == held_id);
+                    at.map(|at| s.held.remove(at))
                 };
                 let mate = waited
                     .as_ref()

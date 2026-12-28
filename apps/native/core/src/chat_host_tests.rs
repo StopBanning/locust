@@ -1591,3 +1591,52 @@ fn job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries() {
         },
     );
 }
+
+/// A turn's record as the host reads it: its first line and `events`, each its kind and payload.
+fn write_record(store: &Store, mission: &str, more: serde_json::Value, events: &[(&str, serde_json::Value)]) {
+    let at = "2026-11-17T00:00:00.000Z";
+    let mut metadata = serde_json::json!({"missionId": mission, "runId": "run_1", "prompt": "Go on.", "runtime": "codex", "model": "gpt-5",
+        "requestedRouteId": "codex", "resolvedRouteId": "codex-account:default", "cliVersion": null, "workspaceId": "ws_1",
+        "sandbox": "workspace-write", "executionPolicyVersion": 1, "createdAt": at});
+    for (key, value) in more.as_object().unwrap() {
+        metadata[key] = value.clone();
+    }
+    let mut text = format!("{}\n", serde_json::json!({"schemaVersion": 27, "recordType": "mission.created", "ledgerSequence": 1, "occurredAt": at, "metadata": metadata}));
+    for (index, (kind, payload)) in events.iter().enumerate() {
+        let event = serde_json::json!({"id": format!("run_1:{}", index + 1), "runId": "run_1", "missionId": mission, "sequence": index + 1,
+            "occurredAt": at, "sourceAdapter": "codex", "runtimeThreadId": "thread_1", "type": kind, "payload": payload});
+        text.push_str(&format!("{}\n", serde_json::json!({"schemaVersion": 27, "recordType": "mission.event", "ledgerSequence": index + 2, "occurredAt": at, "event": event})));
+    }
+    let dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{mission}.jsonl")), text).unwrap();
+}
+
+#[test]
+fn a_turns_record_tells_the_chat_what_it_goes_on_from_and_how_it_ended() {
+    let root = std::env::temp_dir().join(format!("locust-chat-record-{}", std::process::id()));
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let _hook = native::hooks::install(store.clone(), None);
+    let started = ("run.started", serde_json::json!({"runtimeThreadId": "thread_1"}));
+    let said = ("message.delta", serde_json::json!({"itemId": "a", "operation": "append", "text": "Half of it.", "final": true}));
+
+    let carried = serde_json::json!({"startedBy": {"kind": "carry-on"}, "continuesFrom": {"missionId": "mission_before", "checkpointEpoch": 1, "reason": "route-switch"}});
+    write_record(&store, "mission_carried", carried, &[started.clone(), said.clone()]);
+    let read = read_mission("mission_carried").unwrap();
+    assert_eq!(read.started_by_kind.as_deref(), Some("carry-on"));
+    assert_eq!(read.continues_from_mission_id.as_deref(), Some("mission_before"));
+
+    let stopped = [started.clone(), said, ("run.cancelled", serde_json::json!({}))];
+    write_record(&store, "mission_stopped", serde_json::json!({}), &stopped);
+    let read = read_mission("mission_stopped").unwrap();
+    assert_eq!(read.phase, "cancelled");
+    assert!(crate::chat_link::chat_answer(&read, "Ada").contains("stopped before it finished"));
+
+    // No ending: one is still going as far as its record says, and the other was this program's and is not running.
+    write_record(&store, "mission_going", serde_json::json!({}), &[started.clone()]);
+    assert!(is_mission_live("mission_going"));
+    let cut_short = format!("mission_native_{}_45", std::process::id());
+    write_record(&store, &cut_short, serde_json::json!({}), &[started]);
+    assert!(!is_mission_live(&cut_short), "a crash ended it");
+    let _ = std::fs::remove_dir_all(&root);
+}

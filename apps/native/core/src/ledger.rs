@@ -1335,6 +1335,11 @@ fn parse_peer_link(record: &Value) -> Option<PeerLink> {
 }
 
 impl Transcript {
+    /// How the turn ended, or None while it has not.
+    pub(crate) fn run_end(&self) -> Option<RunEnd> {
+        RunEnd::latest(self.events.values())
+    }
+
     pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
         self.signal_rail.get_or_init(|| crate::signal_rail::build_from(self.events.values(), self.running))
     }
