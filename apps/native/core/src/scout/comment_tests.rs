@@ -1640,6 +1640,25 @@ fn a_sent_ask_scout_could_not_note_says_so_and_keeps_its_card() {
     assert!(scout.sent_comment(&ask_id, "m-23", "ada").unwrap().cards.is_empty());
 }
 
+// "It raised 1 card. You sent 3 on" did not add up: a comment's ask was never counted as raised.
+#[test]
+fn a_sent_ask_is_not_counted_as_a_raised_card_sent_on() {
+    let tmp = TempDir::new();
+    let deps = MockCommentDeps::new(tmp.path(), "2026-09-16T10:00:00Z");
+    let settings = ScoutSettings {
+        on: true,
+        teammate_id: Some("scout-1".to_owned()),
+        ..ScoutSettings::default()
+    };
+    let week = super::types::empty_week("2026-09-16");
+    deps.write_kept(&json!({ "settings": settings.to_json(), "week": week.to_json() }));
+    let scout = Scout::with_scheduler(deps.clone(), FakeScheduler::new(0));
+    answered_post(&deps, &scout);
+    let on_disk: Value = serde_json::from_slice(&fs::read(&deps.file).unwrap()).unwrap();
+    assert_eq!(on_disk["week"]["from"], "2026-09-16");
+    assert_eq!(on_disk["week"]["sent"], 0);
+}
+
 /// Electron's reader fixture: no process, network, model, or real account.
 fn electron_read(
     reader: &CommentReader,

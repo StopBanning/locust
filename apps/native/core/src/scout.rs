@@ -2995,10 +2995,11 @@ impl Scout {
                     .map(|d| scout_day(d.with_timezone(&tz)))
                     .unwrap_or_default();
                 if card_day >= week.from {
+                    // A comment's ask is not counted among the week's raised cards, so it is not among the sent ones.
                     if let Some(watch) = watch_of_key(&card.fact.key) {
                         week.watch_mut(watch).used += 1;
+                        week.sent += 1;
                     }
-                    week.sent += 1;
                 }
             }
             Ok(next)
