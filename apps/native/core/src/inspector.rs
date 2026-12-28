@@ -390,31 +390,22 @@ pub fn cost_label_and_line(events: &[Value], running: bool) -> (&'static str, St
     // Subscription receipts report API-equivalent dollars and token totals too.
     // State the actual billing before falling back to measured usage.
     if let Some(cost) = crate::relay::mission_cost_from_events(events)
-        && cost.plan && cost.usd.is_none() && cost.premium_requests.is_none()
+        && (cost.plan || cost.usd.is_some() || cost.premium_requests.is_some())
+        && let Some(line) = crate::benchmark::cost_line(Some(&cost))
     {
-        return ("Cost", "in your plan".into());
+        return ("Cost", line);
     }
-    let mut usd: Option<f64> = None;
     let mut input_tokens: u64 = 0;
     let mut output_tokens: u64 = 0;
     for event in events {
         let usage = &event["payload"]["usage"];
         if usage.is_object() {
-            if let Some(c) = usage["costUsd"].as_f64() {
-                usd = Some(usd.unwrap_or(0.0) + c);
-            }
             if let Some(i) = usage["inputTokens"].as_u64() {
                 input_tokens = input_tokens.max(i);
             }
             if let Some(o) = usage["outputTokens"].as_u64() {
                 output_tokens = output_tokens.max(o);
             }
-        }
-    }
-    if let Some(usd) = usd {
-        let cost = crate::benchmark::RunCost { usd: Some(usd), ..Default::default() };
-        if let Some(line) = crate::benchmark::cost_line(Some(&cost)) {
-            return ("Cost", line);
         }
     }
     if input_tokens > 0 || output_tokens > 0 {
@@ -771,7 +762,7 @@ mod tests {
             running: false,
             events: vec![
                 json!({"id":"e3","type":"run.started","sourceAdapter":"claude","occurredAt":"2026-11-12T10:01:00.000Z","payload":{}}),
-                json!({"id":"e4","type":"run.completed","sourceAdapter":"claude","occurredAt":"2026-11-12T10:01:10.000Z","payload":{"usage":{"costUsd":0.0125}}}),
+                json!({"id":"e4","type":"run.completed","sourceAdapter":"claude","occurredAt":"2026-11-12T10:01:10.000Z","payload":{"usage":{"usd":0.0125}}}),
             ],
             event_count: 2,
             events_truncated: false,
