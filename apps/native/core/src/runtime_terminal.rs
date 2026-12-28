@@ -1291,7 +1291,6 @@ fn persist(
     exchanges: Vec<Exchange>,
     owner: Option<&str>,
 ) -> Result<CaughtUp, String> {
-    use std::io::Write;
     let mut owners = std::collections::BTreeMap::new();
     let runtime = meta["runtime"].as_str().ok_or("Invalid runtime")?;
     let count = exchanges.len();
@@ -1342,32 +1341,7 @@ fn persist(
         for (i, (kind, at, payload)) in events.into_iter().enumerate() {
             records.push(serde_json::json!({"schemaVersion":27,"recordType":"mission.event","ledgerSequence":i+2,"occurredAt":at,"event":{"id":format!("{run}:{}",i+1),"runId":run,"missionId":mission,"sequence":i+1,"occurredAt":at,"sourceAdapter":runtime,"requestedRouteId":meta["requestedRouteId"],"resolvedRouteId":meta["resolvedRouteId"],"runtimeThreadId":id,"type":kind,"payload":payload}}));
         }
-        let dir = store.ledger_dir().map_err(|e| e.to_string())?;
-        let pending = format!(".{mission}.tmp");
-        // terminal-catch-up.ts:393–434: only a recorded terminal
-        // exchange advances its import receipt. The Windows Store must
-        // publish the complete, synced new ledger through its held
-        // directory and source; the old File-only writer cannot do that.
-        #[cfg(windows)]
-        store.write_checked_replacement(&dir, &format!("{mission}.jsonl"), &pending, false, |f| {
-            for record in records { writeln!(f, "{record}")?; }
-            f.sync_all()
-        }).map_err(|e| e.to_string())?;
-        #[cfg(not(windows))]
-        {
-            let mut f = store
-                .create_new_file_in(&dir, &pending)
-                .map_err(|e| e.to_string())?;
-            for record in records {
-                writeln!(f, "{record}").map_err(|e| e.to_string())?;
-            }
-            f.sync_all().map_err(|e| e.to_string())?;
-            std::fs::rename(
-                dir.join(&pending),
-                store.write_path(&mission).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        write_terminal_ledger(store, &mission, &records)?;
         imports[id] = serde_json::json!({"through":e.finished});
         store.save_json("terminal-imports.json", &imports)?;
         #[cfg(any(test, feature = "test-hooks"))]
@@ -1387,6 +1361,37 @@ fn persist(
         previous = mission;
     }
     Ok(CaughtUp { imported: count, latest: previous, owners })
+}
+
+fn write_terminal_ledger(store: &crate::store::Store, mission: &str, records: &[Value]) -> Result<(), String> {
+    use std::io::Write;
+    let dir = store.ledger_dir().map_err(|e| e.to_string())?;
+    let pending = format!(".{mission}.tmp");
+    // terminal-catch-up.ts:393–434: only a recorded terminal
+    // exchange advances its import receipt. The Windows Store must
+    // publish the complete, synced new ledger through its held
+    // directory and source; the old File-only writer cannot do that.
+    #[cfg(windows)]
+    store.write_checked_replacement(&dir, &format!("{mission}.jsonl"), &pending, false, |f| {
+        for record in records { writeln!(f, "{record}")?; }
+        f.sync_all()
+    }).map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    {
+        let mut f = store
+            .create_new_file_in(&dir, &pending)
+            .map_err(|e| e.to_string())?;
+        for record in records {
+            writeln!(f, "{record}").map_err(|e| e.to_string())?;
+        }
+        f.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(
+            dir.join(&pending),
+            store.write_path(mission).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1488,13 +1493,18 @@ mod import_tests {
             // Create a conflicting ordinary target after staging, not a
             // protected path and not a fake result from the publisher.
             std::fs::write(&path,b"the other writer's bytes").unwrap();
-            *seen.borrow_mut()=Some(path);
+            *seen.borrow_mut()=Some((path, id.to_owned(), lines));
         });
         let meta=json!({"runtime":"codex","model":"synthetic","requestedRouteId":"codex:synthetic","resolvedRouteId":"codex:synthetic","sandbox":"read-only","workspaceId":"native","cliVersion":null,"executionPolicyVersion":1});
         let exchange=||Exchange{prompt:"hello".into(),answer:Some("world".into()),started:"2026-11-10T00:00:00.000Z".into(),
             finished:"2026-11-10T00:00:01.000Z".into(),lines:3,..Exchange::default()};
         assert!(persist(&store,&meta,"12345678","mission_previous".into(),until.clone(),vec![exchange()],None).is_err());
-        let target=saw.borrow_mut().take().unwrap();
+        let (target,id,records)=saw.borrow_mut().take().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(),b"the other writer's bytes");
+        // This time the name already exists before the call. The same
+        // actual helper must be an exclusive new-ledger publisher,
+        // not even an identity-checked replacement of another turn.
+        assert!(write_terminal_ledger(&store,&id,&records).is_err());
         assert_eq!(std::fs::read(&target).unwrap(),b"the other writer's bytes");
         assert_eq!(store.seeded_json("terminal-imports.json",json!({})).unwrap(),until);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(),1,"refused staging is removed, not left as another turn");
