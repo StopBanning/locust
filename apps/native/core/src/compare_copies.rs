@@ -82,7 +82,7 @@ pub fn make_compare_copy(
         .canonicalize()
         .map_err(|_| "The folder to copy could not be read.".to_string())?;
     let limits = limits.unwrap_or(LIMITS);
-    if !measure(&source, limits).unwrap_or(false) {
+    if !measure(&source, limits).map_err(|e| crate::routine_copy::could_not_measure(&e))? {
         return Err(format!(
             "It answers in a copy of the folder, and this folder is too big to copy ({}).",
             too_big(limits)
@@ -157,7 +157,7 @@ pub fn bring_in_copy(
         }
         Ok(full)
     };
-    let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &place)?;
+    let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &target, &place)?;
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }

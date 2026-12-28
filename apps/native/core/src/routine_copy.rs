@@ -57,6 +57,11 @@ pub(crate) fn too_big(limits: Limits) -> String {
     format!("more than {grouped} files or {} MB", (limits.bytes as f64 / (1024.0 * 1024.0)).round() as u64)
 }
 
+/// A folder that could not be read is not one that is too big.
+pub(crate) fn could_not_measure(error: &std::io::Error) -> String {
+    format!("It answers in a copy of the folder, and part of this folder could not be read: {error}.")
+}
+
 /// `nameFor`: `rt_` and letters or digits, so a copy can never climb out of its root.
 fn name_for(routine_id: &str) -> Result<&str, String> {
     let ok = routine_id.strip_prefix("rt_").is_some_and(|rest| (1..=40).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -250,10 +255,17 @@ fn moved_out_of_sight(copy: &Path, dir: &Path, inside: bool, gone: &std::collect
 }
 
 /// Which of a copy's changes the person has since made differently in the folder.
-pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: &CopyChanges, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<Vec<String>, String> {
+pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: &CopyChanges, copy: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<Vec<String>, String> {
     let mut yours = Vec::new();
     for path in changes.changed.iter().chain(&changes.deleted) {
-        if hash_of(&place(path)?).ok().as_ref() == before.get(path) {
+        let mine = place(path)?;
+        let holds = hash_of(&mine).ok();
+        if holds.as_ref() == before.get(path) {
+            continue;
+        }
+        // Already as the copy has it: an earlier Keep wrote it, and could not record that it had.
+        let theirs = at(copy, path);
+        if holds == hash_of(&theirs).ok() && mine.exists() == theirs.exists() {
             continue;
         }
         // A new spelling of a file that goes finds that file, on a drive that reads capitals and small letters alike.
@@ -407,7 +419,7 @@ impl RoutineCopies {
         let target = self.path(routine_id)?;
         self.remove_named(routine_id)?;
         let source = folder.canonicalize().map_err(|_| "The folder to copy could not be read.".to_string())?;
-        if !measure(&source, self.limits).unwrap_or(false) {
+        if !measure(&source, self.limits).map_err(|e| could_not_measure(&e))? {
             return Err(format!("It answers in a copy of the folder, and this folder is too big to copy ({}).", too_big(self.limits)));
         }
         fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
@@ -489,11 +501,11 @@ impl RoutineCopies {
             }
             Ok(joined)
         };
-        let yours = changed_by_the_person(&before, &changes, &in_folder)?;
+        let copy = self.path(routine_id)?;
+        let yours = changed_by_the_person(&before, &changes, &copy, &in_folder)?;
         if !yours.is_empty() {
             return Ok(BringIn::YourChanges(yours));
         }
-        let copy = self.path(routine_id)?;
         put_in(&copy, &changes, &copy.with_extension("before"), &in_folder)?;
         touched.sort();
         Ok(BringIn::Brought(touched))
@@ -702,6 +714,38 @@ pub(crate) mod tests {
         assert_eq!(copies.keep("rt_abc").unwrap(), BringIn::Brought(vec!["a.md".into(), "made/b.md".into()]));
         assert_eq!(fs::read_to_string(folder.0.join("made/b.md")).unwrap(), "b, new\n");
         assert!(!copy.with_extension("before").exists());
+    }
+
+    #[test]
+    fn a_keep_that_wrote_everything_and_could_not_be_recorded_can_be_pressed_again() {
+        let (folder, _root, copies, copy) = one_file("a.md", "a, mine\n");
+        fs::write(folder.0.join("gone.md"), "old\n").unwrap();
+        let copy_again = copies.make("rt_abc", &folder.0).unwrap();
+        assert_eq!(copy, copy_again);
+        fs::write(copy.join("a.md"), "a, new\n").unwrap();
+        fs::remove_file(copy.join("gone.md")).unwrap();
+        fs::write(copy.join("b.md"), "b, new\n").unwrap();
+        let all = BringIn::Brought(vec!["a.md".into(), "b.md".into(), "gone.md".into()]);
+        assert_eq!(copies.keep("rt_abc").unwrap(), all);
+        assert_eq!(copies.keep("rt_abc").unwrap(), all);
+        // An edit of the person's own after that is still theirs.
+        fs::write(folder.0.join("b.md"), "b, and a word of mine\n").unwrap();
+        assert_eq!(copies.keep("rt_abc").unwrap(), BringIn::YourChanges(vec!["b.md".into()]));
+        assert_eq!(fs::read_to_string(folder.0.join("b.md")).unwrap(), "b, and a word of mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_called_too_big() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, root) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"));
+        let shut = folder.0.join("shut");
+        fs::create_dir_all(&shut).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = RoutineCopies::new(&root.0).make("rt_abc", &folder.0);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("could not be read") && !refused.contains("too big"), "{refused}");
     }
 
     #[test]
