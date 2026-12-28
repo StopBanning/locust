@@ -237,8 +237,13 @@ impl Engine {
 
     /// One tool call: Locust's own words back, or why the call didn't happen.
     pub fn call(&self, name: &str, arguments: Value) -> Result<ToolText, String> {
+        self.call_body(name, arguments).map(|body| tool_text(&body))
+    }
+
+    /// The whole answer: its words, and what Locust says of the turn beside them.
+    fn call_body(&self, name: &str, arguments: Value) -> Result<Value, String> {
         if let Some(direct) = &self.direct {
-            return Ok(tool_text(&direct(name, &arguments)));
+            return Ok(direct(name, &arguments));
         }
         let (url, token) = self.door()?;
         let response = self
@@ -257,7 +262,7 @@ impl Engine {
                 _ => NO_ANSWER,
             }.into()),
         };
-        Ok(tool_text(&body))
+        Ok(body)
     }
 
     pub fn teammates(&self) -> Result<Vec<Teammate>, String> {
@@ -333,7 +338,12 @@ impl Engine {
 
     /// The newest turn; waits up to `wait_seconds` (at most WAIT_LIMIT_S) inside Locust for it to end.
     pub fn reply(&self, conversation_id: &str, wait_seconds: u64) -> Result<Reply, String> {
-        let said = self.call("read_reply", json!({ "conversation_id": conversation_id, "wait_seconds": wait_seconds.min(WAIT_LIMIT_S) }))?;
+        let body = self.call_body("read_reply", json!({ "conversation_id": conversation_id, "wait_seconds": wait_seconds.min(WAIT_LIMIT_S) }))?;
+        let said = tool_text(&body);
+        // Whether the turn is done is Locust's to say: an answer may begin with any words, "Still working" too.
+        if body["structuredContent"]["status"] == "done" && !said.is_error {
+            return Ok(Reply::Answer(said.text));
+        }
         Ok(classify_reply(said))
     }
 }
@@ -951,6 +961,18 @@ mod model_tests {
                 },
             ]
         );
+    }
+    /// What a turn is comes from Locust's own status, never from how the teammate's answer begins.
+    #[test]
+    fn an_answer_that_begins_like_a_turn_at_work_is_still_the_answer() {
+        let reply = |status: &'static str| {
+            let engine = Engine::direct(std::sync::Arc::new(move |_: &str, _: &Value| {
+                json!({"content": [{"type": "text", "text": "Still working hours are 9 to 5."}], "structuredContent": {"status": status}})
+            }));
+            engine.reply("mission_1", 0).unwrap()
+        };
+        assert!(matches!(reply("done"), Reply::Answer(text) if text == "Still working hours are 9 to 5."));
+        assert!(matches!(reply("working"), Reply::Working(_)));
     }
     #[test]
     fn sends_only_explicit_turn_options_and_uses_existing_control_tools() {
