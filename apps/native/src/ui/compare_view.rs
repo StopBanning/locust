@@ -1363,6 +1363,7 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     if s.compare.active_id.as_deref() != Some(cmp_id) || file_work_busy(s) { return }
     let Some(store) = s.data.clone() else { return };
     let folder = active_folder(s);
+    let project = s.home.folder_path.as_deref().filter(|path| !path.is_empty()).map(PathBuf::from);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
@@ -1379,8 +1380,21 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     s.compare.file_work.request((store, folder, cmp_id.to_owned(), slot), move |(store, folder, cmp_id, slot)| {
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
+        let folder = folder_asked_in(&store, &cmp_id, folder, project);
         keep_files(store, folder, &cmp_id, slot, initial)
     });
+}
+
+/// The folder a Keep writes into: the selected teammate's own, unless the comparison was asked in the project that is
+/// open. Without this, "Open that folder, then keep it" could never be followed beside a teammate with its own folder.
+fn folder_asked_in(
+    store: &crate::store::Store, cmp_id: &str, folder: Option<PathBuf>, project: Option<PathBuf>,
+) -> Option<PathBuf> {
+    use locust_core::desk_compare::not_another_project;
+    let cmp = locust_core::compare::CompareStore::from_store(store).and_then(|kept| kept.get(cmp_id));
+    let Ok(Some(cmp)) = cmp else { return folder };
+    let asked_in = |place: &Option<PathBuf>| place.is_some() && not_another_project(store, place.as_deref(), &cmp).is_ok();
+    if !asked_in(&folder) && asked_in(&project) { project } else { folder }
 }
 
 fn keep_files(
