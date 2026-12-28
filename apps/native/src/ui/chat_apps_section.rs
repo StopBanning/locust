@@ -15,7 +15,8 @@ const CHAT_NOTE_CAP: f32 = 446.125;
 
 // ChatAppRow.tsx:17,25: a failed call leaves the previous settings in place.
 const READ_FAILED: &str = "This setting could not be read. It is unchanged.";
-const CHANGE_FAILED: &str = "This setting could not be changed. It is unchanged.";
+/// A lost answer may still have changed it, so nothing is claimed (Electron says "It is unchanged").
+const CHANGE_FAILED: &str = "This setting may not have been changed. Check what it says now.";
 const APPS: [ChatAppId; 3] = [ChatAppId::Discord, ChatAppId::Slack, ChatAppId::Telegram];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +53,8 @@ pub(super) struct ChatAppsState {
     reading: Option<ChatReading>,
     /// Apps this mount already asked a first pairing link for (ChatAppRow.tsx:33-37 `asked`).
     asked_link: std::collections::HashSet<ChatAppId>,
+    /// When a code that had run out was last asked for again, in milliseconds.
+    asked_again: HashMap<ChatAppId, i64>,
     #[cfg(test)]
     opened_for_test: Vec<String>,
     pub busy: bool,
@@ -99,6 +102,7 @@ impl ChatAppsState {
         self.press_generation = self.press_generation.wrapping_add(1);
         self.copied.clear();
         self.asked_link.clear();
+        self.asked_again.clear();
     }
 
     pub fn is_open(&self, app: ChatAppId) -> bool {
@@ -161,7 +165,8 @@ fn finish_read(s:&mut State)->bool{
                     if s.chat_apps.failures.get(&app)==Some(&READ_FAILED)||s.chat_apps.failures.get(&app)==Some(&chat_host::UNSUPPORTED){s.chat_apps.failures.remove(&app);}
                     s.chat_apps.set_settings(app,settings);
                 }
-                Err(why)=>{s.chat_apps.failures.insert(app,why);}
+                // What was said about a change that got no answer is not replaced by the read after it.
+                Err(why)=>if why!=READ_FAILED||s.chat_apps.failures.get(&app)!=Some(&CHANGE_FAILED){s.chat_apps.failures.insert(app,why);},
             }
         }
     }
@@ -241,6 +246,8 @@ fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
         s.chat_apps.set_settings(app, next);
     } else {
         s.chat_apps.failures.insert(app, CHANGE_FAILED);
+        // A pairing is asked for by the section itself too, and has its own next try (`follow`).
+        if change != Change::Pair { reload(s); }
     }
 }
 
@@ -287,6 +294,7 @@ fn finish_telegram_change(s: &mut State) -> bool {
         s.chat_apps.set_settings(ChatAppId::Telegram, next);
     } else {
         s.chat_apps.failures.insert(ChatAppId::Telegram, CHANGE_FAILED);
+        reload(s);
     }
     true
 }
@@ -484,6 +492,7 @@ fn pairing_code(s: &State, l: &crate::look::controls::Look, app: ChatAppId, code
         .child(copy_button(s, l, app, false))
 }
 
+const ASK_AGAIN_MS: i64 = 30_000;
 const COPIED_FOR: std::time::Duration = crate::look::motion::CHAT_PAIR_COPY_RECEIPT_HOLD;
 
 /// While the App section is mounted, each row follows its app (ChatAppRow.tsx:11-45): it reads again when the host
@@ -532,8 +541,18 @@ fn follow(s: &mut State, changes: u64, now_ms: i64) -> (bool, Option<std::time::
                 let ends = chrono::DateTime::parse_from_rfc3339(&until).map(|t| t.timestamp_millis()).unwrap_or(now_ms);
                 let left = std::time::Duration::from_millis((ends - now_ms).max(1_000) as u64);
                 if ends <= now_ms {
-                    change_settings(s, app, Change::Pair);
-                    changed = true;
+                    // One that could not be renewed is asked for again in half a minute, not on every poll.
+                    let since = s.chat_apps.asked_again.get(&app).map_or(ASK_AGAIN_MS, |at| now_ms.saturating_sub(*at).max(0));
+                    let wait = if since >= ASK_AGAIN_MS {
+                        s.chat_apps.asked_again.insert(app, now_ms);
+                        change_settings(s, app, Change::Pair);
+                        changed = true;
+                        ASK_AGAIN_MS
+                    } else {
+                        ASK_AGAIN_MS - since
+                    };
+                    let wait = std::time::Duration::from_millis(wait as u64);
+                    next = Some(next.map_or(wait, |n| n.min(wait)));
                 } else {
                     next = Some(next.map_or(left, |n| n.min(left)));
                 }

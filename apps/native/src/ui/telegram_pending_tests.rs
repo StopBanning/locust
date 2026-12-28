@@ -50,6 +50,8 @@ fn held(change: Change) -> (rune::Runtime<State>, Held) {
             }
             _ => a.telegram = paired(),
         }
+        // The read that follows a lost answer finds nothing new here.
+        a.read_for_test = Some(Arc::new(|_| None));
         a.telegram_work_for_test = Some(Arc::new(move |request| {
             started_send.send((request, std::thread::current().id())).unwrap();
             release_rx.lock().unwrap().recv_timeout(WAIT).unwrap_or(None)
@@ -149,7 +151,7 @@ fn a_failed_telegram_alert_change_keeps_it_off_and_releases_the_row() {
     finish(&mut rt, held, None);
     let failure = element(&rt, "chat-app-failure-telegram");
     assert_eq!(failure.role, "status");
-    assert_eq!(failure.text.as_deref(), Some("This setting could not be changed. It is unchanged."));
+    assert_eq!(failure.text.as_deref(), Some("This setting may not have been changed. Check what it says now."));
     assert_eq!(rt.state.chat_apps.telegram.alerts, Some(false));
     assert!(focusable(&rt, "chat-app-alerts-telegram"));
 }
