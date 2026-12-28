@@ -38,6 +38,7 @@ pub(super) enum ActionOutcome {
     },
     PostEdited {
         card_id: String,
+        revision: u64,
         result: Result<ScoutState, String>,
     },
     Posted {
@@ -98,7 +99,11 @@ pub(super) struct Panel {
     pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
     #[cfg(test)]
     pub(super) look_work_for_test: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>>,
+    #[cfg(test)]
+    post_edit_work_for_test: Option<Arc<dyn Fn(String, String) -> Result<ScoutState, String> + Send + Sync>>,
     pub post_edits: HashMap<String, TextEdit>,
+    post_edit_revisions: HashMap<String, u64>,
+    post_edit_clock: u64,
     pub post_busy: HashSet<String>,
     // FixLine in Electron keeps an independent busy interval per card.
     fix_jobs: HashMap<String, Latest<Result<(),String>>>,
@@ -162,7 +167,11 @@ impl Default for Panel {
             notes_work_for_test: None,
             #[cfg(test)]
             look_work_for_test: None,
+            #[cfg(test)]
+            post_edit_work_for_test: None,
             post_edits: HashMap::new(),
+            post_edit_revisions: HashMap::new(),
+            post_edit_clock: 0,
             post_busy: HashSet::new(),
             fix_jobs: HashMap::new(),
             fix_errors: HashMap::new(),
@@ -399,10 +408,13 @@ pub(super) fn poll(s: &mut State) -> bool {
                     }
                 }
             }
-            ActionOutcome::PostEdited { card_id, result } => {
+            ActionOutcome::PostEdited { card_id, revision, result } => {
                 match result {
                     Ok(st) => {
-                        s.scout.post_edits.remove(&card_id);
+                        if s.scout.post_edit_revisions.get(&card_id) == Some(&revision) {
+                            s.scout.post_edits.remove(&card_id);
+                            s.scout.post_edit_revisions.remove(&card_id);
+                        }
                         s.scout.post_errors.remove(&card_id);
                         s.scout.state = Some(st);
                     }
@@ -416,6 +428,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 match result {
                     Ok(st) => {
                         s.scout.post_edits.remove(&card_id);
+                        s.scout.post_edit_revisions.remove(&card_id);
                         s.scout.post_errors.remove(&card_id);
                         s.scout.state = Some(st);
                     }
@@ -699,6 +712,7 @@ pub(super) fn dismiss_card(s: &mut State, card_id: String, how: Option<ScoutOutc
 pub(super) fn dismiss_cards(s: &mut State, card_ids: Vec<String>, how: Option<ScoutOutcome>) {
     for card_id in &card_ids {
         s.scout.post_edits.remove(card_id);
+        s.scout.post_edit_revisions.remove(card_id);
         s.scout.post_busy.remove(card_id);
         s.scout.post_errors.remove(card_id);
         if s.scout
@@ -754,11 +768,27 @@ pub(super) fn sent_comment(
     }
 }
 
+fn changed_post_edit(panel: &mut Panel, card_id: &str) {
+    panel.post_edit_clock = panel.post_edit_clock.wrapping_add(1);
+    panel.post_edit_revisions.insert(card_id.to_owned(), panel.post_edit_clock);
+}
+
 pub(super) fn edit_post(s: &mut State, card_id: String, message: String) {
+    let Some(revision) = s.scout.post_edit_revisions.get(&card_id).copied() else { return; };
+    #[cfg(test)]
+    if let Some(work) = s.scout.post_edit_work_for_test.clone() {
+        s.scout.action_job.request((), move |()| ActionOutcome::PostEdited {
+            card_id: card_id.clone(),
+            revision,
+            result: work(card_id, message),
+        });
+        return;
+    }
     if let Some(host) = ensure_host(s) {
         let id = card_id.clone();
         s.scout.action_job.request((), move |()| ActionOutcome::PostEdited {
             card_id: id.clone(),
+            revision,
             result: host.scout.edit_post_checked(&id, &message),
         });
     } else if let Some(st) = &mut s.scout.state {
@@ -775,6 +805,7 @@ pub(super) fn edit_post(s: &mut State, card_id: String, message: String) {
         {
             post.message = message;
             s.scout.post_edits.remove(&card_id);
+            s.scout.post_edit_revisions.remove(&card_id);
             s.scout.post_errors.remove(&card_id);
         }
     }
@@ -1296,6 +1327,7 @@ fn render_card(
         if let Some(edit) = editing_post {
             let id_edit = card.card_id.clone();
             let id_keep = card.card_id.clone();
+            let id_changed = card.card_id.clone();
             let initial_msg = post.message.clone();
             let keep_msg = edit.text.clone();
             post_box = post_box
@@ -1311,11 +1343,16 @@ fn render_card(
                         .role("textbox")
                         .label("Comment to post")
                         .on_edit(move |s: &mut State| {
-                            let fallback = initial_msg.clone();
+                            if !s.scout.post_edits.contains_key(&id_edit) {
+                                changed_post_edit(&mut s.scout, &id_edit);
+                            }
                             s.scout
                                 .post_edits
                                 .entry(id_edit.clone())
-                                .or_insert_with(|| TextEdit::new(&fallback))
+                                .or_insert_with(|| TextEdit::new(&initial_msg))
+                        })
+                        .on_input_change(move |s: &mut State, _| {
+                            changed_post_edit(&mut s.scout, &id_changed);
                         }),
                 )
                 .child(
@@ -1421,6 +1458,7 @@ fn render_card(
             .key(format!("scout-post-edit-{}", card.card_id))
             .on_press(move |s: &mut State| {
                 s.scout.post_errors.remove(&id_edit_btn);
+                changed_post_edit(&mut s.scout, &id_edit_btn);
                 s.scout
                     .post_edits
                     .insert(id_edit_btn.clone(), TextEdit::new(&msg_for_edit));
@@ -3904,5 +3942,114 @@ pub(super) mod tests {
         drop(rt);
         drop(owner);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_kept_scout_comment_does_not_discard_words_typed_during_its_save() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+        let mut s = base_state(true);
+        let mut card = make_card("c_edit_held", ScoutUrgency::Now, "A comment is ready");
+        card.fact.post = Some(locust_core::scout::types::ScoutPost {
+            repository: "fixture/project".into(), number: 1, message: "Draft".into(),
+            attempted: None, posted_url: None, failed: None,
+        });
+        s.scout.state.as_mut().unwrap().cards = vec![card];
+        let snapshot = s.scout.state.clone().unwrap();
+        let (entered, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.post_edit_work_for_test = Some(Arc::new(move |_, words| {
+            entered.send(words.clone()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            let mut state = snapshot.clone();
+            state.cards[0].fact.post.as_mut().unwrap().message = words;
+            Ok(state)
+        }));
+        let mut rt = Box::new(render_state(s, home_sec_el));
+        click_key(&mut rt, "scout-post-edit-c_edit_held");
+        assert!(rt.accessibility_action("scout-post-input-c_edit_held",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value("Draft first".into()))));
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.post_edits.get("c_edit_held").unwrap().text,"Draft first");
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_held",rune::accesskit::Action::Click,None),"Keep this text has a reachable action");
+        rt.frame(0.0);
+        let first = began.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(first, "Draft first");
+        assert!(rt.accessibility_action("scout-post-input-c_edit_held",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value("Draft first second".into()))));
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.post_edits.get("c_edit_held").unwrap().text,"Draft first second");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.state.as_ref().unwrap().cards[0].fact.post.as_ref().unwrap().message != first {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "first save did not land");
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.post_edits.get("c_edit_held").map(|e| e.text.as_str()), Some("Draft first second"));
+        assert!(rt.find("scout-post-input-c_edit_held").is_some());
+        assert!(rt.find("scout-post-send-c_edit_held").is_none());
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_held",rune::accesskit::Action::Click,None),"Keep this text has a reachable action");
+        rt.frame(0.0);
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "Draft first second");
+        // Same words after two real editing actions still have a newer revision.
+        for value in ["Draft first secondx","Draft first second"] {
+            assert!(rt.accessibility_action("scout-post-input-c_edit_held",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value(value.into()))));
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state.scout.post_edits["c_edit_held"].text,"Draft first second");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.action_job.is_pending() {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "same-words save did not finish");
+            std::thread::yield_now();
+        }
+        rt.update_if(|s, _| poll(s));
+        rt.frame(0.0);
+        assert!(rt.find("scout-post-input-c_edit_held").is_some(), "the later edit revision must survive even with the same words");
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_held",rune::accesskit::Action::Click,None));
+        rt.frame(0.0);
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "Draft first second");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.post_edits.contains_key("c_edit_held") {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "second save did not land");
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().cards[0].fact.post.as_ref().unwrap().message, "Draft first second");
+        assert!(rt.find("scout-post-send-c_edit_held").is_some());
+    }
+
+    // case: says when posted or failed and never offers Post again
+
+    #[test]
+    fn a_stale_keep_press_after_dismissing_a_scout_comment_starts_no_save() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut s = base_state(true);
+        let mut card = make_card("c_edit_stale", ScoutUrgency::Now, "A comment is ready");
+        card.fact.post = Some(locust_core::scout::types::ScoutPost {
+            repository: "fixture/project".into(), number: 2, message: "Draft".into(),
+            attempted: None, posted_url: None, failed: None,
+        });
+        s.scout.state.as_mut().unwrap().cards = vec![card];
+        let count = Arc::new(AtomicUsize::new(0));
+        let called = count.clone();
+        s.scout.post_edit_work_for_test = Some(Arc::new(move |_, _| {
+            called.fetch_add(1, Ordering::Release);
+            Err("A stale editor must not save.".into())
+        }));
+        let mut rt = Box::new(render_state(s, home_sec_el));
+        click_key(&mut rt, "scout-post-edit-c_edit_stale");
+        // Both callbacks refer to this last mounted frame. Dismiss is the
+        // person's first decision, so an old Keep seat cannot save it later.
+        assert!(rt.accessibility_action("scout-dismiss-c_edit_stale", rune::accesskit::Action::Click, None));
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_stale", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert!(rt.state.scout.state.as_ref().unwrap().cards.is_empty());
+        assert!(!rt.state.scout.action_job.is_pending());
+        assert_eq!(count.load(Ordering::Acquire), 0);
     }
 }
