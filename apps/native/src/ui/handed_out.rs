@@ -65,12 +65,12 @@ fn chip(word: &str, tone: Tone, l: &crate::look::controls::Look) -> El {
 
 /// The card under the turn `mission_id`, or None when it handed nothing out.
 pub(super) fn card(s: &State, mission_id: &str, messages: &[locust_core::peer_thread::Message], p: &Palette) -> Option<El> {
-    card_at(s,mission_id,messages,p,true)
+    card_at(s,mission_id,messages,p)
 }
 pub(super) fn card_beside(s:&State,mission_id:&str,messages:&[locust_core::peer_thread::Message],p:&Palette)->Option<El>{
-    card_at(s,mission_id,messages,p,false)
+    card_at(s,mission_id,messages,p)
 }
-fn card_at(s:&State,mission_id:&str,messages:&[locust_core::peer_thread::Message],p:&Palette,navigate:bool)->Option<El>{
+fn card_at(s:&State,mission_id:&str,messages:&[locust_core::peer_thread::Message],p:&Palette)->Option<El>{
     let handed=handed(s,messages);
     let label = call_todos::handed_out_label(&handed)?;
     let l = crate::look::controls::Look::of(p);
@@ -104,7 +104,7 @@ fn card_at(s:&State,mission_id:&str,messages:&[locust_core::peer_thread::Message
                 crate::look::controls::button(&l, "Open", crate::look::controls::Tone::Neutral, false)
                     .key(format!("handed-out-open-{id}"))
                     .label(format!("Open {who}\u{2019}s conversation: {task}"))
-                    .on_press_tx(move |s: &mut State, tx: &mut Tx| if navigate{peer_thread::open_mission_by_id(s, target.clone(), tx)}),
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| peer_thread::open_mission_by_id(s, target.clone(), tx)),
             );
         }
         card = card.child(line);

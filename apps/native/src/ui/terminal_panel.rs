@@ -54,6 +54,8 @@ pub(super) struct Panel {
     drawn_shells: std::cell::OnceCell<Vec<Shell>>,
     /// The shell chooser under the arrow (TerminalPanel.tsx `menuOpen`).
     pub menu: bool,
+    /// The screen, how far it had got, and the refusal under it when the window last took them.
+    drawn: Option<(usize, (u64, u64), Option<String>)>,
 }
 /// The panel keeps the mounted tab and its scrollback while the child
 /// is being ended on a worker. Only the process handle moves away.
@@ -81,6 +83,11 @@ impl Tab {
     fn poll(&mut self) -> Result<(), String> {
         if let Some(term) = self.term.as_mut() { term.poll()?; self.exit = term.exit; }
         Ok(())
+    }
+    fn watch(&self, wake: Option<&rune::Waker>, shown: bool) {
+        let Some(term) = &self.term else { return };
+        if let Some(wake) = wake { term.wake_with(wake.clone()); }
+        term.watch(shown);
     }
 }
 type ScreenId = std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>;
@@ -659,7 +666,11 @@ pub(super) fn clear_active_announcement(s: &State) {
     }
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_workers(s) | s.terminal.open;
+    let mut changed = poll_workers(s);
+    let shown = s.terminal.open && shown_in_workroom(page_shown(s));
+    for (i, t) in s.terminal.tabs.iter().enumerate() {
+        t.watch(s.send_waker.as_ref(), shown && i == s.terminal.active);
+    }
     if !s.terminal.open && s.terminal.speech_was_open {
         clear_active_announcement(s);
     }
@@ -698,6 +709,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     for e in &mut s.terminal.commands {
         if let Some(r) = &mut e.running {
+            if let Some(wake) = &s.send_waker { r.wake_with(wake.clone()); }
             match r.poll() {
                 Ok(Some(result)) => {
                     e.result = Some(result);
@@ -709,7 +721,26 @@ pub(super) fn poll(s: &mut State) -> bool {
             }
         }
     }
+    // Drawn again only for something new: this said "changed" at every look while the terminal was open, and each one
+    // built the whole window, a piece of text for every cell of the screen included.
+    let now = shown.then(|| {
+        let screen = s.terminal.tabs.get(s.terminal.active).map(|t| {
+            (std::sync::Arc::as_ptr(&t.screen) as usize, crate::invariants::lock(&t.screen).changes())
+        });
+        let (screen, at) = screen.unwrap_or_default();
+        (screen, at, s.terminal.error.clone())
+    });
+    if now.is_some() && now != s.terminal.drawn { changed = true; }
+    s.terminal.drawn = now;
     changed
+}
+const ENDING_LOOK: Duration = Duration::from_millis(100);
+/// A shell or a command whose output has ended is looked at again until it is seen to end: that comes a moment later, and
+/// nothing announces it.
+pub(super) fn wake_for_endings(s: &State, tx: &mut Tx) {
+    let ending = s.terminal.tabs.iter().any(|t| t.term.as_ref().is_some_and(terminal::Terminal::ending))
+        || s.terminal.commands.iter().any(|e| e.running.as_ref().is_some_and(own_command::Running::ending));
+    if ending { tx.wake_after(ENDING_LOOK); }
 }
 /// Electron keeps these entries locally and carries finished output with the next message once.
 fn carrying(s: &State) -> Vec<(usize,String)> {
@@ -1779,3 +1810,7 @@ mod terminal_a11y_tests;
 #[cfg(test)]
 #[path = "job241_c3.rs"]
 mod job241_c3;
+
+#[cfg(all(test, unix))]
+#[path = "terminal_wake_tests.rs"]
+mod terminal_wake_tests;

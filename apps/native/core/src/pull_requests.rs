@@ -682,6 +682,10 @@ pub fn conversation_pieces(text: &str) -> Vec<ConversationPiece> {
 /// may show a label and derived link status without copying those instead
 /// of the person's original words.
 pub fn conversation_pieces_with_ranges(text: &str) -> Vec<(std::ops::Range<usize>, ConversationPiece)> {
+    // Every link starts with a scheme: most messages have none, and are not searched three times to learn it.
+    if !text.contains("://") {
+        return vec![(0..text.len(), ConversationPiece::Text(text.to_owned()))];
+    }
     static CODE_RE: OnceLock<Regex> = OnceLock::new();
     static MD_LINK_RE: OnceLock<Regex> = OnceLock::new();
     static BARE_GH_RE: OnceLock<Regex> = OnceLock::new();
@@ -1333,6 +1337,18 @@ impl<T> LinkWatch<T> {
         let should_read = self.begin(&key, now, false);
         self.sync_arms(&is_moving);
         (id, should_read)
+    }
+
+    /// A queued read that never started and lost its last listener is not
+    /// a negative network answer. Keep older data but allow a later show to
+    /// ask normally; remove a never-read listenerless slot entirely.
+    pub fn cancel_pending(&mut self,address:&PullLinkAddress) {
+        let key=Self::key_of(address);
+        if let Some(slot)=self.slots.get_mut(&key) {
+            if !slot.listeners.is_empty() {return;}
+            slot.pending=false;
+            if slot.at==0 {self.slots.remove(&key);}
+        }
     }
 
     pub fn finish_read(&mut self, address: &PullLinkAddress, value: Option<T>, now: u64, is_moving: impl Fn(&T) -> bool) {

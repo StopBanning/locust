@@ -119,7 +119,11 @@ pub fn room_history_of(
         .iter()
         .position(|p| p.post_id == before_post_id)
         .unwrap_or(room.posts.len());
-    let posts = room.posts[..end]
+    // The brief can tell at most these posts. Cut before opening the
+    // ledgers, rather than reading all earlier answers only to drop them.
+    // Electron index.ts:7798–7835 makes this same selection first.
+    let start = end.saturating_sub(crate::room_history::ROOM_HISTORY_POSTS);
+    let posts = room.posts[start..end]
         .iter()
         .map(|entry| {
             let mut answers = Vec::new();
@@ -170,7 +174,14 @@ pub fn room_history_of(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static HISTORY_RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn mission_record(store: &Store, mission_id: &str) -> Option<MissionOutcomeRecord> {
+    #[cfg(test)]
+    HISTORY_RECORD_READS.with(|reads| reads.set(reads.get() + 1));
     let path = store.ledger_dir().ok()?.join(format!("{mission_id}.jsonl"));
     let text = std::fs::read_to_string(path).ok()?;
     let mut events = Vec::new();

@@ -338,3 +338,97 @@ fn job207_a_walkthrough_answer_returns_the_actual_diff_to_its_start() {
     rt.frame(0.016);
     assert!((element(&rt, "changes-walkthrough").rect[1]-after).abs() < 2.0);
 }
+
+struct C704WalkHost {
+    calls: std::sync::Mutex<Vec<String>>,
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+impl locust_core::engine_api::EngineApi for C704WalkHost {
+    fn run_panel(&self, mission: &str, _: &std::path::Path, _: &str, kind: &str) -> Result<String, String> {
+        assert_eq!(kind, "walkthrough");
+        self.calls.lock().unwrap().push(mission.into());
+        self.entered.send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).expect("release walkthrough");
+        Ok("SUMMARY: The first teammate's private walkthrough.\nFILE: note.txt\nWHY: Note changed.\nEND".into())
+    }
+    fn send(&self, _: locust_core::native::Send, _: locust_core::native::Origin) -> Result<locust_core::engine::Started, String> { unreachable!() }
+    fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+    fn owns(&self, _: &str) -> bool { false }
+    fn running(&self) -> Vec<String> { vec![] }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+#[inline(never)]
+fn c704_mount(folder: &std::path::Path) -> Box<Runtime<State>> {
+    let mut rt = Box::new(mount(Some(Ok(diff_fixture())), true));
+    rt.update(|s, _| {
+        s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+        s.changes.folder = folder.to_owned();
+        s.changes_repo_root = Some(folder.to_owned());
+        s.ledger = None;
+        s.teammates[0].name = "First teammate".into();
+        s.teammates[1].name = "Second teammate".into();
+        for i in 0..2 {
+            s.teammates[i].folder = Some(folder.to_string_lossy().into_owned());
+            s.teammates[i].busy = false;
+            s.conversations.insert(s.teammates[i].id.clone(), Conversation {
+                conversation_id: Some(format!("fixture_walk_{i}")), turns: vec![],
+            });
+        }
+        s.selected = 0;
+    });
+    rt.frame(0.016);
+    rt
+}
+
+#[test]
+fn c704_a_held_walkthrough_never_appears_under_another_teammate_in_the_same_folder() {
+    // The engine endpoint is a process-wide install. Keep it isolated from
+    // every other window fixture, as the existing compare owner tests do.
+    const CHILD: &str = "LOCUST_C704_HELD_WALK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::c704_a_held_walkthrough_never_appears_under_another_teammate_in_the_same_folder", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let dir = crate::tests::TempDir::new();
+    let folder = dir.0.canonicalize().unwrap();
+    assert!(std::process::Command::new("git").current_dir(&folder).args(["init", "-q"]).status().unwrap().success());
+    std::fs::write(folder.join("note.txt"), "changed\n").unwrap();
+    let (seen, entered) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let engine = std::sync::Arc::new(C704WalkHost { calls: Default::default(), entered: seen, release: std::sync::Mutex::new(held) });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let mut rt = c704_mount(&folder);
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.walk_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    click(&mut rt, "changes-walk");
+    entered.recv_timeout(std::time::Duration::from_secs(30)).expect("the actual Walk press reached the fake engine");
+    assert_eq!(engine.calls.lock().unwrap().as_slice(), ["fixture_walk_0"]);
+    assert!(rt.find("changes-walkthrough").is_some());
+    rt.update(|s, _| { s.selected = 1; });
+    rt.frame(0.016);
+    let stale_asking = rt.find("changes-walkthrough").is_some();
+    // Release the already accepted read before asserting so the failing
+    // baseline does not leave the stand-in worker held.
+    release.send(()).unwrap();
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("the first teammate's answer lands");
+    rt.update(|s, tx| { assert!(poll(s, tx)); });
+    rt.frame(0.016);
+    assert!(!says(&rt, "The first teammate's private walkthrough."));
+    assert!(rt.state.changes.walk.is_none(), "the first request is retired, not stored under the second teammate");
+    assert!(!stale_asking, "the second teammate cannot show the first teammate's pending walk");
+    assert!(rt.find("changes-walk").is_some(), "the second teammate may request their own walk");
+}

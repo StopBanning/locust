@@ -967,7 +967,11 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if pane.loading {
                         tx.settle();
                     }
-                    pane.items = snapshot.items.clone();
+                    // A read that found the same thread leaves the list where it is: what the column kept is kept by the
+                    // list's address (messages.rs), and a long conversation is not copied four times a second.
+                    if pane.items != snapshot.items {
+                        pane.items = snapshot.items.clone();
+                    }
                     s.ledger_history = worker.history_projection()
                         .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
                     s.changes.invalidate_history_turns();
@@ -1878,9 +1882,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         s.scout.pending_send_card_id = None;
-        // Only the interactive composer prepared a prompt with these attachments.
-        if original.is_some() { s.attached.clear(); }
-        compare_view::start_comparison(s, original.map(|draft| draft.words));
+        // Its own launch holds the words and the files until it has started.
+        compare_view::start_comparison(s, original);
         return;
     }
     let Some(target) = composer_target(s) else {
@@ -3824,6 +3827,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= pet_picks::poll(s);
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);
+    terminal_panel::wake_for_endings(s, tx);
     changed |= side_chat::poll(s);
     changed |= beside::poll(s, now, tx);
     changed |= review_changes::poll(s, now, tx);
@@ -4023,6 +4027,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         detach(s);
     }
     changed |= send_away::poll(s);
+    changed |= review_action::poll_pair(s);
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
         // A follow-up has no mark for the sidebar; its record still carries the press's own id.
@@ -5800,6 +5805,18 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--git-reads") {
         std::process::exit(locust_core::git_reads::serve_stdio());
     }
+    // A turn's own two helpers: each passes its agent's questions to the window over a socket and looks no program up,
+    // so neither waits for the login shell below. Claude starts them for its turns.
+    let browser_args: Vec<String> = std::env::args().collect();
+    if browser_args.get(1).map(String::as_str) == Some("--browser-bridge") {
+        if let Some(socket) = browser_args.get(2) && let Err(e) = browser_tools::serve(socket) { eprintln!("Browser tools: {e}"); std::process::exit(1); }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--permission-bridge") {
+        let result =
+            runtime::permission_bridge::serve(&std::env::args().nth(2).unwrap_or_default());
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     // Another app's stdio connection to Locust's door: it only reads the connection file and posts to the door.
     if std::env::args().nth(1).as_deref() == Some("--voice-call-bridge") {
         if let Some(connection) = std::env::args_os().nth(2) {
@@ -5887,16 +5904,6 @@ fn main() {
             }
         }
         std::process::exit(0);
-    }
-    let browser_args: Vec<String> = std::env::args().collect();
-    if browser_args.get(1).map(String::as_str) == Some("--browser-bridge") {
-        if let Some(socket) = browser_args.get(2) && let Err(e) = browser_tools::serve(socket) { eprintln!("Browser tools: {e}"); std::process::exit(1); }
-        return;
-    }
-    if std::env::args().nth(1).as_deref() == Some("--permission-bridge") {
-        let result =
-            runtime::permission_bridge::serve(&std::env::args().nth(2).unwrap_or_default());
-        std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     if std::env::args().nth(1).as_deref() == Some("--run") {
         let code = match run_cli::run(&std::env::args().skip(2).collect::<Vec<_>>()) {

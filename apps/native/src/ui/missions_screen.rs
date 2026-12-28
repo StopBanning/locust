@@ -49,7 +49,11 @@ pub(crate) struct Entry {
 /// Every conversation, a row each, in the order of their newest turns in the listing (newest first).
 pub(crate) fn conversations(s: &State) -> Vec<Entry> {
     let rows: Vec<SidebarMission> = recent_as_missions(s);
-    let position = |id: &str| s.recent.iter().position(|r| r.id == id).unwrap_or(usize::MAX);
+    let mut places = std::collections::HashMap::with_capacity(s.recent.len());
+    for (at, one) in s.recent.iter().enumerate() {
+        places.entry(one.id.as_str()).or_insert(at);
+    }
+    let position = |id: &str| places.get(id).copied().unwrap_or(usize::MAX);
     let mut entries: Vec<(usize, Entry)> = rows
         .into_iter()
         .map(|row| {

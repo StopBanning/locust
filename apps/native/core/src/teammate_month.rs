@@ -255,7 +255,8 @@ pub fn spend_for_month(
 ) -> Option<Spend> {
     let mut total = Spend::default();
     for turn in turns.iter().filter(|t| {
-        crate::spend::month_of(&t.at).as_deref() == Some(month) && owns(&t.conversation)
+        // Whose it is first: reading a date costs more, and most turns are somebody else's.
+        owns(&t.conversation) && crate::spend::month_of(&t.at).as_deref() == Some(month)
     }) {
         if let Some(n) = turn.usd {
             *total.usd.get_or_insert(0.) += n;

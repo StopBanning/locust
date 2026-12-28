@@ -123,6 +123,13 @@ pub(super) fn send_issue(s: &mut State) {
         return;
     }
     let url = report_problem::feedback_url(&current_facts(), &current_report(s));
+    // Keep the complete written description. If it cannot fit the encoded
+    // destination, refuse before invoking the actual opener, rather than
+    // inventing a failure of the browser or mail app.
+    if url.len() > report_problem::MAX_REPORT_URL {
+        s.feedback_dialog.error = Some("This report is too long for a GitHub issue link. Save as a file to keep all of it.".into());
+        return;
+    }
     s.feedback_dialog.error = None;
     s.feedback_dialog.last_sent = Some(FeedbackSent::Issue(url.clone()));
     if !s.feedback_dialog.suppress_os_open {
@@ -146,12 +153,24 @@ pub(super) fn send_email(s: &mut State) {
         return;
     }
     let url = report_problem::support_mailto_url(&current_facts(), &current_report(s));
+    // Keep the complete written description. If it cannot fit the encoded
+    // destination, refuse before invoking the actual opener, rather than
+    // inventing a failure of the browser or mail app.
+    if url.len() > report_problem::MAX_MAILTO_URL {
+        s.feedback_dialog.error = Some("This report is too long for an email link. Save as a file to keep all of it.".into());
+        return;
+    }
     s.feedback_dialog.error = None;
     s.feedback_dialog.last_sent = Some(FeedbackSent::Email(url.clone()));
     if !s.feedback_dialog.suppress_os_open {
         start_external(s, url, "Your mail app could not be opened. What you wrote is still here.");
     }
 }
+
+#[cfg(test)]
+type TestReportWrite = std::sync::Arc<dyn Fn(&std::path::Path,&str)->std::io::Result<()> + Send + Sync>;
+#[cfg(test)]
+thread_local! { static TEST_REPORT_WRITE: std::cell::RefCell<Option<TestReportWrite>> = const { std::cell::RefCell::new(None) }; }
 
 pub(super) fn save_file(s: &mut State, tx: &mut Tx) {
     if !ready(s) {
@@ -183,16 +202,28 @@ pub(super) fn save_file(s: &mut State, tx: &mut Tx) {
         match answer {
             Ok(None) => {}
             Ok(Some(path)) => {
-                if std::fs::write(&path, &content).is_ok() {
-                    let shown = path.display().to_string();
-                    panel.saved_path = Some(shown.clone());
-                    panel.last_sent = Some(FeedbackSent::File(shown));
-                } else {
-                    panel.error = Some(
-                        "The report could not be saved. What you wrote is still here; Email or Send still work."
-                            .into(),
-                    );
-                }
+                #[cfg(test)]
+                let test_write = TEST_REPORT_WRITE.with(|slot| slot.borrow().clone());
+                let shown = path.display().to_string();
+                panel.saving = true;
+                // The accepted chooser owns these bytes and its path. Use the
+                // existing bounded desktop action worker and preserve its
+                // receipt even if this sheet is closed before it finishes.
+                crate::desktop_open_ui::request(s, move || {
+                    #[cfg(test)]
+                    if let Some(work) = test_write { return work(&path,&content).map_err(|e|e.to_string()); }
+                    std::fs::write(&path,&content).map_err(|e|e.to_string())
+                }, move |s,result| {
+                    if !current(s,generation) { return; }
+                    let panel=&mut s.feedback_dialog;
+                    panel.saving=false;
+                    if result.is_ok() {
+                        panel.saved_path=Some(shown.clone());
+                        panel.last_sent=Some(FeedbackSent::File(shown));
+                    } else {
+                        panel.error=Some("The report could not be saved. What you wrote is still here; Email or Send still work.".into());
+                    }
+                });
             }
             Err(_) => {
                 panel.error = Some("The report could not be saved. What you wrote is still here.".into());

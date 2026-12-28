@@ -809,7 +809,7 @@ fn auto_is_on(store: &locust_core::store::Store) -> bool {
     locust_core::workspace_settings::load(store).is_ok_and(|w| w.auto_mode)
 }
 
-pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
+pub(super) fn start_comparison(s: &mut State, typed_draft: Option<composer::BoxDraft>) {
     if file_work_busy(s) { return }
     let prompt = s.draft.text.trim().to_owned();
     if prompt.is_empty() {
@@ -867,17 +867,21 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
 
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
     // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
-    let draft_words = typed_draft.unwrap_or_else(|| s.draft.text.clone());
-    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(&draft_words)) {
+    // Only the box's own Send prepared a prompt with the files beside it.
+    let from_box = typed_draft.is_some();
+    let draft = typed_draft.unwrap_or_else(|| composer::BoxDraft { words: s.draft.text.clone(), files: s.attached.clone(), why: None });
+    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(&draft)) {
         Ok(()) => {
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
                 s.send_refusals.remove(&key);
             }
             s.composer_note = None;
             s.draft.clear();
+            if from_box { s.attached.clear(); }
         }
         Err(why) => {
-            s.draft.replace_text(draft_words);
+            s.draft.replace_text(draft.words);
+            s.attached = draft.files;
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
                 s.send_refusals.insert(key, why.clone());
             } else {
@@ -1005,7 +1009,7 @@ struct AskDraft {
 }
 
 enum FileAction {
-    Launch { tune: Option<crate::tune_teammate::TuneCardState> },
+    Launch { tune: Option<crate::tune_teammate::TuneCardState>, files: Vec<String> },
     Keep(CompareSlotId),
     Ask(AskDraft),
     AcknowledgeUnknown,
@@ -1112,16 +1116,24 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         Some(Err(why)) if request.draft_words.is_some() => {
             // Electron Composer.tsx:1326–1340 hands the words back to the draft that sent them.
             let words = request.draft_words.as_deref().unwrap();
+            let FileAction::Launch { files, .. } = &request.action else { return true };
             let current = crate::composer_wiring::conversation_draft_key(s);
+            let restore_files = |current: &mut Vec<String>| {
+                let mut returned = files.clone();
+                composer::drafts::add_unique_files(&mut returned, std::mem::take(current));
+                *current = returned;
+            };
             if let Some(key) = &request.draft_key {
                 if current.as_ref() == Some(key) {
                     s.draft.replace_text(composer::Drafts::restored_text(words, &s.draft.text));
+                    restore_files(&mut s.attached);
                 } else {
-                    s.drafts.restore_at(key, words);
+                    s.drafts.return_to(key, words, files, None);
                 }
                 s.send_refusals.insert(key.clone(), why.clone());
             } else if still_here {
                 s.draft.replace_text(composer::Drafts::restored_text(words, &s.draft.text));
+                restore_files(&mut s.attached);
                 s.composer_note = Some(why.clone());
             }
             if still_here {
@@ -1129,7 +1141,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
             }
         }
         Some(Err(why)) if still_here => {
-            if let FileAction::Launch { tune: Some(mut card) } = request.action
+            if let FileAction::Launch { tune: Some(mut card), .. } = request.action
                 && s.tune_card.is_none()
             {
                 card.problem = Some(why);
@@ -1150,7 +1162,7 @@ fn launch_compare(
     routes: Vec<CompareRoute>,
     changes: bool,
     blind: bool,
-    composer: Option<&str>,
+    composer: Option<&composer::BoxDraft>,
 ) -> Result<(), String> {
     if file_work_busy(s) { return Ok(()) }
     // main/index.ts:8019-8020 (`noWorkspaceRefusal`, :2045-2049): with no folder chosen nothing starts, and that is the
@@ -1170,9 +1182,9 @@ fn launch_compare(
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
-        draft_words: composer.map(str::to_owned),
+        draft_words: composer.map(|draft| draft.words.clone()),
         compare: s.compare.active_id.clone(),
-        action: FileAction::Launch { tune },
+        action: FileAction::Launch { tune, files: composer.map(|draft| draft.files.clone()).unwrap_or_default() },
     });
     s.compare.problem = None;
     // Electron main/index.ts:7973–7991,8051–8105: the copy/worktree and engine admission

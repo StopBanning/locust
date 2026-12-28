@@ -251,6 +251,7 @@ fn prepare_draft(
     let key_suffix = tip.unwrap_or_else(|| mate.id.clone());
     let request = (native::Send { teammate: side_tm, conversation: None, prompt, model: req_model, effort },
         Origin { mode: Some(locust_core::approval::Mode::Ask), folder, runtime: Some(rt),
+            account: Some(account), // the route already verified against this finished turn; machine sign-in is explicit too
             slot: Some(SlotOrigin { key: format!("tune-draft:{key_suffix}:{}", locust_core::invariants::unique_nanos()),
                 cwd: None, instructions: None, skill: None, sealed: true }), ..Default::default() });
     Some(Prepared { card, request: Some(request) })

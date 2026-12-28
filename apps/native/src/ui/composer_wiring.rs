@@ -137,6 +137,7 @@ pub(super) fn sync_draft_key(s: &mut State) {
 }
 
 pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
+    if previous != next { crate::page_points_ui::change_draft(s, previous.as_deref(), next.as_deref()); }
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
         // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
         s.recall_at = -1;
@@ -152,6 +153,8 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
     if s.diff_notes.owner.as_deref() == Some(previous) { s.diff_notes.owner = Some(next.to_owned()); }
+    crate::issue_list::promote_staged(s, previous, next);
+    if let Some(parts) = s.page_points.parked.remove(previous) { crate::page_points_ui::give_back(s, next, parts); }
     crate::cloud_window::promote_choice(s, previous, next);
 }
 
@@ -1156,11 +1159,13 @@ fn ask_comparison(s: &mut State, typed: &str) {
     s.tagged.clear();
 }
 
-/// The same words again from the row that still shows them (Send again, Run it again, Accept edits).
-pub(super) fn send_from_its_row(s: &mut State, tx: &mut Tx, words: String) {
+/// Words from the row or button that still shows them (Send again, Run it again, Accept edits, a failed check, Compact).
+/// Answers the words when they did not go.
+pub(super) fn send_from_its_row(s: &mut State, tx: &mut Tx, words: String) -> Option<String> {
     let before = send_away::starts(s);
-    send_beside_the_box(s, tx, words);
+    let refused = send_beside_the_box(s, tx, words);
     if send_away::starts(s) != before { send_away::words_stay_where_pressed(s); }
+    refused
 }
 
 /// Words a button sends for the person (a decision's option, Send again, Run it again), by the message box's own road.
@@ -1188,6 +1193,8 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     let editing = s.edit.editing.take();
     // A Scout card waits on the words in the box, never on a button's.
     let card = s.scout.pending_send_card_id.take();
+    let comment = s.scout.composer_card.take();
+    let writing = s.diff_notes.writing.take();
     let off_the_queue = s.off_the_queue;
     s.draft.replace_text(words.clone());
     submit_composer(s, tx, false);
@@ -1198,12 +1205,14 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     s.page_points.notes = chip_notes;
     s.tagged = tagged;
     s.diff_notes.give_back(notes_of, notes);
+    s.diff_notes.writing = writing;
     terminal_panel::release_carried(s, commands);
     // `edit_message::sent` lets it go once the other message has landed.
     s.edit.editing = editing;
     s.off_the_queue = off_the_queue;
     s.compare.composer_mode = comparing;
     s.scout.pending_send_card_id = card.filter(|_| !s.draft.text.is_empty());
+    s.scout.composer_card = comment;
     if went { return None; }
     if !s.draft.text.is_empty() || !s.attached.is_empty() {
         // The folder question's own Send would take the box as it stands now, which is another message.

@@ -333,8 +333,41 @@ pub(super) fn ask_for_review(s: &mut State, reviewer_id: &str) -> bool {
     true
 }
 
+/// The second review's receipt is independent of the selected first one's
+/// flight, even though one worker starts them in the requested order.
+pub(super) struct PairReceipt {
+    flight: Flight,
+    attempt: u64,
+    reply: std::sync::mpsc::Receiver<Result<engine::Started, String>>,
+}
+
+pub(super) fn poll_pair(s: &mut State) -> bool {
+    let Some(held) = &s.review_pair_receipt else { return false };
+    let answer = match held.reply.try_recv() {
+        Ok(answer) => answer,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("The review could not be confirmed.".into()),
+    };
+    let held = s.review_pair_receipt.take().unwrap();
+    match answer {
+        Ok(started) => {
+            let row = send_away::AdmittedRow {
+                turn: started.turn.unwrap_or_else(|| started.conversation_id.clone()),
+                conversation: started.conversation_id, flight: held.flight, attempt: held.attempt,
+            };
+            if !row.listed_in(&s.recent) { s.send_admitted_rows.push(row); }
+        }
+        Err(why) => {
+            s.send_refusals.insert(composer::draft_key(None, &held.flight.teammate_id), why);
+        }
+    }
+    if s.data.is_some() { refresh_recent(s); }
+    true
+}
+
 /// Start review turns for a pair of reviewers on two different agents (Electron `App.tsx` `askTwoForReview`).
 pub(super) fn ask_two_for_review(s: &mut State, first_id: &str, second_id: &str) -> bool {
+    if s.review_pair_receipt.is_some() || s.sending.is_pending() { return false; }
     let Some(first) = s.teammates.iter().find(|t| t.id == first_id).cloned() else {
         return false;
     };
@@ -347,12 +380,18 @@ pub(super) fn ask_two_for_review(s: &mut State, first_id: &str, second_id: &str)
     let brief = review_brief(&material);
     let (job_a, origin_a) = review_send_for(s, &first, brief.clone(), false);
     let (job_b, origin_b) = review_send_for(s, &second, brief.clone(), false);
+    let second_flight = Flight { teammate_id: second.id.clone(), conversation_id: None,
+        header: Some(second), after_tip: None, message: Some(brief.clone()) };
     prepare_reviewer_flight(s, &first, brief);
+    s.send_starts += 1;
+    let (reply, receive) = std::sync::mpsc::channel();
+    s.review_pair_receipt = Some(PairReceipt { flight: second_flight, attempt: s.send_starts, reply: receive });
     let send = sender(s);
     s.sending.request(((job_a, origin_a), (job_b, origin_b)), move |((job_a, origin_a), (job_b, origin_b))| {
         let first_res = send(job_a, origin_a);
         let second_res = send(job_b, origin_b);
-        if first_res.is_ok() { first_res } else if second_res.is_ok() { second_res } else { first_res }
+        let _ = reply.send(second_res);
+        first_res
     });
     true
 }

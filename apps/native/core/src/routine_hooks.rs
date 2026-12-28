@@ -906,12 +906,16 @@ impl RoutineHooks {
     pub fn fired(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
-        let Some(mut entry) = inner.saved.entries.get(id).cloned() else {
-            return Ok(());
+        let changed = || "The pending link calls changed. Nothing was started.".to_owned();
+        let Some(mut entry) = inner.saved.entries.get(id).cloned().filter(|e| !e.closed) else {
+            return Err(changed());
         };
         let Some(pending) = entry.pending.clone() else {
-            return Ok(());
+            return Err(changed());
         };
+        if batch.ids.is_empty() || batch.count > pending.count || !batch.ids.iter().all(|letter| pending.ids.contains(letter)) {
+            return Err(changed());
+        }
         if pending.ids.iter().all(|letter| batch.ids.contains(letter)) {
             entry.pending = None;
         } else {

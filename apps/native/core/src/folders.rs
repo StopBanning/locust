@@ -259,7 +259,7 @@ pub(crate) fn try_use_known_folder(store: &Store, path: &Path, now: &str) -> Res
 
 fn use_folder_locked(store: &Store, path: &Path, now: &str, mut folders: Vec<KnownFolder>) -> Result<KnownFolder, String> {
     let full = absolute_path(path)?.to_string_lossy().into_owned();
-    let entry = KnownFolder {
+    let mut entry = KnownFolder {
         id: workspace_id(Path::new(&full)),
         path: full.clone(),
         name: folder_name(&full),
@@ -267,6 +267,8 @@ fn use_folder_locked(store: &Store, path: &Path, now: &str, mut folders: Vec<Kno
         remote: None,
         last_used_at: Some(now.to_owned()),
     };
+    // No new origin has been read; keep the one already known for this exact folder.
+    entry.remote = folders.iter().find(|f| f.id == entry.id && f.path == entry.path).and_then(|f| f.remote.clone());
     folders.retain(|f| f.id != entry.id);
     folders.push(entry.clone());
     save_locked(store, &folders)?;
@@ -630,6 +632,30 @@ mod tests {
         drop(gate);
         use_folder(&store, &root, "now").unwrap();
         assert_eq!(list(&store).unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reusing_a_known_folder_keeps_its_saved_remote_for_a_later_restore() {
+        let (root, store) = temp_pair();
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let remote = "https://example.invalid/team/project.git";
+        let mut known = use_folder(&store, &project, "2026-10-04T01:00:00.000Z").unwrap();
+        known.remote = Some(remote.into());
+        save(&store, &[known.clone()]).unwrap();
+
+        let used = use_folder(&store, &project, "2026-10-05T01:00:00.000Z").unwrap();
+        assert_eq!(used.id, known.id);
+        assert_eq!(used.remote.as_deref(), Some(remote));
+        let home = root.join("other-computer");
+        let replacement = home.join("work").join("renamed-project");
+        std::fs::create_dir_all(replacement.join(".git")).unwrap();
+        std::fs::write(replacement.join(".git/config"), format!("[remote \"origin\"]\nurl = {remote}\n")).unwrap();
+        std::fs::remove_dir_all(project).unwrap();
+        let matches = crate::restored_folders::find_restored_folders(&list(&store).unwrap(), &home);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].candidate.as_deref(), replacement.to_str());
         std::fs::remove_dir_all(root).unwrap();
     }
 

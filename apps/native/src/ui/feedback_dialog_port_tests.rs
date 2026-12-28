@@ -214,6 +214,13 @@ fn feedback_file_picker_keeps_other_actions_off_and_only_writes_to_a_chosen_path
     press(&mut rt, "feedback-save");
     rt.resolve_file_dialog(Some(target.clone())).unwrap();
     settle(&mut rt);
+    let deadline = std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.feedback_dialog.saving {
+        assert!(std::time::Instant::now()<deadline,"the accepted save has not answered");
+        rt.update_if(|s,_| crate::desktop_open_ui::poll(s));
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
     assert!(std::fs::read_to_string(&target).unwrap().contains("Keep this on this machine."));
     assert_eq!(rt.state.feedback_dialog.saved_path.as_deref(), target.to_str());
     assert!(words(&rt, "feedback-saved").starts_with("Saved to "));
@@ -428,4 +435,91 @@ fn job249_feedback_held_browser_then_late_refusal_preserves_the_reopened_draft()
     assert_eq!(rt.state.feedback_dialog.description.text, "A different made-up report.");
     assert!(rt.state.feedback_dialog.open);
     crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
+}
+
+#[test]
+fn job254_c706_report_write_runs_off_the_window_and_its_receipt_cannot_reach_the_reopened_sheet() {
+    use std::sync::{Arc,Mutex,mpsc};
+    let folder = Scratch::new("held-report");
+    let target = folder.0.join("report.md");
+    let mut rt = Box::new(window(None,false));
+    let (sent,entered) = mpsc::channel();
+    let (release,held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let window_thread = std::thread::current().id();
+    TEST_REPORT_WRITE.with(|slot| *slot.borrow_mut()=Some(Arc::new(move |path,content| {
+        let actual = std::thread::current().id();
+        sent.send(actual).unwrap();
+        // The broken synchronous road must return and fail the assertion,
+        // not hang the test's own thread.
+        if actual != window_thread {
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        std::fs::write(path,content)
+    })));
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { TEST_REPORT_WRITE.with(|slot| slot.borrow_mut().take()); } }
+    let _reset = Reset;
+    paste(&mut rt,"Local synthetic report.");
+    press(&mut rt,"feedback-save");
+    rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    settle(&mut rt);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(),window_thread,
+        "the chooser reply must not write on the window");
+    assert!(!target.exists());
+    assert!(!keyed(&rt,"feedback-save").focusable,"accepted write remains busy");
+    // Closing and opening another sheet must not cancel an accepted write,
+    // nor may its result update the new sheet.
+    rt.update(|s,_| { close(s); open(s,None); });
+    settle(&mut rt);
+    paste(&mut rt,"New sheet text.");
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        let mut landed=false;
+        rt.update_if(|s,_| {landed=crate::desktop_open_ui::poll(s);landed});
+        if landed { break; }
+        assert!(std::time::Instant::now()<until,"the write receipt must land");
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert!(std::fs::read_to_string(&target).unwrap().contains("Local synthetic report."));
+    assert_eq!(rt.state.feedback_dialog.description.text,"New sheet text.");
+    assert!(rt.state.feedback_dialog.saved_path.is_none() && rt.state.feedback_dialog.last_sent.is_none());
+    assert!(rt.state.feedback_dialog.error.is_none() && keyed(&rt,"feedback-save").focusable);
+}
+// The actual feedback form accepts 2,000 UTF-16 units. Even a shorter
+// description of non-Latin text can exceed an encoded URL's bound.
+#[test]
+fn job254_f1111_oversized_report_refuses_link_destinations_without_losing_the_description() {
+    let mut rt = Box::new(window(None,true));
+    let description="确认窗口中的文字。".repeat(125);
+    paste(&mut rt,&description);
+    assert_eq!(rt.state.feedback_dialog.description.text,description);
+    press(&mut rt,"feedback-send");
+    assert!(rt.state.feedback_dialog.last_sent.is_none(),"an oversized address was handed to the browser road");
+    assert_eq!(rt.state.feedback_dialog.error.as_deref(),Some("This report is too long for a GitHub issue link. Save as a file to keep all of it."));
+    assert_eq!(rt.state.feedback_dialog.description.text,description);
+    press(&mut rt,"feedback-email");
+    assert!(rt.state.feedback_dialog.last_sent.is_none(),"an oversized address was handed to the mail road");
+    assert_eq!(rt.state.feedback_dialog.error.as_deref(),Some("This report is too long for an email link. Save as a file to keep all of it."));
+    assert_eq!(rt.state.feedback_dialog.description.text,description);
+    press(&mut rt,"feedback-save");
+    let Some(FeedbackSent::File(report))=&rt.state.feedback_dialog.last_sent else {panic!("the whole file remains available")};
+    assert!(report.contains(&description), "the file keeps the full description");
+}
+
+#[test]
+fn job254_f1111_email_does_not_launch_an_address_over_its_smaller_limit() {
+    let mut rt=Box::new(window(None,true));
+    let description="A".repeat(1800);
+    paste(&mut rt,&description);
+    press(&mut rt,"feedback-email");
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    assert_eq!(rt.state.feedback_dialog.error.as_deref(),Some("This report is too long for an email link. Save as a file to keep all of it."));
+    // The same report fits the issue limit; do not block the other destination.
+    press(&mut rt,"feedback-send");
+    let Some(FeedbackSent::Issue(url))=&rt.state.feedback_dialog.last_sent else {panic!("the issue link fits")};
+    assert!(url.len()<=report_problem::MAX_REPORT_URL);
+    assert!(url::Url::parse(url).unwrap().query_pairs().any(|(_,body)|body.contains(&description)));
 }

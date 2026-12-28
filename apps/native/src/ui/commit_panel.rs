@@ -12,6 +12,7 @@ const SHOWN_FILES: usize = 6;
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
+    opening: u64,
     pub folder: PathBuf,
     /// The last read of the folder, for the folder it was read from.
     pub changes: Option<(PathBuf, FolderChanges)>,
@@ -37,7 +38,26 @@ pub(super) struct Panel {
 
 pub(super) type ReadAnswer = (PathBuf, FolderChanges);
 pub(super) type CommitAnswer = (PathBuf, CommitResult);
-pub(super) type DraftAnswer = (PathBuf, Result<String, String>);
+#[derive(Clone,PartialEq,Eq)]
+pub(super) struct DraftScope {
+    opening: u64,
+    folder: PathBuf,
+    teammate: String,
+    conversation: Option<String>,
+    mission: Option<String>,
+}
+pub(super) type DraftAnswer = (DraftScope, Result<String, String>);
+
+fn draft_scope(s: &State) -> Option<DraftScope> {
+    if !s.commit.open || !crate::pages::is(s,crate::pages::Page::Conversation) { return None; }
+    let (teammate,conversation) = selected_conversation(s)?;
+    let folder = root(s)?;
+    if folder != s.commit.folder { return None; }
+    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
+        .or_else(|| conversation.conversation_id.clone());
+    Some(DraftScope {opening:s.commit.opening,folder,teammate:teammate.id.clone(),
+        conversation:conversation.conversation_id.clone(),mission})
+}
 
 /// One for the app: it keeps `gh auth status` for five minutes, as Electron's does.
 fn commits() -> &'static FolderCommits {
@@ -130,7 +150,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.commit.was_running = running;
     if let Some((drafted_in, answer)) = s.commit_draft_job.take() {
         s.commit.drafting = false;
-        if drafted_in == s.commit.folder {
+        if draft_scope(s).as_ref() == Some(&drafted_in) {
             match answer {
                 Ok(message) => s.commit.message = TextEdit::new(&message),
                 Err(why) => s.commit.draft_said = Some(why),
@@ -245,6 +265,7 @@ pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
             let Some(folder) = root(s) else { return };
             let teammate = selected_conversation(s).map(|(t, _)| t.name.clone());
             let draft = folder_commit::commit_draft(&asks(s), teammate.as_deref());
+            s.commit.opening = s.commit.opening.wrapping_add(1);
             s.commit.open = true;
             s.commit.folder = folder.clone();
             s.commit.result = None;
@@ -263,25 +284,23 @@ fn draft(s: &mut State) {
     {
         return;
     }
-    let Some((teammate, conversation)) = selected_conversation(s) else { return };
-    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
-        .or_else(|| conversation.conversation_id.clone());
+    let Some(scope) = draft_scope(s) else { return };
+    let Some((teammate, _)) = selected_conversation(s) else { return };
     let teammate = teammate.clone();
     let asks = asks(s);
-    let folder = s.commit.folder.clone();
     s.commit.drafting = true;
     s.commit.draft_said = None;
     #[cfg(test)]
     let test_draft = s.commit.test_draft.clone();
-    s.commit_draft_job.request((folder, asks, teammate, mission), move |(folder, asks, teammate, mission)| {
+    s.commit_draft_job.request((scope, asks, teammate), move |(scope, asks, teammate)| {
         #[cfg(test)]
         if let Some(test_draft) = test_draft {
-            return (folder, test_draft());
+            return (scope, test_draft());
         }
-        let answer = mission.as_deref().ok_or_else(|| "That conversation is not in the record. The message you had is still in the box.".to_owned())
-            .and_then(|id| crate::commit_draft::write_recorded(locust_core::engine_api::api(), id, &folder, &asks))
+        let answer = scope.mission.as_deref().ok_or_else(|| "That conversation is not in the record. The message you had is still in the box.".to_owned())
+            .and_then(|id| crate::commit_draft::write_recorded(locust_core::engine_api::api(), id, &scope.folder, &asks))
             .map(|message| format!("{message}\n\nLocust-Teammate: {}", teammate.name));
-        (folder, answer)
+        (scope, answer)
     });
 }
 
@@ -717,6 +736,90 @@ mod tests {
             if closes { assert_eq!(rt.state.draft.text, "My separate draft", "Escape dismisses Commit, not the unrelated draft"); }
         }
     }
+
+    #[inline(never)]
+    fn late_commit_message(reopen: bool, same_teammate: bool) {
+        use std::sync::{mpsc,Arc,Mutex};
+        use std::time::Duration;
+        let (_temp,store) = crate::org::tests::temp_store();
+        let folder = store.root().join("late-commit-message");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut s = State::default();
+        scene(&mut s);
+        crate::pages::show(&mut s,crate::pages::Page::Conversation);
+        s.browser.initialized = true;
+        for mate in &mut s.teammates { mate.folder = Some(folder.to_string_lossy().into_owned()); mate.busy = false; }
+        s.commit.folder = folder.clone();
+        s.commit.changes.as_mut().unwrap().0 = folder;
+        // No remote may be contacted, even by the incidental folder read on reopening.
+        if let Some((_,FolderChanges::Changes {remote,..})) = &mut s.commit.changes { *remote = None; }
+        s.conversations.get_mut("codec").unwrap().conversation_id = Some("commit_message_a".into());
+        s.conversations.get_mut("argon").unwrap().conversation_id = Some("commit_message_b".into());
+        let (entered,enter) = mpsc::channel();
+        let (release,held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let (wake,landed) = mpsc::channel();
+        s.commit.test_draft = Some(Arc::new(move || {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Ok("Late message from A\n\nLocust-Teammate: Codec".into())
+        }));
+        s.commit_draft_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = Box::new(Runtime::new(s,|s,_| {
+            col().w_full().h_full().child(control(s,&Palette::new(true),false)).children(view(s,&Palette::new(true)))
+        },(740.0,720.0),Env::new(true,1.0)));
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        press(&mut rt,"commit-write-it");
+        enter.recv_timeout(Duration::from_secs(30)).expect("actual draft button reached the held worker");
+        if reopen {
+            rt.key(Key::Escape.into()); rt.frame(0.016);
+            assert!(rt.find("commit-form").is_none());
+            // Reopen the SAME conversation: this is a different panel opening,
+            // even though the folder, teammate and turn all remain the same.
+            press(&mut rt,"commit-header");
+        } else if same_teammate {
+            // A new record with the same teammate and project changes
+            // the addressed turn even when the panel itself stays open.
+            rt.update(|s,_| {
+                s.conversations.get_mut("codec").unwrap().conversation_id = Some("commit_message_same_teammate".into());
+                crate::composer_wiring::sync_draft_key(s);
+            });
+            rt.frame(0.016);
+            let (mate, conversation) = selected_conversation(&rt.state).unwrap();
+            assert_eq!(mate.id, "codec");
+            assert_eq!(conversation.conversation_id.as_deref(),Some("commit_message_same_teammate"));
+        } else {
+            // The panel can stay open across two conversations of the same folder.
+            rt.update(|s,tx| crate::select_teammate(s,"argon",tx));
+            rt.frame(0.016);
+            assert_eq!(selected_conversation(&rt.state).unwrap().0.id,"argon");
+        }
+        assert!(rt.find("commit-form").is_some());
+        let before = rt.state.commit.message.text.clone();
+        assert!(!before.contains("Late message from A"));
+        release.send(()).unwrap();
+        landed.recv_timeout(Duration::from_secs(30)).expect("worker answer landed");
+        rt.update(|s,_| {poll(s);});
+        rt.frame(0.016);
+        assert!(!rt.state.commit.drafting);
+        assert_eq!(rt.state.commit.message.text,before,"the old draft must not overwrite the panel now on screen");
+    }
+
+    #[test]
+    fn job254_c605_late_message_is_not_for_reopened_commit_form_even_in_same_conversation() {
+        late_commit_message(true, false);
+    }
+    #[test]
+    fn job254_c605_late_message_is_not_for_other_conversation_in_same_folder() {
+        late_commit_message(false, false);
+    }
+
+    #[test]
+    fn job254_c605_late_message_is_not_for_another_record_of_the_same_teammate() {
+        late_commit_message(false, true);
+    }
+
 
     // CommitChanges.tsx:71–78: returning to a quiet window reads Git again.
     // A real local repository gains a change while the window is unfocused.

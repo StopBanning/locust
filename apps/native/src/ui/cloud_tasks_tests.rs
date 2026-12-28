@@ -669,6 +669,7 @@ fn a_followed_cloud_thread_keeps_one_row_from_its_start_to_its_end() {
     };
     let started = Answer::Started {
         input: CloudStartInput { folder: folder.clone(), prompt: "Fix the cart".into(), teammate_id: Some("tm_codex".into()) },
+        target: None,
         draft: "Fix the cart".into(), attached: Vec::new(), following: true,
         result: CloudStartResult::Ok { task: task.clone(), notes: vec!["Codex Cloud chooses the starting branch.".into()] },
     };

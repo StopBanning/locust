@@ -10,11 +10,72 @@ use std::sync::Arc;
 
 /// What a reply draws: its Markdown, the diagram markers taken out of it, the pictures of its
 /// equations, and the baseline offsets (in points from top) of inline equations.
+#[derive(Clone)]
 pub struct Prepared {
     pub markdown: String,
     pub undrawn: HashMap<usize, String>,
     pub math: HashMap<String, Arc<[u8]>>,
     pub inline_math: HashMap<String, f32>,
+}
+
+/// How much of finished replies' prepared words is kept.
+const KEPT_BYTES: usize = 16 * 1024 * 1024;
+
+struct KeptReply {
+    prepared: Prepared,
+    size: usize,
+    used: u64,
+}
+
+#[derive(Default)]
+struct Kept {
+    replies: HashMap<(u64, u64), KeptReply>,
+    bytes: usize,
+    turn: u64,
+}
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Kept> = std::cell::RefCell::default();
+    #[cfg(test)]
+    static PREPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `prepare_reply`, done once for the same words and theme: while a teammate works the thread is built again about four
+/// times a second, and every build read each reply on screen nine times over. Not for a reply still arriving, whose words
+/// are never the same twice.
+pub fn prepare_finished_reply(body: &str, dark: bool) -> Prepared {
+    let key = rune::memo::digest(&(body, dark));
+    let held = KEPT.with_borrow_mut(|kept| {
+        kept.turn += 1;
+        let turn = kept.turn;
+        kept.replies.get_mut(&key).map(|reply| {
+            reply.used = turn;
+            reply.prepared.clone()
+        })
+    });
+    if let Some(prepared) = held {
+        return prepared;
+    }
+    #[cfg(test)]
+    PREPARED.with(|n| n.set(n.get() + 1));
+    let prepared = prepare_reply(body, dark);
+    let size = prepared.markdown.len() + prepared.math.values().map(|png| png.len()).sum::<usize>() + 128;
+    KEPT.with_borrow_mut(|kept| {
+        if kept.bytes + size > KEPT_BYTES {
+            // The half read longest ago goes at once, so this is not done again at the next reply.
+            let mut ages: Vec<u64> = kept.replies.values().map(|reply| reply.used).collect();
+            ages.sort_unstable();
+            let middle = ages.get(ages.len() / 2).copied().unwrap_or(0);
+            kept.replies.retain(|_, reply| reply.used > middle);
+            kept.bytes = kept.replies.values().map(|reply| reply.size).sum();
+        }
+        if kept.bytes + size <= KEPT_BYTES {
+            kept.bytes += size;
+            let used = kept.turn;
+            kept.replies.insert(key, KeptReply { prepared: prepared.clone(), size, used });
+        }
+    });
+    prepared
 }
 
 /// The reply's words as the thread draws them (`reply_actions::reply_markdown`).
@@ -538,3 +599,6 @@ mod fence_tests;
 #[cfg(test)]
 #[path = "markdown_prep_regex_tests.rs"]
 mod regex_tests;
+#[cfg(test)]
+#[path = "markdown_prep_kept_tests.rs"]
+mod kept_tests;

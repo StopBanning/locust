@@ -508,3 +508,34 @@ fn job241_room_remembers_finished_wrapped_mission_events(){
     assert_eq!(answers,[("tm_judge","Other answer"),("tm_wren","An answer")]);
     assert_eq!(mission_record(&t.1,"m_tm_sage").unwrap().phase,"cancelled");
 }
+
+// Electron index.ts:7798–7835 selects only the recent four posts
+// before reading finished answers. Exercise the same history reader
+// used by start_member, with ordinary room posts and made-up records.
+#[test]
+fn job254_f1003_room_history_reads_only_the_four_posts_the_brief_can_tell() {
+    let t = temp();
+    let room = room_store::create(&t.1, "Release", &ids(&["tm_wren"])).unwrap();
+    for n in 0..7 {
+        let mission = format!("m_history_{n}");
+        let post = format!("Local post {n}.");
+        let answer = format!("Local answer {n}.");
+        let outcome = post_and_start(&t.1, &room.room_id, &post, None, |_, _, member, _| {
+            (StartMemberOutcome::Started { mission_id: mission.clone() }, member.to_owned())
+        }).unwrap();
+        assert_eq!(outcome.post.missions.get("tm_wren"), Some(&mission));
+        ledger(&t.1, &mission, &answer, Some("run.completed"));
+    }
+    let room = room_store::get(&t.1, &room.room_id).unwrap().unwrap();
+    assert_eq!(room.posts.len(), 7);
+    for (before, expected) in [(&room.posts[5].post_id, 1..5), (&room.posts[6].post_id, 2..6)] {
+        HISTORY_RECORD_READS.with(|reads| reads.set(0));
+        let history = room_history_of(&t.1, &room, before, &[]);
+        assert_eq!(HISTORY_RECORD_READS.with(|reads| reads.get()), 4,
+            "one physical record read per post that can be included");
+        assert_eq!(history.posts.iter().map(|post| post.text.clone()).collect::<Vec<_>>(),
+            expected.clone().map(|n| format!("Local post {n}.")).collect::<Vec<_>>());
+        assert_eq!(history.posts.iter().map(|post| post.answers[0].text.clone()).collect::<Vec<_>>(),
+            expected.map(|n| format!("Local answer {n}.")).collect::<Vec<_>>());
+    }
+}

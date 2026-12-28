@@ -260,15 +260,19 @@ pub fn rows_with_children<'a>(
     all: &'a [SidebarMission],
 ) -> Vec<(&'a SidebarMission, bool)> {
     let shown: HashSet<&str> = all.iter().map(|m| m.mission_id.as_str()).collect();
+    let mut children: std::collections::HashMap<&str, Vec<&SidebarMission>> = std::collections::HashMap::new();
+    for child in all.iter().filter(|m| is_nested_child(m, &shown)) {
+        if let Some(parent) = child.nested_under.as_deref() {
+            children.entry(parent).or_default().push(child);
+        }
+    }
     let mut out = Vec::new();
     for item in section {
         if is_nested_child(item, &shown) {
             continue;
         }
         out.push((item, false));
-        for child in all.iter().filter(|m| is_nested_child(m, &shown) && m.nested_under.as_deref() == Some(item.mission_id.as_str())) {
-            out.push((child, true));
-        }
+        out.extend(children.get(item.mission_id.as_str()).into_iter().flatten().map(|child| (*child, true)));
     }
     out
 }

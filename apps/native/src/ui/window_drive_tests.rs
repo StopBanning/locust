@@ -3938,6 +3938,51 @@ fn connectors_list_their_states_in_words_and_copy_a_report() {
     assert_eq!(rt.state.connectors.notice.as_deref(), Some("Report copied: names, states, timings and hosts only."));
 }
 
+#[test]
+fn job254_c302_new_conversation_does_not_take_the_previous_conversations_note() {
+    let (dirs, store, mut rt) = window_without_browser_bridge("accept-edits");
+    let _hook = native::hooks::install(store.clone(), fake("m1-app-server.py", "cards-review-notes"));
+    let work = dirs.0.join("work");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&work).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "person@locust.test"]); // made-up person; public-guard: allow
+    git(&["config", "user.name", "The person"]);
+    std::fs::write(work.join("app.ts"), "const port = 3000\nserve(port)\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    std::fs::write(work.join("app.ts"), "const port = 3001\nserve(port)\n").unwrap();
+    // A conversation on screen, to send the notes in.
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "the reply", answered);
+    rt.update(|s, _| crate::changes_panel::open(s));
+    pump(&mut rt, "the folder's changes", |s| s.changes.diff.is_some());
+    settle(&mut rt);
+    let key = "app.ts:add::1";
+    click(&mut rt, &format!("diff-note-add-{key}"));
+    assert!(rt.find("diff-note-input").is_some(), "the note box opens under the line");
+    rt.paste("Read it from PORT.");
+    rt.frame(0.016);
+    click(&mut rt, "diff-note-save");
+    assert!(text_in(&rt, &format!("diff-note-{key}")).join(" ").contains("Read it from PORT."));
+    rt.update(|s, _| if crate::pages::is(s, crate::pages::Page::Changes) { crate::pages::show(s, crate::pages::Page::Conversation) });
+    settle(&mut rt);
+    assert_eq!(text_in(&rt, "diff-notes-tile").join(" ").replace(" ×", ""), "1 note on the changes");
+    assert!(can_send(&rt.state), "notes alone should allow sending");
+
+
+    let old = crate::conversation_draft_key(&rt.state).expect("old conversation has a draft address");
+    rt.update(|s, tx| assert!(on_key(s, &KeyEvent::from(Key::Command('n')), tx)));
+    settle(&mut rt);
+    assert_ne!(crate::conversation_draft_key(&rt.state).as_deref(),Some(old.as_str()));
+    assert!(rt.find("diff-notes-tile").is_none(), "the new conversation must not offer the previous one's saved note");
+    assert!(rt.state.diff_notes.waiting.is_empty());
+    assert!(rt.state.diff_notes.by_conversation.get(&old).is_some_and(|notes| notes.iter().any(|n| n.text == "Read it from PORT.")),
+        "the saved note must remain with the conversation that owns it");
+}
+
 /// notes-on-a-diff-go-as-one-message, in the window: a "+" on a line of the Changes panel pins a note, the notes wait
 /// as one tile above the message box, the next message carries them all, and the sent bubble shows the person's
 /// words with each note under it.
@@ -6070,6 +6115,34 @@ fn compact_now_from_the_ring_sends_compact_and_keeps_the_box() {
     assert_eq!(rt.state.flight.as_ref().and_then(|f| f.message.as_deref()), Some("/compact"), "sent as typing it would send");
     assert_eq!(rt.state.draft.text, "half a thought", "what was in the box stays");
     assert!(rt.find("context-ring-menu").is_none(), "the menu shuts");
+    on_quit(&mut rt.state, &mut Tx::default());
+}
+
+#[test]
+fn c702_compact_from_the_real_ring_does_not_consume_the_pending_review_note() {
+    let (_dirs, store, mut rt) = window();
+    let _hook = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
+    type_and_send(&mut rt, "Synthetic prompt");
+    pump(&mut rt, "main reply", answered);
+    pump(&mut rt, "the runtime's commands are read", |s| s.runtime_commands.by_runtime.contains_key("codex"));
+    let note = locust_core::diff_notes::DiffNote {
+        key: "src/generic.txt:add::1".into(), path: "src/generic.txt".into(), line: Some(1),
+        kind: '+', code: "sample".into(), text: "Keep this review for my next message.".into(),
+    };
+    let sent_note = note.clone();
+    rt.update(move |s, _| {
+        s.ledger.as_mut().unwrap().snapshot.context = Some(locust_core::context_usage::Reading { used: 164_000, window: 200_000, percent: 82 });
+        s.draft.replace_text("Later words");
+        s.diff_notes.waiting.push(sent_note);
+    });
+    settle(&mut rt);
+    assert!(rt.find("diff-notes-tile").is_some(), "the review is waiting in the real composer");
+    click(&mut rt, "context-ring");
+    click(&mut rt, "compact-now");
+    assert_eq!(rt.state.flight.as_ref().and_then(|f| f.message.as_deref()), Some("/compact"));
+    assert_eq!(rt.state.diff_notes.waiting, vec![note]);
+    assert_eq!(rt.state.draft.text, "Later words");
+    assert!(rt.find("diff-notes-tile").is_some());
     on_quit(&mut rt.state, &mut Tx::default());
 }
 

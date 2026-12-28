@@ -377,7 +377,7 @@ fn live_plan_key(s: &State, live: &locust_core::thread_view::LiveLine) -> String
 }
 
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
-    message_column_at(items,name,p,s,None,None)
+    message_column_at(items,name,p,s,None,None,None)
 }
 
 /// The mounted main column may skip its build only during a certified
@@ -411,8 +411,7 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || s.draft.text.trim_start().starts_with(['!','/'])
         || s.scene_popup!=ComposerScenePopup::None
         || s.draft.text.contains('@')
-        || !pane.snapshot.peer_links.is_empty() || !s.workroom_messages.is_empty()
-        || s.looks.values().any(|look|look.pet.is_some())
+        || !pane.snapshot.peer_links.is_empty()
         || !cloud_places(s).is_empty()
         || !crate::call_words::pieces(s).is_empty()
     {return build()}
@@ -426,20 +425,25 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
         (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
             &s.settings_panel.settings.code_font)));
+    // A pet beside a face, or a room's messages, are drawn outside the single rows: only the whole column waits for them.
+    let whole=s.workroom_messages.is_empty() && !s.looks.values().any(|look|look.pet.is_some());
     // Running work never reuses the live tail. Only an already-known
     // admitted running pane can attempt a complete, settled prefix.
     // A changed event/clock/poll uses a new version, just as any unknown
     // handler does; an ordinary certified draft key may keep it.
     if turn_running(s) {
         if known_running && !s.stopping.is_pending() && !s.stopping_receipt_pending {
-            return message_column_at(items,name,p,s,None,Some(version)).max_w(width+48.0);
+            return message_column_at(items,name,p,s,None,whole.then_some(version),Some(version)).max_w(width+48.0);
         }
         return build();
     }
     // This classification is about the exact ledger and input generation,
     // not the letters in the box. Avoid parsing every recorded patch and
     // Markdown fence again at each certified key.
-    if !s.view_memo.column_eligible(version, || items.iter().all(static_column_item)) {return build()}
+    // Nearly every long conversation holds one row that has to be drawn afresh; the settled ones are then kept one by one.
+    if !whole || !s.view_memo.column_eligible(version, || items.iter().all(static_column_item)) {
+        return message_column_at(items,name,p,s,None,None,Some(version)).max_w(width+48.0);
+    }
     s.view_memo.static_column(version,build)
 }
 
@@ -472,53 +476,67 @@ fn static_reply_words(words:&str)->bool {
 
 /// Only recorded non-live kinds whose on-screen contents are known from
 /// their immutable record or the input/poll generation are retained.
-pub(crate) fn static_column_item(item:&ledger::Item)->bool {
+pub(crate) fn static_column_item(item:&ledger::Item)->bool { why_not_static(item).is_none() }
+
+/// Why a row must be built again each time, in words the count of real conversations uses
+/// (`conversation_memo_tests::what_keeps_real_conversations_from_being_reused`).
+pub(crate) fn why_not_static(item:&ledger::Item)->Option<&'static str> {
     let ordinary_words=|words:&str|!words.contains("![") && !words.contains("~~~")
         && !words.contains("```") && !words.contains('$') && !words.contains('<')
         && locust_core::reply_pictures::reply_picture_links(words).is_empty();
+    let unless=|fixed:bool,why:&'static str|(!fixed).then_some(why);
     match item {
-        ledger::Item::User(words) => ordinary_words(words)
-            && locust_core::attachments::split_attachments(words).1.is_empty()
-            && locust_core::diff_notes::split_diff_notes(words).1.is_empty(),
-        ledger::Item::Assistant{text,r#final,..} => *r#final && static_reply_words(text)
-            && locust_core::protocol_tags::parse_file_blocks(text).is_empty()
-            && locust_core::protocol_tags::refused_file_lines(text).is_empty()
-            && locust_core::protocol_tags::parse_next_steps(text).is_empty(),
-        ledger::Item::Plan{finished,stopped,proposed,..} => *finished && !*stopped && !*proposed,
-        ledger::Item::Tool{name,status,summary,detail} =>
-            static_recorded_tool(item,name,*status,summary,detail),
-        ledger::Item::Trace(_) => true,
-        _ => false,
+        ledger::Item::User(words) => unless(ordinary_words(words),"the person's words hold code or marks")
+            .or_else(||unless(locust_core::attachments::split_attachments(words).1.is_empty()
+                && locust_core::diff_notes::split_diff_notes(words).1.is_empty(),"the person's message carries files")),
+        ledger::Item::Assistant{text,r#final,..} => unless(*r#final,"a reply still arriving")
+            .or_else(||unless(static_reply_words(text),"a reply with a picture, a page or marks"))
+            .or_else(||unless(locust_core::protocol_tags::parse_file_blocks(text).is_empty()
+                && locust_core::protocol_tags::refused_file_lines(text).is_empty()
+                && locust_core::protocol_tags::parse_next_steps(text).is_empty(),"a reply with files or next steps")),
+        ledger::Item::Plan{finished,stopped,proposed,..} => unless(*finished && !*stopped && !*proposed,"a plan still open"),
+        ledger::Item::Tool{name,status,summary,detail} => why_not_static_tool(item,name,*status,summary,detail),
+        // Thinking is its recorded words, folded or open.
+        ledger::Item::Trace(_) | ledger::Item::Thought{..} => None,
+        ledger::Item::Note{..} => Some("a note"),
+        ledger::Item::Limit{..} => Some("a usage limit"),
+        ledger::Item::Handoff{..} => Some("a hand-off"),
+        ledger::Item::CheckFix{..} => Some("a check's fix"),
+        _ => Some("another kind of row"),
     }
 }
 /// Activity rows only read the recorded command, outcome and output on
 /// these paths. Counted patches have their exact recorded hunks; the
 /// unreported/observed path instead may check a file on disk during a draw.
-fn static_recorded_tool(item:&ledger::Item,name:&str,status:ledger::Status,summary:&str,detail:&ledger::ToolDetail)->bool {
+fn why_not_static_tool(item:&ledger::Item,name:&str,status:ledger::Status,summary:&str,detail:&ledger::ToolDetail)->Option<&'static str> {
     use locust_core::{activity_entries as entries,changes, image_files::is_image_path};
-    if status!=ledger::Status::Done || !detail.children.is_empty() || detail.helper
-        || detail.background || detail.observed_edit
-        || detail.runtime_status.contains("on disk") || detail.runtime_status.contains("from disk")
-        || !locust_core::activity_summary::unreported_paths(item).is_empty()
-        || is_image_path(summary) || is_image_path(&detail.arguments) {
-        return false;
-    }
+    let unless=|fixed:bool,why:&'static str|(!fixed).then_some(why);
+    if status==ledger::Status::Running { return Some("a step still running"); }
+    if !detail.children.is_empty() || detail.helper { return Some("a helper"); }
+    if detail.background { return Some("a command in the background"); }
+    if detail.observed_edit || detail.runtime_status.contains("on disk") || detail.runtime_status.contains("from disk")
+        || !locust_core::activity_summary::unreported_paths(item).is_empty() { return Some("a change read from the folder"); }
+    if is_image_path(summary) || is_image_path(&detail.arguments) { return Some("a picture a step read"); }
     if detail.patch.is_some() {
         let files=entries::files(item);
-        return !files.is_empty() && files.iter().all(|entry| {
+        return unless(!files.is_empty() && files.iter().all(|entry| {
             !is_image_path(&entry.file.path) && changes::new_document(&entry.file).is_none()
-        });
+        }),"a new document or a picture");
     }
     // Without a recorded patch an edit may ask the filesystem whether
     // its path has come into reach. Do not retain that unknown row.
-    if locust_core::activity_summary::is_edit(item) { return false; }
-    matches!(entries::file_tool_word(name),"Read"|"Grep"|"Glob")
+    if locust_core::activity_summary::is_edit(item) { return Some("a change with no record of its lines"); }
+    unless(matches!(entries::file_tool_word(name),"Read"|"Grep"|"Glob")
         || detail.recorded_step.as_ref().map_or_else(
             || crate::activity_drawers::is_shell_tool(name),
-            |r|r.kind==locust_core::steps_line::Kind::Shell)
+            |r|r.kind==locust_core::steps_line::Kind::Shell),"another tool")
 }
 pub(super) fn message_column_beside(s:&State,beside:&crate::beside::BesideState,owner:Option<&Teammate>,p:&Palette)->El{
-    message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)),None)
+    message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)),None,None)
+}
+/// `build`'s row, kept between two letters when it is settled and `version` says the window is otherwise the same.
+fn kept_row(s:&State,version:Option<(u64,u64)>,part:&'static str,index:usize,settled:impl FnOnce()->bool,build:impl FnOnce()->El)->El {
+    match version { Some(version)=>s.view_memo.settled_row(version,(part,index),settled,build), None=>build() }
 }
 /// Plain state at a logical turn boundary; never an element or callback.
 #[derive(Clone,Copy)]
@@ -532,7 +550,7 @@ pub(super) struct ColumnBorder {
 pub(super) type PrefixDraw=(El,ColumnBorder,Option<El>,Option<El>);
 
 fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
-    side:Option<(&crate::beside::BesideState,Option<&Teammate>)>,prefix_version:Option<(u64,u64)>)->El{
+    side:Option<(&crate::beside::BesideState,Option<&Teammate>)>,prefix_version:Option<(u64,u64)>,rows_version:Option<(u64,u64)>)->El{
     let middle=side.is_none();
     let snapshot=match side{Some((beside,_))=>beside.snapshot.as_ref(),None=>s.ledger.as_ref().map(|pane|&pane.snapshot)};
     let metas=match side{Some((beside,_))=>beside.metas.as_slice(),None=>snapshot.map_or(&[][..],|snap|snap.turn_metas.as_slice())};
@@ -771,7 +789,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         .unwrap_or(0);
     #[cfg(test)]
     let cut=if s.view_memo.column_cold.get(){0}else{cut};
-    let draw_rows=|mut messages:El, indices:&[usize], border:ColumnBorder, mut stopped_receipt:Option<El>,mut historical_carry:Option<El>| {
+    let draw_rows=|mut messages:El, indices:&[usize], border:ColumnBorder, mut stopped_receipt:Option<El>,mut historical_carry:Option<El>,rows_version:Option<(u64,u64)>| {
         let ColumnBorder{mut column_opened,mut time_marker_painted,mut user_index,mut memory_next,mut memory_current}=border;
         let mut memory_mission=memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
         for &index in indices {
@@ -815,10 +833,14 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         // ended (in the foot's files) -- not drawn on its own.
         if let Some(lines) = steps_at(index) {
             for line in lines {
-                let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
                 // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
                 column_opened = true;
-                messages = messages.child(agentline(None, group(&held,conversation,line.position,memory_mission)));
+                let steps = kept_row(s, rows_version, "steps", line.items.first().copied().unwrap_or(index),
+                    || line.items.iter().all(|&i| static_column_item(&items[i])), || {
+                        let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
+                        group(&held,conversation,line.position,memory_mission)
+                    });
+                messages = messages.child(agentline(None, steps));
             }
             continue;
         }
@@ -837,7 +859,9 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 if !finished {
                     continue;
                 }
-                super::thread_view::apart(|| {
+                // The foot lists the turn's changed files: a change that has to be looked up in the folder keeps it live.
+                let settled=||items[start..index].iter().all(|item|!matches!(item,ledger::Item::Tool{..}) || static_column_item(item));
+                kept_row(s, rows_version, "foot", index, settled, || super::thread_view::apart(|| {
                 // A check fix is a turn of its own with no bubble: counted by bubbles, Undo here acted on another turn.
                 let mission=metas.get(memory_next.saturating_sub(1)).map(|m|m.mission_id.as_str());
                 let foot_scope=format!("{conversation}/foot/{index}");
@@ -876,7 +900,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 // Thread.tsx:692–705: notices follow files, trace and Undo; informational regardless of level.
                 body = body.children(finished_runtime_notices(&trace.notices, &format!("{conversation}/notice/{index}"), p));
                 body
-                })
+                }))
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
                 if !middle{continue;}
@@ -1124,7 +1148,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after.iter().take_while(|item| !ends_turn(item))
                         .position(|item| matches!(item, ledger::Item::Trace(_))).map(|at| index + 1 + at)
                 };
-                if !shown.is_empty() { msg = super::thread_view::apart(|| {
+                if !shown.is_empty() { msg = kept_row(s, rows_version, "reply", index, || static_column_item(item), || super::thread_view::apart(|| {
                     // Thread.tsx:327–343: the trace owns Copy for the turn, with no second one under its reply.
                     let foot_takes_copy = foot_index.is_some();
                     let newest = last_speech == Some(index);
@@ -1188,7 +1212,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                         reply_box
                     };
                     msg.child(reply_box)
-                }); }
+                })); }
                 // Thread.tsx:436–467: the files it handed over and the tasks it suggests are each a row of their own under
                 // the reply, at its indent, the column's gap apart; a reply's own row is as tall as its face at least.
                 let mut rows = Vec::new();
@@ -1238,7 +1262,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             }
             // Steps sit under the words, at their indent: they are part of the reply (Thread.tsx `item.type === 'steps'`).
             ledger::Item::Tool { .. }
-            | ledger::Item::Thought { .. } => agentline(None,thread_item(item,conversation,memory_mission)),
+            | ledger::Item::Thought { .. } => agentline(None,kept_row(s, rows_version, "step", index, || static_column_item(item),
+                || thread_item(item,conversation,memory_mission))),
             // A stopped run's receipt: what this turn's record says finished, was cut off, or never started.
             ledger::Item::Note { level, text: body } if level.is_empty() && body == "Stopped" => {
                 let from_user = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
@@ -1387,10 +1412,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     // Append both ranges to the exact same column, with no wrapper or
     // new key. Earlier ordinary rows carry only Border into the tail.
     let (messages,border,stopped,carry)=if cut==0{(messages,initial,None,None)}else{
-        let draw=|| {
+        let draw=|rows_version| {
             #[cfg(test)]
             s.view_memo.prefix_rows.set(s.view_memo.prefix_rows.get()+cut);
-            super::thread_view::apart(||draw_rows(messages,&order[..cut],initial,None,None))
+            super::thread_view::apart(||draw_rows(messages,&order[..cut],initial,None,None,rows_version))
         };
         let held=prefix_version.filter(|_|running
             && matches!(items.get(last_turn_start),Some(ledger::Item::User(_)))
@@ -1399,16 +1424,17 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         if let Some(version)=held {
             let version=rune::memo::digest(&("finished-thread-prefix",version,first_item,last_turn_start,cut));
             if s.view_memo.column_eligible(version,||items[first_item..last_turn_start].iter().all(static_column_item)) {
-                s.view_memo.finished_prefix(version,draw)
-            }else {draw()}
-        } else {draw()}
+                s.view_memo.finished_prefix(version,||draw(None))
+            }else {draw(rows_version)}
+        } else {draw(rows_version)}
     };
     // The split predicate refuses a historical CarryOn/Stopped receipt.
     // If a future builder nonetheless defers an element, pass it along
     // rather than panic or drop it; finished_prefix never retains it.
     #[cfg(test)]
     if cut>0 {s.view_memo.tail_rows.set(s.view_memo.tail_rows.get()+order.len()-cut);}
-    let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry));
+    let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry,
+        rows_version.filter(|_|!running)));
     let user_index=border.user_index;
     let memory_mission=border.memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
     messages = messages.children(historical_carry);

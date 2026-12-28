@@ -2250,9 +2250,12 @@ fn exchange_missions_from_state(s: &State, post: &RoomPost) -> Vec<ExchangeMissi
         let tid = tid?;
         s.teammates.iter().find(|t| t.id == tid).map(|t| t.name.clone())
     };
+    // Only a turn that wrote to another, or one this post started, can be part of its exchange. This is asked for every
+    // post at every look.
     let mut missions: Vec<ExchangeMission> = s
         .ledger_summaries
         .values()
+        .filter(|sum| !sum.peer_links.is_empty() || post.missions.values().any(|id| id == &sum.mission_id))
         .map(|sum| {
             let links = sum
                 .peer_links

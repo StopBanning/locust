@@ -315,3 +315,132 @@ fn the_check_uses_pretty_wrapping_for_its_mixed_font_sentence() {
     }
     assert!(witnesses > 0, "the widths must distinguish plain and pretty wrapping");
 }
+
+#[inline(never)]
+fn c601_state(no_agent: bool) -> State {
+    let mut s = State::default();
+    s.nothing_installed = no_agent;
+    s.browser.initialized = true;
+    let mut pane = check_pane();
+    pane.items.push(ledger::Item::EditCheck {
+        mission_id: "m1".into(), command: "npm test".into(), outcome: EditCheckOutcome::Failed,
+        new_lines: vec!["The fixture check failed.".into()], unchanged: false, first: true, fix: None,
+    });
+    s.ledger = Some(pane);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.draft.replace_text("My next message");
+    s.attached = vec!["next-message-only.txt".into()];
+    s.test_send = Some(std::sync::Arc::new(|_, _| Err("Fixture refused".into())));
+    s
+}
+
+#[inline(never)]
+fn c601_window(no_agent: bool) -> Box<Runtime<State>> {
+    Box::new(Runtime::new(
+        c601_state(no_agent),
+        |s, _| message_column(&s.ledger.as_ref().expect("the check thread").items, "Wren", &Palette::new(true), s),
+        (800.0, 500.0), Env::new(true, 1.0),
+    ))
+}
+
+#[test]
+fn c601_a_refused_failed_check_leaves_the_existing_composer_packet() {
+    let mut rt = c601_window(true);
+    rt.frame(0.0);
+    let draft = rt.state.draft.clone();
+    let (x, y) = rt.find("edit-check-send-m1").expect("the check offers Send");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Nothing can run yet — install an AI agent in Settings."));
+    assert_eq!(rt.state.draft, draft);
+    assert_eq!(rt.state.attached, ["next-message-only.txt"]);
+}
+
+#[test]
+fn c601_a_failed_check_asks_only_its_own_words_not_the_next_messages_file() {
+    let mut rt = c601_window(false);
+    rt.frame(0.0);
+    let wanted = edit_check_follow_up("npm test", &["The fixture check failed.".into()], true);
+    let (x, y) = rt.find("edit-check-send-m1").expect("the check offers Send");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.flight.as_ref().expect("the check follow-up reached admission").message.as_deref(), Some(wanted.as_str()));
+    assert_eq!(rt.state.draft.text, "My next message");
+    assert_eq!(rt.state.attached, ["next-message-only.txt"]);
+}
+
+#[test]
+fn c601_a_late_failed_check_refusal_does_not_return_its_card_words_into_the_next_draft() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let mut rt = c601_window(false);
+    let (sent, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    rt.state.test_send = Some(Arc::new(move |_, prompt| {
+        sent.send(prompt).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("Fixture refused before start".into())
+    }));
+    let (wake, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.frame(0.0);
+    let (x,y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    assert!(entered.recv_timeout(Duration::from_secs(20)).unwrap().contains("The fixture check failed."));
+    assert_eq!(rt.state.draft.text, "My next message");
+    release.send(()).unwrap();
+    landed.recv_timeout(Duration::from_secs(20)).unwrap();
+    rt.update_if(|s,tx| poll(s,0.0,tx));
+    rt.frame(0.016);
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text,"My next message");
+    assert_eq!(rt.state.attached,["next-message-only.txt"]);
+}
+
+#[test]
+fn c601_with_cloud_on_a_failed_check_never_starts_here_and_leaves_the_box() {
+    let mut rt = c601_window(false);
+    rt.state.cloud.codex.on = true;
+    rt.frame(0.0);
+    let draft = rt.state.draft.clone();
+    let (x,y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.composer_note.as_deref(), Some("The cloud task could not be started. Nothing was sent."));
+    assert_eq!(rt.state.draft,draft);
+    assert_eq!(rt.state.attached,["next-message-only.txt"]);
+}
+
+
+#[test]
+fn c601_an_unrelated_cloud_switch_does_not_refuse_a_real_codex_card() {
+    let mut rt=c601_window(false);
+    rt.state.cloud.on=true; // Unused Claude maker switch, not the Codex conversation's route.
+    rt.frame(0.0);
+    let (x,y)=rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.0);
+    assert!(rt.state.flight.is_some(),"the unrelated cloud toggle cannot block the local Codex card");
+    assert_eq!(rt.state.draft.text,"My next message");
+}
+
+#[test]
+fn c601_a_check_send_cannot_be_counted_as_an_unrelated_scout_comment() {
+    for explicit_pending in [true,false] {
+        let mut rt=c601_window(false);
+        if explicit_pending {
+            rt.state.scout.pending_send_card_id=Some("fixture-scout-card".into());
+        } else {
+            rt.state.scout.composer_card=Some(("fixture-scout-card".into(),"tm_wren".into(),None));
+        }
+        rt.frame(0.0);
+        let (x,y)=rt.find("edit-check-send-m1").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.0);
+        assert!(rt.state.flight.is_some());
+        assert!(rt.state.scout.in_flight_comment_card.is_none(),"the check is not the separate Scout card's comment");
+        if explicit_pending {assert_eq!(rt.state.scout.pending_send_card_id.as_deref(),Some("fixture-scout-card"));}
+        else {assert_eq!(rt.state.scout.composer_card.as_ref().map(|card|card.0.as_str()),Some("fixture-scout-card"));}
+    }
+}

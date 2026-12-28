@@ -69,7 +69,7 @@ fn sanitized_usage(value: &Value) -> Value {
     Value::Object(counts)
 }
 
-fn remember_todo(into: &mut HashMap<String, Value>, todo: &Value) {
+fn remember_todo(into: &mut Vec<(String, Value)>, todo: &Value) {
     if !obj(todo) {
         return;
     }
@@ -85,7 +85,13 @@ fn remember_todo(into: &mut HashMap<String, Value>, todo: &Value) {
     let (Some(id), Some(_)) = (id, content) else {
         return;
     };
-    into.insert(id, todo.clone());
+    // An update retains its existing seat, like the provider's Map.
+    // A new item is appended in the order the provider gave it.
+    if let Some((_, value)) = into.iter_mut().find(|(held, _)| *held == id) {
+        *value = todo.clone();
+    } else {
+        into.push((id, todo.clone()));
+    }
 }
 
 fn glob_target(args: &Value) -> Option<String> {
@@ -252,7 +258,7 @@ pub struct CursorNormalizer {
     pub ended: bool,
     count: usize,
     open_tools: HashMap<String, OpenTool>,
-    todos: HashMap<String, Value>,
+    todos: Vec<(String, Value)>,
     pub saw_result: bool,
     terminal_failure: Option<String>,
     /// The failed result's record, kept on the run's failure (cursor-events.ts terminalFailureEvidence).
@@ -505,12 +511,9 @@ impl CursorNormalizer {
             }
             let item_id = format!("msg_{}", self.message_index);
             let pieces = *self.delivered_pieces.get(&item_id).unwrap_or(&0);
-            let prior = self
-                .delivered_text
-                .get(&item_id)
-                .cloned()
-                .unwrap_or_default();
-            let restates = text_body.len() > 1 && pieces > 1 && text_body == prior;
+            // Compared where it lies: a copy of the reply so far for every piece of it came to 170 MB over a 100 KB reply.
+            let restates = text_body.len() > 1 && pieces > 1
+                && self.delivered_text.get(&item_id).is_some_and(|prior| *prior == text_body);
             if is_message_fragment(parsed) && !restates {
                 let utf16 = text_body.encode_utf16().count();
                 let prior_len = self.delivered_length.get(&item_id).copied().unwrap_or(0);
@@ -739,14 +742,7 @@ impl CursorNormalizer {
             if self.todos.is_empty() {
                 return vec![];
             }
-            let plan: Vec<Value> = {
-                let mut keys: Vec<_> = self.todos.keys().cloned().collect();
-                keys.sort_by(|a, b| match (a.parse::<u64>(), b.parse::<u64>()) {
-                    (Ok(x), Ok(y)) => x.cmp(&y),
-                    _ => a.cmp(b),
-                });
-                keys.into_iter().map(|k| self.todos[&k].clone()).collect()
-            };
+            let plan: Vec<Value> = self.todos.iter().map(|(_, todo)| todo.clone()).collect();
             return vec![self.event(
                 "plan.updated",
                 json!({

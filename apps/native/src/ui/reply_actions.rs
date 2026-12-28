@@ -1790,7 +1790,11 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
         undrawn,
         math: math_pngs,
         inline_math,
-    } = crate::markdown_prep::prepare_reply(if live { without_bare_header(body) } else { body }, p.dark);
+    } = if live {
+        crate::markdown_prep::prepare_reply(without_bare_header(body), p.dark)
+    } else {
+        crate::markdown_prep::prepare_finished_reply(body, p.dark)
+    };
     // The local Markdown renderer starts its frame indices at zero. The
     // reply does not: a reported gap or inline equation splits the render
     // into chunks but does not start a new reply. Use the parser's own

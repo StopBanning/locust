@@ -32,19 +32,28 @@ mod noticed_rows;
 pub(super) enum ActionOutcome {
     State(ScoutState),
     SettingFailed,
-    Looked(ScoutState),
     TurnedOn {
         outcome: TurnOnOutcome,
         roster: Option<Vec<Teammate>>,
     },
     PostEdited {
         card_id: String,
+        revision: u64,
         result: Result<ScoutState, String>,
     },
     Posted {
         card_id: String,
         result: Result<ScoutState, String>,
     },
+}
+
+/// Look's receipt is independent of card actions, and only its own
+/// completion releases the Look and settings controls.
+struct LookReceipt {
+    owner: Option<Arc<ScoutHost>>,
+    began_at_seq: u64,
+    previous_notes: String,
+    result: Result<ScoutState, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +99,11 @@ pub(super) struct Panel {
     pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
     #[cfg(test)]
     pub(super) look_work_for_test: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>>,
+    #[cfg(test)]
+    post_edit_work_for_test: Option<Arc<dyn Fn(String, String) -> Result<ScoutState, String> + Send + Sync>>,
     pub post_edits: HashMap<String, TextEdit>,
+    post_edit_revisions: HashMap<String, u64>,
+    post_edit_clock: u64,
     pub post_busy: HashSet<String>,
     // FixLine in Electron keeps an independent busy interval per card.
     fix_jobs: HashMap<String, Latest<Result<(),String>>>,
@@ -105,6 +118,7 @@ pub(super) struct Panel {
     pub setting_message: Option<String>,
     pub state_job: Latest<Result<ScoutState,String>>,
     pub action_job: Latest<ActionOutcome>,
+    look_job: Option<Latest<LookReceipt>>,
     pub log_job: Latest<Result<ScoutLogSnapshot, String>>,
     pub opencode_job: Latest<Vec<engine::Models>>,
     pub opencode_requested: bool,
@@ -153,7 +167,11 @@ impl Default for Panel {
             notes_work_for_test: None,
             #[cfg(test)]
             look_work_for_test: None,
+            #[cfg(test)]
+            post_edit_work_for_test: None,
             post_edits: HashMap::new(),
+            post_edit_revisions: HashMap::new(),
+            post_edit_clock: 0,
             post_busy: HashSet::new(),
             fix_jobs: HashMap::new(),
             fix_errors: HashMap::new(),
@@ -167,6 +185,7 @@ impl Default for Panel {
             setting_message: None,
             state_job: Latest::default(),
             action_job: Latest::default(),
+            look_job: None,
             log_job: Latest::default(),
             opencode_job: Latest::default(),
             opencode_requested: false,
@@ -179,6 +198,7 @@ pub(super) fn setup_wakers(s: &mut State, waker: &rune::Waker) {
     if let Some(host)=&s.scout.host{host.deps.set_change_waker(waker.clone());}
     s.scout.state_job.set_waker(waker.clone());
     s.scout.action_job.set_waker(waker.clone());
+    if let Some(look) = &s.scout.look_job { look.set_waker(waker.clone()); }
     for work in s.scout.fix_jobs.values() {
         work.set_waker(waker.clone());
     }
@@ -338,8 +358,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match outcome {
             ActionOutcome::SettingFailed => {
-                s.scout.looking = false;
-                s.scout.setting_busy = false;
+                s.scout.setting_busy = s.scout.looking;
                 s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
                 if let Some(pending) = s.scout.goal_pending.take() {
                     s.scout.goal_draft.get_or_insert_with(|| TextEdit::new(&pending));
@@ -349,7 +368,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
             }
             ActionOutcome::State(st) => {
-                s.scout.setting_busy = false;
+                s.scout.setting_busy = s.scout.looking;
                 if let Some(pending) = s.scout.goal_pending.take() {
                     if s.scout
                         .goal_draft
@@ -370,21 +389,8 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
                 s.scout.state = Some(st);
             }
-            ActionOutcome::Looked(st) => {
-                // ScoutSetting.tsx:180–183,219,273–279: a field that has
-                // not been changed continues to show Scout's saved notes.
-                // Rune's edit accessor may have materialised a clean draft
-                // just for its caret; that is not an edited textarea.
-                let previous = s.scout.state.as_ref().map(|old| old.notes.join("\n")).unwrap_or_default();
-                if s.scout.notes_draft.as_ref().is_some_and(|draft| draft.text == previous) {
-                    s.scout.notes_draft = None;
-                }
-                s.scout.looking = false;
-                s.scout.setting_busy = false;
-                s.scout.state = Some(st);
-            }
             ActionOutcome::TurnedOn { outcome, roster } => {
-                s.scout.setting_busy = false;
+                s.scout.setting_busy = s.scout.looking;
                 s.scout.invite_busy = false;
                 match outcome {
                     TurnOnOutcome::Ok(st) => {
@@ -402,10 +408,13 @@ pub(super) fn poll(s: &mut State) -> bool {
                     }
                 }
             }
-            ActionOutcome::PostEdited { card_id, result } => {
+            ActionOutcome::PostEdited { card_id, revision, result } => {
                 match result {
                     Ok(st) => {
-                        s.scout.post_edits.remove(&card_id);
+                        if s.scout.post_edit_revisions.get(&card_id) == Some(&revision) {
+                            s.scout.post_edits.remove(&card_id);
+                            s.scout.post_edit_revisions.remove(&card_id);
+                        }
                         s.scout.post_errors.remove(&card_id);
                         s.scout.state = Some(st);
                     }
@@ -419,6 +428,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 match result {
                     Ok(st) => {
                         s.scout.post_edits.remove(&card_id);
+                        s.scout.post_edit_revisions.remove(&card_id);
                         s.scout.post_errors.remove(&card_id);
                         s.scout.state = Some(st);
                     }
@@ -426,6 +436,40 @@ pub(super) fn poll(s: &mut State) -> bool {
                         s.scout.post_errors.insert(card_id, why);
                     }
                 }
+            }
+        }
+    }
+
+    if let Some(receipt) = s.scout.look_job.as_ref().and_then(|job| job.take()) {
+        s.scout.look_job = None;
+        s.scout.looking = false;
+        s.scout.setting_busy = false;
+        changed = true;
+        let owner_still_here = match (&receipt.owner, &s.scout.host) {
+            (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+            (None, None) => true,
+            _ => false,
+        };
+        if owner_still_here {
+            match receipt.result {
+                Ok(st) => {
+                    // A clean caret draft follows the latest saved notes;
+                    // a locally edited draft is retained as before.
+                    if s.scout.notes_draft.as_ref().is_some_and(|draft| draft.text == receipt.previous_notes) {
+                        s.scout.notes_draft = None;
+                    }
+                    // A dismiss (or another published change) may already
+                    // be newer than the look's returned snapshot. Never draw
+                    // that older snapshot over the owner's newer publication.
+                    if receipt.owner.as_ref().is_some_and(|owner| owner.deps.state_seq() != receipt.began_at_seq) {
+                        if let Some(latest) = receipt.owner.and_then(|owner| owner.deps.latest_state()) {
+                            s.scout.state = Some(latest);
+                        }
+                    } else {
+                        s.scout.state = Some(st);
+                    }
+                }
+                Err(_) => s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned()),
             }
         }
     }
@@ -524,8 +568,8 @@ pub(super) fn request_refresh_state(s: &mut State) {
 
 pub(super) fn look_now(s: &mut State) {
     // ScoutSetting.tsx:194–201,246,273: Look now goes through the
-    // same act as every setting. The notes editor and the other controls
-    // must hold while this very action_job is still awaiting its result.
+    // same busy interval as every setting. Card actions have independent
+    // receipts and cannot release the controls while the look is still held.
     if s.scout.looking || s.scout.setting_busy {
         return;
     }
@@ -542,10 +586,16 @@ pub(super) fn look_now(s: &mut State) {
     s.scout.looking = true;
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
-    s.scout.action_job.request((), move |()| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work(){Ok(state)=>ActionOutcome::Looked(state),Err(_)=>ActionOutcome::SettingFailed}))
-            .unwrap_or(ActionOutcome::SettingFailed)
+    let owner = s.scout.host.clone();
+    let began_at_seq = owner.as_ref().map_or(0, |owner| owner.deps.state_seq());
+    let previous_notes = s.scout.state.as_ref().map(|old| old.notes.join("\n")).unwrap_or_default();
+    let job = s.scout.action_job.sibling::<LookReceipt>();
+    job.request((), move |()| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work()))
+            .unwrap_or_else(|_| Err(SCOUT_SETTING_FAILED.to_owned()));
+        LookReceipt { owner, began_at_seq, previous_notes, result }
     });
+    s.scout.look_job = Some(job);
 }
 
 pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
@@ -662,6 +712,7 @@ pub(super) fn dismiss_card(s: &mut State, card_id: String, how: Option<ScoutOutc
 pub(super) fn dismiss_cards(s: &mut State, card_ids: Vec<String>, how: Option<ScoutOutcome>) {
     for card_id in &card_ids {
         s.scout.post_edits.remove(card_id);
+        s.scout.post_edit_revisions.remove(card_id);
         s.scout.post_busy.remove(card_id);
         s.scout.post_errors.remove(card_id);
         if s.scout
@@ -717,11 +768,27 @@ pub(super) fn sent_comment(
     }
 }
 
+fn changed_post_edit(panel: &mut Panel, card_id: &str) {
+    panel.post_edit_clock = panel.post_edit_clock.wrapping_add(1);
+    panel.post_edit_revisions.insert(card_id.to_owned(), panel.post_edit_clock);
+}
+
 pub(super) fn edit_post(s: &mut State, card_id: String, message: String) {
+    let Some(revision) = s.scout.post_edit_revisions.get(&card_id).copied() else { return; };
+    #[cfg(test)]
+    if let Some(work) = s.scout.post_edit_work_for_test.clone() {
+        s.scout.action_job.request((), move |()| ActionOutcome::PostEdited {
+            card_id: card_id.clone(),
+            revision,
+            result: work(card_id, message),
+        });
+        return;
+    }
     if let Some(host) = ensure_host(s) {
         let id = card_id.clone();
         s.scout.action_job.request((), move |()| ActionOutcome::PostEdited {
             card_id: id.clone(),
+            revision,
             result: host.scout.edit_post_checked(&id, &message),
         });
     } else if let Some(st) = &mut s.scout.state {
@@ -738,6 +805,7 @@ pub(super) fn edit_post(s: &mut State, card_id: String, message: String) {
         {
             post.message = message;
             s.scout.post_edits.remove(&card_id);
+            s.scout.post_edit_revisions.remove(&card_id);
             s.scout.post_errors.remove(&card_id);
         }
     }
@@ -833,6 +901,11 @@ fn is_comment_ask_card(s: &State, card_id: &str) -> bool {
 }
 
 pub(super) fn send_draft(s: &mut State, card_id: String, draft: ScoutDraft, tx: &mut Tx) {
+    // App.tsx:7876–7889: do not change page, draft or card when the addressee is gone.
+    if !s.teammates.iter().any(|t| t.id == draft.teammate_id) { return; }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     let is_comment = is_comment_ask_card(s, &card_id);
     super::select_teammate(s, &draft.teammate_id, tx);
     super::fresh_conversation(s);
@@ -853,6 +926,11 @@ pub(super) fn send_draft(s: &mut State, card_id: String, draft: ScoutDraft, tx: 
 }
 
 pub(super) fn draft_into_box(s: &mut State, card_id: String, draft: ScoutDraft, tx: &mut Tx) {
+    // App.tsx:7876–7889: do not change page, draft or card when the addressee is gone.
+    if !s.teammates.iter().any(|t| t.id == draft.teammate_id) { return; }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     let is_comment = is_comment_ask_card(s, &card_id);
     super::select_teammate(s, &draft.teammate_id, tx);
     s.draft.replace_text(&draft.message);
@@ -1249,6 +1327,7 @@ fn render_card(
         if let Some(edit) = editing_post {
             let id_edit = card.card_id.clone();
             let id_keep = card.card_id.clone();
+            let id_changed = card.card_id.clone();
             let initial_msg = post.message.clone();
             let keep_msg = edit.text.clone();
             post_box = post_box
@@ -1264,11 +1343,16 @@ fn render_card(
                         .role("textbox")
                         .label("Comment to post")
                         .on_edit(move |s: &mut State| {
-                            let fallback = initial_msg.clone();
+                            if !s.scout.post_edits.contains_key(&id_edit) {
+                                changed_post_edit(&mut s.scout, &id_edit);
+                            }
                             s.scout
                                 .post_edits
                                 .entry(id_edit.clone())
-                                .or_insert_with(|| TextEdit::new(&fallback))
+                                .or_insert_with(|| TextEdit::new(&initial_msg))
+                        })
+                        .on_input_change(move |s: &mut State, _| {
+                            changed_post_edit(&mut s.scout, &id_changed);
                         }),
                 )
                 .child(
@@ -1374,6 +1458,7 @@ fn render_card(
             .key(format!("scout-post-edit-{}", card.card_id))
             .on_press(move |s: &mut State| {
                 s.scout.post_errors.remove(&id_edit_btn);
+                changed_post_edit(&mut s.scout, &id_edit_btn);
                 s.scout
                     .post_edits
                     .insert(id_edit_btn.clone(), TextEdit::new(&msg_for_edit));
@@ -1645,9 +1730,6 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
-                    if crate::pages::is(s, crate::pages::Page::Board) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
                     send_draft(s, id_send.clone(), d_send.clone(), tx);
                 }),
         );
@@ -1658,9 +1740,6 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
             crate::conversation_board::wait_boxed(l, "Change it first")
                 .key(format!("board-scout-change-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
-                    if crate::pages::is(s, crate::pages::Page::Board) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
                     draft_into_box(s, id_edit.clone(), d_edit.clone(), tx);
                 }),
         );
@@ -3173,6 +3252,37 @@ pub(super) mod tests {
         }
     }
 
+    // App.tsx:7876–7889 refuses either action when the addressee is no longer on the team.
+    #[inline(never)]
+    fn missing_scout_recipient_through_board(key: &str) {
+        let mut s = board_test_state(vec![board_wait_card_now(true)], false);
+        s.demo = true;
+        crate::pages::show(&mut s, crate::pages::Page::Board);
+        s.draft.replace_text("Unrelated words");
+        let mut rt = Box::new(render_state(s, draw_board_dark));
+        assert!(!rt.state.teammates.iter().any(|t| t.id == "tm_atlas"));
+        for _ in 0..40 { rt.frame(0.05); }
+        let (x,y) = rt.find(key).expect("the real Board action");
+        let hit = rt.element_at(x,y).expect("action is reachable");
+        assert!(hit.key() == Some(key) || hit.path().contains(&format!("/{key}")));
+        click_key(&mut rt,key);
+        assert!(crate::pages::is(&rt.state,crate::pages::Page::Board), "the missing recipient must not change pages");
+        assert_eq!(rt.state.draft.text,"Unrelated words");
+        assert!(rt.state.flight.is_none());
+        assert!(rt.state.scout.pending_send_card_id.is_none());
+        assert!(rt.state.scout.state.as_ref().unwrap().cards.iter().any(|c| c.card_id == "card_now"));
+    }
+
+    #[test]
+    fn job254_c301_scout_send_to_removed_teammate_stays_on_board() {
+        missing_scout_recipient_through_board("board-scout-send-card_now");
+    }
+
+    #[test]
+    fn job254_c301_scout_change_removed_teammate_stays_on_board() {
+        missing_scout_recipient_through_board("board-scout-change-card_now");
+    }
+
     // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:67
     // case: offers Dismiss alone when the card has no draft, which is what Home does
     #[test]
@@ -3700,5 +3810,246 @@ pub(super) mod tests {
         assert!(rt.find("board-scout-send-card_now").is_none(), "it went out once, so it is not offered again");
         assert!(rt.find("board-scout-change-card_now").is_none());
         assert!(rt.find("board-scout-dismiss-card_now").is_some());
+    }
+
+    #[test]
+    fn dismissing_a_home_card_during_look_now_does_not_lose_the_look_completion() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+        #[inline(never)]
+        fn draw(s: &State, cx: &mut Cx<State>) -> El {
+            if crate::pages::is(s, crate::pages::Page::Settings) {
+                col().w_full().h_full().child(crate::scout_setting::section(s, &Palette::new(true), None))
+            } else {
+                home_sec_el(s, cx)
+            }
+        }
+        let root = std::env::temp_dir().join(format!("scout-look-dismiss-{}", locust_core::invariants::unique_nanos()));
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let mut s = base_state(true);
+        s.demo = true;
+        let card = make_card("c_dismiss_look", ScoutUrgency::Now, "A notice to dismiss");
+        s.scout.state.as_mut().unwrap().cards = vec![card];
+        let old = s.scout.state.clone().unwrap();
+        let mut kept = locust_core::scout::store::Kept::default();
+        kept.settings = old.settings.clone();
+        kept.cards = old.cards.clone();
+        store.save_json("scout.json", &kept.to_json()).unwrap();
+        let host = Arc::new(ScoutHost::start_with_scheduler(store.clone(), locust_core::scout::scheduler::FakeScheduler::new(0)));
+        s.data = Some(store.clone());
+        s.scout.host = Some(host.clone());
+        s.scout.host_root = Some(store.root().to_path_buf());
+        let (started, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            started.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            old.clone()
+        }));
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        let mut rt = Box::new(render_state(s, draw));
+        click_key(&mut rt, "scout-setting-look-now");
+        began.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(rt.state.scout.looking);
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+        rt.frame(0.0);
+        assert!(rt.accessibility_action("scout-dismiss-c_dismiss_look",rune::accesskit::Action::Click,None),"the card has a reachable Dismiss action");
+        rt.frame(0.0);
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.action_job.is_pending()
+            || rt.state.scout.state.as_ref().is_none_or(|st| !st.cards.is_empty())
+        {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "dismissal never landed");
+            std::thread::yield_now();
+        }
+        rt.update_if(|s, _| poll(s));
+        assert!(rt.state.scout.looking && rt.state.scout.setting_busy, "the dismissal released another owner's controls");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.look_job.is_some() {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "look never landed");
+            std::thread::yield_now();
+        }
+        assert!(rt.state.scout.state.as_ref().unwrap().cards.is_empty(), "an older look resurrected the dismissed card");
+        assert!(!rt.state.scout.looking, "the look's own completion was dropped");
+        assert!(!rt.state.scout.setting_busy);
+        assert!(host.scout.state_checked().unwrap().cards.is_empty(), "dismissal was kept for a fresh read");
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+        rt.frame(0.0);
+        assert!(!rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id() == Some("scout-setting-look-now")).unwrap().1.is_disabled());
+        drop(rt);
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+
+    #[test]
+    fn a_look_receipt_cannot_replace_the_scout_cards_of_a_new_profile() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+        fn draw(s: &State, _: &mut Cx<State>) -> El {
+            col().w_full().h_full().child(crate::scout_setting::section(s, &Palette::new(true), None))
+        }
+        let root = std::env::temp_dir().join(format!("scout-look-profile-{}", locust_core::invariants::unique_nanos()));
+        let first = store::Store::new(root.join("first"), root.join("old-electron")).unwrap();
+        let second = store::Store::new(root.join("second"), root.join("new-electron")).unwrap();
+        let mut s = base_state(true);
+        s.demo = true;
+        let mut kept = locust_core::scout::store::Kept::default();
+        kept.settings = s.scout.state.as_ref().unwrap().settings.clone();
+        kept.cards = vec![make_card("c_first_profile", ScoutUrgency::Now, "The old profile")];
+        first.save_json("scout.json", &kept.to_json()).unwrap();
+        kept.cards = vec![make_card("c_second_profile", ScoutUrgency::Now, "The new profile")];
+        second.save_json("scout.json", &kept.to_json()).unwrap();
+        let owner = Arc::new(ScoutHost::start_with_scheduler(first.clone(), locust_core::scout::scheduler::FakeScheduler::new(0)));
+        s.scout.state = Some(owner.scout.state_checked().unwrap());
+        let old = s.scout.state.clone().unwrap();
+        s.data = Some(first.clone());
+        s.scout.host = Some(owner.clone());
+        s.scout.host_root = Some(first.root().to_path_buf());
+        let (entered, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            old.clone()
+        }));
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        let mut rt = Box::new(render_state(s, draw));
+        click_key(&mut rt, "scout-setting-look-now");
+        began.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| s.data = Some(second.clone()));
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.state.as_ref().is_none_or(|st| st.cards.first().is_none_or(|c| c.card_id != "c_second_profile")) {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < end, "the new profile never loaded");
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.look_job.is_some() {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < end, "the old look never answered");
+            std::thread::yield_now();
+        }
+        let state = rt.state.scout.state.as_ref().unwrap();
+        assert_eq!(state.cards.iter().map(|c| c.card_id.as_str()).collect::<Vec<_>>(), ["c_second_profile"]);
+        assert!(!rt.state.scout.looking && !rt.state.scout.setting_busy);
+        drop(rt);
+        drop(owner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_kept_scout_comment_does_not_discard_words_typed_during_its_save() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+        let mut s = base_state(true);
+        let mut card = make_card("c_edit_held", ScoutUrgency::Now, "A comment is ready");
+        card.fact.post = Some(locust_core::scout::types::ScoutPost {
+            repository: "fixture/project".into(), number: 1, message: "Draft".into(),
+            attempted: None, posted_url: None, failed: None,
+        });
+        s.scout.state.as_mut().unwrap().cards = vec![card];
+        let snapshot = s.scout.state.clone().unwrap();
+        let (entered, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.post_edit_work_for_test = Some(Arc::new(move |_, words| {
+            entered.send(words.clone()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            let mut state = snapshot.clone();
+            state.cards[0].fact.post.as_mut().unwrap().message = words;
+            Ok(state)
+        }));
+        let mut rt = Box::new(render_state(s, home_sec_el));
+        click_key(&mut rt, "scout-post-edit-c_edit_held");
+        assert!(rt.accessibility_action("scout-post-input-c_edit_held",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value("Draft first".into()))));
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.post_edits.get("c_edit_held").unwrap().text,"Draft first");
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_held",rune::accesskit::Action::Click,None),"Keep this text has a reachable action");
+        rt.frame(0.0);
+        let first = began.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(first, "Draft first");
+        assert!(rt.accessibility_action("scout-post-input-c_edit_held",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value("Draft first second".into()))));
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.post_edits.get("c_edit_held").unwrap().text,"Draft first second");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.state.as_ref().unwrap().cards[0].fact.post.as_ref().unwrap().message != first {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "first save did not land");
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.post_edits.get("c_edit_held").map(|e| e.text.as_str()), Some("Draft first second"));
+        assert!(rt.find("scout-post-input-c_edit_held").is_some());
+        assert!(rt.find("scout-post-send-c_edit_held").is_none());
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_held",rune::accesskit::Action::Click,None),"Keep this text has a reachable action");
+        rt.frame(0.0);
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "Draft first second");
+        // Same words after two real editing actions still have a newer revision.
+        for value in ["Draft first secondx","Draft first second"] {
+            assert!(rt.accessibility_action("scout-post-input-c_edit_held",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value(value.into()))));
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state.scout.post_edits["c_edit_held"].text,"Draft first second");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.action_job.is_pending() {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "same-words save did not finish");
+            std::thread::yield_now();
+        }
+        rt.update_if(|s, _| poll(s));
+        rt.frame(0.0);
+        assert!(rt.find("scout-post-input-c_edit_held").is_some(), "the later edit revision must survive even with the same words");
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_held",rune::accesskit::Action::Click,None));
+        rt.frame(0.0);
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "Draft first second");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.post_edits.contains_key("c_edit_held") {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "second save did not land");
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().cards[0].fact.post.as_ref().unwrap().message, "Draft first second");
+        assert!(rt.find("scout-post-send-c_edit_held").is_some());
+    }
+
+    // case: says when posted or failed and never offers Post again
+
+    #[test]
+    fn a_stale_keep_press_after_dismissing_a_scout_comment_starts_no_save() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut s = base_state(true);
+        let mut card = make_card("c_edit_stale", ScoutUrgency::Now, "A comment is ready");
+        card.fact.post = Some(locust_core::scout::types::ScoutPost {
+            repository: "fixture/project".into(), number: 2, message: "Draft".into(),
+            attempted: None, posted_url: None, failed: None,
+        });
+        s.scout.state.as_mut().unwrap().cards = vec![card];
+        let count = Arc::new(AtomicUsize::new(0));
+        let called = count.clone();
+        s.scout.post_edit_work_for_test = Some(Arc::new(move |_, _| {
+            called.fetch_add(1, Ordering::Release);
+            Err("A stale editor must not save.".into())
+        }));
+        let mut rt = Box::new(render_state(s, home_sec_el));
+        click_key(&mut rt, "scout-post-edit-c_edit_stale");
+        // Both callbacks refer to this last mounted frame. Dismiss is the
+        // person's first decision, so an old Keep seat cannot save it later.
+        assert!(rt.accessibility_action("scout-dismiss-c_edit_stale", rune::accesskit::Action::Click, None));
+        assert!(rt.accessibility_action("scout-post-keep-c_edit_stale", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert!(rt.state.scout.state.as_ref().unwrap().cards.is_empty());
+        assert!(!rt.state.scout.action_job.is_pending());
+        assert_eq!(count.load(Ordering::Acquire), 0);
     }
 }

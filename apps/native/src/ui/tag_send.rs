@@ -42,6 +42,18 @@ pub(super) fn capture(s: &State, message: &str) -> Option<CapturedTags> {
 }
 
 pub(super) fn dispatch(s: &mut State, tags: CapturedTags) {
+    // Latest is a worker mailbox, not an accepted-send queue. Keep its
+    // occupied slot until its receipt has been read, including a landed
+    // answer that has not yet been polled.
+    if s.tag_active {
+        s.tag_waiting.push_back(tags);
+        return;
+    }
+    start(s, tags);
+}
+
+fn start(s: &mut State, tags: CapturedTags) {
+    s.tag_active = true;
     let CapturedTags { tagged, message, from_name, answer } = tags;
     s.tag_job.request((tagged, message, from_name, answer), |(tagged, message, from, answer)| {
         locust_core::tagging::send_tagged(tagged, &message, from.as_deref(), answer.as_deref(), |job, origin| {
@@ -52,9 +64,16 @@ pub(super) fn dispatch(s: &mut State, tags: CapturedTags) {
 
 /// Who it reached, and who it could not, in the composer's note.
 pub(super) fn poll(s: &mut State) -> bool {
-    let Some(out) = s.tag_job.take() else { return false };
-    if let Some(said) = out.said() {
-        s.composer_note = Some(said);
+    if !s.tag_active || s.tag_job.is_pending() { return false; }
+    if let Some(out) = s.tag_job.take() {
+        if let Some(said) = out.said() {
+            s.composer_note = Some(said);
+        }
+    } else {
+        // The worker may have panicked after sending. Never replay it.
+        s.composer_note = Some("The tagged teammates' sends could not be confirmed.".into());
     }
+    s.tag_active = false;
+    if let Some(next) = s.tag_waiting.pop_front() { start(s, next); }
     true
 }

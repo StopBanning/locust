@@ -125,6 +125,42 @@ fn an_issue_download_cannot_paste_or_fill_a_replacement_conversation() {
     assert_eq!(rt.state.attached, [FILE]);
 }
 
+#[test]
+fn job254_late_issue_read_in_a_previous_project_does_not_fill_the_current_box() {
+    let first=FixtureFolder::new();
+    let second=FixtureFolder::new();
+    let (mut rt,answers)=picker(&first.0);
+    let (entered,held)=mpsc::channel();
+    let (release,go)=mpsc::channel();
+    let go=Mutex::new(go);
+    let from=first.0.clone();
+    rt.state.issues.gh=Some(Arc::new(move|args,cwd|{
+        if args.first().is_some_and(|arg|*arg=="repo"){return Err("fixture no repository".into());}
+        assert_eq!(&args[..3],["issue","view","5"]);
+        assert_eq!(cwd,from.as_path());
+        entered.send(()).unwrap();
+        go.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();
+        Ok(serde_json::json!({"title":"Crashes on start","url":ISSUE,"body":"Previous project issue","labels":[],"comments":[]}).to_string())
+    }));
+    let old_key=conversation_draft_key(&rt.state).unwrap();
+    let (x,y)=rt.find("issue-5").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    held.recv_timeout(Duration::from_secs(15)).unwrap();
+    rt.update(|s,_|{
+        s.home.folder_path=Some(second.0.to_string_lossy().into_owned());
+        s.draft.replace_text("The new project");
+        s.attached=vec!["new-project.txt".into()];
+    });
+    assert_eq!(conversation_draft_key(&rt.state).as_deref(),Some(old_key.as_str()));
+    release.send(()).unwrap();
+    answers.recv_timeout(Duration::from_secs(15)).unwrap();
+    land(&mut rt);
+    assert_eq!(rt.state.draft.text,"The new project");
+    assert_eq!(rt.state.attached,["new-project.txt"]);
+    assert!(rt.state.issues.pending.is_none());
+    assert!(rt.state.flight.is_none());
+}
+
 // case: takes the place of what was in that box, as it does in the box on screen
 // Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:49–54.
 #[test]
@@ -153,6 +189,46 @@ fn a_late_issue_paste_replaces_only_the_box_it_was_asked_from() {
     assert!(rt.state.flight.is_none());
 }
 
+
+#[test]
+fn job254_two_issue_choices_keep_their_own_drafts_and_send_attribution() {
+    let temp=FixtureFolder::new();
+    let (mut rt,answers)=picker(&temp.0);
+    rt.update(|s,_|sync_draft_key(s));
+    let first=conversation_draft_key(&rt.state).unwrap();
+    choosing(&mut rt,&answers);
+    land(&mut rt);
+    answers.recv_timeout(Duration::from_secs(15)).unwrap();
+    land(&mut rt);
+    assert_eq!(staged_for(&rt.state,&rt.state.draft.text).as_ref().map(|i|i.number),Some(5));
+    let first_words=rt.state.draft.text.clone();
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().conversation.conversation_id=Some("second-issue-draft".into());
+        sync_draft_key(s);
+        s.issues.open=true;
+        s.issues.picker_target=target(s);
+        s.issues.issues=vec![ListedIssue{number:6,title:"Repair second item".into(),url:"https://github.com/acme/hearth/issues/6".into(),author:None,created_at:"2026-10-12T09:00:00Z".into(),labels:vec![]}];
+        s.issues.gh=Some(Arc::new(|args,_|{
+            assert_eq!(&args[..3],["issue","view","6"]);
+            Ok(serde_json::json!({"title":"Repair second item","url":"https://github.com/acme/hearth/issues/6","body":"Second fixture issue","labels":[],"comments":[]}).to_string())
+        }));
+    });
+    rt.frame(0.016);
+    let (x,y)=rt.find("issue-6").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    answers.recv_timeout(Duration::from_secs(15)).unwrap();
+    land(&mut rt);
+    assert_eq!(staged_for(&rt.state,&rt.state.draft.text).as_ref().map(|i|i.number),Some(6));
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().conversation.conversation_id=Some(first);
+        sync_draft_key(s);
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,first_words);
+    assert_eq!(staged_for(&rt.state,&rt.state.draft.text).as_ref().map(|i|i.number),Some(5),"the real Send/Queue attribution must follow this draft");
+    assert!(rt.find("issue-draft-5").is_some(),"the returned draft's own issue chip is drawn");
+    assert!(staged_for(&rt.state,"Use GitHub issue #6").is_none(),"second draft cannot lend its issue");
+}
 
 // case: goes into the box when it was asked from a starting row, which is gone once its run takes an id
 // Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:43–47.

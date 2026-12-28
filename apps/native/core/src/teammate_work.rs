@@ -81,22 +81,34 @@ pub fn last_run_words(at: Option<&str>, ago: impl Fn(&str) -> Option<String>) ->
     }
 }
 
+/// Every conversation by its id, made once for a page of cards.
+pub type ById<'a> = HashMap<&'a str, &'a Summary>;
+
 pub fn teammate_work<'a>(
     id: &str,
     missions: &'a [Summary],
     owners: &HashMap<String, String>,
     title: impl Fn(&Summary) -> String,
 ) -> Work<'a> {
-    let mut theirs: Vec<_> = missions
-        .iter()
+    teammate_work_in(id, &missions.iter().map(|m| (m.mission_id.as_str(), m)).collect(), owners, title)
+}
+
+pub fn teammate_work_in<'a>(
+    id: &str,
+    by_id: &ById<'a>,
+    owners: &HashMap<String, String>,
+    title: impl Fn(&Summary) -> String,
+) -> Work<'a> {
+    let mut theirs: Vec<&'a Summary> = by_id
+        .values()
+        .copied()
         .filter(|m| owners.get(&m.mission_id).is_some_and(|owner| owner == id))
         .collect();
-    theirs.sort_by_key(|m| {
-        std::cmp::Reverse(
-            chrono::DateTime::parse_from_rfc3339(&m.updated)
-                .ok()
-                .map(|at| at.timestamp_millis()),
-        )
+    // Two of the same moment always stand in the same order, whatever order the map gives them in.
+    theirs.sort_by_cached_key(|m| {
+        let m: &'a Summary = m;
+        let at = chrono::DateTime::parse_from_rfc3339(&m.updated).ok().map(|at| at.timestamp_millis());
+        (std::cmp::Reverse(at), m.mission_id.as_str())
     });
     let mut cost: Option<RunCost> = None;
     for c in theirs.iter().filter_map(|m| m.cost.as_ref()) {
@@ -114,10 +126,6 @@ pub fn teammate_work<'a>(
         add!(output_tokens);
         total.plan |= c.plan;
     }
-    let by_id: HashMap<_, _> = missions
-        .iter()
-        .map(|m| (m.mission_id.as_str(), m))
-        .collect();
     let mut seen = HashSet::new();
     let mut recent = Vec::new();
     for m in &theirs {
@@ -255,6 +263,17 @@ mod tests {
         let missions = missions();
         let w = teammate_work("tm_bramble", &missions, &owners(), |_| "typed words".into());
         assert_eq!(w.recent[0].title, "typed words");
+    }
+    #[test]
+    fn two_runs_of_the_same_moment_keep_one_order() {
+        let mut missions = missions();
+        for m in &mut missions {
+            m.updated = "2026-09-03T09:00:00.000Z".into();
+        }
+        for _ in 0..20 {
+            let ids: Vec<String> = work("tm_atlas", &missions).recent.iter().map(|r| r.mission.mission_id.clone()).collect();
+            assert_eq!(ids, ["m1", "m2", "m4"]);
+        }
     }
     #[test]
     fn recent_work_groups_follow_ups_and_never_spins_on_a_cycle() {

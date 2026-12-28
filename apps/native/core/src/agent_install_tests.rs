@@ -69,6 +69,15 @@ fn off_windows_tries_once_more_into_the_persons_own_folder_and_says_so() {
 }
 
 #[test]
+fn a_refused_exact_update_is_not_installed_to_a_second_prefix_and_called_current() {
+    let run = Fake::new(vec![(Some(243), EACCES.into()), ok("added 1 package")], &[]);
+    let i = installer(run.clone(), true, "macos", Some("/Users/fixture/.npm-global"));
+    let said = i.install("codex", "Codex CLI", Some("0.168.0"), &mut |_| {}).unwrap_err();
+    assert_eq!(said.what, "npm could not write to its global folder.");
+    assert_eq!(run.asked(), vec![("npm".into(), strings(&["install", "-g", "@openai/codex@0.168.0"]))]);
+}
+
+#[test]
 fn not_on_windows_where_a_permission_failure_is_a_lock_or_a_policy_and_not_for_any_other_failure() {
     let on_windows = Fake::new(vec![(Some(1), EACCES.into())], &[]);
     let _ = quiet(&installer(on_windows.clone(), true, "windows", Some("C:/x")), "opencode");

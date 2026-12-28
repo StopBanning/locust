@@ -136,6 +136,7 @@ fn turn_clock(record: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+#[derive(Clone)]
 struct TurnRead {
     turn: UsageTurn,
     continues: Option<String>,
@@ -264,13 +265,7 @@ fn electron_ledger(store: &Store) -> PathBuf {
 
 /// Turns from native ledger + Electron ledger. Missing dirs are empty; unreadable → error words.
 pub fn usage_turns(store: &Store) -> Result<Vec<UsageTurn>, String> {
-    let mut reads = Vec::new();
-    for (id, records) in collect_usage_missions(store)? {
-        if let Some(turn) = usage_turn_of(&id, &records) {
-            reads.push(turn);
-        }
-    }
-    Ok(resolve_conversations(reads))
+    Ok(resolve_conversations(collect_usage_turns(store)?))
 }
 
 /// mission-history.ts `usageTurns(ledger, requireReadable)`: the turns, or an error when even one saved record cannot be
@@ -367,8 +362,11 @@ thread_local! {
 /// its conversation began with (Electron's `spendByTeammate`), else, for one that was never given to anybody, by its
 /// conversation's first turn. `readable`: an error when even one record cannot be read whole (`usage_turns_readable`).
 pub fn usage_turns_owned(store: &Store, owners: &Value, readable: bool) -> Result<Vec<UsageTurn>, String> {
-    let missions = if readable { readable_usage(store, Links::Followed)? } else { collect_usage_missions(store)? };
-    let reads: Vec<TurnRead> = missions.iter().filter_map(|(id, records)| usage_turn_of(id, records)).collect();
+    let reads: Vec<TurnRead> = if readable {
+        readable_usage(store, Links::Followed)?.iter().filter_map(|(id, records)| usage_turn_of(id, records)).collect()
+    } else {
+        collect_usage_turns(store)?
+    };
     let own: Vec<Option<String>> = reads.iter().map(|r| owners[&r.mission_id].is_string().then(|| r.mission_id.clone())).collect();
     let mut turns = resolve_conversations(reads);
     for (turn, own) in turns.iter_mut().zip(own) {
@@ -502,46 +500,85 @@ pub fn usage_turns_with_carried_readable(store: &Store) -> Result<Vec<UsageTurn>
     Ok(turns)
 }
 
-fn collect_usage_records(dir: &Path) -> Result<Vec<(String, Vec<Value>)>, String> {
+/// A ledger as it was when its turn was read. An append changes the length; on Unix the change time also tells a rewrite
+/// of the same length whose old modification time was put back.
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+type TurnsOfAFolder = HashMap<String, (Stamp, Option<TurnRead>)>;
+
+/// What each ledger gave when it was last read, by folder and mission. Hundreds of MB of history are read whole for a few
+/// numbers a turn, and Team asks again every half minute: only a ledger that changed is read again.
+static TURNS_READ: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, TurnsOfAFolder>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+thread_local! { static LEDGERS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+/// Each mission's turn in one ledger folder; None for a ledger that holds none.
+fn collect_folder_turns(dir: &Path) -> Result<Vec<(String, Option<TurnRead>)>, String> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
     let entries = fs::read_dir(dir).map_err(|_| USAGE_READ_FAIL.to_owned())?;
+    // Taken out rather than held: nobody waits for this read, and one that runs beside it reads for itself.
+    let mut before = crate::invariants::lock(&TURNS_READ).remove(dir).unwrap_or_default();
+    let mut now = TurnsOfAFolder::new();
     let mut out = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|_| USAGE_READ_FAIL.to_owned())?;
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        if !is_record(&path) {
             continue;
         }
         let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        if !safe_id(id) {
-            continue;
-        }
-        let Some(records) = usage_turn_lines(&path) else {
-            continue;
+        // Looked at before it is read: what is written meanwhile makes the next look a new one.
+        let stamp = fs::metadata(&path).ok().and_then(|meta| Stamp::of(&meta));
+        let turn = match before.remove(id).filter(|(was, _)| Some(*was) == stamp) {
+            Some((_, turn)) => turn,
+            None => {
+                #[cfg(test)]
+                LEDGERS_OPENED.set(LEDGERS_OPENED.get() + 1);
+                let Some(records) = usage_turn_lines(&path) else {
+                    continue;
+                };
+                usage_turn_of(id, &records)
+            }
         };
-        out.push((id.to_owned(), records));
+        if let Some(stamp) = stamp {
+            now.insert(id.to_owned(), (stamp, turn.clone()));
+        }
+        out.push((id.to_owned(), turn));
     }
+    crate::invariants::lock(&TURNS_READ).insert(dir.to_owned(), now);
     Ok(out)
 }
 
-fn collect_usage_missions(store: &Store) -> Result<Vec<(String, Vec<Value>)>, String> {
-    let native_dir = store.root().join("mission-ledger");
-    let native_reads = collect_usage_records(&native_dir)?;
-    let mut unique: HashMap<String, Vec<Value>> = HashMap::new();
-    let electron = electron_ledger(store);
-    if electron.exists() {
-        for (id, records) in collect_usage_records(&electron)? {
-            unique.insert(id, records);
-        }
-    }
-    for (id, records) in native_reads {
-        unique.insert(id, records);
-    }
-    Ok(unique.into_iter().collect())
+/// Every mission's turn over both ledgers, this app's copy of a mission winning over Electron's.
+fn collect_usage_turns(store: &Store) -> Result<Vec<TurnRead>, String> {
+    let native = collect_folder_turns(&store.root().join("mission-ledger"))?;
+    let mut unique: HashMap<String, Option<TurnRead>> = collect_folder_turns(&electron_ledger(store))?.into_iter().collect();
+    unique.extend(native);
+    Ok(unique.into_values().flatten().collect())
 }
 
 fn event_usage_key(metadata: &Value, event: &Value) -> Option<String> {
@@ -737,6 +774,57 @@ mod tests {
 
     fn completed(tokens: u64) -> Value {
         json!({"event":{"type":"run.completed","occurredAt":"2026-11-02T00:00:00Z","payload":{"usage":{"inputTokens":tokens}}}})
+    }
+
+    /// Team asks for the month every half minute: a history nothing was added to is not read again (O115).
+    #[test]
+    fn only_a_ledger_that_changed_is_read_again() {
+        let root = std::env::temp_dir().join(format!("usage-read-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let (dir, older) = (store.root().join("mission-ledger"), electron_ledger(&store));
+        for (id, tokens) in [("m_a", 1), ("m_b", 2)] {
+            write_mission(&dir, id, &[created("codex", "gpt"), completed(tokens)]);
+        }
+        write_mission(&older, "m_a", &[created("codex", "gpt"), completed(90)]);
+        write_mission(&older, "m_old", &[created("claude", "m"), completed(4)]);
+        let read = || {
+            let opened = LEDGERS_OPENED.get();
+            let mut tokens: Vec<_> = usage_turns(&store).unwrap().into_iter().filter_map(|t| t.input_tokens).collect();
+            tokens.sort();
+            (tokens, LEDGERS_OPENED.get() - opened)
+        };
+        assert_eq!(read(), (vec![1, 2, 4], 4), "every ledger once, and this app's copy of m_a wins");
+        assert_eq!(read(), (vec![1, 2, 4], 0), "nothing changed, nothing is opened");
+        let owned = LEDGERS_OPENED.get();
+        assert_eq!(usage_turns_owned(&store, &json!({"m_a": "tm"}), false).unwrap().len(), 3);
+        assert_eq!(LEDGERS_OPENED.get(), owned, "a teammate's month is added up from the same reads");
+
+        // A turn that runs has no numbers yet; they come with the lines added to its ledger.
+        write_mission(&dir, "m_c", &[created("codex", "gpt")]);
+        assert_eq!(read(), (vec![1, 2, 4], 1));
+        writeln!(fs::OpenOptions::new().append(true).open(dir.join("m_c.jsonl")).unwrap(), "{}", completed(8)).unwrap();
+        assert_eq!(read(), (vec![1, 2, 4, 8], 1), "only the one that grew");
+
+        // Written anew at the same length, with its old time put back.
+        #[cfg(unix)]
+        {
+            let path = dir.join("m_b.jsonl");
+            let was = fs::metadata(&path).unwrap();
+            write_mission(&dir, "m_b", &[created("codex", "gpt"), completed(7)]);
+            fs::File::options().write(true).open(&path).unwrap().set_modified(was.modified().unwrap()).unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().len(), was.len());
+            assert_eq!(read(), (vec![1, 4, 7, 8], 1));
+            write_mission(&dir, "m_b", &[created("codex", "gpt"), completed(2)]);
+            assert_eq!(read(), (vec![1, 2, 4, 8], 1));
+        }
+
+        // One deleted here is gone from the numbers, and Electron's copy of another counts again.
+        fs::remove_file(dir.join("m_b.jsonl")).unwrap();
+        fs::remove_file(dir.join("m_a.jsonl")).unwrap();
+        assert_eq!(read(), (vec![4, 8, 90], 0));
+        assert!(!crate::invariants::lock(&TURNS_READ)[&dir].contains_key("m_b"), "and not kept");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

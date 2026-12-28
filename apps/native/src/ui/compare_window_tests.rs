@@ -1984,6 +1984,43 @@ fn compare_background_refusal_puts_the_exact_draft_and_problem_back() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "the composer shows why the comparison did not start");
 }
 
+#[test]
+fn job254_definitely_refused_compare_returns_original_files_to_its_own_draft() {
+    for switched in [false,true] {
+        let (dirs,store,mut rt)=window();
+        let mut other=teammate(&dirs.0);
+        other.id="tm_other".into();
+        rt.state.teammates.push(other);
+        click(&mut rt,"compare-mode-chip");
+        click(&mut rt,"compare-mode-compare");
+        let original=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+        rt.state.attached=vec!["original.md".into()];
+        let (entered,release)=hold_compare_io(&mut rt);
+        type_and_send(&mut rt,"Original Compare draft");
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.update(move |s,_|{
+            if switched {
+                s.selected=s.teammates.iter().position(|tm|tm.id=="tm_other").unwrap();
+                crate::pages::show(s,crate::pages::Page::Team);
+            }
+            s.draft.replace_text("New thought");
+            s.attached=vec!["newer.md".into()];
+        });
+        let current=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+        std::fs::write(store.root().join("compares.json"),"{bad JSON").unwrap();
+        release.send(()).unwrap();
+        pump(&mut rt,"the background Compare refusal",|s|!compare_view::file_work_busy(s));
+        assert_eq!(rt.state.send_refusals.get(&original).map(String::as_str),Some(locust_core::compare::UNREADABLE));
+        if switched {
+            assert_eq!(rt.state.attached,["newer.md"]);
+            rt.update(|s,_|crate::composer_wiring::switch_draft_box(s,Some(current),Some(original)));
+            assert_eq!(rt.state.attached,["original.md"]);
+        } else {
+            assert_eq!(rt.state.attached,["original.md","newer.md"]);
+        }
+    }
+}
+
 // Electron c29efbfd1 Composer.tsx:1332–1340: a newer thought is never overwritten,
 // and another conversation never receives the refused comparison's words.
 #[test]

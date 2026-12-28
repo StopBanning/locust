@@ -15,7 +15,7 @@ use locust_core::{
 };
 use rune::Icon;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -33,6 +33,9 @@ pub static GITHUB_MARK: Icon = Icon {
     view: 16.0,
     body: r#"<path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>"#,
 };
+
+#[derive(Clone)]
+enum LinkRead { Pull(PullLinkAddress), Issue(PullLinkAddress) }
 
 pub(super) struct PrState {
     pub commits: Arc<FolderCommits>,
@@ -62,7 +65,15 @@ pub(super) struct PrState {
     pub next_watch_at: Option<Instant>,
     pub news: Option<PullRequestNews>,
     pub link_watch: LinkWatch<LinkedPullRequest>,
+    /// The links the shown words held when last searched, and which words those were.
+    links_found: Option<(u64, Vec<PullLinkAddress>, Vec<PullLinkAddress>)>,
     pub issue_watch: LinkWatch<LinkedIssue>,
+    #[cfg(test)]
+    link_worker_starts: usize,
+    #[cfg(test)]
+    link_worker_refused_for_test: bool,
+    link_queued: VecDeque<LinkRead>,
+    link_active: usize,
     pub link_pending: HashSet<PullLinkAddress>,
     pub issue_pending: HashSet<PullLinkAddress>,
     pub link_tx: Sender<(PullLinkAddress, Option<LinkedPullRequest>)>,
@@ -134,7 +145,14 @@ impl Default for PrState {
             next_watch_at: None,
             news: None,
             link_watch: LinkWatch::default(),
+            links_found: None,
             issue_watch: LinkWatch::default(),
+            #[cfg(test)]
+            link_worker_starts: 0,
+            #[cfg(test)]
+            link_worker_refused_for_test: false,
+            link_queued: VecDeque::new(),
+            link_active: 0,
             link_pending: HashSet::new(),
             issue_pending: HashSet::new(),
             link_tx,
@@ -428,11 +446,34 @@ fn toggle_watch(s: &mut State, tx: &mut Tx, folder: &PathBuf, url: &str, shown_w
     tx.wake_after(Duration::from_millis(50));
 }
 
+#[cfg(test)]
+thread_local! {
+    static LINK_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Which words the conversation shows, told by where they lie: a new reading of it is a new copy of them. Cheap enough
+/// for every look the window takes; reading the words themselves is not.
+fn shown_words(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut words = std::collections::hash_map::DefaultHasher::new();
+    if let Some(pane) = &s.ledger {
+        pane.conversation.conversation_id.hash(&mut words);
+        for item in &pane.items {
+            if let ledger::Item::User(body) | ledger::Item::Assistant { text: body, .. } = item {
+                (body.as_ptr() as usize, body.len()).hash(&mut words);
+            }
+        }
+    }
+    words.finish()
+}
+
 fn collect_conversation_links(s: &State) -> (Vec<PullLinkAddress>, Vec<PullLinkAddress>) {
     let mut pulls = Vec::new();
     let mut issues = Vec::new();
     let mut seen_pulls = HashSet::new();
     let mut seen_issues = HashSet::new();
+    #[cfg(test)]
+    LINK_SEARCHES.with(|n| n.set(n.get() + 1));
     let Some(pane) = &s.ledger else {
         return (pulls, issues);
     };
@@ -461,27 +502,76 @@ fn collect_conversation_links(s: &State) -> (Vec<PullLinkAddress>, Vec<PullLinkA
 }
 
 fn spawn_pull_link_read(s: &mut State, addr: PullLinkAddress) {
-    if !s.pr.link_pending.insert(addr.clone()) {
-        return;
+    if s.pr.link_pending.insert(addr.clone()) {
+        s.pr.link_queued.push_back(LinkRead::Pull(addr));
     }
-    let reader = s.pr.link_reader.clone();
-    let tx = s.pr.link_tx.clone();
-    std::thread::spawn(move || {
-        let value = reader.read_address(&addr);
-        let _ = tx.send((addr, value));
-    });
 }
 
 fn spawn_issue_link_read(s: &mut State, addr: PullLinkAddress) {
-    if !s.pr.issue_pending.insert(addr.clone()) {
-        return;
+    if s.pr.issue_pending.insert(addr.clone()) {
+        s.pr.link_queued.push_back(LinkRead::Issue(addr));
     }
-    let reader = s.pr.link_reader.clone();
-    let tx = s.pr.issue_tx.clone();
-    std::thread::spawn(move || {
-        let value = reader.read_issue_address(&addr);
-        let _ = tx.send((addr, value));
-    });
+}
+
+// Electron main/pull-link.ts:15,27: two remote lookups at once. Bound
+// native workers BEFORE they wait on the reader's own semaphore.
+fn start_link_reads(s:&mut State) {
+    while s.pr.link_active < locust_core::pull_requests::PULL_LINK_AT_ONCE {
+        let Some(work)=s.pr.link_queued.pop_front() else {break};
+        s.pr.link_active+=1;
+        #[cfg(test)]
+        {s.pr.link_worker_starts+=1;}
+        let reader=s.pr.link_reader.clone();
+        let (pull,issue)=(s.pr.link_tx.clone(),s.pr.issue_tx.clone());
+        let wake=s.pet_faces.waker.borrow().clone();
+        let actual=work.clone();
+        let run=move || {
+            match actual {
+                LinkRead::Pull(addr) => {
+                    let value=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||reader.read_address(&addr))).ok().flatten();
+                    let _=pull.send((addr,value));
+                }
+                LinkRead::Issue(addr) => {
+                    let value=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||reader.read_issue_address(&addr))).ok().flatten();
+                    let _=issue.send((addr,value));
+                }
+            }
+            if let Some(wake)=wake {wake();}
+        };
+        #[cfg(test)]
+        let worker=if s.pr.link_worker_refused_for_test {Err(std::io::Error::other("fixture refuses thread creation"))}
+            else {std::thread::Builder::new().spawn(run)};
+        #[cfg(not(test))]
+        let worker=std::thread::Builder::new().spawn(run);
+        // The OS may refuse even one thread. Finish that slot with no badge,
+        // using the same receipt road rather than panicking or holding it forever.
+        if worker.is_err() {
+            match work {
+                LinkRead::Pull(addr)=>{let _=s.pr.link_tx.send((addr,None));}
+                LinkRead::Issue(addr)=>{let _=s.pr.issue_tx.send((addr,None));}
+            }
+            if let Some(wake)=s.pet_faces.waker.borrow().as_ref(){wake();}
+        }
+    }
+}
+
+fn forget_queued_links(s:&mut State,pulls:&[PullLinkAddress],issues:&[PullLinkAddress]) {
+    let pulls:HashSet<_>=pulls.iter().collect();
+    let issues:HashSet<_>=issues.iter().collect();
+    let waiting=std::mem::take(&mut s.pr.link_queued);
+    for read in waiting {
+        match &read {
+            LinkRead::Pull(addr) if !pulls.contains(addr)=>{
+                s.pr.link_pending.remove(addr);
+                s.pr.link_watch.cancel_pending(addr);
+            }
+            LinkRead::Issue(addr) if !issues.contains(addr)=>{
+                s.pr.issue_pending.remove(addr);
+                s.pr.issue_watch.cancel_pending(addr);
+            }
+            _=>s.pr.link_queued.push_back(read),
+        }
+    }
 }
 
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -588,24 +678,32 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     // Conversation links: read once, refresh on focus after 1 min, poll every 3 min while running.
     let now_epoch = now_ms();
     while let Ok((addr, val)) = s.pr.link_rx.try_recv() {
+        s.pr.link_active=s.pr.link_active.saturating_sub(1);
         s.pr.link_pending.remove(&addr);
         s.pr.link_watch.finish_read(&addr, val, now_epoch, is_pull_link_moving);
         changed = true;
     }
     while let Ok((addr, val)) = s.pr.issue_rx.try_recv() {
+        s.pr.link_active=s.pr.link_active.saturating_sub(1);
         s.pr.issue_pending.remove(&addr);
         s.pr.issue_watch.finish_read(&addr, val, now_epoch, |_| false);
         changed = true;
     }
 
     // Each link drawn now holds one listener; a link that left the screen lets its listener go.
-    let (pulls, issues) = collect_conversation_links(s);
+    let words = shown_words(s);
+    let (pulls, issues) = match s.pr.links_found.take() {
+        Some((found_in, pulls, issues)) if found_in == words => (pulls, issues),
+        _ => collect_conversation_links(s),
+    };
     for addr in s.pr.link_watch.show(&pulls, now_epoch, is_pull_link_moving) {
         spawn_pull_link_read(s, addr);
     }
     for addr in s.pr.issue_watch.show(&issues, now_epoch, |_| false) {
         spawn_issue_link_read(s, addr);
     }
+    forget_queued_links(s, &pulls, &issues);
+    s.pr.links_found = Some((words, pulls, issues));
 
     if focus_regained {
         for addr in s.pr.link_watch.on_focus(now_epoch) {
@@ -627,6 +725,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(wait));
     }
 
+    start_link_reads(s);
     changed
 }
 
@@ -1579,6 +1678,114 @@ mod tests {
         assert!(link_chips_for_text(&s, &format!("See {ISSUE_URL} today"), &Palette::new(true)).is_none(), "no chip is worn");
     }
 
+    struct HeldManyLinks {
+        released: std::sync::Mutex<bool>,
+        gate: std::sync::Condvar,
+        calls: AtomicUsize,
+    }
+    impl locust_core::folder_commit::Network for HeldManyLinks {
+        fn run(&self,program:&str,args:&[String],_:&std::path::Path)->Result<String,String>{
+            assert_eq!(program,"gh");
+            assert_eq!(args.first().map(String::as_str),Some("issue"));
+            self.calls.fetch_add(1,Ordering::SeqCst);
+            let held=self.released.lock().unwrap();
+            let _held=self.gate.wait_while(held,|released| !*released).unwrap();
+            Ok(r#"{"state":"OPEN","stateReason":"","title":"A fixture issue"}"#.into())
+        }
+    }
+
+    #[inline(never)]
+    fn many_link_window(gh:Arc<HeldManyLinks>) -> Box<Runtime<State>> {
+        let mut s=State::default();
+        crate::scenes::reply_code_scene(&mut s);
+        s.pr.commits=Arc::new(FolderCommits::new(Box::new(NoGh)));
+        s.pr.link_reader=Arc::new(PullLinkReader::with_options(gh,Arc::new(||0),0,2));
+        let pane=s.ledger.as_mut().unwrap();
+        pane.items.push(ledger::Item::User((1..=12).map(|n|format!("https://github.com/acme/app/issues/{n}")).collect::<Vec<_>>().join(" ")));
+        let mut rt=Box::new(Runtime::new(s,crate::view,(1200.0,900.0),Env::new(true,1.0)));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn job254_c705_link_heavy_conversation_does_not_start_one_worker_per_address() {
+        let gh=Arc::new(HeldManyLinks{released:Mutex::new(false),gate:std::sync::Condvar::new(),calls:AtomicUsize::new(0)});
+        let mut rt=many_link_window(gh.clone());
+        rt.update(|s,tx|{poll(s,tx);});
+        // Count actual worker starts, synchronously at dispatch, before the
+        // shared gh semaphore can hide how many OS threads were created.
+        let starts=rt.state.pr.link_worker_starts;
+        // Release before the assertion so a red test doesn't strand workers.
+        *gh.released.lock().unwrap()=true; gh.gate.notify_all();
+        assert_eq!(starts,locust_core::pull_requests::PULL_LINK_AT_ONCE);
+        let deadline=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|poll(s,tx));
+            if rt.state.pr.issue_pending.is_empty(){break;}
+            assert!(Instant::now()<deadline,"queued link did not receive an answer");
+            std::thread::yield_now();
+        }
+        assert_eq!(gh.calls.load(Ordering::SeqCst),12);
+        for n in 1..=12 {
+            let addr=PullLinkAddress{owner:"acme".into(),repo:"app".into(),number:n};
+            assert!(rt.state.pr.issue_watch.current(&addr).is_some(),"issue {n} did not receive its lookup");
+        }
+    }
+
+    #[test]
+    fn job254_c705_navigation_retires_unstarted_links_and_reopening_asks_again() {
+        let gh=Arc::new(HeldManyLinks{released:Mutex::new(false),gate:std::sync::Condvar::new(),calls:AtomicUsize::new(0)});
+        let mut rt=many_link_window(gh.clone());
+        rt.update(|s,tx|{poll(s,tx);});
+        rt.update(|s,tx|{
+            s.ledger.as_mut().unwrap().items.clear();
+            poll(s,tx);
+        });
+        *gh.released.lock().unwrap()=true;gh.gate.notify_all();
+        let deadline=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|poll(s,tx));
+            if rt.state.pr.issue_pending.is_empty(){break;}
+            assert!(Instant::now()<deadline,"the held reads did not finish");
+            std::thread::yield_now();
+        }
+        assert_eq!(gh.calls.load(Ordering::SeqCst),2,"nothing not yet started should run after leaving");
+        rt.update(|s,tx|{
+            s.ledger.as_mut().unwrap().items.push(ledger::Item::User("https://github.com/acme/app/issues/12".into()));
+            poll(s,tx);
+        });
+        let addr=PullLinkAddress{owner:"acme".into(),repo:"app".into(),number:12};
+        let deadline=Instant::now()+Duration::from_secs(30);
+        while rt.state.pr.issue_watch.current(&addr).is_none(){
+            assert!(Instant::now()<deadline,"a cancelled queued link was never read again");
+            rt.update_if(|s,tx|poll(s,tx));
+            std::thread::yield_now();
+        }
+        assert_eq!(gh.calls.load(Ordering::SeqCst),3);
+    }
+
+    #[test]
+    fn job254_c705_refused_worker_creation_finishes_each_link_without_a_badge() {
+        let gh=Arc::new(HeldManyLinks{released:Mutex::new(true),gate:std::sync::Condvar::new(),calls:AtomicUsize::new(0)});
+        let mut rt=many_link_window(gh.clone());
+        rt.update(|s,tx|{s.pr.link_worker_refused_for_test=true;poll(s,tx);});
+        let deadline=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|poll(s,tx));
+            if rt.state.pr.issue_pending.is_empty(){break;}
+            assert!(Instant::now()<deadline,"a refused worker left a link held forever");
+            std::thread::yield_now();
+        }
+        assert_eq!(rt.state.pr.link_worker_starts,12);
+        assert_eq!(rt.state.pr.link_active,0);
+        assert!(rt.state.pr.link_queued.is_empty());
+        assert_eq!(gh.calls.load(Ordering::SeqCst),0);
+        for n in 1..=12 {
+            let addr=PullLinkAddress{owner:"acme".into(),repo:"app".into(),number:n};
+            assert!(rt.state.pr.issue_watch.current(&addr).is_none());
+        }
+    }
+
     const PR_URL:&str="https://github.com/acme/app/pull/42";
     const TWO_LINKS:&str="[PR](https://github.com/acme/app/pull/42) then [issue](https://github.com/acme/app/issues/3)";
 
@@ -1810,3 +2017,7 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "link_search_tests.rs"]
+mod link_search_tests;

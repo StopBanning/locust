@@ -25,9 +25,13 @@ pub(super) fn compute(s: &State) -> Option<(ExchangeOverview, u32)> {
         let tid = tid?;
         s.teammates.iter().find(|t| t.id == tid).map(|t| t.name.clone())
     };
+    // Only a turn that wrote to another, or one of this conversation's own, can be part of the exchange: the rest of the
+    // list is not copied each time the window is built.
+    let own = |id: &str| id == tip_id || pane.snapshot.turn_metas.iter().any(|m| m.mission_id == id);
     let mut missions: Vec<ExchangeMission> = s
         .ledger_summaries
         .values()
+        .filter(|sum| !sum.peer_links.is_empty() || own(&sum.mission_id))
         .map(|sum| {
             let links = sum
                 .peer_links

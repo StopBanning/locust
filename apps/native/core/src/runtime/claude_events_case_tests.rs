@@ -219,6 +219,24 @@ fn reads_each_tools_own_idea_of_a_target() {
     assert_eq!(claude_tool_target("Read", &Value::Null), None);
 }
 
+#[test]
+fn job254_a_safe_tool_hint_names_the_open_row_once_and_survives_its_end() {
+    let mut n=normalizer();
+    record(&mut n,tool_start("query-tool","ToolSearch"));
+    let whole=json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"query-tool","name":"ToolSearch","input":{"query":"fixture tools","token":"fixture-only"}}]}});
+    let events=record(&mut n,whole.clone());
+    let rows:Vec<_>=events.iter().filter(|e|e.kind=="tool.started").collect();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].payload["displayTarget"],"fixture tools");
+    assert!(rows[0].payload.get("command").is_none(),"the hint is not a command");
+    assert!(record(&mut n,whole).is_empty(),"the same named input must not reopen the row");
+    let done=record(&mut n,tool_result("query-tool",false,"ok"));
+    assert_eq!(done[0].payload["displayTarget"],"fixture tools");
+    record(&mut n,tool_start("secret-tool","ToolSearch"));
+    let secret=json!({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"secret-tool","name":"ToolSearch","input":{"token":"fixture-only"}}]}});
+    assert!(record(&mut n,secret).is_empty(),"excluded private argument keys never become hints");
+}
+
 // ---- trap 3: a rate-limit warning is not exhaustion
 
 fn limit_kind_said(status: &str) -> Option<String> {
@@ -725,6 +743,22 @@ fn words_the_windows_fullest_first_with_when_they_reset() {
     );
     assert_eq!(usage_window_text(&json!({})), None);
     assert_eq!(usage_window_text(&json!("no")), None);
+}
+
+#[test]
+fn job254_a_missing_usage_window_number_does_not_hide_other_windows() {
+    let events=record(&mut normalizer(),limit_info(json!({
+        "status":"allowed","unifiedWindows":{
+            "five_hour":{"utilization":null},
+            "other":{},
+            "seven_day":{"utilization":0.63}
+        }
+    })));
+    assert_eq!(events.len(),1);
+    assert_eq!(events[0].kind,"adapter.diagnostic");
+    assert_eq!(events[0].payload["code"],"claude.usage_window");
+    assert_eq!(events[0].payload["message"],"7-day window 63% used");
+    assert_eq!(usage_window_text(&json!({"five_hour":{"utilization":null},"other":{}})),None);
 }
 
 #[test]

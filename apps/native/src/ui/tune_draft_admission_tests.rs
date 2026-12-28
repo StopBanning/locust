@@ -105,6 +105,7 @@ struct HeldTune {
     start: Mutex<mpsc::Receiver<Result<Started, String>>>,
     stop: Mutex<mpsc::Receiver<()>>,
     stopped: Mutex<Vec<String>>,
+    sent_accounts: Mutex<Vec<Option<Option<String>>>>,
 }
 impl EngineApi for HeldTune {
     fn presentation_snapshot(&self) -> Option<Arc<locust_core::engine_api::PresentationReads>> {
@@ -113,6 +114,7 @@ impl EngineApi for HeldTune {
     fn send(&self, _: native::Send, origin: Origin) -> Result<Started, String> {
         assert_ne!(std::thread::current().id(), self.window, "Tune start must not wait on the window");
         assert!(origin.slot.as_ref().is_some_and(|slot| slot.sealed));
+        self.sent_accounts.lock().unwrap().push(origin.account);
         self.entering.send("start").unwrap();
         self.start.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release the start")
     }
@@ -153,7 +155,7 @@ fn job211_tune_opens_while_held_and_closes_both_named_and_late_admissions() {
         let (stop, stopping) = mpsc::channel();
         let (wake, landed) = mpsc::channel();
         let engine = Arc::new(HeldTune { window: std::thread::current().id(), entering: enter,
-            start: Mutex::new(starting), stop: Mutex::new(stopping), stopped: Mutex::default() });
+            start: Mutex::new(starting), stop: Mutex::new(stopping), stopped: Mutex::default(), sent_accounts: Mutex::default() });
         s.tune_test_engine = Some(engine.clone());
         s.browser.initialized = true;
         s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
@@ -199,4 +201,57 @@ fn job211_tune_opens_while_held_and_closes_both_named_and_late_admissions() {
         assert!(rt.state.tune_card.is_none());
         assert_eq!(*engine.stopped.lock().unwrap(), ["mission_tune_draft"]);
     }
+}
+
+// App.tsx:4932–4944 and main/index.ts:5597–5608: the saved route
+// validated against this finished turn is the route of the draft itself.
+#[inline(never)]
+fn tune_passes_validated_account(account: Option<&str>) {
+    let route = format!("codex:synthetic-model-account:{}",account.unwrap_or("default"));
+    let (_dir, mut s) = wren(json!({"runtime":"codex","model":"synthetic-model","resolvedRouteId":route}),
+        "tm_wren",true,account);
+    let store = s.data.as_ref().unwrap();
+    let mut team = locust_core::people::team(store).unwrap();
+    team["teammates"][0]["route"]["runtime"] = json!("codex");
+    team["teammates"][0]["route"]["model"] = json!("synthetic-model");
+    store.save_json("teammates.json",&team).unwrap();
+    s.teammates[0].runtime = Some("codex".into());
+    s.teammates[0].model = Some("synthetic-model".into());
+    s.teammates[0].account = account.map(str::to_owned);
+    let (enter, entering) = mpsc::channel();
+    let (start, starting) = mpsc::channel();
+    let (_stop, stopping) = mpsc::channel();
+    let (wake, landed) = mpsc::channel();
+    let engine = Arc::new(HeldTune { window: std::thread::current().id(), entering: enter,
+        start: Mutex::new(starting), stop: Mutex::new(stopping), stopped: Mutex::default(), sent_accounts: Mutex::default() });
+    s.tune_test_engine = Some(engine.clone());
+    s.browser.initialized = true;
+    s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1280.0,880.0), rune::Env::new(true,1.0)));
+    rt.on_key = Some(crate::on_key);
+    click(&mut rt,"composer");
+    rt.paste("/tune Check this");
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.find("tune-modal").is_some());
+    landed.recv_timeout(Duration::from_secs(30)).expect("setup wakes");
+    rt.update(|s,_| {poll_launch(s);});
+    assert_eq!(entering.recv_timeout(Duration::from_secs(30)).unwrap(),"start");
+    // The fake refuses the draft; no actual provider or account is consulted.
+    start.send(Err("Fixture stopped at admission.".into())).unwrap();
+    landed.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_| {poll_launch(s);});
+    assert_eq!(*engine.sent_accounts.lock().unwrap(),[Some(account.map(str::to_owned))],
+        "the engine must see the explicitly validated account, not a default chosen for a different turn");
+}
+
+#[test]
+fn job254_c603_tune_pins_the_recorded_named_account() {
+    tune_passes_validated_account(Some("account_0123456789abcdef0123456789abcdef")); // made-up account; public-guard: allow
+}
+
+#[test]
+fn job254_c603_tune_pins_the_machine_signin_instead_of_a_new_default() {
+    tune_passes_validated_account(None);
 }

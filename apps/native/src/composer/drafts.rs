@@ -133,6 +133,19 @@ impl Drafts {
         saved.copied.retain(|(_,path)|saved.files.contains(path));
     }
 
+    /// A task accepted while its box is elsewhere consumes only the
+    /// submitted packet, never a newer edit or a pending handback.
+    pub(crate) fn consume_exact(&mut self, key: &str, words: &str, files: &[String]) -> bool {
+        let Some(saved) = self.map.get_mut(key) else { return false };
+        if saved.words != words || saved.files.as_slice() != files || !saved.returned_files.is_empty() {
+            return false;
+        }
+        saved.words.clear();
+        saved.files.clear();
+        saved.copied.clear();
+        true
+    }
+
     /// A copy fact is scoped to the same draft and project as the pick.
     pub(crate) fn copied_in(&self,key:&str,folder:&std::path::Path,path:&str)->bool {
         self.map.get(key).is_some_and(|saved|saved.copied.iter().any(|(root,file)|root==folder&&file==path))
@@ -169,10 +182,6 @@ impl Drafts {
     pub(crate) fn holds_any(&self) -> bool { !self.held.is_empty() }
 
     pub(crate) fn take_held(&mut self, key: &str) -> Option<BoxDraft> { self.held.remove(key) }
-
-    pub(crate) fn restore_at(&mut self, key: &str, message: &str) {
-        self.return_to(key, message, &[], None);
-    }
 
     // Text-only probes predating attachment ownership. Product navigation uses
     // switch_box with explicit origin; only a confirmed launch calls promote.

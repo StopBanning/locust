@@ -22,6 +22,9 @@ use std::time::{Duration, SystemTime};
 /// `READ_EVERY`), well inside the 10 s Electron gives itself to notice a file another program wrote
 /// (routine-file-watch.ts:30-34, `POLL_MS`).
 const EVERY: Duration = Duration::from_millis(500);
+/// After this many looks that found nothing (half a minute), the folder is looked at four times less often until something
+/// changes: each look asks for the size and time of every conversation there is, all day, Electron running or not.
+const QUIET_LOOKS: u32 = 60;
 
 /// A conversation file as a look sees it: its length and modified time.
 type Stamp = (u64, Option<SystemTime>);
@@ -69,6 +72,10 @@ fn stamps(dir: &Path) -> HashMap<String, Stamp> {
 
 static WATCHING: std::sync::Once = std::sync::Once::new();
 
+fn pace(every: Duration, quiet: u32) -> Duration {
+    if quiet < QUIET_LOOKS { every } else { every * 4 }
+}
+
 fn watch_loop(
     mut seen: Seen,
     every: Duration,
@@ -76,14 +83,18 @@ fn watch_loop(
     on_change: impl Fn(),
     stop: impl Fn() -> bool,
 ) {
+    let mut quiet = 0u32;
     while !stop() {
-        std::thread::sleep(every);
+        std::thread::sleep(pace(every, quiet));
         if stop() {
             return;
         }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if seen.look(dir()) {
+                quiet = 0;
                 on_change();
+            } else {
+                quiet = quiet.saturating_add(1);
             }
         }));
     }

@@ -259,7 +259,11 @@ fn take_display_block(lines: &[&str], first: usize) -> Option<(String, usize)> {
         return None;
     }
     let mut gathered = vec![&content[2..]];
+    let mut fence = crate::markdown_prep::Fenced::default();
     for (at, line) in lines.iter().enumerate().skip(first + 1) {
+        if fence.holds(line) {
+            return None; // An unfinished equation cannot consume the next code block.
+        }
         let (_, rest) = line_prefix(line.trim_end_matches(['\r', '\n']));
         if let Some(end) = rest.find(close) {
             if !rest[end + 2..].chars().all(|c| c.is_whitespace() || ".,;:".contains(c)) {
@@ -575,6 +579,18 @@ mod tests {
         let (body, images) = prepare_math_markdown("```\n$x^2$\n```\n", true);
         assert!(images.is_empty());
         assert!(body.contains("$x^2$"));
+    }
+
+    #[test]
+    fn an_unfinished_equation_does_not_take_its_closing_mark_from_a_code_fence() {
+        for (open, close) in [("$$", "$$"), ("\\[", "\\]")] {
+            for fence in ["```", "~~~"] {
+                let body = format!("{open}\n\n{fence}text\n{close}\n{fence}\n\nAfter");
+                let (prepared, images) = prepare_math_markdown(&body, true);
+                assert_eq!(prepared, body, "literal fenced code and following prose stay as written");
+                assert!(images.is_empty());
+            }
+        }
     }
 
     #[test]

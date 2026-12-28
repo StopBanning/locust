@@ -204,7 +204,7 @@ pub trait Host: Send + Sync {
     fn hook_ready(&self, _routine: &str) -> Option<crate::routine_hooks::HookBatch> {
         None
     }
-    fn hook_fired(&self, _routine: &str, _batch: &crate::routine_hooks::HookBatch) {}
+    fn hook_fired(&self, _routine: &str, _batch: &crate::routine_hooks::HookBatch) -> Result<(), String> { Ok(()) }
     fn hook_restore(&self, _routine: &str, _batch: &crate::routine_hooks::HookBatch) {}
     /// Where a routine was made (M15).
     fn home_of(&self, routine: &Value) -> Option<String> {
@@ -642,7 +642,7 @@ impl Inner {
         let confirmed = phase == Some(Phase::Completed) && !question;
         let step = execution["step"].as_u64().unwrap_or(1);
         let verdict = match &mission {
-            Some(m) if confirmed && checks(hand_offs(&execution), step) => {
+            Some(m) if confirmed && execution.get("goalTry").is_none() && checks(hand_offs(&execution), step) => {
                 Some(self.checker_said(m, &owner_of(&home, hand_offs(&execution), step)))
             }
             _ => None,
@@ -650,7 +650,13 @@ impl Inner {
         if let Some((false, why)) = verdict {
             self.hold(routine, &execution, &format!("{why}. The run does not count as done. Review the work, then run the routine again."), false, true, false)?;
         } else if confirmed && execution["step"] == execution["of"] {
-            self.complete(&id, &execution, None)?;
+            if execution.get("untilCheck").is_some() {
+                // The folder check is a command of the person's own, which may already have run before the last owner
+                // stopped: a finished turn proves neither that it passed nor that it is safe to run again.
+                self.hold(routine, &execution, "The saved step completed, but the folder check is not confirmed. Review the work before clearing this attempt. Nothing will be replayed.", false, true, false)?;
+            } else {
+                self.complete(&id, &execution, None)?;
+            }
         } else {
             let reason = if confirmed {
                 "The saved step completed. Review the remaining steps before continuing.".to_owned()
@@ -684,7 +690,10 @@ impl Inner {
         let id = text(&routine["routineId"]).to_owned();
         let steps = steps_of(routine);
         let saved = steps.get((step as usize).wrapping_sub(1)).cloned();
-        let hook = matches!(arrived, Some(Arrival::Hook(_))) || routine["execution"]["hook"] == true;
+        let prior = execution_of(routine);
+        let fresh = prior.is_none() || abandoned(&prior);
+        let hook = matches!(arrived, Some(Arrival::Hook(_)))
+            || (!fresh && prior.as_ref().is_some_and(|p| p["hook"] == true));
         let prompt = match (&fix, &saved, arrived) {
             (Some((p, _)), _, _) => Some(p.clone()),
             (None, Some(s), Some(Arrival::Files { folder, files })) if step == 1 => {
@@ -698,7 +707,6 @@ impl Inner {
         let Some(prompt) = prompt else {
             return Ok(Err(Refusal { message: format!("Routine has no step {step}.") }));
         };
-        let prior = execution_of(routine);
         // A STEP TOO LONG TO SEND IS REFUSED HERE, BEFORE ANYTHING IS RECORDED (A5.1).
         if let Some(too_long) = hand_off::step_too_long_notice(&prompt) {
             let message = format!("Step {step} is too long to send: {too_long} Shorten it in Edit, then run the routine again. Nothing was started.");
@@ -745,7 +753,6 @@ impl Inner {
             let task = if step > 1 { steps.first().map(String::as_str) } else { None };
             hand_off::hand_off_prompt(&prompt, from, check, task)
         };
-        let fresh = prior.is_none() || abandoned(&prior);
         let now = iso(self.host.now());
         let mut intent = serde_json::Map::new();
         if hook {
@@ -774,7 +781,7 @@ impl Inner {
             intent.insert("goalTry".into(), json!(goal_try));
         }
         intent.insert("workspaceId".into(), json!(self.host.workspace_id(&home)));
-        if prior.as_ref().is_some_and(|p| p["recovered"] == true) {
+        if !fresh && prior.as_ref().is_some_and(|p| p["recovered"] == true) {
             intent.insert("recovered".into(), json!(true));
         }
         let started_at = match &prior {
@@ -790,8 +797,15 @@ impl Inner {
         // Persist BEFORE spawn: a spawn whose id was not recorded stays uncertain and is never replayed.
         let expected = if abandoned(&prior) { None } else { prior.as_ref().map(|p| text(&p["attemptId"]).to_owned()) };
         self.routines.save_progress(&id, &intent, expected.as_deref())?;
-        if let Some(Arrival::Hook(batch)) = arrived {
-            self.host.hook_fired(&id, batch);
+        if let Some(Arrival::Hook(batch)) = arrived
+            && self.host.hook_fired(&id, batch).is_err()
+        {
+            // No agent was started. The receipt may or may not have been
+            // saved; keep the precise dispatch attempt for review rather
+            // than launching from a possibly already consumed event.
+            let message = "The link receipt could not be saved. No step was started. Review the pending calls before clearing this attempt.";
+            self.hold(routine, &intent, message, false, true, false)?;
+            return Ok(Err(Refusal { message: message.into() }));
         }
         let cwd = if routine["inCopy"] == true { self.host.copies().and_then(|c| c.path(&id).ok()) } else { None };
         let request = StartRequest {
@@ -829,7 +843,18 @@ impl Inner {
     ) -> Result<Result<Begun, Refusal>, String> {
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&intent["attemptId"]).to_owned();
-        match self.host.start(request) {
+        let result = self.host.start(request);
+        if let Some(Arrival::Files { files, .. }) = arrived {
+            let definitely_not_started = matches!(&result, Err(StartError::Refused { code, .. })
+                if step == 1 && fresh && PREFLIGHT.contains(&code.as_str()));
+            if !definitely_not_started {
+                // Caller losing a start or its saved acknowledgement is
+                // not proof of no effects. Consume these exact arrivals
+                // before attempting to settle the dispatch receipt.
+                self.host.arrivals_fired(&id, files, self.host.now().timestamp_millis());
+            }
+        }
+        match result {
             Err(StartError::Threw(error)) => Err(error),
             Ok(begun) => {
                 let mut running = intent.clone();
@@ -1318,9 +1343,6 @@ impl Inner {
             match answer {
                 Ok(_) => {
                     started.push(id.clone());
-                    if kind == "files" {
-                        self.host.arrivals_fired(&id, &arrived, now.timestamp_millis());
-                    }
                 }
                 // The workspace being full is a WAIT, like the teammate being busy, and is not announced.
                 Err(message) if message.to_lowercase().contains("missions can run at once") => continue,

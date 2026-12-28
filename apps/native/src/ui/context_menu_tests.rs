@@ -220,6 +220,26 @@ fn a_right_click_on_a_conversation_opens_its_menu_at_the_pointer() {
     assert!(has(&rt, "row-menu-item-open-key"));
 }
 
+// ContextMenu.tsx:247–258: one double-click only arms Delete; a
+// distinct later press acts. The real context menu and action are mounted.
+#[test]
+fn a_double_click_on_conversation_delete_only_arms_it() {
+    let mut rt = window((1400.0, 780.0));
+    let (x, y) = rt.find("recent-m_kevin").unwrap();
+    right_click(&mut rt, x, y);
+    let status = rt.state.status.clone();
+    press(&mut rt, "row-menu-item-delete");
+    press(&mut rt, "row-menu-item-delete");
+    assert_eq!(rt.state.row_menu.as_ref().and_then(|menu| menu.armed.as_deref()), Some("Delete"));
+    assert_eq!(element(&rt, "row-menu-item-delete-label").text.as_deref(), Some("Delete for good?"));
+    assert_eq!(rt.state.status, status, "the destructive action was not called");
+    assert!(has(&rt, "recent-m_kevin"));
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, "row-menu-item-delete");
+    assert!(rt.state.row_menu.is_none());
+    assert_eq!(rt.state.status, "No native data folder for conversation organization.");
+}
+
 #[test]
 fn a_menu_opened_low_in_a_short_window_stays_inside_it() {
     let mut rt = window((1400.0, 440.0));

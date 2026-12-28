@@ -213,7 +213,9 @@ impl Installer {
         let command = words.next().unwrap_or_else(|| "npm".into());
         let args: Vec<String> = words.collect();
         let (mut code, mut output) = self.run.run(&command, &args, on_line);
+        // An exact update must not create a second installation behind the existing one on PATH.
         if code != Some(0)
+            && version.is_none()
             && self.platform != "windows"
             && let Some(prefix) = self.user_prefix.as_deref().filter(|p| safe_to_spawn(p))
             && matches(PERMISSION, &output)

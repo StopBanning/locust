@@ -81,13 +81,15 @@ pub(super) fn empty_line(name: &str) -> String {
 
 /// The conversations behind one teammate's face: the rows whose turns that teammate took.
 fn owned_by(s: &State, teammate: &Teammate) -> Vec<SidebarMission> {
+    let theirs: std::collections::HashSet<&str> =
+        s.recent.iter().filter(|r| r.teammate == teammate.name).map(|r| r.id.as_str()).collect();
     sidebar::recent_missions(s)
         .iter()
         .filter(|m| sidebar::comparison_row_visible(s, m))
         .filter(|m| {
             std::iter::once(&m.mission_id)
                 .chain(m.member_ids.iter())
-                .any(|id| s.recent.iter().any(|r| &r.id == id && r.teammate == teammate.name))
+                .any(|id| theirs.contains(id.as_str()))
         })
         .cloned()
         .collect()

@@ -57,6 +57,7 @@ enum Answer {
     },
     Started {
         input: CloudStartInput,
+        target: Option<composer::DraftTarget>,
         draft: String,
         attached: Vec<String>,
         result: CloudStartResult,
@@ -105,6 +106,8 @@ pub(crate) struct CodexCloud {
     loaded_folder: Option<String>,
     was_open: bool,
     starting: bool,
+    #[cfg(test)]
+    force_async: bool,
     following: HashSet<String>,
     notes_for: Option<String>,
     legacy_cloud: Option<bool>,
@@ -180,7 +183,10 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
     let missing = repo_without_environment(s);
     let make = s.cloud.codex.make.clone();
     // Keep the synchronous seam for the injected legacy service used by window tests.
-    if make.is_some() {
+    let legacy_sync = make.is_some();
+    #[cfg(test)]
+    let legacy_sync = legacy_sync && !s.cloud.codex.force_async;
+    if legacy_sync {
         let svc = build_service(&store, &make);
         if svc.supports_legacy_cloud(Path::new(&input.folder)) {
             if let Some(repo) = missing.as_deref() {
@@ -200,6 +206,7 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
 
     s.cloud.codex.starting = true;
     s.composer_note = Some("Starting the Cloud task…".into());
+    let target = crate::composer_wiring::conversation_draft_key(s).map(|key| s.drafts.destination(key));
     let draft = s.draft.text.clone();
     let attached = s.attached.clone();
     let inbox = s.cloud.codex.inbox.clone();
@@ -210,7 +217,7 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
             prompt: input.prompt.clone(),
             teammate_id: input.teammate_id.clone(),
         };
-        let mut pending = Some((input, draft, attached));
+        let mut pending = Some((input, target, draft, attached));
         let result = if let Some(repo) = missing
             && svc.environment(&repo, Path::new(&start.folder)) == CloudEnvironment::Missing
         {
@@ -220,9 +227,10 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
             }
         } else {
             svc.start_with_receipt(start, |task, notes| {
-                if let Some((input, draft, attached)) = pending.take() {
+                if let Some((input, target, draft, attached)) = pending.take() {
                     inbox.lock().unwrap_or_else(|err| err.into_inner()).push(Answer::Started {
                         input,
+                        target,
                         draft,
                         attached,
                         result: CloudStartResult::Ok { task: task.clone(), notes: notes.to_vec() },
@@ -232,8 +240,8 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
             })
         };
         let mut answers = inbox.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some((input, draft, attached)) = pending {
-            answers.push(Answer::Started { input, draft, attached, result, following: false });
+        if let Some((input, target, draft, attached)) = pending {
+            answers.push(Answer::Started { input, target, draft, attached, result, following: false });
         } else if let CloudStartResult::Ok { task, notes } = result {
             answers.push(Answer::Finished { task, notes });
         }
@@ -605,7 +613,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
                 changed = true;
             }
-            Answer::Started { input, draft, attached, result, following } => {
+            Answer::Started { input, target, draft, attached, result, following } => {
                 if following && let CloudStartResult::Ok { task, .. } = &result {
                     s.cloud.codex.following.insert(task.task_id.clone());
                     s.cloud.codex.legacy_cloud = Some(false);
@@ -613,7 +621,23 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 s.cloud.codex.starting = false;
                 let same_folder = folder(s).as_deref() == Some(input.folder.as_str());
                 let same_teammate = teammate(s).map(|mate| &mate.id) == input.teammate_id.as_ref();
-                if same_folder && same_teammate {
+                let current = crate::composer_wiring::conversation_draft_key(s);
+                let owner = target.as_ref().map(|target| s.drafts.resolved(target));
+                let same_box = owner.is_some() && owner == current && same_folder && same_teammate;
+                if matches!(&result, CloudStartResult::Ok { .. })
+                    && let Some(key) = &owner
+                    && current.as_ref() != Some(key)
+                {
+                    // An unresolved pending alias can name a different
+                    // project's parked packet. A named (including promoted)
+                    // record has the exact identity; an unnamed one does not.
+                    if key.starts_with("pending:") {
+                        s.send_refusals.insert(key.clone(), "The cloud task started, but this draft could not be matched to it. Check before sending again.".into());
+                    } else {
+                        s.drafts.consume_exact(key, &draft, &attached);
+                    }
+                }
+                if same_box {
                     let clear_draft = s.draft.text == draft && s.attached == attached;
                     finish_start(s, result, clear_draft);
                 } else {

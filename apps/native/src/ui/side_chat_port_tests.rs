@@ -472,6 +472,31 @@ fn asking_waits_off_frame_and_the_pending_button_stays_disabled_until_poll() {
     assert!(side.draft.text.is_empty());
 }
 
+#[test]
+fn c402_admitted_side_ask_keeps_the_next_edit() {
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let engine = Arc::new(Recording { hold: Some(HeldAsk { entered: entered_tx, release: Mutex::new(release_rx) }), ..Default::default() });
+    let mut side = tests::sample_side("completed", Vec::new());
+    side.draft = TextEdit::new("First question");
+    let mut rt = window(side, engine.clone());
+    let landed = ask_landing(&rt);
+    press(&mut rt, "side-chat-send");
+    entered.recv_timeout(Duration::from_secs(5)).expect("first Ask never reached the host");
+    press(&mut rt, "side-chat-input");
+    rt.key(Key::End.into());
+    rt.paste(" and another thought");
+    rt.frame(0.016);
+    let next = rt.state.side_chat.as_ref().unwrap().draft.text.clone();
+    assert_eq!(next, "First question and another thought");
+    release.send(()).unwrap();
+    hear(&mut rt, landed);
+    let side = rt.state.side_chat.as_ref().unwrap();
+    assert_eq!(side.turns.last().unwrap().prompt, "First question");
+    assert_eq!(engine.asks.lock().unwrap().len(), 1);
+    assert_eq!(side.draft.text, next, "the receipt cannot clear a later edit");
+}
+
 // case: App.tsx:11317 and :11322 distinguish a missing bridge and a request that did not return.
 #[test]
 fn the_side_ask_says_which_unavailable_boundary_kept_the_draft() {

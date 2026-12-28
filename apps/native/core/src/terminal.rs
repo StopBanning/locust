@@ -297,6 +297,14 @@ pub fn shell() -> PathBuf {
             }
         })
 }
+/// How a terminal or a command tells the window it has something new. Nobody is told until the window says how.
+#[derive(Clone, Default)]
+pub(crate) struct Wake(Arc<std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>>);
+impl Wake {
+    pub(crate) fn tell(&self, wake: Arc<dyn Fn() + Send + Sync>) { let _ = self.0.set(wake); }
+    pub(crate) fn now(&self) { if let Some(wake) = self.0.get() { wake(); } }
+}
+
 pub struct Terminal {
     pub folder: PathBuf,
     pub screen: Arc<Mutex<LiveParser>>,
@@ -312,6 +320,8 @@ pub struct Terminal {
     #[cfg_attr(windows, allow(dead_code))]
     child: Box<dyn portable_pty::Child + Send + Sync>,
     eof: Arc<AtomicBool>,
+    wake: Wake,
+    watched: Arc<AtomicBool>,
     pub exit: Option<u32>,
     size: (u16, u16),
 }
@@ -357,9 +367,15 @@ impl Terminal {
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
         let ending_writer=writer.clone();
+        let wake = Wake::default();
+        let watched = Arc::new(AtomicBool::new(false));
+        let (new_output, seen, at_end) = (wake.clone(), watched.clone(), wake.clone());
         drive_frames(reader, drawn, |parser, bytes| parser.process(bytes), move || {
+            if seen.load(Ordering::Acquire) { new_output.now(); }
+        }, move || {
             ending_writer.close();
             ended.store(true, Ordering::Release);
+            at_end.now();
         });
         #[cfg(not(windows))]
         let master = pair.master;
@@ -374,6 +390,8 @@ impl Terminal {
             colors,
             child,
             eof,
+            wake,
+            watched,
             exit: None,
             size: (80, 24),
         })
@@ -405,6 +423,13 @@ impl Terminal {
         }
         Ok(())
     }
+    /// `wake` is called for output while the terminal is watched, and always when its shell ends.
+    pub fn wake_with(&self, wake: Arc<dyn Fn() + Send + Sync>) { self.wake.tell(wake); }
+    /// Whether the window shows this terminal now. Read its screen after this: what came before is there, and what comes
+    /// later wakes.
+    pub fn watch(&self, shown: bool) { self.watched.store(shown, Ordering::Release); }
+    /// Its output has ended and its shell has not been seen to end yet: worth another look soon.
+    pub fn ending(&self) -> bool { self.exit.is_none() && self.eof.load(Ordering::Acquire) }
     fn live(&self) -> bool {
         self.exit.is_none() && !self.eof.load(Ordering::Acquire)
     }
@@ -741,6 +766,7 @@ mod tests {
                 p.inner.process(bytes);
                 let _ = seen_tx.send("applied");
             },
+            || {},
             move || {
                 let _ = eof_tx.send(());
             },
@@ -772,6 +798,7 @@ fn drive_frames<P: Send + 'static>(
     reader: impl std::io::Read + Send + 'static,
     screen: Arc<Mutex<P>>,
     mut process: impl FnMut(&mut P, &[u8]) + Send + 'static,
+    after: impl Fn() + Send + 'static,
     on_eof: impl FnOnce() + Send + 'static,
 ) {
     terminal_frames::read(reader, move |bytes| {
@@ -784,6 +811,8 @@ fn drive_frames<P: Send + 'static>(
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process(&mut *guard, bytes);
         }));
+        drop(guard);
+        after();
     }, on_eof);
 }
 

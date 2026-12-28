@@ -207,6 +207,8 @@ impl Default for Cadence {
 enum Answer {
     Said(String),
     Refused(String),
+    /// The background look at the schedule failed. Nobody pressed anything, so it never replaces what a press was told.
+    Behind(String),
     RunInputs { request: std::sync::Arc<()>, result: Result<(), String> },
     Recovery { key: (String, String), error: Option<String> },
 }
@@ -3190,6 +3192,13 @@ pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_rec
     if let Some(target) = target { settle_target(s,&target,decision); }
 }
 
+/// Why the schedule is not being followed. The store's own code for an unreadable file is not words for a person.
+fn behind(why: &str) -> String {
+    if why == crate::routines::UNREADABLE {
+        return "Your routines could not be read, so none will start on its own.".into();
+    }
+    format!("Routines could not be brought up to date: {why}")
+}
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = land_write(s) | land_shelf_refresh(s) | land_copy_open(s);
     if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.is_shown(s)) {
@@ -3239,7 +3248,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
                 let result = if tick { runner.tick(locust_core::routine_runner::Host::now(&*host)).map(|_| ()) } else if ended && runner.following() { runner.ended() } else { Ok(()) };
                 if let Err(e) = result {
-                    answers.lock().unwrap_or_else(|e| e.into_inner()).push(Answer::Refused(format!("Routines could not be brought up to date: {e}")));
+                    answers.lock().unwrap_or_else(|e| e.into_inner()).push(Answer::Behind(behind(&e)));
                 }
                 busy.store(false, std::sync::atomic::Ordering::SeqCst);
             });
@@ -3286,6 +3295,8 @@ pub(super) fn poll(s: &mut State) -> bool {
             Answer::Said(said) if !said.is_empty() => s.routines.said = said,
             Answer::Said(_) => {}
             Answer::Refused(refused) => s.routines.error = refused,
+            Answer::Behind(_) if !s.routines.error.is_empty() => {}
+            Answer::Behind(why) => s.routines.error = why,
             Answer::RunInputs { request, result } => {
                 s.routines.pending_input_runs -= 1;
                 let matches = s.routines.run_dialog.as_ref()
@@ -4544,6 +4555,42 @@ mod automation_audit_tests {
         job220_settle(rt);
         assert!(rt.accessibility_action(key, rune::accesskit::Action::Click, None), "missing clickable {key}");
         job220_settle(rt);
+    }
+
+    #[test]
+    fn a_background_look_that_fails_says_why_in_words_and_never_replaces_the_answer_to_a_press() {
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("routine-look-fails-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        std::fs::create_dir_all(store.root()).unwrap();
+        std::fs::write(store.root().join("routines.json"), b"not a routine list").unwrap();
+        s.data = Some(store);
+        // With the editor open: the list read again beside it leaves the editor's own words alone.
+        edit(&mut s, json!({"name":"Fixture draft","teammateId":"codec","steps":["Read the fixture"]}));
+        let look = |s: &mut State| {
+            let _ = engine(s);
+            let now = std::time::Instant::now();
+            let held = s.routines.engine.as_mut().unwrap();
+            (held.last_tick, held.last_watch, held.last_ended) = (None, Some(now), Some(now));
+            s.routines.cadence = Cadence { tick: Duration::from_secs(3600), watch: Duration::from_secs(3600), ended: Duration::from_secs(3600) };
+            poll(s);
+            let engine = s.routines.engine.as_ref().unwrap();
+            let deadline = now + Duration::from_secs(30);
+            while engine.busy.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < deadline, "the look never ended");
+                std::thread::yield_now();
+            }
+            assert_eq!(engine.answers.lock().unwrap().len(), 1, "the look failed, and says so once");
+            poll(s);
+        };
+        s.routines.error = String::new();
+        look(&mut s);
+        assert_eq!(s.routines.error, "Your routines could not be read, so none will start on its own.");
+        let told = "That routine change could not be confirmed. Check the list before trying again.";
+        s.routines.error = told.into();
+        look(&mut s);
+        assert_eq!(s.routines.error, told, "the person's own press keeps its answer");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
