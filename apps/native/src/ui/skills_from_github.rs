@@ -43,6 +43,8 @@ pub(super) struct Shelf {
     pub opened: Vec<String>,
     /// The box under the shelf: a repository of the person's own (`owner/repo` or its github.com link).
     pub link: TextEdit,
+    /// What the box said when Keep was pressed: words typed since are the person's next look.
+    keeping_link: String,
     #[cfg(test)]
     client: Option<Arc<dyn HttpClient>>,
     #[cfg(test)]
@@ -59,6 +61,7 @@ impl Default for Shelf {
             kept: Vec::new(), list_root: None, listing: None, reload_after_action: false, action_root: None,
             preview: None, picked: Vec::new(), busy: None, said: None, arming: None, over_link: None,
             link: repo_edit(""),
+            keeping_link: String::new(),
             #[cfg(test)]
             opened: Vec::new(),
             #[cfg(test)]
@@ -197,6 +200,7 @@ fn keep(s: &mut State, seen: &InstallRequest) {
     let Some(lib) = library(s) else { return };
     let (count, source) = (chosen.len(), preview.source.clone());
     s.skills_from_github.busy = Some("keeping");
+    s.skills_from_github.keeping_link = s.skills_from_github.link.text.clone();
     s.skills_from_github.said = None;
     begin_shelf_action(s);
     s.skills_job.request((), move |()| Answer::Kept(lib.install(&request), count, source));
@@ -273,7 +277,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 shelf.list_root = root;
                 listed = true;
                 shelf.preview = None;
-                shelf.link = repo_edit("");
+                if shelf.link.text == shelf.keeping_link { shelf.link = repo_edit(""); }
                 let them = if count == 1 { "it" } else { "them" };
                 shelf.said = Some((format!("Kept {} from {source}. {} teammates get {them} from their next run.", plural(count, "skill"), SKILL_RUNTIME_NAMES), true));
             }
@@ -308,7 +312,8 @@ fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(7)]
+    // The record is a file anybody can have changed: seven bytes in may be inside a letter.
+    sha.get(..7).unwrap_or(sha)
 }
 fn size_text(bytes: u64) -> String {
     if bytes < 1024 {
@@ -691,8 +696,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let who = if runs == 1 { "One of these carries".to_owned() } else { format!("{runs} of these carry") };
             actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(type_::BODY).color(amber_text(p)).wrap().grow(1.0).flex_basis(260.0).shrink());
         }
-        actions = actions.child(button("Cancel", "skills-cancel".into(), false, false, p).on_press(|s: &mut State| s.skills_from_github.preview = None));
-        let keep_label = if shelf.busy == Some("keeping") {
+        // Once it is keeping there is nothing left to cancel: the skills are kept whatever is pressed.
+        let keeping = shelf.busy == Some("keeping");
+        let cancel = button("Cancel", "skills-cancel".into(), false, keeping, p);
+        actions = actions.child(if keeping { cancel } else { cancel.on_press(|s: &mut State| s.skills_from_github.preview = None) });
+        let keep_label = if keeping {
             "Keeping…".to_owned()
         } else if behind {
             format!("Keep {} at {}", plural(picked.len(), "skill"), short(&preview.sha))

@@ -251,6 +251,31 @@ fn a_tile_and_look_for_changes_name_the_pack_in_the_box_and_a_keep_empties_it() 
     settle(&mut rt);
 }
 
+#[test]
+fn while_it_keeps_cancel_is_off_and_words_typed_stay_in_the_box() {
+    let (_t, s) = with_store();
+    let mut rt = page(s);
+    rt.update(|s, _| s.skills_from_github.client = Some(Arc::new(Pack)));
+    click(&mut rt, "skills-pack-mattpocock/skills");
+    settle(&mut rt);
+    click(&mut rt, "skills-keep");
+    assert_eq!(rt.state.skills_from_github.busy, Some("keeping"));
+    rt.update(|s, _| s.skills_from_github.link = repo_edit("someone/else"));
+    rt.frame(0.0);
+    click(&mut rt, "skills-cancel");
+    assert!(rt.state.skills_from_github.preview.is_some(), "Cancel promises nothing it cannot do");
+    settle(&mut rt);
+    assert!(rt.state.skills_from_github.preview.is_none());
+    assert_eq!(rt.state.skills_from_github.link.text, "someone/else");
+}
+
+#[test]
+fn a_kept_commit_that_is_no_commit_is_shown_as_it_is() {
+    assert_eq!(short(SHA), "ccccccc");
+    assert_eq!(short("abc"), "abc");
+    assert_eq!(short("aaaaaa\u{e9}b"), "aaaaaa\u{e9}b");
+}
+
 // SkillsFromGitHub.tsx:108–113,215–221: pack, repository and bulk pick are
 // buttons. The repository opener and transport here are existing local fakes.
 #[test]
