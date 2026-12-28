@@ -174,6 +174,7 @@ fn job252_replacing_native_roster_at_the_same_length_and_mtime_refreshes_owners(
     write_with_time(&path, "tm_aaaa", time);
     write_with_time(&replacement, "tm_bbbb", time);
     let old = path.metadata().unwrap();
+    let old_stamp = owner_path_stamp(&path).unwrap().1.unwrap();
     assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_aaaa"));
     let before = reads();
     std::fs::remove_file(&path).unwrap();
@@ -181,6 +182,13 @@ fn job252_replacing_native_roster_at_the_same_length_and_mtime_refreshes_owners(
     let new = path.metadata().unwrap();
     assert_eq!(new.len(), old.len());
     assert_eq!(new.modified().unwrap(), old.modified().unwrap());
+    let new_stamp = owner_path_stamp(&path).unwrap().1.unwrap();
+    // Real replacement objects differ even if their change clock has the
+    // same coarse tick. Check the identity portion independently.
+    #[cfg(unix)]
+    assert_ne!((old_stamp.identity.0, old_stamp.identity.1), (new_stamp.identity.0, new_stamp.identity.1));
+    #[cfg(windows)]
+    assert_ne!(old_stamp.identity.0, new_stamp.identity.0);
     for _ in 0..200 {
         assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_bbbb"));
     }
