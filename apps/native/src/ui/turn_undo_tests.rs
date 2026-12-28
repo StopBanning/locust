@@ -208,6 +208,40 @@ fn job226_unconfirmed_undo_is_drawn_without_a_second_undo_button(){
     assert!(!words.contains("Undo these changes"),"{words}");
 }
 
+// A check fix Locust sent is a turn of its own and draws no bubble. Counting bubbles put another turn's Undo under every
+// foot after it, and folded its files in with the person's own turn before it.
+#[test]
+fn each_foot_undoes_its_own_turn_when_a_check_fix_ran_between_two_messages(){
+    let mut all=vec![ledger::Item::User("Write the report".into())];
+    all.extend(items(&["report.md"]));
+    let first_foot=all.len()-1;
+    all.push(ledger::Item::CheckFix{command:"npm test".into(),fix:1,of:2,prompt:"Fix the check.".into()});
+    all.extend(items(&["fixed.md"]));
+    let fix_foot=all.len()-1;
+    all.push(ledger::Item::User("Now the notes".into()));
+    all.extend(items(&["notes.md"]));
+    let last_foot=all.len()-1;
+    for foot in [first_foot,fix_foot,last_foot]{assert!(matches!(all[foot],ledger::Item::Trace(_)),"a turn ends with its foot");}
+    let mut rt=Box::new(window(Path::new("/nowhere"),"first",all));
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().snapshot.turn_metas=vec![
+            ledger::Metadata{mission_id:"first".into(),..Default::default()},
+            ledger::Metadata{mission_id:"fix".into(),started_by_kind:Some("check-fix".into()),
+                check_fix:Some(locust_core::edit_check::CheckFixStarter{command:"npm test".into(),fix:1,of:2}),..Default::default()},
+            ledger::Metadata{mission_id:"last".into(),..Default::default()},
+        ];
+        for turn in ["first","fix","last"]{
+            s.turn_undo.states.insert(turn.into(),UndoState::Unknown(format!("Undo of {turn}")));
+        }
+    });
+    for _ in 0..10{rt.frame(0.05);}
+    for (foot,turn) in [(first_foot,"first"),(fix_foot,"fix"),(last_foot,"last")]{
+        let key=format!("first/foot/{foot}/undo");
+        let drawn=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key.as_str())).unwrap_or_else(||panic!("no Undo at {key}"));
+        assert_eq!(drawn.text.as_deref(),Some(format!("Undo of {turn}").as_str()));
+    }
+}
+
 // The Windows core process-death witnesses exercise the real pending
 // journal. Here the already-read Resume receipt is a stand-in so the
 // mounted window's action can also be exercised on Linux with the real

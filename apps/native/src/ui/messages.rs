@@ -825,15 +825,16 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             ledger::Item::Trace(trace) => {
                 // Thread.tsx TurnFoot: a finished turn closes with its files card above the totals, and the line need
                 // not say how many files again. A turn still going has no foot.
-                let start = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
-                let finished = !(running && items[index + 1..].iter().all(|i| !matches!(i, ledger::Item::User(_))));
+                let start = items[..index].iter().rposition(starts_turn).map_or(0, |at| at + 1);
+                let finished = !(running && !items[index + 1..].iter().any(starts_turn));
                 // Thread.tsx `if (!item.finished) return null`: the foot is what the turn came to; a turn still going
                 // has not come to it, so nothing of it is drawn and nothing moves in when it ends.
                 if !finished {
                     continue;
                 }
                 super::thread_view::apart(|| {
-                let mission=metas.get(user_index.saturating_sub(1)).map(|m|m.mission_id.as_str());
+                // A check fix is a turn of its own with no bubble: counted by bubbles, Undo here acted on another turn.
+                let mission=metas.get(memory_next.saturating_sub(1)).map(|m|m.mission_id.as_str());
                 let foot_scope=format!("{conversation}/foot/{index}");
                 let foot=if let Some(authority)=file_scope(mission){crate::activity_drawers::turn_foot_card_beside(&items[start..index],p,s,&foot_scope,&authority)}
                     else{turn_foot_card(&items[start..index],p,s,&foot_scope,mission)};
