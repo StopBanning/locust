@@ -980,6 +980,22 @@ mod identity_review_tests {
                 && again.members.is_empty()
         );
     }
+
+    /// The sidebar's own Pin, as a person presses it: a name the engine saved after the window last read the file stays
+    /// (F3904). Writing from the window's older copy lost it.
+    #[test]
+    fn a_pin_pressed_in_the_sidebar_keeps_a_name_the_engine_saved_meanwhile() {
+        let (_dir, store) = super::tests::temp_store();
+        let mut window = crate::State::default();
+        window.data = Some(store.clone());
+        window.org = load_org(&store);
+        locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
+        crate::sidebar::apply_org_action(&mut window, "m_other", "pin");
+        let saved = load_org(&store);
+        assert_eq!(saved.pins, ["m_other"]);
+        assert_eq!(saved.titles.get("m_relay").map(String::as_str), Some("Wren's replies"), "the engine's name is kept");
+        assert_eq!(window.org.titles, saved.titles, "and the window shows it");
+    }
 }
 
 #[cfg(test)]
