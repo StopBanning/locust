@@ -739,11 +739,19 @@ fn leave_ledger(s: &mut State) {
     s.prompt_rail.reset();
 }
 
+/// The folder @ lists: the one the message in the box would run in, else the open project.
+fn mention_folder(s: &State) -> Option<std::path::PathBuf> {
+    composer_target(s).and_then(|target| target.teammate.folder.clone())
+        .or_else(|| s.home.folder_path.clone())
+        .map(std::path::PathBuf::from)
+}
+
 fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     // Confirm the teammate exists before tearing down an open ledger or active flight.
     let Some(index) = s.teammates.iter().position(|t| t.id == id) else {
         return;
     };
+    s.open_when_listed = None;
     let previous_key = conversation_draft_key(s);
     // A teammate's conversation replaces the screen at once, as begin_ledger does.
     tx.settle();
@@ -1042,7 +1050,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     changed = true;
                     s.status = words;
                     s.status_tone = StatusTone::Red;
-                    s.flight = None;
+                    // One read that failed does not end the turn: it is still there to stop.
+                    if !pane.snapshot.running { s.flight = None; }
                     pane.loading = false;
                     // Keep the Session on transient errors and back off 2 s, 4 s, 8 s up to 30 s.
                     let delay = if pane.backoff <= 0.0 {
@@ -2767,6 +2776,7 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     s.pending_open_owner = None;
+    s.open_when_listed = None;
     let previous_draft = conversation_draft_key(s);
     crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2898,6 +2908,8 @@ fn switch_recent_draft(s: &mut State, previous: Option<String>) {
 }
 
 fn fresh_conversation(s: &mut State) {
+    // A pressed notification still waiting for its row does not take the person away from where they went since.
+    s.open_when_listed = None;
     let previous = conversation_draft_key(s);
     // Close any open ledger on Cmd+N, and do not wipe a teammate's conversation when closing a Recent ledger.
     let ledger_owner = s.ledger.as_ref().map(|p| p.header.id.clone());
@@ -3242,7 +3254,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.is_command('n') {
-        fresh_conversation(s);
+        rail::new_conversation(s);
         tx.scroll_to_bottom("messages");
         return true;
     }
@@ -3874,9 +3886,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         wake_ledger_pane(s, now, tx);
         changed = true;
     }
-    let root = selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
-        .map(std::path::PathBuf::from);
+    let root = mention_folder(s);
     if root != s.files_root {
         s.files_job.cancel();
         s.project_files.clear();

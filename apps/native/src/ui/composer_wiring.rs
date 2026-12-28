@@ -949,13 +949,17 @@ pub(super) fn save_pasted_image(s: &mut State, png: &[u8]) -> Option<String> {
         s.composer_note = Some("That is too large to paste. Attach it with the + button instead.".into());
         return None;
     }
-    let store = s.data.as_ref()?;
-    let dir = store.attachments_dir().ok()?;
-    std::fs::create_dir_all(&dir).ok()?;
-    let name = format!("paste-{}.png", composer::new_queue_id());
-    let path = dir.join(&name);
-    std::fs::write(&path, png).ok()?;
-    Some(path.to_string_lossy().replace('\\', "/"))
+    let saved = s.data.as_ref().and_then(|store| {
+        let dir = store.attachments_dir().ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("paste-{}.png", composer::new_queue_id()));
+        std::fs::write(&path, png).ok()?;
+        Some(path.to_string_lossy().replace('\\', "/"))
+    });
+    if saved.is_none() {
+        s.composer_note = Some("That picture could not be saved, so it was not attached.".into());
+    }
+    saved
 }
 
 pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1254,6 +1258,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     if crate::background_runs::pending(s) {
+        s.composer_note = Some("Your background turn is still starting. Send this in a moment.".into());
         return;
     }
     if crate::background_runs::send(s, tx, &typed) {
@@ -1658,9 +1663,10 @@ pub(super) fn discard_app_queued(s: &mut State, id: &str) -> bool {
         return false;
     };
     // Electron says nothing when it fails (`void ...removeAppQueued`): the row stays, as the file does.
-    let removed = locust_core::app_queue::AppQueue::at(store.root()).remove(id).is_ok();
-    if removed {
-        s.app_queued.retain(|row| row.id != id);
+    let Ok(removed) = locust_core::app_queue::AppQueue::at(store.root()).remove(id) else { return false };
+    s.app_queued.retain(|row| row.id != id);
+    if !removed {
+        s.composer_note = Some("That message had already left the queue, so it was not discarded. It may have been sent.".into());
     }
     removed
 }
