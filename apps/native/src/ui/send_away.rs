@@ -40,6 +40,8 @@ pub(super) struct Start {
     named_project: Option<crate::named_project_send::Move>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
+    /// The row it was pressed on keeps its words.
+    words_stay: bool,
 }
 
 /// Whether a send that left the screen was for this teammate and is still starting.
@@ -133,8 +135,17 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
         cloud: None,
         named_project: None,
         named: None,
+        words_stay: false,
     };
 }
+
+/// The send that just began came from a row that still shows its words (Send again, Run it again, Accept edits). Refused,
+/// they stay there: the box holds the person's next message, not this one.
+pub(super) fn words_stay_where_pressed(s: &mut State) { s.send_start.words_stay = true; }
+
+pub(super) fn starts(s: &State) -> u64 { s.send_starts }
+
+pub(super) fn words_stayed(s: &State) -> bool { s.send_start.words_stay }
 
 pub(super) fn set_named_project(s:&mut State, moved:Option<crate::named_project_send::Move>){
     s.send_start.named_project=moved;
@@ -313,6 +324,7 @@ pub(super) fn detach(s: &mut State) -> bool {
     // Latest may already have an answer (not pending) that has not yet been polled.
     // Move that slot intact instead of cancelling or superseding its request.
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
+    let words_stay = words_stayed(s);
     s.detached_sends.push(Detached {
         origin,
         start: std::mem::take(&mut s.send_start),
@@ -323,7 +335,7 @@ pub(super) fn detach(s: &mut State) -> bool {
         queued: s.queue_in_flight.take(),
         originals: std::mem::take(&mut s.queue_originals),
         scout: s.scout.in_flight_comment_card.take(),
-        from_card: s.decision_press.take().is_some(),
+        from_card: s.decision_press.take().is_some() || words_stay,
     });
     true
 }
@@ -745,7 +757,7 @@ fn hold_unanswered(s: &mut State, origin: &Origin) {
 
 /// The start on screen was never answered.
 pub(super) fn hold_unanswered_on_screen(s: &mut State, origin: &Origin) {
-    if s.send_start.cloud.is_none() && s.send_start.named_project.is_none() && s.decision_press.is_none() {
+    if s.send_start.cloud.is_none() && s.send_start.named_project.is_none() && s.decision_press.is_none() && !words_stayed(s) {
         hold_unanswered(s, origin);
     }
 }

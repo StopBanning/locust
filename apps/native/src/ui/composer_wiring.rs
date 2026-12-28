@@ -66,6 +66,7 @@ pub(super) fn restore_failed_draft(s: &mut State, message: String) {
 /// An explicit Send instead goes back held on any refusal. True means its words should not also enter the draft.
 pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
     let pressed = s.decision_press.take();
+    if send_away::words_stayed(s) { return true; }
     // The other Locust app is running this conversation (App.tsx:6010-6019, SESSION_HELD): nothing started and nothing
     // is queued. Said where it was pressed: a decision card's choice, whose words were never in the box, on that card;
     // anything else back in the box with the line.
@@ -1155,6 +1156,13 @@ fn ask_comparison(s: &mut State, typed: &str) {
     s.tagged.clear();
 }
 
+/// The same words again from the row that still shows them (Send again, Run it again, Accept edits).
+pub(super) fn send_from_its_row(s: &mut State, tx: &mut Tx, words: String) {
+    let before = send_away::starts(s);
+    send_beside_the_box(s, tx, words);
+    if send_away::starts(s) != before { send_away::words_stay_where_pressed(s); }
+}
+
 /// Words a button sends for the person (a decision's option, Send again, Run it again), by the message box's own road.
 /// What is in the box, and all that waits beside it, is for the person's own next message and stays there. Answers the
 /// words when they did not go.
@@ -1321,10 +1329,6 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
             // it takes them at its next step; a file, a command, or a run that cannot take one stays queued.
             steer_queued_now(s);
         }
-        return;
-    }
-    if crate::reference_chips::still_adding(s) {
-        s.composer_note = Some("Wait for the references to be ready. Your message is still in the box.".into());
         return;
     }
     if send_blocked_now(s).is_some() || !can_send(s) {

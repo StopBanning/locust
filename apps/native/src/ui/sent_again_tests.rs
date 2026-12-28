@@ -139,7 +139,7 @@ fn sends_the_whole_prompt_again_and_leaves_the_boxs_files_and_notes() {
     assert_eq!(rt.state.draft.text, "half a thought");
     assert_eq!(rt.state.attached, ["mine.md"]);
     assert_eq!(rt.state.diff_notes.waiting, [note]);
-
+}
 
 #[test]
 fn job253_send_again_sends_only_the_stopped_turn_not_the_next_drafts_files() {
@@ -169,8 +169,7 @@ fn job254_send_again_retains_its_original_attachment_and_the_next_message() {
     assert_eq!(rt.state.attached, ["next.txt"]);
     // The failed explicit card send is still represented by its own card;
     // the composer cannot restore over unrelated words/files.
-    let origin = rt.state.send_origin.take().unwrap();
-    crate::send_away::return_screen_draft(&mut rt.state, &origin, "Synthetic refusal");
+    assert!(crate::composer_wiring::requeued_after_busy(&mut rt.state, "Synthetic refusal"));
     assert_eq!(rt.state.draft.text,"Different message");
     assert_eq!(rt.state.attached,["next.txt"]);
 }

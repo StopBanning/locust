@@ -207,7 +207,7 @@ fn a_send_names_the_references_of_its_own_box_and_an_accepted_one_leaves_that_bo
     assert_eq!(ids(&s, "mission_reference52_a"), None);
 
     let mut s = state(&f, None);
-    change(&mut s, vec![picked.clone()]).unwrap();
+    change(&mut s, vec![picked.clone()], &picked.id, true).unwrap();
     let fresh = key_now(&s).unwrap();
     assert_eq!(ids(&s, &fresh), Some(vec![picked.id.clone()]));
     sent(&mut s, &fresh, &[picked.id.clone()]);

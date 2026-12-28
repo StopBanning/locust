@@ -1001,6 +1001,7 @@ fn what_is_inside_a_button_asks_as_the_button_does() {
     let (said, _) = on_a_page(page, json!({"action": "click", "ref": "@e1"}));
     assert_eq!((&said["meta"]["tag"], &said["meta"]["submit"], &said["meta"]["name"]), (&json!("button"), &json!(true), &json!("Continue")));
     assert!(crate::browser::actions::gate("click", &said["meta"], "", "https://a.example/", &Default::default()).is_some());
+}
 
 #[test]
 fn a_running_teammates_local_page_uses_its_own_folder_with_another_project_shown() {

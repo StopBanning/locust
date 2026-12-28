@@ -358,6 +358,7 @@ fn a_record_the_reader_would_refuse_is_never_written() {
     assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
     append_note(&path, "host.relay_ended", "After.").unwrap();
     assert_whole(&path);
+}
 
 // F205: the check command's limit is the writer's UTF-16 limit, including on the
 // reader that supplies the result card after reopening the conversation.

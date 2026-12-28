@@ -81,11 +81,6 @@ pub(super) fn ids(s: &State, key: &str) -> Option<Vec<String>> {
         .then(|| s.reference_work.draft_items.get(key).map(|items| ids_of(items)).unwrap_or_default())
 }
 
-/// A folder or repository is still being added to the box on screen.
-pub(super) fn still_adding(s: &State) -> bool {
-    s.reference_work.busy && key_now(s).as_deref() == Some(s.references_key.as_str())
-}
-
 /// A first message was accepted while another box was on screen: its references wait in the box it left no longer.
 pub(super) fn sent(s: &mut State, key: &str, ids: &[String]) {
     if let Some(draft) = s.reference_work.draft_items.get_mut(key) {
@@ -99,6 +94,7 @@ pub(super) fn sent(s: &mut State, key: &str, ids: &[String]) {
 
 pub(super) const WAIT_FOR_REFERENCES: &str = "Wait for the references to be ready. Your message is still in the box.";
 
+/// A folder or repository is still being added to the box on screen.
 pub(super) fn pending_here(s: &State) -> bool {
     s.reference_work.busy && key_now(s).as_deref() == Some(s.references_key.as_str())
 }

@@ -217,7 +217,9 @@ fn a_decision_option_leaves_a_half_written_message_and_its_file_in_the_box() {
     assert!(rt.state.composer_note.is_some(), "it says why nothing went");
     assert_eq!(rt.state.draft.text, "half a thought");
     assert_eq!(rt.state.attached, ["mine.md"]);
+}
 
+#[test]
 fn job253_rejected_decision_press_keeps_the_unrelated_message_already_in_the_box() {
     #[inline(never)]
     fn mount() -> Box<Runtime<State>> {
