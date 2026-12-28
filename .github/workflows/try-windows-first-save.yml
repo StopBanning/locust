@@ -39,7 +39,7 @@ jobs:
           bad=0
           for group in store_windows_tests:: store_windows::receipt_tests:: store_windows_rules:: test_isolation:: \
             shared_write_tests:: mission_store_ledger_tests:: stores_fail_closed_tests:: secure_random:: store::tests:: \
-            store::reseed_tests:: job250_ home_folder:: npm_check:: page_preview:: terminal:: own_command:: runtime::windows_pipe:: runtime::permission_bridge:: file_authority::; do
+            job250_ job251_ process_identity:: checkpoints:: edit_earlier:: folder_commit:: home_folder:: npm_check:: page_preview:: terminal:: own_command:: runtime::windows_pipe:: runtime::permission_bridge:: file_authority::; do
             echo "=== $group"
             status=0
             timeout 300 env -u HOME cargo test -p locust-core --lib "$group" -- --nocapture --test-threads=1 > group.log 2>&1 || status=$?
