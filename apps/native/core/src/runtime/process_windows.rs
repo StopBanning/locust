@@ -140,7 +140,10 @@ impl Job {
         // Members created after the sample are covered by the actual job
         // termination and its active-process count, not by the sampled
         // handles. Do not confirm from the sample alone.
-        if unsafe{got.assume_init()}.active_processes!=0{return Ok(false);}
+        let active=unsafe{got.assume_init()}.active_processes;
+        #[cfg(test)]
+        let active=if START_FAIL.with(|v|v.get()==Some("accounting-zero")){0}else{active};
+        if active!=0{return Ok(false);}
         if stopped.sent {
             let members=stopped.members.as_ref().ok_or_else(||io::Error::other("The stopped job's members could not be observed"))?;
             for process in members {
@@ -311,6 +314,22 @@ mod tests{
         }
         assert!(root.try_wait().unwrap().is_none(),"an exited root does not confirm the job while its child holds the pipe");
         assert!(!super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed,"the terminal receipt cannot confirm a job with a held member");
+        // Force the exact disagreement we are guarding: a zero active
+        // accounting count while a sampled actual leaf handle is still
+        // unsignalled. The root shim has really exited and the leaf is
+        // really held by its stdin. Substitute only that query answer and
+        // stage the just-sent receipt, then use the production await road.
+        // Restore the pre-Stop state before sending the real signal below.
+        {
+            let mut stopped=crate::invariants::lock(&root.job.stopped);
+            stopped.members=Some(root.job.members().unwrap());
+            stopped.sent=true;
+        }
+        START_FAIL.with(|v|v.set(Some("accounting-zero")));
+        let premature=super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed;
+        START_FAIL.with(|v|v.set(None));
+        *crate::invariants::lock(&root.job.stopped)=StopState::default();
+        assert!(!premature,"zero accounting alone is not confirmation while an actual sampled handle is unsignalled");
         // A valid handle on an unrelated sibling is not proof of
         // membership. The production helper must refuse it.
         assert!(root.job.member(other.id()).is_err());
