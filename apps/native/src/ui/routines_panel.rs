@@ -65,10 +65,35 @@ enum WriteAction {
     Save(Value, u64),
     Remove(String),
 }
+/// Exactly the editable contents at the press, not cursor/focus state.
+#[derive(PartialEq)]
+struct EditorAtSave {
+    entry: Value,
+    fields: Vec<String>,
+    once_time: String,
+    steps: Vec<String>,
+    schedule: Value,
+    reads_only: Option<bool>,
+    inputs: Vec<(String, String, String, bool, String, String)>,
+}
+impl EditorAtSave {
+    fn capture(panel: &Panel) -> Self {
+        Self {
+            entry: panel.entry.clone(),
+            fields: panel.fields.iter().map(|field| field.text.clone()).collect(),
+            once_time: panel.once_time.text.clone(),
+            steps: panel.steps.iter().map(|step| step.text.clone()).collect(),
+            schedule: panel.schedule.clone(),
+            reads_only: panel.reads_only,
+            inputs: panel.input_rows.iter().map(|row| (row.key.text.clone(), row.label.text.clone(),
+                row.kind.clone(), row.required, row.options.text.clone(), row.default_val.text.clone())).collect(),
+        }
+    }
+}
 pub(super) struct WriteReceipt {
     scope: ShelfScope,
     target: WriteTarget,
-    result: Result<ShelfRead, String>,
+    result: Result<(ShelfRead, Option<String>), String>,
 }
 pub(super) struct Panel {
     /// Process open time for closed-miss accounting (Electron `appOpenedAt`).
@@ -84,7 +109,7 @@ pub(super) struct Panel {
     pub(super) write_job: Latest<WriteReceipt>,
     pub(super) copy_open_job: Latest<Result<(), String>>,
     copy_open_root: Option<(PathBuf, PathBuf)>,
-    write_pending: Option<(ShelfScope, WriteTarget, u64, u64)>,
+    write_pending: Option<(ShelfScope, WriteTarget, u64, u64, Option<EditorAtSave>)>,
     editor_generation: u64,
     refresh_after_write: bool,
     #[cfg(test)]
@@ -418,7 +443,8 @@ fn request_write(s: &mut State, action: WriteAction) {
     let hooks = engine(s).and_then(|engine| (engine.host.store().root() == store.root()).then(|| engine.host.hooks().clone()));
     let panel = &mut s.routines;
     panel.error.clear();
-    panel.write_pending = Some((scope.clone(), target.clone(), s.page_visit, panel.editor_generation));
+    let editor = matches!(target, WriteTarget::Save(_)).then(|| EditorAtSave::capture(panel));
+    panel.write_pending = Some((scope.clone(), target.clone(), s.page_visit, panel.editor_generation, editor));
     panel.refresh_after_write = false;
     panel.shelf_job.cancel();
     panel.read_revision = panel.read_revision.wrapping_add(1);
@@ -433,13 +459,13 @@ fn request_write(s: &mut State, action: WriteAction) {
             #[cfg(test)]
             if let Some(gate) = gate { gate(); }
             match action {
-                WriteAction::Save(entry, _) => crate::routines::save(&store, entry),
-                WriteAction::Remove(id) => crate::routines::remove(&store, &id),
+                WriteAction::Save(entry, _) => crate::routines::save_with_receipt(&store, entry).map(|saved| saved["routineId"].as_str().map(str::to_owned)),
+                WriteAction::Remove(id) => crate::routines::remove(&store, &id).map(|()| None),
             }
         })).unwrap_or_else(|_| Err("That routine change could not be confirmed. Check the list before trying again.".into()));
         // The same worker reads the shelf after the write. An unreadable
         // reload is unknown even if the write itself was acknowledged.
-        let result = result.map(|()| {
+        let result = result.map(|saved_id| {
             // Same post-write hook sync as before, addressed to the store
             // that was actually changed, even if its editor was dismissed.
             // The write is already acknowledged. Faults in hook sync or
@@ -447,7 +473,7 @@ fn request_write(s: &mut State, action: WriteAction) {
             if let Some(hooks) = hooks {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.sync_or_note(store.root())));
             }
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
                 if let Some(gate) = read_gate { gate(); }
                 read_shelf(&store, scope.clone(), revision, read_saved, || {})
@@ -455,7 +481,8 @@ fn request_write(s: &mut State, action: WriteAction) {
                 scope: scope.clone(), revision,
                 read: TeamRoutineRead { file: Err("The routine list could not be read.".into()), names: Vec::new(), folders: None },
                 savable: None,
-            })
+            });
+            (read, saved_id)
         });
         WriteReceipt { scope, target, result }
     });
@@ -465,7 +492,7 @@ fn land_write(s: &mut State) -> bool {
     let pending_now = s.routines.write_job.is_pending();
     let receipt = s.routines.write_job.take();
     if receipt.is_none() && pending_now { return false; }
-    let Some((origin, target, visit, generation)) = s.routines.write_pending.take() else { return false; };
+    let Some((origin, target, visit, generation, editor)) = s.routines.write_pending.take() else { return false; };
     let refresh_after_write = std::mem::take(&mut s.routines.refresh_after_write);
     let Some(scope) = ShelfScope::current(s) else { return true; };
     if scope.root != origin.root || scope.electron != origin.electron {
@@ -491,10 +518,22 @@ fn land_write(s: &mut State) -> bool {
         return true;
     }
     match receipt.result {
-        Ok(read) => {
+        Ok((read, saved_id)) => {
             if same_editor {
-                close_editor(s);
-                s.routines.hook_state = None;
+                let unchanged = editor.as_ref().is_some_and(|before| *before == EditorAtSave::capture(&s.routines));
+                if unchanged {
+                    close_editor(s);
+                    s.routines.hook_state = None;
+                } else if let Some(id) = saved_id {
+                    // The first Save may have created the routine. Give later
+                    // accepted edits the exact saved identity, not a second
+                    // new routine inferred from the shelf's last row.
+                    s.routines.entry["routineId"] = json!(id);
+                    if let Some(before) = editor {
+                        s.routines.saved_reads_only = before.reads_only;
+                    }
+                    s.routines.hook_state = None;
+                }
             }
             if may_say { s.routines.error.clear(); }
             // Apply the latest known shelf irrespective of the editor that
@@ -4532,6 +4571,91 @@ mod automation_audit_tests {
         let _=std::fs::remove_dir_all(root);
     }
 
+
+    #[test]
+    fn job253_words_accepted_while_a_routine_save_is_held_are_not_lost() {
+        use std::sync::{Arc, Mutex, mpsc};
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        #[inline(never)]
+        fn mount(store: &crate::store::Store) -> Box<Runtime<State>> {
+            let mut s = fixture();
+            s.data = Some(store.clone());
+            s.routines.file = crate::routines::list(store).unwrap();
+            Box::new(window(s))
+        }
+        let root = std::env::temp_dir().join(format!("job253-held-edit-{}-{}", std::process::id(), NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{"teammateId":"codec","name":"Codec","role":"Code","hue":"lime","createdAt":"2026-09-05T05:00:00Z","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}}]})).unwrap();
+        store.save_json("routines.json",&json!({"schemaVersion":1,"routines":[{"routineId":"rt_first","name":"Check the release","teammateId":"codec","steps":["Original words"],"route":{"runtime":"codex","mode":"ask"},"createdAt":"2026-11-01T00:00:00.000Z","runs":0}]})).unwrap();
+        let mut rt = mount(&store);
+        job220_press(&mut rt,"routine-edit-rt_first");
+        let (entered,started) = mpsc::channel();
+        let (release,held) = mpsc::channel();
+        let held = Mutex::new(held);
+        rt.state.routines.write_gate=Some(Arc::new(move || {entered.send(()).unwrap();held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();}));
+        job220_press(&mut rt,"routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        let words="Important words typed after Save";
+        let accepted=rt.accessibility_action("routine-step-0",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value(words.into())));
+        rt.frame(0.016);
+        assert!(accepted,"the mounted editor accepts the AX edit action");
+        assert_eq!(rt.state.routines.steps[0].text,words,"the later words really landed before releasing the writer");
+        release.send(()).unwrap();
+        rt.update(|s,_|wait_for_write_test(s));
+        job220_settle(&mut rt);
+        let written=crate::routines::list(&store).unwrap();
+        let in_editor=!rt.state.routines.fields.is_empty() && rt.state.routines.steps.first().is_some_and(|seat|seat.text==words);
+        let kept=written["routines"][0]["steps"][0]==words;
+        let _=std::fs::remove_dir_all(root);
+        assert!(kept || in_editor,
+                "the routine accepted the later words, but Save's older receipt discarded them from both the editor and disk");
+    }
+    #[test]
+    fn job253_a_new_routines_held_save_binds_later_words_to_its_exact_saved_id() {
+        use std::sync::{Arc, Mutex, mpsc};
+        #[inline(never)]
+        fn mount(store: &crate::store::Store) -> Box<Runtime<State>> {
+            let mut s = fixture();
+            s.data = Some(store.clone());
+            s.routines.file = crate::routines::list(store).unwrap();
+            s.teammates = locust_core::native::roster_in(store).unwrap();
+            assert_eq!(s.teammates.len(), 1);
+            s.selected = 0;
+            Box::new(window(s))
+        }
+        let root=std::env::temp_dir().join(format!("job253-new-held-{}",locust_core::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        locust_core::people::save_teammate_id(&store,json!({"name":"Codec","role":"Code & Migrations","hue":"lime","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}})).unwrap();
+        store.save_json("routines.json",&json!({"schemaVersion":1,"routines":[]})).unwrap();
+        let mut rt=mount(&store);
+        job220_press(&mut rt,"routine-new");
+        for (key, words) in [("routine-editor-name","New made-up routine"),("routine-step-0","First words")] {
+            assert!(rt.accessibility_action(key,rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value(words.into()))));
+            rt.frame(0.016);
+        }
+        let (entered,started)=mpsc::channel(); let (release,held)=mpsc::channel(); let held=Mutex::new(held);
+        rt.state.routines.write_gate=Some(Arc::new(move||{entered.send(()).unwrap();held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();}));
+        job220_press(&mut rt,"routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(rt.accessibility_action("routine-step-0",rune::accesskit::Action::SetValue,Some(rune::accesskit::ActionData::Value("Later words".into()))));
+        rt.frame(0.016);
+        assert_eq!(rt.state.routines.steps[0].text,"Later words");
+        release.send(()).unwrap();
+        rt.state.routines.write_gate=None;
+        rt.update(|s,_|wait_for_write_test(s));job220_settle(&mut rt);
+        let saved=crate::routines::list(&store).unwrap();
+        assert_eq!(saved["routines"].as_array().unwrap().len(),1);
+        let id=saved["routines"][0]["routineId"].clone();
+        assert_eq!(rt.state.routines.entry["routineId"],id);
+        assert_eq!(rt.state.routines.steps[0].text,"Later words");
+        job220_press(&mut rt,"routine-save");
+        rt.update(|s,_|wait_for_write_test(s));job220_settle(&mut rt);
+        let saved=crate::routines::list(&store).unwrap();
+        assert_eq!(saved["routines"].as_array().unwrap().len(),1);
+        assert_eq!(saved["routines"][0]["routineId"],id);
+        assert_eq!(saved["routines"][0]["steps"][0],"Later words");
+        let _=std::fs::remove_dir_all(root);
+    }
     // RoutineDialog.tsx:221,755–763; App.tsx:6973–7000. A Save waits
     // only on its worker, disables its own action, and cannot close a later editor.
     #[test]
