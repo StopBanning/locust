@@ -525,8 +525,12 @@ pub fn test_acp_agent(
         Ok(v) => v,
         Err("exited") => {
             drop(stdin);
+            // Something the agent started can hold its error pipe open long after it: what was said by then is enough.
             if let Some(join) = stderr_join {
-                let _ = join.join();
+                let until = Instant::now() + Duration::from_secs(1);
+                while !join.is_finished() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
             let said: String = stderr_tail
                 .as_ref()

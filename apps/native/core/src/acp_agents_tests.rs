@@ -312,6 +312,21 @@ fn says_so_when_the_program_is_not_an_agent_at_all() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_agent_that_leaves_something_holding_its_error_pipe_is_still_answered_for() {
+    let launch = AcpExecutableLaunch { command_name: "sh".into(), executable_path: "/bin/sh".into(), prefix_args: Vec::new(), env: BTreeMap::new() };
+    let begun = std::time::Instant::now();
+    let said = test_acp_agent(
+        &AcpLaunch { launch, args: vec!["-c".into(), "sleep 60 >/dev/null & exit 1".into()] },
+        None,
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(said.starts_with("It stopped without answering."), "{said}");
+    assert!(begun.elapsed() < Duration::from_secs(40), "{:?}", begun.elapsed());
+}
+
 // case: is kept only when it answered, under a name of its own, and found again for a run
 #[test]
 fn is_kept_only_when_it_answered_under_a_name_of_its_own_and_found_again_for_a_run() {
