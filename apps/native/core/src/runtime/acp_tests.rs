@@ -314,9 +314,14 @@ fn acp_command_words() {
 #[test]
 fn acp_reads_saved_command_and_model() {
     let t = Temp::new();
-    std::fs::write(t.0.join("acp-agents.json"),r#"{"agents":[{"id":"acp_test","name":"Test","commandLine":"/usr/bin/true acp","answer":{"modelOption":{"id":"model"}}}]}"#).unwrap();
+    #[cfg(unix)]
+    let program=PathBuf::from("/usr/bin/true");
+    #[cfg(windows)]
+    let program=crate::child_paths::ordinary(&std::env::current_exe().unwrap()).unwrap();
+    let line=format!("\"{}\" acp",program.display());
+    std::fs::write(t.0.join("acp-agents.json"),serde_json::json!({"agents":[{"id":"acp_test","name":"Test","commandLine":line,"answer":{"modelOption":{"id":"model"}}}]}).to_string()).unwrap();
     let c = command(&t.0, &t.0, Some("acp_test::picked")).unwrap();
-    assert_eq!(c.get_program(), "/usr/bin/true");
+    assert_eq!(c.get_program(), program.as_os_str());
     assert_eq!(c.get_args().collect::<Vec<_>>(), ["acp"]);
     assert!(command(&t.0, &t.0, Some("acp_missing")).is_err());
 }

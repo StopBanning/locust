@@ -204,6 +204,15 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    fn fixture_path(suffix:&str)->String {
+        let home=if cfg!(windows){"C:/fixture"}else{"/Users/fixture"};
+        format!("{home}{suffix}")
+    }
+    fn fixture_key(path:&Path)->String {
+        if cfg!(windows){path.to_string_lossy().replace('\\',"/")}
+        else{path.to_string_lossy().into_owned()}
+    }
+
     struct MapFiles {
         dirs: HashMap<String, bool>,
         files: HashMap<String, String>,
@@ -211,18 +220,18 @@ mod tests {
 
     impl NamedFolderFiles for MapFiles {
         fn exists(&self, path: &Path) -> bool {
-            let key = path.to_string_lossy().into_owned();
+            let key = fixture_key(path);
             self.dirs.contains_key(&key) || self.files.contains_key(&key)
         }
         fn is_directory(&self, path: &Path) -> bool {
             self.dirs
-                .get(&path.to_string_lossy().into_owned())
+                .get(&fixture_key(path))
                 .copied()
                 .unwrap_or(false)
         }
         fn read(&self, path: &Path) -> Result<String, String> {
             self.files
-                .get(&path.to_string_lossy().into_owned())
+                .get(&fixture_key(path))
                 .cloned()
                 .ok_or_else(|| "missing".into())
         }
@@ -231,21 +240,10 @@ mod tests {
     fn map_files() -> MapFiles {
         let mut dirs = HashMap::new();
         let mut files = HashMap::new();
-        for p in [
-            "/Users/colin/work/app",
-            "/Users/colin/work/app/src",
-            "/Users/colin/work/other",
-            "/Users/colin",
-            "/tmp",
-        ] {
-            dirs.insert(p.into(), true);
+        for suffix in ["/work/app","/work/app/src","/work/other","","/scratch","/work/app/.git","/work/other/.git"] {
+            dirs.insert(fixture_path(suffix), true);
         }
-        dirs.insert("/Users/colin/work/app/.git".into(), true);
-        dirs.insert("/Users/colin/work/other/.git".into(), true);
-        files.insert(
-            "/Users/colin/work/app/src/main.rs".into(),
-            "fn main() {}".into(),
-        );
+        files.insert(fixture_path("/work/app/src/main.rs"),"fn main() {}".into());
         MapFiles { dirs, files }
     }
 
@@ -270,45 +268,47 @@ mod tests {
     #[test]
     fn checkout_and_project_from_no_project_window() {
         let files = map_files();
-        assert_eq!(
-            checkout_of(Path::new("/Users/colin/work/app/src/main.rs"), &files),
-            Some(PathBuf::from("/Users/colin/work/app"))
-        );
-        let is_no = |p: &Path| p == Path::new("/Users/colin") || p == Path::new("/tmp");
+        let source=fixture_path("/work/app/src/main.rs");
+        let checkout=fixture_path("/work/app");
+        let home=fixture_path("");
+        assert_eq!(checkout_of(Path::new(&source), &files),Some(PathBuf::from(&checkout)));
+        let scratch=fixture_path("/scratch");
+        let is_no = |p: &Path| p == Path::new(&home) || p == Path::new(&scratch);
         let same = |a: &Path, b: &Path| a == b;
         let ctx = NamedFolderContext {
-            current: Path::new("/Users/colin"),
-            is_no_project: &is_no,
-            same: &same,
-            windows: false,
-            files: &files,
+            current: Path::new(&home), is_no_project: &is_no, same: &same,
+            windows: cfg!(windows), files: &files,
         };
         assert_eq!(
-            project_named_in(
-                "please open `/Users/colin/work/app/src/main.rs`",
-                &ctx
-            ),
-            Some(PathBuf::from("/Users/colin/work/app"))
+            project_named_in(&format!("please open `{source}`"),&ctx),
+            Some(PathBuf::from(&checkout))
         );
         let ctx_in_project = NamedFolderContext {
-            current: Path::new("/Users/colin/work/app"),
-            is_no_project: &is_no,
-            same: &same,
-            windows: false,
-            files: &files,
+            current: Path::new(&checkout), is_no_project: &is_no, same: &same,
+            windows: cfg!(windows), files: &files,
         };
-        assert!(
-            project_named_in(
-                "see `/Users/colin/work/other/README.md`",
-                &ctx_in_project
-            )
-            .is_none()
-        );
+        let other=fixture_path("/work/other/README.md");
+        assert!(project_named_in(&format!("see `{other}`"),&ctx_in_project).is_none());
     }
 
     // case: finds the checkout a path is in, and the repository a worktree shares
     #[test]
     fn worktree_repository_resolves_shared_git() {
+        let mut files = map_files();
+        let checkout=fixture_path("/work/app-wt");
+        let git=fixture_path("/work/app/.git");
+        let private=fixture_path("/work/app/.git/worktrees/app-wt");
+        files.dirs.insert(checkout.clone(), true);
+        files.files.insert(format!("{checkout}/.git"),format!("gitdir: {private}\n"));
+        files.dirs.insert(private,true);
+        assert_eq!(repository_of(Path::new(&checkout),&files),Some(PathBuf::from(git)));
+        let source=files.files.keys().find(|path|path.ends_with("/src/main.rs")).unwrap();
+        let source=Path::new(source);
+        assert_eq!(checkout_of(source, &files),source.parent().and_then(Path::parent).map(Path::to_owned));
+        assert!(checkout_of(&source.with_file_name("missing.md"),&files).is_none());
+        let _ = RealFiles;
+
+        // Also exercise the actual path reader on this host.
         // The .git file written by Git names a real absolute path;
         // a leading slash alone is drive-relative on Windows.
         let root = std::env::temp_dir().join(format!("named-worktree-{}", crate::invariants::unique_nanos()));

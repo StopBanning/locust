@@ -34,7 +34,12 @@ fn offers_the_agent_nothing_starts_in_the_folder_it_names_and_records_the_turn()
     assert_eq!(init["params"], json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}));
     // The process is started IN the folder as well as told it: the command acp.rs builds for an added agent.
     let saved = &agent.dir;
-    std::fs::write(saved.join("acp-agents.json"), r#"{"agents":[{"id":"acp_case","name":"Case","commandLine":"/usr/bin/true acp"}]}"#).unwrap();
+    #[cfg(unix)]
+    let program=std::path::PathBuf::from("/usr/bin/true");
+    #[cfg(windows)]
+    let program=crate::child_paths::ordinary(&std::env::current_exe().unwrap()).unwrap();
+    let line=format!("\"{}\" acp",program.display());
+    std::fs::write(saved.join("acp-agents.json"),json!({"agents":[{"id":"acp_case","name":"Case","commandLine":line}]}).to_string()).unwrap();
     let built = super::command(saved, saved, Some("acp_case")).unwrap();
     assert_eq!(built.get_current_dir(), Some(saved.as_path()));
     let new = sent.iter().find(|m| m["method"] == "session/new").unwrap();
