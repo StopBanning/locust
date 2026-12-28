@@ -59,7 +59,7 @@ const ENDS = [
   { names: ['safari'], what: 'Safari', harm: 'windows', browser: true },
   { names: ['node'], what: 'Node', harm: 'work' },
   { names: ['electron'], what: 'Electron', harm: 'work' },
-  { names: ['locust'], what: 'Locust', harm: 'work' },
+  { names: ['locust', 'locust native', 'locust-native'], what: 'Locust', harm: 'work' },
   { names: ['explorer'], what: 'File Explorer', harm: 'desktop' },
   { names: ['code'], what: 'VS Code', harm: 'windows' },
   { names: ['cursor-agent', 'cursor'], what: 'Cursor', harm: 'work', agent: true },
@@ -343,7 +343,7 @@ export function stoppedBecause(command, look = lookAtProcesses, folders = []) {
     if (one === undefined) continue
     // The agent this run is, or Locust above it: never a teammate's to end.
     const agent = seen.agent ?? seen.root
-    if (pid === agent || (seen.above.includes(pid) && /^(?:locust|electron)$/.test(normalName(one.name)))) {
+    if (pid === agent || (seen.above.includes(pid) && /^(?:locust|locust native|locust-native|electron)$/.test(normalName(one.name)))) {
       return `Locust stopped this command before it ran: process ${String(pid)} is ${pid === agent ? 'the agent this run is' : 'Locust itself'}, so it is not this run's to end. Leave it running.`
     }
     const entry = protectedAs(one)
