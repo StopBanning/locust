@@ -4,6 +4,8 @@ pub mod answer;
 pub mod ascii;
 pub mod board;
 pub mod claude_events;
+pub mod desk;
+pub mod desk_art;
 pub mod hook_setup;
 pub mod listener;
 pub mod moves;

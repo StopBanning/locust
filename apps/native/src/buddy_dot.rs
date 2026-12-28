@@ -5,7 +5,7 @@
 use crate::buddy::{PetChoice, State};
 use locust_core::buddy::hook_setup::Status;
 use locust_core::buddy::settings::{self, Corner, Look, Volume, QUIET_DEFAULT};
-use locust_core::buddy::{folder_name, name_of, row_state, Board, BuddySettings, BuddyState, Session};
+use locust_core::buddy::{folder_name, name_of, row_state, Board, BuddySettings, BuddyState, Key, Session};
 use std::collections::HashMap;
 use locust_core::store::Store;
 
@@ -15,7 +15,7 @@ pub trait DotHost {
     fn set_menu(&mut self, items: &[DotItem]);
 }
 
-/// One line of the dot's menu. `id` is what a pick sends back: `row:<index>` for a session, else a switch's name. The
+/// One line of the dot's menu. `id` is what a pick sends back: `row:<session id>` for a session, else a switch's name. The
 /// `avatar:` lines sit in a menu of their own, under the `avatar` line before them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DotItem {
@@ -61,6 +61,16 @@ fn item(id: &str, label: &str, checked: bool) -> DotItem {
     DotItem { id: id.to_owned(), label: label.to_owned(), checked }
 }
 
+/// How a session's row is named in the menu, before the session's own id: the board can change while the menu is open,
+/// so a row's place in it says nothing by the time it is picked.
+pub(crate) const ROW: &str = "row:";
+
+/// The session a picked row is for, if it is still on the board.
+pub(crate) fn session_of(s: &State, picked: &str) -> Option<Key> {
+    let id = picked.strip_prefix(ROW)?;
+    s.board.rows().iter().find(|session| session.key.id == id).map(|session| session.key.clone())
+}
+
 /// The menu: each session, then the switches. `login` is whether the helper starts at login, or `None` when it cannot
 /// (not run from its app), and the item is left out. Sessions go by folder name; the app passes chat titles in.
 #[cfg(test)]
@@ -73,7 +83,7 @@ pub fn dot_menu(board: &Board, settings: &BuddySettings, login: Option<bool>, ho
 pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<bool>, hooks: &Status, titles: &HashMap<String, String>, pets: &[PetChoice]) -> Vec<DotItem> {
     let name = |session: &Session| titles.get(&session.key.id).cloned().unwrap_or_else(|| folder_name(session));
     let mut menu: Vec<DotItem> =
-        board.rows().into_iter().enumerate().map(|(i, session)| DotItem { id: format!("row:{i}"), label: format!("{} · {}", name(session), row_state(session)), checked: false }).collect();
+        board.rows().into_iter().map(|session| DotItem { id: format!("{ROW}{}", session.key.id), label: format!("{} · {}", name(session), row_state(session)), checked: false }).collect();
     let setup = match hooks {
         Status::Present { .. } => "Remove from Claude Code…",
         Status::Outdated { .. } => "Update Claude Code…",
@@ -86,6 +96,7 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
         menu.push(item("ascii", "ASCII style", settings.ascii));
     }
     menu.extend([
+        item("desk", "Computer and helpers", settings.desk),
         item("corner", "Move to the next corner", false),
         item("speak", "Speak alerts", settings.speak),
         item("volume", &format!("Voice volume: {}", volume_label(settings.volume)), false),
@@ -149,6 +160,7 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
             s.settings.look = Look::Pet;
             crate::buddy::pet_changed(s, store.map(crate::pet_picks::library_for));
         }
+        "desk" => s.settings.desk = !s.settings.desk,
         "volume" => s.settings.volume = s.settings.volume.next(),
         _ if id.starts_with("avatar:") => {
             let pick = if id == FURRY_ID { None } else { s.pets.iter().find(|pet| avatar_id(&pet.source, &pet.id) == id).map(|pet| (pet.source.clone(), pet.id.clone())) };
@@ -186,9 +198,7 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
             return DotEffect::Nothing;
         }
         row => {
-            if let Some(i) = row.strip_prefix("row:").and_then(|i| i.parse::<usize>().ok())
-                && let Some(key) = s.board.rows().get(i).map(|session| session.key.clone())
-            {
+            if let Some(key) = session_of(s, row) {
                 crate::buddy::open_pressed(s, &key);
             }
             return DotEffect::Nothing;
@@ -215,7 +225,7 @@ pub fn mac_dot(_on_pick: impl Fn(&str) + Send + Sync + 'static) -> Result<Box<dy
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{DotHost, DotItem};
+    use super::{DotHost, DotItem, ROW};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
@@ -343,7 +353,7 @@ mod mac {
                     let into = under.as_ref().filter(|_| item.id.starts_with("avatar:")).unwrap_or(&menu);
                     let _: () = msg_send![&**into, addItem: &*entry];
                     // Rows and switches are told apart by a rule above the first switch.
-                    if item.id.starts_with("row:") && items.get(at + 1).is_some_and(|next| !next.id.starts_with("row:")) {
+                    if item.id.starts_with(ROW) && items.get(at + 1).is_some_and(|next| !next.id.starts_with(ROW)) {
                         let rule: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
                         let _: () = msg_send![&*menu, addItem: &*rule];
                     }

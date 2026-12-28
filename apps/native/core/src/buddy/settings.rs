@@ -82,6 +82,8 @@ pub struct BuddySettings {
     pub pet: Option<(String, String)>,
     /// The buddy drawn in characters, whichever it is. An installed pet has no such drawing and stays a picture.
     pub ascii: bool,
+    /// The computer and the helpers beside the buddy while Claude works.
+    pub desk: bool,
     pub speak: bool,
     /// How loud recorded lines play (Colin, 1 Dec: "a volume slider ... It's a little low").
     pub volume: Volume,
@@ -91,7 +93,7 @@ pub struct BuddySettings {
 
 impl Default for BuddySettings {
     fn default() -> Self {
-        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, spot: None, pet: None, ascii: false, speak: false, volume: Volume::Full, quiet: None, port: DEFAULT_PORT }
+        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, spot: None, pet: None, ascii: false, desk: true, speak: false, volume: Volume::Full, quiet: None, port: DEFAULT_PORT }
     }
 }
 
@@ -161,6 +163,7 @@ fn from_json(value: &Value) -> BuddySettings {
         spot: field("spot").and_then(spot_from_json),
         pet: field("pet").and_then(pet_from_json),
         ascii: field("ascii").and_then(Value::as_bool).unwrap_or(default.ascii),
+        desk: field("desk").and_then(Value::as_bool).unwrap_or(default.desk),
         speak: field("speak").and_then(Value::as_bool).unwrap_or(default.speak),
         volume: field("volume").and_then(Value::as_str).and_then(Volume::from_name).unwrap_or(default.volume),
         quiet: field("quiet").and_then(quiet_from_json),
@@ -191,6 +194,7 @@ pub fn save(store: &Store, settings: &BuddySettings) -> Result<(), String> {
     object.insert("spot".into(), settings.spot.map_or(Value::Null, |spot| json!({ "x": spot.x, "y": spot.y })));
     object.insert("pet".into(), settings.pet.as_ref().map_or(Value::Null, |(source, id)| json!({ "source": source, "id": id })));
     object.insert("ascii".into(), json!(settings.ascii));
+    object.insert("desk".into(), json!(settings.desk));
     object.insert("speak".into(), json!(settings.speak));
     object.insert("volume".into(), json!(settings.volume.name()));
     object.insert("quiet".into(), settings.quiet.map_or(Value::Null, |q| json!({ "from": q.from_min, "to": q.to_min })));

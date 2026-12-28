@@ -36,7 +36,13 @@ pub fn row_state(session: &Session) -> String {
         BuddyState::Working => "working".to_owned(),
         BuddyState::Idle => "idle".to_owned(),
     };
-    cut(&words, NEEDS_YOU_TEXT).0
+    let helpers = match session.desk.helpers.iter().filter(|helper| helper.done_ms.is_none()).count() {
+        _ if session.state == BuddyState::NeedsYou => String::new(),
+        0 => String::new(),
+        1 => " · 1 helper at work".to_owned(),
+        n => format!(" · {n} helpers at work"),
+    };
+    cut(&(words + &helpers), NEEDS_YOU_TEXT).0
 }
 
 /// Text of at most `limit` characters, ending in "…" when it was cut; and whether it was cut. Counts characters, so a

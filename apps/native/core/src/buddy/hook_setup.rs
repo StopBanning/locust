@@ -18,7 +18,7 @@ pub const HOLD_MARK: &str = "X-Locust-Buddy-Hold: 1";
 pub const HOLD_CURL_S: u64 = 600;
 
 /// The Claude Code events the buddy listens to.
-pub const EVENTS: [&str; 11] = [
+pub const EVENTS: [&str; 16] = [
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -30,7 +30,14 @@ pub const EVENTS: [&str; 11] = [
     "Notification",
     "Stop",
     "StopFailure",
+    "Interrupt",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+    "PostCompact",
 ];
+/// The first this many of [`EVENTS`] are what every buddy has added; an install with only those is an older one.
+const FIRST_EVENTS: usize = 11;
 
 const NOT_JSON: &str = "Claude Code's settings file is not valid JSON. Nothing was changed.";
 const ODD_SHAPE: &str = "Claude Code's settings file keeps its hooks in a form the buddy does not know. Nothing was changed.";
@@ -177,7 +184,7 @@ pub enum Status {
     Absent,
     /// Every event has exactly one of our handlers, all pointing at this port.
     Present { port: u16 },
-    /// Ours on every event at one port, but not the lines this buddy adds now (an older buddy's): adding again updates
+    /// Ours on every event an older buddy added, at one port, but not the lines this buddy adds now (an older buddy's): adding again updates
     /// them.
     Outdated { port: u16 },
     /// Some of ours, but not on every event (or different ports).
@@ -193,9 +200,9 @@ fn port_of(handler: &Value) -> Option<u16> {
 
 pub fn status(settings: &Value) -> Status {
     let mut total = 0;
-    let mut every_event_has_ours = true;
+    let (mut every_event_has_ours, mut every_first_one) = (true, true);
     let mut ports = Vec::new();
-    for event in EVENTS {
+    for (at, event) in EVENTS.into_iter().enumerate() {
         let mut here = 0;
         for group in settings["hooks"][event].as_array().into_iter().flatten() {
             for h in group["hooks"].as_array().into_iter().flatten().filter(|h| is_ours(h)) {
@@ -205,6 +212,7 @@ pub fn status(settings: &Value) -> Status {
         }
         total += here;
         every_event_has_ours &= here > 0;
+        every_first_one &= here > 0 || at >= FIRST_EVENTS;
     }
     // Ours on a hooks key that is not one of EVENTS would still be ours.
     let elsewhere = settings["hooks"].as_object().is_some_and(|hooks| {
@@ -217,14 +225,14 @@ pub fn status(settings: &Value) -> Status {
         Some(port) if ports.iter().all(|p| *p == Some(port)) => Some(port),
         _ => None,
     };
-    match (one_port, every_event_has_ours && !elsewhere) {
+    match (one_port, every_first_one && !elsewhere) {
         (Some(port), true) => {
             // Exactly the groups this buddy adds, at that port: anything else of ours is an older install.
             let ours_now = |event: &str| -> Vec<Value> {
                 settings["hooks"][event].as_array().into_iter().flatten().filter(|g| ours_in(g) > 0).cloned().collect()
             };
             let header = header_of(settings).unwrap_or_default();
-            if EVENTS.iter().all(|event| ours_now(event) == groups_for(event, port, Path::new(&header))) {
+            if every_event_has_ours && EVENTS.iter().all(|event| ours_now(event) == groups_for(event, port, Path::new(&header))) {
                 Status::Present { port }
             } else {
                 Status::Outdated { port }

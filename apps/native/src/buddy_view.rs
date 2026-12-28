@@ -60,11 +60,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(held) => ask_card(shown, held, &p, cx.system_dark()),
         None => bubble(shown, &p, cx.system_dark()),
     });
-    // The pet's slot has room above it for a hop (`PET_HEADROOM`); the same room above the bubble keeps it level.
-    let bubble = bubble.map(|b| if pet.is_some() { col().pt(PET_HEADROOM).child(b) } else { b });
+    let desk = s.desk_now().map(|desk| crate::buddy_desk::draw(s, &desk, right, !cx.system_dark()));
     let mut line = row().key("buddy-line").gap(GAP);
-    // The glass line sits level with the ghost's middle, as a word said beside it.
-    line = line.center_y();
+    let bubble = match (desk, bubble) {
+        // Over the desk; at a top corner under it. Either way the pet and the desk stand on one ground.
+        (Some(desk), Some(bubble)) => {
+            line = if bottom { line.items_end() } else { line.items_start() };
+            let both = col().gap(GAP);
+            let both = if right { both.items_end() } else { both.items_start() };
+            Some(if bottom { both.child(bubble).child(desk) } else { both.child(crate::buddy_desk::on_the_ground(desk)).child(bubble) })
+        }
+        (Some(desk), None) => {
+            line = line.items_end();
+            Some(desk)
+        }
+        // The pet's slot has room above it for a hop (`PET_HEADROOM`); the same room above the bubble keeps it level
+        // with the ghost's middle, as a word said beside it.
+        (None, bubble) => {
+            line = line.center_y();
+            bubble.map(|b| if pet.is_some() { col().pt(PET_HEADROOM).child(b) } else { b })
+        }
+    };
     let parts = if right { [bubble, pet] } else { [pet, bubble] };
     let mut has_line = false;
     for part in parts.into_iter().flatten() {
