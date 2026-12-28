@@ -306,6 +306,8 @@ pub use runtime::TouchPhase;
 pub use runtime::Waker;
 pub use runtime::{commit_generation, non_text_edit_generation};
 #[doc(hidden)]
+pub use runtime::set_unseen_road;
+#[doc(hidden)]
 pub use runtime::scroll_watch_state;
 pub use shape::LineCap;
 pub use shape::Path;

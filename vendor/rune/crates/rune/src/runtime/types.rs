@@ -252,7 +252,7 @@ impl AnimSource {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Inh {
     pub(super) opacity: f32,
     pub(super) paint_opacity: f32,
@@ -307,7 +307,7 @@ pub(super) struct Inh {
 /// How a subtree's scale is changing. Text under a still scale rasterizes at its scaled size.
 /// Under a live zoom gesture it steps through logarithmic $2^{1/4}$ buckets and lands on the
 /// exact resting scale once still; under a short spring it samples its rest-size glyphs.
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ScaleMotion {
     #[default]
     Still,

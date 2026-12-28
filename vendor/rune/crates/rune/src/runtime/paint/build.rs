@@ -7,6 +7,7 @@ impl<S: 'static> Runtime<S> {
         let s = self.env.scale;
         let snap_px = |v: f32| grid(v, s) * s;
         self.instances.clear();
+        self.unseen_rows = 0;
         let mut pinned_pages = 0u32;
         for f in &self.flights {
             for q in &f.glyphs {
@@ -111,11 +112,21 @@ impl<S: 'static> Runtime<S> {
         let default_ring = self.default_ring_owner();
         let mut active_cache: Option<ActiveCache> = None;
         self.pixel_snap.begin_frame(self.t, [vp[2], vp[3]]);
+        // Plain elements out of sight take a short road to the same answers (`unseen`).
+        let road = if self.all_on_the_long_road() { unseen::UNSEEN_OFF } else { unseen::road() };
+        if road != unseen::UNSEEN_OFF { self.mark_plain(); }
+        let mut under = None;
         for paint_index in 0..n_nodes {
             let i = if tree_order { self.layer_paint_order[paint_index] } else { paint_index };
             if let Some(rank) = self.paint_rank.as_mut() {
                 rank.resize(n_nodes, 0);
                 rank[i] = paint_index as u32;
+            }
+            let short = if road == unseen::UNSEEN_OFF { None } else { self.unseen(i, vp, &mut under) };
+            if road == unseen::UNSEEN_ON && let Some(short) = &short {
+                (self.drawn[i], self.drawn_scale[i], self.inh_scratch[i]) = (short.drawn, short.scale, short.inh);
+                self.unseen_rows += 1;
+                continue;
             }
             let node_id = self.nodes[i].id;
             let node_parent = self.nodes[i].parent;
@@ -144,6 +155,7 @@ impl<S: 'static> Runtime<S> {
                 }
                 layers.pop();
             }
+            let before = (self.hits.len(), self.instances.len(), self.surfaces.len(), layers.len());
             let n = &self.nodes[i];
             let Some(p) = self.scene.presented(n.id) else { continue };
             let mut pinh = n.parent.map_or_else(|| self.root_inh(), |pr| self.inh_scratch[pr]);
@@ -388,25 +400,7 @@ impl<S: 'static> Runtime<S> {
                 };
                 self.sticky_frame[i] = [v[0], v[1], v[2], v[3], x[0], x[1], x[2], x[3]];
             }
-            // A product of 1 (0.5 inside 2.0) can still move the box.
-            let mut rect_pt = if (sc - 1.0).abs() > 1e-5 || anchor != anchor_to {
-                [
-                    anchor_to[0] + (raw_edges[0] - anchor[0]) * sc,
-                    anchor_to[1] + (raw_edges[1] - anchor[1]) * sc,
-                    anchor_to[0] + (raw_edges[2] - anchor[0]) * sc,
-                    anchor_to[1] + (raw_edges[3] - anchor[1]) * sc,
-                ]
-            } else {
-                raw_edges
-            };
-            // Land a sub-quantum size residual before snapping both edges. Otherwise a
-            // translating/scaling box can alternate between neighbouring widths at rest.
-            for (axis, target) in [n.local.w, n.local.h].into_iter().enumerate() {
-                let target = grid(target, s);
-                if ((rect_pt[axis + 2] - rect_pt[axis]) - target).abs() * s < 1.0 / 32.0 {
-                    rect_pt[axis + 2] = rect_pt[axis] + target;
-                }
-            }
+            let rect_pt = unseen::edges_under(raw_edges, (sc, anchor, anchor_to), [n.local.w, n.local.h], s);
             // A matched flight scales its laid-out content uniformly to cover the moving rect,
             // centred: `k` and the centring offset in points. A launch flies at its own size.
             let cover = if lift && n.local.w > 0.0 && n.local.h > 0.0 && !self.launches.launched(node_id) {
@@ -424,11 +418,7 @@ impl<S: 'static> Runtime<S> {
             // off screen too, so it keeps its exact edges.
             let rigid = pinh.snap.rigid.map(|v| v * s);
             let can_snap = !pinh.snap.off && !n.vis.no_pixel_snap && p.transform.rotate == 0.0;
-            let snaps = can_snap && (pinh.in_cache || {
-                let m = filter_margin + 2.0;
-                r_exact[2].max(r_exact[0]) >= clip[0].max(vp[0]) - m && r_exact[0] <= clip[2].min(vp[2]) + m
-                    && r_exact[3].max(r_exact[1]) >= clip[1].max(vp[1]) - m && r_exact[1] <= clip[3].min(vp[3]) + m
-            });
+            let snaps = can_snap && (pinh.in_cache || unseen::near(r_exact, clip, vp, filter_margin + 2.0));
             let unscaled = (sc - 1.0).abs() <= 1e-5 && anchor == anchor_to;
             let animating = p.flags & (rune_motion::flags::ANIMATED | rune_motion::flags::ANCESTOR_ANIMATED) != 0;
             // A node with its own scale, or an anchored overlay inheriting its anchor's zoom after
@@ -1304,6 +1294,11 @@ impl<S: 'static> Runtime<S> {
             self.register_node_hits(i, pinh.clip, (hit_opacity, visible), hit_rect, (press_k, press_anchor));
             if self.has_sticky {
                 self.fade_below_header(i, s);
+            }
+            if let Some(short) = &short {
+                self.check_unseen(i, short);
+                assert_eq!((self.hits.len(), self.instances.len(), self.surfaces.len(), layers.len()), before, "a row out of sight draws nothing and takes no press");
+                self.unseen_rows += 1;
             }
         }
         while let Some((_, start, surface_start)) = layers.pop() {

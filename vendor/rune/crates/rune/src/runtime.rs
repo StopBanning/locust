@@ -349,6 +349,10 @@ mod paint_content;
 mod hit;
 #[path = "runtime/paint/build.rs"]
 mod build;
+#[path = "runtime/paint/unseen.rs"]
+mod unseen;
+#[doc(hidden)]
+pub use unseen::set_unseen_road;
 #[path = "runtime/input/keys.rs"]
 mod keys;
 #[path = "runtime/input/pointer.rs"]
@@ -504,6 +508,12 @@ pub struct Runtime<S: 'static> {
     #[cfg(debug_assertions)]
     matched_warned: HashSet<Rc<str>>,
     layer_scratch: Vec<(usize, usize, usize)>,
+    /// The elements `unseen::plain` holds for, and the commit they were asked at.
+    plain: Vec<bool>,
+    plain_at: Option<u64>,
+    /// How many elements the last picture's short road took (`unseen`). For tests.
+    #[doc(hidden)]
+    pub unseen_rows: usize,
     /// Sideways scroll of focused single-line fields, in points, keyed by node path.
     input_scroll: HashMap<String, f32>,
     dissolve_scratch: Vec<bool>,
@@ -944,6 +954,9 @@ impl<S: 'static> Runtime<S> {
             node_caches: HashMap::default(),
             has_cache: false,
             commit_gen: 0,
+            plain: Vec::new(),
+            plain_at: None,
+            unseen_rows: 0,
             last_dt: 0.0,
             has_pixel_aspect: false,
             has_drawn_layout: false,

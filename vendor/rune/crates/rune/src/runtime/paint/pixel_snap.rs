@@ -105,7 +105,7 @@ impl Glide {
 }
 
 /// What a node hands its subtree for snapping.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Inherit {
     /// `El::pixel_snap(false)` above, or a turn: this subtree draws at its exact edges.
     pub off: bool,
