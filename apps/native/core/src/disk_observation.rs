@@ -363,18 +363,38 @@ fn carry_untracked(
     }
 }
 
+/// Where a folder inside a repository sits in it (`apps/web/`), empty for the repository's own top. Looked up on the
+/// drive, not asked of git: it is needed at both ends of every turn.
+fn place_in_repository(folder: &Path) -> String {
+    let is_top = |dir: &Path| dir.join(".git").is_file() || dir.join(".git").join("HEAD").exists();
+    let Ok(folder) = folder.canonicalize() else { return String::new() };
+    let Some(inside) = folder.ancestors().find(|dir| is_top(dir)).and_then(|top| folder.strip_prefix(top).ok()) else {
+        return String::new();
+    };
+    inside.components().map(|part| format!("{}/", part.as_os_str().to_string_lossy())).collect()
+}
+
 pub fn snapshot_workspace(
     workspace_path: &Path,
     host: &dyn DiskObservationHost,
 ) -> Option<WorkspaceSnapshot> {
-    let output = match host.run_git(
-        &["status", "--porcelain", "-z", "--untracked-files=all"],
-        workspace_path,
-    ) {
+    // git names files from the top of the repository and lists all of it: a project that is a folder inside one keeps
+    // to its own files, named from itself.
+    let place = place_in_repository(workspace_path);
+    let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all"];
+    if !place.is_empty() {
+        args.extend(["--", "."]);
+    }
+    let output = match host.run_git(&args, workspace_path) {
         Ok(out) => out,
         Err(_) => return snapshot_folder(workspace_path, host),
     };
-    let (mut snapshot, order) = parse_porcelain_ordered(&output);
+    let (mut snapshot, mut order) = parse_porcelain_ordered(&output);
+    if !place.is_empty() {
+        let own = |path: &String| path.strip_prefix(&place).map(str::to_owned);
+        snapshot.entries = snapshot.entries.iter().filter_map(|(path, status)| Some((own(path)?, status.clone()))).collect();
+        order = order.iter().filter_map(own).collect();
+    }
     carry_untracked(&mut snapshot.entries, &order, workspace_path, host, None);
     let keys: Vec<(String, String)> = snapshot
         .entries
@@ -496,6 +516,26 @@ pub fn changed_paths(before: &WorkspaceSnapshot, after: &WorkspaceSnapshot) -> V
         }
     }
     paths.into_iter().collect()
+}
+
+/// What changed between the two that is a change of a file: one that is, byte for byte or by its size and time, the file
+/// that was there before was only committed, staged, or taken into a new repository.
+pub fn changed_files(before: &WorkspaceSnapshot, after: &WorkspaceSnapshot, folder: &Path, host: &dyn DiskObservationHost) -> Vec<String> {
+    let same_file = |path: &String| {
+        let Some(was) = before.entries.get(path) else { return false };
+        let regarded = after.entries.get(path).map(String::as_str);
+        if status_of(regarded) == status_of(Some(was)) {
+            return false;
+        }
+        let there = folder.join(path);
+        if let Some(text) = text_of(Some(was)) {
+            return host.read_text(&there).is_some_and(|now| now == text);
+        }
+        was.split_once(STAMP_MARK).is_some_and(|(_, stamp)| {
+            host.stat_of(&there).is_some_and(|seen| stamp == format!("{}:{}", seen.size, seen.mtime_ms))
+        })
+    };
+    changed_paths(before, after).into_iter().filter(|path| !same_file(path)).collect()
 }
 
 pub fn unreported_paths(changed: &[String], events: &[Value]) -> Vec<String> {
@@ -725,6 +765,9 @@ fn tracked_diffs(host: &dyn DiskObservationHost, workspace_path: &Path, paths: &
 fn diff_alone(host: &dyn DiskObservationHost, workspace_path: &Path, path: &str) -> Option<String> {
     let run = |cached: bool| {
         let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+        if !place_in_repository(workspace_path).is_empty() {
+            args.push("--relative");
+        }
         if cached {
             args.push("--cached");
         }
@@ -744,6 +787,9 @@ fn diffs_by_file(
     cached: bool,
 ) -> Option<(BTreeMap<String, String>, bool)> {
     let mut args = DIFF.to_vec();
+    if !place_in_repository(workspace_path).is_empty() {
+        args.push("--relative");
+    }
     if cached {
         args.push("--cached");
     }

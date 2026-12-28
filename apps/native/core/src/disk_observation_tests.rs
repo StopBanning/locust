@@ -913,3 +913,67 @@ fn list_each_file_once_in_the_turns_files_as_its_net_change() {
         .collect();
     assert_eq!(files, vec!["src/cli.mjs +81/-1"]);
 }
+
+/// A repository with a project folder in it, both committed.
+fn repository_with_a_project(tag: &str) -> (std::path::PathBuf, impl Fn(&[&str]) -> String) {
+    let top = std::env::temp_dir().join(format!("locust-disk-{tag}-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(top.join("apps/web")).unwrap();
+    let top = top.canonicalize().unwrap();
+    let there = top.clone();
+    let git = move |args: &[&str]| {
+        let out = std::process::Command::new("git").args(["-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "core.autocrlf=false"])
+            .args(args).current_dir(crate::child_paths::ordinary(&there).unwrap()).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    (top, git)
+}
+
+#[test]
+fn a_project_inside_a_repository_is_read_as_its_own_files_only() {
+    let (top, git) = repository_with_a_project("inside");
+    let web = top.join("apps/web");
+    std::fs::write(web.join("page.ts"), "one\n").unwrap();
+    std::fs::write(top.join("other.ts"), "one\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let host = crate::disk_observation::DefaultDiskHost::new();
+    // Already changed before the turn: its second change is seen only when the file itself is looked at.
+    std::fs::write(web.join("page.ts"), "two\n").unwrap();
+    let before = crate::disk_observation::snapshot_workspace(&web, &host).unwrap();
+    std::fs::write(web.join("page.ts"), "three, longer\n").unwrap();
+    std::fs::write(web.join("new.ts"), "new\n").unwrap();
+    std::fs::write(top.join("other.ts"), "somebody else's\n").unwrap();
+    let after = crate::disk_observation::snapshot_workspace(&web, &host).unwrap();
+    let changed = crate::disk_observation::changed_files(&before, &after, &web, &host);
+    assert_eq!(changed, vec!["new.ts", "page.ts"]);
+    let patches = crate::disk_observation::observed_patches(&web, &after, &changed, &host, Some(&before));
+    assert!(patches["page.ts"].to_string().contains("three, longer") && patches["new.ts"].to_string().contains("new"), "{patches:?}");
+    std::fs::remove_dir_all(&top).unwrap();
+}
+
+#[test]
+fn a_file_that_was_only_committed_is_not_a_file_that_changed() {
+    let (top, git) = repository_with_a_project("commit");
+    let host = crate::disk_observation::DefaultDiskHost::new();
+    std::fs::write(top.join("a.ts"), "a\n").unwrap();
+    std::fs::write(top.join("b.ts"), "b\n").unwrap();
+    // A plain folder that the turn makes a repository of.
+    let before = crate::disk_observation::snapshot_workspace(&top, &host).unwrap();
+    std::fs::write(top.join("b.ts"), "b, changed\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let after = crate::disk_observation::snapshot_workspace(&top, &host).unwrap();
+    assert_eq!(crate::disk_observation::changed_files(&before, &after, &top, &host), vec!["b.ts"]);
+    // Changed before the turn, and committed by it as they were; one is put back instead.
+    std::fs::write(top.join("a.ts"), "a, mine\n").unwrap();
+    std::fs::write(top.join("b.ts"), "b, mine, and longer\n").unwrap();
+    let before = crate::disk_observation::snapshot_workspace(&top, &host).unwrap();
+    git(&["checkout", "-q", "--", "b.ts"]);
+    git(&["commit", "-qam", "second"]);
+    let after = crate::disk_observation::snapshot_workspace(&top, &host).unwrap();
+    assert_eq!(crate::disk_observation::changed_files(&before, &after, &top, &host), vec!["b.ts"]);
+    std::fs::remove_dir_all(&top).unwrap();
+}
