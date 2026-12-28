@@ -213,8 +213,8 @@ fn wires_per_run_browser_mcp_config_into_claude_opencode_and_copilot_and_skips_c
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            "child status: {}\n{stdout}\n{}",
+            output.status, String::from_utf8_lossy(&output.stderr)
         );
         return;
     }

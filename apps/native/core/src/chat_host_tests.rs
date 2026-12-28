@@ -1484,7 +1484,7 @@ fn job218_alert_owner_receives_semantic_events_over_the_real_engine_wire(){
     let out=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
         .env(OWNER_ROOT,&root).output().unwrap();
     let _=std::fs::remove_dir_all(root);
-    assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(),"child status: {}\n{}\n{}",out.status,String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
 }
 
 // Own process for the process-wide host and native store. The real owner
@@ -1501,7 +1501,7 @@ fn with_job219_phone_owner(test: &str, witness: impl FnOnce(&Store, &FakeSchedul
             .env(OWNER_ROOT, &root)
             .output().unwrap();
         let _ = std::fs::remove_dir_all(parent);
-        assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(child.status.success(), "child status: {}\n{}\n{}", child.status, String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
         return;
     };
     let store = Store::new(root.clone(), root.parent().unwrap().join("electron")).unwrap();
