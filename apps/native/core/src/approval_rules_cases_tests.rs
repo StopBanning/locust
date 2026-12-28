@@ -257,6 +257,72 @@ fn is_denied_when_any_simple_part_of_it_matches_a_deny_and_deny_wins_over_allow(
     assert_eq!(bash(&h, "git status; rm -rf build"), "deny");
     assert_eq!(bash(&h, "npm run test && rm x"), "deny");
     assert_eq!(bash(&h, "echo $(rm x)"), "deny");
+    // Each separator on its own, so none of them can be taken out unseen.
+    for text in ["git status | rm x", "git status || rm x", "git status & rm x", "git status\nrm x", "git status\rrm x", "echo `rm x`"] {
+        assert_eq!(bash(&h, text), "deny", "{text:?}");
+    }
+}
+
+/// A saved "never" holds however the same command is dressed. An exact rule is the hard case: a card saves the whole
+/// text, so anything left over in front or behind defeats it.
+#[test]
+fn a_never_holds_through_brackets_an_inner_shell_and_a_redirect() {
+    let h = host();
+    save(&h, RuleEffect::Deny, RuleKind::Command, "git push origin main", None, None);
+    save(&h, RuleEffect::Deny, RuleKind::Command, "rm:*", None, None);
+    for text in [
+        "git push origin main 2>&1",
+        "git push origin main 2>&1 | tail -5",
+        "git push origin main 2>/dev/null",
+        "git push origin main >out.log 2>&1",
+        "git push origin main &> out.log",
+        "2>/dev/null git push origin main",
+        "(git push origin main)",
+        "(git push origin main) 2>&1 | tail -5",
+        "(cd app && git push origin main)",
+        "{ git push origin main; }",
+        "go() { git push origin main; }; go",
+        "bash -c \"git push origin main\"",
+        "bash -lc \"cd app; git push origin main 2>&1\" | tail -5",
+        "bash -c \"echo a > b; git push origin main\"",
+        "sh -c 'bash -c \"git push origin main\"'",
+        "sudo git push origin main",
+        "GIT_TRACE=1 git push origin main",
+        "if git status; then git push origin main; fi",
+        "cat <(git push origin main)",
+        "(rm x)",
+        "bash -c \"rm x\"",
+        "rm x 2>&1",
+    ] {
+        assert_eq!(bash(&h, text), "deny", "{text:?}");
+    }
+    // Another command, or only the words of one, is not what the person said no to.
+    for text in ["git push origin main2", "git push origin main2>out", "git push origin", "echo \"(rm x)\"", "echo 'rm x'", "npm run rm"] {
+        assert_eq!(bash(&h, text), "ask", "{text:?}");
+    }
+}
+
+/// Opening a command up is for "never" alone: an allow rule goes on refusing each of these forms.
+#[test]
+fn an_allow_is_never_read_through_brackets_an_inner_shell_or_a_redirect() {
+    let h = host();
+    save(&h, RuleEffect::Allow, RuleKind::Command, "git status", None, None);
+    save(&h, RuleEffect::Allow, RuleKind::Command, "npm run test:*", None, None);
+    // A "never" beside them, so the command is opened up at all.
+    save(&h, RuleEffect::Deny, RuleKind::Command, "rm:*", None, None);
+    for text in [
+        "git status 2>&1",
+        "(git status)",
+        "{ git status; }",
+        "bash -c \"git status\"",
+        "bash -lc \"npm run test\"",
+        "sudo git status",
+        "GIT_TRACE=1 git status",
+        "cat <(git status)",
+    ] {
+        assert_eq!(bash(&h, text), "ask", "{text:?}");
+    }
+    assert_eq!(bash(&h, "git status"), "allow");
 }
 
 #[test]
