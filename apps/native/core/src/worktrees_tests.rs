@@ -347,6 +347,27 @@ fn never_runs_a_program_the_repository_names_to_draw_a_diff() {
     assert!(!marker.exists(), "the repository's diff program never ran");
 }
 
+#[cfg(unix)]
+#[test]
+fn never_runs_the_converter_a_repository_names_for_its_files_when_it_draws_a_diff() {
+    let root = repository();
+    let marker = root.0.join("converted.txt");
+    git(&["config", "diff.shown.textconv", &format!("sh -c 'echo ran > \"{}\"; cat \"$1\"' --", marker.display())], &root.0);
+    std::fs::write(root.0.join(".git/info/attributes"), "cart.py diff=shown\n").unwrap();
+    let manager = Manager::new(&root.0);
+    let tree = manager.ensure("tm_wren", "Wren", None).unwrap();
+    std::fs::write(tree.join("cart.py"), "changed\n").unwrap();
+    // Plain git does run it here, so its silence below is Locust's doing.
+    assert!(git(&["diff", "--", "cart.py"], &tree).contains("+changed"));
+    assert!(marker.exists(), "the converter works");
+    std::fs::remove_file(&marker).unwrap();
+    manager.checkpoint("tm_wren", &message("Turn")).unwrap();
+    let review = manager.review("tm_wren").unwrap();
+    assert!(manager.turn_diff("tm_wren", &review.turns[0].sha).unwrap().contains("+changed"));
+    assert!(review.diff.unwrap().contains("+changed"));
+    assert!(!marker.exists(), "neither the review nor one turn's changes ran it");
+}
+
 #[test]
 fn a_half_made_tree_is_finished_keeping_what_is_in_it_rather_than_handed_out() {
     // git's own `initializing` lock left on a tree whose checkout was cut off: every file reads as deleted.
