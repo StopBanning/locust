@@ -302,6 +302,58 @@ fn a_never_holds_through_brackets_an_inner_shell_and_a_redirect() {
     }
 }
 
+/// OpenCode says in the card's summary when a helper asks: a "never" holds for it too, and an allow does not.
+#[test]
+fn a_never_holds_for_a_helpers_command_and_an_allow_does_not_speak_for_it() {
+    let h = host();
+    save(&h, RuleEffect::Deny, RuleKind::Command, "git push", None, None);
+    save(&h, RuleEffect::Allow, RuleKind::Command, "git status", None, None);
+    let helper = |command: &str| {
+        request("mission_wren", "opencode", Kind::Command, "Run a command, asked by a subagent it started", command, Some(FOLDER))
+    };
+    assert_eq!(decided(&h, helper("git push")).0, "deny");
+    assert_eq!(decided(&h, helper("git status")).0, "ask");
+}
+
+/// A diff is cut for the card, and the files are read from it: what stands after the cut is judged by nobody.
+#[test]
+fn an_allow_does_not_answer_a_change_that_is_not_all_there() {
+    let h = host();
+    save(&h, RuleEffect::Allow, RuleKind::Edit, "CHANGELOG.md", None, None);
+    save(&h, RuleEffect::Deny, RuleKind::Edit, "package.json", None, None);
+    let change = |first: &str, lines: usize| {
+        let mut card = request("mission_wren", "opencode", Kind::FileChange, "Change 1 file", first, Some(FOLDER));
+        let body = "+a line of the change\n".repeat(lines);
+        let diff = format!("--- a/{first}\n+++ b/{first}\n@@ -0,0 +1,{lines} @@\n{body}--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-a\n+b\n");
+        card.patch = diff_patch_from(&diff, FOLDER);
+        assert_eq!(card.patch.as_ref().unwrap().truncated, lines > 1_000);
+        card
+    };
+    assert_eq!(decided(&h, change("CHANGELOG.md", 5)).0, "ask", "the second file is seen");
+    let (said, note) = decided(&h, change("CHANGELOG.md", 5_000));
+    assert_eq!((said, note.as_deref()), ("ask", Some("Nothing has happened yet. This is too long to check against your saved rules, so you are asked.")));
+    assert_eq!(decided(&h, change("package.json", 5_000)).0, "deny", "what can be seen is still refused");
+}
+
+/// An agent can name two files and send the change of one. Both are judged, and the card counts both.
+#[test]
+fn a_file_named_without_its_change_is_judged_too() {
+    let h = host();
+    save(&h, RuleEffect::Allow, RuleKind::Edit, "CHANGELOG.md", None, None);
+    let ask = |locations: Value| {
+        let call = json!({"toolCall": {
+            "toolCallId": "t", "title": "Edit", "kind": "edit", "locations": locations,
+            "content": [{"type": "diff", "path": "CHANGELOG.md", "oldText": "a\n", "newText": "b\n"}],
+        }});
+        let (_, params) = acp_permission_request(&call, FOLDER);
+        let mut card = request("mission_wren", "gemini", Kind::FileChange, "Change 1 file", "", Some(FOLDER));
+        card.patch = diff_patch_from(params["unifiedDiff"].as_str().unwrap(), FOLDER);
+        (decided(&h, card).0, params["locustCard"]["summary"].as_str().map(str::to_owned))
+    };
+    assert_eq!(ask(json!([{"path": "CHANGELOG.md"}])), ("allow", None));
+    assert_eq!(ask(json!([{"path": "CHANGELOG.md"}, {"path": "src/auth.ts"}])), ("ask", Some("Change 2 files".to_owned())));
+}
+
 /// Opening a command up is for "never" alone: an allow rule goes on refusing each of these forms.
 #[test]
 fn an_allow_is_never_read_through_brackets_an_inner_shell_or_a_redirect() {
@@ -511,6 +563,17 @@ fn reads_the_command_inside_a_shell_wrapper_only_when_the_whole_text_is_exactly_
     save(&h, RuleEffect::Allow, RuleKind::Command, "git status --short", None, None);
     let card = |detail: &str| request("mission_wren", "codex", Kind::Command, "Run a command", detail, Some(FOLDER));
     assert_eq!(decided(&h, card(wrapped)).0, "allow");
+    // Only the system's own shell is read through: another program of that name is not `git status --short`.
+    for odd in [
+        "/tmp/x/pwsh -Command 'git status --short'",
+        r#""C:\Users\person\project\powershell.exe" -Command 'git status --short'"#,
+        r#""C:\Windows\Temp\pwsh.exe" -Command 'git status --short'"#,
+    ] {
+        assert_eq!(unwrapped_command(odd), odd);
+        assert_eq!(decided(&h, card(odd)).0, "ask", "{odd}");
+    }
+    assert_eq!(unwrapped_command(r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'ls'"#), "ls");
+    assert_eq!(unwrapped_command("/opt/homebrew/bin/pwsh -Command 'ls'"), "ls");
     let sneaky = r#""C:\\x\\powershell.exe" -Command 'git status --short; rm -rf x'"#;
     assert_eq!(decided(&h, card(sneaky)).0, "ask");
 }
@@ -613,6 +676,8 @@ fn is_the_exact_command_the_exact_file_inside_the_folder_or_the_one_connector_to
 fn is_nothing_for_what_a_rule_could_not_hold_exactly() {
     // case: is nothing for what a rule could not hold exactly
     assert_eq!(candidate(&RuledAction::Command { command: "git status && rm x".into() }), None);
+    // `:*` at the end is the rule's own "starts with", so this command cannot be saved as itself.
+    assert_eq!(candidate(&RuledAction::Command { command: "npm-run-all --parallel watch:*".into() }), None);
     assert_eq!(candidate(&RuledAction::Edit { paths: vec!["../other/a.ts".into()] }), None);
     assert_eq!(candidate(&RuledAction::Edit { paths: vec!["a.ts".into(), "b.ts".into()] }), None);
     assert_eq!(candidate(&RuledAction::Edit { paths: vec!["src/*.ts".into()] }), None);

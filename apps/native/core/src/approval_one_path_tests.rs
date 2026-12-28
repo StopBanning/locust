@@ -466,7 +466,7 @@ fn keys_codex_file_changes_by_sorted_paths_names_scope_and_answers_always_once()
         });
         let card = answer_first(&ch, Decision::ApproveAlways);
         assert_eq!(card.always_key.as_deref(), Some(r#"codex:files:["a.ts","z.ts"]"#));
-        assert_eq!(card.always_covers.as_deref(), Some("the same change to these files again"));
+        assert_eq!(card.always_covers.as_deref(), Some("any further change to these files"));
         assert_eq!(waiting.join().unwrap().unwrap(), json!({"decision": "accept"}));
     }
 }
@@ -482,6 +482,45 @@ fn keeps_long_codex_command_keys_exact_instead_of_truncating() {
     assert_eq!(card.always_key.as_deref(), Some(format!("codex:command:{cmd}").as_str()));
     ch.release("m1");
     let _ = waiting.join().unwrap();
+}
+
+/// The other runtimes' keys are held whole too: two scripts that begin alike are two scripts.
+#[test]
+fn an_always_on_a_long_script_does_not_cover_another_that_begins_alike() {
+    let _rules = crate::native::hooks::no_saved_rules();
+    let key_of = |command: &str| {
+        let (method, params) = acp_permission_request(
+            &json!({"toolCall": {"toolCallId": "t", "title": "x", "kind": "execute", "rawInput": {"command": command}}}),
+            FOLDER,
+        );
+        let ch = Channel::new();
+        let worker = ch.clone();
+        let waiting = std::thread::spawn(move || {
+            worker.ask_codex_with_changes("run", "m1", "gemini", &method, &params, json!(0), None, &|| false)
+        });
+        let card = answer_first(&ch, Decision::ApproveAlways);
+        waiting.join().unwrap().unwrap();
+        card.always_key.unwrap()
+    };
+    let start = "x".repeat(2_100);
+    assert_ne!(key_of(&format!("{start} one")), key_of(&format!("{start} two")));
+}
+
+/// Past what a card shows, a command's end was read by nobody, so no Always answers it.
+#[test]
+fn a_command_too_long_to_show_is_asked_about_every_time() {
+    let _rules = crate::native::hooks::no_saved_rules();
+    let ch = Channel::new();
+    let first = ask_claude_bash(&ch, "m1", "git status");
+    answer_first(&ch, Decision::ApproveAlways);
+    first.join().unwrap().unwrap();
+    let long = format!("cat > notes.txt <<'EOF'\n{}\nEOF\ngit push", "x".repeat(20_000));
+    let waiting = ask_claude_bash(&ch, "m1", &long);
+    let card = wait_card(&ch);
+    assert!(asks_every_time(&card));
+    assert_eq!(card_note(&card), "Nothing has happened yet. Part of this command is not shown, so it is asked about every time.");
+    answer_first(&ch, Decision::Deny);
+    waiting.join().unwrap().unwrap();
 }
 
 // case: is kept per run, by the main process, bounded

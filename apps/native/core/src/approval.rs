@@ -363,6 +363,9 @@ pub fn program_as_run(command: &str) -> String {
     format!("\"{}\"{}", path.replace("\\\\", "\\"), &rest[end + 1..])
 }
 
+/// How a text that `whole_detail` cut ends.
+const NOT_ALL_SHOWN: &str = " not shown here. Deny if you cannot see enough to decide.]";
+
 pub(crate) fn whole_detail(value: &str) -> String {
     let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
     let text = normalized.trim();
@@ -387,7 +390,7 @@ pub(crate) fn whole_detail(value: &str) -> String {
         .rev()
         .collect::<String>();
     format!(
-        "{}\n\n[{count} more character{} not shown here. Deny if you cannot see enough to decide.]",
+        "{}\n\n[{count} more character{}{NOT_ALL_SHOWN}",
         utf16_bounded(text, MAX_DETAIL),
         if rest == 1 { "" } else { "s" }
     )
@@ -459,12 +462,10 @@ pub fn describe_claude_tool(
     cwd: &str,
 ) -> (Kind, String, String, Option<String>, Option<String>) {
     // permission-host.ts `text`: every run of whitespace one space (a search typed with two spaces or a line break
-    // reads as its words), trimmed, at most 600.
-    let text = |v: &Value| -> String {
-        v.as_str()
-            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect())
-            .unwrap_or_default()
-    };
+    // reads as its words), trimmed. Electron cuts it at 600 without a word; here it is whole, or says what is not shown,
+    // since the card calls it the whole address.
+    let line = |v: &Value| v.as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let text = |v: &Value| whole_detail(&line(v));
     if tool_name == "WebSearch" {
         return (
             Kind::Connector,
@@ -477,7 +478,7 @@ pub fn describe_claude_tool(
     if tool_name == "WebFetch" {
         let url = text(&input["url"]);
         // `new URL(url).host`, as a browser reads it: never a user name before `@`, port kept when not the default.
-        let host = url::Url::parse(&url).ok().and_then(|parsed| {
+        let host = url::Url::parse(&line(&input["url"])).ok().and_then(|parsed| {
             let name = parsed.host_str()?.to_owned();
             Some(match parsed.port() {
                 Some(port) => format!("{name}:{port}"),
@@ -606,6 +607,9 @@ pub fn command_reach_of(card: &Request) -> Option<crate::command_reach::CommandR
     crate::command_reach::command_reach(Some(&card.detail))
 }
 
+/// What an Always on a file change covers. It is remembered by the files alone, so it says so: whatever the change is.
+const ANY_CHANGE_TO_THESE: &str = "any further change to these files";
+
 /// approval-channel.ts codexAlwaysFor: Codex asks again after an Always, so Locust remembers the exact action, not
 /// the runtime. A command by its whole text; a file change by its paths (moves included), sorted, as JSON so a path
 /// boundary is never ambiguous. Anything else, or a change naming no path, has no key: Always is then not offered a
@@ -642,7 +646,7 @@ pub fn codex_always_for(kind: &Kind, params: &Value, changes: Option<&[crate::ap
         return None;
     }
     paths.sort();
-    Some((format!("codex:files:{}", serde_json::to_string(&paths).unwrap_or_default()), "the same change to these files again".into()))
+    Some((format!("codex:files:{}", serde_json::to_string(&paths).unwrap_or_default()), ANY_CHANGE_TO_THESE.into()))
 }
 
 /// `approval-channel.ts:protocolDecisionFor`: Codex's v2 decision (`CommandExecutionApprovalDecision`,
@@ -870,10 +874,15 @@ pub fn acp_permission_request(params: &Value, cwd: &str) -> (String, Value) {
         .flatten()
         .filter(|d| d["type"] == "diff" && d["path"].is_string() && d["newText"].is_string())
         .collect();
-    let diff: String = diffs
-        .iter()
-        .filter_map(|d| crate::runtime::acp_events::unified_diff_text(d["path"].as_str()?, d["oldText"].as_str(), d["newText"].as_str()?))
-        .collect();
+    let mut shown: Vec<String> = Vec::new();
+    let mut diff = String::new();
+    for d in &diffs {
+        let (Some(path), Some(new)) = (d["path"].as_str(), d["newText"].as_str()) else { continue };
+        if let Some(text) = crate::runtime::acp_events::unified_diff_text(path, d["oldText"].as_str(), new) {
+            shown.push(crate::approval_patch::relative_to_folder(path, Some(cwd)));
+            diff.push_str(&text);
+        }
+    }
     let mut paths: Vec<String> = call["locations"].as_array().into_iter().flatten().filter_map(|l| text(&l["path"])).collect();
     paths.extend(diffs.iter().filter_map(|d| text(&d["path"])));
     paths.extend(["path", "file_path", "filePath"].iter().filter_map(|field| text(&input[*field])));
@@ -888,7 +897,23 @@ pub fn acp_permission_request(params: &Value, cwd: &str) -> (String, Value) {
     if let Some(id) = text(&call["toolCallId"]) {
         base["itemId"] = json!(id);
     }
-    let files = paths.iter().map(|p| crate::approval_patch::relative_to_folder(p, Some(cwd))).collect::<Vec<_>>().join(", ");
+    let mut names: Vec<String> = Vec::new();
+    for path in &paths {
+        let name = crate::approval_patch::relative_to_folder(path, Some(cwd));
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let files = names.join(", ");
+    // A saved rule reads the files from the diff, so one the agent names and sends no diff for is named there too, first,
+    // where a long diff cannot cut it off.
+    if !diff.is_empty() {
+        for name in names.iter().filter(|name| !shown.contains(name)) {
+            let whole = name.starts_with(['/', '\\']) || name.as_bytes().get(1) == Some(&b':');
+            let (old, new) = if whole { ("", "") } else { ("a/", "b/") };
+            diff.insert_str(0, &format!("--- {old}{name}\n+++ {new}{name}\n"));
+        }
+    }
     let (method, mut request) = if shell {
         base["command"] = json!(command.clone().unwrap_or_default());
         ("item/commandExecution/requestApproval", base)
@@ -910,7 +935,10 @@ pub fn acp_permission_request(params: &Value, cwd: &str) -> (String, Value) {
     let target = command.clone().or_else(|| (!shell && !paths.is_empty()).then(|| paths.join("\n")));
     if let Some(target) = target {
         request["locustAlwaysKey"] = json!(format!("acp:{call_kind}:{target}"));
-        request["locustCard"] = json!({"alwaysCovers": if command.is_some() { "this same command again" } else { "the same change to these files again" }});
+        request["locustCard"] = json!({"alwaysCovers": if command.is_some() { "this same command again" } else { ANY_CHANGE_TO_THESE }});
+    }
+    if method == "item/fileChange/requestApproval" && names.len() > 1 {
+        request["locustCard"]["summary"] = json!(format!("Change {} files", names.len()));
     }
     (method.to_owned(), request)
 }
@@ -1200,7 +1228,8 @@ impl Channel {
             params["locustAlwaysKey"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(2_000).collect())
+                // Whole: two long scripts can begin alike, and an Always was given to one of them.
+                .map(str::to_owned)
         };
         let request = Request {
             approval_id: new_id(),
@@ -1831,7 +1860,17 @@ impl Recorded {
 /// Words shared with Electron's ApprovalCard.tsx / approval-data.ts.
 /// A reaching command never gets Always / saved rules (Electron commandReach).
 pub fn asks_every_time(card: &Request) -> bool {
-    card.runtime == "browser" || command_reach_of(card).is_some()
+    card.runtime == "browser" || command_cut(card) || command_reach_of(card).is_some()
+}
+
+/// The end of this command is not on the card (`whole_detail`), so neither the person nor a check has read it.
+fn command_cut(card: &Request) -> bool {
+    card.kind == Kind::Command && card.summary.starts_with("Run a command") && card.detail.ends_with(NOT_ALL_SHOWN)
+}
+
+/// What a saved rule would judge is not the whole of what is asked: a file named after the cut is not in the list.
+fn was_cut(card: &Request) -> bool {
+    command_cut(card) || card.patch.as_ref().is_some_and(|patch| patch.truncated)
 }
 
 /// `approval-channel.ts:diffPatchFrom`
@@ -2095,8 +2134,12 @@ fn decide_by_saved_rules(
     teammate_id: Option<String>,
 ) -> Result<Ruled, String> {
     let store = crate::native::store().ok_or(crate::approval_rule_store::UNREADABLE)?;
-    let rules = crate::approval_rule_store::list(&store)?;
-    let action = crate::approval_rules::ruled_action_of(request_view(request));
+    let mut rules = crate::approval_rule_store::list(&store)?;
+    let mut action = crate::approval_rules::ruled_action_of(request_view(request));
+    if let Some(helpers) = crate::approval_rules::helpers_command_of(request_view(request)) {
+        rules.retain(|rule| rule.effect == crate::approval_rules::RuleEffect::Deny);
+        action = helpers;
+    }
     // The rule names its teammate by name, as the list in Settings does (index.ts answerByDecision `ruleSentence`).
     let sentence_of = |rule: &crate::approval_rules::ApprovalRule| {
         let team = rule.teammate_id.as_ref().and_then(|_| crate::people::team(&store).ok());
@@ -2111,6 +2154,10 @@ fn decide_by_saved_rules(
     };
     Ok(
         match crate::approval_rules::decide_by_rules(&action, &rules, &context) {
+            // A "never" still refuses what can be seen; an allow does not speak for what cannot.
+            crate::approval_rules::RuleVerdict::Allow { .. } if was_cut(request) => {
+                Ruled::Ask(Some("This is too long to check against your saved rules, so you are asked.".into()))
+            }
             crate::approval_rules::RuleVerdict::Allow { rule } => {
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
                 Ruled::Answered(
@@ -2150,7 +2197,7 @@ pub fn rule_title(card: &Request, teammate_id: Option<String>, name: Option<&str
 
 /// Whether “Yes, and don't ask again” may save a rule for this card.
 pub fn can_save_allow_rule(card: &Request) -> bool {
-    if asks_every_time(card) {
+    if asks_every_time(card) || was_cut(card) {
         return false;
     }
     let action = crate::approval_rules::ruled_action_of(request_view(card));
@@ -2220,6 +2267,9 @@ fn save_pending_rule(
 pub fn card_note(card: &Request) -> String {
     if let Some(why) = asked_again_of(&card.approval_id) {
         return format!("Nothing has happened yet. {why}");
+    }
+    if command_cut(card) {
+        return "Nothing has happened yet. Part of this command is not shown, so it is asked about every time.".into();
     }
     if asks_every_time(card) {
         return "Nothing has happened yet. A command that reaches beyond this run is asked about every time.".into();

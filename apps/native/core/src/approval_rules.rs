@@ -501,10 +501,12 @@ pub fn rule_sentence(rule: &ApprovalRule, teammate_name: Option<&str>) -> String
     format!("{who} {verb} {what}{where_}{ask}.")
 }
 
+/// Only the system's own shells are read through, by bare name or from where they are installed: a program of the same
+/// name in another folder is whatever it is, and an allow for the command inside does not speak for it.
 pub fn unwrapped_command(command: &str) -> String {
     let text = command.trim();
     if let Some(caps) = invariants::regex(
-        r#"(?i)^(?:"[^"]*(?:powershell|pwsh)(?:\.exe)?"|\S*(?:powershell|pwsh)(?:\.exe)?)\s+(?:-(?:NoProfile|NoLogo|NonInteractive)\s+)*-Command\s+'((?:[^']|'')*)'$"#,
+        r#"(?i)^(?:"(?:[A-Z]:\\+(?:Windows\\+(?:System32|SysWOW64)\\+WindowsPowerShell\\+v1\.0|Program Files\\+PowerShell\\+\d[^"\\]*|Users\\+[^"\\]+\\+AppData\\+Local\\+Microsoft\\+WindowsApps)\\+)?(?:powershell|pwsh)(?:\.exe)?"|(?:[A-Z]:\\+Windows\\+(?:System32|SysWOW64)\\+WindowsPowerShell\\+v1\.0\\+|/(?:usr/|usr/local/|opt/homebrew/)?bin/)?(?:powershell|pwsh)(?:\.exe)?)\s+(?:-(?:NoProfile|NoLogo|NonInteractive)\s+)*-Command\s+'((?:[^']|'')*)'$"#,
     )
     .captures(text)
     {
@@ -592,6 +594,15 @@ pub fn ruled_action_of(request: RequestView<'_>) -> RuledAction {
     }
 }
 
+/// A command a helper asks for (OpenCode names it in the summary). An allow the person saved for the teammate's own
+/// commands does not speak for a helper's, but a "never" does.
+pub fn helpers_command_of(request: RequestView<'_>) -> Option<RuledAction> {
+    let asked = request.kind == "command"
+        && request.summary == "Run a command, asked by a subagent it started"
+        && !request.detail.trim().is_empty();
+    asked.then(|| RuledAction::Command { command: unwrapped_command(request.detail) })
+}
+
 pub fn rule_candidate_of(action: &RuledAction, context: &RuleContext) -> Option<ApprovalRuleDraft> {
     let teammate_id = context.teammate_id.clone();
     let folder = context.folder.clone();
@@ -601,7 +612,9 @@ pub fn rule_candidate_of(action: &RuledAction, context: &RuleContext) -> Option<
                 return None;
             }
             let pattern = flat(command);
-            if pattern.is_empty() || pattern.encode_utf16().count() > 400 {
+            // A trailing `:*` is a rule's own "starts with": saved from a command that ends in it, the rule would mean
+            // other commands and not this one.
+            if pattern.is_empty() || pattern.ends_with(":*") || pattern.encode_utf16().count() > 400 {
                 return None;
             }
             if secret_in(&pattern).is_some() {
