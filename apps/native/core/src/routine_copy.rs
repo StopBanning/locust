@@ -414,7 +414,7 @@ impl RoutineCopies {
     /// has since changed any of those same files (`bringInCopy`).
     pub fn keep(&self, routine_id: &str) -> Result<BringIn, String> {
         let folder = self.source(routine_id).ok_or("Where this copy came from is not recorded, so it cannot be kept.")?;
-        self.keep_at(routine_id,folder,false)
+        self.keep_at(routine_id,folder,false,true)
     }
 
     pub(crate) fn checked_source(&self,routine_id:&str,expected:&Path)->Result<PathBuf,String>{
@@ -427,10 +427,15 @@ impl RoutineCopies {
     }
 
     pub(crate) fn keep_in(&self,routine_id:&str,expected:&Path)->Result<BringIn,String>{
-        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true)
+        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true,true)
     }
 
-    fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool)->Result<BringIn,String>{
+    /// Everything `keep_in` refuses before it writes, asked without writing anything.
+    pub(crate) fn ready_to_keep(&self,routine_id:&str,expected:&Path)->Result<(),String>{
+        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true,false).map(drop)
+    }
+
+    fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool)->Result<BringIn,String>{
         let before: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(self.manifest(routine_id)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let changes = self.changes(routine_id)?;
@@ -456,8 +461,10 @@ impl RoutineCopies {
         if !yours.is_empty() {
             return Ok(BringIn::YourChanges(yours));
         }
-        let copy = self.path(routine_id)?;
-        put_in(&copy, &changes, &copy.with_extension("before"), &in_folder)?;
+        if write {
+            let copy = self.path(routine_id)?;
+            put_in(&copy, &changes, &copy.with_extension("before"), &in_folder)?;
+        }
         touched.sort();
         Ok(BringIn::Brought(touched))
     }

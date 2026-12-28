@@ -215,6 +215,9 @@ pub trait ScoutDeps: Send + Sync {
     /// Refuse a definitely wrong folder before admitting Apply. The
     /// actual copy writer verifies the same authority again at write time.
     fn fix_check_folder(&self,_fix_id:&str,_folder:&std::path::Path)->Result<(),String>{Ok(())}
+    /// Whether Apply would be refused before it writes anything. It compares the whole copy, so it is
+    /// asked before Scout's file is held.
+    fn fix_ready_to_apply(&self,_fix_id:&str,_folder:&std::path::Path)->Result<(),String>{Ok(())}
     /// Apply only to the folder named by this checked action.
     fn fix_apply_in(&self,_fix_id:&str,_folder:&std::path::Path)->Result<FixApplyResult,String>{
         Err("The fix's folder could not be checked.".into())
@@ -2704,6 +2707,14 @@ impl Scout {
     pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
         self.state_checked()?;
         let _action=self.checked_fix_action()?;
+        // A refusal that comes before any writing must not leave a reservation: the next press would then
+        // say the fix may already have been applied.
+        if let Some(kept)=self.current_for_work()
+            && let Some(ScoutFix::Ready{fix_id,..})=kept.cards.iter().find(|c|c.card_id==card_id).and_then(|c|c.fix.as_ref())
+            && !kept.apply_attempts.contains(fix_id)
+        {
+            self.deps.fix_ready_to_apply(fix_id,folder)?;
+        }
         self.apply_fix_with(card_id,|id|self.deps.fix_check_folder(id,folder),|id|self.deps.fix_apply_in(id,folder))
     }
 

@@ -498,6 +498,7 @@ struct PendingFixOutcome {
     apply_result: Mutex<FixApplyResult>,
     apply_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
     refuse_apply: Mutex<Option<String>>,
+    not_ready: Mutex<Option<String>>,
     outcome: Mutex<Option<ScoutFixOutcome>>,
     cv: Condvar,
 }
@@ -510,6 +511,7 @@ impl PendingFixOutcome {
             discarded: Mutex::new(Vec::new()),
             apply_hook: Mutex::new(None),
             refuse_apply: Mutex::new(None),
+            not_ready: Mutex::new(None),
             apply_result: Mutex::new(FixApplyResult::Brought(vec!["answer.txt".into()])),
             outcome: Mutex::new(None),
             cv: Condvar::new(),
@@ -619,6 +621,9 @@ impl ScoutDeps for CardHarnessDeps {
     }
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         self.fix_ctrl.apply_result.lock().unwrap().clone()
+    }
+    fn fix_ready_to_apply(&self,_id:&str,_folder:&Path)->Result<(),String>{
+        self.fix_ctrl.not_ready.lock().unwrap().clone().map_or(Ok(()),Err)
     }
     fn fix_apply_in(&self,id:&str,_folder:&Path)->Result<FixApplyResult,String>{
         let hook=self.fix_ctrl.apply_hook.lock().unwrap().take();
@@ -1137,10 +1142,14 @@ fn job223_checked_scout_fix_keeps_only_the_recorded_canonical_folder(){
     assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
     #[cfg(unix)]{
         fs::remove_file(first.join("answer.txt")).unwrap();std::os::unix::fs::symlink(second.join("answer.txt"),first.join("answer.txt")).unwrap();
+        let why=copies.ready_to_keep(&id,&first).unwrap_err();
+        assert!(why.contains("a link outside the checked folder"),"{why}");
         assert!(copies.keep_in(&id,&first).is_err());
         assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
         fs::remove_file(first.join("answer.txt")).unwrap();fs::write(first.join("answer.txt"),"old").unwrap();
     }
+    copies.ready_to_keep(&id,&first).unwrap();
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"old","asking writes nothing");
     assert_eq!(copies.keep_in(&id,&first).unwrap(),crate::routine_copy::BringIn::Brought(vec!["answer.txt".into()]));
     assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"new");
 }
@@ -1190,6 +1199,21 @@ fn a_fix_refused_because_the_copies_were_busy_can_be_applied_at_the_next_press()
     assert_eq!(scout.apply_fix_checked("card-ready", top.path()).unwrap_err(), super::fix::COPIES_BUSY);
     let applied = scout.apply_fix_checked("card-ready", top.path()).unwrap();
     assert!(matches!(applied.cards[0].fix, Some(ScoutFix::Applied { .. })));
+}
+
+// A fix that goes through a linked folder is refused before anything is written, so every press gives that reason and
+// none of them says it may already have been applied.
+#[test]
+fn a_fix_refused_before_anything_is_written_gives_the_same_reason_at_every_press() {
+    let (top, deps, scout) = scout_harness();
+    let seed = serde_json::json!({"settings":{"on":false},"cards":[{"cardId":"card-ready","at":"2026-10-23T11:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture","fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"}}]});
+    fs::write(&deps.file, seed.to_string()).unwrap();
+    let linked = "The fix named a link outside the checked folder. Nothing was changed.";
+    *deps.fix_ctrl.not_ready.lock().unwrap() = Some(linked.to_owned());
+    *deps.fix_ctrl.refuse_apply.lock().unwrap() = Some(linked.to_owned());
+    for _ in 0..2 {
+        assert_eq!(scout.apply_fix_checked("card-ready", top.path()).unwrap_err(), linked);
+    }
 }
 
 // The check failed in one project and another is open now: its command must not run there, and what the other
