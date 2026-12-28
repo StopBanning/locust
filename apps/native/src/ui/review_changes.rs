@@ -209,7 +209,7 @@ fn ask_teammate(s: &mut State, tx: &mut Tx, prompt: String) -> bool {
     }
     let draft = std::mem::take(&mut s.draft);
     let editing = s.edit.editing.take();
-    let notes = std::mem::take(&mut s.diff_notes.waiting);
+    let (notes_of, notes) = (s.diff_notes.owner.clone(), std::mem::take(&mut s.diff_notes.waiting));
     let commands = std::mem::take(&mut s.terminal.commands);
     let comparing = std::mem::replace(&mut s.compare.composer_mode, crate::compare_view::CompareComposerMode::Direct);
     let picks = s.picks.clone();
@@ -217,7 +217,8 @@ fn ask_teammate(s: &mut State, tx: &mut Tx, prompt: String) -> bool {
     send(s, tx);
     s.draft = draft;
     s.edit.editing = editing;
-    s.diff_notes.waiting = notes;
+    // The send may have opened a conversation of its own, whose notes these are not.
+    s.diff_notes.give_back(notes_of, notes);
     s.terminal.commands = commands;
     s.compare.composer_mode = comparing;
     s.picks = picks;

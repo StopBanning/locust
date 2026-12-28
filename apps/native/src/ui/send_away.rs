@@ -367,7 +367,6 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     s.page_visit = s.page_visit.wrapping_add(1);
     // A start on screen is left like any other conversation, and gets a row of its own.
     crate::detach(s);
-    if let Some(key) = &previous { s.diff_notes.put(key); }
     s.own_turn = None;
     s.picks.remove(&teammate);
     s.model_menu = None;
@@ -393,7 +392,6 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     set_status(s, &teammate, "Sending…", StatusTone::Muted);
     if s.stop_when_named.is_some() { s.status = "Stopping…".into(); }
     switch_recent_draft(s, previous);
-    s.diff_notes.switch(conversation_draft_key(s));
     tx.scroll_to_bottom("messages");
     true
 }

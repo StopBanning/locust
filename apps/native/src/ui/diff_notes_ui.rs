@@ -14,7 +14,9 @@ pub(super) struct Notes {
     /// The line a note is being written on: its path and row.
     pub writing: Option<(String, Row)>,
     pub draft: TextEdit,
-    /// Notes parked by conversation key when switching teammates (Electron `App.tsx` `diffNotes`).
+    /// The conversation `waiting` was left in (`notes_key`). None on Home, and until a conversation has been on screen.
+    pub owner: Option<String>,
+    /// Notes parked by conversation key when another one is on screen (Electron `App.tsx` `diffNotes`).
     pub by_conversation: HashMap<String, Vec<DiffNote>>,
 }
 
@@ -31,10 +33,46 @@ impl Notes {
 
     pub(super) fn switch(&mut self, next: Option<String>) {
         self.writing = None;
-        self.waiting = next
-            .and_then(|k| self.by_conversation.remove(&k))
+        self.waiting = next.as_ref()
+            .and_then(|k| self.by_conversation.remove(k))
             .unwrap_or_default();
+        self.owner = next;
     }
+
+    /// The conversation on screen is `next` now: what waits is parked under the one it was left in, and `next` gets its
+    /// own back. The same conversation behind another page changes nothing.
+    pub(super) fn follow(&mut self, next: Option<String>) {
+        if self.owner == next { return; }
+        let Some(owner) = self.owner.clone() else {
+            // Nobody's until now, so anything waiting or being written was left here.
+            if self.waiting.is_empty() {
+                self.waiting = next.as_ref().and_then(|k| self.by_conversation.remove(k)).unwrap_or_default();
+            }
+            self.owner = next;
+            return;
+        };
+        self.put(&owner);
+        self.switch(next);
+    }
+
+    /// Notes that were taken from `owner` go back to it, on screen or parked. A newer note on the same line stays.
+    pub(super) fn give_back(&mut self, owner: Option<String>, notes: Vec<DiffNote>) {
+        if notes.is_empty() { return; }
+        let kept = match owner {
+            Some(owner) if self.owner.as_ref() != Some(&owner) => self.by_conversation.entry(owner).or_default(),
+            _ => &mut self.waiting,
+        };
+        let newer = std::mem::take(kept);
+        *kept = newer.into_iter().fold(notes, |notes, newer| diff_notes::with_note(&notes, newer));
+    }
+}
+
+/// The conversation a note is left in: the one behind Changes or Settings too, not the box those pages show, which is a
+/// new conversation's. None on Home, whose box is nobody's.
+pub(super) fn notes_key(s: &State) -> Option<String> {
+    if page_shown(s) == crate::pages::Page::Home { return None; }
+    let (teammate, conversation) = selected_conversation(s)?;
+    Some(composer::draft_key(conversation.conversation_id.as_deref(), &teammate.id))
 }
 
 /// A note can be left only where it will be sent: a conversation is on screen to send it in.
@@ -229,6 +267,8 @@ pub(super) fn append_noted_row(
 
 fn save(s: &mut State) {
     let Some((path, row)) = s.diff_notes.writing.take() else { return };
+    let here = notes_key(s);
+    s.diff_notes.follow(here);
     let words = s.diff_notes.draft.text.trim().to_owned();
     if words.is_empty() {
         // An emptied note takes the note back.
@@ -786,6 +826,37 @@ deleted file mode 100644
             s.diff_notes.switch(Some("conv:conv-tm1".into()));
         });
         assert_eq!(rt.state.diff_notes.waiting.len(), 1);
+    }
+
+    // Opening a conversation from the list and Cmd+N both change the box; the note is not for either of them.
+    #[test]
+    fn a_waiting_note_stays_with_the_conversation_it_was_left_in() {
+        let file = changes::parse(SAMPLE_DIFF).remove(0);
+        let added = file.hunks[0].rows.iter().find(|r| r.kind == '+').unwrap();
+        let note = diff_notes::diff_note_for("src/app.ts", added, "Read it from PORT.");
+        let mut s = state_with_teammate("tm1", "Wren", Some("/work/shop"), true);
+        s.demo = true;
+        crate::composer_wiring::sync_draft_key(&mut s);
+        s.diff_notes.waiting = vec![note.clone()];
+
+        // Another page over the same conversation keeps it waiting.
+        crate::pages::show(&mut s, crate::pages::Page::Changes);
+        assert_eq!(s.diff_notes.waiting, [note.clone()]);
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+
+        crate::fresh_conversation(&mut s);
+        assert!(s.diff_notes.waiting.is_empty(), "a new conversation is not told about another one's code");
+        let back = ConversationRow {
+            id: "conv-tm1".into(), teammate: "Wren".into(), title: "hi".into(),
+            started_by: "the person".into(), state: "completed".into(), updated: String::new(),
+        };
+        crate::open_recent(&mut s, back, &mut Tx::default());
+        assert_eq!(s.diff_notes.waiting, [note.clone()], "and it is there on return");
+
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        assert!(s.diff_notes.waiting.is_empty(), "nor is Home's message");
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        assert_eq!(s.diff_notes.waiting, [note]);
     }
 
     // case: can be left in Review changes only for the teammate whose conversation is on screen

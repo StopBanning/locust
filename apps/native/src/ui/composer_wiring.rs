@@ -137,11 +137,14 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
         s.attached = arrival.files;
         s.draft_return_note = arrival.why;
     }
+    let notes = crate::diff_notes_ui::notes_key(s);
+    s.diff_notes.follow(notes);
     crate::send_away::deliver_held(s);
 }
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
+    if s.diff_notes.owner.as_deref() == Some(previous) { s.diff_notes.owner = Some(next.to_owned()); }
     crate::cloud_window::promote_choice(s, previous, next);
 }
 

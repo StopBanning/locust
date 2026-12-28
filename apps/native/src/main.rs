@@ -758,10 +758,6 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     if s.selected != index || s.flight.is_some() || s.opening_teammate.is_some() {
         detach(s);
     }
-    // Waiting diff notes belong to the conversation we left.
-    if let Some(key) = &previous_key {
-        s.diff_notes.put(key);
-    }
     s.selected = index;
     // Looking at a teammate clears their unseen finishes (App.tsx finishedUnseen).
     s.home.teammates_unseen.remove(id);
@@ -776,14 +772,12 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
         if let (Some(header), Some(conversation)) = (header, conversation) {
             begin_ledger(s, conversation, String::new(), header, None, tx);
             switch_recent_draft(s, previous_key);
-            s.diff_notes.switch(conversation_draft_key(s));
             tx.scroll_to_bottom("messages");
             runtime_commands_ui::wake_model_retry_mount(s, tx);
             return;
         }
     }
     switch_recent_draft(s, previous_key);
-    s.diff_notes.switch(conversation_draft_key(s));
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
