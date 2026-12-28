@@ -51,6 +51,10 @@ pub enum Settle {
 /// nothing at all when the person has since changed any of those same files; Discard throws the copy away. Ok is
 /// what to say; Err is the refusal, said.
 pub fn settle(store: &Store, copies: &RoutineCopies, routine_id: &str, decision: Settle) -> Result<String, String> {
+    // One at a time, whoever asks (this window's card, or the phone): the second reads that it was already settled, and
+    // Discard cannot throw the copy away while Keep is writing from it.
+    static SETTLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
     let routine = crate::routines::progress::get(store, routine_id).ok().flatten();
     let Some((routine, staged)) = routine.and_then(|r| r.get("staged").cloned().map(|s| (r, s))) else {
         return Err("Those changes were already kept or discarded.".into());

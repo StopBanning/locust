@@ -659,6 +659,8 @@ pub(super) fn login_note_on(s: &State, p: &Palette, platform: &str) -> El {
 }
 
 fn edit(s: &mut State, r: Value) {
+    // The shelf and the editor share this line: what was refused before is not about the routine now opened.
+    s.routines.error.clear();
     s.routines.editor_generation = s.routines.editor_generation.wrapping_add(1);
     s.settings_panel.select.close(ROUTINE_EVERY);
     s.routines.truncated = false;
@@ -694,11 +696,9 @@ fn edit(s: &mut State, r: Value) {
     // What a run may do is read off the mode saved with it (App.tsx: `savedMode ?? route.mode`); Ask and Plan only read.
     s.routines.reads_only = r["route"]["mode"].as_str().map(|m| m == "ask" || m == "plan");
     s.routines.saved_reads_only = s.routines.reads_only;
-    // The folder's own check, read once here: the routine's folder, or for one not saved yet the folder open now.
-    let workspace = r["workspaceId"].as_str().map(str::to_owned).or_else(|| locust_core::native::open_folder().map(|p| locust_core::people::workspace_id(&p)));
-    s.routines.check_command = s.data.as_ref().and_then(|store| locust_core::edit_check::check_command_for(store, workspace.as_deref()));
     s.routines.opened_as_chain = r["handOffs"].as_array().is_some_and(|h| h.iter().any(|e| e["check"] == true));
     s.routines.entry = r.clone();
+    read_check(s);
     // The direct Save as routine/Team editor path need not have opened Routines.
     // Obtain the remembered labels through the same guarded worker, not a draw-time read.
     if !s.routines.shelf_job.is_pending()
@@ -706,6 +706,7 @@ fn edit(s: &mut State, r: Value) {
         request_shelf_refresh(s);
     }
     s.routines.hook_state = None;
+    s.routines.hook_pending = Default::default();
     s.routines.hook_copied = false;
     s.routines.hook_busy = false;
     if r["schedule"]["kind"] == "hook"
@@ -715,10 +716,29 @@ fn edit(s: &mut State, r: Value) {
     }
 }
 
+/// The folder a routine not saved yet will run in: the picked teammate's own, else the one open now (native::folder_for).
+fn folder_to_be(s: &State) -> Option<PathBuf> {
+    s.teammates.iter().find(|t| s.routines.entry["teammateId"] == t.id.as_str())
+        .and_then(|t| t.folder.as_deref()).filter(|own| !own.trim().is_empty()).map(PathBuf::from)
+        .or_else(locust_core::native::open_folder)
+        .map(|path| path.canonicalize().unwrap_or(path))
+}
+
+/// The folder's own check, read as the editor opens and as its teammate changes: the routine's folder, or for one not
+/// saved yet the folder it will run in.
+fn read_check(s: &mut State) {
+    let workspace = s.routines.entry["workspaceId"].as_str().map(str::to_owned)
+        .or_else(|| folder_to_be(s).map(|path| locust_core::people::workspace_id(&path)));
+    s.routines.check_command = s.data.as_ref().and_then(|store| locust_core::edit_check::check_command_for(store, workspace.as_deref()));
+}
+
 fn read_hook(s: &mut State, id: &str, replace: bool) {
     let Some(engine) = engine(s) else { return };
     let hooks = engine.host.hooks().clone();
-    let pending = s.routines.hook_pending.clone();
+    // A place of its own for each read: a slow answer about another routine, or a link since replaced, lands where
+    // nobody looks.
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+    s.routines.hook_pending = pending.clone();
     let id = id.to_owned();
     s.routines.hook_busy = true;
     if replace {
@@ -856,14 +876,23 @@ fn routine_folder_label(routine: &Value, known: &[locust_core::folders::KnownFol
     known.iter().find(|folder| folder.id == id).map(|folder| (folder.name.clone(), folder.path.clone()))
 }
 
-/// The folder a schedule runs this routine in (0.512): its own, or, for one not saved yet, the folder open now.
+/// The folder its schedule waits for, by name: on its own a routine runs only where it was made (`routine_runner.rs`
+/// `tick`), so while its teammate works somewhere else it starts nothing. None when it is there, or when that is not known.
+fn waits_for_folder<'a>(r: &Value, works_in: Option<&str>, known: &'a [locust_core::folders::KnownFolder]) -> Option<&'a str> {
+    let made_in = r["workspaceId"].as_str()?;
+    let now = known.iter().find(|folder| Some(folder.path.as_str()) == works_in)?;
+    if now.id == made_in {
+        return None;
+    }
+    known.iter().find(|folder| folder.id == made_in).map(|folder| folder.name.as_str())
+}
+
+/// The folder a schedule runs this routine in (0.512): its own, or, for one not saved yet, its teammate's or the open one.
 fn editor_folder(s: &State) -> Option<(String, String)> {
     let known = known_folders(s);
     routine_folder_label(&s.routines.entry, &known).or_else(|| {
         if !s.routines.entry["workspaceId"].is_null() { return None; }
-        let path = locust_core::native::open_folder()?;
-        let path = path.canonicalize().unwrap_or(path);
-        let whole = path.to_string_lossy().into_owned();
+        let whole = folder_to_be(s)?.to_string_lossy().into_owned();
         known.iter().find(|row| row.path == whole).map(|row| (row.name.clone(), row.path.clone()))
     })
 }
@@ -916,6 +945,7 @@ fn new_runner_options(s: &State) -> Vec<crate::settings_panel::components::Selec
 fn choose_new_runner(s: &mut State, at: usize) {
     let owner = at.checked_sub(1).and_then(|i| s.teammates.get(i)).map(|mate| mate.id.clone());
     s.routines.entry["teammateId"] = json!(owner);
+    read_check(s);
 }
 
 fn new_runner_select<'a>(s: &State, options: &'a [crate::settings_panel::components::SelectOption]) -> crate::settings_panel::components::Select<'a> {
@@ -1031,7 +1061,10 @@ fn runner_choice(s: &State, p: &Palette) -> El {
     for teammate in &s.teammates {
         let id = teammate.id.clone();
         choice = choice.child(button(&teammate.name, p).key(format!("routine-runner-{id}"))
-            .role("button").on_press(move |s: &mut State| s.routines.entry["teammateId"] = json!(id)));
+            .role("button").on_press(move |s: &mut State| {
+                s.routines.entry["teammateId"] = json!(id);
+                read_check(s);
+            }));
     }
     choice
 }
@@ -1062,6 +1095,7 @@ impl RoutineDialogKind {
 }
 
 fn close_editor(s: &mut State) {
+    s.routines.error.clear();
     s.routines.editor_generation = s.routines.editor_generation.wrapping_add(1);
     s.routines.fields.clear();
     s.settings_panel.select.close(NEW_RUNNER);
@@ -1364,6 +1398,15 @@ fn editor_schedule(s: &State, p: &Palette, l: &crate::look::controls::Look) -> E
     }
     if kind == "files" || kind == "once" {
         schedule = schedule.child(schedule_parameter_field(s, l, kind));
+    }
+    // Save keeps the last whole time, so a half-typed one is said rather than swapped without a word.
+    if matches!(kind, "daily" | "weekly" | "once") && valid_schedule_parameter(panel).is_none() {
+        let words = if kind == "once" {
+            "That is not a whole date and time yet, so the last one is kept. Write them like 2026-12-31 and 09:30."
+        } else {
+            "That is not a whole time yet, so the last one is kept. Write it like 09:30."
+        };
+        schedule = schedule.child(schedule_detail(l, words).key("routine-time-invalid"));
     }
     if kind == "files" && valid_schedule_parameter(panel).is_none() {
         schedule = schedule.child(schedule_detail(l, "A folder inside the project, by name, such as inbox.")
@@ -1674,9 +1717,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let mut ordered: Vec<&Value> = rs.iter().collect();
         ordered.sort_by(|a, b| shelf_order(a).cmp(&shelf_order(b)));
         let rows_after = usize::from(offer.is_some()) + usize::from(templates);
+        let open = locust_core::native::open_folder().map(|path| path.canonicalize().unwrap_or(path).to_string_lossy().into_owned());
         for (at, r) in ordered.iter().copied().enumerate() {
             let last = at + 1 == ordered.len() && rows_after == 0;
-            list = list.child(routine_row(s, r, &known, last, &l, p));
+            list = list.child(routine_row(s, r, &known, open.as_deref(), last, &l, p));
         }
         // The entrance stays once there are routines (AutomationsScreen.tsx:446-466 `lc-routinerow lc-routineadd`), only
         // when there is a finished conversation to save and the screen can open the save dialog.
@@ -1788,7 +1832,7 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
 /// shell.css:17502-17605): one line -- the teammate's face, the name over its meta, the schedule chip, Run, then Export,
 /// Pause, Edit and Remove -- with its recovery and kept-changes cards across the row under it.
-fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder], last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
+fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder], open: Option<&str>, last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
     let panel = &s.routines;
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let name = r["name"].as_str().unwrap_or("Routine").to_owned();
@@ -1843,7 +1887,15 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
         name_col = name_col.child(text(waits).key(format!("routine-waits-{id}")).mt(2.0).font(failed_ink).color(l.c("text-muted")).wrap_anywhere());
     }
     // The schedule as a chip, `no schedule` when it has none (AutomationsScreen.tsx:344-346, shell.css:17599-17608).
-    let when = crate::routines::schedule::summary(r, chrono::Local::now()).unwrap_or_else(|| "no schedule".to_owned());
+    let under_way = r.get("execution").is_some_and(|e| !e.is_null() && e["status"] != "abandoned");
+    let on_its_own = r.get("schedule").filter(|v| !v.is_null() && r["paused"] != true && !under_way && !r["missedAt"].is_string());
+    let elsewhere = on_its_own.zip(owner).and_then(|(schedule, mate)| {
+        let own = mate.folder.as_deref().filter(|own| !own.trim().is_empty())
+            .map(|own| std::path::Path::new(own).canonicalize().map_or_else(|_| own.to_owned(), |path| path.to_string_lossy().into_owned()));
+        let folder = waits_for_folder(r, own.as_deref().or(open), known)?;
+        Some(format!("{} · only while {} works in {folder}", crate::routines::schedule::label(schedule), mate.name))
+    });
+    let when = elsewhere.or_else(|| crate::routines::schedule::summary(r, chrono::Local::now())).unwrap_or_else(|| "no schedule".to_owned());
     let chip = row()
         .key(format!("routine-sched-{id}"))
         .mt((32.0-description.mono().line_px()-6.0)/2.0)
@@ -2540,6 +2592,8 @@ fn next_run_words(r: &Value) -> String {
     let now = chrono::Local::now();
     match r.get("schedule").filter(|s| !s.is_null()) {
         None => "when you press Run".to_owned(),
+        Some(_) if r["paused"] == true => "when you press Run, since its schedule is paused".into(),
+        Some(sched) if sched["kind"] == "hook" => "when its link is called".into(),
         Some(sched) if sched["kind"] == "files" => "when the next new file arrives".into(),
         Some(sched) => match crate::routines::schedule::next(sched, now, now) {
             Some(at) => format!("at {}, not straight away", at.format("%a %-I:%M %p")),
@@ -2948,18 +3002,19 @@ fn engine(s: &mut State) -> Option<&mut Engine> {
 }
 
 /// Work for the runner, off the window's thread: a run, a decision or a settle can start a turn or copy a folder.
-fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker::Send + 'static) {
+/// False when nothing was started, with the reason in `routines.error`: no answer will come.
+fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker::Send + 'static) -> bool {
     if crate::startup_engine_waiting(s) {
         s.routines.error = locust_core::engine_api::OWNER_UNKNOWN.into();
-        return;
+        return false;
     }
     if engine(s).is_none() {
         s.routines.error = "Open a project folder before running routines.".into();
-        return;
+        return false;
     }
     s.routines.error.clear();
     s.routines.said.clear();
-    let Some(engine) = &s.routines.engine else { return };
+    let Some(engine) = &s.routines.engine else { return false };
     let worker = Engine {
         runner: engine.runner.clone(),
         host: engine.host.clone(),
@@ -2973,6 +3028,7 @@ fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker:
         let answer = work(&worker);
         worker.answers.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
     });
+    true
 }
 
 fn start_run(s: &mut State, id: &str) {
@@ -3036,10 +3092,16 @@ fn decide(s: &mut State, id: &str, attempt: &str, step: u64, decision: &str) {
         return;
     }
     let request = json!({"routineId": id, "attemptId": attempt, "step": step, "decision": decision});
-    background(s, move |e| Answer::Recovery {
+    let held = key.clone();
+    let started = background(s, move |e| Answer::Recovery {
         key,
         error: locust_core::routine_recovery::decide(&request, true, Some(&e.runner)).err(),
     });
+    // Nothing was started, so no answer will free the buttons: say why on the card now.
+    if !started {
+        let why = std::mem::take(&mut s.routines.error);
+        complete_recovery(s, held, Some(why));
+    }
 }
 
 fn complete_recovery(s: &mut State, key: (String, String), error: Option<String>) {
