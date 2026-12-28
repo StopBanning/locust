@@ -443,7 +443,7 @@ mod tests {
         #[cfg(not(windows))]
         let (program, script) = ("/bin/sh", r"printf '\033[31mhello\033[0m\n'");
         #[cfg(windows)]
-        let (program, script) = ("python3", r"import sys; sys.stdout.buffer.write(b'\x1b[31mhello\x1b[0m\n'); sys.stdout.buffer.flush()");
+        let (program, script) = ("python3", r"import ctypes, sys; from ctypes import wintypes; k=ctypes.windll.kernel32; k.GetStdHandle.restype=wintypes.HANDLE; k.GetConsoleMode.argtypes=(wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)); k.SetConsoleMode.argtypes=(wintypes.HANDLE, wintypes.DWORD); h=k.GetStdHandle(-11); mode=wintypes.DWORD(); assert k.GetConsoleMode(h, ctypes.byref(mode)); assert k.SetConsoleMode(h, mode.value | 4); sys.stdout.buffer.write(b'\x1b[31mhello\x1b[0m\n'); sys.stdout.buffer.flush()");
         let mut terminal = Terminal::open(&dir, Path::new(program), &["-c", script]).unwrap();
         terminal.resize(40, 10).unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
