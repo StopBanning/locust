@@ -199,6 +199,9 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
         );
     }
     let mut body = col().w_full().gap(6.0).child(line);
+    if !starting && let Some(why) = locust_core::invariants::lock(&s.carry_refusals).get(conversation_id) {
+        body = body.child(crate::rerun_note::said(&l, why.as_str()).key("carry-on-refused"));
+    }
     if !choose {
         return body;
     }
@@ -214,7 +217,10 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
             .on_press(|s: &mut State| { if s.flight.is_none() && !s.sending.is_pending() { crate::open_models(s, crate::CARRY_TARGET.into()); } }),
     );
     if s.model_menu.as_deref() == Some(crate::CARRY_TARGET) {
-        if let Some(agents) = s.models.get(crate::CARRY_TARGET).filter(|a| !a.is_empty()) {
+        // An empty list is an answer: `open_models` takes the old one away before it asks.
+        if s.models.get(crate::CARRY_TARGET).is_some_and(|agents| agents.is_empty()) {
+            body = body.child(text("No models found.").color(p.muted));
+        } else if let Some(agents) = s.models.get(crate::CARRY_TARGET) {
             let mut list = col().key(format!("{key}-carry-menu")).w_full().max_h(180.0).scroll(ScrollSpec { stick_bottom: false }).gap(4.0);
             for agent in agents.iter().filter(|a| a.runtime != from) {
                 for model in &agent.models {
@@ -412,18 +418,27 @@ pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
                 let store = store.clone();
                 #[cfg(test)]
                 let capture = { s.ledger_reveal_test_requests += 1; s.ledger_reveal_test.clone() };
-                std::thread::spawn(move || {
-                    let Ok(folder) = store.ledger_dir() else { return; };
-                    #[cfg(test)]
-                    if let Some(capture) = capture { capture(folder); }
-                    #[cfg(not(test))]
-                    { let _ = crate::file_menu::reveal_path(&folder); }
+                s.ledger_reveal.request(store, move |store| {
+                    let shown = store.ledger_dir().map_err(|why| why.to_string()).and_then(|folder| {
+                        #[cfg(test)]
+                        { if let Some(capture) = capture { capture(folder); } Ok(()) }
+                        #[cfg(not(test))]
+                        { crate::file_menu::reveal_path(&folder) }
+                    });
+                    shown.is_err().then(|| "The ledger folder could not be opened.".to_owned())
                 });
             });
         body = body.child(row().w_full().gap(small).center_y().flex_wrap().mt(small)
             .child(button).child(text(label).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).shrink().wrap_anywhere().selectable(true)));
     }
     Some(red_card("ledger-persistence-card", locust_core::ledger_failure::TITLE, body, &l))
+}
+
+/// The answer to "Show the ledger folder", said only when it could not be shown.
+pub(super) fn ledger_reveal_answered(s: &mut State) -> bool {
+    let Some(Some(why)) = s.ledger_reveal.take() else { return false };
+    s.composer_note = Some(why);
+    true
 }
 
 /// Whether this note is the host's word on why the newest turn ended (Thread.tsx:1972, 2050-2057). The agent's own

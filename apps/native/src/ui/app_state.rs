@@ -642,6 +642,10 @@ pub(super) struct State {
     pub(super) send_refusals: HashMap<String, String>,
     /// Messages whose send was never answered, kept beside the box they were written in.
     pub(super) unanswered: Vec<crate::send_away::Unanswered>,
+    /// Why a pressed Carry on was refused, by the turn it was for, whatever is on screen when the answer comes.
+    pub(super) carry_refusals: std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>,
+    /// What to say when the ledger folder could not be shown.
+    pub(super) ledger_reveal: Latest<Option<String>>,
     pub(super) draft_return_note: Option<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
@@ -1156,6 +1160,8 @@ impl Default for State {
             send_starts: 0,
             send_refusals: HashMap::new(),
             unanswered: Vec::new(),
+            carry_refusals: Default::default(),
+            ledger_reveal: Latest::default(),
             draft_return_note: None,
             #[cfg(test)]
             test_send: None,

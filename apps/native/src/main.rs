@@ -1478,6 +1478,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.agent_setup_notes.set_waker(waker.clone());
     s.agents_install_job.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
+    s.ledger_reveal.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
     s.steering.set_waker(waker.clone());
     s.quit_guard.close_read.set_waker(waker.clone());
@@ -2411,19 +2412,30 @@ fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, a
     set_status(s, &header_id, "Sending…", StatusTone::Muted);
     // On the native engine the carried turn runs here, with the agent's own default model when none was picked.
     let native = s.engine == Some(Kind::Native);
+    let refusals = s.carry_refusals.clone();
+    locust_core::invariants::lock(&refusals).remove(&id);
     s.sending.request((id, runtime, model, account), move |(id, runtime, model, account)| {
-        if native {
-            let model = Some(model.as_str()).filter(|m| !m.is_empty());
-            let (turn, _, mode) = match account {
-                None => locust_core::engine_api::api().carry(&id, &runtime, model),
-                Some(account) => locust_core::engine_api::api().carry_with(
-                    &id, &runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
-                ),
-            }?;
-            return Ok(engine::Started { conversation_id: id, mode, turn: Some(turn) });
+        let answer = carry_on_asked(native, &id, &runtime, &model, account);
+        // Kept with its turn: the person may be looking at another conversation when it comes.
+        if let Err(why) = &answer {
+            locust_core::invariants::lock(&refusals).insert(id, why.clone());
         }
-        Engine::local()?.carry_on(&id, &runtime, &model)
+        answer
     });
+}
+
+fn carry_on_asked(native: bool, id: &str, runtime: &str, model: &str, account: Option<String>) -> Result<engine::Started, String> {
+    if !native {
+        return Engine::local()?.carry_on(id, runtime, model);
+    }
+    let model = Some(model).filter(|m| !m.is_empty());
+    let (turn, _, mode) = match account {
+        None => locust_core::engine_api::api().carry(id, runtime, model),
+        Some(account) => locust_core::engine_api::api().carry_with(
+            id, runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
+        ),
+    }?;
+    Ok(engine::Started { conversation_id: id.to_owned(), mode, turn: Some(turn) })
 }
 
 /// Whether the list read still running answers as one asked now would, so it is kept rather than asked again.
@@ -3903,6 +3915,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         s.files_job
             .request(root, |root| composer::workspace_files::list(&root));
     }
+    changed |= failed_turn_cards::ledger_reveal_answered(s);
     if let Some((paths, partial)) = s.files_job.take() {
         s.project_files = paths;
         s.files_partial = partial;
