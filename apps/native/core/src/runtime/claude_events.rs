@@ -245,6 +245,7 @@ struct ThinkingBlock {
 struct OpenTool {
     name: String,
     target: Option<String>,
+    display_target: Option<String>,
     title: Option<String>,
     parent: Option<String>,
     /// A Bash call run in the background (`run_in_background`), which ends later than its result.
@@ -1042,6 +1043,7 @@ impl ClaudeNormalizer {
                         OpenTool {
                             name: name.clone(),
                             target: None,
+                            display_target: None,
                             title: None,
                             parent: parent.clone(),
                             background: false,
@@ -1180,9 +1182,10 @@ impl ClaudeNormalizer {
                     let name = Some(identity(block, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "tool".into());
                     let target = claude_tool_target(&name, &block["input"]);
                     let title = claude_tool_title(&name, &block["input"]);
+                    let display_target = target.is_none().then(|| crate::tool_fold::short_tool_argument(&name, &block["input"])).flatten();
                     self.open_tools.insert(
                         item_id.clone(),
-                        OpenTool { name: name.clone(), target: target.clone(), title: title.clone(), parent: Some(parent.clone()), background: false },
+                        OpenTool { name: name.clone(), target: target.clone(), display_target: display_target.clone(), title: title.clone(), parent: Some(parent.clone()), background: false },
                     );
                     let mut p = json!({
                         "itemId": item_id,
@@ -1194,7 +1197,7 @@ impl ClaudeNormalizer {
                     });
                     if let Some(t) = &target {
                         p["command"] = json!(text(t, 16384));
-                    } else if let Some(hint) = crate::tool_fold::short_tool_argument(&name, &block["input"]) {
+                    } else if let Some(hint) = display_target {
                         p["displayTarget"] = json!(hint);
                     }
                     if let Some(t) = &title {
@@ -1268,6 +1271,7 @@ impl ClaudeNormalizer {
                 };
                 let target = claude_tool_target(&open.name, &block["input"]);
                 let title = claude_tool_title(&open.name, &block["input"]);
+                let display_target = target.is_none().then(|| crate::tool_fold::short_tool_argument(&open.name, &block["input"])).flatten();
                 let background = claude_tool_backgrounded(&open.name, &block["input"]);
                 // A helper's type is on its own call, so its row carries it however the launch and its notice are ordered.
                 let helper_type = matches!(open.name.as_str(), "Agent" | "Task")
@@ -1278,16 +1282,21 @@ impl ClaudeNormalizer {
                 {
                     self.subagent_kinds.insert(item_id.clone(), kind.clone());
                 }
-                if target.is_none() && title.is_none() && !background {
+                if target.is_none() && title.is_none() && display_target.is_none() && !background {
                     continue;
                 }
-                let first_naming = open.target.is_none() && open.title.is_none();
+                let first_naming = open.target.is_none() && open.title.is_none()
+                    && (open.display_target.is_none() || target.is_some() || title.is_some()
+                        || display_target.as_ref().is_some_and(|hint| Some(hint) != open.display_target.as_ref()));
                 if let Some(entry) = self.open_tools.get_mut(&item_id) {
                     if target.is_some() {
                         entry.target = target.clone();
                     }
                     if title.is_some() {
                         entry.title = title.clone();
+                    }
+                    if display_target.is_some() {
+                        entry.display_target = display_target.clone();
                     }
                     entry.background |= background;
                 }
@@ -1309,7 +1318,7 @@ impl ClaudeNormalizer {
                 });
                 if let Some(t) = &target {
                     payload["command"] = json!(text(t, 16384));
-                } else if let Some(hint) = crate::tool_fold::short_tool_argument(&open.name, &block["input"]) {
+                } else if let Some(hint) = display_target {
                     payload["displayTarget"] = json!(hint);
                 }
                 if let Some(t) = &title {
@@ -1393,6 +1402,8 @@ impl ClaudeNormalizer {
                 });
                 if let Some(t) = &open.target {
                     payload["command"] = json!(text(t, 16384));
+                } else if let Some(hint) = &open.display_target {
+                    payload["displayTarget"] = json!(hint);
                 }
                 if let Some(t) = &open.title {
                     payload["title"] = json!(text(t, 16384));
@@ -1459,6 +1470,8 @@ impl ClaudeNormalizer {
                 if let Some(o) = &open {
                     if let Some(t) = &o.target {
                         payload["command"] = json!(text(t, 16384));
+                    } else if let Some(hint) = &o.display_target {
+                        payload["displayTarget"] = json!(hint);
                     }
                     if let Some(t) = &o.title {
                         payload["title"] = json!(text(t, 16384));
