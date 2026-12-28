@@ -18,7 +18,7 @@ with socket.socket(socket.AF_UNIX) as s:
     s.sendall(json.dumps({'tool_name': 'Write', 'tool_use_id': 'write-1', 'input': {'file_path': os.path.join(os.getcwd(), 'hello.txt'), 'content': 'hello\n'}}).encode() + b'\n')
     answer = json.loads(s.makefile('r').readline())
 if answer['behavior'] == 'allow':
-    open('hello.txt', 'w').write('hello\n')
+    open('hello.txt', 'wb').write(b'hello\n')
 # A real agent takes a moment after the answer; within one text batch (50 ms) the order is not promised.
 time.sleep(1.5)
 said(' After the write.')

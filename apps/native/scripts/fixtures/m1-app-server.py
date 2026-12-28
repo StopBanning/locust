@@ -315,8 +315,8 @@ for line in sys.stdin:
                         f.write('FIXED\n')
                     reply = 'Fixed notes.txt.'
                 else:
-                    with open('notes.txt', 'w') as f:
-                        f.write('BROKEN\n')
+                    with open('notes.txt', 'wb') as f:
+                        f.write(b'BROKEN\n')
                     reply = 'Wrote notes.txt.'
             elif scenario == 'cards-scout-fix':
                 if thread_sandbox == 'read-only':
