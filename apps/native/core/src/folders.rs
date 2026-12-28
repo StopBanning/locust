@@ -241,6 +241,23 @@ pub fn path_of(store: &Store, id: &str) -> Result<Option<String>, String> {
 }
 
 pub fn use_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, String> {
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    let folders = load_locked(store)?;
+    use_folder_locked(store, path, now, folders)
+}
+
+/// Caller already holds the remembered workspace choice; the window cannot
+/// wait for another registry writer. Resolve the spelling from the same
+/// registry we'll update, after acquiring its immediate gate.
+pub(crate) fn try_use_known_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, String> {
+    let _gate = crate::shared_write::try_lock(store, FOLDERS_FILE)?;
+    let folders = load_locked(store)?;
+    let known = same_as_in(&folders, path).ok();
+    let path = known.as_deref().map(Path::new).unwrap_or(path);
+    use_folder_locked(store, path, now, folders)
+}
+
+fn use_folder_locked(store: &Store, path: &Path, now: &str, mut folders: Vec<KnownFolder>) -> Result<KnownFolder, String> {
     let full = absolute_path(path)?.to_string_lossy().into_owned();
     let entry = KnownFolder {
         id: workspace_id(Path::new(&full)),
@@ -250,8 +267,6 @@ pub fn use_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, 
         remote: None,
         last_used_at: Some(now.to_owned()),
     };
-    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
-    let mut folders = load_locked(store)?;
     folders.retain(|f| f.id != entry.id);
     folders.push(entry.clone());
     save_locked(store, &folders)?;
@@ -302,6 +317,10 @@ pub fn move_folder(store: &Store, id: &str, path: &Path) -> Result<(), String> {
 /// Same folder however spelled: inode identity, or previousPath match.
 pub fn same_as(store: &Store, path: &Path) -> Result<String, String> {
     let folders = load(store)?;
+    same_as_in(&folders, path)
+}
+
+fn same_as_in(folders: &[KnownFolder], path: &Path) -> Result<String, String> {
     let path_str = path.to_string_lossy();
     if let Some(moved) = folders
         .iter()
@@ -545,6 +564,43 @@ mod tests {
             assert_eq!(first_event, "waiting", "{kind} bypassed the registry writer");
             assert!(rows.iter().any(|r| r.id == "ws_concurrent"), "{kind} lost the other entry");
             assert!(rows.iter().any(|r| r.path == new.to_string_lossy()), "{kind} lost its own entry");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_local_switch_never_waits_for_either_held_save_gate() {
+        use crate::{native, shared_write};
+        for name in [FOLDERS_FILE, "workspace.json"] {
+            let (root, store) = temp_pair();
+            let old = root.join("old");
+            let new = root.join("new");
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::create_dir_all(&new).unwrap();
+            use_folder(&store, &old, "first").unwrap();
+            native::set_open_folder(&store, &old).unwrap();
+            let registry = std::fs::read(store.root().join(FOLDERS_FILE)).unwrap();
+            let workspace = std::fs::read(store.root().join("workspace.json")).unwrap();
+            let receipt = native::open_folder_receipt(&store).unwrap();
+
+            let gate = shared_write::lock(&store, name).unwrap();
+            shared_write::on_contention_for_test(move || panic!("the local chooser waited for {name}"));
+            let result = native::try_switch_open_folder(&store, &new, "second");
+            // The hook is one-shot on wait, and remains armed when refusal
+            // correctly does not wait. Disarm it before testing the retry.
+            shared_write::on_contention_for_test(|| {});
+            assert_eq!(result.unwrap_err(),
+                "Another Locust is saving this data. Nothing was changed; please try again.");
+            drop(gate);
+
+            assert_eq!(std::fs::read(store.root().join(FOLDERS_FILE)).unwrap(), registry);
+            assert_eq!(std::fs::read(store.root().join("workspace.json")).unwrap(), workspace);
+            assert!(native::open_folder_receipt(&store).unwrap() == receipt);
+            let chosen = native::try_switch_open_folder(&store, &new, "second").unwrap();
+            assert_eq!(chosen.path, new.to_string_lossy());
+            assert!(native::open_folder_receipt(&store).unwrap() != receipt);
+            assert!(list(&store).unwrap().iter().any(|row| row.path == chosen.path));
+            assert!(list(&store).unwrap().iter().any(|row| row.path == old.to_string_lossy()));
             std::fs::remove_dir_all(root).unwrap();
         }
     }

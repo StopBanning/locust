@@ -195,6 +195,54 @@ fn a_refused_workspace_write_leaves_the_conversation_and_folder_as_they_were() {
     assert!(s.carry_offer.is_some());
 }
 
+#[test]
+fn a_local_picker_refuses_either_held_save_gate_without_waiting_or_switching() {
+    for gate_name in ["folders.json", "workspace.json"] {
+        local_picker_with_held_gate(gate_name);
+    }
+}
+
+#[inline(never)]
+fn local_picker_boxed() -> (Profile, store::Store, PathBuf, Box<Runtime<State>>) {
+    let (profile, mut s) = Profile::create();
+    show_old_turn(&mut s);
+    let store = s.data.as_ref().unwrap().clone();
+    let before = profile.0.join("before");
+    locust_core::folders::use_folder(&store, &before, STAMP).unwrap();
+    (profile, store, before, Box::new(Runtime::new(s, panel, (1215., 800.), Env::new(true, 1.))))
+}
+#[inline(never)]
+fn local_picker_with_held_gate(gate_name: &str) {
+    let (profile, store, before, mut rt) = local_picker_boxed();
+    rt.frame(0.);
+    let registry = std::fs::read(store.root().join("folders.json")).unwrap();
+    let workspace = std::fs::read(store.root().join("workspace.json")).unwrap();
+    let receipt = native::open_folder_receipt(&store).unwrap();
+    press(&mut rt, "fixture-choose-folder");
+    let lock = std::fs::OpenOptions::new().read(true).write(true)
+        .open(store.root().join(format!("{gate_name}.lock"))).unwrap();
+    lock.try_lock().unwrap();
+    pick(&mut rt, Some(profile.after()));
+    // Core's held-gate test proves the nonwaiting road without a timing
+    // assertion. This mounted test proves the real chooser's outcome.
+    assert_eq!(rt.state.workspace_notice.as_deref(),
+        Some("Another Locust is saving this data. Nothing was changed; please try again."));
+    assert!(is(&rt.state, Page::Conversation));
+    assert!(rt.state.ledger.is_some());
+    assert_eq!(rt.state.home.folder_path.as_deref(), before.to_str());
+    lock.unlock().unwrap();
+    assert_eq!(std::fs::read(store.root().join("folders.json")).unwrap(), registry);
+    assert_eq!(std::fs::read(store.root().join("workspace.json")).unwrap(), workspace);
+    assert!(native::open_folder_receipt(&store).unwrap() == receipt);
+    press(&mut rt, "fixture-choose-folder");
+    pick(&mut rt, Some(profile.after()));
+    assert!(is(&rt.state, Page::Home));
+    assert_eq!(rt.state.home.folder_path.as_deref(), profile.after().to_str());
+    assert!(locust_core::folders::list(&store).unwrap().iter()
+        .any(|row| row.path == profile.after().to_string_lossy()));
+    assert_eq!(rt.state.workspace_notice, None);
+}
+
 fn cloud_state(profile: &Profile, s: &mut State) -> crate::claude_cloud_panel::CloudFolder {
     show_old_turn(s);
     s.cloud.open = true;
