@@ -383,7 +383,7 @@ fn job219_desk_history_caps_the_list_and_keeps_the_bounded_ancestor_chain() {
         }
         let path = f.file(id);
         fs::write(&path, format!("{row}\n")).unwrap();
-        if old { fs::File::open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)).unwrap(); }
+        if old { fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)).unwrap(); }
     };
     for i in 0..220 {
         let parent = (i > 0).then(|| format!("old_{:03}", i - 1));

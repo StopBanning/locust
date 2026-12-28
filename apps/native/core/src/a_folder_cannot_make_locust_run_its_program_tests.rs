@@ -12,7 +12,7 @@ impl Drop for Temp {
 }
 
 fn git(args: &[&str], cwd: &Path) {
-    let out = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -29,9 +29,19 @@ fn hostile() -> (Temp, PathBuf) {
     git(&["add", "NOTES.md"], &root.0);
     git(&["commit", "-q", "-m", "first"], &root.0);
     let hook_path = crate::child_paths::text(&marker).unwrap();
-    #[cfg(windows)]
-    let hook_path = hook_path.replace('\\', "/");
+    #[cfg(not(windows))]
     git(&["config", "core.fsmonitor", &format!("echo ran >> \"{hook_path}\"; exit 1")], &root.0);
+    #[cfg(windows)]
+    {
+        // Git for Windows expects a runnable hook path, not the command
+        // fragment the POSIX fixture happened to execute. This is still
+        // a real harmless program, including the plain-git control.
+        let hook=root.0.join(".git/hooks/locust-fsmonitor-fixture.sh");
+        let marker_spelling=hook_path.replace('\\',"/");
+        std::fs::write(&hook,format!("#!/bin/sh\necho ran >> \"{marker_spelling}\"\nexit 1\n")).unwrap();
+        let executable=crate::child_paths::text(&hook).unwrap().replace('\\',"/");
+        git(&["config","core.fsmonitor",&format!("\"{executable}\"")],&root.0);
+    }
     (root, marker)
 }
 

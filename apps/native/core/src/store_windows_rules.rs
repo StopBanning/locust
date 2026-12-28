@@ -44,6 +44,13 @@ pub(crate) fn reservation_step(names:&[String],expected:Option<Identity>,found:I
 }
 pub(crate) fn same_target(before:Option<Identity>,after:Option<Identity>)->bool{before==after}
 
+// A one-component FILE_OPEN under an already held checked directory
+// returns STATUS_OBJECT_NAME_NOT_FOUND as Win32 ERROR_FILE_NOT_FOUND.
+// A path error, inaccessible object, reparse refusal or other unknown
+// is not evidence of an absent ordinary child.
+pub(crate) fn known_missing_preview_child(raw:Option<i32>)->bool{raw==Some(2)}
+
+
 // Only called after the operating system reported a successful rename.
 // Any later failure describes an unconfirmed receipt, not a refused move.
 pub(crate) fn confirm_publication(inspect:impl FnOnce()->std::io::Result<bool>)->std::io::Result<()>{
@@ -105,6 +112,14 @@ mod tests{
             assert!(!possible_interrupted_overwrite(observed,old,wanted));
         }
     }
+    #[test]
+    fn job252_only_the_exact_missing_name_status_proves_an_absent_child(){
+        assert!(known_missing_preview_child(Some(2)));
+        for raw in [None,Some(3),Some(5),Some(32),Some(4390),Some(4395),Some(1920),Some(0)]{
+            assert!(!known_missing_preview_child(raw),"{raw:?}");
+        }
+    }
+
     #[test]
     fn job249_reported_success_with_an_unreadable_receipt_is_never_a_refusal_or_confirmation(){
         use std::io;

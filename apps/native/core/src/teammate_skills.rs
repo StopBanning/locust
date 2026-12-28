@@ -85,29 +85,54 @@ fn is_safe_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn active_base_dir(store: &Store) -> PathBuf {
-    let native_dir = store.root().join(STORE_DIR);
-    if native_dir.join(INDEX_FILE).exists() {
-        native_dir
-    } else if store.electron().join(STORE_DIR).join(INDEX_FILE).exists() {
-        store.electron().join(STORE_DIR)
-    } else {
-        native_dir
+/// An OS may say NotFound for a lookup through a regular file (Windows
+/// ERROR_PATH_NOT_FOUND). Walk back to the first existing parent before
+/// believing the index is absent. A broken link at the name is also a
+/// refusal, not an invitation to use the old profile.
+fn index_present(base: &Path) -> Result<bool, String> {
+    let index = base.join(INDEX_FILE);
+    match fs::symlink_metadata(&index) {
+        Ok(_) => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(_) => return Err(UNREADABLE.into()),
     }
+    for parent in index.ancestors().skip(1) {
+        match fs::symlink_metadata(parent) {
+            // A directory link may be followed by this ordinary local
+            // reader. Verify the followed parent really is a directory;
+            // a broken reparse point is neither a directory nor absence.
+            Ok(_) => return if fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
+                Ok(false)
+            } else {
+                Err(UNREADABLE.into())
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(UNREADABLE.into()),
+        }
+    }
+    Err(UNREADABLE.into())
+}
+
+fn active_base_dir(store: &Store) -> Result<PathBuf, String> {
+    let native_dir = store.root().join(STORE_DIR);
+    if index_present(&native_dir)? {
+        return Ok(native_dir);
+    }
+    let electron_dir = store.electron().join(STORE_DIR);
+    if index_present(&electron_dir)? { Ok(electron_dir) } else { Ok(native_dir) }
 }
 
 /// Ensures native `teammate-skills/` holds any pre-existing Electron skills before we mutate it,
 /// so Electron's folder remains untouched and read-only.
 fn ensure_native_seed(store: &Store) -> Result<PathBuf, String> {
     let native_dir = store.root().join(STORE_DIR);
-    let native_idx = native_dir.join(INDEX_FILE);
-    if native_idx.exists() {
+    if index_present(&native_dir)? {
         return Ok(native_dir);
     }
-    fs::create_dir_all(&native_dir).map_err(|e| e.to_string())?;
     let electron_dir = store.electron().join(STORE_DIR);
-    let electron_idx = electron_dir.join(INDEX_FILE);
-    if electron_idx.exists() {
+    let had_electron = index_present(&electron_dir)?;
+    fs::create_dir_all(&native_dir).map_err(|e| e.to_string())?;
+    if had_electron {
         let skills = read_index_at(&electron_dir)?;
         for sk in &skills {
             if is_safe_segment(&sk.teammate_id) && is_valid_skill_name(&sk.name) {
@@ -130,7 +155,7 @@ fn ensure_native_seed(store: &Store) -> Result<PathBuf, String> {
 fn read_index_at(base: &Path) -> Result<Vec<StoredTeammateSkill>, String> {
     let raw = match fs::read_to_string(base.join(INDEX_FILE)) {
         Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !index_present(base)? => return Ok(Vec::new()),
         Err(_) => return Err(UNREADABLE.into()),
     };
     let v: Value = serde_json::from_str(&raw).map_err(|_| UNREADABLE.to_owned())?;
@@ -256,19 +281,14 @@ pub fn edit_index(store: &Store, teammate_id: &str) -> Result<EditIndex, String>
     // Presentation cannot substitute the older Electron list on a refusal:
     // only an absent index may fall back. NotADirectory, permission denied,
     // an index which is itself a directory, and other failures are unknown.
-    let native = store.root().join(STORE_DIR);
-    let base = match fs::metadata(native.join(INDEX_FILE)) {
-        Ok(_) => native,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => store.electron().join(STORE_DIR),
-        Err(_) => return Err(UNREADABLE.into()),
-    };
+    let base = active_base_dir(store)?;
     let skills = read_index_at(&base)?.into_iter().filter(|skill| skill.teammate_id == teammate_id).collect();
     Ok(EditIndex { base, skills })
 }
 
 pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTeammateSkill>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let base = active_base_dir(store);
+    let base = active_base_dir(store)?;
     Ok(read_index_at(&base)?
         .into_iter()
         .filter(|s| teammate_id.is_none_or(|id| s.teammate_id == id))
@@ -278,6 +298,9 @@ pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<Publ
 
 /// Electron's PublicTeammateSkill is the index row, not SKILL.md or its path.
 pub(crate) fn desk_index(store: &Store) -> Result<Vec<StoredTeammateSkill>, String> {
+    // Do not let the checked browser reader treat a non-directory
+    // ancestor as a simply missing index on Windows.
+    active_base_dir(store)?;
     let Some(value) = crate::desk_reads::profile_json(store, EDIT_INDEX_PATH)? else {
         return Ok(Vec::new());
     };
@@ -296,7 +319,7 @@ pub fn folder_of(store: &Store, teammate_id: &str) -> Option<PathBuf> {
     if !is_safe_segment(teammate_id) {
         return None;
     }
-    let dir = active_base_dir(store).join(teammate_id);
+    let dir = active_base_dir(store).ok()?.join(teammate_id);
     dir.is_dir().then_some(dir)
 }
 
@@ -311,7 +334,7 @@ pub fn kept_skill_text(store: &Store, teammate_id: &str, name: &str) -> Option<S
     if !is_safe_segment(teammate_id) || !is_valid_skill_name(name) {
         return None;
     }
-    let base = active_base_dir(store);
+    let base = active_base_dir(store).ok()?;
     let path = base.join(teammate_id).join(name).join("SKILL.md");
     fs::read_to_string(path).ok()
 }
@@ -520,6 +543,41 @@ mod tests {
             "a lookup through a non-directory must not read the older Electron list");
         fs::remove_file(&native).unwrap();
         assert_eq!(edit_index(&store, "tm_wren").unwrap().read()[0].skill_id, skill.skill_id);
+    }
+
+    #[test]
+    fn job252_non_directory_skill_ancestor_never_substitutes_older_skills() {
+        let (_tmp, store) = test_store("blocked-ancestor");
+        let native = store.root().join(STORE_DIR);
+        let electron = store.electron().join(STORE_DIR);
+        let skill = add(&store, "tm_wren", &check_cause(), None).unwrap();
+        fs::rename(&native, &electron).unwrap();
+        let older = fs::read(electron.join(INDEX_FILE)).unwrap();
+        // A genuinely absent folder still allows the companion.
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap()[0].skill_id, skill.skill_id);
+        assert!(folder_of(&store, "tm_wren").is_some());
+        assert!(kept_skill_text(&store, "tm_wren", &skill.name).is_some());
+        // A regular file at the native directory name is not absence;
+        // neither a list nor the run's own skill-folder lookup may fall back.
+        fs::write(&native, b"not a folder").unwrap();
+        assert!(matches!(edit_index(&store, "tm_wren"), Err(error) if error == UNREADABLE));
+        assert!(matches!(list_checked(&store, Some("tm_wren")), Err(error) if error == UNREADABLE));
+        assert!(folder_of(&store, "tm_wren").is_none());
+        assert!(kept_skill_text(&store, "tm_wren", &skill.name).is_none());
+        assert!(desk_index(&store).is_err());
+        assert!(add(&store, "tm_wren", &check_cause(), None).is_err());
+        assert_eq!(fs::read(&native).unwrap(), b"not a folder");
+        assert_eq!(fs::read(electron.join(INDEX_FILE)).unwrap(), older);
+        fs::remove_file(&native).unwrap();
+        fs::create_dir(&native).unwrap();
+        assert_eq!(list_checked(&store, Some("tm_wren")).unwrap()[0].skill_id, skill.skill_id);
+        // The ancestor may also be the profile root itself.
+        fs::remove_dir(&native).unwrap();
+        fs::remove_dir(store.root()).unwrap();
+        fs::write(store.root(), b"not a profile").unwrap();
+        assert!(matches!(edit_index(&store, "tm_wren"), Err(error) if error == UNREADABLE));
+        assert!(matches!(list_checked(&store, Some("tm_wren")), Err(error) if error == UNREADABLE));
+        assert_eq!(fs::read(electron.join(INDEX_FILE)).unwrap(), older);
     }
 
     // a-tune-can-give-a-claude-teammate-a-skill.test.ts:180–191

@@ -904,3 +904,59 @@ fn a_retried_turn_is_not_evicted_early_from_sent_by_an_earlier_start_error() {
     );
     assert_eq!(started, 1, "a retried turn must not lose its sent guard early and start a duplicate fix");
 }
+
+#[cfg(windows)]
+#[test]
+fn job252_check_descendant_peer(){
+    if std::env::var_os("LOCUST_JOB252_CHECK_PEER").is_none(){return;}
+    let pid=std::process::id();
+    let birth=crate::process_identity::observe(pid).birth().expect("this actual peer is held");
+    std::fs::write("peer-ready",format!("{pid} {birth}")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    std::fs::write("peer-finished","did not stop").unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_timed_check_ends_the_actual_descendant_that_keeps_its_pipe_open(){
+    let dir=TempDir::new("job252-check-tree");
+    std::fs::copy(std::env::current_exe().unwrap(),dir.0.join("peer.exe")).unwrap();
+    CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.set(None));
+    let start=std::time::Instant::now();
+    let result=run_check_command("set LOCUST_JOB252_CHECK_PEER=1&& peer.exe --exact edit_check::tests::job252_check_descendant_peer --nocapture",&dir.0.canonicalize().unwrap(),2_000);
+    assert_eq!(CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.get()),Some(true),"the held job must be empty before the owner's Drop can clean it up");
+    assert!(result.timed_out,"actual shell and child exceeded the deadline: {result:?}");
+    let ready=std::fs::read_to_string(dir.0.join("peer-ready")).expect("descendant actually ran");
+    let (pid,birth)=ready.split_once(' ').unwrap();
+    assert!(crate::process_identity::observe(pid.parse().unwrap()).gone(Some(birth.parse().unwrap())),"the shell stopped but its child did not");
+    assert!(!dir.0.join("peer-finished").exists());
+    assert!(start.elapsed()<std::time::Duration::from_secs(8),"{:?}",start.elapsed());
+}
+
+#[test]
+fn job252_a_reader_with_no_close_does_not_hold_the_check_forever(){
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+    let (release,held)=std::sync::mpsc::channel::<()>();
+    let (entered,ready)=std::sync::mpsc::channel::<()>();
+    let completed=Arc::new(AtomicBool::new(false));
+    let seen=completed.clone();
+    let reader=std::thread::spawn(move||{
+        entered.send(()).unwrap();
+        // Safety bound only: a planted unbounded join must return red, not
+        // hang the test process. The ordinary road returns before this gate.
+        let _=held.recv_timeout(std::time::Duration::from_secs(8));
+        seen.store(true,Ordering::Release);
+    });
+    ready.recv().unwrap();
+    let drained=finish_readers_bounded(vec![reader]);
+    let ended_before_release=completed.load(Ordering::Acquire);
+    let _=release.send(());
+    assert!(!drained,"an unclosed pipe is not a drained pipe");
+    assert!(!ended_before_release,"the drain returned only after the held reader ended");
+
+    let completed=Arc::new(AtomicBool::new(false));
+    let seen=completed.clone();
+    let reader=std::thread::spawn(move||seen.store(true,Ordering::Release));
+    assert!(finish_readers_bounded(vec![reader]),"an actual finished pipe is drained");
+    assert!(completed.load(Ordering::Acquire));
+}

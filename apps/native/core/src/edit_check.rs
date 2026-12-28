@@ -137,6 +137,10 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
         c.args(["-c", command]);
         c
     };
+    let cwd=match crate::child_paths::ordinary(cwd) {
+        Ok(path)=>path,
+        Err(e)=>return CheckRun{exit_code:None,output:String::new(),timed_out:false,error:Some(e.to_string())},
+    };
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -148,7 +152,11 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
         cmd.process_group(0);
     }
 
-    let mut child = match cmd.spawn() {
+    #[cfg(windows)]
+    let launched=crate::runtime::process::spawn(&mut cmd,Stdio::null(),Stdio::piped());
+    #[cfg(not(windows))]
+    let launched=cmd.spawn();
+    let mut child = match launched {
         Ok(c) => c,
         Err(e) => {
             return CheckRun {
@@ -183,16 +191,17 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     timed_out = true;
-                    kill_process_tree(&mut child);
-                    let _ = child.wait();
+                    stop_check_tree(&mut child);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                for r in readers {
-                    let _ = r.join();
-                }
+                // A failed wait is not an answer that the child or its
+                // holders of the output pipes have exited.
+                #[cfg(windows)]
+                stop_check_tree(&mut child);
+                finish_readers(readers);
                 let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
                 return CheckRun {
                     exit_code: None,
@@ -204,15 +213,13 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
         }
     }
 
-    for r in readers {
-        let _ = r.join();
-    }
+    let drained=finish_readers(readers);
     let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     CheckRun {
         exit_code,
         output,
         timed_out,
-        error: None,
+        error: (!drained&&!timed_out).then(||"The check's output did not close.".into()),
     }
 }
 
@@ -237,17 +244,51 @@ fn spawn_bounded_reader(
     })
 }
 
-fn kill_process_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
+#[cfg(all(test,windows))]
+thread_local! {
+    static CHECK_TREE_ENDED_BEFORE_DROP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn stop_check_tree(child:&mut crate::runtime::process::OwnedChild) {
+    #[cfg(windows)]
     {
-        let pid = child.id() as libc::pid_t;
-        if pid > 0 {
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
-        }
+        // The job was assigned before the shell could start a worker. No
+        // numeric PID lookup and no root-only wait.
+        let _=child.kill();
+        let _confirmed=crate::runtime::process::confirm_owned_exit(child,Duration::from_secs(1));
+        #[cfg(test)]
+        CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.set(Some(_confirmed)));
     }
-    let _ = child.kill();
+    #[cfg(not(windows))]
+    {
+        #[cfg(unix)]
+        {
+            let pid=child.id() as libc::pid_t;
+            if pid>0 {unsafe{libc::killpg(pid,libc::SIGKILL);}}
+        }
+        let _=child.kill();
+        let _=child.wait();
+    }
+}
+
+// A Windows pipe can still be held by a process we could not confirm
+// ended. The worker must not join that pipe forever after its deadline.
+fn finish_readers(readers:Vec<std::thread::JoinHandle<()>>)->bool{
+    #[cfg(windows)]
+    { finish_readers_bounded(readers) }
+    #[cfg(not(windows))]
+    {for r in readers{let _=r.join();}true}
+}
+
+#[cfg(any(windows,test))]
+fn finish_readers_bounded(readers:Vec<std::thread::JoinHandle<()>>)->bool{
+    let until=Instant::now()+Duration::from_secs(1);
+    while readers.iter().any(|r|!r.is_finished())&&Instant::now()<until{
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let drained=readers.iter().all(|r|r.is_finished());
+    for r in readers{if r.is_finished(){let _=r.join();}}
+    drained
 }
 
 fn encode_uri(input: &str) -> String {

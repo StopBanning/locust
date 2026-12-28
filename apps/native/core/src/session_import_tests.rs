@@ -279,6 +279,15 @@ fn opencode_export(id: &str, now_ms: i64) -> String {
     .to_string()
 }
 
+#[cfg(windows)]
+fn sqlite_exec(db_path: &Path, sql: &str) {
+    // Only the test CREATES a synthetic Cursor database. The importer
+    // above opens it read-only through the actual Windows SQLite road.
+    let db=rusqlite::Connection::open(db_path).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+#[cfg(not(windows))]
 fn sqlite_exec(db_path: &Path, sql: &str) {
     let out = Command::new("sqlite3")
         .arg(db_path)
@@ -1038,4 +1047,74 @@ mod interrupted_imports {
         assert_eq!(again.unwrap_err(), "That conversation is already in Locust.");
     }
 
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_cursor_sqlite_reads_the_real_store_but_never_creates_or_writes_it() {
+    let tmp=TempRoot::new("cursor-readonly");
+    let missing=tmp.0.join("missing.db");
+    assert!(run_sqlite_readonly(&missing,"SELECT 1;").is_err());
+    assert!(!missing.exists(),"absence must not create a database");
+    let db=tmp.0.join("store.db");
+    sqlite_exec(&db,"CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES('0','first');");
+    let before=fs::read(&db).unwrap();
+    let modified=fs::metadata(&db).unwrap().modified().unwrap();
+    assert_eq!(run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='0';").unwrap(),"first\n");
+    assert_eq!(run_sqlite_readonly(&db,"SELECT NULL;").unwrap(),"\n");
+    assert_eq!(run_sqlite_readonly(&db,"SELECT 'first' UNION ALL SELECT 'second';").unwrap(),"first\nsecond\n");
+    assert_eq!(run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='absent';").unwrap(),"");
+    // Read SQLite's effective setting through the actual connection,
+    // not elapsed wall time or a test-only flag.
+    assert_eq!(run_sqlite_readonly(&db,"PRAGMA busy_timeout;").unwrap(),"0\n");
+    // RETURNING requires the same reader to step the write statement. The
+    // file itself must refuse; a read/write-open mutation would change it.
+    let refused=run_sqlite_readonly(&db,"UPDATE meta SET value='other' WHERE key='0' RETURNING value;");
+    assert!(refused.is_err(),"the actual connection opened the store for writing");
+    assert_eq!(run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='0';").unwrap(),"first\n");
+    assert_eq!(fs::read(&db).unwrap(),before);
+    assert_eq!(fs::metadata(&db).unwrap().modified().unwrap(),modified);
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_cursor_sqlite_preserves_broken_unknown_and_missing_blob_refusals() {
+    let tmp=TempRoot::new("cursor-refusal");
+    let home=tmp.0.join(".cursor");
+    let now_ms=parse_iso_ms("2026-10-19T12:00:00Z").unwrap();
+    let cwd=tmp.0.to_string_lossy().into_owned();
+    let folder=cursor_fixture(&home,&cwd,now_ms);
+    let db=folder.join("store.db");
+    assert_eq!(list_cursor_sessions(&home,Some(now_ms)).len(),1);
+    let before=fs::read(&db).unwrap();
+    assert!(cursor_exchanges(&home,CURSOR_ID,&cwd).is_ok());
+    assert_eq!(fs::read(&db).unwrap(),before);
+    // The root row still exists and the chat still lists, but its blobs
+    // disappeared. Do not import a prefix of a conversation.
+    sqlite_exec(&db,"DELETE FROM blobs;");
+    assert_eq!(list_cursor_sessions(&home,Some(now_ms)).len(),1);
+    assert_eq!(cursor_exchanges(&home,CURSOR_ID,&cwd).unwrap_err(),"A Cursor message is unavailable or too large to import.");
+    // Invalid metadata stays a refusal, not a synthetic empty conversation.
+    sqlite_exec(&db,"UPDATE meta SET value='not hex' WHERE key='0';");
+    assert!(list_cursor_sessions(&home,Some(now_ms)).is_empty());
+    assert_eq!(cursor_exchanges(&home,CURSOR_ID,&cwd).unwrap_err(),"Unknown Cursor session format.");
+    fs::write(&db,b"not sqlite").unwrap();
+    let broken=fs::read(&db).unwrap();
+    assert!(list_cursor_sessions(&home,Some(now_ms)).is_empty());
+    assert!(cursor_exchanges(&home,CURSOR_ID,&cwd).is_err());
+    assert_eq!(fs::read(&db).unwrap(),broken);
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_cursor_sqlite_busy_read_is_refused_and_never_becomes_empty_data() {
+    let tmp=TempRoot::new("cursor-held");
+    let db=tmp.0.join("store.db");
+    sqlite_exec(&db,"CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO meta VALUES('0','first');");
+    let held=rusqlite::Connection::open(&db).unwrap();
+    held.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let held_result=run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='0';");
+    assert!(held_result.is_err(),"a held store is unknown, not an empty list");
+    held.execute_batch("ROLLBACK;").unwrap();
+    assert_eq!(run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='0';").unwrap(),"first\n");
 }
