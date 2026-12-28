@@ -997,3 +997,49 @@ fn job250_busy_queue_edit_clear_requeue_and_discard_survive_a_fresh_window() {
     assert!(fresh.find("queued").is_none());
     assert_eq!(pairs(&disk.rows()),[("run_other","Other words.")]);
 }
+
+// An Add acknowledgement owns the page-point note which was in the queued
+// packet, not text typed into the same point while the write was held.
+#[test]
+fn job253_queued_point_note_edited_during_add_survives_its_receipt() {
+    #[inline(never)]
+    fn mount(disk: &Disk) -> (Box<Runtime<State>>, mpsc::Receiver<()>, mpsc::Sender<()>, mpsc::Receiver<()>) {
+        let mut s = disk.state();
+        busy_here(&mut s);
+        let (release, writing) = pause_write(&mut s);
+        let (rt, ready) = job222_window(s);
+        (rt, ready, release, writing)
+    }
+    let disk = Disk::new(json!([]));
+    let (mut rt, ready, release, writing) = mount(&disk);
+    job222_land(&mut rt, &ready);
+    let point = locust_core::browser_point::read_browser_point(&json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("made-up picker answer").point;
+    rt.update(move |s, _| crate::page_points_ui::take_answer(s, locust_core::browser_point::PointAnswer::Picked { point, png: None }));
+    rt.frame(0.016);
+    let (x, y) = rt.find("point-1/note").expect("the point note editor");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("First note");
+    rt.frame(0.016);
+    type_and_queue(&mut rt);
+    writing.recv_timeout(WAIT).expect("the real Queue press started its saved write");
+    assert!(disk.rows().is_empty());
+    assert!(rt.find("point-1/note").is_some(), "the unacknowledged draft is still drawn");
+    assert!(rt.accessibility_action("point-1/note", rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value("Another note".into()))), "the mounted text box accepts the edit");
+    rt.frame(0.016);
+    let newer = rt.state.page_points.notes["point-1"].text.clone();
+    assert_eq!(newer, "Another note");
+    release.send(()).unwrap();
+    job222_land(&mut rt, &ready);
+    let saved = disk.rows();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].text.contains("First note"));
+    assert!(!saved[0].text.contains("Another note"));
+    assert_eq!(rt.state.page_points.notes.get("point-1").map(|e| e.text.as_str()), Some(newer.as_str()),
+        "the accepted packet must not erase a newer note");
+}
