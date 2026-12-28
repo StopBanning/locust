@@ -160,6 +160,11 @@ fn uncertain() -> CloudDispatchError {
     CloudDispatchError::AdmissionUncertain { message: "Locust could not confirm the cloud mission. It was not started again.".into() }
 }
 
+/// Refusals the service gives before it opens a provider: nothing was sent, so the draft may be sent again.
+fn never_started(words: &str) -> bool {
+    [MISSING_GH, CLOSED, crate::cloud_computer::receipts::UNREADABLE].contains(&words)
+}
+
 pub(crate) fn begin_native(
     input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + Send + Sync + 'static,
     mode: crate::approval::Mode, effort: Option<String>, resume: Option<String>,
@@ -217,7 +222,10 @@ pub(crate) fn begin_on_driver(
         exact: input.clone(), stop, owner: Arc::downgrade(owner),
         notices: notices.clone(), admission: Mutex::new(admission), driver, ended: Mutex::new(ended), settling, launch,
     });
-    let ticket = service.request_with_dispatch(Request::Dispatch(input), Some(bridge)).map_err(|_| uncertain())?;
+    let ticket = service.request_with_dispatch(Request::Dispatch(input), Some(bridge)).map_err(|message| {
+        // Refused before it was queued, except where this very mission is already there.
+        if message == crate::cloud_turns::ALREADY_ADMITTED { uncertain() } else { CloudDispatchError::RuntimeStartFailed { message } }
+    })?;
     ticket.on_answer(Arc::new(move || { let _ = notices.send(Notice::Changed); }));
     while let Ok(notice) = receive.recv() {
         match notice {
@@ -227,6 +235,10 @@ pub(crate) fn begin_on_driver(
                 if let Some(answer) = ticket.poll() {
                     return match answer {
                         Ok(Reply::Dispatch(Err(error))) => Err(error),
+                        Err(error) => {
+                            let message = error.words();
+                            Err(if never_started(&message) { CloudDispatchError::RuntimeStartFailed { message } } else { uncertain() })
+                        }
                         _ => Err(uncertain()),
                     };
                 }

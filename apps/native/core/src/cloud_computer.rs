@@ -1456,7 +1456,7 @@ pub use sign_in::{
 #[path = "cloud_computer/sign_in_route_tests.rs"]
 mod sign_in_route_tests;
 
-mod receipts;
+pub(crate) mod receipts;
 #[cfg(test)]
 pub(crate) fn receipt_operation_waiting(local: &Path, repo: &str) -> bool {
     receipts::ReceiptFile::operation_waiting(local, repo)
