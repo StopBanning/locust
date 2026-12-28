@@ -247,9 +247,21 @@ impl CommentReader {
                 page: 1,
                 seen: Vec::new(),
             });
+        // GitHub dates comments by its own clock. Read five minutes further back than the last read, so one is not
+        // passed over when this computer's clock runs fast; `seen` keeps it from being raised twice.
+        let read_at = |iso: &str| {
+            DateTime::parse_from_rfc3339(iso)
+                .ok()
+                .map(|d| d.with_timezone(&chrono::Utc))
+        };
+        let Some(enabled) = read_at(&watch.enabled_at) else {
+            return none();
+        };
+        let asked = read_at(&before.since)
+            .map_or(enabled, |since| (since - chrono::Duration::minutes(5)).max(enabled));
         let list_endpoint = format!(
             "repos/{repository}/issues/comments?since={}&per_page=100&page={}&sort=created&direction=asc",
-            encode_uri_component(&before.since),
+            encode_uri_component(&asked.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             before.page
         );
         let Ok(rows_text) = gh(&["api", &list_endpoint], folder) else {
@@ -259,12 +271,8 @@ impl CommentReader {
             return none();
         };
 
-        let enabled_ms = DateTime::parse_from_rfc3339(&watch.enabled_at)
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(i64::MAX);
-        let since_ms = DateTime::parse_from_rfc3339(&before.since)
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(i64::MAX);
+        // Never before the moment this was turned on.
+        let asked_ms = asked.timestamp_millis();
 
         let mut seen_list = before.seen.clone();
         let mut seen_set: HashSet<String> = seen_list.iter().cloned().collect();
@@ -306,7 +314,7 @@ impl CommentReader {
                 continue;
             };
             let created_ms = created_dt.timestamp_millis();
-            if created_ms < enabled_ms || created_ms < since_ms {
+            if created_ms < asked_ms {
                 continue;
             }
             if seen_set.insert(id_str.clone()) {

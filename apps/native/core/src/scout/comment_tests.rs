@@ -1664,6 +1664,23 @@ fn reads_the_signed_in_login_once_and_a_single_since_bounded_comments_page_per_l
     );
     assert!(calls[2][1].contains("since=2026-09-16T10%3A00%3A00Z&per_page=100"));
 }
+// GitHub dates a comment by its own clock, so with this computer's clock a little fast a new one can be dated before
+// the last read.
+#[test]
+fn a_comment_dated_just_before_the_last_read_is_raised_once() {
+    let reader = CommentReader::new();
+    let (quiet, _) = electron_read(&reader, &electron_watch(), vec![]);
+    let mut watch = quiet.watch;
+    watch.repositories.get_mut("acme/app").unwrap().since = "2026-09-16T10:05:00Z".into();
+    let late = ok_gh_comment(9, "colin", "/locust ada go", 212, "2026-09-16T10:04:55Z");
+    let before_it_was_on = ok_gh_comment(8, "colin", "/locust ada old", 212, "2026-09-16T09:59:59Z");
+    let (first, calls) = electron_read(&reader, &watch, vec![before_it_was_on, late.clone()]);
+    assert!(calls.iter().any(|a| a[1].contains("since=2026-09-16T10%3A00%3A00Z&")));
+    assert_eq!(first.facts.len(), 1);
+    assert_eq!(first.facts[0].comment_ask.as_ref().unwrap().id, "9");
+    let (second, _) = electron_read(&reader, &first.watch, vec![late]);
+    assert!(second.facts.is_empty());
+}
 // case: ignores another author, an old comment edited today, and an inline trigger
 #[test]
 fn ignores_another_author_an_old_comment_edited_today_and_an_inline_trigger() {
