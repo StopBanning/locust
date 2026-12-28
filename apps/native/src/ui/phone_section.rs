@@ -837,7 +837,9 @@ pub(super) type DeskSettings = (locust_core::workspace_settings::WorkspaceSettin
 pub(super) fn take_desk_settings(s: &mut State) -> Option<DeskSettings> {
     // A browser writer holds this slot through its checked disk write.
     // A busy slot is not an empty receipt; the writer wakes us on release.
-    match s.phone_anywhere_link.desk_settings.try_lock() {
+    // Explicit in-memory Mutex, not a file lock (the file-lock scan
+    // must not mistake the receipt slot for an OS lease).
+    match std::sync::Mutex::try_lock(&s.phone_anywhere_link.desk_settings) {
         Ok(mut pending) => pending.take(),
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner().take(),
         Err(std::sync::TryLockError::WouldBlock) => None,
