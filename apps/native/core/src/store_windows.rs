@@ -335,7 +335,7 @@ pub(crate) fn preview_directory_prefix(path:&Path)->io::Result<bool>{
         let file=match open_relative(Some(chain.top()),&name,READ_ATTR|TRAVERSE,
             SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false){
             Ok(file)=>file,
-            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(false),
+            Err(e) if crate::store_windows_rules::known_missing_preview_child(e.raw_os_error())=>return Ok(false),
             Err(e)=>return Err(e),
         };
         let id=checked_kind(&file,true)?;

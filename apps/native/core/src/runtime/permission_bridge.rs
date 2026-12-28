@@ -239,15 +239,33 @@ fn open_windows_plan_root(plans: &Path) -> io::Result<(PathBuf, std::fs::File)> 
     Ok((local, held))
 }
 
-#[cfg(windows)]
-fn checked_windows_plan_root(plans: &Path) -> bool {
-    match crate::store_windows::preview_directory_prefix(plans){
+#[cfg(any(windows,test))]
+fn plan_start_directory_answer(prefix:io::Result<bool>,derived_plans:bool)->bool{
+    match prefix{
         Ok(true)=>true,
         // Only the derived Claude config's plans name may not exist yet.
         // Claude creates it, not the permission host. The actual Write
         // still opens the complete ordinary root (windows_plan_target).
-        Ok(false)=>plans.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("plans")),
+        Ok(false)=>derived_plans,
         Err(_)=>false,
+    }
+}
+
+#[cfg(windows)]
+fn checked_windows_plan_root(plans: &Path) -> bool {
+    let derived=plans.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("plans"));
+    plan_start_directory_answer(crate::store_windows::preview_directory_prefix(plans),derived)
+}
+
+#[cfg(test)]
+#[test]
+fn job252_plan_start_allows_only_existing_or_proven_missing_derived_directory(){
+    assert!(plan_start_directory_answer(Ok(true),true));
+    assert!(plan_start_directory_answer(Ok(true),false));
+    assert!(plan_start_directory_answer(Ok(false),true));
+    assert!(!plan_start_directory_answer(Ok(false),false));
+    for code in [2,3,5,32,4395]{
+        assert!(!plan_start_directory_answer(Err(io::Error::from_raw_os_error(code)),true));
     }
 }
 
