@@ -551,7 +551,17 @@ impl Door {
             return false;
         }
         let Some(port) = url::Url::parse(&url).ok().and_then(|u| u.port()) else { return false };
-        TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_ok()
+        if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_err() {
+            return false;
+        }
+        // Another program may have that port by now. A door refuses a wrong key with 401; the file's own is never sent.
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(2)).build();
+        match agent.post(&url).set("authorization", &format!("Bearer {}", "0".repeat(64))).send_string("{}") {
+            Ok(_) => false,
+            Err(ureq::Error::Status(code, _)) => code == 401,
+            // No answer: perhaps a busy Locust, whose file is never taken.
+            Err(ureq::Error::Transport(_)) => true,
+        }
     }
 
     fn start(&self) -> Result<(), String> {
