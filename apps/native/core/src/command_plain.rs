@@ -880,16 +880,6 @@ fn git_here(all: &[String]) -> Option<Step> {
             })
         })
     };
-    // Writes a file, or runs the program a setting or the option names. Git takes a long option cut short too.
-    if matches!(sub, "diff" | "log" | "shortlog" | "reflog" | "show" | "grep")
-        && args.iter().take_while(|a| a.as_str() != "--").any(|a| {
-            a.starts_with("--out")
-                || a.starts_with("--ext")
-                || (sub == "grep" && (a.starts_with("-O") || a.starts_with("--open")))
-        })
-    {
-        return None;
-    }
     match sub {
         "status" => Some(Step::looking("Shows which files have changed.")),
         "diff" => {
