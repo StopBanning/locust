@@ -149,7 +149,7 @@ fn github_action(failed: &'static str, work: impl FnOnce() -> Answer) -> Answer 
 }
 
 fn needs_sign_in(card: &Card) -> bool {
-    matches!(card.account, Some(GithubAccount::SignedOut | GithubAccount::Expired { .. }))
+    card.account.as_ref().is_some_and(locust_core::github_account::may_sign_in)
 }
 
 fn sign_in(s: &mut State) {
