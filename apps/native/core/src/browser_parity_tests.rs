@@ -59,12 +59,14 @@ fn allows_http_https_localhost_and_workspace_file_urls_and_refuses_outside_paths
     assert_eq!(origin(&u2), "http://localhost:3000");
 
     let u3 = resolve("./index.html", Some(&workspace)).unwrap();
-    assert_eq!(u3.to_file_path().unwrap(), real_inside);
+    assert_eq!(u3.to_file_path().unwrap(), crate::child_paths::ordinary(&real_inside).unwrap());
+    assert_eq!(u3.to_file_path().unwrap().canonicalize().unwrap(), real_inside);
     assert_eq!(origin(&u3), "file://workspace");
 
     let inside_url = Url::from_file_path(&inside_file).unwrap();
     let u4 = resolve(inside_url.as_str(), Some(&workspace)).unwrap();
-    assert_eq!(u4.to_file_path().unwrap(), real_inside);
+    assert_eq!(u4.to_file_path().unwrap(), crate::child_paths::ordinary(&real_inside).unwrap());
+    assert_eq!(u4.to_file_path().unwrap().canonicalize().unwrap(), real_inside);
     assert_eq!(origin(&u4), "file://workspace");
 
     assert!(resolve("../outside.html", Some(&workspace)).is_err());

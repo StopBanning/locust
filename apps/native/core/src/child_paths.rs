@@ -180,6 +180,8 @@ mod tests{
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         run(&["init","-q","-b","main"]);
+        // This witness tests byte-for-byte checkout, not the host Git user config.
+        run(&["config","core.autocrlf","false"]);
         fs::write(repo.join("fixture"),b"one\n").unwrap();
         run(&["add","fixture"]);
         run(&["-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","one"]);
