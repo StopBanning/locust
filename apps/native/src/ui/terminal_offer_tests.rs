@@ -106,6 +106,20 @@ fn is_not_made_where_there_is_no_terminal_to_open() {
     assert!(!open_menu(&mut rt).iter().any(|l| l.starts_with("Open in terminal")));
 }
 
+/// App.tsx:906, :8892: Antigravity found through its CLI has a session a terminal can open; its app alone has none.
+#[test]
+fn antigravity_is_offered_its_terminal_when_it_was_found_through_its_cli() {
+    use locust_core::agents::{Auth, Found, Probe};
+    let mut rt = window("antigravity", false);
+    for through_cli in [false, true] {
+        rt.state.settings_panel.agents = Some(vec![Found {
+            id: "antigravity".into(), display_name: "Antigravity".into(), installed: true, version: None,
+            auth: Auth::Unknown, ready: true, status: Probe::Ready, unsupported_note: None, through_cli, checking: false,
+        }]);
+        assert_eq!(shown_terminal(&rt.state).is_some(), through_cli);
+    }
+}
+
 #[test]
 fn heads_the_more_menu_and_is_no_longer_a_header_button_of_its_own() {
     // case: heads the ... menu, and is no longer a header button of its own (0.797: the header is a row of icons)

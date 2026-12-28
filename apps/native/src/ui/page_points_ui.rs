@@ -32,7 +32,12 @@ pub(super) struct PagePoints {
     /// The address of a page that would not run the picker.
     pub blocked: Option<String>,
     pub next: u64,
+    /// The parts the message being sent took out of the box, until its send holds them.
+    pub going: Vec<Part>,
 }
+
+/// A part and its note as it is typed.
+pub(super) type Part = (PagePointChip, Option<TextEdit>);
 
 fn active_tab(s: &State) -> Option<(u64, String)> {
     active_of(&crate::invariants::lock(&s.browser.host))
@@ -305,8 +310,19 @@ pub(super) fn sent(s: &mut State) {
 pub(super) fn take_into(s: &mut State, typed: &str) -> String {
     let (message, attached) = with_points(s, typed, &s.attached);
     s.attached = attached;
+    s.page_points.going = s.page_points.chips.iter()
+        .map(|chip| (chip.clone(), s.page_points.notes.get(&chip.id).cloned())).collect();
     sent(s);
     message
+}
+
+/// Parts whose message did not go are in the box again. Every box shares them, so they go to the one on screen.
+pub(super) fn put_back(s: &mut State, parts: Vec<Part>) {
+    for (chip, note) in parts {
+        if s.page_points.chips.iter().any(|kept| kept.id == chip.id) { continue; }
+        if let Some(note) = note { s.page_points.notes.insert(chip.id.clone(), note); }
+        s.page_points.chips.push(chip);
+    }
 }
 
 #[cfg(test)]

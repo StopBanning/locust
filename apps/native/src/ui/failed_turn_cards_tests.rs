@@ -129,6 +129,22 @@ fn carrying_on_is_a_button_inside_the_card_not_a_second_card_beside_it() {
     assert!(w.iter().any(|x| x.starts_with("What it did is kept")), "what carrying on keeps is still said: {w:?}");
 }
 
+/// Claude's plan ran out, Codex carried the work on and then failed for a reason of its own: each says what is its own.
+#[test]
+fn after_a_carry_on_each_agents_stop_is_its_own() {
+    let claude = meta();
+    let codex = ledger::Metadata { mission_id: "mission_carried".into(), runtime: "codex".into(), ..Default::default() };
+    let mut items = limited_items();
+    items.truncate(3);
+    items.push(Item::Handoff { from: Box::new(claude), to: Box::new(codex.clone()) });
+    items.push(Item::Note { level: "error".into(), text: "Codex could not start: spawn ENOENT".into() });
+    let said = words(&drawn(items, |snapshot| { snapshot.turn_metas = vec![codex]; snapshot.tip = "mission_carried".into(); }));
+    assert!(said.iter().any(|line| line.starts_with("Claude Code reached its 5-hour limit")), "{said:?}");
+    assert!(!said.iter().any(|line| line.starts_with("Codex reached")), "{said:?}");
+    assert!(said.iter().any(|line| line.contains("Codex could not start")), "its own failure is not folded away: {said:?}");
+    assert!(!said.iter().any(|line| line == SAID), "Claude's limit is still said once");
+}
+
 #[test]
 fn a_limit_turn_that_is_still_going_offers_no_carry_on() {
     let d = window(limited_items(), |snapshot, s| {
@@ -517,6 +533,41 @@ fn job216_carry_on_keeps_starting_disabled_until_its_real_request_answers() {
     rt.update(|s, tx| { crate::poll_data(s, 0.0, tx); });
     for _ in 0..40 { rt.frame(0.016); }
     assert!(rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some("carry-on-button") && e.focusable), "on refusal the remedy is available again");
+    assert!(words(&rt.elements()).iter().any(|word| word == "fixture refusal"), "and the card says why");
+}
+
+/// The answer that came while another conversation was on screen is with its own turn when the person returns, and an
+/// agent list that came back empty is not still loading.
+#[test]
+fn a_refused_carry_on_and_an_empty_agent_list_are_said_on_the_card() {
+    let items = || vec![
+        Item::User("Do the looks pass".into()),
+        Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: "process".into() },
+    ];
+    for (turn, shown) in [("mission_8f3a91c2d4", true), ("another-turn", false)] {
+        let said = words(&window(items(), |_, s| {
+            with_offer(s);
+            s.carry_refusals.lock().unwrap().insert(turn.into(), "Codex is not signed in.".into());
+            s.models.insert(crate::CARRY_TARGET.into(), Vec::new());
+            s.model_menu = Some(crate::CARRY_TARGET.into());
+        }).elements());
+        assert_eq!(said.iter().any(|word| word == "Codex is not signed in."), shown, "{said:?}");
+        assert!(said.iter().any(|word| word == "No models found."), "{said:?}");
+        assert!(!said.iter().any(|word| word.starts_with("Loading models")), "{said:?}");
+    }
+}
+
+#[test]
+fn a_ledger_folder_that_could_not_be_shown_is_said() {
+    let mut s = State::default();
+    let (wake, woke) = std::sync::mpsc::channel();
+    s.ledger_reveal.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    for (answer, said) in [(None, false), (Some("The ledger folder could not be opened.".to_owned()), true)] {
+        s.ledger_reveal.request(answer, |answer| answer);
+        woke.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(crate::failed_turn_cards::ledger_reveal_answered(&mut s), said);
+        assert_eq!(s.composer_note.is_some(), said);
+    }
 }
 
 /// A different admission or a normal user Send must not borrow this
@@ -657,7 +708,7 @@ fn job217_the_failed_admission_uses_the_original_box_and_says_nothing_ran() {
     rt.update(|s,_| {
         crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
         let key = crate::conversation_draft_key(s).unwrap();
-        let origin = crate::send_away::Origin { draft_key: key, queue_key: None, words: "Keep my message".into(), files: Some(vec![]) };
+        let origin = crate::send_away::Origin { draft_key: key, queue_key: None, words: "Keep my message".into(), files: Some(vec![]), carried: Default::default() };
         crate::send_away::return_draft(s, &origin, &locust_core::ledger_failure::sentence(Some("The record could not be made.")));
     });
     rt.frame(0.0);

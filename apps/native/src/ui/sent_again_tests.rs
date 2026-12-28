@@ -120,6 +120,27 @@ fn offers_send_again() {
     assert_eq!(rt.state.draft.text, "half a thought");
 }
 
+// App.tsx:10742-10750 starts the run's own prompt, with nothing from the box.
+#[test]
+fn sends_the_whole_prompt_again_and_leaves_the_boxs_files_and_notes() {
+    let whole = "Summarize the turns, then list every file each of them changed.";
+    let note = locust_core::diff_notes::DiffNote {
+        key: "app.ts:add::1".into(), path: "app.ts".into(), line: Some(1), kind: '+', code: String::new(), text: "Read it.".into(),
+    };
+    let (mut rt, _) = draw_with(&[stopped("Summarize the turns", "claude", &[])], "claude", false, false, |s| {
+        s.ledger.as_mut().unwrap().snapshot.turn_metas[0].prompt = whole.into();
+        s.draft.replace_text("half a thought");
+        s.attached = vec!["mine.md".into()];
+        s.diff_notes.waiting = vec![note.clone()];
+    });
+    press(&mut rt, "send-again-button");
+    let flight = rt.state.flight.as_ref().expect("Send again sent nothing");
+    assert_eq!(flight.message.as_deref(), Some(whole));
+    assert_eq!(rt.state.draft.text, "half a thought");
+    assert_eq!(rt.state.attached, ["mine.md"]);
+    assert_eq!(rt.state.diff_notes.waiting, [note]);
+}
+
 // case: on OpenCode, which reports a tool only once it finishes, does not promise nothing ran (Sol, 0.532)
 #[test]
 fn on_opencode_which_reports_a_tool_only_once_it_finishes_does_not_promise_nothing_ran() {

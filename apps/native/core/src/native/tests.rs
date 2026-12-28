@@ -1747,6 +1747,23 @@ fn a_follow_up_to_a_turn_whose_process_is_gone_is_not_refused_as_running() {
     assert!(prior_of(&id).unwrap().running);
 }
 
+/// A window whose answer was lost finds the turn by this mark, and Stop goes to it. A conversation's later turns need it
+/// as much as its first.
+#[test]
+fn a_follow_ups_record_carries_the_mark_of_the_press_that_sent_it() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    finished(&first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume"));
+    let marked = Origin { window_send_id: Some("window_42_20".into()), ..Default::default() };
+    send_from(job(&t, Some(&first.conversation_id), "Synthetic follow-up"), marked).unwrap();
+    let tip = real_tip(&first.conversation_id).unwrap();
+    assert_ne!(tip, first.conversation_id);
+    finished(&tip);
+    assert_eq!(records(&path_of(&t, &tip))[0]["metadata"]["windowSendId"], "window_42_20");
+}
+
 #[test]
 fn job251_quit_running_ids_keep_the_newest_stamped_turn_per_flag(){
     let pid=std::process::id();

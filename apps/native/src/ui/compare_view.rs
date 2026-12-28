@@ -2631,7 +2631,8 @@ fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,fol
 fn return_comparison_ask(s: &mut State, draft_key: &Option<String>, words: &str, files: &[String], tags: &[String], why: &str) {
     if let Some(key) = draft_key {
         crate::send_away::return_draft(s, &crate::send_away::Origin {
-            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec())
+            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec()),
+            carried: Default::default(),
         }, why);
     }
     if crate::composer_wiring::conversation_draft_key(s) == *draft_key {
@@ -4189,8 +4190,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
     } else if composer_target(s).is_some_and(|target| {
         // App.tsx:10996–11040 always passes Cloud. OpenCode is the exception here:
         // Electron routes it to a Codespace which the Native composer cannot launch.
-        target.pick(s).and_then(|pick| pick.runtime.as_deref())
-            .or(target.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)) != "opencode"
+        crate::thread_view::route_on_the_chip(s, &target).0 != "opencode"
     }) {
         const REFUSAL: &str = "Cloud runs on Codex, Claude or OpenCode: pick one of their models first.";
         // Composer.tsx:2438,2458–2463,2483: aria-disabled in Electron still

@@ -162,6 +162,9 @@ pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
 }
 pub fn file_target(raw: &str) -> Option<FileTarget> {
     let raw = raw.trim().trim_start_matches("file://");
+    // A link writes a space as %20. A name that only holds a percent sign cannot be decoded and stays as written.
+    let decoded = raw.contains('%').then(|| locust_core::reply_pictures::decode_file_path(raw)).flatten();
+    let raw = decoded.as_deref().unwrap_or(raw);
     if raw.contains("://") || raw.contains('\0') {
         return None;
     }
@@ -829,7 +832,11 @@ fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
                 .on_press(move |s: &mut State| {
                     if s.status_change.as_ref() != Some(&held) { return; }
                     s.status_change = None;
-                    s.draft.replace_text(&ask);
+                    // Below what is being written, never over it.
+                    let gap = if s.draft.text.trim().is_empty() { "" } else { "\n\n" };
+                    let end = s.draft.text.len();
+                    s.draft.set_caret(end);
+                    s.draft.insert(&format!("{gap}{ask}"));
                     s.draft.focused = true;
                 }),
         );
@@ -936,7 +943,8 @@ pub(super) enum InlinePiece {
     Math {
         alt: String,
         src: String,
-        baseline: f32,
+        /// None for a displayed formula standing in the paragraph: it has no line of words to sit on.
+        baseline: Option<f32>,
     },
 }
 
@@ -978,6 +986,20 @@ fn is_block_starter(line: &str) -> bool {
     false
 }
 
+/// Whether a block starter also starts its block straight after a line of prose. A numbered list there must begin at 1
+/// (CommonMark), and a sentence may break before `2. `, `#5` or `|x|`.
+fn interrupts_prose(line: &str) -> bool {
+    let t = line.trim();
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 {
+        return &t[..digits] == "1";
+    }
+    if t.starts_with('#') {
+        return t.trim_start_matches('#').starts_with([' ', '\t']);
+    }
+    !t.starts_with('|') || (t.len() > 1 && t.ends_with('|'))
+}
+
 /// Parse a paragraph into prose and inline-math pieces when it contains at least one inline
 /// `![alt](locust-math:...)` listed in `inline_math`.
 fn parse_inline_math_pieces(
@@ -988,32 +1010,30 @@ fn parse_inline_math_pieces(
     let mut pieces = Vec::new();
     let mut pos = 0usize;
     let mut has_math = false;
-    while let Some(rel_open) = para[pos..].find("![") {
-        let open = pos + rel_open;
-        let Some(rel_mid) = para[open + 2..].find(&marker) else {
+    while let Some(rel_mid) = para[pos..].find(&marker) {
+        let mid = pos + rel_mid;
+        let src_start = mid + 2;
+        // The formula's own `![` is the last one before it. An earlier one is the person's words, as in `vec![0; n]`.
+        let Some(rel_open) = para[pos..mid].rfind("![") else {
             break;
         };
-        let mid = open + 2 + rel_mid;
-        let src_start = mid + 2;
         let Some(rel_close) = para[src_start..].find(')') else {
             break;
         };
+        let open = pos + rel_open;
         let close = src_start + rel_close;
         let src = &para[src_start..close];
-        if let Some(&baseline) = inline_math.get(src) {
-            if open > pos {
-                pieces.push(InlinePiece::Text(para[pos..open].replace('\n', " ")));
-            }
-            pieces.push(InlinePiece::Math {
-                alt: para[open + 2..mid].to_owned(),
-                src: src.to_owned(),
-                baseline,
-            });
-            has_math = true;
-            pos = close + 1;
-        } else {
-            pos = close + 1;
+        if open > pos {
+            pieces.push(InlinePiece::Text(para[pos..open].replace('\n', " ")));
         }
+        let baseline = inline_math.get(src).copied();
+        has_math |= baseline.is_some();
+        pieces.push(InlinePiece::Math {
+            alt: para[open + 2..mid].to_owned(),
+            src: src.to_owned(),
+            baseline,
+        });
+        pos = close + 1;
     }
     if !has_math {
         return None;
@@ -1088,7 +1108,8 @@ pub(super) fn split_inline_math_segments(
             && lead.ends_with(')')
             && lead.contains(crate::math_tex::MATH_SRC_PREFIX)
             && parse_inline_math_pieces(lead, inline_math).is_none();
-        if standalone_display_math || (para_buf.is_empty() && is_block_starter(trimmed)) {
+        let starts_a_block = is_block_starter(trimmed) && (para_buf.is_empty() || interrupts_prose(trimmed));
+        if standalone_display_math || starts_a_block {
             flush_para(&mut segments, &mut md_buf, &mut para_buf);
             md_buf.push_str(line);
             continue;
@@ -1598,9 +1619,10 @@ fn render_inline_math_para(
                         let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX / math_scale)?;
                         let (w,h) = (w * math_scale, h * math_scale);
                         let scale_y = h / (px[1] as f32 / 2.0);
-                        let base = *baseline * scale_y;
-                        let d: f32 =
-                            (2.0_f32 * ((text_base - lh * 0.5) - (base - h * 0.5))).clamp(-12.0, 12.0);
+                        let d: f32 = baseline.map_or(0.0, |baseline| {
+                            let base = baseline * scale_y;
+                            (2.0_f32 * ((text_base - lh * 0.5) - (base - h * 0.5))).clamp(-12.0, 12.0)
+                        });
                         let raw_img = el()
                             .role("image")
                             .label(if alt.is_empty() { "Math" } else { alt.as_str() })
@@ -2095,9 +2117,18 @@ pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
     })
 }
 
+/// What Reveal opens, named as the file menu names it.
+fn reveals_in(platform: &str) -> &'static str {
+    match platform {
+        "darwin" => "the Finder",
+        "linux" => "the file manager",
+        _ => "Windows",
+    }
+}
+
 fn viewer_register(l: &crate::look::controls::Look, platform: &str, running: bool) -> El {
     // FileViewer.tsx:387–395, shell.css:21677–21684.
-    let manager = if platform == "darwin" { "the Finder" } else { "Windows" };
+    let manager = reveals_in(platform);
     let words = if running { crate::file_view_page::register().to_owned() } else { format!("Shown here only: Locust never runs a file a teammate made, or opens it in another app. Reveal shows where it is in {manager}.") };
     text(words)
         .key("file-reader/register").w_full().wrap().font(type_::BODY).color(l.c("text-muted"))
@@ -2285,8 +2316,16 @@ mod tests {
             assert_eq!((t.start, t.end), (12, 18));
             assert_eq!(t.path, "src/main.rs");
         }
+        let spaced = file_target("docs/my%20file.md:12").unwrap();
+        assert_eq!((spaced.path.as_str(), spaced.start), ("docs/my file.md", 12));
+        assert_eq!(file_target("docs/100%.md").unwrap().path, "docs/100%.md");
+        assert!(file_target("src/main.rs%00:1").is_none());
         assert!(file_target("https://example.com/a.rs").is_none());
         assert!(file_target("hello").is_none());
+    }
+    #[test]
+    fn reveal_names_this_computers_own_file_manager() {
+        assert_eq!(["darwin", "win32", "linux"].map(reveals_in), ["the Finder", "Windows", "the file manager"]);
     }
     #[test]
     fn code_preserves_unicode_and_has_bounded_colouring() {

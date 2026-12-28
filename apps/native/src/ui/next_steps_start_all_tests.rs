@@ -147,6 +147,7 @@ fn an_unowned_turn_fills_the_new_box_and_starts_no_task() {
         assert!(rt.state.ledger.is_none(), "the source conversation is not continued");
         assert!(rt.state.draft.text.starts_with("Tell people in What's new: Add a line"));
         assert!(!rt.state.next_steps_starting);
+        assert_eq!(rt.state.next_steps_gone.len(), 1, "only the one in the box leaves its card");
         assert!(rt.state.flight.is_none());
     });
 }
@@ -233,5 +234,6 @@ fn start_all_starts_nothing_while_the_folder_needs_its_first_answer() {
         assert!(START_ONE.with(|slot| slot.borrow_mut().take().is_some()), "nothing was started");
         assert!(!rt.state.next_steps_starting);
         assert!(rt.state.next_steps_gone.is_empty());
+        assert_eq!(rt.state.composer_note.as_deref(), Some("Send one message in this folder first, then start them all."));
     });
 }

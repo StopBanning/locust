@@ -154,6 +154,11 @@ pub(crate) fn choose(s: &mut State, on: bool) {
     refresh(s);
 }
 
+/// A task is being started, and the box is emptied when it has.
+pub(crate) fn starting(s: &State) -> bool {
+    s.cloud.codex.starting
+}
+
 /// A send with Cloud on and a Codex model picked starts a Codex Cloud task instead of a turn (`App.tsx` `startCloudTask`).
 /// True when this branch handled the send (started or refused); a refusal is shown over the box and keeps the draft.
 pub(crate) fn send(s: &mut State, typed: &str) -> bool {

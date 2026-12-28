@@ -102,7 +102,20 @@ impl DraftAtPress {
             cloud_route: crate::cloud_window::selected_agent(s) }
     }
     fn matches(&self, s: &State) -> bool { *self == Self::capture(s) }
+    /// The same box, page and route, whatever has been typed or attached there since.
+    fn same_place(&self, s: &State) -> bool {
+        let now = Self::capture(s);
+        self.key == now.key && self.page_visit == now.page_visit && self.route == now.route
+            && self.workspace == now.workspace && self.cloud_route == now.cloud_route
+    }
+    /// The words and files pressed are all still there, with or without more after them.
+    fn still_holds_it(&self, s: &State) -> bool {
+        self.same_place(s) && s.draft.text.starts_with(&self.text) && self.attachments.iter().all(|file| s.attached.contains(file))
+    }
 }
+
+/// The notes on the changes a queued message took into its words, and the conversation they were left in.
+type NotesAtPress = (Option<String>, Vec<locust_core::diff_notes::DiffNote>);
 
 struct TrackedStart {
     attempt: u64,
@@ -115,7 +128,7 @@ enum Intent {
     Rekey { from: String, to: String, hold: bool, cloud_mission: Option<String> },
     Add {
         row: composer::QueuedRow,
-        draft: Option<(DraftAtPress, String, bool, bool)>,
+        draft: Option<(DraftAtPress, String, bool, bool, NotesAtPress)>,
     },
     Remove {
         row: composer::QueuedRow,
@@ -184,7 +197,7 @@ pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool
     defer(s, Intent::Add { row, draft: None })
 }
 
-pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool) {
+pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool, notes: NotesAtPress) {
     if !crate::send_away::claim_queue(s) { return; }
     let Some(mut row) = row(s, text, attachments) else {
         if crate::cloud_window::selected_agent(s).is_some() {
@@ -197,7 +210,7 @@ pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typ
     let repeats = s.queue_io.deferred.iter().chain(s.queue_io.writing.iter()).any(|intent|
         matches!(intent, Intent::Add { draft: Some((old, ..)), .. } if old == &draft));
     if !repeats {
-        defer(s, Intent::Add { row, draft: Some((draft, typed, running, send_now)) });
+        defer(s, Intent::Add { row, draft: Some((draft, typed, running, send_now, notes)) });
     }
 }
 
@@ -361,6 +374,7 @@ pub(super) fn send_row(s: &mut State, key: String, mut row: composer::QueuedRow,
     s.draft.replace_text(&composer::with_attachments(&row.text, &row.attachments));
     let can = can_send(s) && s.compare.composer_mode == compare_view::CompareComposerMode::Direct
         && !crate::folder_confirmation::hold_send(s);
+    if !can { disarm_blocked_send(s, &key, forced); }
     s.draft.replace_text(&original);
     if !can { return; }
     let mut remaining = s.queue_rows.len() - rest.len();
@@ -435,6 +449,13 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                             for row in &mut s.queue_rows {
                                 if originals.iter().any(|r|r.id==row.id) { row.held=Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
                             }
+                        }
+                        // Its words are in neither the box nor the list: shown here held, they are in the next write too.
+                        if let Intent::RestoreSteer { originals, .. } = &intent {
+                            let mut back = originals.clone();
+                            for row in &mut back { row.held.get_or_insert_with(|| QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+                            back.extend(s.queue_rows.iter().filter(|r| !originals.iter().any(|old| old.id == r.id)).cloned());
+                            s.queue_rows = back;
                         }
                         if let Intent::Send { row, .. } = intent
                             && let Some(front) = s.queue_rows.iter_mut().find(|front| front.key == row.key && front.id == row.id)
@@ -531,12 +552,17 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         }
         return;
     }
+    // The words are saved with these notes in them, whatever the box did meanwhile.
+    if let Intent::Add { draft: Some((.., (owner, notes))), .. } = &intent { s.diff_notes.went(owner.as_ref(), notes); }
     match intent {
-        Intent::Add { row,draft: Some((draft, typed, running, send_now)) } if draft.matches(s) => {
-            crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
+        Intent::Add { row,draft: Some((draft, typed, running, send_now, _)) } if draft.still_holds_it(s) => {
+            crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &draft.attachments));
             crate::page_points_ui::sent(s);
+            // Left in the box, the words now queued would go twice. What was typed while they were saved stays.
+            let since = s.draft.text[draft.text.len()..].trim_start().to_owned();
             s.draft.clear();
-            s.attached.clear();
+            if !since.is_empty() { s.draft.replace_text(since); }
+            s.attached.retain(|file| !draft.attachments.contains(file));
             s.tagged.clear();
             s.off_the_queue = false;
             // A checkbox or button held across persistence must not stop a different live turn.
@@ -551,8 +577,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         Intent::Remove { row, edit, draft, originals } if draft.matches(s) => {
             if s.queue_send_now.as_ref().is_some_and(|(key,id)|originals.iter().any(|r|&r.key==key&&&r.id==id)){s.queue_send_now=None;}
             if edit {
-                s.draft.replace_text(row.text);
-                s.attached = row.attachments;
+                super::give_back_queued(s, &row.text, row.attachments);
                 finish_known_refusal(s,originals.into_iter().map(|original|original.id).collect());
             }
             s.off_the_queue = edit;
@@ -569,7 +594,8 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         Intent::Send { row, originals, draft } => {
             let ids = originals.iter().map(|original| original.id.clone()).collect();
             s.queue_originals = originals;
-            if !draft.matches(s) || queue_key_now(s).as_deref() != Some(row.key.as_str()) || turn_running(s) {
+            // What is typed in the box meanwhile does not matter to a row that goes by itself.
+            if !draft.same_place(s) || queue_key_now(s).as_deref() != Some(row.key.as_str()) || turn_running(s) {
                 keep_unacknowledged_queue_row(s, row);
                 return;
             }

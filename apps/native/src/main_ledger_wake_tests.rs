@@ -40,6 +40,32 @@ fn ledger_worker_results_share_the_next_minute_wake() {
     );
 }
 
+/// A record that could not be read once says nothing about its turn, which is still there to stop.
+#[test]
+fn one_failed_read_leaves_a_running_turn_its_stop() {
+    for running in [true, false] {
+        let mut s = messages::tests_live_state();
+        s.demo = true;
+        let pane = s.ledger.as_mut().unwrap();
+        pane.snapshot.running = running;
+        pane.due = f64::INFINITY;
+        pane.conversation.conversation_id = Some("m_1".into());
+        s.flight = Some(Flight { teammate_id: pane.header.id.clone(), conversation_id: Some("m_1".into()), header: None, after_tip: None, message: None });
+        let (wake, woke) = std::sync::mpsc::channel();
+        s.ledger_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = rune::Runtime::new(s, |_, _| rune::el(), (100.0, 100.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(ledger_tick);
+        rt.frame(0.0);
+        rt.state.ledger_job.request((), |()| {
+            Err(Box::new((ledger::Session::new(std::path::PathBuf::new(), "m_1".into()), "Could not be read.".to_string())))
+        });
+        woke.recv_timeout(Duration::from_secs(20)).expect("the ledger worker landed");
+        rt.frame(0.1);
+        assert_eq!(rt.state.status, "Could not be read.");
+        assert_eq!(rt.state.flight.is_some(), running);
+    }
+}
+
 /// Home's usage check now lands from a worker (speed-5): the window's setup must arm its wake, or the AT LIMIT tags
 /// appear only when something else happens to redraw the window.
 #[test]

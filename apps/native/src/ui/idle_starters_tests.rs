@@ -162,6 +162,7 @@ fn an_account_that_is_not_signed_in_is_named_in_red_and_the_starters_wait() {
     let with_account = |account: Option<locust_core::agent_accounts::AccountState>| {
         let mut s = state();
         s.teammates[0].account = Some(id.into());
+        s.agent_accounts.read_at = Some(std::time::Instant::now());
         s.agent_accounts.accounts = account
             .into_iter()
             .map(|state| locust_core::agent_accounts::Account { id: id.into(), agent: locust_core::agent_accounts::Agent::Codex, name: "Work Codex".into(), state })
@@ -179,6 +180,12 @@ fn an_account_that_is_not_signed_in_is_named_in_red_and_the_starters_wait() {
     // Removed: the account's name is gone.
     let rt = draw(with_account(None));
     assert_eq!(info(&rt, "idle-hint").text.as_deref(), Some("Sign in to Removed account in Settings > AI agents before Codec starts."));
+    // Not read yet, as just after launch: nothing is known to be wrong.
+    let mut s = with_account(None);
+    s.agent_accounts.read_at = None;
+    let rt = draw(s);
+    assert_eq!(info(&rt, "idle-hint").text.as_deref(), Some("Pick one, or say what you need below."));
+    assert!((info(&rt, "idle-starter-0").opacity - 1.0).abs() < 0.01, "the starters can be pressed");
 }
 
 #[test]
@@ -236,14 +243,22 @@ fn a_starter_pressed_after_a_run_began_but_before_the_next_frame_does_nothing() 
     rt.frame(0.016);
     assert_eq!(rt.state.draft.text, "left as it was", "nothing was sent to a blocked agent");
 
-    // The same press with nothing in the way does send.
+    // The same press with nothing in the way does send: the starter, and nothing of the person's.
     let mut rt = draw(state());
     let r = info(&rt, "idle-starter-0").rect;
+    let starter = info(&rt, "idle-starter-0").label.expect("a starter says what it sends");
+    rt.state.demo = false;
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    rt.state.test_send = Some(std::sync::Arc::new(|_, _| Err("The fixture starts nothing.".into())));
+    rt.state.attached = vec!["mine.md".into()];
     rt.state.draft.replace_text("left as it was");
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.016);
-    assert_ne!(rt.state.draft.text, "left as it was", "the starter went");
+    assert_eq!(rt.state.flight.as_ref().and_then(|f| f.message.clone()), Some(starter), "the starter went");
+    assert_eq!(rt.state.draft.text, "left as it was", "and the box is the person's");
+    assert_eq!(rt.state.attached, ["mine.md"]);
 }
 
 #[test]

@@ -69,6 +69,17 @@ fn current_card(s: &State, scope: &str) -> Option<Vec<NextStep>> {
     })
 }
 
+/// Send a suggested task by the message box's road, leaving what the person has in the box. Its card goes once the task
+/// has, as a turn, a background turn or a cloud task alike.
+fn send_task(s: &mut State, tx: &mut Tx, step: &NextStep, gone: &str) {
+    match send_beside_the_box(s, tx, protocol_tags::next_step_prompt(step)) {
+        None => { s.next_steps_gone.insert(gone.to_owned()); }
+        // Held or refused: it waits in an empty box, where a folder question's Start here finds it.
+        Some(words) if s.draft.text.is_empty() && s.attached.is_empty() => s.draft.replace_text(words),
+        Some(_) => {}
+    }
+}
+
 fn can_start_all(s: &State) -> bool {
     s.engine == Some(Kind::Native)
         && page_shown(s) == pages::Page::Conversation
@@ -107,14 +118,17 @@ fn start_all(s: &mut State, scope: &str, drawn: &[NextStep]) {
     let Some(owner) = s.teammates.iter().find(|teammate| teammate.id == header.id).cloned() else {
         // App.tsx:10649–10653: a turn without a teammate becomes a fresh draft, not an automatic send.
         if let Some(last) = drawn.last() {
-            s.next_steps_gone.extend(drawn.iter().map(|step| gone_key(scope, step)));
+            // Only that one reaches the box, so the others stay on their cards.
+            s.next_steps_gone.insert(gone_key(scope, last));
             fresh_conversation(s);
-            s.draft.replace_text(protocol_tags::next_step_prompt(last));
+            let words = composer::Drafts::restored_text(&protocol_tags::next_step_prompt(last), &s.draft.text);
+            s.draft.replace_text(words);
         }
         return;
     };
     if folder_confirmation::needs_fresh_answer(s, owner.folder.as_deref()) {
         // Do not start this batch around the first-send folder question. An individual Start can ask it.
+        s.composer_note = Some("Send one message in this folder first, then start them all.".into());
         return;
     }
     let scope = scope.to_owned();
@@ -310,14 +324,7 @@ pub(super) fn view(
                         if !may_start(s) {
                             return;
                         }
-                        let previous = s.draft.clone();
-                        s.draft.replace_text(protocol_tags::next_step_prompt(&st));
-                        submit_composer(s, tx, false);
-                        if s.flight.is_some() {
-                            s.next_steps_gone.insert(here_key.clone());
-                        } else if s.folder_question.is_none() {
-                            s.draft = previous;
-                        }
+                        send_task(s, tx, &st, &here_key);
                     }),
             );
         }
@@ -333,11 +340,7 @@ pub(super) fn view(
                         return;
                     }
                     fresh_conversation(s);
-                    s.draft.replace_text(protocol_tags::next_step_prompt(&st));
-                    submit_composer(s, tx, false);
-                    if s.flight.is_some() {
-                        s.next_steps_gone.insert(start_key.clone());
-                    }
+                    send_task(s, tx, &st, &start_key);
                 }),
         );
 

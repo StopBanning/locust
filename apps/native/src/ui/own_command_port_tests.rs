@@ -40,6 +40,7 @@ fn drawing(ask: bool, result: Option<own_command::ResultRow>) -> Runtime<State> 
             args: String::new(),
             lines: vec!["echo project-bang".into(), "git status".into()],
             target: None,
+            at_press: String::new(),
             context: None,
         });
     } else {

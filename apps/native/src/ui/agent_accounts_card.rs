@@ -57,6 +57,9 @@ impl Card {
         self.waker = Some(waker);
     }
 
+    /// The accounts have been read, so one that is not here is really gone.
+    pub(super) fn known(&self) -> bool { self.read_at.is_some() && self.read_error.is_none() }
+
     pub(super) fn form(&self, agent: Agent) -> &Form {
         match agent { Agent::Claude => &self.claude, Agent::Codex => &self.codex }
     }

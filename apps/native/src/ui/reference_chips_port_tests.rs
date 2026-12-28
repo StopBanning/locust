@@ -188,6 +188,32 @@ fn a_ready_remove_saves_only_the_original_conversation_and_never_erases_the_fold
     assert!(folder.is_dir());
 }
 
+/// A button can leave a conversation and send in the new one before the chips are read again, and a start can be accepted
+/// after the person left its box.
+#[test]
+fn a_send_names_the_references_of_its_own_box_and_an_accepted_one_leaves_that_box() {
+    let f = Fixture::read();
+    let picked = references::add_folder(&f.1, &f.folder("docs")).unwrap();
+    let mut s = state(&f, Some("mission_reference52_a"));
+    s.reference_items = vec![picked.clone()];
+    assert_eq!(ids(&s, "mission_reference52_a"), Some(vec![picked.id.clone()]));
+    crate::fresh_conversation(&mut s);
+    let fresh = key_now(&s).unwrap();
+    assert_eq!(ids(&s, &fresh), Some(Vec::new()), "the conversation just left keeps its own");
+
+    // A list that could not be read is not an empty one, which would be saved over it.
+    s.reference_work.load_failed = true;
+    s.references_key = "mission_reference52_a".into();
+    assert_eq!(ids(&s, "mission_reference52_a"), None);
+
+    let mut s = state(&f, None);
+    change(&mut s, vec![picked.clone()]).unwrap();
+    let fresh = key_now(&s).unwrap();
+    assert_eq!(ids(&s, &fresh), Some(vec![picked.id.clone()]));
+    sent(&mut s, &fresh, &[picked.id.clone()]);
+    assert!(s.reference_items.is_empty() && s.reference_work.draft_items.is_empty());
+}
+
 #[test]
 fn the_retry_rereads_a_fixed_list_and_the_failure_is_an_alert() {
     // ReferenceChips.tsx:99–103 contains the retry and alert, not a separate renderer test.

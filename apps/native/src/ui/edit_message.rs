@@ -34,6 +34,9 @@ pub(super) struct Editing {
     /// None until the job has read the records (or when they could not be read): files stay as they are.
     pub offer: Option<Offer>,
     pub put_back: bool,
+    /// The box the edit took over, and the words and files being written there: put back when the edit ends.
+    pub key: Option<String>,
+    pub kept: (String, Vec<String>),
 }
 
 /// The conversation this window started again, and what putting back came to for the turn that began it.
@@ -48,6 +51,8 @@ pub(super) type OfferAnswer = (String, Option<Offer>);
 pub(super) struct Panel {
     pub editing: Option<Editing>,
     pub rewound: Option<Rewound>,
+    /// The send that is out carries the edit. Any other message leaves the turn it was of no longer the newest.
+    pub sending: bool,
     /// What the send job's put-back came to, left for the poll that sees the send land.
     pub receipt: Arc<Mutex<Option<PutBackNote>>>,
     pub offer_job: Latest<OfferAnswer>,
@@ -78,6 +83,7 @@ pub(super) fn start(s: &mut State, turn: String, words: String) {
     if turn_running(s) || s.sending.is_pending() {
         return;
     }
+    let key = conversation_draft_key(s);
     let Some(pane) = s.ledger.as_ref() else { return };
     let metas = &pane.snapshot.turn_metas;
     let Some(at) = metas.iter().position(|m| m.mission_id == turn) else { return };
@@ -91,6 +97,9 @@ pub(super) fn start(s: &mut State, turn: String, words: String) {
         turn: turn.clone(),
         offer: None,
         put_back: false,
+        key,
+        // A second pencil press keeps what the first one set aside, not the first edit's own words.
+        kept: s.edit.editing.take().map_or_else(|| (s.draft.text.clone(), s.attached.clone()), |open| open.kept),
     };
     let (folder, set_aside, store) = (editing.folder.clone(), editing.set_aside.clone(), native::store());
     s.edit.editing = Some(editing);
@@ -102,14 +111,45 @@ pub(super) fn start(s: &mut State, turn: String, words: String) {
             (turn, offer)
         });
     }
+    s.attached.clear();
+    s.recall_at = -1;
     s.draft.replace_text(words);
 }
 
-/// Cancel: the edit is let go and the box is emptied.
+/// Cancel: the edit is let go and the box is as it was before the pencil.
 pub(super) fn cancel(s: &mut State) {
-    s.edit.editing = None;
+    let (words, files) = s.edit.editing.take().map(|open| open.kept).unwrap_or_default();
     s.edit.offer_job.cancel();
-    s.draft.replace_text(String::new());
+    s.recall_at = -1;
+    s.draft.replace_text(words);
+    s.attached = files;
+}
+
+/// The edit ends without Cancel: what it set aside goes back before whatever its box holds now.
+fn put_aside_back(s: &mut State, open: Editing, why: Option<&str>) {
+    let (words, files) = open.kept;
+    match open.key {
+        Some(key) if s.drafts.current().as_deref() != Some(key.as_str()) => s.drafts.return_to(&key, &words, &files, why),
+        _ => {
+            if !words.is_empty() {
+                let together = composer::Drafts::restored_text(&words, &s.draft.text);
+                s.draft.replace_text(together);
+            }
+            composer::drafts::add_unique_files(&mut s.attached, files);
+            if let Some(why) = why { s.draft_return_note = Some(why.to_owned()); }
+        }
+    }
+}
+
+const LET_GO: &str = "You left while editing an earlier message, so the edit was let go. These words will go as a new message.";
+
+/// The conversation the edit was in is no longer on screen: the edit is let go, and its box says so.
+pub(super) fn let_go(s: &mut State) {
+    let Some(open) = s.edit.editing.take() else { return };
+    s.edit.offer_job.cancel();
+    // Already sent, its words are not in the box: only what was set aside goes back.
+    let why = (!std::mem::take(&mut s.edit.sending)).then_some(LET_GO);
+    put_aside_back(s, open, why);
 }
 
 /// What a send should do for the edit open on this conversation: the engine's `Rewind`, and the files to put back first
@@ -135,6 +175,15 @@ pub(super) fn for_send(s: &State) -> Option<ForSend> {
     })
 }
 
+/// Why the edit was not sent. It starts "Not sent" either way: this is not an unconfirmed send.
+pub(super) fn put_back_failed(why: &str) -> String {
+    if send_away::unconfirmed(why) || why.starts_with("Undo was started but its answer was not confirmed") {
+        format!("Not sent. Locust could not confirm whether the files were put back, so look at them before you send this again. ({why})")
+    } else {
+        format!("Not sent: the files could not be put back, so nothing was changed. Untick it to send the edit on its own. ({why})")
+    }
+}
+
 /// The put-back's answer (`{"putBack", "leftAlone", "heldBack"}`) as the thread says it.
 pub(super) fn note_of(answer: &serde_json::Value) -> PutBackNote {
     let words = |key: &str| -> Vec<String> { answer[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() };
@@ -150,9 +199,13 @@ pub(super) fn note_of(answer: &serde_json::Value) -> PutBackNote {
     }
 }
 
-/// The send landed: the edit is done, and the new conversation says it started again.
+/// The send landed: the edit is done, and the new conversation says it started again. After any other message the edit
+/// is let go, and its words stay in the box.
 pub(super) fn sent(s: &mut State, started: &str) {
-    if s.edit.editing.take().is_none() {
+    let edited = std::mem::take(&mut s.edit.sending);
+    let Some(open) = s.edit.editing.take() else { return };
+    put_aside_back(s, open, None);
+    if !edited {
         return;
     }
     let put_back = crate::invariants::lock(&s.edit.receipt).take();
@@ -170,8 +223,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     // Another conversation opened: the edit was of that one, and is let go.
     let here = s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone());
     if s.edit.editing.as_ref().is_some_and(|e| here.as_deref() != Some(e.conversation.as_str())) {
-        s.edit.editing = None;
-        s.edit.offer_job.cancel();
+        let_go(s);
         changed = true;
     }
     if refresh_versions(s) {

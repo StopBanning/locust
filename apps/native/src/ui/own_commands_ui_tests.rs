@@ -230,6 +230,19 @@ fn choosing_a_command_lets_go_of_what_was_attached_to_the_message_being_written(
     assert!(s.attached.is_empty(), "{:?}", s.attached);
 }
 
+/// Words typed while a chosen command is still being expanded stay, under what the command says.
+#[test]
+fn words_typed_while_a_command_is_prepared_are_kept_below_it() {
+    let (dir, mut s) = state();
+    write(&dir.0.join("electron/commands/ship.md"), "Ship it.\n");
+    read_now(&mut s);
+    s.draft.replace_text("/ship");
+    super::choose(&mut s, "ship", Source::Global, "");
+    s.draft.replace_text("/ship and tell Wren");
+    read_now(&mut s);
+    assert_eq!(s.draft.text, "Ship it.\n\nand tell Wren");
+}
+
 // App.tsx applyOwnCommand: `setSelectedTeammateId(mate.teammateId)` for the teammate the file names. For the one already
 // on screen that is no change at all: the mode picked in the box stays, and no menu is closed.
 #[test]

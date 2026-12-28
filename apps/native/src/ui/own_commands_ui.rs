@@ -105,6 +105,8 @@ pub(super) struct Ask {
     pub args: String,
     pub lines: Vec<String>,
     pub target: Option<composer::DraftTarget>,
+    /// What the box said when the command was chosen.
+    pub at_press: String,
     pub context: Option<Context>,
 }
 
@@ -115,6 +117,7 @@ pub(super) struct Chosen {
     pub source: Source,
     pub args: String,
     target: composer::DraftTarget,
+    at_press: String,
     context: Context,
 }
 
@@ -128,7 +131,7 @@ pub(super) fn menu_rows(s: &State) -> Vec<composer::SlashCommand> {
 pub(super) fn choose(s: &mut State, name: &str, source: Source, args: &str) {
     let Some(context) = context(s) else { return };
     let Some(target) = composer_wiring::capture_draft_key(s) else { return };
-    let chosen = Chosen { name: name.to_owned(), source, args: args.to_owned(), target, context: context.clone() };
+    let chosen = Chosen { name: name.to_owned(), source, args: args.to_owned(), target, at_press: s.draft.text.clone(), context: context.clone() };
     s.own_commands_expand_job.request((context, chosen), |(context, chosen)| {
         let answer = own_commands::expand_here(&context.profile, context.folder().as_deref(), &chosen.name, chosen.source, &chosen.args);
         (chosen, answer)
@@ -140,7 +143,7 @@ pub(super) fn choose(s: &mut State, name: &str, source: Source, args: &str) {
 pub(super) fn allow_ask(s: &mut State) {
     let Some(ask) = s.own_commands.ask.clone() else { return };
     let (Some(target), Some(context)) = (ask.target, ask.context) else { return };
-    let chosen = Chosen { name: ask.name, source: ask.source, args: ask.args, target, context: context.clone() };
+    let chosen = Chosen { name: ask.name, source: ask.source, args: ask.args, target, at_press: ask.at_press, context: context.clone() };
     s.own_commands_expand_job.request((context, chosen), |(context, chosen)| {
         let folder = context.folder();
         let answer = match own_commands::allow(&context.profile, folder.as_deref()) {
@@ -161,8 +164,11 @@ pub(super) fn not_now(s: &mut State) {
 fn landed(s: &mut State, tx: &mut Tx, chosen: Chosen, answer: Expanded) {
     match answer {
         Expanded::Refused(why) => s.composer_note = Some(why),
-        Expanded::Ask(lines) => s.own_commands.ask = Some(Ask { name: chosen.name, source: chosen.source, args: chosen.args, lines, target: Some(chosen.target), context: Some(chosen.context) }),
-        Expanded::Text { text, mode, teammate } => apply(s, tx, &chosen.target, text, mode, teammate),
+        Expanded::Ask(lines) => s.own_commands.ask = Some(Ask { name: chosen.name, source: chosen.source, args: chosen.args, lines, target: Some(chosen.target), at_press: chosen.at_press, context: Some(chosen.context) }),
+        Expanded::Text { text, mode, teammate } => {
+            let text = composer_wiring::with_words_typed_since(s, &chosen.target, &chosen.at_press, text);
+            apply(s, tx, &chosen.target, text, mode, teammate);
+        }
     }
 }
 

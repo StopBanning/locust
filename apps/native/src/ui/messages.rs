@@ -661,7 +661,6 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         }
         messages
     };
-    messages = emit_turn_peers(messages, hidden_turns, true);
     // One face per run of speech, Copy once under the turn's last reply (Thread.tsx continuesSpeech, lastSpeech).
     let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty());
     let last_speech = locust_core::speech_runs::last_speech(items, running, said);
@@ -727,6 +726,11 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         memory_next:items[..first_item].iter().filter(|item|starts_turn(item)).count(),
         memory_current:None,
     };
+    // Which turn the column opens on, by turns and not by bubbles: a check fix is a turn with no bubble. A turn whose
+    // own first line is on screen puts its cards there itself.
+    let first_shown=initial.memory_next;
+    let opened_here=!items.get(first_item).is_some_and(starts_turn);
+    if opened_here { messages = emit_turn_peers(messages, first_shown, true); }
     // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
     // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
     let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
@@ -825,15 +829,16 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             ledger::Item::Trace(trace) => {
                 // Thread.tsx TurnFoot: a finished turn closes with its files card above the totals, and the line need
                 // not say how many files again. A turn still going has no foot.
-                let start = items[..index].iter().rposition(|i| matches!(i, ledger::Item::User(_))).map_or(0, |at| at + 1);
-                let finished = !(running && items[index + 1..].iter().all(|i| !matches!(i, ledger::Item::User(_))));
+                let start = items[..index].iter().rposition(starts_turn).map_or(0, |at| at + 1);
+                let finished = !(running && !items[index + 1..].iter().any(starts_turn));
                 // Thread.tsx `if (!item.finished) return null`: the foot is what the turn came to; a turn still going
                 // has not come to it, so nothing of it is drawn and nothing moves in when it ends.
                 if !finished {
                     continue;
                 }
                 super::thread_view::apart(|| {
-                let mission=metas.get(user_index.saturating_sub(1)).map(|m|m.mission_id.as_str());
+                // A check fix is a turn of its own with no bubble: counted by bubbles, Undo here acted on another turn.
+                let mission=metas.get(memory_next.saturating_sub(1)).map(|m|m.mission_id.as_str());
                 let foot_scope=format!("{conversation}/foot/{index}");
                 let foot=if let Some(authority)=file_scope(mission){crate::activity_drawers::turn_foot_card_beside(&items[start..index],p,s,&foot_scope,&authority)}
                     else{turn_foot_card(&items[start..index],p,s,&foot_scope,mission)};
@@ -901,9 +906,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     if ui > hidden_turns {
                         messages = messages.children(cloud_readout(ui - 1));
                     }
-                    messages = emit_turn_peers(messages, ui - 1, false);
-                    messages = emit_turn_peers(messages, ui, true);
                 }
+                let turn = memory_next.saturating_sub(1);
+                if turn > first_shown { messages = emit_turn_peers(messages, turn - 1, false); }
+                if turn > first_shown || !opened_here { messages = emit_turn_peers(messages, turn, true); }
                 // The ui-th bubble's own turn: a fix turn Locust sent draws a line, not a bubble, so it is passed over.
                 let at=person_turn_at(metas,ui);
                 let this_meta=at.and_then(|i|metas.get(i));
@@ -939,7 +945,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after_note = true;
                     messages = messages.child(note);
                 }
-                if group_joins.iter().any(|j|j.before_turn==ui)||group_leavings.iter().any(|j|j.before_turn==ui){
+                if group_joins.iter().any(|j|j.before_turn==turn)||group_leavings.iter().any(|j|j.before_turn==turn){
                     after_note=true;
                 }
                 messages = emit_group_lines_at(
@@ -947,7 +953,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     &group_joins,
                     &group_leavings,
                     active_group_id.as_deref(),
-                    |bt| bt == ui,
+                    |bt| bt == turn,
                     p,
                     s,
                 );
@@ -1275,7 +1281,12 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     let receipt = super::thread_view::apart(|| {
                     let card = crate::cancellation_card::card(&summary, by_person, stopped_at.as_deref(), p);
                     match (middle && !running && locust_core::cancellation::stopped_before_any_tool(&summary))
-                        .then(|| items[..from].iter().rev().find_map(|i| if let ledger::Item::User(words) = i { Some(words.clone()) } else { None }))
+                        // The run's own prompt (App.tsx:10742-10750). The words as drawn are shortened, have secrets
+                        // blanked, and after a check fix are another turn's.
+                        .then(|| meta.filter(|m| m.continues_reason.as_deref() != Some("route-switch"))
+                            .map(|m| m.prompt.clone())
+                            .filter(|prompt| !prompt.trim().is_empty())
+                            .or_else(|| items[..from].iter().rev().find_map(|i| if let ledger::Item::User(words) = i { Some(words.clone()) } else { None })))
                         .flatten()
                     {
                         Some(words) => col().w_full().gap(12.0).child(card).child(send_again_row(s, words, summary.tools_reported_when_done, p)),
@@ -1312,6 +1323,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 prompt,
             } => {
                 let teammate_name = (!name.trim().is_empty() && name != "Locust").then_some(name);
+                let turn = memory_next.saturating_sub(1);
+                if turn > first_shown { messages = emit_turn_peers(messages, turn - 1, false); }
+                if turn > first_shown || !opened_here { messages = emit_turn_peers(messages, turn, true); }
+                messages = emit_group_lines_at(messages, &group_joins, &group_leavings, active_group_id.as_deref(), |bt| bt == turn, p, s);
                 edit_check_card::check_fix_line(
                     command,
                     *fix,
@@ -1399,7 +1414,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     if user_index > hidden_turns && !running {
         messages = messages.children(cloud_readout(user_index - 1));
     }
-    messages = emit_turn_peers(messages, user_index.saturating_sub(1), false);
+    messages = emit_turn_peers(messages, border.memory_next.saturating_sub(1), false);
     if !running {
         messages = messages.children(memory_receipt(memory_mission));
     }
@@ -1408,7 +1423,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         &group_joins,
         &group_leavings,
         active_group_id.as_deref(),
-        |bt| bt >= user_index,
+        |bt| bt >= border.memory_next,
         p,
         s,
     );
@@ -1807,10 +1822,7 @@ fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &
                     return;
                 }
                 // The same words again; what is in the box stays.
-                let kept = s.draft.text.clone();
-                s.draft.replace_text(words.clone());
-                submit_composer(s, tx, false);
-                s.draft.replace_text(kept);
+                send_beside_the_box(s, tx, words.clone());
             }),
     ).key("send-again")
 }
@@ -1846,22 +1858,20 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
     let button = crate::rerun_note::press(&l, Some(&crate::look::icons::DIFF), action, false).key("run-with-edits-button")
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.composer_mode = Some("accept-edits".to_owned());
-            let kept = s.draft.text.clone();
-            s.draft.replace_text(prompt.clone());
-            submit_composer(s, tx, false);
-            s.draft.replace_text(kept);
+            send_beside_the_box(s, tx, prompt.clone());
         });
     let mut note = crate::rerun_note::ruled(&l, col().key("run-with-edits"))
         .child(row().w_full().gap(l.t.px("space-5")).center_y().child(crate::rerun_note::said(&l, why)).child(button));
     if let Some(said) = refused {
         const KEY: &str = "run-with-edits-said";
-        let open = s.activity_open.get(KEY).copied().unwrap_or(false);
+        let fold_key = format!("{}/{KEY}", conversation_history_key(s));
+        let open = s.activity_open.get(&fold_key).copied().unwrap_or(false);
         let mut fold = col().w_full().child(row().key(KEY).role("button").label(RUNTIME_SAID).expanded(open).focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
             .child(crate::settings_panel::components::more_marker(&l, KEY, open))
             .child(text(RUNTIME_SAID).font(RAIL_META.family(rune::Family::Sans)).color(p.muted).group_color(l.c("text-secondary")))
-            .on_press(|s: &mut State| {
-                if s.activity_open.remove(KEY).is_none() { s.activity_open.insert(KEY.into(), true); }
+            .on_press(move |s: &mut State| {
+                if s.activity_open.remove(&fold_key).is_none() { s.activity_open.insert(fold_key.clone(), true); }
             }));
         if open {
             fold = fold.child(text(said.to_owned()).key("run-with-edits-words").font(RAIL_META).color(p.muted)
@@ -2172,10 +2182,7 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
                     .key("run-again-button")
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                         // The same words again, as Electron's startMission(liveRun.prompt); what is in the box stays.
-                        let kept = s.draft.text.clone();
-                        s.draft.replace_text(prompt.clone());
-                        submit_composer(s, tx, false);
-                        s.draft.replace_text(kept);
+                        send_beside_the_box(s, tx, prompt.clone());
                     });
                 messages = messages.child(crate::rerun_note::view(&l, Some(tv::RUN_AGAIN_NOTHING_STARTED.to_owned()), press).key("run-again"));
             }
@@ -2276,7 +2283,6 @@ fn thread_group_lines(
 
     let membership = conv_keys.iter().find_map(|k| s.org.members.get(k));
     let group = membership.and_then(|m| s.org.groups.iter().find(|g| g.group_id == m.group_id));
-    let active_group_id = group.map(|g| g.group_id.clone());
     let current_boundary = group.and_then(|g| {
         locust_core::groups::group_boundary(
             &starts,
@@ -2291,6 +2297,8 @@ fn thread_group_lines(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let mut joins = locust_core::groups::group_joins(&starts, left);
+    // The group the conversation is in now: its join is the last of `joins`, and none is drawn before its first turn.
+    let active_group_id = current_boundary.as_ref().and(group).map(|g| g.group_id.clone());
     if let Some(b) = current_boundary {
         joins.push(b);
     }
@@ -2315,7 +2323,8 @@ fn emit_group_lines_at(
     }
     let l=crate::look::controls::Look::of(p);
     for (idx, join) in joins.iter().enumerate().filter(|(_, j)| pred(j.before_turn)) {
-        let toggle_key = format!("group-join:{idx}:{}", join.group_name);
+        // Per conversation, as Electron keeps a thread's folds: the same group is joined in many.
+        let toggle_key = format!("group-join:{}:{idx}:{}", conversation_history_key(s), join.group_name);
         let open = s.activity_open.get(&toggle_key).copied().unwrap_or(false);
         let toggle_id = toggle_key.clone();
         let mut block = col().gap(4.0).child(
@@ -2357,7 +2366,8 @@ fn emit_group_lines_at(
                         .color(p.text)
                         .wrap(),
                 );
-            if let Some(gid) = active_group_id {
+            // Only the group it is in now: a past one's words here are what it was given, not that group's settings.
+            if let Some(gid) = active_group_id && idx + 1 == joins.len() {
                 let edit_gid = gid.to_owned();
                 quote = quote.child(
                     text("edit in Project settings")
@@ -3167,10 +3177,15 @@ mod tests {
 
         // Opening the join note reveals the instructions that applied.
         s.activity_open
-            .insert("group-join:0:Trading".into(), true);
+            .insert("group-join:m_1:0:Trading".into(), true);
         let expanded = thread_text(&items, &mut s);
         assert!(expanded.contains("hide"));
         assert!(expanded.contains("Ask before executing."));
+
+        // Opened here, not in another conversation that joined the same group.
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m_other".into());
+        assert!(!thread_text(&items, &mut s).contains("Ask before executing."));
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m_1".into());
 
         // If still a member, edit in Project settings is also shown.
         s.org.members.insert(
@@ -3188,9 +3203,12 @@ mod tests {
             });
         }
         s.activity_open
-            .insert("group-join:1:Trading".into(), true);
-        let active = thread_text(&items, &mut s);
-        assert!(active.contains("edit in Project settings"));
+            .insert("group-join:m_1:1:Trading".into(), true);
+        let mut four = items.clone();
+        four.push(ledger::Item::User("Fourth turn".into()));
+        let active = thread_text(&four, &mut s);
+        assert_eq!(active.matches("Ask before executing.").count(), 2, "both joins are open");
+        assert_eq!(active.matches("edit in Project settings").count(), 1, "only the membership of now is edited there");
     }
 }
 

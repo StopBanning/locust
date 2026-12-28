@@ -137,15 +137,20 @@ pub(super) fn sync_draft_key(s: &mut State) {
 
 pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
+        // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
+        s.recall_at = -1;
         s.draft.replace_text(arrival.words);
         s.attached = arrival.files;
         s.draft_return_note = arrival.why;
     }
+    let notes = crate::diff_notes_ui::notes_key(s);
+    s.diff_notes.follow(notes);
     crate::send_away::deliver_held(s);
 }
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
+    if s.diff_notes.owner.as_deref() == Some(previous) { s.diff_notes.owner = Some(next.to_owned()); }
     crate::cloud_window::promote_choice(s, previous, next);
 }
 
@@ -162,9 +167,17 @@ pub(super) fn resolve_draft_key(s: &State, target: &composer::DraftTarget) -> St
     s.drafts.resolved(target)
 }
 
+/// `text` for the box it was asked for from, with whatever the person typed there since the press kept below it.
+pub(super) fn with_words_typed_since(s: &State, target: &composer::DraftTarget, at_press: &str, text: String) -> String {
+    if fill_destination(s) != resolve_draft_key(s, target) || s.draft.text == at_press { return text; }
+    let since = s.draft.text.strip_prefix(at_press).unwrap_or(&s.draft.text).trim();
+    if since.is_empty() { text } else { format!("{}\n\n{since}", text.trim_end()) }
+}
+
 pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: String, files: Vec<String>) -> bool {
     let key = resolve_draft_key(s, target);
     if fill_destination(s) == key {
+        s.recall_at = -1;
         s.draft.replace_text(text);
         s.attached = files;
         // Composer.tsx:1359–1363: a handBack received for the box
@@ -434,8 +447,7 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     let target_name = target.map(|target| target.teammate).filter(|t| t.id != LEDGER_TARGET).map(|t| t.name.as_str());
     let teammate_name = if home { None } else { target_name };
     let agents = s.settings_panel.agents.as_deref().unwrap_or(&[]);
-    let routed = target.map(|t| t.pick(s).and_then(|pick| pick.runtime.as_deref())
-        .or(t.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)));
+    let routed = target.map(|t| crate::thread_view::route_on_the_chip(s, t).0);
     let selected_display = routed.and_then(|runtime| agents.iter().find(|f| f.id == runtime))
         .map(|found| found.display_name.as_str());
     let shown_running = composer_running(s);
@@ -533,12 +545,39 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
         return false;
     }
     if s.queue_send_now.as_ref().is_some_and(|(key,id)|key==&front.key&&ids.contains(id)){s.queue_send_now=None;}
-    if edit {
-        s.draft.replace_text(front.text);
-        s.attached = front.attachments;
-    }
+    if edit { give_back_queued(s, &front.text, front.attachments); }
     s.off_the_queue = edit;
     true
+}
+
+/// Edit puts a queued message in the box, before the words and files already there.
+pub(super) fn give_back_queued(s: &mut State, words: &str, mut files: Vec<String>) {
+    let together = composer::Drafts::restored_text(words, &s.draft.text);
+    s.recall_at = -1;
+    s.draft.replace_text(together);
+    composer::drafts::add_unique_files(&mut files, std::mem::take(&mut s.attached));
+    s.attached = files;
+}
+
+/// The notes on the changes go with an ordinary message to this conversation. A comparison, a background turn and the
+/// cloud are given the words alone, and leave the notes waiting.
+fn notes_go_along(s: &State) -> bool {
+    !s.diff_notes.waiting.is_empty() && goes_to_the_conversation(s)
+}
+
+/// Send is an ordinary message to the conversation on screen: no comparison, background turn or cloud takes it.
+fn goes_to_the_conversation(s: &State) -> bool {
+    s.compare.composer_mode == compare_view::CompareComposerMode::Direct
+        && crate::compare_view::asked(s).is_none()
+        && crate::cloud_window::selected_agent(s).is_none()
+        && !crate::background_runs::chosen(s)
+        && !(s.cloud.on && crate::claude_cloud_panel::claude_picked(s))
+        && !s.cloud.codex.on
+}
+
+/// Something beside words and files that is a message by itself: parts of a page, or notes on the changes.
+pub(super) fn carries_more(s: &State) -> bool {
+    !s.page_points.chips.is_empty() || notes_go_along(s)
 }
 
 pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
@@ -549,7 +588,7 @@ pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
         route_can_run: s.route_can_run,
         busy: s.team.is_pending() || (page_shown(s) == pages::Page::Conversation && s.opening_teammate.is_some()),
-        empty: s.draft.text.trim().is_empty() && s.attached.is_empty(),
+        empty: s.draft.text.trim().is_empty() && s.attached.is_empty() && !carries_more(s),
     })
 }
 
@@ -913,13 +952,17 @@ pub(super) fn save_pasted_image(s: &mut State, png: &[u8]) -> Option<String> {
         s.composer_note = Some("That is too large to paste. Attach it with the + button instead.".into());
         return None;
     }
-    let store = s.data.as_ref()?;
-    let dir = store.attachments_dir().ok()?;
-    std::fs::create_dir_all(&dir).ok()?;
-    let name = format!("paste-{}.png", composer::new_queue_id());
-    let path = dir.join(&name);
-    std::fs::write(&path, png).ok()?;
-    Some(path.to_string_lossy().replace('\\', "/"))
+    let saved = s.data.as_ref().and_then(|store| {
+        let dir = store.attachments_dir().ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("paste-{}.png", composer::new_queue_id()));
+        std::fs::write(&path, png).ok()?;
+        Some(path.to_string_lossy().replace('\\', "/"))
+    });
+    if saved.is_none() {
+        s.composer_note = Some("That picture could not be saved, so it was not attached.".into());
+    }
+    saved
 }
 
 pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1071,10 +1114,14 @@ pub(super) fn cycle_mode(s: &mut State) {
     let target = composer_target(s);
     let Some(teammate) = target.as_ref().map(|target| target.teammate).or_else(|| s.teammates.get(s.selected))
         else { return };
-    let runtime = composer_pick_for(s, &teammate.id)
-        .and_then(|pick| pick.runtime.as_deref())
-        .or(teammate.runtime.as_deref())
-        .unwrap_or_else(|| default_composer_runtime(s));
+    let runtime = match target.as_ref() {
+        // The agent the chip names, whose modes the menu lists.
+        Some(target) => crate::thread_view::route_on_the_chip(s, target).0,
+        None => composer_pick_for(s, &teammate.id).and_then(|pick| pick.runtime.clone())
+            .or_else(|| teammate.runtime.clone())
+            .unwrap_or_else(|| default_composer_runtime(s).to_owned()),
+    };
+    let runtime = runtime.as_str();
     let current = target.as_ref().map(|target| target.mode(s, runtime))
         .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
     // Composer.tsx:1558–1559 uses the same policy ceiling for keyboard cycling.
@@ -1108,6 +1155,55 @@ fn ask_comparison(s: &mut State, typed: &str) {
     s.tagged.clear();
 }
 
+/// Words a button sends for the person (a decision's option, Send again, Run it again), by the message box's own road.
+/// What is in the box, and all that waits beside it, is for the person's own next message and stays there. Answers the
+/// words when they did not go.
+pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> Option<String> {
+    // Compare is how the person's own next message goes, never a button's.
+    let comparing = std::mem::replace(&mut s.compare.composer_mode, compare_view::CompareComposerMode::Direct);
+    if goes_to_the_conversation(s) && composer_queue_waiting(s) && !s.demo && s.own_commands.ask.is_none()
+        && !crate::startup_engine_waiting(s)
+    {
+        // Queued on its own: the box's road would wait for the disk and then empty the box as it stands.
+        s.decision_press = None;
+        let queued = enqueue_follow_up(s, words.clone(), Vec::new());
+        s.compare.composer_mode = comparing;
+        return (!queued).then_some(words);
+    }
+    let draft = std::mem::take(&mut s.draft);
+    let files = std::mem::take(&mut s.attached);
+    let chips = std::mem::take(&mut s.page_points.chips);
+    let chip_notes = std::mem::take(&mut s.page_points.notes);
+    let tagged = std::mem::take(&mut s.tagged);
+    let (notes_of, notes) = (s.diff_notes.owner.clone(), std::mem::take(&mut s.diff_notes.waiting));
+    let commands = terminal_panel::hold_carried(s);
+    let editing = s.edit.editing.take();
+    let off_the_queue = s.off_the_queue;
+    s.draft.replace_text(words.clone());
+    submit_composer(s, tx, false);
+    let went = s.flight.is_some() || s.draft.text.is_empty() || crate::cloud_tasks::starting(s);
+    s.draft = draft;
+    s.attached = files;
+    s.page_points.chips = chips;
+    s.page_points.notes = chip_notes;
+    s.tagged = tagged;
+    s.diff_notes.give_back(notes_of, notes);
+    terminal_panel::release_carried(s, commands);
+    // `edit_message::sent` lets it go once the other message has landed.
+    s.edit.editing = editing;
+    s.off_the_queue = off_the_queue;
+    s.compare.composer_mode = comparing;
+    if went { return None; }
+    if !s.draft.text.is_empty() || !s.attached.is_empty() {
+        // The folder question's own Send would take the box as it stands now, which is another message.
+        if s.folder_question.take().is_some() {
+            s.composer_note = Some("That was not sent. Send one message of your own in this folder first, then press it again.".into());
+        }
+        s.composer_note.get_or_insert_with(|| "That was not sent. Your own message is still in the box.".into());
+    }
+    Some(words)
+}
+
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
@@ -1138,7 +1234,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
         return;
     }
-    if typed.is_empty() && s.attached.is_empty() && s.page_points.chips.is_empty() {
+    if typed.is_empty() && s.attached.is_empty() && !carries_more(s) {
         if let Some(why) = send_blocked_now(s) {
             s.composer_note = Some(why.to_owned());
         }
@@ -1169,6 +1265,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     if crate::background_runs::pending(s) {
+        s.composer_note = Some("Your background turn is still starting. Send this in a moment.".into());
         return;
     }
     if crate::background_runs::send(s, tx, &typed) {
@@ -1182,6 +1279,11 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     let here_is_running = queue_on_screen_running(s);
     if composer_queue_waiting(s) {
+        // Queued, it would go as a plain follow-up and start nothing again.
+        if crate::edit_message::for_send(s).is_some() {
+            s.composer_note = Some("Not sent: another turn is running here. Send your edit when it ends.".into());
+            return;
+        }
         if crate::cloud_window::selected_agent(s).is_some() && !s.queue_io.managed() {
             s.composer_note = Some("Wait until this cloud turn has finished before sending again.".into());
             return;
@@ -1189,12 +1291,15 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() { return; }
+        let (notes_of, notes) = (s.diff_notes.owner.clone(), if notes_go_along(s) { s.diff_notes.waiting.clone() } else { Vec::new() });
+        let queued = locust_core::diff_notes::with_diff_notes(&queued, &notes);
         if s.queue_io.managed() {
-            queue_io::enqueue(s, queued, attached, typed, here_is_running, send_now);
+            queue_io::enqueue(s, queued, attached, typed, here_is_running, send_now, (notes_of, notes));
             return;
         }
         let issue = crate::issue_list::staged_for(s, &typed).map(|issue| issue.to_json());
         if !enqueue_follow_up_with_issue(s, queued, attached, issue) { return; }
+        s.diff_notes.went(notes_of.as_ref(), &notes);
         crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
         crate::page_points_ui::sent(s);
         s.draft.clear();
@@ -1209,6 +1314,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
             // it takes them at its next step; a file, a command, or a run that cannot take one stays queued.
             steer_queued_now(s);
         }
+        return;
+    }
+    if crate::reference_chips::still_adding(s) {
+        s.composer_note = Some("Wait for the references to be ready. Your message is still in the box.".into());
         return;
     }
     if send_blocked_now(s).is_some() || !can_send(s) {
@@ -1265,6 +1374,9 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if !s.queue_io.managed() { s.queue_in_flight = None; }
     s.queue_originals.clear();
     crate::send_with_draft(s, tx, Some(original));
+    // Still here: nothing was started, so the parts are in the box again.
+    let going = std::mem::take(&mut s.page_points.going);
+    if s.compare.composer_mode == compare_view::CompareComposerMode::Direct { crate::page_points_ui::put_back(s, going); }
 }
 
 pub(super) fn queue_phase(s: &State) -> &'static str {
@@ -1316,6 +1428,18 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
     if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
     s.queue_send_now = Some((key.to_owned(),id.to_owned()));
     if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
+}
+
+/// Send now on a queued message that cannot go until the person changes something says why and lets go of the press:
+/// left armed, the message would go by itself whenever that changed. A passing wait keeps it, as its words promise.
+/// Called with the queued words in the box.
+fn disarm_blocked_send(s: &mut State, key: &str, forced: bool) {
+    let looking = s.settings_panel.agents.is_none() && s.settings_panel.agents_job.is_pending();
+    let lasting = s.nothing_installed || native_blocked(s) || !s.route_can_run || (!looking && !selected_ready_now(s));
+    if forced && lasting && s.queue_send_now.as_ref().is_some_and(|(armed, _)| armed == key) {
+        s.queue_send_now = None;
+        s.composer_note = send_blocked_now(s).map(str::to_owned);
+    }
 }
 
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
@@ -1374,6 +1498,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if !can_send(s) || s.compare.composer_mode != compare_view::CompareComposerMode::Direct
         || crate::folder_confirmation::hold_send(s)
     {
+        disarm_blocked_send(s, &key, forced);
         s.draft.replace_text(draft);
         return;
     }
@@ -1545,9 +1670,10 @@ pub(super) fn discard_app_queued(s: &mut State, id: &str) -> bool {
         return false;
     };
     // Electron says nothing when it fails (`void ...removeAppQueued`): the row stays, as the file does.
-    let removed = locust_core::app_queue::AppQueue::at(store.root()).remove(id).is_ok();
-    if removed {
-        s.app_queued.retain(|row| row.id != id);
+    let Ok(removed) = locust_core::app_queue::AppQueue::at(store.root()).remove(id) else { return false };
+    s.app_queued.retain(|row| row.id != id);
+    if !removed {
+        s.composer_note = Some("That message had already left the queue, so it was not discarded. It may have been sent.".into());
     }
     removed
 }

@@ -64,6 +64,15 @@ fn preview(bytes: &[u8]) -> vt100::Parser {
     p
 }
 
+/// A Chinese letter or an emoji takes two cells of the screen and is one letter of the words copied.
+#[test]
+fn wide_letters_are_copied_without_a_space_after_each() {
+    let p = preview("日本🙂a\r\nb".as_bytes());
+    assert_eq!(selected_words(p.screen(), 0, 6), "日本🙂a");
+    assert_eq!(selected_words(p.screen(), 7, 0), "日本🙂a ", "an empty cell is still a space");
+    assert!(selected_words(p.screen(), 0, 40).ends_with("\nb"));
+}
+
 /// A real shell in a fresh folder running `script`.
 fn shell(script: &str) -> (terminal::Terminal, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("locust-terminal-port-{}", native::uuid_v4().unwrap()));
@@ -224,6 +233,27 @@ fn with_more_than_one_shell_the_arrow_opens_a_menu_of_their_names() {
     assert!(same(menu.fill, look(true).c("bg-raised")));
     let items: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "menuitem").filter_map(|e| e.label).collect();
     assert_eq!(items, ["PowerShell 7", "Command Prompt"]);
+    // A press anywhere else puts it away, and so do Escape and the arrow itself.
+    let press = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    };
+    press(&mut rt, "left-of-panel");
+    assert!(!rt.state.terminal.menu);
+    press(&mut rt, "terminal-shells");
+    assert!(rt.state.terminal.menu);
+    rt.update(|s, tx| assert!(on_key(s, &KeyEvent::from(Key::Escape), tx)));
+    rt.frame(0.016);
+    assert!(!rt.state.terminal.menu && rt.state.terminal.open);
+    press(&mut rt, "terminal-shells");
+    press(&mut rt, "terminal-shells");
+    assert!(!rt.state.terminal.menu);
+    // Hidden with the menu open, the panel comes back without it.
+    press(&mut rt, "terminal-shells");
+    press(&mut rt, "terminal-hide");
+    assert!(!rt.state.terminal.menu && !rt.state.terminal.open);
 }
 
 /// TerminalPanel.tsx:76 `disabled={opening || tabs.length >= 8}`: at eight tabs New terminal is disabled, and says
@@ -246,6 +276,30 @@ fn at_eight_tabs_new_terminal_is_disabled() {
     rt.frame(0.016);
     assert_eq!(rt.state.terminal.tabs.len(), 8);
     assert_eq!(rt.state.terminal.error, None);
+    rt.state.terminal.tabs.clear();
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A tab that closed after the strip was drawn moves the rest along; the press still opens the tab it was on.
+#[test]
+fn a_press_opens_the_tab_it_was_on_after_one_before_it_closed() {
+    let mut dirs = vec![];
+    let mut rt = panel(1600.0, true, |s| {
+        for _ in 0..3 {
+            let (t, dir) = shell("sleep 30");
+            s.terminal.tabs.push(t.into());
+            dirs.push(dir);
+        }
+    });
+    let middle = rt.state.terminal.tabs[1].screen.clone();
+    let (x, y) = rt.find("terminal-tab-1").expect("the middle tab");
+    rt.state.terminal.tabs.remove(0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let open = &rt.state.terminal.tabs[rt.state.terminal.active];
+    assert!(std::sync::Arc::ptr_eq(&open.screen, &middle));
     rt.state.terminal.tabs.clear();
     for dir in dirs {
         let _ = std::fs::remove_dir_all(dir);

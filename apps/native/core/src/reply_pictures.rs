@@ -59,7 +59,7 @@ pub fn local_image_path(href: &str) -> Option<String> {
 
 /// decodeURIComponent's strict UTF-8 and escape rules. Keep the original
 /// slash spelling; neither this function nor its caller opens a file.
-fn decode_file_path(raw:&str)->Option<String>{
+pub fn decode_file_path(raw:&str)->Option<String>{
     let raw=raw.as_bytes();
     let mut out=Vec::with_capacity(raw.len());
     let mut at=0;

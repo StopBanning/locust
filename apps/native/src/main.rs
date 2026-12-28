@@ -739,11 +739,19 @@ fn leave_ledger(s: &mut State) {
     s.prompt_rail.reset();
 }
 
+/// The folder @ lists: the one the message in the box would run in, else the open project.
+fn mention_folder(s: &State) -> Option<std::path::PathBuf> {
+    composer_target(s).and_then(|target| target.teammate.folder.clone())
+        .or_else(|| s.home.folder_path.clone())
+        .map(std::path::PathBuf::from)
+}
+
 fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     // Confirm the teammate exists before tearing down an open ledger or active flight.
     let Some(index) = s.teammates.iter().position(|t| t.id == id) else {
         return;
     };
+    s.open_when_listed = None;
     let previous_key = conversation_draft_key(s);
     // A teammate's conversation replaces the screen at once, as begin_ledger does.
     tx.settle();
@@ -757,10 +765,6 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     // Keep any dispatched send alive when switching teammates.
     if s.selected != index || s.flight.is_some() || s.opening_teammate.is_some() {
         detach(s);
-    }
-    // Waiting diff notes belong to the conversation we left.
-    if let Some(key) = &previous_key {
-        s.diff_notes.put(key);
     }
     s.selected = index;
     // Looking at a teammate clears their unseen finishes (App.tsx finishedUnseen).
@@ -776,14 +780,12 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
         if let (Some(header), Some(conversation)) = (header, conversation) {
             begin_ledger(s, conversation, String::new(), header, None, tx);
             switch_recent_draft(s, previous_key);
-            s.diff_notes.switch(conversation_draft_key(s));
             tx.scroll_to_bottom("messages");
             runtime_commands_ui::wake_model_retry_mount(s, tx);
             return;
         }
     }
     switch_recent_draft(s, previous_key);
-    s.diff_notes.switch(conversation_draft_key(s));
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
@@ -1048,7 +1050,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     changed = true;
                     s.status = words;
                     s.status_tone = StatusTone::Red;
-                    s.flight = None;
+                    // One read that failed does not end the turn: it is still there to stop.
+                    if !pane.snapshot.running { s.flight = None; }
                     pane.loading = false;
                     // Keep the Session on transient errors and back off 2 s, 4 s, 8 s up to 30 s.
                     let delay = if pane.backoff <= 0.0 {
@@ -1475,6 +1478,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.agent_setup_notes.set_waker(waker.clone());
     s.agents_install_job.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
+    s.ledger_reveal.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
     s.steering.set_waker(waker.clone());
     s.quit_guard.close_read.set_waker(waker.clone());
@@ -1561,6 +1565,10 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     // Discovery feeds the sidebar from launch, even before opening Home or Settings.
     if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
         agents_section::request(s);
+    }
+    // A teammate's own account is known from launch too, not only once Settings or Usage has been opened.
+    if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        agent_accounts_card::reload(s);
     }
     startup_mark!("discovery_asked");
     if startup && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1791,7 +1799,7 @@ fn can_queue(s: &State) -> bool {
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
-        && !s.draft.text.trim().is_empty()
+        && (!s.draft.text.trim().is_empty() || composer_wiring::carries_more(s))
 }
 
 /// On the native engine, a teammate that is not a Codex one runs in Locust for now: nothing is sent.
@@ -1890,7 +1898,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let page = target.page;
     let from_page = page != pages::Page::Conversation;
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
-    let edit = target.ledger.and_then(|_| edit_message::for_send(s));
+    // Only the box's own press is the edit open in it. A queued row, a card or a starter sends words of its own.
+    let edit = original.as_ref().and(target.ledger).and_then(|_| edit_message::for_send(s));
     if cloud.is_some() && edit.is_some() {
         s.scout.pending_send_card_id = None;
         if let Some(original) = original {
@@ -1901,8 +1910,11 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         return;
     }
     let picked_mode = target.picked_mode(s).map(str::to_owned);
-    let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
-        .unwrap_or_else(|| default_composer_runtime(s));
+    // The pick this message carries, a queued one's too while a turn still runs. With nothing picked, a conversation goes
+    // on with its last turn's agent, as the chip says, not its teammate's.
+    let runtime = target.pick(s).and_then(|pick| pick.runtime.clone())
+        .unwrap_or_else(|| thread_view::route_on_the_chip(s, &target).0);
+    let runtime = runtime.as_str();
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
     let fresh_model = target.fresh_account_default(runtime);
     // A queued message has the choices it was queued with, not what the chip says now.
@@ -1914,6 +1926,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
+    s.edit.sending = edit.is_some();
+    let picked_here = if from_page { s.page_picks.get(&(page, teammate_id.clone())) } else { s.picks.get(&teammate_id) }
+        .map(|pick| (from_page.then_some(page), teammate_id.clone(), pick.clone()));
     let pick = if from_page {
         s.page_picks.remove(&(page, teammate_id.clone()))
             .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
@@ -1935,7 +1950,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         detach(s);
         s.ledger = None;
         s.ledger_history = None;
-        s.edit.editing = None;
+        edit_message::let_go(s);
         s.picks.remove(&teammate_id);
         s.conversations.insert(teammate_id.clone(), Conversation::default());
         s.composer_mode = picked_mode.clone();
@@ -1963,12 +1978,23 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let picked_files = if consumes_files { s.attached.clone() }
         else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
     let named_project = named_project_send::take_move(s);
-    send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
+    let references = reference_chips::ids(s, &draft_key);
+    let carried = send_away::Carried {
+        // Only the box's own press takes what waits in the box. A queued row has its notes in its words, and a card's
+        // message is not the one they were written for.
+        notes: if consumes_files { s.diff_notes.waiting.clone() } else { Vec::new() },
+        notes_of: s.diff_notes.owner.clone(),
+        points: std::mem::take(&mut s.page_points.going),
+        pick: picked_here,
+        left_out: s.left_out_by_you.clone(),
+        references: references.clone().unwrap_or_default(),
+    };
+    send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files, carried });
     send_away::set_named_project(s,named_project.clone());
     send_away::set_cloud(s, cloud.clone());
     let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
     // The notes on the changes go with this message, as one block after the person's words.
-    let message = diff_notes_ui::take_into(s, message);
+    let message = if consumes_files { diff_notes_ui::take_into(s, message) } else { message };
     s.own_turn = None;
     // Keep the real teammate ID on ledger sends and capture this conversation's header and tip on the flight.
     s.flight = Some(Flight {
@@ -2001,7 +2027,6 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if let Some(moved)=&named_project && let Some(header)=s.flight.as_mut().and_then(|f|f.header.as_mut()) {
         header.folder=Some(moved.to.to_string_lossy().into_owned());
     }
-    let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
     // An earlier message being edited: the turn starts again from the one before it, after the files the person asked to
@@ -2047,9 +2072,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                 // is still an edit, and the note above the new turn says nothing was put back (0.512).
                 if let Some((folder, turns)) = &put_back {
                     let store = native::store().ok_or("Native data folder could not be determined.")?;
-                    let answer = checkpoints::put_back(&store, folder, turns).map_err(|e| {
-                        format!("Not sent: the files could not be put back, so nothing was changed. Untick it to send the edit on its own. ({e})")
-                    })?;
+                    let answer = checkpoints::put_back(&store, folder, turns)
+                        .map_err(|e| edit_message::put_back_failed(&e.to_string()))?;
                     *invariants::lock(&receipt) = Some(edit_message::note_of(&answer));
                 }
                 let job = native::Send {
@@ -2062,7 +2086,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                 let origin = native::Origin {
                         // A direct send from this window, not a host, relay or routine origin.
                         as_runtime_command: true,
-                        reference_ids: Some(references),
+                        reference_ids: references,
                         issue,
                         window_send_id,
                         runtime,
@@ -2395,19 +2419,30 @@ fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, a
     set_status(s, &header_id, "Sending…", StatusTone::Muted);
     // On the native engine the carried turn runs here, with the agent's own default model when none was picked.
     let native = s.engine == Some(Kind::Native);
+    let refusals = s.carry_refusals.clone();
+    locust_core::invariants::lock(&refusals).remove(&id);
     s.sending.request((id, runtime, model, account), move |(id, runtime, model, account)| {
-        if native {
-            let model = Some(model.as_str()).filter(|m| !m.is_empty());
-            let (turn, _, mode) = match account {
-                None => locust_core::engine_api::api().carry(&id, &runtime, model),
-                Some(account) => locust_core::engine_api::api().carry_with(
-                    &id, &runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
-                ),
-            }?;
-            return Ok(engine::Started { conversation_id: id, mode, turn: Some(turn) });
+        let answer = carry_on_asked(native, &id, &runtime, &model, account);
+        // Kept with its turn: the person may be looking at another conversation when it comes.
+        if let Err(why) = &answer {
+            locust_core::invariants::lock(&refusals).insert(id, why.clone());
         }
-        Engine::local()?.carry_on(&id, &runtime, &model)
+        answer
     });
+}
+
+fn carry_on_asked(native: bool, id: &str, runtime: &str, model: &str, account: Option<String>) -> Result<engine::Started, String> {
+    if !native {
+        return Engine::local()?.carry_on(id, runtime, model);
+    }
+    let model = Some(model).filter(|m| !m.is_empty());
+    let (turn, _, mode) = match account {
+        None => locust_core::engine_api::api().carry(id, runtime, model),
+        Some(account) => locust_core::engine_api::api().carry_with(
+            id, runtime, model, &locust_core::carry_on::CarryOnAlso { account: Some(account), ..Default::default() },
+        ),
+    }?;
+    Ok(engine::Started { conversation_id: id.to_owned(), mode, turn: Some(turn) })
 }
 
 /// Whether the list read still running answers as one asked now would, so it is kept rather than asked again.
@@ -2760,6 +2795,7 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     s.pending_open_owner = None;
+    s.open_when_listed = None;
     let previous_draft = conversation_draft_key(s);
     crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2891,6 +2927,8 @@ fn switch_recent_draft(s: &mut State, previous: Option<String>) {
 }
 
 fn fresh_conversation(s: &mut State) {
+    // A pressed notification still waiting for its row does not take the person away from where they went since.
+    s.open_when_listed = None;
     let previous = conversation_draft_key(s);
     // Close any open ledger on Cmd+N, and do not wipe a teammate's conversation when closing a Recent ledger.
     let ledger_owner = s.ledger.as_ref().map(|p| p.header.id.clone());
@@ -2983,6 +3021,10 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         // drive, 29 Nov: the model picker stayed open over Home after Escape; Electron's closes).
         if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || compare_view::compare_menu_open(s) {
             thread_view::close_composer_menus(s);
+            return true;
+        }
+        if s.terminal.open && s.terminal.menu {
+            s.terminal.menu = false;
             return true;
         }
         if s.rail_open.is_some() {
@@ -3235,7 +3277,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.is_command('n') {
-        fresh_conversation(s);
+        rail::new_conversation(s);
         tx.scroll_to_bottom("messages");
         return true;
     }
@@ -3867,9 +3909,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         wake_ledger_pane(s, now, tx);
         changed = true;
     }
-    let root = selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
-        .map(std::path::PathBuf::from);
+    let root = mention_folder(s);
     if root != s.files_root {
         s.files_job.cancel();
         s.project_files.clear();
@@ -3886,6 +3926,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         s.files_job
             .request(root, |root| composer::workspace_files::list(&root));
     }
+    changed |= failed_turn_cards::ledger_reveal_answered(s);
     if let Some((paths, partial)) = s.files_job.take() {
         s.project_files = paths;
         s.files_partial = partial;
@@ -3982,8 +4023,10 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= send_away::poll(s);
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
+        // A follow-up has no mark for the sidebar; its record still carries the press's own id.
+        let phase = send_away::phase_id(s).map(str::to_owned);
         let origin = s.send_origin.take();
-        let window_send_id = s.window_send_id.take();
+        let window_send_id = s.window_send_id.take().or(phase);
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight
@@ -3996,6 +4039,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
             let after = s.flight.as_ref().and_then(|f| f.after_tip.clone());
             match result {
                 Ok(started) => {
+                    s.turn_undo.resume_pick = None;
                     send_away::accepted_on_screen(s, &started);
                     send_away::named_project_admitted(s);
                     issue_list::reload_on_receipt(s);
@@ -4007,7 +4051,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         scout_cards::sent_comment(
                             s,
                             cid.clone(),
-                            started.conversation_id.clone(),
+                            send_away::turn_of(&started),
                             id.clone(),
                         );
                         if s.scout
@@ -4109,6 +4153,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                 Err(error) => {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
+                    s.edit.sending = false;
                     if let Some(origin) = &origin { send_away::queue_refused(s, origin, send_away::unconfirmed(&error)); }
                     s.scout.in_flight_comment_card = None;
                     let stop_pressed = s.stop_when_named.take().is_some();
@@ -4117,19 +4162,26 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         if let Some(row) = s.queue_in_flight.take() {
                             let originals = std::mem::take(&mut s.queue_originals);
                             composer_wiring::keep_unacknowledged(s, row, originals);
+                        } else if let Some(origin) = &origin {
+                            send_away::hold_unanswered_on_screen(s, origin);
                         }
                         s.decision_press = None;
                         refresh_recent(s);
                         set_status(s, &id, &send_away::unconfirmed_note(&error), StatusTone::Red);
                     } else {
-                        if let Some(message) = message
-                            && !requeued_after_busy(s, &error)
-                        {
-                            if let Some(origin) = &origin {
-                                send_away::return_draft(s, origin, &error);
-                            } else {
-                                restore_failed_draft(s, message);
+                        if let Some(message) = message {
+                            let requeued = requeued_after_busy(s, &error);
+                            match &origin {
+                                // Its words are the queue's or the card's again, and the pick is for them.
+                                Some(origin) if requeued => send_away::give_back_pick(s, origin, true),
+                                Some(origin) => send_away::return_draft(s, origin, &error),
+                                None if requeued => {}
+                                None => restore_failed_draft(s, message),
                             }
+                        }
+                        // A refused Resume had taken the pick too.
+                        if origin.is_none() && let Some((who, pick)) = s.turn_undo.resume_pick.take() {
+                            s.picks.entry(who).or_insert(pick);
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }

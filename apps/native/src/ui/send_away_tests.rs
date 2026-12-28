@@ -124,6 +124,40 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
         REFUSAL.to_owned()
     };
     assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(note.as_str())), !started);
+    assert_eq!(rt.state.unanswered.len(), usize::from(lost), "only a send nobody answered is kept aside");
+    if lost {
+        // It may be running, so it is offered and never put back by itself.
+        assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(WORDS)));
+        press(&mut rt, "send-unanswered-restore");
+        assert_eq!(rt.state.draft.text, WORDS);
+        assert!(rt.state.unanswered.is_empty() && rt.find("send-unanswered").is_none());
+        assert!(seen.try_recv().is_err(), "nothing was sent again");
+    }
+}
+
+/// The same with the conversation still on screen, and with a file.
+#[test]
+fn an_unanswered_send_on_screen_keeps_its_words_and_files_to_put_back() {
+    let mut rt = refusal_fixture();
+    let (go, answers) = mpsc::channel::<Result<Started, String>>();
+    let answers = std::sync::Mutex::new(answers);
+    rt.state.test_send = Some(Arc::new(move |_: Option<String>, _: String| answers.lock().unwrap().recv_timeout(HOLD).unwrap()));
+    let (land, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.draft.replace_text(WORDS);
+        s.attached = vec!["notes.md".into()];
+        submit_composer(s, tx, false);
+    });
+    assert!(rt.state.sending.is_pending());
+    answer(&mut rt, &go, &landed, Err(LOST.into()));
+    assert_eq!(rt.state.draft.text, "");
+    rt.update(|s, _| s.draft.replace_text("My next message"));
+    press(&mut rt, "send-unanswered-restore");
+    assert_eq!(rt.state.draft.text, format!("{WORDS}\n\nMy next message"));
+    assert_eq!(rt.state.attached, ["notes.md"]);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1333 clears at dispatch and never restores when started.
@@ -219,6 +253,7 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
         s.draft.replace_text(since);
         s.send_origin = Some(send_away::Origin {
             draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: Some(vec![]),
+            carried: Default::default(),
         });
         let (land, landed) = mpsc::channel();
         s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
@@ -259,6 +294,7 @@ fn schedule_refusal(rt: &mut Runtime<State>, words: &str, files: &[&str]) -> (mp
     rt.state.send_origin = Some(send_away::Origin {
         draft_key, queue_key: None, words: words.into(),
         files: Some(files.iter().map(|p| (*p).into()).collect()),
+        carried: Default::default(),
     });
     let (go, wait) = mpsc::channel();
     let (land, landed) = mpsc::channel();
@@ -334,7 +370,7 @@ fn job142_refused_dispatch_returns_to_its_visible_existing_or_new_box() {
         rt.state.attached = vec!["newer.md".into()];
         finish_refusal(&mut rt, receipt);
         assert_eq!(rt.state.draft.text, format!("{WORDS}\n\nand another thought"));
-        assert_eq!(rt.state.attached, ["notes.md"], "the live box restores the attachment list that was cleared");
+        assert_eq!(rt.state.attached, ["notes.md", "newer.md"], "the sent file comes back beside the one attached since");
         assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
     }
 }
@@ -416,11 +452,12 @@ fn job142_refusal_prepends_original_words_to_a_newer_offscreen_draft() {
         let mut rt = refusal_fixture();
         let receipt = schedule_refusal(&mut rt, original, REFUSED_FILES);
         rt.state.draft.replace_text(newer);
+        rt.state.attached = vec!["newer.md".into()];
         move_box(&mut rt, pages::Page::Home);
         finish_refusal(&mut rt, receipt);
         move_box(&mut rt, pages::Page::Conversation);
         assert_eq!(rt.state.draft.text, expected);
-        assert_eq!(rt.state.attached, ["notes.md"]);
+        assert_eq!(rt.state.attached, ["newer.md", "notes.md"]);
     }
 }
 
@@ -490,6 +527,138 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
     assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
+
+fn a_note() -> locust_core::diff_notes::DiffNote {
+    locust_core::diff_notes::DiffNote {
+        key: "src/app.ts:add::11".into(), path: "src/app.ts".into(), line: Some(11), kind: '+',
+        code: "const port = 3001".into(), text: "Read it from PORT.".into(),
+    }
+}
+
+fn a_page_part() -> locust_core::browser_point::PagePointChip {
+    let point = locust_core::browser_point::read_browser_point(&serde_json::json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("a made-up picker answer").point;
+    locust_core::browser_point::PagePointChip { id: "point-1".into(), point, note: String::new(), attachment: None }
+}
+
+/// Electron empties the notes, the parts and the pick only once the start is accepted. Here the press takes them, so a
+/// refusal has to put each one back, in the conversation it was written for.
+#[test]
+fn a_refused_send_gives_back_its_note_its_page_part_and_its_one_time_pick() {
+    for away in [false, true] {
+        let mut rt = refusal_fixture();
+        rt.state.selected_ready = true;
+        rt.state.route_can_run = true;
+        let who = rt.state.ledger.as_ref().unwrap().header.id.clone();
+        let pick = TurnPick { model: "gpt-6-astra".into(), effort: None, runtime: None, account: None };
+        rt.update(|s, _| {
+            s.draft.replace_text(WORDS);
+            s.diff_notes.waiting = vec![a_note()];
+            s.page_points.chips = vec![a_page_part()];
+            s.picks.insert(who.clone(), pick.clone());
+        });
+        let (sent, sent_prompt) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        rt.state.test_send = Some(Arc::new(move |_, prompt| {
+            sent.send(prompt).unwrap();
+            wait.lock().unwrap().recv_timeout(HOLD).unwrap();
+            Err(REFUSAL.into())
+        }));
+        let (wake, landed) = mpsc::channel();
+        rt.state.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        press(&mut rt, "send");
+        let prompt = sent_prompt.recv_timeout(ARRIVES).unwrap();
+        assert!(prompt.contains("Read it from PORT.") && prompt.contains("button#save"), "{prompt}");
+        assert!(rt.state.diff_notes.waiting.is_empty() && rt.state.page_points.chips.is_empty());
+        if away { move_box(&mut rt, pages::Page::Home); }
+        finish_refusal(&mut rt, (release, landed));
+        if away {
+            assert!(rt.state.diff_notes.waiting.is_empty(), "the note is not for Home's message");
+            move_box(&mut rt, pages::Page::Conversation);
+        } else {
+            assert_eq!(rt.state.picks.get(&who), Some(&pick), "the next press runs where the person chose");
+        }
+        assert_eq!(rt.state.draft.text, WORDS);
+        assert_eq!(rt.state.diff_notes.waiting, [a_note()], "away: {away}");
+        assert_eq!(rt.state.page_points.chips, [a_page_part()], "away: {away}");
+    }
+}
+
+/// Electron App.tsx:5671: only the message box's own send carries the edit open in it. A queued row, a card or a starter
+/// sent meanwhile is an ordinary message, and starts nothing again.
+#[test]
+fn only_the_boxs_own_press_is_the_edit_that_is_open() {
+    for own in [true, false] {
+        let mut rt = refusal_fixture();
+        rt.state.test_send = Some(Arc::new(|_, _| Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: None })));
+        rt.update(|s, tx| {
+            s.selected_ready = true;
+            s.route_can_run = true;
+            s.edit.editing = Some(crate::edit_message::Editing {
+                conversation: ORIGINAL.into(), tip: "tip".into(), turn: "turn".into(), before: None,
+                set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false, key: None, kept: Default::default(),
+            });
+            s.draft.replace_text(WORDS);
+            if own { submit_composer(s, tx, false) } else { crate::send(s, tx) }
+            assert!(s.flight.is_some());
+            assert_eq!(s.edit.sending, own);
+            crate::edit_message::sent(s, "started");
+            assert!(s.edit.editing.is_none(), "the turn it was of is no longer the newest");
+            assert_eq!(s.edit.rewound.is_some(), own);
+        });
+    }
+}
+
+#[test]
+fn an_edit_says_nothing_was_changed_only_when_that_is_known() {
+    let failed = crate::edit_message::put_back_failed;
+    for unknown in [LOST, "Undo was started but its answer was not confirmed. Check the files before asking again."] {
+        let said = failed(unknown);
+        assert!(said.contains("could not confirm whether the files were put back") && !said.contains("nothing was changed"), "{said}");
+        assert!(!send_away::unconfirmed(&said), "the message itself was certainly not sent");
+    }
+    assert!(failed("A turn is still running in this folder.").contains("nothing was changed"));
+}
+
+#[test]
+fn an_edit_pressed_while_a_turn_runs_stays_in_the_box() {
+    let mut rt = refusal_fixture();
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.edit.editing = Some(crate::edit_message::Editing {
+            conversation: ORIGINAL.into(), tip: "tip".into(), turn: "turn".into(), before: None,
+            set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false, key: None, kept: Default::default(),
+        });
+        s.seen_live = vec![ORIGINAL.into()];
+        s.draft.replace_text(WORDS);
+        submit_composer(s, tx, false);
+    });
+    assert!(rt.state.queue_rows.is_empty() && rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Not sent: another turn is running here. Send your edit when it ends."));
+}
+
+// Electron: "Wait for the references to be ready. Your message is still in the box."
+#[test]
+fn send_waits_for_a_reference_still_being_added() {
+    let mut rt = refusal_fixture();
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.draft.replace_text(WORDS);
+        s.references_key = ORIGINAL.into();
+        s.reference_work.busy = true;
+        submit_composer(s, tx, false);
+    });
+    assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending());
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Wait for the references to be ready. Your message is still in the box."));
 }
 
 const SECOND: &str = "then check the signup page";
@@ -1362,6 +1531,49 @@ fn a_reply_stopped_then_left(refuses: Option<&'static str>) -> StoppedReply {
     reply
 }
 
+/// A `/locust` ask sent into a conversation that already answered something waits for its own turn's answer. The first
+/// turn's old answer must never come back as a card ready to post in public.
+#[test]
+fn an_ask_from_github_waits_for_its_own_turn_not_the_conversations_first() {
+    for left in [false, true] {
+        let mut rt = refusal_fixture();
+        let _folder = with_a_queue_file(&mut rt);
+        completed(recorded(&rt, ORIGINAL, None));
+        let turn = recorded(&rt, REPLY, Some(ORIGINAL));
+        let store = rt.state.data.clone().unwrap();
+        store.save_json("scout.json", &serde_json::json!({"settings":{"on":false},"cards":[
+            {"cardId":"ask-fixture","at":"2026-12-20T12:00:00Z","key":"comment-ask:fixture","urgency":"now","said":"Fixture",
+             "commentAsk":{"id":"fixture-comment","repository":"example/fixture","number":2,
+                "url":"https://github.com/example/fixture/issues/2","message":"Made-up ask."}}
+        ]})).unwrap();
+        let (go, answers) = mpsc::channel::<Result<Started, String>>();
+        let answers = std::sync::Mutex::new(answers);
+        rt.state.test_send = Some(Arc::new(move |_: Option<String>, _: String| answers.lock().unwrap().recv_timeout(HOLD).unwrap()));
+        let (land, landed) = mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = land.send(()); });
+        rt.state.sending.set_waker(waker.clone());
+        rt.state.send_waker = Some(waker);
+        rt.update(|s, tx| {
+            s.selected_ready = true;
+            s.route_can_run = true;
+            s.scout.pending_send_card_id = Some("ask-fixture".into());
+            s.draft.replace_text(WORDS);
+            send(s, tx);
+        });
+        assert!(rt.state.sending.is_pending());
+        if left {
+            press(&mut rt, "sidebar-home-button");
+            assert_eq!(rt.state.detached_sends.len(), 1);
+        }
+        answer(&mut rt, &go, &landed, replied());
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("scout.json")).unwrap()).unwrap();
+        let waiting: Vec<&String> = kept["commentTurns"].as_object().expect("the ask waits for its answer").keys().collect();
+        assert_eq!(waiting, [REPLY], "left: {left}");
+        assert!(kept["cards"].as_array().unwrap().is_empty(), "nothing to post yet: {kept}");
+        drop(turn);
+    }
+}
+
 /// The host's answer to a reply names the conversation and, apart from it, the turn.
 fn replied() -> Result<Started, String> {
     Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: Some(REPLY.into()) })
@@ -1643,11 +1855,12 @@ fn is_on_screen_after_receipt(rt: &Runtime<State>, words: &str) {
 
 // Electron App.tsx:6335–6341,6112–6127: Stop belongs to the exact starting
 // run. Native can still name its first start when the reply was lost.
-fn stop_without_a_start_reply(detached: bool) {
+fn stop_without_a_start_reply(detached: bool, follow_up: bool) {
     let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
     let TwoStarts { mut rt, first, second, landed, .. } = starts;
-    const MARK: &str = "window_fixture_stopped_send";
-    rt.update(|s, _| s.window_send_id = Some(MARK.into()));
+    // A follow-up leaves no mark for the sidebar, so its Stop is kept under the id its record carries.
+    let mark = if follow_up { send_away::phase_id(&rt.state).unwrap().to_owned() } else { "window_fixture_stopped_send".to_owned() };
+    rt.update(|s, _| s.window_send_id = (!follow_up).then(|| mark.clone()));
     if detached { press(&mut rt, "sidebar-home-button"); }
     answer(&mut rt, &second, &landed, Err(LOST.into()));
     assert!(turns.stops().is_empty(), "no named turn yet");
@@ -1664,7 +1877,7 @@ fn stop_without_a_start_reply(detached: bool) {
         // Each poll may ask for the list again, and a fast disk answers before the next: keep delivering this fixture.
         s.recents.cancel();
         s.ledger_summaries.insert("second-start".into(), ledger::Summary {
-            mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
+            mission_id: "second-start".into(), window_send_id: Some(mark.clone()),
             ..Default::default()
         });
         poll(s, tx);
@@ -1683,13 +1896,25 @@ fn stop_without_a_start_reply(detached: bool) {
 #[test]
 fn a_stop_survives_the_loss_of_its_on_screen_start_reply() {
     if ran_in_its_own_process("a_stop_survives_the_loss_of_its_on_screen_start_reply") { return; }
-    stop_without_a_start_reply(false);
+    stop_without_a_start_reply(false, false);
 }
 
 #[test]
 fn a_stop_survives_the_loss_of_its_detached_start_reply() {
     if ran_in_its_own_process("a_stop_survives_the_loss_of_its_detached_start_reply") { return; }
-    stop_without_a_start_reply(true);
+    stop_without_a_start_reply(true, false);
+}
+
+#[test]
+fn a_stop_survives_the_loss_of_its_follow_ups_on_screen_reply() {
+    if ran_in_its_own_process("a_stop_survives_the_loss_of_its_follow_ups_on_screen_reply") { return; }
+    stop_without_a_start_reply(false, true);
+}
+
+#[test]
+fn a_stop_survives_the_loss_of_its_follow_ups_detached_reply() {
+    if ran_in_its_own_process("a_stop_survives_the_loss_of_its_follow_ups_detached_reply") { return; }
+    stop_without_a_start_reply(true, true);
 }
 
 // Electron App.tsx:6344–6361: the IPC request and cancelling phase are
@@ -1847,7 +2072,7 @@ fn removing_a_teammate_whose_send_was_left_behind_says_it_stops_their_work() {
     };
     let mut s = State::default();
     s.teammates = vec![mate("tm_left"), mate("tm_idle")];
-    s.send_origin = Some(crate::send_away::Origin { draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: None });
+    s.send_origin = Some(crate::send_away::Origin { draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: None, carried: Default::default() });
     s.flight = Some(Flight {
         teammate_id: "tm_left".into(), conversation_id: Some(ORIGINAL.into()), header: None, after_tip: None,
         message: Some(WORDS.into()),

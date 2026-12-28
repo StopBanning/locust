@@ -4783,7 +4783,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     }
     if let Some(marker)=origin.window_send_id.as_deref().filter(|id|crate::ledger::safe_id(id))
-        && (job.conversation.is_none() || origin.slot.is_some() && marker.starts_with("compare_send_"))
+        && (origin.slot.is_none() || job.conversation.is_none() || marker.starts_with("compare_send_"))
     {
         extra["windowSendId"]=json!(marker);
     }

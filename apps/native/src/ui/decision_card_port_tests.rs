@@ -208,6 +208,18 @@ fn a_decision_option_reaches_the_same_composer_send_path_as_the_options_own_word
 }
 
 #[test]
+fn a_decision_option_leaves_a_half_written_message_and_its_file_in_the_box() {
+    let mut s = asked();
+    s.draft.replace_text("half a thought");
+    s.attached = vec!["mine.md".into()];
+    let mut rt = window(s, true);
+    press(&mut rt, "decision-option-1");
+    assert!(rt.state.composer_note.is_some(), "it says why nothing went");
+    assert_eq!(rt.state.draft.text, "half a thought");
+    assert_eq!(rt.state.attached, ["mine.md"]);
+}
+
+#[test]
 fn a_decision_cannot_replace_the_draft_when_a_reply_is_already_being_sent() {
     let mut rt = window(asked(), true);
     let (x, y) = rt.find("decision-option-1").unwrap();
