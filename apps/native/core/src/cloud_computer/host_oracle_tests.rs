@@ -5,6 +5,13 @@ use serde_json::{Value, json};
 
 #[test]
 fn every_provider_request_matches_the_offline_electron_capture() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     let electron: Value = serde_json::from_str(include_str!("fixtures/electron-host-3f8b2e0b2.json")).unwrap();
     assert_eq!(electron["source"], "3f8b2e0b2");
     let actual_replay = Mutex::new(BTreeMap::<&str, Vec<Value>>::new());

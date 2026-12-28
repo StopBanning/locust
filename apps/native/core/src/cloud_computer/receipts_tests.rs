@@ -276,6 +276,13 @@ fn missing_electron_file_or_directory_seeds_empty_native_receipts() {
 
 #[test]
 fn an_invalid_electron_parent_or_file_is_not_an_empty_import() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     let gh = |_: GhRequest<'_>| panic!("import must not call gh");
     let f = Fixture::new(None);
     let parent = f.electron.parent().unwrap();
@@ -920,6 +927,13 @@ fn repository_mutation_refuses_an_external_owner_without_stranding_the_local_gat
 
 #[test]
 fn two_owned_workers_wait_then_recheck_the_paid_claim_without_creating_twice() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     use std::sync::{Mutex, mpsc};
     use std::time::{Duration, Instant};
 

@@ -252,6 +252,13 @@ fn never_opens_again_when_already_signed_in_and_remembers_sign_out() {
 // case: readies a turn of an agent that is signed in there, and hands back one that is not
 #[test]
 fn actual_prepare_hands_back_signed_out_and_uses_the_whole_path_when_signed_in() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     with_machine(false, |turns, machine, file, folder| {
         let prepare = |mission_id, agent, version| {
             turns.prepare(
