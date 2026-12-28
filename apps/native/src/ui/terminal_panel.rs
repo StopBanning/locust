@@ -289,6 +289,7 @@ fn add(s: &mut State) {
 
 /// TerminalPanel.tsx:41–54 captures the conversation at the press; the host resolves its folder off the frame.
 fn add_shell(s: &mut State, id: Option<&str>) {
+    s.terminal.menu = false;
     if s.terminal.open_job.is_some() {
         return;
     }
@@ -454,6 +455,7 @@ pub(super) fn toggle_open(s: &mut State) {
         return;
     }
     s.terminal.open = !s.terminal.open;
+    s.terminal.menu = false;
     close_competing_panes(s);
     if s.terminal.open && !s.terminal.mounted {
         s.terminal.mounted = true;
@@ -1031,6 +1033,10 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if is_toggle_key(event) {
         return false;
     }
+    // Nor the Escape that puts the shell menu away (main.rs `on_key`).
+    if s.terminal.menu && event.key == Key::Escape {
+        return false;
+    }
     let Some(t) = s.terminal.tabs.get_mut(s.terminal.active) else {
         return false;
     };
@@ -1248,7 +1254,7 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
     }
     head = head.child(
         head_action(&l, &crate::look::icons::CLOSE, "terminal-hide", "Hide terminal", "Hide terminal (shells keep running)", false)
-            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.open = false; }),
+            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.menu = false; s.terminal.open = false; }),
     );
     // `.lc-terminal__tabs`: a strip that scrolls sideways, a hairline under it; each tab and its close at 8 of padding.
     let mut tabs = row().key("terminal-tabs").w_full().scroll_x().border_sides([0., 0., 1., 0.], l.c("border-hairline"))
@@ -1429,7 +1435,12 @@ fn shell_menu(l: &crate::look::controls::Look, shells: &[Shell]) -> El {
         .fill(l.c("bg-raised"))
         .raise()
         .role("menu")
-        .label("Shells");
+        .label("Shells")
+        .on_press_outside(|s: &mut State, target, _| {
+            // The arrow opens and closes it by itself.
+            if target.is_some_and(|path| path.split('/').any(|part| part == "terminal-shells")) { return; }
+            s.terminal.menu = false;
+        });
     for shadow in l.t.shadows("shadow-dropdown") {
         menu = menu.box_shadow(shadow);
     }

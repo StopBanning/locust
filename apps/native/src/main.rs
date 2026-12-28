@@ -3021,6 +3021,10 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             thread_view::close_composer_menus(s);
             return true;
         }
+        if s.terminal.open && s.terminal.menu {
+            s.terminal.menu = false;
+            return true;
+        }
         if s.rail_open.is_some() {
             rail::close(s);
             return true;

@@ -233,6 +233,27 @@ fn with_more_than_one_shell_the_arrow_opens_a_menu_of_their_names() {
     assert!(same(menu.fill, look(true).c("bg-raised")));
     let items: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "menuitem").filter_map(|e| e.label).collect();
     assert_eq!(items, ["PowerShell 7", "Command Prompt"]);
+    // A press anywhere else puts it away, and so do Escape and the arrow itself.
+    let press = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    };
+    press(&mut rt, "left-of-panel");
+    assert!(!rt.state.terminal.menu);
+    press(&mut rt, "terminal-shells");
+    assert!(rt.state.terminal.menu);
+    rt.update(|s, tx| assert!(on_key(s, &KeyEvent::from(Key::Escape), tx)));
+    rt.frame(0.016);
+    assert!(!rt.state.terminal.menu && rt.state.terminal.open);
+    press(&mut rt, "terminal-shells");
+    press(&mut rt, "terminal-shells");
+    assert!(!rt.state.terminal.menu);
+    // Hidden with the menu open, the panel comes back without it.
+    press(&mut rt, "terminal-shells");
+    press(&mut rt, "terminal-hide");
+    assert!(!rt.state.terminal.menu && !rt.state.terminal.open);
 }
 
 /// TerminalPanel.tsx:76 `disabled={opening || tabs.length >= 8}`: at eight tabs New terminal is disabled, and says
