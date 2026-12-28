@@ -270,3 +270,211 @@ fn cloud_is_set_back_when_the_agent_is_no_longer_claude() {
     pump(&mut rt, "Cloud set back", |s| !s.cloud.on);
     assert!(rt.find("cloud-environment").is_none());
 }
+
+type HeldStart = (MakeClaude, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, Arc<std::sync::atomic::AtomicUsize>);
+
+fn held_start() -> HeldStart {
+    let owner = std::thread::current().id();
+    let (entered, heard) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate));
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = starts.clone();
+    let make: MakeClaude = Arc::new(move |store, reads| {
+        let (entered, gate, count) = (entered.clone(), gate.clone(), count.clone());
+        ClaudeCloud::new(locust_core::claude_cloud::store_path_of(store), CloudPlatform::Darwin, || {
+            Some(ClaudeLaunch { discovered_path: "/fake/claude".into(), executable_path: "/fake/claude".into(),
+                prefix_args: Vec::new(), env: None })
+        }).with_reads(reads).with_run_window(move |_: &WindowRun| {
+            assert_ne!(std::thread::current().id(), owner, "the cloud launch ran on the window's thread");
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            entered.send(()).expect("the fixture still owns this press");
+            gate.lock().unwrap().recv().expect("the fixture released the launch");
+            Ok(())
+        })
+    });
+    (make, heard, release, starts)
+}
+
+/// A held local stand-in proves the Send handler actually returns while its launch waits.
+/// No real Claude executable or account is used.
+#[test]
+fn job257_claude_cloud_start_returns_while_the_exact_box_waits() {
+    let (make, heard, release, starts) = held_start();
+    let (_dirs, mut rt) = window("claude", Some(make));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    heard.recv_timeout(std::time::Duration::from_secs(5)).expect("the local start arrived");
+    assert_eq!(rt.state.draft.text, "Tidy the README", "the originating box keeps the words until the answer");
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1, "a second press starts nothing");
+    assert!(!crate::can_send(&rt.state), "other ordinary Send owners see the same originating hold");
+    assert!(rt.elements().iter().find(|e| e.key.as_deref() == Some("send") && !e.exiting).is_some_and(|e| !e.focusable),
+        "the originating box's Send is disabled during its own request");
+    // A newer edit in this exact box must not be consumed by the old acknowledgement.
+    rt.update(|s, _| {
+        s.draft.replace_text("Tidy the README, then review the examples");
+        s.attached.push("new-fixture.md".into());
+    });
+    release.send(()).expect("the local stand-in is waiting");
+    pump(&mut rt, "the start receipt", |s| s.cloud.panel.claude.as_ref().is_some_and(|side| side.sessions.len() == 1));
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(rt.state.draft.text, "Tidy the README, then review the examples");
+    assert_eq!(rt.state.attached, ["new-fixture.md"]);
+}
+
+#[test]
+fn job257_unconfirmed_claude_cloud_receipt_keeps_the_box_and_refuses_a_second_press() {
+    use locust_core::claude_cloud::{PseudoTerminalResult, PseudoTerminalRun};
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = starts.clone();
+    let make: MakeClaude = Arc::new(move |store, reads| {
+        let count = count.clone();
+        ClaudeCloud::new(locust_core::claude_cloud::store_path_of(store), CloudPlatform::Win32, || {
+            Some(ClaudeLaunch { discovered_path: "C:\\npm\\claude.cmd".into(), executable_path: "C:\\npm\\claude.cmd".into(),
+                prefix_args: Vec::new(), env: None })
+        }).with_reads(reads).with_terminal(move |_: &PseudoTerminalRun| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PseudoTerminalResult::Ok { drawn: "Claude Code ended without a readable session receipt".into() }
+        }).with_run_window(|_: &WindowRun| panic!("an unconfirmed receipt must never open a second session"))
+    });
+    let (_dirs, mut rt) = window("claude", Some(make));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    pump(&mut rt, "the unconfirmed receipt", |s| words_for_start_unknown(s));
+    assert!(words(&rt).contains(locust_core::claude_cloud::UNCONFIRMED_START_MESSAGE));
+    assert_eq!(rt.state.draft.text, "Tidy the README");
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Changing the mode does not permit this box to send while its earlier answer is unknown.
+    rt.update(|s, _| choose(s, false));
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text, "Tidy the README");
+}
+
+fn words_for_start_unknown(s: &State) -> bool {
+    pending_note(s) == Some(locust_core::claude_cloud::UNCONFIRMED_START_MESSAGE)
+}
+
+/// The actual held stand-in answers a named conversation after its other
+/// teammate's box has been selected and edited. Only its own parked packet
+/// is consumed; it must not take the other box's words, files or note.
+#[test]
+fn job257_a_claude_cloud_receipt_lands_on_its_parked_named_box() {
+    let (make, heard, release, starts) = held_start();
+    let (dirs, mut rt) = window("claude", Some(make));
+    let mut other = mate(&dirs.0, "claude");
+    other.id = "tm_other".into();
+    other.name = "Other".into();
+    rt.update(move |s, _| {
+        s.teammates.push(other);
+        s.conversations.entry("tm_other".into()).or_default();
+        s.conversations.get_mut("tm_wren").unwrap().conversation_id = Some("synthetic-wren".into());
+        crate::composer_wiring::sync_draft_key(s);
+    });
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    heard.recv_timeout(std::time::Duration::from_secs(5)).expect("the local start arrived");
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(), Some("synthetic-wren"));
+    let key = if rt.find("teammate-tm_other").is_some() { "teammate-tm_other" } else { "rail-tm_other" };
+    click(&mut rt, key);
+    assert_ne!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(), Some("synthetic-wren"));
+    rt.update(|s, _| {
+        s.draft.replace_text("The other box's own words");
+        s.attached = vec!["other-fixture.md".into()];
+        s.composer_note = Some("The other note".into());
+    });
+    assert!(!pending_here(&rt.state), "the other conversation is not held");
+    release.send(()).expect("the local stand-in is waiting");
+    pump(&mut rt, "the start receipt", |s| s.cloud.starting.is_none());
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(rt.state.draft.text, "The other box's own words");
+    assert_eq!(rt.state.attached, ["other-fixture.md"]);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("The other note"));
+    assert_eq!(rt.state.drafts.get("synthetic-wren"), None, "the parked named box's exact words were consumed");
+}
+
+#[test]
+fn job257_a_lost_claude_console_receipt_is_held_not_refused() {
+    use locust_core::claude_cloud::UNCONFIRMED_WINDOW_MESSAGE;
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = starts.clone();
+    let make: MakeClaude = Arc::new(move |store, reads| {
+        let count = count.clone();
+        ClaudeCloud::new(locust_core::claude_cloud::store_path_of(store), CloudPlatform::Darwin, || {
+            Some(ClaudeLaunch { discovered_path: "/fake/claude".into(), executable_path: "/fake/claude".into(),
+                prefix_args: Vec::new(), env: None })
+        }).with_reads(reads).with_run_window(move |_: &WindowRun| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(UNCONFIRMED_WINDOW_MESSAGE.into())
+        })
+    });
+    let (_dirs, mut rt) = window("claude", Some(make));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    pump(&mut rt, "the lost console receipt", |s| pending_note(s) == Some(UNCONFIRMED_WINDOW_MESSAGE));
+    assert!(words(&rt).contains(UNCONFIRMED_WINDOW_MESSAGE));
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(rt.state.draft.text, "Tidy the README");
+}
+
+#[test]
+fn job257_a_claude_cloud_row_send_cannot_consume_matching_personal_draft_words() {
+    let windows = Windows::default();
+    let (_dirs, mut rt) = window("claude", Some(fake_claude(&windows)));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    rt.update(|s, tx| {
+        s.draft.replace_text("Tidy the README");
+        assert!(crate::composer_wiring::send_beside_the_box(s, tx, "Tidy the README".into()).is_none());
+    });
+    pump(&mut rt, "the row's receipt", |s| s.cloud.starting.is_none());
+    assert_eq!(windows.lock().unwrap().len(), 1);
+    assert_eq!(rt.state.draft.text, "Tidy the README", "this was the person's draft, not the row's message");
+}
+
+#[test]
+fn job257_a_returned_pending_alias_is_not_a_named_receipt() {
+    let (make, heard, release, starts) = held_start();
+    let (dirs, mut rt) = window("claude", Some(make));
+    let mut other = mate(&dirs.0, "claude");
+    other.id = "tm_other".into();
+    other.name = "Other".into();
+    rt.update(move |s, _| {
+        s.teammates.push(other);
+        s.conversations.entry("tm_other".into()).or_default();
+        crate::composer_wiring::sync_draft_key(s);
+    });
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    heard.recv_timeout(std::time::Duration::from_secs(5)).expect("the local start arrived");
+    let visit = rt.state.page_visit;
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(), Some("pending:tm_wren"));
+    let other = if rt.find("teammate-tm_other").is_some() { "teammate-tm_other" } else { "rail-tm_other" };
+    click(&mut rt, other);
+    let wren = if rt.find("teammate-tm_wren").is_some() { "teammate-tm_wren" } else { "rail-tm_wren" };
+    click(&mut rt, wren);
+    assert_eq!(rt.state.page_visit, visit, "same page, so the actual draft switch is the guard");
+    assert_eq!(rt.state.draft.text, "Tidy the README");
+    release.send(()).expect("the local stand-in is waiting");
+    pump(&mut rt, "the known but unmatched receipt", |s| pending_note(s) == Some(STARTED_UNMATCHED));
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(rt.state.draft.text, "Tidy the README");
+}

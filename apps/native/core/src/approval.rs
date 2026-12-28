@@ -1425,7 +1425,7 @@ impl Channel {
         let (tx, rx) = mpsc::sync_channel(1);
         let id = request.approval_id.clone();
         {
-            let mut guard = crate::invariants::lock(&self.inner);
+            let guard = crate::invariants::lock(&self.inner);
             if cancel() || guard.ended.contains_key(&request.mission_id) {
                 return Err("This turn already ended; the card is no longer waiting.".into());
             }
@@ -1451,13 +1451,27 @@ impl Channel {
                 };
                 return Ok((answer, "locust"));
             }
-            // Saved rules answer before a card (Electron decideByRules). Unreadable → every card asks.
-            let saved =
-                if request.runtime == "browser" { Ok(Ruled::Ask(None)) } else { decide_by_saved_rules(&request, guard.teammates.get(&request.mission_id).cloned()) };
+        }
+        // Acquire the rule writer before reading, outside the approvals
+        // mutex. A Never that commits before this gate is read follows the
+        // request; no writer can replace the checked list before its answer.
+        let mut rule_read = (request.runtime != "browser").then(RuleRead::read);
+        {
+            let mut guard = crate::invariants::lock(&self.inner);
+            if cancel() || guard.ended.contains_key(&request.mission_id) {
+                return Err("This turn already ended; the card is no longer waiting.".into());
+            }
+            // Teammate and ended state come from this fresh channel guard.
+            // Unreadable or unconfirmed rules still block every auto answer.
+            let saved = match rule_read.as_ref() {
+                None=>Ok(Ruled::Ask(None)),
+                Some(Ok(read))=>Ok(decide_by_saved_rules(&request,guard.teammates.get(&request.mission_id).cloned(),read)),
+                Some(Err(why))=>Err(why.clone()),
+            };
             let readable = saved.is_ok();
             // Why the rules still ask, when a person would wonder (who-decides.ts: ruled.why, e.g. COMPOUND_REFUSAL).
             let ruled_why = match &saved { Ok(Ruled::Ask(why)) => why.clone(), _ => None };
-            if let Ok(Ruled::Answered(auto, sentence)) = saved {
+            if let Ok(Ruled::Answered(auto, sentence, rule_id)) = saved {
                 let mut record = record_of(&request, &auto);
                 record.by = "saved-rule".into();
                 // The record keeps the rule's own sentence (index.ts answerByDecision).
@@ -1482,6 +1496,8 @@ impl Channel {
                         });
                     }
                 }
+                drop(guard);
+                if let Some(Ok(read))=rule_read.take(){read.used(&rule_id);}
                 return Ok((auto, "person"));
             }
             let remembered = readable
@@ -1507,6 +1523,8 @@ impl Channel {
             }
             guard.pending.insert(id.clone(), Pending { request, tx, run_id: run_id.to_owned(), item_id, steers_reason, saved_as_rule: false });
         }
+        // A pending human card must never hold the rule store gate.
+        drop(rule_read);
         let answer = wait_answer(&rx, cancel);
         // If wait ended without decide(), drop the pending entry.
         {
@@ -2165,60 +2183,62 @@ fn request_view(card: &Request) -> crate::approval_rules::RequestView<'_> {
 /// What the saved rules made of a request: an answer with the rule's sentence, or a card, with why when a person would
 /// wonder.
 enum Ruled {
-    Answered(Answer, String),
+    Answered(Answer, String, String),
     Ask(Option<String>),
 }
 
-/// Unreadable rules also block session Always; they are never treated as an empty store.
-fn decide_by_saved_rules(
-    request: &Request,
-    teammate_id: Option<String>,
-) -> Result<Ruled, String> {
-    let store = crate::native::store().ok_or(crate::approval_rule_store::UNREADABLE)?;
-    let mut rules = crate::approval_rule_store::list(&store)?;
-    let mut action = crate::approval_rules::ruled_action_of(request_view(request));
-    if let Some(helpers) = crate::approval_rules::helpers_command_of(request_view(request)) {
-        rules.retain(|rule| rule.effect == crate::approval_rules::RuleEffect::Deny);
-        action = helpers;
+/// The writer gate is retained from the read to the saved-rule receipt.
+/// It is acquired before the channel mutex, the same order as Save rule.
+struct RuleRead {
+    store: crate::store::Store,
+    _gate: crate::shared_write::Locked,
+    rules: Vec<crate::approval_rule_store::StoredRule>,
+    team: Option<Value>,
+}
+impl RuleRead {
+    fn read()->Result<Self,String>{
+        let store=crate::native::store().ok_or(crate::approval_rule_store::UNREADABLE)?;
+        let gate=crate::shared_write::lock(&store,"approval-rules.json")?;
+        let rules=crate::approval_rule_store::list_locked(&store)?;
+        let team=rules.iter().any(|r|r.teammate_id.is_some()).then(||crate::people::team(&store).ok()).flatten();
+        Ok(Self{store,_gate:gate,rules,team})
     }
-    // The rule names its teammate by name, as the list in Settings does (index.ts answerByDecision `ruleSentence`).
-    let sentence_of = |rule: &crate::approval_rules::ApprovalRule| {
-        let team = rule.teammate_id.as_ref().and_then(|_| crate::people::team(&store).ok());
-        let name = team.as_ref().and_then(|team| {
-            team["teammates"].as_array()?.iter().find(|t| t["teammateId"].as_str() == teammate_id.as_deref())?["name"].as_str()
+    fn used(self,id:&str){
+        // Same list and gate, outside the channel mutex, preserving the
+        // rule's existing durable accounting.
+        let _=crate::approval_rule_store::used_locked(&self.store,id,self.rules);
+    }
+}
+
+/// Unreadable rules also block session Always; they are never treated as an empty store.
+fn decide_by_saved_rules(request:&Request,teammate_id:Option<String>,read:&RuleRead)->Ruled {
+    let mut action=crate::approval_rules::ruled_action_of(request_view(request));
+    let helpers;
+    let rules=if let Some(asked)=crate::approval_rules::helpers_command_of(request_view(request)){
+        helpers=read.rules.iter().filter(|r|r.effect==crate::approval_rules::RuleEffect::Deny).cloned().collect::<Vec<_>>();
+        action=asked;
+        &helpers[..]
+    }else{&read.rules[..]};
+    let sentence_of=|rule:&crate::approval_rules::ApprovalRule|{
+        let name=rule.teammate_id.as_ref().and(read.team.as_ref()).and_then(|team|{
+            team["teammates"].as_array()?.iter().find(|t|t["teammateId"].as_str()==teammate_id.as_deref())?["name"].as_str()
         });
-        crate::approval_rules::rule_sentence(rule, name)
+        crate::approval_rules::rule_sentence(rule,name)
     };
-    let context = crate::approval_rules::RuleContext {
-        teammate_id: teammate_id.clone(),
-        folder: request.cwd.clone(),
-    };
-    Ok(
-        match crate::approval_rules::decide_by_rules(&action, &rules, &context) {
-            // A "never" still refuses what can be seen; an allow does not speak for what cannot.
-            crate::approval_rules::RuleVerdict::Allow { .. } if was_cut(request) => {
-                Ruled::Ask(Some("This is too long to check against your saved rules, so you are asked.".into()))
-            }
-            crate::approval_rules::RuleVerdict::Allow { rule } => {
-                let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                Ruled::Answered(
-                    Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::ApproveOnce, reason: None },
-                    sentence_of(&rule),
-                )
-            }
-            crate::approval_rules::RuleVerdict::Deny { rule } => {
-                let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                let sentence = sentence_of(&rule);
-                // index.ts answerByDecision: the runtime is told it was a saved rule, in the host's own words.
-                let reason = format!("{} {sentence}", crate::mission_export::SAVED_RULE_DENIAL);
-                Ruled::Answered(
-                    Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::Deny, reason: Some(reason) },
-                    sentence,
-                )
-            }
-            crate::approval_rules::RuleVerdict::Ask { why } => Ruled::Ask(why),
-        },
-    )
+    let context=crate::approval_rules::RuleContext{teammate_id:teammate_id.clone(),folder:request.cwd.clone()};
+    match crate::approval_rules::decide_by_rules(&action,rules,&context){
+        crate::approval_rules::RuleVerdict::Allow{..} if was_cut(request)=>Ruled::Ask(Some("This is too long to check against your saved rules, so you are asked.".into())),
+        crate::approval_rules::RuleVerdict::Allow{rule}=>Ruled::Answered(
+            Answer::Decision{approval_id:request.approval_id.clone(),decision:Decision::ApproveOnce,reason:None},
+            sentence_of(&rule),rule.rule_id.clone()
+        ),
+        crate::approval_rules::RuleVerdict::Deny{rule}=>{
+            let sentence=sentence_of(&rule);
+            let reason=format!("{} {sentence}",crate::mission_export::SAVED_RULE_DENIAL);
+            Ruled::Answered(Answer::Decision{approval_id:request.approval_id.clone(),decision:Decision::Deny,reason:Some(reason)},sentence,rule.rule_id.clone())
+        }
+        crate::approval_rules::RuleVerdict::Ask{why}=>Ruled::Ask(why),
+    }
 }
 
 /// The exact saved-rule sentence for a card (App.tsx:4117–4123). The caller
@@ -2263,8 +2283,17 @@ fn save_pending_rule(
     card: &Request,
     effect: crate::approval_rules::RuleEffect,
 ) -> Result<(), String> {
-    let mut guard = crate::invariants::lock(&channel.inner);
     let approval_id = card.approval_id.clone();
+    // Preserve the old early refusal, but never wait for a disk writer
+    // while owning the approval mutex. Recheck the actual card below.
+    {
+        let guard=crate::invariants::lock(&channel.inner);
+        let request=&guard.pending.get(&approval_id).ok_or("That approval is no longer waiting.")?.request;
+        if !guard.teammates.contains_key(&request.mission_id){return Err("This approval has no teammate, so no rule was saved.".into());}
+    }
+    let store=crate::native::store().ok_or("Native data folder could not be determined.")?;
+    let _rule_gate=crate::shared_write::lock(&store,"approval-rules.json")?;
+    let mut guard = crate::invariants::lock(&channel.inner);
     let card = &guard
         .pending
         .get(&approval_id)
@@ -2275,7 +2304,6 @@ fn save_pending_rule(
         .get(&card.mission_id)
         .cloned()
         .ok_or("This approval has no teammate, so no rule was saved.")?;
-    let store = crate::native::store().ok_or("Native data folder could not be determined.")?;
     let action = crate::approval_rules::ruled_action_of(request_view(card));
     let context = crate::approval_rules::RuleContext {
         teammate_id: Some(teammate_id),
@@ -2301,7 +2329,7 @@ fn save_pending_rule(
             draft
         }
     };
-    crate::approval_rule_store::add(&store, draft)?;
+    crate::approval_rule_store::add_locked(&store, draft)?;
     if let Some(waiting) = guard.pending.get_mut(&approval_id) {
         waiting.saved_as_rule = true;
     }
@@ -2470,6 +2498,68 @@ mod question_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job257_a_never_rule_saved_before_a_waiting_rule_read_wins() {
+        use crate::approval_rules::{ApprovalRuleDraft,RuleEffect,RuleKind};
+        let root=std::env::temp_dir().join(format!("locust-job257-rule-{}",crate::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let _hook=crate::native::hooks::install(store.clone(),None);
+        let draft=ApprovalRuleDraft{effect:RuleEffect::Allow,kind:RuleKind::Command,pattern:"echo fixture".into(),teammate_id:None,folder:None};
+        let allow=crate::approval_rule_store::add(&store,draft).unwrap();
+        let gate=crate::shared_write::lock(&store,"approval-rules.json").unwrap();
+        let channel=Channel::new();
+        let worker=channel.clone();
+        let (blocked,heard)=std::sync::mpsc::sync_channel(1);
+        let asking=std::thread::spawn(move||{
+            crate::shared_write::on_contention_for_test(move||{blocked.send(()).unwrap();});
+            let deadline=Instant::now()+Duration::from_secs(5);
+            worker.ask_claude("run_fixture","mission_fixture","ask_fixture","Bash",&json!({"command":"echo fixture"}),if cfg!(windows){"C:/project"}else{"/project"},&||Instant::now()>=deadline)
+        });
+        heard.recv_timeout(Duration::from_secs(3)).expect("the request waits for the actual rules writer");
+        let mut never=allow.clone();
+        never.rule_id="rule_fixture_never".into();
+        never.effect=RuleEffect::Deny;
+        store.save_json("approval-rules.json",&crate::approval_rule_store::to_json(&[allow,never])).unwrap();
+        drop(gate);
+        let answer=asking.join().unwrap().unwrap();
+        assert_eq!(answer["behavior"],"deny","a committed Never rule precedes an earlier Allow reading");
+        assert!(channel.waiting().is_empty());
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    impl Channel {
+        fn approval_mutex_held_for_test(&self) -> bool {
+            self.inner.try_lock().is_err()
+        }
+    }
+
+    #[test]
+    fn job257_rule_lookup_reads_once_without_holding_the_approval_mutex() {
+        use crate::approval_rules::{ApprovalRuleDraft,RuleEffect,RuleKind};
+        let root=std::env::temp_dir().join(format!("locust-job257-rule-count-{}",crate::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let _hook=crate::native::hooks::install(store.clone(),None);
+        let rule=crate::approval_rule_store::add(&store,ApprovalRuleDraft{effect:RuleEffect::Deny,kind:RuleKind::Command,pattern:"echo fixture".into(),teammate_id:None,folder:None}).unwrap();
+        let ch=Channel::new();
+        let worker=ch.clone();
+        let (count,under)=std::thread::spawn(move||{
+            let reads=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let held=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            crate::approval_rule_store::observe_reads_for_test({
+                let reads=reads.clone();let held=held.clone();let worker=worker.clone();
+                move||{reads.fetch_add(1,std::sync::atomic::Ordering::SeqCst);if worker.approval_mutex_held_for_test(){held.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}}
+            });
+            let deadline=Instant::now()+Duration::from_secs(5);
+            let answer=worker.ask_claude("run_fixture","mission_fixture","ask_fixture","Bash",&json!({"command":"echo fixture"}),if cfg!(windows){"C:/project"}else{"/project"},&||Instant::now()>=deadline).unwrap();
+            assert_eq!(answer["behavior"],"deny");
+            (reads.load(std::sync::atomic::Ordering::SeqCst),held.load(std::sync::atomic::Ordering::SeqCst))
+        }).join().unwrap();
+        assert_eq!((count,under),(1,0),"one actual parsed rule read, none while approval cards are locked");
+        let stored=crate::approval_rule_store::list(&store).unwrap().into_iter().find(|r|r.rule_id==rule.rule_id).unwrap();
+        assert_eq!(stored.uses,Some(1),"the rule's use receipt is still saved");
+        let _=std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn saved_deny_and_guard_precede_session_always() {

@@ -1767,7 +1767,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
-    if startup_engine_waiting(s) { return false; }
+    if startup_engine_waiting(s) || claude_cloud_panel::pending_here(s) { return false; }
     if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() || named_project_send::switching(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)

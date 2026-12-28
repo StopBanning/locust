@@ -127,8 +127,16 @@ fn info_from_file(id: &str, file: &RoutineFile) -> RoutineTemplateInfo {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! { static LIST_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn shipped_list_calls() -> usize { LIST_CALLS.with(std::cell::Cell::get) }
+
 /// All shipped starter routines, in `TEMPLATE_ORDER`.
 pub fn list_shipped_templates() -> Vec<RoutineTemplateInfo> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    LIST_CALLS.with(|n| n.set(n.get() + 1));
     let mut out = Vec::new();
     for &(id, text) in SHIPPED_TEMPLATES {
         if let Ok(file) = parse_routine_file(text) {
