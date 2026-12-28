@@ -35,6 +35,7 @@ pub(super) fn show_without_draft(s: &mut State, page: Page) {
     crate::missions_screen::close(s);
     s.compare.active_id = None;
     if s.page != page {
+        crate::link_open::clear_if_empty(s);
         // Sidebar.tsx:466–472: leaving the workroom clears both hover deadlines.
         if page != Page::Conversation {
             crate::rail::close(s);
