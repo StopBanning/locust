@@ -157,7 +157,7 @@ pub fn pending(folder: &Path) -> Option<Pending> {
     let mut stat = plain.to_vec();
     stat.extend(["diff", "--stat=100", "--no-color", "--no-ext-diff", "--no-textconv", "-M", from]);
     stat.extend(NOT_LOCUST);
-    let mut counted = git(&stat).trim_end().to_owned();
+    let counted = git(&stat).trim_end().to_owned();
     let mut ls = vec!["ls-files", "--others", "--exclude-standard", "-z"];
     ls.extend(NOT_LOCUST);
     let others: Vec<String> = git(&ls).split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect();

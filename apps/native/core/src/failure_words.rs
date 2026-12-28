@@ -206,11 +206,12 @@ fn is_eacces(said: &str) -> bool {
         || said.contains("Operation not permitted")
 }
 
+/// Words that are only ever about the program itself not starting, or going: the whole message, never a part of one. An
+/// agent's own "write /x: Permission denied (os error 13)" is about its work, and says what to do about it.
 fn is_raw_transport_error(said: &str) -> bool {
-    said.contains("failed to start")
-        || is_enoent(said)
-        || is_eacces(said)
-        || said.trim() == "stream closed"
+    let said = said.trim();
+    let bare = |said: &str| !said.contains([':', '\n']) && (is_enoent(said) || is_eacces(said));
+    said == "stream closed" || said.starts_with("Runtime process failed to start") || bare(said)
 }
 
 /// What went wrong with the runtime's process, in its own name (Electron `codex-mission.ts` `transportSentence`).

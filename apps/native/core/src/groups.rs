@@ -20,7 +20,8 @@ pub const MAX_GROUP_NAME_LENGTH: usize = 60;
 pub const MAX_GROUP_MEMBERS: usize = 5000;
 pub const MAX_GROUP_INSTRUCTIONS_LENGTH: usize = 4000;
 pub const MAX_LEFT_PER_CONVERSATION: usize = 8;
-pub const MAX_CHAIN_HOPS: usize = 64;
+/// As far back as a conversation is followed anywhere (`native.rs`, a turn's ancestors): its project is on the first turn.
+pub const MAX_CHAIN_HOPS: usize = 512;
 
 const VALID_MODES: [&str; 5] = ["ask", "accept-edits", "approve-each", "plan", "auto"];
 const VALID_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -827,12 +828,12 @@ fn read_continues_from(store: &Store, mission_id: &str) -> Option<String> {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let mut head = String::new();
-        if file.take(HEADER_WINDOW).read_to_string(&mut head).is_err() {
+        // Read as bytes: a window that ends inside a letter is not a record that cannot be read.
+        let mut first_line = Vec::new();
+        if std::io::BufRead::read_until(&mut std::io::BufReader::new(file.take(HEADER_WINDOW)), b'\n', &mut first_line).is_err() {
             continue;
         }
-        let first_line = head.lines().next().unwrap_or("");
-        let parent = serde_json::from_str::<Value>(first_line)
+        let parent = serde_json::from_slice::<Value>(&first_line)
             .ok()
             .and_then(|record| record["metadata"]["continuesFrom"]["missionId"].as_str().filter(|p| !p.is_empty()).map(str::to_owned));
         with_parents_cache(|cache| {
@@ -1637,7 +1638,7 @@ mod tests {
         assert_eq!(keys_before(&store, Some("cyc_a")), vec!["cyc_a", "cyc_b"]);
 
         // MAX_CHAIN_HOPS bound
-        for i in 0..70 {
+        for i in 0..MAX_CHAIN_HOPS + 6 {
             let line = if i == 0 {
                 json!({"recordType": "mission.created", "metadata": {"missionId": format!("hop_{i}")}})
             } else {
@@ -1645,9 +1646,9 @@ mod tests {
             };
             std::fs::write(ledger.join(format!("hop_{i}.jsonl")), line.to_string() + "\n").unwrap();
         }
-        let keys = keys_before(&store, Some("hop_69"));
-        assert_eq!(keys.len(), 64);
-        assert_eq!(keys[0], "hop_69");
+        let keys = keys_before(&store, Some(&format!("hop_{}", MAX_CHAIN_HOPS + 5)));
+        assert_eq!(keys.len(), MAX_CHAIN_HOPS);
+        assert_eq!(keys[0], format!("hop_{}", MAX_CHAIN_HOPS + 5));
     }
 
     /// Review 13 Dec: a turn's parent is in its first record's `metadata.continuesFrom` (ledger_write.rs, mission-store

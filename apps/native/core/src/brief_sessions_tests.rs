@@ -149,10 +149,28 @@ fn is_set_aside_every_few_turns_regardless_so_the_whole_brief_comes_back() {
 }
 
 #[test]
-fn keeps_what_the_session_held_with_this_briefs_paragraphs_newest() {
-    let held: HashSet<String> = ["a", "b"].map(String::from).into();
-    assert_eq!(brief_held(Some(&held), &["b".into(), "c".into()]), ["a", "b", "c"]);
-    assert_eq!(brief_held(None, &["c".into()]), ["c"]);
+fn holds_what_this_brief_stands_on_and_nothing_an_earlier_one_did() {
+    assert_eq!(brief_held(&["b".into(), "c".into(), "b".into()]), ["b", "c"]);
+}
+
+// A note changed and changed back: the session was told of the one between, so the first has to be said again.
+#[test]
+fn what_is_changed_back_is_said_again_and_what_is_gone_is_said_to_be_gone() {
+    let where_it_stands = "You are in /work/shop.".to_owned();
+    let about = |words: &str| format!("{ABOUT_YOU_HEADING}\n{words}");
+    let mut held: Option<HashSet<String>> = None;
+    let mut turn = |standing: &[String]| {
+        let (sections, given) = standing_for(standing, held.as_ref(), None);
+        held = Some(brief_held(&given).into_iter().collect());
+        sections.join("\n\n")
+    };
+    turn(&[where_it_stands.clone(), about("Short answers.")]);
+    assert!(turn(&[where_it_stands.clone(), about("Long answers.")]).contains("Long answers."));
+    let back = turn(&[where_it_stands.clone(), about("Short answers.")]);
+    assert!(back.contains(ABOUT_YOU_REPLACES) && back.contains("Short answers."), "{back}");
+    let gone = turn(&[where_it_stands.clone()]);
+    assert!(gone.starts_with(WHOLE_BRIEF_REPLACES) && gone.contains("/work/shop") && !gone.contains("Short answers."), "{gone}");
+    assert!(!turn(&[where_it_stands]).contains(WHOLE_BRIEF_REPLACES), "said once");
 }
 
 #[test]

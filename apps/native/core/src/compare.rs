@@ -1472,10 +1472,19 @@ impl CompareStore {
             settled: false,
             point_drafts: Vec::new(),
         };
-        compares.push(compare.clone());
-        if compares.len() > MAX_COMPARES {
-            compares.drain(0..compares.len() - MAX_COMPARES);
+        // Room is made from what is finished with, oldest first. Never the one being run again, nor changes nobody has
+        // kept or discarded yet: those are somebody's only copy of them.
+        while compares.len() >= MAX_COMPARES {
+            let origin = compare.rerun_of.as_deref();
+            let free = |c: &Compare| Some(c.compare_id.as_str()) != origin && (origin.is_none() || c.rerun_of.as_deref() != origin);
+            let over = |c: &Compare| c.settled || c.kept.is_some();
+            let going = compares.iter().position(|c| free(c) && over(c) && c.rerun_of.is_some())
+                .or_else(|| compares.iter().position(|c| free(c) && over(c)))
+                .or_else(|| compares.iter().position(|c| free(c) && !c.changes))
+                .ok_or("Locust keeps 200 comparisons, and all of them still have changes waiting. Keep or discard some first.")?;
+            compares.remove(going);
         }
+        compares.push(compare.clone());
         self.write_all(&compares)?;
         #[cfg(test)]
         ON_COMPARE_VISIBLE.with(|hook|{if let Some(hook)=hook.borrow_mut().take(){hook(&compare);}});

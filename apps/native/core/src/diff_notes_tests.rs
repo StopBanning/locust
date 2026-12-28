@@ -384,3 +384,14 @@ fn a_turn_read_as_ended_before_its_checkpoint_is_written_wears_no_outcome_until_
     assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["app.ts"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_note_on_code_with_a_backtick_is_read_back_and_an_unreadable_one_leaves_the_message_as_sent() {
+    let code = "const u = `${base}/x`";
+    let sent = with_diff_notes("Look.", &[note("a.ts", 1, code, "Use URL.", ' '), note("b.ts", 2, "x()", "Why?", ' ')]);
+    let (text, notes) = split_diff_notes(&sent);
+    assert_eq!((text.as_str(), notes.len()), ("Look.", 2));
+    assert_eq!((notes[0].code.as_deref(), notes[0].text.as_str()), (Some(code), "Use URL."));
+    let odd = sent.replace("`x()`: Why?", "`x() Why?");
+    assert_eq!(split_diff_notes(&odd), (odd.clone(), vec![]));
+}

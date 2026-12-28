@@ -413,3 +413,20 @@ fn job224_closed_window_cannot_reopen_an_admitted_rubric_draft_while_the_owner_i
     assert!(begin_operation(&f.store,&comparison.compare_id).is_ok());
     assert_eq!(store.get(&comparison.compare_id).unwrap().unwrap().point_drafts,["m_rubric"]);
 }
+
+// Two hundred are kept. The oldest once made way for its own rerun, and changes nobody had decided on went too.
+#[test]
+fn room_for_one_more_is_never_made_from_the_one_run_again_or_from_undecided_changes(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let make=|changes:bool,rerun_of:Option<String>|store.create(CreateCompareInput{changes,rerun_of,..input()}).unwrap().compare_id;
+    let origin=make(false,None);
+    let waiting=make(true,None);
+    let next=make(false,None);
+    for _ in 3..MAX_COMPARES {make(false,None);}
+    let rerun=make(false,Some(origin.clone()));
+    let there=|id:&str|store.get(id).unwrap().is_some();
+    assert_eq!(store.list().unwrap().len(),MAX_COMPARES);
+    assert!(there(&origin)&&there(&waiting)&&there(&rerun));
+    assert!(!there(&next),"the oldest finished one makes way");
+    store.add_rerun(&origin,&rerun).unwrap();
+}

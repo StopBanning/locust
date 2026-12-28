@@ -268,3 +268,12 @@ fn an_ordinary_stderr_line_keeps_its_words() {
     let line = "error: the folder is not a git repository";
     assert_eq!(message_of_log_line(line), line);
 }
+
+// A run that worked for a while and then failed says why it failed, not that its program is missing.
+#[test]
+fn a_failure_that_only_mentions_a_missing_file_keeps_its_own_words() {
+    let here = std::env::temp_dir();
+    for said in ["write /x: Permission denied (os error 13)", "open config.json: No such file or directory", "MCP server github failed to start"] {
+        assert_eq!(failure_message_in_cwd(said, None, Some("codex"), Some(&here.to_string_lossy())), said);
+    }
+}
