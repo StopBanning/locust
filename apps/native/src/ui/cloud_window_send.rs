@@ -11,7 +11,7 @@ const SETUP_NEEDED: &str = "Not sent: your cloud computer is not set up for this
 const ADDED_ACCOUNT: &str = "Added accounts run on this computer. Choose This PC's sign-in for a cloud turn.";
 // This port doesn't yet have an engine admission receipt; a missing/unknown result
 // is not permission to replay. The existing queue uses the same caution.
-const UNCERTAIN: &str = "Your cloud computer did not answer. Your message may already have been sent — check the conversation before pressing Send.";
+const UNCERTAIN: &str = "Your cloud computer did not answer. Your message may already have been sent. Check the conversation before pressing Send again.";
 
 
 // The normal engine Send transaction, with only this extra receipt kept

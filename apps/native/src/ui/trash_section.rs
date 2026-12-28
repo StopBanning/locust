@@ -155,18 +155,20 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         .child(setting_lede(&l, "trash-lede", "Deleting a conversation takes it out of every list at once. The record itself waits here, so a deletion you did not mean can be undone.").mb(10.0));
 
     let explanation = match &state.held {
-        None => "Reading the trash…".to_owned(),
-        Some(Err(_)) => "Nothing deleted. A conversation you delete waits here until you empty it.".to_owned(),
+        None => Some("Reading the trash…".to_owned()),
+        // What could not be read is not empty: only the reason is shown, below.
+        Some(Err(_)) => None,
         Some(Ok(list)) if list.is_empty() => {
-            "Nothing deleted. A conversation you delete waits here until you empty it.".to_owned()
+            Some("Nothing deleted. A conversation you delete waits here until you empty it.".to_owned())
         }
         Some(Ok(list)) => {
             let count = list.len();
             let suffix = if count == 1 { "" } else { "s" };
-            format!("{count} deleted conversation{suffix}, kept until you empty this.")
+            Some(format!("{count} deleted conversation{suffix}, kept until you empty this."))
         }
     };
-    let mut body = col().w_full().min_w(0.0).items_start().gap(8.0).child(note(&l, explanation).my(12.0));
+    let mut body = col().w_full().min_w(0.0).items_start().gap(8.0);
+    if let Some(words) = explanation { body = body.child(note(&l, words).my(12.0)); }
 
     if let Some(Ok(list)) = &state.held && !list.is_empty() {
         // shell.css:6116–6153: unboxed rows on a shared first baseline, ellipsis and quiet mono date.

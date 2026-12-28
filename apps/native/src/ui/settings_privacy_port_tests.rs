@@ -198,6 +198,18 @@ fn trash_declines_the_second_click_of_one_pair_but_accepts_a_new_click() {
 }
 
 #[test]
+fn a_trash_that_cannot_be_read_is_not_called_empty() {
+    let words = |held: Result<Vec<_>, String>| {
+        let mut rt = fixture(true, FontSmoothing::Off, move |s| s.settings_panel.privacy.trash.held = Some(held));
+        rt.frame(0.0);
+        rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+    };
+    let refused = words(Err("The trash could not be read.".into()));
+    assert!(refused.contains("The trash could not be read.") && !refused.contains("Nothing deleted"), "{refused}");
+    assert!(words(Ok(vec![])).contains("Nothing deleted"));
+}
+
+#[test]
 fn trash_requires_a_new_keyboard_press_after_arming() {
     // Screens.tsx:1069 renders a button; keyboard activation has detail zero
     // and is a different decision. Holding Return is not a second press.
