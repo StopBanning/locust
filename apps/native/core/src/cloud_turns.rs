@@ -152,7 +152,8 @@ pub struct CloudChangeFile {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudChange {
-    pub patch: String,
+    /// git's own bytes: a file in Latin-1 or Shift-JIS is brought home as it is.
+    pub patch: Vec<u8>,
     pub files: Vec<CloudChangeFile>,
 }
 
@@ -636,10 +637,10 @@ struct ReadyEntry {
 /// Applies a patch to `folder` via `--check --binary` then `--binary`, cleaning up the temp patch file.
 pub fn apply_here(
     folder: &Path,
-    patch: &str,
+    patch: &[u8],
     git_run: &dyn Fn(&[&str], &Path) -> Result<Ran, String>,
 ) -> Result<(), String> {
-    if patch.trim().is_empty() {
+    if patch.trim_ascii().is_empty() {
         return Ok(());
     }
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1815,7 +1816,8 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
     pub fn patch(&self, mission_id: &str) -> Option<String> {
         let stored = self.read_store();
         let task = stored.tasks.get(&stored.turns.get(mission_id)?.task_id)?;
-        self.computers.change(&task.codespace, &task.task_id, &task.base).ok().map(|change| change.patch)
+        self.computers.change(&task.codespace, &task.task_id, &task.base).ok()
+            .map(|change| String::from_utf8_lossy(&change.patch).into_owned())
     }
 
     pub fn turns(&self, mission_ids: &[&str]) -> Vec<PublicCloudTurn> {
@@ -1843,7 +1845,8 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
     pub(crate) fn patch_readable(&self,mission_id:&str,folder:&Path)->Result<Option<String>,String>{
         let store=read_for_view(&self.file)?;
         let Some(task)=view_task(&store,mission_id,folder)? else{return Ok(None)};
-        Ok(self.computers.change(&task.codespace,&task.task_id,&task.base).ok().map(|change|change.patch))
+        Ok(self.computers.change(&task.codespace,&task.task_id,&task.base).ok()
+            .map(|change|String::from_utf8_lossy(&change.patch).into_owned()))
     }
 
     pub(crate) fn computers_readable(&self,list_owned:impl FnOnce(&C)->Result<Vec<Codespace>,CloudComputerError>)->Result<CloudComputerListing,CloudComputerError>{

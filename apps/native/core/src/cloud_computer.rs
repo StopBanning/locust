@@ -893,9 +893,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             self.there(name, change_line(task_id, base, true)?, None, 120)?,
             "The change could not be read",
         )?;
-        let patch = String::from_utf8(answer.stdout)
-            .map_err(|_| generic("The change could not be read"))?;
-        Ok(CloudChange { patch, files })
+        Ok(CloudChange { patch: answer.stdout, files })
     }
 
     fn settle(&self, name: &str, task_id: &str, target: SettleTarget) -> Result<String, String> {

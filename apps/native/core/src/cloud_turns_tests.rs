@@ -1223,6 +1223,11 @@ fn a_change_comes_home_whole_in_a_folder_inside_a_repository() {
     fs::create_dir_all(&shop).unwrap();
     assert_eq!(real(&["init", "-q"], &spot.path).map(|ran| ran.code), Ok::<_, String>(0));
     let added = |path: &str| format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+new\n");
-    super::apply_here(&shop, &format!("{}{}", added("above.txt"), added("shop/inside.txt")), &real).unwrap();
+    super::apply_here(&shop, format!("{}{}", added("above.txt"), added("shop/inside.txt")).as_bytes(), &real).unwrap();
     assert!(spot.path.join("above.txt").is_file() && shop.join("inside.txt").is_file());
+    // Text that is not UTF-8 comes home as the bytes it is.
+    let mut latin = b"diff --git a/latin.txt b/latin.txt\nnew file mode 100644\n--- /dev/null\n+++ b/latin.txt\n@@ -0,0 +1 @@\n+caf".to_vec();
+    latin.extend_from_slice(b"\xe9\n");
+    super::apply_here(&shop, &latin, &real).unwrap();
+    assert_eq!(fs::read(spot.path.join("latin.txt")).unwrap(), b"caf\xe9\n");
 }
