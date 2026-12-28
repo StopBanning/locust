@@ -193,6 +193,29 @@ fn do_it_here_and_start_pressed_after_the_window_stopped_being_able_to_start_a_t
     }
 }
 
+/// Electron starts the task and leaves the box alone. "Start" opens the new conversation's box first, which may hold a
+/// message kept for it.
+#[test]
+fn do_it_here_and_start_send_the_task_alone_and_keep_what_is_in_the_box() {
+    let task = protocol_tags::next_step_prompt(&protocol_tags::parse_next_steps(REPLY)[0]);
+    for (button, kept) in [("next-step-here-", DRAFT), ("next-step-start-", "for later")] {
+        let mut rt = window(|s| {
+            s.selected_ready = true;
+            s.route_can_run = true;
+            s.test_send = Some(std::sync::Arc::new(|_, _| Err("The fixture starts nothing.".into())));
+        });
+        let teammate = rt.state.ledger.as_ref().unwrap().header.id.clone();
+        rt.state.drafts.fill_at(&composer::draft_key(None, &teammate), "for later".into(), vec!["mine.md".into()]);
+        rt.state.attached = vec!["mine.md".into()];
+        let target = control(&rt, button, 0);
+        press_at(&mut rt, &target);
+        assert_eq!(rt.state.flight.as_ref().and_then(|f| f.message.clone()), Some(task.clone()), "{button}");
+        assert_eq!(rt.state.draft.text, kept, "{button}");
+        assert_eq!(rt.state.attached, ["mine.md"], "{button}");
+        assert_eq!(rt.state.next_steps_gone.len(), 1, "{button}: its card goes");
+    }
+}
+
 // NextSteps.tsx `away`: `setGone((before) => new Set([...before, step.title]))`, its own card and no other; a set, so a
 // second press on the same card changes nothing more.
 #[test]

@@ -236,14 +236,22 @@ fn a_starter_pressed_after_a_run_began_but_before_the_next_frame_does_nothing() 
     rt.frame(0.016);
     assert_eq!(rt.state.draft.text, "left as it was", "nothing was sent to a blocked agent");
 
-    // The same press with nothing in the way does send.
+    // The same press with nothing in the way does send: the starter, and nothing of the person's.
     let mut rt = draw(state());
     let r = info(&rt, "idle-starter-0").rect;
+    let starter = info(&rt, "idle-starter-0").label.expect("a starter says what it sends");
+    rt.state.demo = false;
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    rt.state.test_send = Some(std::sync::Arc::new(|_, _| Err("The fixture starts nothing.".into())));
+    rt.state.attached = vec!["mine.md".into()];
     rt.state.draft.replace_text("left as it was");
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.016);
-    assert_ne!(rt.state.draft.text, "left as it was", "the starter went");
+    assert_eq!(rt.state.flight.as_ref().and_then(|f| f.message.clone()), Some(starter), "the starter went");
+    assert_eq!(rt.state.draft.text, "left as it was", "and the box is the person's");
+    assert_eq!(rt.state.attached, ["mine.md"]);
 }
 
 #[test]

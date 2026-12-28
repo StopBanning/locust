@@ -331,8 +331,12 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
                 if !can_start(s, &mate) || blocked_sentence(s, &mate).is_some() {
                     return;
                 }
-                s.draft.replace_text(prompt.clone());
-                send(s, tx);
+                // App.tsx:10062 starts it without touching the box. Held or refused, it waits in the box only if that is empty.
+                if let Some(words) = send_beside_the_box(s, tx, prompt.clone())
+                    && s.draft.text.is_empty() && s.attached.is_empty()
+                {
+                    s.draft.replace_text(words);
+                }
             });
         }
         choices = choices.child(button);

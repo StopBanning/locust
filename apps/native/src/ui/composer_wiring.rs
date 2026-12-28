@@ -1169,7 +1169,9 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     if went { return None; }
     if !s.draft.text.is_empty() || !s.attached.is_empty() {
         // The folder question's own Send would take the box as it stands now, which is another message.
-        s.folder_question = None;
+        if s.folder_question.take().is_some() {
+            s.composer_note = Some("That was not sent. Send one message of your own in this folder first, then press it again.".into());
+        }
         s.composer_note.get_or_insert_with(|| "That was not sent. Your own message is still in the box.".into());
     }
     Some(words)
