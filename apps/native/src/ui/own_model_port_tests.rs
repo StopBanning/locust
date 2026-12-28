@@ -165,6 +165,60 @@ fn a_successful_draft_test_sets_only_the_form_tools_switch() {
     assert!(!kept[0].chat_only, "a Test of the form cannot change the already-kept model");
 }
 
+// OwnModels.tsx:136–141 resets the form's mode as well as its four fields.
+#[test]
+fn job257_f3709_test_then_add_keeps_the_tested_mode_but_the_next_form_uses_tools() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    for (key, words) in [
+        ("own-model-name", "Fixture Chat"),
+        ("own-model-model", "acme-70b"),
+        ("own-model-address", "https://llm.example.com/v1"),
+    ] {
+        press(&mut rt, key);
+        rt.paste(words);
+        settle(&mut rt);
+    }
+    press(&mut rt, "own-model-test-draft");
+    answer(&mut rt, &wake);
+    assert!(rt.state.own_models.chat_only, "the test result is chat only");
+    press(&mut rt, "own-model-add");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    finish_list_test(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+    let kept = store(&rt.state).unwrap().list().unwrap();
+    assert!(kept.iter().any(|row| row.name == "Fixture Chat" && row.chat_only));
+    assert!(!rt.state.own_models.chat_only, "the next form's default is Uses tools");
+    for (key, words) in [
+        ("own-model-name", "Another fixture"),
+        ("own-model-model", "next-model"),
+        ("own-model-address", "https://llm.example.com/v1"),
+    ] {
+        press(&mut rt, key);
+        rt.paste(words);
+        settle(&mut rt);
+    }
+    press(&mut rt, "own-model-add");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    assert!(store(&rt.state).unwrap().list().unwrap().iter()
+        .any(|row| row.name == "Another fixture" && !row.chat_only));
+}
+
 #[test]
 fn form_test_and_add_follow_electrons_action_row() {
     let (_dir, rt, _id, _rx) = window(false);
