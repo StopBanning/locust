@@ -289,7 +289,7 @@ async function unreadableNoteCacheIsNotOverwritten(source) {
   await oldPage(source,db);
   const before=db.stored.get(key(oldLink,'notes'));
   assert(before,'this exact pairing kept its waiting note');
-  db.stored.set(key(oldLink,'notes'),{...before,box:{...before.box,fixtureKey:'unreadable'}}); 
+  db.stored.set(key(oldLink,'notes'),{...before,box:{...before.box,fixtureKey:'unreadable'}});
   const damaged=db.stored.get(key(oldLink,'notes'));
   const f=relayFixture(source,db);f.start();await flush();
   const socket=f.openSocket();await flush();
@@ -384,4 +384,26 @@ async function supersededPairingAnswersCannotReplaceLatestPairing(source) {
     assert.equal(f.transport.paired(),true);
     assert.equal(db.stored.get('link').room,newRoom,'an older pairing answer cannot replace the newer successful pairing');
   }
+}
+
+async function oldNoteListCannotEraseANewerAcknowledgedNote(source) {
+  const db=memoryDatabase(new Map([['link',oldLink]]));
+  const {f,socket}=await oldPage(source,db);
+  socket.receive({t:'notes-changed'});
+  const older=socket.frames.filter(x=>x.t==='notes').at(-1);
+  const leaving=f.transport.leave('old-mission','Old local title','A newer acknowledged note');
+  await flush();f.answerLeave(socket,'newer-note');await leaving;await flush();
+  socket.receive({t:'my-notes',id:older.id,items:[{id:'shared-note',held:'old'}]});await flush();
+  assert.deepEqual(f.transport.notes().map(n=>n.text),['Old unsent local words','A newer acknowledged note'],
+    'the earlier list did not ask about the newly acknowledged note');
+  socket.receive({t:'notes-changed'});
+  const first=socket.frames.filter(x=>x.t==='notes').at(-1);
+  socket.receive({t:'notes-changed'});
+  const second=socket.frames.filter(x=>x.t==='notes').at(-1);
+  socket.receive({t:'my-notes',id:second.id,items:[{id:'shared-note',held:'old'},{id:'newer-note',held:'old'}]});await flush();
+  socket.receive({t:'my-notes',id:first.id,items:[]});await flush();
+  assert.deepEqual(f.transport.notes().map(n=>n.text),['Old unsent local words','A newer acknowledged note'],
+    'a superseded list receipt does not erase the newer known notes');
+  const reloaded=relayFixture(source,db);reloaded.start();await flush();
+  assert.deepEqual(reloaded.transport.notes().map(n=>n.text),['Old unsent local words','A newer acknowledged note']);
 }

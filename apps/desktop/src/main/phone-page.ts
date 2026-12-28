@@ -293,7 +293,7 @@ const RELAY = `
      */
     var kept = null, retiringCache = null, noteWaits = {};
     function newCache(current) {
-      return { link: current, owner: ownerOf(current), view: null, notes: [], viewText: '', notesText: '', notesKnown: false, writes: { view: Promise.resolve(true), notes: Promise.resolve(true) } };
+      return { link: current, owner: ownerOf(current), view: null, notes: [], viewText: '', notesText: '', notesKnown: false, noteRead: 0, writes: { view: Promise.resolve(true), notes: Promise.resolve(true) } };
     }
     function thisCache(current) { return kept && kept.link === current && link === current ? kept : null; }
     function seenAad(owner, kind) { return new TextEncoder().encode('locust-phone-seen-v2|' + kind + '|' + owner); }
@@ -405,8 +405,9 @@ const RELAY = `
     function syncNotes() {
       var current = link, cache = thisCache(current);
       if (!cache || !cache.notesKnown || !socket || !ready) return;
+      var asked = ++cache.noteRead, observed = new Set(cache.notes);
       noteAsk({ t: 'notes' }, current).then(function (answer) {
-        if (thisCache(current) !== cache || !Array.isArray(answer.items)) return;
+        if (thisCache(current) !== cache || cache.noteRead !== asked || !Array.isArray(answer.items)) return;
         var there = new Map();
         for (var item of answer.items) {
           if (!item || typeof item.id !== 'string' || there.has(item.id)) return;
@@ -414,6 +415,8 @@ const RELAY = `
         }
         var sent = 0;
         cache.notes = cache.notes.filter(function (one) {
+          // A note acknowledged after this list began was not in its question.
+          if (!observed.has(one)) return true;
           var item = there.get(one.note);
           if (item) { one.held = item.held === 'old' || item.held === 'gone' || item.held === 'failed' ? item.held : null; return true; }
           if (Date.now() - one.t < 7 * 24 * 3600 * 1000) sent += 1;

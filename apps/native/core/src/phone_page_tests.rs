@@ -507,3 +507,8 @@ fn job255_d_malformed_note_sync_is_not_empty() {
 fn job255_d_superseded_pairing_answers_cannot_replace_latest_pairing() {
     phone_relay_cache_case("supersededPairingAnswersCannotReplaceLatestPairing");
 }
+
+#[test]
+fn job255_d_old_note_list_cannot_erase_a_newer_acknowledged_note() {
+    phone_relay_cache_case("oldNoteListCannotEraseANewerAcknowledgedNote");
+}
