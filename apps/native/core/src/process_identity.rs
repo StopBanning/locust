@@ -182,6 +182,20 @@ pub(crate) mod tests {
     }
     impl Drop for HeldPeer{fn drop(&mut self){drop(self.0.stdin.take());let _=self.0.wait();}}
     #[test]
+    fn job251_minted_id_keeps_the_real_owner_stamp(){
+        let id=new_mission_id();
+        let (pid,_,birth)=mission_owner(&id).expect("minted native id");
+        assert_eq!(pid,std::process::id());
+        #[cfg(windows)]
+        {
+            assert!(birth.is_some(),"new Windows id must carry its birth");
+            assert_eq!(birth,observe(pid).birth());
+        }
+        #[cfg(not(windows))]
+        assert_eq!(birth,None);
+    }
+
+    #[test]
     fn job251_held_process_alive_dead_and_different_birth(){
         let mut peer=HeldPeer::new();
         let pid=peer.0.id();
