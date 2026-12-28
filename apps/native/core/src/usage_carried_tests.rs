@@ -206,3 +206,21 @@ fn job223_linked_ledger_money_is_still_counted_for_local_caps() {
     assert_eq!(turns[0].usd,Some(0.5));
     assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(),USAGE_READ_FAIL);
 }
+
+#[test]
+fn job251_browser_usage_refuses_a_record_replaced_by_a_directory_before_the_open() {
+    let root = scratch("record-became-directory");
+    let store = Store::with_codex(root.0.join("native"), root.0.join("electron"), vec![]).unwrap();
+    let ledger = store.root().join("mission-ledger");
+    fs::create_dir_all(&ledger).unwrap();
+    let record = ledger.join("m_fixture.jsonl");
+    fs::write(&record, "{}\n").unwrap();
+    assert!(usage_turns_with_carried_readable(&store).is_ok());
+    let replaced = record.clone();
+    BEFORE_USAGE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
+        fs::remove_file(&replaced).unwrap();
+        fs::create_dir(&replaced).unwrap();
+    })));
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert!(record.is_dir());
+}
