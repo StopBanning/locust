@@ -469,7 +469,8 @@ pub fn prune_preview_summary(preview: &PruneResult) -> String {
     } else {
         format!(", with {}", kept.join(" and "))
     };
-    format!("Delete {} for good{suffix}.", turns(preview.deleted.len()))
+    // They can be put back from the Trash, so "for good" would frighten for nothing.
+    format!("Move {} to the Trash{suffix}.", turns(preview.deleted.len()))
 }
 
 #[cfg(test)]
@@ -766,14 +767,14 @@ mod tests {
         let res = prune_missions(&root, Some(30.0), false, None, &[], now()).unwrap();
         assert_eq!(res.deleted, vec!["mission_old"]);
         assert_eq!(remaining(&root), vec!["mission_torn"]);
-        assert_eq!(prune_done_summary(&res), "Deleted 1 turn.");
+        assert_eq!(prune_done_summary(&res), "Moved 1 turn to the Trash.");
         seed(&root, &[("mission_old", 40, None)]);
         fs::create_dir_all(root.join("mission_locked.jsonl")).unwrap();
         let res = prune_missions(&root, Some(30.0), true, None, &[], now()).unwrap();
         assert!(prune_preview_summary(&res).starts_with("Nothing can be deleted now: 1 turn could not be opened"));
         assert!(prune_done_summary(&res).starts_with("Nothing was deleted: 1 turn could not be opened"));
         let some = PruneResult { deleted: vec!["a".into(), "b".into()], failed: vec!["c".into()], ..Default::default() };
-        assert_eq!(prune_done_summary(&some), "Deleted 2 turns. 1 turn could not be deleted.");
+        assert_eq!(prune_done_summary(&some), "Moved 2 turns to the Trash. 1 turn could not be moved.");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -802,7 +803,7 @@ mod tests {
                 kept_as_running: vec!["m3".into()],
                 ..Default::default()
             }),
-            "Delete 1 turn for good, with 1 turn kept as part of a conversation you are keeping and 1 turn kept because they are running."
+            "Move 1 turn to the Trash, with 1 turn kept as part of a conversation you are keeping and 1 turn kept because they are running."
         );
     }
 }
@@ -813,8 +814,8 @@ pub fn prune_done_summary(done: &PruneResult) -> String {
     if !done.unreadable.is_empty() {
         return format!("Nothing was deleted: {} could not be opened, so Locust cannot tell what belongs together.", turns(done.unreadable.len()));
     }
-    let gone = format!("Deleted {}.", turns(done.deleted.len()));
-    if done.failed.is_empty() { gone } else { format!("{gone} {} could not be deleted.", turns(done.failed.len())) }
+    let gone = format!("Moved {} to the Trash.", turns(done.deleted.len()));
+    if done.failed.is_empty() { gone } else { format!("{gone} {} could not be moved.", turns(done.failed.len())) }
 }
 
 #[cfg(test)]

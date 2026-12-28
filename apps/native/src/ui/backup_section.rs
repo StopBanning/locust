@@ -624,7 +624,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
                         .min_w(0.0).shrink());
                 if !ids.is_empty() {
                     plan = plan.child(
-                        crate::look::controls::button(&l, "Delete them for good", crate::look::controls::Tone::Danger, false)
+                        crate::look::controls::button(&l, "Move them to the Trash", crate::look::controls::Tone::Danger, false)
                             .key("retention-confirm")
                             .on_press(|s: &mut State| confirm_retention(s)),
                     );
@@ -1033,7 +1033,7 @@ fn a_finished_prune_measures_the_storage_again_and_a_preview_for_other_days_is_d
     assert!(matches!(s.settings_panel.privacy.retention, RetentionUiState::Preview { days: 90, .. }));
     assert!(s.settings_panel.privacy.storage.is_none(), "a preview deletes nothing, so nothing is measured");
 
-    start(&mut s, PrivacyWork::Retention, || PrivacyAnswer::Retention(RetentionUiState::Done("Deleted 2 turns.".into())));
+    start(&mut s, PrivacyWork::Retention, || PrivacyAnswer::Retention(RetentionUiState::Done("Moved 2 turns to the Trash.".into())));
     finish_privacy_test_work(&mut s);
     assert!(matches!(s.settings_panel.privacy.storage, Some(Ok(_))), "the storage lines are read again");
     let _ = std::fs::remove_dir_all(root);
