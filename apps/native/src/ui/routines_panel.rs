@@ -558,8 +558,8 @@ pub(super) fn open(s: &mut State) {
 /// Save as routine on a finished conversation (App.tsx openSaveRoutine): the editor opens on its draft -- the words
 /// the person typed, named from the first -- for the teammate the conversation belongs to, or asking who runs it when
 /// it was nobody's. Where it came from is kept with it.
-fn save_from_conversation(s: &mut State, at: usize) {
-    let Some(shelf) = s.routines.savable.get(at).cloned() else { return };
+fn save_from_conversation(s: &mut State, mission_id: &str) {
+    let Some(shelf) = s.routines.savable.iter().find(|item| item.row.id == mission_id).cloned() else { return };
     let Some(saved) = shelf.saved else { return };
     save_saved(s, saved, &shelf.row.teammate);
 }
@@ -2265,14 +2265,17 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
             .border_layout()
             .radius(l.t.px("radius-card"))
             .fill(l.c("bg-raised"));
-        for (at, item) in s.routines.savable.iter().enumerate() {
+        for item in &s.routines.savable {
             let id = item.row.id.clone();
             let draft = item.saved.as_ref().and_then(|saved| saved.draft.as_ref());
             let turns = item.saved.as_ref().map_or(1, |saved| saved.turns);
             // `.lc-button` (AutomationsScreen.tsx:259-265).
             let mut save = lc_button(&l, "Save as routine", format!("routine-save-from-{id}"), draft.is_none()).key(format!("routine-save-box-{id}"));
             save = match draft {
-                Some(_) => save.on_press(move |s: &mut State| save_from_conversation(s, at)),
+                Some(_) => {
+                    let mission_id = id.clone();
+                    save.on_press(move |s: &mut State| save_from_conversation(s, &mission_id))
+                },
                 // App.tsx's menu says why on a conversation with nothing typed in it; here the button says it.
                 None => save.help("Nothing here was typed by you"),
             };
