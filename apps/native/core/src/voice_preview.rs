@@ -86,11 +86,26 @@ pub fn save(store: &Store, voice: &str, bytes: &[u8]) -> io::Result<()> {
     let dir = store.check(&store.root().join(DIRECTORY))?;
     fs::create_dir_all(&dir)?;
     let path = store.check(&dir.join(format!("{voice}.webm")))?;
-    let (mut file, temporary) = temp(store, &dir, "webm")?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary.0, path)
+    #[cfg(windows)]
+    {
+        // Keep the checked parent and exact written handle until NTFS
+        // publishes the whole recording, as for other saved files.
+        let name = path.file_name().and_then(|n| n.to_str())
+            .ok_or_else(|| io::Error::other("Invalid greeting name."))?;
+        let temporary = format!("preview-{}-{}.webm", std::process::id(), unique_nanos());
+        store.write_checked_replacement(&dir, name, &temporary, true, |file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let (mut file, temporary) = temp(store, &dir, "webm")?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary.0, path)
+    }
 }
 
 /// A greeting request is made once per profile. A failed attempt is tried again, and readers only see whole WAVs.
