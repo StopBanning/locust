@@ -235,12 +235,14 @@ fn the_live_clock_rebuilds_the_window_when_its_second_turns() {
 #[test]
 fn a_moving_window_rebuilds_once_when_the_minute_turns() {
     let _engine = locust_core::native::hooks::no_saved_rules();
+    // The window's clock starts on a minute of the wall. It is set once: the wake for the next minute is asked of it.
+    crate::LABEL_WALL_BASE.with(|b| b.set(Some(60.0 * 29_000_000.0)));
     let mut rt = unfocused(window("m_other", false));
     let mut clock = 0.0;
     at_rest(&mut rt, &mut clock);
-    // It is 2 s before a minute on the wall now.
-    crate::LABEL_WALL_BASE.with(|b| b.set(Some(60.0 * 29_000_000.0 - 2.0 - clock)));
-    run(&mut rt, &mut clock, 1.5, |_| {});
+    let left = 60.0 - clock % 60.0;
+    let left = if left < 1.0 { left + 60.0 } else { left };
+    run(&mut rt, &mut clock, left - 0.6, |_| {});
     let (_, before) = run(&mut rt, &mut clock, 0.4, |_| {});
     assert_eq!(before, 0, "inside a minute the moving band rebuilds nothing");
     let (_, turning) = run(&mut rt, &mut clock, 1.0, |_| {});
