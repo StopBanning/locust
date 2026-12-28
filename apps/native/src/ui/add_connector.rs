@@ -101,10 +101,11 @@ fn agents_for(_form: &Form) -> Option<std::sync::Arc<dyn Agents>> {
     Some(std::sync::Arc::new(Real))
 }
 
-/// Look for the installed agents off the window's thread, once.
+/// Look for the installed agents off the window's thread. The last answer stays until the new one lands, so an agent
+/// installed since is found when the page is opened again.
 pub(super) fn request_installed(s: &mut State) {
     let form = &mut s.connectors.add;
-    if form.installed.is_some() || form.installed_job.is_pending() {
+    if form.installed_job.is_pending() {
         return;
     }
     let Some(agents) = agents_for(form) else { return };
@@ -132,7 +133,11 @@ pub(super) fn poll(s: &mut State) -> bool {
                     form.value = TextEdit::new("").max_utf16(2000);
                 }
                 let added = results.iter().any(|one| one.outcome == Outcome::Added);
-                form.results = Some((name, results.into_iter().map(|result| Row { result, undo: false }).collect()));
+                // Those given it on an earlier press of Add keep their row, so Undo still takes it back from them.
+                let mut rows: Vec<Row> = form.results.take().filter(|(shown, _)| *shown == name).map(|(_, rows)| rows).unwrap_or_default();
+                rows.retain(|row| row.result.outcome == Outcome::Added && !results.iter().any(|one| one.agent == row.result.agent));
+                rows.extend(results.into_iter().map(|result| Row { result, undo: false }));
+                form.results = Some((name, rows));
                 if added {
                     crate::connectors_section::request(s, true);
                 }
@@ -175,9 +180,17 @@ fn add(s: &mut State) {
             return;
         }
     };
-    let chosen = picked(form);
+    let mut chosen = picked(form);
     if chosen.is_empty() {
         form.problem = Some("Choose at least one agent.".into());
+        return;
+    }
+    // Those just given it are not asked again: they would say they already have one, and Undo would forget them.
+    if let Some((_, rows)) = form.results.as_ref().filter(|(shown, _)| *shown == connector.name) {
+        chosen.retain(|agent| !rows.iter().any(|row| row.result.outcome == Outcome::Added && row.result.agent == *agent));
+    }
+    if chosen.is_empty() {
+        form.problem = Some("They already have it. Press Undo first to change it.".into());
         return;
     }
     let Some(agents) = agents_for(form) else { return };
