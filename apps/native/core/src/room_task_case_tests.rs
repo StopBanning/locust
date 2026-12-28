@@ -43,6 +43,18 @@ fn a_task_block_is_read_line_by_line_in_order_with_verb_and_text() {
     );
 }
 
+#[test]
+fn a_task_can_be_handed_to_a_name_with_a_colon() {
+    let reply = lines(&["<locust-task>", "handoff Ops: night :: Watch the build", "handoff Booty :: a :: b", "</locust-task>"]);
+    assert_eq!(
+        parse_task_blocks(&reply),
+        [
+            TaskOp::Handoff { text: "Watch the build".into(), to: "Ops: night".into() },
+            TaskOp::Handoff { text: "a :: b".into(), to: "Booty".into() },
+        ]
+    );
+}
+
 // case: drops lines it cannot read rather than refusing the block
 #[test]
 fn a_task_block_keeps_the_lines_it_can_read_and_drops_the_rest() {

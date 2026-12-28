@@ -24,8 +24,8 @@ impl Drop for Host {
 
 fn roster() -> Vec<RoomMemberInfo> {
     vec![
-        RoomMemberInfo { teammate_id: "tm_wren".into(), name: "Wren".into() },
-        RoomMemberInfo { teammate_id: "tm_booty".into(), name: "Booty".into() },
+        RoomMemberInfo { teammate_id: "tm_wren".into(), name: "Wren".into(), role: "Builder".into() },
+        RoomMemberInfo { teammate_id: "tm_booty".into(), name: "Booty".into(), role: "Docs & QA".into() },
     ]
 }
 
@@ -131,6 +131,15 @@ fn a_task_handed_over_with_a_message_to_them_in_the_same_reply_says_only_who_han
     assert!(!task.handed_without_note);
     assert!(row.contains("Check the version string (yours, handed over by Wren)"), "{row}");
     assert!(!row.contains("with no note"), "{row}");
+}
+
+#[test]
+fn a_message_to_the_new_owner_by_their_role_is_a_note_too() {
+    let (task, _) = hand_over(
+        "role",
+        &["<locust-share to=\"Docs & QA\">The changelog is left.</locust-share>", "<locust-task>", "handoff Booty :: Check the version string", "</locust-task>"],
+    );
+    assert!(!task.handed_without_note);
 }
 
 #[test]

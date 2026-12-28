@@ -20,7 +20,7 @@ fn block_re() -> &'static Regex {
 fn line_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*(new|claim|done|handoff(?:\s+([^:]{1,40}?))?)\s*::\s*(.+?)\s*$")
+        Regex::new(r"(?i)^\s*(new|claim|done|handoff(?:\s+([^:\s].{0,39}?))?)\s*::\s*(.+?)\s*$")
             .expect("valid task line regex")
     })
 }

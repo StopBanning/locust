@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use crate::briefing::PeerEntry;
+use crate::peer_exchange::{Recipient, recipient_of};
 use crate::peer_share::parse_share_blocks;
 use crate::room_store::{
     ApplyTaskOpsResult, PublicRoom, RoomPost, RoomTaskRequest, RosterEntry, TaskActor,
@@ -162,6 +164,7 @@ pub struct RoomNotice {
 pub struct RoomMemberInfo {
     pub teammate_id: String,
     pub name: String,
+    pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,9 +306,14 @@ fn drain_queued<H: RoomTasksHost>(host: &H, rooms: &[PublicRoom]) {
                     }
                     // Re-read under the claim; the list above can be stale.
                     let result = start_claimed(&host.claim_scope(), &post.post_id, teammate_id, true, || {
-                        if !host.list_rooms().is_ok_and(|now| still_queued(&now, &room.room_id, &post.post_id, teammate_id)) {
+                        // They start with the room as it is now, its board included.
+                        let now = host.list_rooms().unwrap_or_default();
+                        if !still_queued(&now, &room.room_id, &post.post_id, teammate_id) {
                             return Ok::<_, ()>(None);
                         }
+                        let Some(room) = now.iter().find(|entry| entry.room_id == room.room_id) else {
+                            return Ok(None);
+                        };
                         let outcome = host.start_queued_member(room, teammate_id, post);
                         match &outcome {
                             StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
@@ -364,17 +372,28 @@ fn drain_queued<H: RoomTasksHost>(host: &H, rooms: &[PublicRoom]) {
 }
 
 pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
-    let Ok(rooms) = host.list_rooms() else { return };
-    drain_queued(host, &rooms);
-    // 2. Find the room after the admission has been written. A wake for an
-    // active claim still drains other waiting members above; only the work
-    // that needs the receipt waits.
-    if !hold_early_end(&host.claim_scope(), ended_mission_id) {
-        finish_room_end(host, ended_mission_id);
+    // The board moves before anybody waiting starts, or they would do again what this reply says is done (Electron
+    // starts them first). A run whose start is still being written down has no room to find yet: its end is held for
+    // that start to finish, and only the work that needs the receipt waits.
+    let held = hold_early_end(&host.claim_scope(), ended_mission_id);
+    if !held {
+        apply_board(host, ended_mission_id);
+    }
+    if let Ok(rooms) = host.list_rooms() {
+        drain_queued(host, &rooms);
+    }
+    // Said after the drain, or it would call someone waiting who has just started.
+    if !held {
+        say_who_answered(host, ended_mission_id);
     }
 }
 
 pub(crate) fn finish_room_end<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
+    apply_board(host, ended_mission_id);
+    say_who_answered(host, ended_mission_id);
+}
+
+fn say_who_answered<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
     let Ok(rooms) = host.list_rooms() else { return };
     let Some(found) = room_mission_of(&rooms, ended_mission_id) else {
         return;
@@ -385,9 +404,9 @@ pub(crate) fn finish_room_end<H: RoomTasksHost>(host: &H, ended_mission_id: &str
         .iter()
         .find(|entry| entry.missions.values().any(|id| id == ended_mission_id));
 
-    let Ok(Some(recovered)) = host.get_mission(ended_mission_id) else {
+    if !matches!(host.get_mission(ended_mission_id), Ok(Some(_))) {
         return;
-    };
+    }
 
     if let Some(post) = post {
         let mut all_done = true;
@@ -404,22 +423,27 @@ pub(crate) fn finish_room_end<H: RoomTasksHost>(host: &H, ended_mission_id: &str
             }
         }
         let waiting = post.queued.len();
-        let missing = found
-            .room
-            .teammate_ids
+        // A post to part of the room asked only them.
+        let (asked, everyone) = if post.to.is_empty() {
+            (&found.room.teammate_ids, "Everyone")
+        } else {
+            (&post.to, "Everyone asked")
+        };
+        let missing = asked
             .iter()
             .filter(|id| !post.missions.contains_key(*id) && !post.queued.contains(*id))
             .count();
-        if all_done && post.missions.len() > 1 {
+        // Someone whose start is not settled yet is neither waiting nor missing: their own end says it.
+        if all_done && post.starting.is_empty() && post.missions.len() > 1 {
             let answered = post.missions.len();
-            let total = found.room.teammate_ids.len();
+            let total = asked.len();
             let message = if waiting > 0 {
                 format!(
                     "{answered} of {total} in {} answered; {waiting} still waiting for a slot.",
                     found.room.name
                 )
             } else if missing == 0 {
-                format!("Everyone in {} has answered.", found.room.name)
+                format!("{everyone} in {} has answered.", found.room.name)
             } else {
                 format!(
                     "{answered} of {total} in {} answered; {missing} never started.",
@@ -434,8 +458,15 @@ pub(crate) fn finish_room_end<H: RoomTasksHost>(host: &H, ended_mission_id: &str
         }
     }
 
-    // 3. Apply any `<locust-task>` blocks from the finished final reply.
-    let Some(text) = recovered.final_text else {
+}
+
+/// Apply any `<locust-task>` blocks from the finished final reply.
+fn apply_board<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
+    let Ok(rooms) = host.list_rooms() else { return };
+    let Some(found) = room_mission_of(&rooms, ended_mission_id) else {
+        return;
+    };
+    let Ok(Some(MissionOutcomeRecord { final_text: Some(text), .. })) = host.get_mission(ended_mission_id) else {
         return;
     };
     let ops = parse_task_blocks(&text);
@@ -448,15 +479,25 @@ pub(crate) fn finish_room_end<H: RoomTasksHost>(host: &H, ended_mission_id: &str
         .find(|entry| entry.teammate_id == found.teammate_id)
         .map(|entry| entry.name.as_str())
         .unwrap_or(&found.teammate_id);
-    let noted_to: Vec<String> = parse_share_blocks(&text)
-        .into_iter()
-        .filter_map(|block| {
-            roster
-                .iter()
-                .find(|entry| entry.name.eq_ignore_ascii_case(block.to.trim()))
-                .map(|entry| entry.teammate_id.clone())
-        })
-        .collect();
+    // A message reaches somebody by name or by role, and it is a note to them either way.
+    let entry = |member: &RoomMemberInfo| PeerEntry {
+        teammate_id: member.teammate_id.clone(),
+        name: member.name.clone(),
+        role: member.role.clone(),
+    };
+    let noted_to: Vec<String> = match roster.iter().find(|member| member.teammate_id == found.teammate_id) {
+        Some(me) => {
+            let others: Vec<PeerEntry> = roster.iter().filter(|member| member.teammate_id != me.teammate_id).map(entry).collect();
+            parse_share_blocks(&text)
+                .into_iter()
+                .filter_map(|block| match recipient_of(&block.to, &entry(me), &others) {
+                    Recipient::Teammate(to) => Some(to.teammate_id.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
     let actor = TaskActor {
         teammate_id: &found.teammate_id,
         name: actor_name,
@@ -499,6 +540,8 @@ mod tests {
         teammates: Vec<RoomMemberInfo>,
         missions: RefCell<BTreeMap<String, Option<MissionOutcomeRecord>>>,
         started: RefCell<Vec<String>>,
+        /// The rows each started member was given that were not done yet.
+        open_rows: RefCell<Vec<Vec<String>>>,
         fail_start_queued: RefCell<bool>,
         start_writes: RefCell<Vec<(String, String)>>,
         start_outcomes: RefCell<BTreeMap<String, StartMemberOutcome>>,
@@ -519,22 +562,27 @@ mod tests {
                     RoomMemberInfo {
                         teammate_id: "tm_wren".into(),
                         name: "Wren".into(),
+                        role: String::new(),
                     },
                     RoomMemberInfo {
                         teammate_id: "tm_booty".into(),
                         name: "Booty".into(),
+                        role: String::new(),
                     },
                     RoomMemberInfo {
                         teammate_id: "tm_ash".into(),
                         name: "Ash".into(),
+                        role: String::new(),
                     },
                     RoomMemberInfo {
                         teammate_id: "tm_quill".into(),
                         name: "Quill".into(),
+                        role: String::new(),
                     },
                 ],
                 missions: RefCell::new(BTreeMap::new()),
                 started: RefCell::new(Vec::new()),
+                open_rows: RefCell::new(Vec::new()),
                 fail_start_queued: RefCell::new(false),
                 start_writes: RefCell::new(Vec::new()),
                 start_outcomes: RefCell::new(BTreeMap::new()),
@@ -556,11 +604,14 @@ mod tests {
         }
         fn start_queued_member(
             &self,
-            _room: &PublicRoom,
+            room: &PublicRoom,
             teammate_id: &str,
             _post: &RoomPost,
         ) -> StartMemberOutcome {
             self.started.borrow_mut().push(teammate_id.to_owned());
+            self.open_rows
+                .borrow_mut()
+                .push(room.tasks.iter().filter(|task| task.state != "done").map(|task| task.text.clone()).collect());
             let busy = self.busy_as_end_arrives.borrow_mut().take();
             if let Some(busy) = busy {
                 on_run_ended(self, "m_released_slot");
@@ -649,6 +700,13 @@ mod tests {
                 ops.to_vec(),
                 actor.teammate_id.to_owned(),
             ));
+            for room in self.rooms.borrow_mut().iter_mut().filter(|room| room.room_id == room_id) {
+                for task in room.tasks.iter_mut() {
+                    if ops.iter().any(|op| matches!(op, TaskOp::Done { text } if *text == task.text)) {
+                        task.state = "done".into();
+                    }
+                }
+            }
             Ok(ApplyTaskOpsResult {
                 changed: ops
                     .iter()
@@ -901,6 +959,49 @@ new :: Hidden task
         let notices = host.notices.borrow();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].message, "4 of 6 in Release answered; 2 never started.");
+    }
+
+    #[test]
+    fn a_post_to_two_of_four_is_answered_when_those_two_have() {
+        let mut post = make_post("post_1", &[("tm_wren", "m_w"), ("tm_booty", "m_b")], &[]);
+        post.to = vec!["tm_wren".into(), "tm_booty".into()];
+        let mut starting = make_post("post_2", &[("tm_wren", "m_w2"), ("tm_booty", "m_b2")], &[]);
+        starting.starting = vec!["tm_ash".into()];
+        let host = FakeHost::new(vec![make_room(&["tm_wren", "tm_booty", "tm_ash", "tm_quill"], vec![post, starting])]);
+        for id in ["m_w", "m_b", "m_w2", "m_b2"] {
+            host.missions.borrow_mut().insert(id.into(), Some(MissionOutcomeRecord { phase: "completed".into(), final_text: Some("ok".into()) }));
+        }
+        on_run_ended(&host, "m_w");
+        assert_eq!(host.notices.borrow().len(), 1);
+        assert_eq!(host.notices.borrow()[0].message, "Everyone asked in Release has answered.");
+        on_run_ended(&host, "m_w2");
+        assert_eq!(host.notices.borrow().len(), 1, "nobody is said to have never started while a start is not settled");
+    }
+
+    #[test]
+    fn someone_waiting_starts_with_the_board_as_the_ended_reply_left_it() {
+        let mut room = make_room(&["tm_wren", "tm_booty"], vec![make_post("post_1", &[("tm_wren", "m_w")], &["tm_booty"])]);
+        room.tasks = ["Build installer", "Release notes"]
+            .into_iter()
+            .map(|text| crate::room_store::RoomTask {
+                task_id: format!("task_{}", text.len()),
+                text: text.into(),
+                owner_id: None,
+                state: "open".into(),
+                mission_id: None,
+                handed_by: None,
+                handed_without_note: false,
+                at: "2026-09-24T12:00:00.000Z".into(),
+            })
+            .collect();
+        let host = FakeHost::new(vec![room]);
+        host.missions.borrow_mut().insert("m_w".into(), Some(MissionOutcomeRecord {
+            phase: "completed".into(),
+            final_text: Some("<locust-task>\ndone :: Build installer\n</locust-task>".into()),
+        }));
+        on_run_ended(&host, "m_w");
+        assert_eq!(host.started.borrow().as_slice(), &["tm_booty"]);
+        assert_eq!(*host.open_rows.borrow(), [vec!["Release notes".to_owned()]]);
     }
 
     // ---- main/room-queue-drains.test.ts (8 cases) ----
