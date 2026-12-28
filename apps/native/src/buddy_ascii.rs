@@ -8,9 +8,9 @@ use rune::{col, el, row, text, Color, El};
 
 /// The furry ghost's name among the drawings, and each buddy's colour.
 pub const FURRY: &str = "furry";
-const COLOURS: [(&str, [u8; 3]); 9] = [
+const COLOURS: [(&str, [u8; 3]); 10] = [
     (FURRY, [236, 235, 242]), ("duck", [255, 217, 84]), ("cat", [255, 176, 102]), ("robot", [94, 226, 206]), ("frog", [176, 222, 92]),
-    ("ladybug", [255, 122, 122]), ("hamster", [240, 186, 130]), ("axolotl", [226, 180, 250]), ("ghost", [255, 243, 224]),
+    ("ladybug", [255, 122, 122]), ("hamster", [240, 186, 130]), ("axolotl", [226, 180, 250]), ("crab", [255, 132, 104]), ("ghost", [255, 243, 224]),
 ];
 
 /// A character's width and a line's height, in points.

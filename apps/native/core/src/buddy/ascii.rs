@@ -7,7 +7,7 @@ pub const LINES: usize = 6;
 
 /// Each buddy's drawing: `1` and `2` are its eyes, `3` its mouth. The first and last columns are clear from the second
 /// line to the fifth, where its arms go.
-const DRAWINGS: [(&str, [&str; LINES]); 9] = [
+const DRAWINGS: [(&str, [&str; LINES]); 10] = [
     ("furry", ["   .-----.   ", "  / .---. \\  ", " { |1   2| } ", " { '--3--' } ", " {         } ", "  'v-v-v-v'  "]),
     ("duck", ["   .-----.   ", "  /   ,   \\  ", " [|  1 2  |] ", "  \\  <3>  /  ", "  (       )  ", "   '-m-m-'   "]),
     ("cat", ["  /\\     /\\  ", " /  '---'  \\ ", " |   1 2   | ", " | =  3  = | ", "  \\       /  ", "   'u---u'~  "]),
@@ -16,6 +16,7 @@ const DRAWINGS: [(&str, [&str; LINES]); 9] = [
     ("ladybug", ["   o     o   ", "    \\.-./    ", "  .-'   '-.  ", " /   1 2   \\ ", " | o  3  o | ", "  '-.___.-'  "]),
     ("hamster", ["  .-.   .-.  ", "  (  '-'  )  ", " (   1 2   ) ", " ( *  3  * ) ", "  \\ (   ) /  ", "   'u---u'   "]),
     ("axolotl", [" \\\\ .---. // ", " -=/ 1 2 \\=- ", " //\\  3  /\\\\ ", "   /'---'\\   ", "  ( + + + )  ", "   'u---u'   "]),
+    ("crab", ["(\\/) 1 2 (\\/)", "  \\ |___| /  ", "  .'     '.  ", " (    3    ) ", "  '._____.'  ", "   /\\/ \\/\\   "]),
     ("ghost", ["    .---.    ", "  .'     '.  ", "  |  1 2  |  ", "  |   3   |  ", "  |       |  ", "  '~-~-~-~'  "]),
 ];
 
