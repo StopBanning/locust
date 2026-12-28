@@ -1903,6 +1903,8 @@ impl Transcript {
                     } else if code == "host.check_fix"
                         || code == "host.relay_ended"
                         || code == "host.named_project"
+                        // Two teammates at work in one folder: the person is told, not only the record.
+                        || code == "host.shared_workspace"
                         || code == crate::checkpoints::PRE_FLIGHT_NOTE
                         // A message given mid-turn whose answer never came, said where it was given (review 13 Dec, E1).
                         || code == crate::mid_turn::UNCONFIRMED_CODE
@@ -2062,7 +2064,7 @@ impl Transcript {
         // Reorder only the projection; keep the person's prompt first and the ledger untouched.
         if let Some(at) = items.iter().position(|item| matches!(item, Item::Plan { .. })) {
             let plan = items.remove(at);
-            let before_work = items.iter().position(|item| !matches!(item, Item::User(_)))
+            let before_work = items.iter().position(|item| !matches!(item, Item::User(_) | Item::CheckFix { .. }))
                 .unwrap_or(items.len());
             items.insert(before_work, plan);
         }
@@ -2183,7 +2185,7 @@ impl Transcript {
             });
         }
         self.recovery =
-            crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()));
+            crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()) + self.issues.len());
         self.signal_rail.take();
         self.cost = crate::relay::mission_cost_from_borrowed_events(self.events.values());
         self.refresh_live();
@@ -2226,8 +2228,9 @@ pub fn read_transcript(path: impl AsRef<Path>) -> Transcript {
     let mut transcript = Transcript::default();
     match read_ledger(path.as_ref()) {
         Ok(read) => {
-            transcript.apply(read.records.into_iter().filter_map(decode_value).collect());
+            // First what was wrong with it: whether the turn may be resumed is worked out as its records are applied.
             transcript.issues = read.issues;
+            transcript.apply(read.records.into_iter().filter_map(decode_value).collect());
         }
         Err(error) => transcript.error = Some(error.kind()),
     }
@@ -3582,11 +3585,12 @@ impl Session {
             snapshot.next_model = crate::failure_words::offers_next_model(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model_down = crate::failure_words::offers_next_model_down(reader.transcript.events.values(), snapshot.running);
             snapshot.sign_in = crate::failure_words::offers_sign_in(reader.transcript.events.values(), snapshot.running);
-            snapshot.damaged = reader.transcript.error.is_some();
-            snapshot.recovery = if snapshot.running {
-                None
-            } else {
-                reader.transcript.recovery.clone()
+            // The live reader steps over a bad line and goes on, so the line is what says the record is damaged.
+            snapshot.damaged = reader.transcript.error.is_some() || reader.tail.lines.invalid;
+            snapshot.recovery = match reader.transcript.recovery.clone() {
+                _ if snapshot.running => None,
+                Some(crate::recovery::Offer::Resume { note, .. }) if snapshot.damaged => Some(crate::recovery::unvouched(&note)),
+                offer => offer,
             };
             snapshot.recovery_checkpoint_label = match &snapshot.recovery {
                 Some(crate::recovery::Offer::Resume { epoch, .. }) => {

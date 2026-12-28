@@ -286,3 +286,33 @@ fn the_issue_codes_are_electrons() {
     let codes = [Issue::TruncatedTail, Issue::InvalidRecord, Issue::FileTooLarge].map(Issue::code);
     assert_eq!(codes, ["truncated-tail", "invalid-record", "file-too-large"]);
 }
+
+/// A turn a quit cut short is offered again only from a record that reads to its end: the window's own reader steps
+/// over a bad line, and used to call the record readable and offer a resume that was then refused.
+#[test]
+fn a_record_with_a_bad_line_is_called_damaged_and_offers_no_resume() {
+    let numbered = |mut value: Value, sequence: u64| {
+        value["schemaVersion"] = json!(27);
+        value["ledgerSequence"] = json!(sequence);
+        value["occurredAt"] = json!(NOW);
+        value
+    };
+    let point = numbered(json!({ "recordType": "mission.checkpoint", "checkpoint": { "epoch": 1, "reason": "shutdown",
+        "resumeSafety": "safe", "safetyReason": "Every action settled.", "createdAt": NOW, "unsettledActions": [] } }), 3);
+    let mut ending = event(2);
+    ending["type"] = json!("run.cancelled");
+    ending["payload"] = json!({});
+    let ending = numbered(json!({ "recordType": "mission.event", "event": ending }), 4);
+    let whole = prefix() + &line(&point) + &line(&ending);
+    let folder = Folder::new();
+    folder.write("mission_whole", &whole.replace(ID, "mission_whole"), false);
+    let snapshot = Session::new(folder.0.clone(), "mission_whole".into()).poll().unwrap();
+    assert!(!snapshot.damaged);
+    assert!(matches!(snapshot.recovery, Some(crate::recovery::Offer::Resume { epoch: 1, .. })), "{:?}", snapshot.recovery);
+    let path = folder.write(ID, &(whole + "{broken\n"), false);
+    let snapshot = Session::new(folder.0.clone(), ID.into()).poll().unwrap();
+    assert!(snapshot.damaged, "a line of it could not be read");
+    assert!(matches!(snapshot.recovery, Some(crate::recovery::Offer::Refused(_))), "{:?}", snapshot.recovery);
+    let read = read_transcript(&path);
+    assert!(matches!(read.recovery, Some(crate::recovery::Offer::Refused(_))), "{:?}", read.recovery);
+}
