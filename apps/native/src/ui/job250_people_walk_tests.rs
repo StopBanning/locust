@@ -378,3 +378,29 @@ fn job253_keeping_a_memory_does_not_discard_the_unsaved_about_you_note() {
     assert_eq!(rt.state.people_panel.note.text,"An unsaved sample note",
         "keeping a memory must not clear another form's unsaved text");
 }
+
+#[test]
+fn job256_f1008_person_edits_only_a_symbol_and_the_new_window_reads_it() {
+    if in_child("job256_f1008_person_edits_only_a_symbol_and_the_new_window_reads_it") { return; }
+    let (dirs, store, _hook) = setup();
+    people::add_memory(&store, "Use C++", None, "global", "", json!({"name":"Codec"}), "kept").unwrap();
+    let id = memory_row(&store)["memoryId"].as_str().unwrap().to_owned();
+    let mut rt = mounted(&dirs.0, &store, false);
+    memory_page(&mut rt, false);
+    seen(&rt, "Use C++");
+    press(&mut rt, &format!("memory-edit-button-{id}"), false);
+    fill(&mut rt, &format!("memory-edit-{id}"), "Use C#", false);
+    press(&mut rt, &format!("memory-save-{id}"), false);
+    let edited = memory_row(&store);
+    assert_eq!(edited["text"], "Use C#");
+    assert_eq!(edited["previousText"], "Use C++");
+    assert_eq!(edited["updatedBy"]["name"], "you");
+    pump(&mut rt, "exact symbol edit is drawn", |s| s.people_panel.memories["memories"][0]["text"] == "Use C#");
+    settle(&mut rt);
+    seen(&rt, "Use C#");
+    drop(rt);
+    let mut another = mounted(&dirs.0, &store, false);
+    memory_page(&mut another, false);
+    seen(&another, "Use C#");
+    assert_eq!(memory_row(&store), edited);
+}

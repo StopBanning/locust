@@ -199,7 +199,10 @@ fn land_apply(s: &mut State, receipt: ApplyReceipt) {
     for one in &receipt.applied {
         if s.home.folder_path.is_none() || s.home.folder_path.as_deref() == Some(one.old_path.as_str()) {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            if let Ok(entry) = locust_core::folders::use_folder(&receipt.store, Path::new(&one.path), &now) {
+            if let Ok(entry) = locust_core::folders::use_folder_without_probe(&receipt.store, Path::new(&one.path), &now) {
+                if s.data.as_ref().is_some_and(|data| data.root() == receipt.store.root() && data.electron() == receipt.store.electron()) {
+                    crate::pages::learn_folder_remote(s, &entry);
+                }
                 let _ = native::set_open_folder(&receipt.store, Path::new(&entry.path));
                 crate::named_project_send::chosen_folder(s);
                 s.home.folder_path = Some(entry.path);

@@ -806,6 +806,8 @@ pub(super) struct State {
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
     pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
+    /// Folder origins read off-thread; one latest receipt per exact folder.
+    pub(super) folder_remote_jobs: HashMap<String, Latest<()>>,
     pub(super) restore_scan: Option<crate::restored_folders_card::Scan>,
     #[cfg(test)]
     pub(super) restore_scan_hold: Option<Box<dyn FnOnce()+Send>>,
@@ -1281,6 +1283,7 @@ impl Default for State {
             last_restore: None,
             restore_folders: Default::default(),
             restore_apply: Latest::default().own_workers(),
+            folder_remote_jobs: HashMap::new(),
             restore_scan: None,
             #[cfg(test)]
             restore_scan_hold: None,

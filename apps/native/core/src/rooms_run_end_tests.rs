@@ -311,18 +311,93 @@ fn job222_post_and_start_keeps_a_lost_answer_out_of_the_drain_and_restart(){
     let receipts=room_receipts(&t.1,&snapshot).unwrap();
     assert_eq!(receipts[&(room.room_id.clone(),kept.post_id.clone())],
         vec![("m_old".into(),Some("tm_wren".into()),false)]);
-    on_slot_released(&t.1);
+    on_run_ended(&t.1,"m_old");
     assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
     // Wrong post/room and wrong member are not receipts for this reservation.
     marked_ledger(&t.1,"m_wrong_member",&room.room_id,&kept.post_id,Some("tm_booty"));
     marked_ledger(&t.1,"m_wrong_room","room_other",&kept.post_id,Some("tm_wren"));
-    on_slot_released(&t.1);
+    on_run_ended(&t.1,"m_wrong_member");
+    on_run_ended(&t.1,"m_wrong_room");
     assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
     marked_ledger(&t.1,"m_exact",&room.room_id,&kept.post_id,Some("tm_wren"));
-    on_slot_released(&t.1);
+    // The late receipt now belongs to the actual end event; a peerless
+    // slot release cannot identify a new ledger it has never heard of.
+    on_run_ended(&t.1,"m_exact");
     let known=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
     assert!(known.starting.is_empty());assert!(known.queued.is_empty());
     assert_eq!(known.missions["tm_wren"],"m_exact");
+}
+
+#[test]
+fn job256_f1005_a_late_exact_end_does_not_scan_or_depend_on_other_ledgers() {
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let posted=post_and_start(&t.1,&room.room_id,"Question",None,|_,_,who,_| {
+        (StartMemberOutcome::Unknown,who.into())
+    }).unwrap();
+    assert_eq!(posted.post.starting,["tm_wren"]);
+    marked_ledger(&t.1,"m_exact",&room.room_id,&posted.post.post_id,Some("tm_wren"));
+    // A peerless slot release, even a repeated one, cannot discover a new
+    // unconfirmed ledger. It only wakes waiting members and known receipts.
+    on_slot_released(&t.1);
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    // The unrelated file was created today; the startup scan would refuse
+    // it. It cannot keep a later exact owner/end receipt from landing.
+    let dir=t.1.ledger_dir().unwrap();
+    std::fs::write(dir.join("m_unrelated.jsonl"),b"unreadable").unwrap();
+    on_run_ended(&t.1,"m_exact");
+    let known=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert!(known.starting.is_empty());
+    assert_eq!(known.missions["tm_wren"],"m_exact");
+    on_run_ended(&t.1,"m_exact");
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0],known);
+}
+
+#[test]
+fn job256_f1005_a_held_exact_end_survives_an_unreadable_room_receipt() {
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let posted=post_and_start(&t.1,&room.room_id,"Question",None,|_,_,who,_| {
+        (StartMemberOutcome::Unknown,who.into())
+    }).unwrap();
+    let path=t.1.rooms_json_path().unwrap();
+    let kept=std::fs::read(&path).unwrap();
+    marked_ledger(&t.1,"m_exact",&room.room_id,&posted.post.post_id,Some("tm_wren"));
+    let dir=t.1.ledger_dir().unwrap();
+    // An end's filename alone cannot establish its ledger's mission ID.
+    std::fs::rename(dir.join("m_exact.jsonl"),dir.join("m_wrong_id.jsonl")).unwrap();
+    on_run_ended(&t.1,"m_wrong_id");
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    std::fs::rename(dir.join("m_wrong_id.jsonl"),dir.join("m_exact.jsonl")).unwrap();
+    std::fs::write(&path,b"unreadable room receipt").unwrap();
+    on_run_ended(&t.1,"m_exact");
+    std::fs::write(&path,kept).unwrap();
+    std::fs::write(dir.join("m_unrelated.jsonl"),b"unreadable unrelated receipt").unwrap();
+    on_slot_released(&t.1);
+    let known=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert!(known.starting.is_empty());
+    assert_eq!(known.missions["tm_wren"],"m_exact");
+}
+
+#[test]
+fn job256_f1005_a_receipt_arriving_during_a_room_read_is_not_retired() {
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let room_id=room.room_id.clone();
+    F1005_AFTER_ROOM_READ.with(|hook| {
+        *hook.borrow_mut()=Some(Box::new(move |store| {
+            let post=room_store::add_post(store,&room_id,NewPostInput {
+                text:"Question".into(),missions:BTreeMap::new(),queued:ids(&["tm_wren"]),refused:BTreeMap::new(),to:Vec::new()
+            }).unwrap();
+            assert!(room_store::reserve_starting(store,&room_id,&post.post_id,"tm_wren").unwrap());
+            marked_ledger(store,"m_late",&room_id,&post.post_id,Some("tm_wren"));
+            remember_exact(store,&room_id,&post.post_id,"tm_wren","m_late",false);
+        }));
+    });
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    on_slot_released(&t.1);
+    let known=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert!(known.starting.is_empty());
+    assert_eq!(known.missions["tm_wren"],"m_late");
 }
 
 #[test]
@@ -369,6 +444,9 @@ fn job222_restart_recovers_only_an_unambiguous_exact_marked_receipt(){
     assert!(held.queued.is_empty());assert!(held.refused.is_empty());
     on_slot_released(&t.1);
     assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0],held);
+    on_run_ended(&t.1,"m_ambiguous_1");
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0],held,
+        "a later single end cannot choose from two exact startup receipts");
 }
 
 pub(crate) struct Job222RoomEngine {
@@ -537,5 +615,36 @@ fn job254_f1003_room_history_reads_only_the_four_posts_the_brief_can_tell() {
             expected.clone().map(|n| format!("Local post {n}.")).collect::<Vec<_>>());
         assert_eq!(history.posts.iter().map(|post| post.answers[0].text.clone()).collect::<Vec<_>>(),
             expected.map(|n| format!("Local answer {n}.")).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn job256_f1005_a_held_room_write_does_not_block_another_profile_receipt() {
+    let a=temp(); let b=temp();
+    let prepare=|store:&Store| {
+        let room=room_store::create(store,"Room",&ids(&["tm_wren"])).unwrap();
+        let posted=post_and_start(store,&room.room_id,"Question",None,|_,_,who,_| (StartMemberOutcome::Unknown,who.into())).unwrap();
+        marked_ledger(store,"m_exact",&room.room_id,&posted.post.post_id,Some("tm_wren"));
+        room.room_id
+    };
+    let ra=prepare(&a.1); let rb=prepare(&b.1);
+    let locked=crate::shared_write::lock(&a.1,"rooms.json").unwrap();
+    let (entered, waiting)=std::sync::mpsc::channel();
+    let sa=a.1.clone();
+    let one=std::thread::spawn(move|| {
+        crate::shared_write::on_contention_for_test(move||{let _=entered.send(());});
+        on_run_ended(&sa,"m_exact");
+    });
+    let seen=waiting.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+    let (done, answer)=std::sync::mpsc::channel();
+    let sb=b.1.clone();
+    let two=std::thread::spawn(move||{on_run_ended(&sb,"m_exact");let _=done.send(());});
+    let independent=answer.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+    drop(locked); one.join().unwrap(); two.join().unwrap();
+    assert!(seen,"the first profile really held the room writer");
+    assert!(independent,"the other profile did not wait for that writer");
+    for (store,room) in [(&a.1,ra),(&b.1,rb)] {
+        let post=room_store::get(store,&room).unwrap().unwrap().posts.remove(0);
+        assert_eq!(post.missions["tm_wren"],"m_exact");
     }
 }

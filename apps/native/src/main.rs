@@ -3748,6 +3748,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let approval_answered = approval_card::poll_replies(s);
     let record_saved = save_record::poll(s, tx);
     let copies_saved = handed_files::poll_copies(s, tx);
+    pages::poll_folder_remotes(s);
     let text_attached = composer_wiring::poll_text_attachments(s);
     let file_opened = reply_actions::poll_file_open(s);
     let team_imported = people_panel::poll_team_import(s);

@@ -1950,9 +1950,11 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
 /// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`, with its Windows birth suffix). It is orphaned when that process is
 /// this one and no longer runs it, or another process that is gone. Ids of any other shape are never orphaned here.
 pub fn orphaned(mission_id: &str) -> bool {
-    let Some((pid,nanos,birth))=crate::process_identity::mission_owner(mission_id) else{return false;};
-    if pid==std::process::id(){return !owns(mission_id);}
-    crate::process_identity::mission_gone(crate::process_identity::observe(pid),nanos,birth)
+    let Some(owner)=crate::process_identity::exact_mission_owner(mission_id) else{return false;};
+    if owner.pid==std::process::id(){return !owns(mission_id);}
+    let observed=crate::process_identity::observe(owner.pid);
+    let unix=owner.unix_birth.as_ref().and_then(|_|crate::process_identity::unix_birth(owner.pid));
+    owner.gone(observed,unix.as_ref())
 }
 
 /// Starts doing admission work before their run has an address. This is
@@ -2143,10 +2145,12 @@ pub(crate) fn shutdown_receipt() -> Result<(), String> {
 fn running_turn_ids(m: &HashMap<String, Arc<AtomicBool>>) -> Vec<String> {
     let pid=std::process::id();
     let current=crate::process_identity::observe(pid);
+    let unix=crate::process_identity::self_unix_birth();
     let mut newest: HashMap<*const AtomicBool, (u128, &String)> = HashMap::new();
     for (key, flag) in m {
-        let Some((owner,nanos,birth))=crate::process_identity::mission_owner(key) else{continue;};
-        if owner!=pid||crate::process_identity::mission_gone(current,nanos,birth){continue;}
+        let Some(owner)=crate::process_identity::exact_mission_owner(key) else{continue;};
+        if owner.pid!=pid||owner.gone(current,unix){continue;}
+        let nanos=owner.nanos;
         let held = newest.entry(Arc::as_ptr(flag)).or_insert((nanos, key));
         if nanos > held.0 {
             *held = (nanos, key);

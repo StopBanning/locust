@@ -73,6 +73,75 @@ fn open_refused(code:Option<i32>)->Observation{
 #[cfg(not(any(unix,windows)))]
 pub fn observe(_pid:u32)->Observation{Observation::Unknown}
 
+/// Unix identity is separate from the historical Windows FILETIME field.
+/// Linux's ticks are relative to its boot, so both values are necessary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UnixBirth {
+    Linux { boot: String, ticks: u64 },
+    Mac { seconds: u64, micros: u64 },
+}
+impl UnixBirth {
+    fn suffix(&self) -> String {
+        match self {
+            Self::Linux { boot, ticks } => format!("l{boot}-{ticks}"),
+            Self::Mac { seconds, micros } => format!("m{seconds}-{micros}"),
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        if let Some(s) = s.strip_prefix('l') {
+            let (boot, ticks) = s.split_once('-')?;
+            if boot.len()!=32 || !boot.bytes().all(|b| b.is_ascii_hexdigit()) {return None;}
+            Some(Self::Linux { boot: boot.to_ascii_lowercase(), ticks: ticks.parse().ok()? })
+        } else {
+            let (secs, micros) = s.strip_prefix('m')?.split_once('-')?;
+            let seconds = secs.parse().ok()?;
+            let micros = micros.parse::<u64>().ok()?;
+            (seconds != 0 && micros < 1_000_000).then_some(Self::Mac { seconds, micros })
+        }
+    }
+    fn different(&self, other: &Self) -> bool {
+        std::mem::discriminant(self)==std::mem::discriminant(other) && self != other
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn unix_birth(pid:u32) -> Option<UnixBirth> {
+    if pid==0 {return None;}
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let boot=BOOT.get_or_init(|| {
+        let value=std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let hex=value.trim().replace('-', "");
+        (hex.len()==32 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
+    }).as_ref()?.clone();
+    let stat=std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The comm field is parenthesized and may itself contain spaces or ')'.
+    // Field 22 follows the last ')' by nineteen intervening fields.
+    let (head,tail)=stat.rsplit_once(')')?;
+    if !head.starts_with(&format!("{pid} (")) {return None;}
+    let ticks=tail.split_whitespace().nth(19)?.parse().ok()?;
+    Some(UnixBirth::Linux{boot,ticks})
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn unix_birth(pid:u32) -> Option<UnixBirth> {
+    use std::{ffi::c_void,mem::{size_of,zeroed}};
+    let raw=i32::try_from(pid).ok().filter(|p| *p>0)?;
+    let mut info:libc::proc_bsdinfo=unsafe{zeroed()};
+    let written=unsafe{libc::proc_pidinfo(raw,libc::PROC_PIDTBSDINFO,0,&mut info as *mut _ as *mut c_void,size_of::<libc::proc_bsdinfo>() as i32)};
+    if written!=size_of::<libc::proc_bsdinfo>() as i32 || info.pbi_pid!=pid || info.pbi_start_tvsec==0 || info.pbi_start_tvusec>=1_000_000 {return None;}
+    Some(UnixBirth::Mac{seconds:info.pbi_start_tvsec,micros:info.pbi_start_tvusec})
+}
+
+#[cfg(not(any(target_os = "linux",target_os = "macos")))]
+pub(crate) fn unix_birth(_pid:u32)->Option<UnixBirth>{None}
+
+/// The current process's creation identity cannot change while it lives.
+/// Other PIDs are always read afresh and never share this cached receipt.
+pub(crate) fn self_unix_birth()->Option<&'static UnixBirth>{
+    static OWN:std::sync::OnceLock<Option<UnixBirth>>=std::sync::OnceLock::new();
+    OWN.get_or_init(||unix_birth(std::process::id())).as_ref()
+}
+
 /// The Windows creation stamp is a FILETIME (100 ns since 1601).
 /// Only used to detect a new process that starts after a known Buddy hook
 /// or old-format turn, not to manufacture a stamp for an old record.
@@ -89,6 +158,7 @@ pub(crate) fn new_mission_id()->String {
     let id=format!("mission_native_{pid}_{stamp}");
     #[cfg(windows)]
     if let Some(birth)=observe(pid).birth(){return format!("{id}_p{birth}");}
+    if let Some(birth)=self_unix_birth(){return format!("{id}_{}",birth.suffix());}
     id
 }
 
@@ -104,16 +174,40 @@ pub(crate) fn mission_gone(observed:Observation,nanos:u128,birth:Option<u64>)->b
         .is_some_and(|ticks|u128::from(ticks)*100>nanos)
 }
 
-pub(crate) fn mission_owner(id:&str)->Option<(u32,u128,Option<u64>)>{
+pub(crate) struct MissionOwner {
+    pub pid:u32,
+    pub nanos:u128,
+    pub windows_birth:Option<u64>,
+    pub unix_birth:Option<UnixBirth>,
+}
+impl MissionOwner {
+    pub(crate) fn gone(&self, observed:Observation, unix:Option<&UnixBirth>)->bool {
+        if let Some(expected)=&self.unix_birth {
+            return observed==Observation::Gone || unix.is_some_and(|actual| expected.different(actual));
+        }
+        mission_gone(observed,self.nanos,self.windows_birth)
+    }
+}
+
+pub(crate) fn exact_mission_owner(id:&str)->Option<MissionOwner>{
     let mut parts=id.strip_prefix("mission_native_")?.split('_');
     let pid=parts.next()?.parse::<u32>().ok()?;
     let nanos=parts.next()?.parse::<u128>().ok()?;
-    let birth=match parts.next(){
-        None=>None,
-        Some(stamp)=>Some(stamp.strip_prefix('p')?.parse::<u64>().ok().filter(|n|*n!=0)?),
+    let (windows_birth,unix_birth)=match parts.next(){
+        None=>(None,None),
+        Some(stamp) if stamp.starts_with('p')=>(Some(stamp.strip_prefix('p')?.parse::<u64>().ok().filter(|n|*n!=0)?),None),
+        Some(stamp)=>(None,Some(UnixBirth::parse(stamp)?)),
     };
     if parts.next().is_some(){return None;}
-    Some((pid,nanos,birth))
+    Some(MissionOwner{pid,nanos,windows_birth,unix_birth})
+}
+
+// Compatibility accessor for the old format tests: the third value was
+// always Windows FILETIME, not an arbitrary cross-platform timestamp.
+#[cfg(test)]
+pub(crate) fn mission_owner(id:&str)->Option<(u32,u128,Option<u64>)>{
+    let owner=exact_mission_owner(id)?;
+    Some((owner.pid,owner.nanos,owner.windows_birth))
 }
 
 #[cfg(test)]
@@ -193,6 +287,60 @@ pub(crate) mod tests {
         }
         #[cfg(not(windows))]
         assert_eq!(birth,None);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_fixture_birth(pid: u32) -> (String, u64) {
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap().trim().replace('-', "");
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let ticks = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().parse().unwrap();
+        (boot, ticks)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn job256_f709_minted_id_carries_the_exact_unix_start_and_boot() {
+        let (boot, ticks) = linux_fixture_birth(std::process::id());
+        let id = new_mission_id();
+        assert!(id.ends_with(&format!("_l{boot}-{ticks}")), "native Linux id must have its own exact birth receipt");
+        // The old field is specifically the Windows FILETIME; its meaning
+        // does not change when the new Unix receipt is present.
+        assert_eq!(mission_owner(&id).unwrap().2, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn job256_f709_held_member_is_not_the_different_boot_or_start_in_a_record() {
+        let peer = HeldPeer::new();
+        let pid = peer.0.id();
+        let (boot, ticks) = linux_fixture_birth(pid);
+        let exact = format!("mission_native_{pid}_1_l{boot}-{ticks}");
+        assert!(!crate::native::orphaned(&exact));
+        assert!(crate::native::orphaned(&format!("mission_native_{pid}_1_l{boot}-{}", ticks + 1)));
+        let different = if boot.starts_with('0') { format!("1{}", &boot[1..]) } else { format!("0{}", &boot[1..]) };
+        assert!(crate::native::orphaned(&format!("mission_native_{pid}_1_l{different}-{ticks}")));
+        assert!(!crate::native::orphaned(&format!("mission_native_{pid}_1")), "legacy records keep their older behavior");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn job256_f709_mac_minted_and_held_receipts_have_exact_timeval() {
+        use std::{ffi::c_void, mem::{size_of, zeroed}};
+        let birth = |pid: u32| {
+            let mut info: libc::proc_bsdinfo = unsafe { zeroed() };
+            let written = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0,
+                &mut info as *mut _ as *mut c_void, size_of::<libc::proc_bsdinfo>() as i32) };
+            assert_eq!(written, size_of::<libc::proc_bsdinfo>() as i32);
+            (info.pbi_start_tvsec, info.pbi_start_tvusec)
+        };
+        let (secs, micros) = birth(std::process::id());
+        assert!(new_mission_id().ends_with(&format!("_m{secs}-{micros}")));
+        let peer = HeldPeer::new();
+        let pid = peer.0.id();
+        let (secs, micros) = birth(pid);
+        assert!(!crate::native::orphaned(&format!("mission_native_{pid}_1_m{secs}-{micros}")));
+        assert!(crate::native::orphaned(&format!("mission_native_{pid}_1_m{}-{micros}",secs+1)));
+        assert!(!crate::native::orphaned(&format!("mission_native_{pid}_1")));
     }
 
     #[test]

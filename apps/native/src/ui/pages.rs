@@ -85,6 +85,7 @@ pub(super) fn save_project_folder(store: &store::Store, path: &std::path::Path, 
 /// Only the window applies a successful receipt, through the ordinary
 /// chooser's UI path. No filesystem read is needed to apply this answer.
 pub(super) fn land_project_folder(s: &mut State, entry: locust_core::folders::KnownFolder, tx: &mut Tx) {
+    learn_folder_remote(s, &entry);
     // Detach local observation, keep the old conversation's draft under its own key, and never
     // leave a conversation target in the new folder merely because a different page covered it.
     let was_conversation = is(s, Page::Conversation);
@@ -107,6 +108,22 @@ pub(super) fn land_project_folder(s: &mut State, entry: locust_core::folders::Kn
 
     // App.tsx:7555–7559 refreshes history only after a successful switch.
     refresh_recent(s);
+}
+
+/// A chooser's durable folder row is already saved. The origin is a local
+/// configuration lookup on the existing worker pool, never on its press.
+/// Two quick choices of different folders may both finish independently.
+pub(super) fn learn_folder_remote(s: &mut State, entry: &locust_core::folders::KnownFolder) {
+    if entry.remote.is_some() { return; }
+    let Some(store) = s.data.clone() else { return; };
+    let job = s.folder_remote_jobs.entry(entry.id.clone()).or_default();
+    if let Some(wake) = s.pet_faces.waker.borrow().clone() { job.set_waker(wake); }
+    job.request(entry.clone(), move |entry| { let _ = locust_core::folders::learn_remote(&store, &entry); });
+}
+
+pub(super) fn poll_folder_remotes(s: &mut State) {
+    // No visible state depends on the remote; this simply retires workers.
+    s.folder_remote_jobs.retain(|_, job| job.is_pending());
 }
 
 // Electron swaps the Settings branch directly (App.tsx:9670–9671); .lc-screen
