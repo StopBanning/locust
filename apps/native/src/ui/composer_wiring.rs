@@ -1253,7 +1253,8 @@ pub(super) fn submit_card_packet(s: &mut State, tx: &mut Tx, prompt: String, fil
         || s.compare.composer_mode != crate::compare_view::CompareComposerMode::Direct
         || crate::compare_view::asked(s).is_some()
         || crate::background_runs::chosen(s) || crate::background_runs::pending(s)
-        || s.cloud.on || s.cloud.codex.on
+        || (s.cloud.on && crate::claude_cloud_panel::claude_picked(s))
+        || (s.cloud.codex.on && crate::cloud_tasks::codex_picked(s))
         || (crate::cloud_window::selected_agent(s).is_some() && crate::cloud_window::use_old_stand_in(s))
         || (s.queue_io.managed() && (s.queue_in_flight.is_some() || s.queue_io.writing()))
     {

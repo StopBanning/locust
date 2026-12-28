@@ -403,7 +403,7 @@ fn c601_a_late_failed_check_refusal_does_not_return_its_card_words_into_the_next
 #[test]
 fn c601_a_deferred_cloud_route_never_falls_back_to_local_with_an_explicit_packet() {
     let mut rt = c601_window(false);
-    rt.state.cloud.on = true;
+    rt.state.cloud.codex.on = true;
     rt.frame(0.0);
     let draft = rt.state.draft.clone();
     let (x,y) = rt.find("edit-check-send-m1").unwrap();
@@ -412,4 +412,35 @@ fn c601_a_deferred_cloud_route_never_falls_back_to_local_with_an_explicit_packet
     assert_eq!(rt.state.composer_note.as_deref(),Some("This action needs the conversation's normal send route."));
     assert_eq!(rt.state.draft,draft);
     assert_eq!(rt.state.attached,["next-message-only.txt"]);
+}
+
+
+#[test]
+fn c601_an_unrelated_cloud_switch_does_not_refuse_a_real_codex_card() {
+    let mut rt=c601_window(false);
+    rt.state.cloud.on=true; // Unused Claude maker switch, not the Codex conversation's route.
+    rt.frame(0.0);
+    let (x,y)=rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.0);
+    assert!(rt.state.flight.is_some(),"the unrelated cloud toggle cannot block the local Codex card");
+    assert_eq!(rt.state.draft.text,"My next message");
+}
+
+#[test]
+fn c601_a_check_send_cannot_be_counted_as_an_unrelated_scout_comment() {
+    for explicit_pending in [true,false] {
+        let mut rt=c601_window(false);
+        if explicit_pending {
+            rt.state.scout.pending_send_card_id=Some("fixture-scout-card".into());
+        } else {
+            rt.state.scout.composer_card=Some(("fixture-scout-card".into(),"tm_wren".into(),None));
+        }
+        rt.frame(0.0);
+        let (x,y)=rt.find("edit-check-send-m1").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.0);
+        assert!(rt.state.flight.is_some());
+        assert!(rt.state.scout.in_flight_comment_card.is_none(),"the check is not the separate Scout card's comment");
+        if explicit_pending {assert_eq!(rt.state.scout.pending_send_card_id.as_deref(),Some("fixture-scout-card"));}
+        else {assert_eq!(rt.state.scout.composer_card.as_ref().map(|card|card.0.as_str()),Some("fixture-scout-card"));}
+    }
 }
