@@ -630,6 +630,22 @@ fn stamp(at: DateTime<Local>) -> String {
     at.format("%Y%m%d-%H%M%S").to_string()
 }
 
+/// Each successful restore protects the files it replaced. A second
+/// restore in the same second must not reuse that directory, even if its
+/// files would happen to replace those from the first restore.
+fn reserve_restore_aside(profile: &Path, now: DateTime<Local>) -> io::Result<PathBuf> {
+    let name = format!("before-restore-{}", stamp(now));
+    for number in 1..=1000 {
+        let aside = profile.join(if number == 1 { name.clone() } else { format!("{name}-{number}") });
+        match fs::create_dir(&aside) {
+            Ok(()) => return Ok(aside),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("A folder for the old profile could not be made."))
+}
+
 fn write_last_restore(profile: &Path, outcome: &RestoreOutcome) {
     let _ = fs::write(
         profile.join(LAST_RESTORE_FILE),
@@ -736,12 +752,25 @@ where
         }
     };
 
-    let aside = profile.join(format!("before-restore-{}", stamp(now)));
+    let aside = match reserve_restore_aside(profile, now) {
+        Ok(aside) => aside,
+        Err(err) => {
+            let outcome = RestoreOutcome {
+                ok: false,
+                folder: folder_str,
+                at: at_iso,
+                aside: None,
+                counts: None,
+                reason: Some(format!("The restore could not be finished, and nothing was changed: {err}")),
+            };
+            write_last_restore(profile, &outcome);
+            return Some(outcome);
+        }
+    };
     let mut moved: Vec<&str> = Vec::new();
     let mut copying = false;
 
     let work: io::Result<()> = (|| {
-        fs::create_dir_all(&aside)?;
         for &name in BACKED_UP_FILES.iter().chain(BACKED_UP_FOLDERS.iter()) {
             let src = profile.join(name);
             if !src.exists() {
@@ -1406,6 +1435,41 @@ mod tests {
         assert!(outcome.ok);
         assert!(teammates().contains("Mira"));
         let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn job252_two_restores_in_the_same_second_preserve_both_old_profiles() {
+        let this = env!("CARGO_PKG_VERSION");
+        let here = make_profile(&["Juno"]);
+        let before = fs::read(here.join("teammates.json")).unwrap();
+        let backup = |name: &str| {
+            let source = make_profile(&[name]);
+            let result = write_backup(&source, &temp_dir("locust-backup-to"), this, at()).unwrap().folder;
+            fs::remove_dir_all(source).unwrap();
+            result
+        };
+        let first = backup("Wren");
+        let second = backup("Mira");
+        let restore = |source: &Path| {
+            request_restore(source, &here, this, 0, at().with_timezone(&Utc)).unwrap();
+            let result = apply_pending_restore_alone(&here, this, at(), std::time::Duration::ZERO).unwrap();
+            assert!(result.ok, "{result:?}");
+            PathBuf::from(result.aside.unwrap())
+        };
+        let first_aside = restore(&first);
+        assert_eq!(first_aside, here.join(format!("before-restore-{}", stamp(at()))));
+        let after_first = fs::read(here.join("teammates.json")).unwrap();
+        assert!(String::from_utf8_lossy(&after_first).contains("Wren"));
+        let second_aside = restore(&second);
+        assert_ne!(first_aside, second_aside);
+        assert_eq!(fs::read(first_aside.join("teammates.json")).unwrap(), before);
+        assert_eq!(fs::read(second_aside.join("teammates.json")).unwrap(), after_first);
+        assert!(fs::read_to_string(here.join("teammates.json")).unwrap().contains("Mira"));
+        assert!(first_aside.join("mission-ledger/mission_a.jsonl").is_file());
+        assert!(second_aside.join("mission-ledger/mission_a.jsonl").is_file());
+        fs::remove_dir_all(&here).unwrap();
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+        fs::remove_dir_all(second.parent().unwrap()).unwrap();
     }
 
     #[test]

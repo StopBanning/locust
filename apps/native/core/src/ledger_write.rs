@@ -111,6 +111,12 @@ pub(crate) fn ledger_turn<T>(path: &std::path::Path, work: impl FnOnce() -> T) -
     })
 }
 
+#[cfg(test)]
+pub(crate) fn ledger_waiting_for_test(path: &std::path::Path) -> u64 {
+    let key = ledger_key(path);
+    crate::invariants::lock(&GATES.by_ledger).get(&key).map_or(0, |(gate, _)| gate.waiting())
+}
+
 /// The turn of a writer outside this file that reads a ledger's tail and appends after it without naming the ledger
 /// (`approval_record_note::append_approval_record`; the 13 Dec review's D5 found it was the one that did not): it
 /// waits for every ledger's writers and they wait for it, so it is one at a time with whichever file it writes.

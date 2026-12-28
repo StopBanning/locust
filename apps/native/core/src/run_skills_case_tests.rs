@@ -392,7 +392,7 @@ for line in sys.stdin:
     let offered = requests[1]["params"]["extraRoots"][0].as_str().unwrap();
     let offered = Path::new(offered);
     let run_dir = offered.parent().unwrap();
-    assert_eq!(run_dir.parent(), Some(scratch.as_path()));
+    assert_eq!(run_dir.parent(), Some(crate::child_paths::ordinary(&scratch).unwrap().as_path()));
     assert_eq!(
         requests[1]["params"],
         json!({"extraRoots": [run_dir.join("skills")]})

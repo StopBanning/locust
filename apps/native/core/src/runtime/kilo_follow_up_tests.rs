@@ -112,7 +112,7 @@ fn runs_every_turn_of_a_conversation_in_its_first_turns_kilo_folder_and_the_foll
     assert!(sent(&runs[1], "session/new").is_none(), "{:?}", runs[1]);
     let load = sent(&runs[1], "session/load").expect("the follow-up loads its session");
     assert_eq!(load["params"]["sessionId"], "s1");
-    assert_eq!(load["params"]["cwd"], json!(std::fs::canonicalize(k.root.join("work")).unwrap()));
+    assert_eq!(load["params"]["cwd"], json!(crate::child_paths::text(&std::fs::canonicalize(k.root.join("work")).unwrap()).unwrap()));
     assert_eq!(sent(&runs[2], "session/load").map(|m| &m["params"]["sessionId"]), Some(&json!("s1")));
     assert_eq!(k.header(&second)["continuesFrom"]["missionId"], json!(first));
     assert_eq!(k.header(&second)["continuesFrom"]["runtimeThreadId"], "s1");

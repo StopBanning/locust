@@ -69,11 +69,15 @@ if scenario in ("approval", "approval-allow", "approval-deny"):
     send({"type": "control_request", "request_id": "req_1", "request": {
         "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch hello.txt"},
     }})
-    import select
-    if not select.select([sys.stdin], [], [], 5.0)[0]:
+    # select on Windows accepts sockets, not the child process's pipe.
+    import queue, threading
+    ready = queue.Queue(1)
+    threading.Thread(target=lambda: ready.put(sys.stdin.readline()), daemon=True).start()
+    try:
+        raw = ready.get(timeout=5.0)
+    except queue.Empty:
         sys.stderr.write(f"approval: timed out waiting for {expected}\n")
         sys.exit(2)
-    raw = sys.stdin.readline()
     if not raw:
         sys.stderr.write(f"approval: stdin closed before {expected}\n")
         sys.exit(2)

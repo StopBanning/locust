@@ -1232,7 +1232,10 @@ fn on(t: &Temp, runtime: &str, mode: &str, prompt: &str) -> Send {
     mine
 }
 
-// case: runs a read-only Cursor mission where the sandbox is real, and asks for it
+// case: runs a read-only Cursor mission where the sandbox is real, and asks for it.
+// Electron codex-mission.test.ts:1449-1450, 1569-1587 separate the
+// Windows case, which cannot accept the sandbox flag. Both are tested.
+#[cfg(not(windows))]
 #[test]
 fn a_read_only_cursor_mission_runs_under_its_own_command_where_the_sandbox_is_real() {
     let args = crate::runtime::cursor::print_args(Path::new("/workspace"), Mode::Ask, None, None, None).unwrap();
@@ -1240,6 +1243,18 @@ fn a_read_only_cursor_mission_runs_under_its_own_command_where_the_sandbox_is_re
         assert!(args.iter().any(|a| a == flag), "{i} {flag}: {args:?}");
     }
     assert!(args.windows(2).any(|w| w == ["--mode", "ask"]) && args.windows(2).any(|w| w == ["--sandbox", "enabled"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--force"), "{args:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_cursor_mission_uses_ask_without_the_unavailable_windows_sandbox() {
+    let args = crate::runtime::cursor::print_args(Path::new("C:\\workspace"), Mode::Ask, None, None, None).unwrap();
+    for (i, flag) in ["--print", "--trust", "--mode", "ask"].iter().enumerate() {
+        assert!(args.iter().any(|a| a == flag), "{i} {flag}: {args:?}");
+    }
+    assert!(args.windows(2).any(|w| w == ["--mode", "ask"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--sandbox"), "{args:?}");
     assert!(!args.iter().any(|a| a == "--force"), "{args:?}");
 }
 
@@ -1561,7 +1576,7 @@ fn a_write_capable_turn_records_observed_edit_for_a_file_modified_on_disk_withou
     // two-teammates-hear-about-each-others-edits: what the run changed is kept for another teammate's next brief here.
     let who = codex(&t).id;
     assert!(!who.is_empty());
-    let folder = t.0.join("work").to_string_lossy().into_owned();
+    let folder = t.0.join("work").canonicalize().unwrap().to_string_lossy().into_owned();
     crate::recent_edits::record(&folder, "tm_other_hand", "Other Hand", &["unreported.txt".to_owned()]);
     let note = crate::recent_edits::overlap_for(&folder, &who).unwrap_or_default();
     assert!(note.contains("- Other Hand changed unreported.txt (last"), "{note}");

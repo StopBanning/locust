@@ -100,7 +100,7 @@ fn are_the_last_list_it_announces_read_without_ever_sending_it_a_message_and_it_
         json!({"type":"control_request","request_id":"locust_commands","request":{"subtype":"initialize"}})
     );
     assert!(claude.stopped());
-    assert_eq!(PathBuf::from(claude.started()["cwd"].as_str().unwrap()), claude.dir.join("pebble").canonicalize().unwrap());
+    assert_eq!(PathBuf::from(claude.started()["cwd"].as_str().unwrap()), crate::child_paths::ordinary(&claude.dir.join("pebble").canonicalize().unwrap()).unwrap());
 }
 
 #[test]

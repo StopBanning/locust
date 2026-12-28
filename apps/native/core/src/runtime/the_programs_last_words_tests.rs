@@ -38,7 +38,7 @@ fn dies() -> Command {
     let mut command = Command::new("python3");
     command.args([
         "-c",
-        "import sys\nif sys.argv[2] == 'reads': sys.stdin.read()\nsys.stderr.write('could not reach the server for \"' + sys.argv[1] + '\"\\n')\nsys.exit(1)",
+        "import sys\nif sys.argv[2] == 'reads': sys.stdin.read()\nsys.stderr.buffer.write(('could not reach the server for \"' + sys.argv[1] + '\"\\n').encode('utf-8'))\nsys.exit(1)",
         PROMPT,
     ]);
     command
