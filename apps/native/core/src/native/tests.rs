@@ -1665,6 +1665,32 @@ fn the_folder_the_native_app_opened_is_where_turns_work() {
     assert_eq!(folder_for(&mate, &t.electron()).unwrap(), mine.canonicalize().unwrap());
 }
 
+/// A teammate set to a folder on a drive that is not connected starts nothing in the project that happens to be open.
+#[test]
+fn a_teammate_whose_own_folder_is_gone_never_works_in_the_open_one() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let open = t.0.join("open");
+    fs::create_dir_all(&open).unwrap();
+    set_open_folder(&t.store(), &open).unwrap();
+    let gone = t.0.join("drive/project");
+    let ask = || {
+        let mut ask = job(&t, None, "Synthetic prompt");
+        ask.teammate.folder = Some(gone.to_string_lossy().into_owned());
+        ask
+    };
+    let refused = send(ask()).unwrap_err();
+    assert!(refused.contains(&*gone.to_string_lossy()) && refused.contains("not there"), "{refused}");
+    // Once the drive is back, it is the folder the turn runs in.
+    fs::create_dir_all(&gone).unwrap();
+    assert_eq!(folder_for(&ask().teammate, &t.electron()).unwrap(), gone.canonicalize().unwrap());
+    // A conversation that ran somewhere else still goes on there while the teammate's folder is away.
+    fs::remove_dir_all(&gone).unwrap();
+    let ran_in = crate::workspace_settings::workspace_id_for(&open);
+    crate::folders::learn(&t.store(), &[(ran_in.clone(), open.to_string_lossy().into_owned())]).unwrap();
+    assert_eq!(run_folder_choice(&t.store(), &t.electron(), &ask().teammate, None, Some(&ran_in)).unwrap(), RunFolder::Here(open));
+}
+
 // case: caps how many missions can be live at once, and says the number
 #[test]
 fn a_ninth_turn_at_once_is_refused_in_electrons_words() {

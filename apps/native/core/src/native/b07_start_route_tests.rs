@@ -161,3 +161,43 @@ fn an_imported_electron_turn_with_its_account_only_in_the_route_id_keeps_that_ac
     let named = crate::native::recorded_turn_route(&json!({"runtime": "codex", "account": "account_ffffffffffffffffffffffffffffffff"})).unwrap();
     assert_eq!(named.account.as_deref(), Some("account_ffffffffffffffffffffffffffffffff"), "a named account wins");
 }
+
+/// The one who answers works in their own folder, never in the sender's: with none of their own, in the project the
+/// exchange began in, not in the sender's private copy of it.
+#[test]
+fn a_teammate_asked_by_another_works_in_their_own_folder() {
+    let t = Temp::new();
+    profile(&t, "gpt-5.5", "high");
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let first = start_picked(&t, "gpt-5.5", None, None);
+    let (senders, hers, open) = (t.0.join("work"), t.0.join("hers"), t.0.join("open"));
+    for folder in [&hers, &open] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    set_open_folder(&t.store(), &open).unwrap();
+    let ask_penny = |own: Option<&Path>| {
+        let mut teammates = t.store().seeded_json("teammates.json", json!({})).unwrap();
+        match own {
+            Some(own) => teammates["teammates"][1]["folder"] = json!(own),
+            None => drop(teammates["teammates"][1].as_object_mut().unwrap().remove("folder")),
+        }
+        t.store().save_json("teammates.json", &teammates).unwrap();
+        let started = NativeRelayHost.start(StartRequest {
+            prompt: "What do the rates look like?".into(), runtime: "codex".into(), mode: "ask".into(),
+            model: None, effort: None, account: None, peer: NativeRelayHost.peer_context_for("tm_penny").unwrap(), follow_up_of: None,
+            relay: crate::relay::RelayOrigin { hop: 1, last_mission_of: vec![("tm_codec".into(), first.clone())], ..Default::default() },
+        });
+        match started.unwrap() {
+            StartResult::Started { mission_id, .. } => {
+                finished(&mission_id);
+                Ok(records(&path_of(&t, &mission_id))[0]["metadata"]["workspaceId"].clone())
+            }
+            StartResult::Refused { message } => Err(message),
+            busy => panic!("{busy:?}"),
+        }
+    };
+    let id = |folder: &Path| json!(crate::workspace_settings::workspace_id_for(&folder.canonicalize().unwrap()));
+    assert_eq!(ask_penny(Some(&hers)).unwrap(), id(&hers));
+    assert_eq!(ask_penny(None).unwrap(), id(&senders), "the exchange's project, not the one on screen");
+    assert!(ask_penny(Some(&t.0.join("gone"))).unwrap_err().contains("not there"));
+}

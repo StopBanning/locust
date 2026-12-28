@@ -1021,14 +1021,14 @@ pub fn run_folder_choice(
     recorded: Option<&str>,
 ) -> Result<RunFolder, String> {
     let current = match named {
-        Some(named) => named,
-        None => folder_for(teammate, electron)?,
+        Some(named) => Ok(named),
+        None => folder_for(teammate, electron),
     };
     if let Some(earlier_ws) = recorded
         // "native" is the placeholder a record written without its folder carries (older Rust builds, the terminal's
         // records): it names no folder, so it is never a reason to refuse; the turn runs where it is asked to.
         && earlier_ws != "native"
-        && earlier_ws != crate::workspace_settings::workspace_id_for(&current)
+        && current.as_ref().map_or(true, |current| earlier_ws != crate::workspace_settings::workspace_id_for(current))
     {
         let Some(path) = known_folder_of(store, electron, earlier_ws)? else {
             return Ok(RunFolder::Unknown);
@@ -1038,7 +1038,7 @@ pub fn run_folder_choice(
         }
         return Ok(RunFolder::Here(PathBuf::from(path)));
     }
-    Ok(RunFolder::Here(current))
+    current.map(RunFolder::Here)
 }
 
 /// Resolves the working folder for a turn: continuing turns run in the conversation's own folder rather than the
@@ -1081,11 +1081,16 @@ fn slot_project_folder(store: &Store, electron: &Path, teammate: &Teammate, orig
     Some(project)
 }
 
-/// Conversation cwd: teammate folder, else Electron's last workspace, else ~/Documents/Locust.
+/// Conversation cwd: the teammate's own folder, and only that when it has one: with its drive unplugged, the turn is
+/// refused, never run in whatever project is open (index.ts "a silent fallback … would be worse"). Else Electron's last workspace, else ~/Documents/Locust.
 /// Worktree paths (Electron `terminalFolder` when `worktree: true`) are not resolved here yet.
 pub fn folder_for(teammate: &Teammate, electron: &Path) -> Result<PathBuf, String> {
+    if let Some(own) = teammate.folder.as_deref().filter(|own| !own.trim().is_empty()) {
+        return Some(Path::new(own)).filter(|own| own.is_absolute() && own.is_dir()).and_then(|own| own.canonicalize().ok()).ok_or_else(|| {
+            format!("{} works in {own}, and that folder is not there. Connect its drive or put it back, or choose another folder for {}.", teammate.name, teammate.name)
+        });
+    }
     let candidates = [
-        teammate.folder.as_ref().map(PathBuf::from),
         workspace_folder(electron),
         crate::home_folder::path().map(|h| h.join("Documents").join("Locust")),
     ];
@@ -2315,7 +2320,11 @@ pub fn turn_records(mission: &str) -> Option<TurnRecords> {
     events.sort_by_key(|e| e["sequence"].as_u64().unwrap_or(0));
     events.dedup_by_key(|e| e["sequence"].as_u64());
     let checkpoints = records.iter().filter(|r| r["recordType"] == "mission.checkpoint").count();
-    Some(TurnRecords { incomplete: records.len() < lines, path, metadata, events, checkpoints })
+    // An answered approval is a line of its own kind that this reader has no use for. Counted as damage, a turn with one
+    // refused every switch to another agent.
+    let damaged = |line: &str| !serde_json::from_str::<Value>(line).is_ok_and(|record| record["recordType"].is_string());
+    let incomplete = records.len() < lines && text.lines().any(|line| !line.trim().is_empty() && damaged(line));
+    Some(TurnRecords { incomplete, path, metadata, events, checkpoints })
 }
 
 /// earlierTurnsOf: the turns before this one, oldest first, up to four.
@@ -3199,21 +3208,10 @@ fn relay() -> Arc<crate::relay::Relay<NativeRelayHost>> {
 struct NativeRelayHost;
 
 impl NativeRelayHost {
-    fn folder_for_mission(&self, mission_id: &str) -> Option<PathBuf> {
-        if let Some((_, _, folder)) = crate::invariants::lock(&ACTIVE_TEAMMATES)
-            .iter()
-            .find(|(_, m, _)| m == mission_id)
-        {
-            return Some(folder.clone());
-        }
-        turn_records(mission_id)
-            .and_then(|r| {
-                r.metadata["cwd"]
-                    .as_str()
-                    .or_else(|| r.metadata["command"]["cwd"].as_str())
-                    .map(PathBuf::from)
-            })
-            .filter(|p| p.is_dir())
+    fn project_of_exchange(&self, store: &Store, relay: &crate::relay::RelayOrigin) -> Option<PathBuf> {
+        let (_, first) = relay.last_mission_of.first()?;
+        let recorded = turn_records(first)?.metadata["workspaceId"].as_str().filter(|id| *id != "native")?.to_owned();
+        known_folder_of(store, store.electron(), &recorded).ok()?.map(PathBuf::from).filter(|p| p.is_dir())
     }
 }
 
@@ -3349,13 +3347,10 @@ impl crate::relay::RelayHost for NativeRelayHost {
         tm.runtime = Some(req.runtime.clone());
         tm.model = req.model.clone();
         tm.account = req.account.clone();
-        let folder = req
-            .relay
-            .last_mission_of
-            .last()
-            .and_then(|(_, m)| self.folder_for_mission(m))
-            .or_else(|| tm.folder.as_deref().map(PathBuf::from).filter(|p| p.is_dir()))
-            .or_else(open_folder);
+        // Where the one who answers works, not where the message came from (index.ts:3975-4005): its own folder, which
+        // folder_for reads and refuses when it is gone. Without one, the project the exchange began in, never a
+        // sender's private copy of it.
+        let folder = if tm.folder.is_some() { None } else { self.project_of_exchange(&store, &req.relay).or_else(open_folder) };
         let job = Send {
             teammate: tm,
             conversation: req.follow_up_of,

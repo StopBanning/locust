@@ -539,6 +539,23 @@ fn another_runtimes_conversation_is_continued_from_a_checkpoint_with_the_reply_a
     assert_eq!(thread_request(&t)["method"], "thread/start");
 }
 
+/// A turn in which the person answered a card has a line of its own for that. It is not damage.
+#[test]
+fn a_turn_with_an_answered_card_can_be_carried_to_another_agent() {
+    use std::io::Write;
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), None);
+    let prior = earlier(&t, json!({"runtime": "claude"}), &[session_named("thread-prior")]);
+    let add = |line: &str| writeln!(fs::OpenOptions::new().append(true).open(&prior).unwrap(), "{line}").unwrap();
+    let next = records(&prior).len() + 1;
+    add(&json!({"schemaVersion": 27, "recordType": "mission.approval", "ledgerSequence": next, "occurredAt": "2026-11-13T00:00:00.000Z",
+        "approval": {"approvalId": "a1", "kind": "command", "asked": "Run ls?", "answer": "allowed", "by": "card",
+                     "askedAt": "2026-11-13T00:00:00.000Z", "occurredAt": "2026-11-13T00:00:00.000Z"}}).to_string());
+    assert!(!turn_records("mission_prior").unwrap().incomplete);
+    add("{\"schemaVersion\": 27, \"recordTy");
+    assert!(turn_records("mission_prior").unwrap().incomplete, "a broken line still counts");
+}
+
 #[test]
 fn an_ordinary_reply_on_the_same_runtime_is_no_switch() {
     let t = Temp::new();
