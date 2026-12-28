@@ -6,7 +6,7 @@ use super::*;
 fn cursor_told(t: &Temp, mode: &str) -> String {
     let script = t.0.join("cursor_told.py");
     let log = t.0.join(format!("cursor_told_{mode}.txt"));
-    fs::write(&script, "import sys\nopen(sys.argv[1], 'w', encoding='utf-8').write(sys.stdin.read())\n").unwrap();
+    fs::write(&script, "import sys\nopen(sys.argv[1], 'w', encoding='utf-8', newline='').write(sys.stdin.read())\n").unwrap();
     let _g = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned(), log.to_string_lossy().into_owned()])));
     let cursor = Teammate { id: "tm_cursor".into(), name: "Cur".into(), runtime: Some("cursor".into()), runs_in: mode.into(), model: None, ..codex(t) };
     let started = send(Send { teammate: cursor, model: None, ..job(t, None, "Plan the retry change.") }).unwrap();

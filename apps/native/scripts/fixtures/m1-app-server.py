@@ -233,7 +233,7 @@ for line in sys.stdin:
                 continue
             elif scenario == 'cards-share':
                 # The brief as the teammate got it, for the test to read; then a share, or the reply to one.
-                with open(os.path.join(os.path.dirname(os.getcwd()), 'last-prompt.txt'), 'w') as f:
+                with open(os.path.join(os.path.dirname(os.getcwd()), 'last-prompt.txt'), 'w', encoding='utf-8', newline='') as f:
                     f.write(text)
                 # The turn began, then failed (a-message-waits-until-its-runtime-starts): no answer at all.
                 if os.path.exists(os.path.join(os.path.dirname(os.getcwd()), 'fail-after-start.gate')):
@@ -272,7 +272,7 @@ for line in sys.stdin:
                 reply = 'Thinking...\n<locust-ask>\nWhich?\n- A :: one\n- B :: two\n</locust-ask>'
             elif scenario == 'cards-attached':
                 # attachments-for-run.ts: what this run was sent, kept where it runs, so the test can read both.
-                with open('sent.txt', 'w') as f:
+                with open('sent.txt', 'w', encoding='utf-8', newline='') as f:
                     f.write(words)
                 reply = 'Read them.'
             elif scenario == 'cards-point-walk':
@@ -301,7 +301,7 @@ for line in sys.stdin:
             elif scenario == 'cards-text-attachment':
                 # Resolve the reference exactly where this app-server ran. Do not
                 # accept an absolute path or open the original picked file.
-                with open('sent.txt', 'w') as f:
+                with open('sent.txt', 'w', encoding='utf-8', newline='') as f:
                     f.write(words)
                 prefix = 'Read this file in the workspace before you answer:\n- '
                 path = words.split(prefix, 1)[1].split('\n', 1)[0]

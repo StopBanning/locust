@@ -4,7 +4,7 @@
 use super::*;
 
 /// A fake app server: asks to run `rm -rf build`, then says back, as agent messages, every line Locust sends it until
-/// the turn ends (read a byte at a time, so a line already sent is never hidden in a buffer from `select`). `steer` is how it answers a `turn/steer`: `ok`, or `refuse`.
+/// the turn ends (the second input has a bounded wait on a reader, not socket-only select on a Windows pipe). `steer` is how it answers a `turn/steer`: `ok`, or `refuse`.
 fn echoing_server(steer: &str) -> Command {
     let script = format!(
         "import json, sys\n\
@@ -14,15 +14,18 @@ fn echoing_server(steer: &str) -> Command {
          send({{'id':9,'method':'item/commandExecution/requestApproval','params':{{'threadId':'t1','itemId':'i1','command':'rm -rf build','cwd':'/tmp'}}}})\n\
          answer = line()\n\
          send({{'method':'item/completed','params':{{'threadId':'t1','item':{{'id':'said_1','type':'agentMessage','text':answer.strip()}}}}}})\n\
-         import select\n\
-         ready, _, _ = select.select([inp], [], [], 1.0)\n\
-         if ready:\n\
-         \x20   steered = line()\n\
+         import queue, threading\n\
+         ready = queue.Queue(1)\n\
+         threading.Thread(target=lambda: ready.put(line()), daemon=True).start()\n\
+         try: steered = ready.get(timeout=1.0)\n\
+         except queue.Empty: steered = ''\n\
+         if steered:\n\
          \x20   send({{'method':'item/completed','params':{{'threadId':'t1','item':{{'id':'said_2','type':'agentMessage','text':steered.strip()}}}}}})\n\
          \x20   ask = json.loads(steered)\n\
          \x20   send({{'id':ask['id'],'result':{{}}}} if '{steer}' == 'ok' else {{'id':ask['id'],'error':{{'code':-32600,'message':'no turn'}}}})\n\
          send({{'method':'turn/completed','params':{{'threadId':'t1','turn':{{'id':'turn_1','status':'completed'}}}}}})\n\
-         line()\n"
+         if steered: line()\n\
+         else: ready.get()\n"
     );
     let mut command = Command::new("python3");
     command.args(["-c", &script]);

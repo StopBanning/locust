@@ -1544,7 +1544,7 @@ fn a_write_capable_turn_records_observed_edit_for_a_file_modified_on_disk_withou
     // two-teammates-hear-about-each-others-edits: what the run changed is kept for another teammate's next brief here.
     let who = codex(&t).id;
     assert!(!who.is_empty());
-    let folder = t.0.join("work").to_string_lossy().into_owned();
+    let folder = t.0.join("work").canonicalize().unwrap().to_string_lossy().into_owned();
     crate::recent_edits::record(&folder, "tm_other_hand", "Other Hand", &["unreported.txt".to_owned()]);
     let note = crate::recent_edits::overlap_for(&folder, &who).unwrap_or_default();
     assert!(note.contains("- Other Hand changed unreported.txt (last"), "{note}");

@@ -33,7 +33,7 @@ fn stderr_of(event: &Event) -> &str {
 fn a_chatty_servers_stderr_is_drained_and_its_end_kept() {
     // Far more than a pipe holds: a server nobody drains would stall here and never reach its last line.
     let mut runtime = server(
-        "import sys\nfor n in range(20000): sys.stderr.write('noise line %d\\n' % n)\nsys.stderr.write('Error: sandbox could not start\\n')\nsys.stderr.flush()",
+        "import sys\nsys.stderr.reconfigure(newline='')\nfor n in range(20000): sys.stderr.write('noise line %d\\n' % n)\nsys.stderr.write('Error: sandbox could not start\\n')\nsys.stderr.flush()",
     );
     let event = failed(&mut runtime);
     let tail = runtime.stderr_tail();

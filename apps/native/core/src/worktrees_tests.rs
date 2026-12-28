@@ -720,6 +720,8 @@ fn hands_the_runs_own_folder_to_the_brief_for_a_teammates_run_and_for_nobodys() 
     )
     .unwrap();
     assert!(!solo.contains(&project_dir.0.display().to_string()), "solo own copy must not name project folder: {solo}");
+    let child_project = crate::child_paths::text(&project_dir.0).unwrap();
+    assert!(!solo.contains(&child_project), "solo own copy must not name the project by its child spelling either: {solo}");
     assert!(solo.contains("Your missions run in your own copy of the project"), "{solo}");
     assert!(solo.contains("Keep answers short."), "{solo}");
     // Standing in the project folder itself: told the project folder's full path.
@@ -737,7 +739,7 @@ fn hands_the_runs_own_folder_to_the_brief_for_a_teammates_run_and_for_nobodys() 
         None,
     )
     .unwrap();
-    assert!(in_project.contains(&format!("Instructions for the folder \"{}\", from its LOCUST.md.", project_dir.0.display())), "{in_project}");
+    assert!(in_project.contains(&format!("Instructions for the folder \"{}\", from its LOCUST.md.", child_project)), "{in_project}");
 }
 
 #[test]
