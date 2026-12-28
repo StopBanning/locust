@@ -4380,6 +4380,20 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         };
         (cp, rs)
     };
+    // The copies and the Codex root go when this start ends, run or refused: the guard is made before the setup below
+    // that can still refuse (a ledger that cannot be written, a command that cannot be built) and moved into the worker,
+    // which lets it go when the run ends. Without it a refused start left the run's skills on disk.
+    struct SkillCopies {
+        copies: Vec<PathBuf>,
+        mission: String,
+    }
+    impl Drop for SkillCopies {
+        fn drop(&mut self) {
+            crate::skills::remove_copies(&self.copies);
+            crate::skills::forget_roots(&self.mission);
+        }
+    }
+    let skill_copies = SkillCopies { copies: crate::skills::copies_of(&claude_plugins, run_skills.as_ref()), mission: id.clone() };
     let claude_skill_dirs: Vec<String> = claude_plugins.iter().map(|p| crate::child_paths::text(&p.dir))
         .collect::<io::Result<_>>().map_err(|e| e.to_string())?;
     let claude_skills: Vec<&str> = claude_skill_dirs.iter().map(String::as_str).collect();
@@ -4396,20 +4410,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         "copilot" | "cursor" | "antigravity" => run_dir.as_deref(),
         _ => None,
     }.map(|path| crate::child_paths::text(Path::new(path))).transpose().map_err(|e| e.to_string())?;
-    // The copies and the Codex root go when this start ends, run or refused: the guard is made before the setup below
-    // that can still refuse (a ledger that cannot be written, a command that cannot be built) and moved into the worker,
-    // which lets it go when the run ends. Without it a refused start left the run's skills on disk.
-    struct SkillCopies {
-        copies: Vec<PathBuf>,
-        mission: String,
-    }
-    impl Drop for SkillCopies {
-        fn drop(&mut self) {
-            crate::skills::remove_copies(&self.copies);
-            crate::skills::forget_roots(&self.mission);
-        }
-    }
-    let skill_copies = SkillCopies { copies: crate::skills::copies_of(&claude_plugins, run_skills.as_ref()), mission: id.clone() };
     // A panel never continues this Kilo session. Unlike a conversation's
     // durable home, its one-shot directory is ours to remove. Take its
     // guard before any later refusal and move it into the actual worker.

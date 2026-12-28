@@ -4231,14 +4231,14 @@ fn a_reference_is_briefed_on_every_turn_of_its_conversation_and_no_other() {
         let run = send_from(claude_job(&t, conversation, "Read the reference."), Origin { reference_ids: ids, ..Default::default() }).unwrap();
         finished(&run.conversation_id);
         let sent = sent_log(&t, "claude-sent.jsonl");
-        (run.conversation_id, sent.last().map(Value::to_string).unwrap_or_default())
+        (run.conversation_id, sent.last().and_then(Value::as_str).unwrap_or_default().to_owned())
     };
     let (first, said) = turn(None, Some(vec![item.id.clone()]));
-    assert!(said.contains("for reading, not changing") && said.contains(&quoted.replace('"', "\\\"")), "{said}");
+    assert!(said.contains("for reading, not changing") && said.contains(&quoted), "{said}");
     let (second, said) = turn(Some(&first), None);
-    assert!(said.contains(&quoted.replace('"', "\\\"")), "a later turn is briefed it too: {said}");
+    assert!(said.contains(&quoted), "a later turn is briefed it too: {said}");
     let (_, said) = turn(None, None);
-    assert!(!said.contains(&quoted.replace('"', "\\\"")), "another conversation never is: {said}");
+    assert!(!said.contains(&quoted), "another conversation never is: {said}");
     crate::references::set(&store, &first, &[]).unwrap();
     let (_, said) = turn(Some(&second), None);
     assert!(said.contains("earlier references are not attached now"), "{said}");
