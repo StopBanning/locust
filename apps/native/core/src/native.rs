@@ -1458,7 +1458,7 @@ impl Drop for ContextStarting {
 }
 
 /// A turn's `mission.created` metadata, read from the top of its ledger only.
-fn turn_header(id: &str) -> Option<Value> {
+pub fn turn_header(id: &str) -> Option<Value> {
     use std::io::BufRead;
     let file = std::fs::File::open(find_ledger(id)?).ok()?;
     std::io::BufReader::new(file)

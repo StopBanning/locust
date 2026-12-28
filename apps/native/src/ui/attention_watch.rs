@@ -329,7 +329,8 @@ fn owner_name(s: &State, mission: &str) -> Option<String> {
 fn title_of(s: &State, mission: &str) -> String {
     let titles = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok()).map(|file| file["missionTitles"].clone()).unwrap_or_default();
     let named = s.data.as_ref().map(locust_core::conversation_names::names).unwrap_or_default();
-    attention::conversation_title_or(mission, &titles, &named, |id| native::turn_records(id).map(|turn| turn.metadata))
+    // Only the top of each turn's record: this runs on the window's thread, once for every turn the conversation has.
+    attention::conversation_title_or(mission, &titles, &named, native::turn_header)
 }
 
 /// approvalArrived: a card waiting for the person, its teammate and conversation named; a click opens its turn.

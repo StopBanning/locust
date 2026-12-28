@@ -110,6 +110,25 @@ fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     assert!(rt.state.draft.text.is_empty());
 }
 
+// The saved queue holds 8,000 characters a message: said at once, where "try again" could never work.
+#[test]
+fn a_message_too_long_for_the_queue_says_so_and_stays_in_the_box() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_here(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    let long = "a".repeat(8_001);
+    rt.update(|s, _| {
+        s.draft.replace_text(&long);
+        enqueue(s, long.clone(), Vec::new(), long.clone(), true, false);
+    });
+    assert!(rt.state.composer_note.as_deref().is_some_and(|note| note.contains("8,000 characters at most")));
+    assert!(rt.state.queue_error.is_none());
+    assert_eq!(rt.state.draft.text, long);
+    assert!(disk.rows().is_empty() && rt.state.queue_io.deferred.is_empty());
+}
+
 fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
     let (release, wait) = mpsc::channel();
     let (started, writing) = mpsc::channel();

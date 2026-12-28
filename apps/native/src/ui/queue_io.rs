@@ -185,6 +185,11 @@ pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool
 }
 
 pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool) {
+    // The saved queue takes no more than this (`queue_store`), so a retry could never have worked.
+    if text.encode_utf16().count() > 8_000 {
+        s.composer_note = Some("Too long to wait in the queue: 8,000 characters at most. Send it when this turn has finished.".into());
+        return;
+    }
     if !crate::send_away::claim_queue(s) { return; }
     let Some(mut row) = row(s, text, attachments) else {
         if crate::cloud_window::selected_agent(s).is_some() {

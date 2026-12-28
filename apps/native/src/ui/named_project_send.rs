@@ -99,6 +99,7 @@ impl Move {
         result
     }
 }
+const CHANGED_WHILE_LOOKING:&str="Not sent: the message or its settings changed while Locust looked up the folder it names. Press Send again.";
 struct Resolved {scope:Scope,moved:Option<Move>}
 struct Unknown {
     id:u128,key:String,root:PathBuf,folder:PathBuf,packet:composer::BoxDraft,
@@ -188,7 +189,12 @@ pub(super) fn poll(s:&mut State,tx:&mut Tx)->bool{
     let current=Scope::current(s,s.draft.text.trim(),send_now);
     let scope=s.named_project.waiting.take().unwrap();
     let answer=s.named_project.job.take();
-    if current.as_ref()!=Some(&scope){return selected;}
+    if current.as_ref()!=Some(&scope){
+        // Send was pressed and nothing went: say so in the box it was pressed in, whose words are still there.
+        if conversation_draft_key(s).as_deref()!=Some(scope.key.as_str())||s.draft.text.trim().is_empty(){return selected;}
+        s.composer_note=Some(CHANGED_WHILE_LOOKING.into());
+        return true;
+    }
     // A panicked worker has no receipt. Do not send on its behalf.
     let Some(moved)=answer else{return selected};
     s.named_project.resolved=Some(Resolved{scope,moved});

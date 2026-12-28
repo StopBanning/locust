@@ -71,6 +71,17 @@ fn lets_the_front_carry_attachments_and_refuses_them_on_a_follower() {
     assert_eq!(folded[0].attachments, vec!["a.png".to_owned()]);
 }
 
+// The issue travels with the row that named it: joined to a plain one in front, its link was lost.
+#[test]
+fn a_row_with_an_issue_of_its_own_is_not_joined_to_the_one_before() {
+    let issue = serde_json::json!({"number": 12, "title": "Crash on start"});
+    let about = QueuedRow { issue: Some(issue.clone()), ..row("b") };
+    let folded = combine_queued(&[row("a"), about.clone()]);
+    assert_eq!(folded, vec![row("a"), about.clone()]);
+    let folded = combine_queued(&[about, row("c")]);
+    assert_eq!((folded.len(), folded[0].issue.as_ref()), (1, Some(&issue)), "words after it are still one message");
+}
+
 #[test]
 fn an_empty_or_blank_row_merges_nothing() {
     assert!(!can_merge_front(&with_text("a", "   ")));

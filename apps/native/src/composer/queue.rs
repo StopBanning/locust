@@ -139,6 +139,8 @@ pub fn combine_queued(rows: &[QueuedRow]) -> Vec<QueuedRow> {
             || next.cloud_after != front.cloud_after
             || next.restored != front.restored
             || next.held != front.held
+            // The merged row keeps the front's issue alone, so a later row's own would be lost.
+            || (next.issue.is_some() && next.issue != front.issue)
             || !can_merge_follower(next)
         {
             break;
