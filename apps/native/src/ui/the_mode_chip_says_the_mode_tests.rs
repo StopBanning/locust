@@ -120,3 +120,24 @@ fn a_mode_picked_on_the_box_reads_over_the_record() {
     s.composer_mode = Some("plan".into());
     assert_eq!(mode_chip(s).0, "Plan");
 }
+
+/// A message picked for Claude goes on Claude while the conversation's Cursor turn still runs: the chip names the
+/// running turn's agent then, and the send reads the pick it carries first (F4115).
+#[test]
+fn a_send_while_a_turn_runs_goes_on_the_agent_it_was_picked_for() {
+    let mut nobody = teammate(LEDGER_TARGET, "");
+    nobody.runtime = None;
+    let mut s = open_on(nobody, &[None]);
+    let snapshot = &mut s.ledger.as_mut().unwrap().snapshot;
+    snapshot.turn_metas[0].runtime = "cursor".into();
+    snapshot.tip = "mission_0".into();
+    snapshot.running = true;
+    s.picks.insert(LEDGER_TARGET.into(), TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.test_send = Some(std::sync::Arc::new(|_, _| Err("The fixture starts nothing.".into())));
+    s.draft.replace_text("Then the tests.");
+    crate::send(&mut s, &mut Tx::default());
+    let header = s.flight.as_ref().and_then(|flight| flight.header.as_ref()).expect("the message went");
+    assert_eq!(header.runtime.as_deref(), Some("claude"), "on the agent it was picked for");
+}
