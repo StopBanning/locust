@@ -16,7 +16,9 @@
 #   fds         open descriptors at the end (`lsof -d 0-65535`)
 #   build load  rustc processes at the start (`pgrep -x rustc | wc -l`): the Mac is shared with lanes that compile
 #
-#   measure-idle.sh copy                               copy the dogfood subject-data (no checkpoints) to $DATA
+#   measure-idle.sh copy                               copy dogfood subject-data (no checkpoints) into a fresh $DATA
+#   For another copy, choose a new LOCUST_NATIVE_DATA under an existing parent and a separate SPEED_WORK if needed.
+#   A previous copy can be measured again; this command never refreshes a folder in place.
 #   measure-idle.sh launch <locust-native binary>     start a subject window (Home), print its pids
 #   measure-idle.sh sample <label> [settle] [secs]    sample the running subject (default 20 s settle, 30 s window)
 #   measure-idle.sh front                              bring the subject window forward (same idle gate)
@@ -83,9 +85,18 @@ frontmost() { osascript -e 'tell application "System Events" to get bundle ident
 copy_data() {
   [ -d "$SOURCE" ] || die "no $SOURCE"
   [ -f "$PIDS" ] && die "a subject is running; quit it first"
-  mkdir -p "$DATA"
-  rsync -a --delete --exclude checkpoints --exclude 'engine.*' --exclude 'opencode-guard-*' --exclude 'locust-mcp-connection.json' "$SOURCE/" "$DATA/"
-  echo "copied $SOURCE -> $DATA ($(du -sh "$DATA" | cut -f1))"
+  # A configured name does not prove this script owns the folder. Copy only
+  # into a freshly created directory; never mirror or delete a prior copy.
+  local source parent destination
+  source="$(cd -- "$SOURCE" && pwd -P)" || die "the source folder could not be read"
+  parent="$(cd -- "$(dirname "$DATA")" && pwd -P)" || die "choose a copy destination under an existing folder"
+  destination="$parent/$(basename "$DATA")"
+  case "$destination/" in
+    "$source/"*) die "refused: the copy destination is inside the source" ;;
+  esac
+  mkdir -- "$destination" || die "refused: use a fresh copy destination (LOCUST_NATIVE_DATA); the previous folder is unchanged"
+  rsync -a --exclude checkpoints --exclude 'engine.*' --exclude 'opencode-guard-*' --exclude 'locust-mcp-connection.json' "$source/" "$destination/"
+  echo "copied $source -> $destination ($(du -sh "$destination" | cut -f1))"
 }
 
 launch() {
