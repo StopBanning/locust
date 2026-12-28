@@ -285,6 +285,32 @@ fn teammate_walk(keyboard:bool){
 #[test]fn job250_teammate_create_edit_route_look_limit_remove_pointer(){if !in_child("job250_teammate_create_edit_route_look_limit_remove_pointer"){teammate_walk(false);}}
 #[test]fn job250_teammate_create_edit_route_look_limit_remove_keyboard(){if !in_child("job250_teammate_create_edit_route_look_limit_remove_keyboard"){teammate_walk(true);}}
 
+#[test]
+fn a_teammate_whose_saved_agent_does_not_read_takes_an_edit() {
+    if in_child("a_teammate_whose_saved_agent_does_not_read_takes_an_edit"){return;}
+    let (dirs,store,_hook)=setup();
+    let _catalog=RestoreCatalog(crate::MODEL_REQUEST.with(|r|r.replace(Some(synthetic_catalog))));
+    let mut file=people::team(&store).unwrap();
+    file["teammates"][0]["route"]=json!({"runtime":"an-agent-of-a-later-locust","model":"later"});
+    store.save_json("teammates.json",&file).unwrap();
+    let mut rt=mounted(&dirs.0,&store,false);
+    team_page(&mut rt,false,1);
+    press(&mut rt,"team-edit-tm_codec",false);
+    seen(&rt,"Edit teammate");
+    fill(&mut rt,"person-field-0","Codec renamed",false);
+    press(&mut rt,"team-save",false);
+    assert!(!rt.state.people_panel.form_open,"Save refused: {}",rt.state.people_panel.error);
+    let saved=teammate_named(&store,"Codec renamed");
+    assert_eq!(saved["teammateId"],"tm_codec");
+    assert_eq!(saved["route"]["runtime"],"an-agent-of-a-later-locust","an edit that picks no agent leaves the record's");
+    pump(&mut rt,"the renamed teammate",|s|s.people_panel.team["teammates"][0]["name"]=="Codec renamed");
+    settle(&mut rt);
+    press(&mut rt,"team-edit-tm_codec",false);
+    model(&mut rt,"synthetic-model-beta",true,false);
+    press(&mut rt,"team-save",false);
+    assert_eq!(teammate_named(&store,"Codec renamed")["route"]["model"],"synthetic-model-beta");
+}
+
 // Electron NewTeammateDialog.tsx:967–969 formats a valid decimal at
 // the end of a field visit, but never turns invalid typing into a value.
 #[test]

@@ -597,6 +597,10 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     // The keys field is drawn for the teammate being edited; a new one has no id to keep keys under yet.
     s.people_panel.editing = entry["teammateId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
     s.people_panel.opened = entry.clone();
+    // teammate-store.ts:448: an agent that does not read is none picked, so the form shows the chat box's.
+    if !entry["route"].is_null() && !native::route_reads(&entry["route"]) && let Some(fields) = entry.as_object_mut() {
+        fields.remove("route");
+    }
     // The look is generated, then owned: whatever the preview shows at Create or Save is what is saved.
     entry["avatar"] = crate::look_picker::opening_avatar(&entry, id.is_none());
     s.people_panel.fields = [
@@ -953,8 +957,8 @@ fn save_entry(panel: &Panel, store: &locust_core::store::Store, mut entry: Value
         return people::save_teammate_id(store, entry);
     }
     // Reading the route into the form fills in what it left unsaid, which is no change of it. A pick is (pick_model).
-    // An agent the record names in a way that does not read is: what the form shows takes its place, or no edit of this
-    // teammate could ever be saved.
+    // An agent the record names in a way that does not read is never sent back: it would be refused, and no edit of this
+    // teammate could ever be saved. Without a pick the save leaves it on the record.
     let opened = &panel.opened["route"];
     if !panel.route_changed && (opened.is_null() || locust_core::native::route_reads(opened)) {
         entry["route"] = opened.clone();
