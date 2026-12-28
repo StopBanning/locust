@@ -2245,6 +2245,10 @@ mod tests {
 mod claude_background_policy_tests;
 
 #[cfg(test)]
+#[path = "claude_background_comes_back_tests.rs"]
+mod comes_back_tests;
+
+#[cfg(test)]
 #[path = "claude_background_launch_guard_tests.rs"]
 mod launch_guard_tests;
 

@@ -1071,13 +1071,8 @@ mod tests {
 
 pub fn mission(id: &str) -> Result<(Value, Vec<Value>), String> {
     let path = crate::native::find_ledger(id).ok_or("That conversation is not in the ledger.")?;
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(64 * 1024 * 1024)
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
+    // Whole: its first line says what it is, and its last ones how it ended.
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let rows: Vec<Value> = text
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -1097,6 +1092,35 @@ pub fn session(rows: &[Value]) -> Option<String> {
             .map(str::to_owned)
     })
 }
+/// What a turn's record says of the turn itself, from its first line alone.
+fn header(id: &str) -> Result<Value, String> {
+    use std::io::BufRead;
+    let path = crate::native::find_ledger(id).ok_or("That conversation is not in the ledger.")?;
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?).read_line(&mut line).map_err(|e| e.to_string())?;
+    let first: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    Ok(first["metadata"].clone())
+}
+/// The added account's own home a turn ran in, where its terminal opened and its agent keeps the session. None is this
+/// computer's own sign-in.
+fn account_home(store: &crate::store::Store, meta: &Value) -> Option<std::path::PathBuf> {
+    let account = crate::agent_accounts::account_from_route(meta["resolvedRouteId"].as_str()?)?;
+    Some(crate::native::accounts_for(store).home_for(account))
+}
+/// The most of a transcript that is read at once.
+const MOST_OF_A_TRANSCRIPT: u64 = 64 * 1024 * 1024;
+/// The end of a transcript, from the start of a line: its newest exchanges are the ones not brought back yet, so past
+/// the limit it is the oldest that are left out.
+fn end_of(path: &Path, length: u64, most: u64) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = length.saturating_sub(most);
+    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(most).read_to_end(&mut bytes).ok()?;
+    let whole = if start == 0 { 0 } else { bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |at| at + 1) };
+    Some(String::from_utf8_lossy(&bytes[whole..]).into_owned())
+}
 /// Where the terminals keep their records (terminal-catch-up.ts `createTranscriptReader`): Claude Code's home
 /// (`~/.claude`) and Codex's (`CODEX_HOME`, else `~/.codex`). A session's file is found by the session's own name, and
 /// read again only once it changed since it was last read: an unchanged file has nothing new to bring back.
@@ -1113,9 +1137,8 @@ impl TranscriptReader {
 
     /// The person's own homes, as the terminal that ran the session used them.
     pub fn from_env() -> Self {
-        let home = crate::home_folder::path();
-        let codex = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".codex")));
-        Self::new(home.map(|h| h.join(".claude")), codex)
+        let places = crate::session_import::SessionPlaces::from_env();
+        Self::new(places.as_ref().map(|p| p.claude_home.clone()), places.map(|p| p.codex_home))
     }
 
     fn path(&self, runtime: &str, id: &str) -> Option<std::path::PathBuf> {
@@ -1151,14 +1174,12 @@ impl TranscriptReader {
 
     /// The session's transcript, or None when there is none or it has not changed since it was last read.
     pub fn read(&self, runtime: &str, id: &str) -> Option<String> {
-        use std::io::Read;
         let path = self.path(runtime, id)?;
         let stamp = std::fs::metadata(&path).ok().map(|m| (m.len(), m.modified().ok()))?;
         if crate::invariants::lock(&self.seen).get(&path) == Some(&stamp) {
             return None;
         }
-        let mut text = String::new();
-        std::fs::File::open(&path).ok()?.take(64 * 1024 * 1024).read_to_string(&mut text).ok()?;
+        let text = end_of(&path, stamp.0, MOST_OF_A_TRANSCRIPT)?;
         crate::invariants::lock(&self.seen).insert(path, stamp);
         Some(text)
     }
@@ -1203,11 +1224,22 @@ pub fn after_terminal_ledger_for_test(store: &crate::store::Store, f: impl FnOnc
 static CATCHING_UP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The app's catch-up (a conversation shown, the window back in focus, the clock, a background run brought in): its
-/// own store, the turns it runs, the person's homes.
+/// own store, the turns it runs, the person's homes, or the added account's own for a conversation on one.
 pub fn catch_up(anchor: &str) -> Result<usize, String> {
-    static READER: std::sync::OnceLock<TranscriptReader> = std::sync::OnceLock::new();
+    type Readers = std::collections::HashMap<Option<std::path::PathBuf>, std::sync::Arc<TranscriptReader>>;
+    static READERS: std::sync::OnceLock<std::sync::Mutex<Readers>> = std::sync::OnceLock::new();
     let store = crate::native::store().ok_or("Native data folder is unavailable.")?;
-    let facts = CatchUpFacts { store: &store, live: crate::native::running_ids(), reader: READER.get_or_init(TranscriptReader::from_env) };
+    let home = account_home(&store, &header(&crate::native::real_tip(anchor)?)?);
+    let reader = crate::invariants::lock(READERS.get_or_init(Default::default))
+        .entry(home.clone())
+        .or_insert_with(|| {
+            std::sync::Arc::new(match home {
+                Some(home) => TranscriptReader::new(Some(home.clone()), Some(home)),
+                None => TranscriptReader::from_env(),
+            })
+        })
+        .clone();
+    let facts = CatchUpFacts { store: &store, live: crate::native::running_ids(), reader: &reader };
     catch_up_with(anchor, &facts).map(|caught| caught.imported)
 }
 
@@ -1215,6 +1247,12 @@ pub fn catch_up(anchor: &str) -> Result<usize, String> {
 /// newest turn, recorded as the next turns of the conversation, owned by its teammate. The newest tip and the durable
 /// watermark keep anything from coming back twice.
 pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, String> {
+    catch_up_session(anchor, facts, None, None)
+}
+
+/// The same for a background run: its own `session`, which Claude Code may have made as a copy of the conversation's,
+/// and the `route` it ran on when that was another account's. None is the conversation's own.
+pub fn catch_up_session(anchor: &str, facts: &CatchUpFacts, own: Option<&str>, route: Option<&str>) -> Result<CaughtUp, String> {
     let _one = crate::invariants::gate(&CATCHING_UP);
     let unchanged = CaughtUp { imported: 0, latest: anchor.to_owned(), owners: Default::default() };
     let newest = crate::native::real_tip(anchor)?;
@@ -1222,7 +1260,13 @@ pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, Str
     if facts.live.iter().any(|id| *id == newest) {
         return Ok(unchanged);
     }
-    let (meta, rows) = mission(&newest)?;
+    let (mut meta, rows) = mission(&newest)?;
+    let account = |route: &str| crate::agent_accounts::account_from_route(route).map(str::to_owned);
+    if let Some(route) = route
+        && account(route) != meta["resolvedRouteId"].as_str().and_then(account)
+    {
+        meta["resolvedRouteId"] = route.into();
+    }
     if !rows.iter().any(|r| {
         matches!(
             r["event"]["type"].as_str(),
@@ -1237,7 +1281,7 @@ pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, Str
     else {
         return Ok(unchanged);
     };
-    let Some(id) = session(&rows) else {
+    let Some(id) = own.map(str::to_owned).or_else(|| session(&rows)) else {
         return Ok(unchanged);
     };
     // With nothing new, a follow-up continues from the terminal's last turn if the conversation ends in one, and

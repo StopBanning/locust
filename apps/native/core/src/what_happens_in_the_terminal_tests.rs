@@ -479,6 +479,32 @@ fn a_name_too_short_or_too_long_is_never_looked_for() {
 // Creating symlinks without elevation is Unix-only.
 #[cfg(unix)]
 #[test]
+fn a_very_long_transcript_loses_its_oldest_lines_and_never_its_newest() {
+    let root = temp_root("long-transcript");
+    let file = root.join("long.jsonl");
+    std::fs::write(&file, claude_session()).unwrap();
+    let length = claude_session().len() as u64;
+    assert_eq!(end_of(&file, length, length), Some(claude_session()));
+    let end = end_of(&file, length, 900).unwrap();
+    assert!(end.len() <= 900 && claude_session().ends_with(&end));
+    assert!(end.lines().all(|line| serde_json::from_str::<Value>(line).is_ok()), "it starts at a whole line");
+    let got = exchanges("claude", &end, T0);
+    assert_eq!(got.last().unwrap().prompt, "Commit them.");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_conversation_on_an_added_account_is_looked_for_in_that_accounts_home() {
+    let c = with_conversation("claude", "");
+    let account = "account_0123456789abcdef0123456789abcdef";
+    let on = |route: String| account_home(&c.store, &json!({"runtime": "claude", "resolvedRouteId": route}));
+    assert_eq!(on(format!("claude-account:{account}")), Some(crate::native::accounts_for(&c.store).home_for(account)));
+    assert_eq!(on("claude-account:default".into()), None);
+    assert_eq!(on("claude:opus".into()), None);
+    assert_eq!(header("mission_first").unwrap(), mission("mission_first").unwrap().0);
+}
+
+#[test]
 fn a_transcript_that_is_a_link_is_not_read() {
     let root = temp_root("transcript-link");
     let dir = root.join("claude/projects/C--work");

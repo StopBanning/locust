@@ -1558,10 +1558,32 @@ pub fn import_session(
     })
 }
 
+/// A session that ran on one of the person's added accounts, whose home `places` names; None is this computer's own
+/// sign-in. The conversation it becomes goes on, on that account.
+pub fn import_session_on(
+    store: &Store,
+    places: &SessionPlaces,
+    session: &ImportableSession,
+    account: Option<&str>,
+) -> Result<ImportSuccess, String> {
+    import_with(store, places, session, account, None, &mut || crate::native::uuid_v4().map_err(|e| e.to_string()))
+}
+
 pub fn import_session_with_id(
     store: &Store,
     places: &SessionPlaces,
     session: &ImportableSession,
+    read_opencode: Option<&dyn Fn(&str) -> Result<Vec<Exchange>, String>>,
+    create_id: &mut dyn FnMut() -> Result<String, String>,
+) -> Result<ImportSuccess, String> {
+    import_with(store, places, session, None, read_opencode, create_id)
+}
+
+fn import_with(
+    store: &Store,
+    places: &SessionPlaces,
+    session: &ImportableSession,
+    account: Option<&str>,
     read_opencode: Option<&dyn Fn(&str) -> Result<Vec<Exchange>, String>>,
     create_id: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<ImportSuccess, String> {
@@ -1646,7 +1668,7 @@ pub fn import_session_with_id(
     let _ = folders::learn(store, &[(workspace_id.clone(), cwd)]);
 
     let runtime = session.runtime.as_str();
-    let resolved_route_id = format!("{runtime}-account:default");
+    let resolved_route_id = format!("{runtime}-account:{}", account.unwrap_or("default"));
     let mut previous: Option<String> = None;
     let mut last_finished = String::new();
     let mut staged = Vec::with_capacity(exchanges.len());

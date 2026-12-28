@@ -6314,6 +6314,74 @@ pub struct NativeBackgroundHost {
 }
 
 impl NativeBackgroundHost {
+    /// Where Claude Code kept the record of a run on this account: the home it was started with.
+    fn claude_home(&self, account: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(account) = account {
+            let home = accounts_for(&self.store).home_for(account);
+            if !crate::agent_accounts::is_account_id(account) || !home.is_dir() {
+                return Err("The account used by this run was removed. Its record was not read from another account.".into());
+            }
+            return Ok(home);
+        }
+        if let Some((_, home)) = self.extra_env.iter().find(|(key, _)| key == "CLAUDE_CONFIG_DIR") {
+            return Ok(PathBuf::from(home));
+        }
+        // A stand-in for Claude Code keeps nothing in the person's own home.
+        if self.program.is_some() {
+            return Ok(self.store.root().to_path_buf());
+        }
+        crate::session_import::SessionPlaces::from_env()
+            .map(|places| places.claude_home)
+            .ok_or_else(|| "Claude Code's record could not be found on this computer.".to_owned())
+    }
+
+    /// One look for a run that continues a conversation; None when its turn is not in the record yet.
+    fn continued(
+        &self, run: &crate::claude_background::BackgroundRun, conversation: &str, reader: &crate::runtime_terminal::TranscriptReader,
+    ) -> Result<Option<String>, String> {
+        let own = run.session_id.as_deref();
+        let route = format!("claude-account:{}", run.account.as_deref().unwrap_or("default"));
+        let facts = crate::runtime_terminal::CatchUpFacts { store: &self.store, live: running_ids(), reader };
+        let caught = crate::runtime_terminal::catch_up_session(conversation, &facts, own, Some(&route))?;
+        if caught.imported > 0 {
+            return Ok(Some(caught.latest));
+        }
+        // The window's own look at the terminal may have brought it in first: then it is the conversation's newest turn.
+        let tip = real_tip(conversation)?;
+        let (meta, rows) = crate::runtime_terminal::mission(&tip)?;
+        let at = |said: &str| chrono::DateTime::parse_from_rfc3339(said).ok();
+        let since = at(&run.started_at).map(|started| started - chrono::Duration::seconds(60));
+        let start_of = |said: &str| said.trim().chars().take(200).collect::<String>();
+        let this = meta["startedBy"]["kind"] == "terminal"
+            && own.is_none_or(|own| crate::runtime_terminal::session(&rows).as_deref() == Some(own))
+            && meta["createdAt"].as_str().and_then(at).is_some_and(|made| since.is_some_and(|since| made >= since))
+            && meta["prompt"].as_str().is_some_and(|prompt| start_of(prompt) == start_of(&run.prompt));
+        Ok(this.then_some(tip))
+    }
+
+    /// One look for a run that began a conversation of its own: its whole session becomes one, its teammate's.
+    fn begun(&self, run: &crate::claude_background::BackgroundRun, session: &str, claude_home: &Path) -> Result<String, String> {
+        use crate::session_import::{ImportRuntime, ImportableSession, SessionPlaces, import_session_on};
+        // Only Claude Code's home is looked in for a Claude session.
+        let places = SessionPlaces { claude_home: claude_home.to_path_buf(), codex_home: claude_home.to_path_buf(), cursor_home: None };
+        let session = ImportableSession {
+            runtime: ImportRuntime::Claude,
+            session_id: session.to_owned(),
+            title: run.prompt.chars().take(80).collect(),
+            cwd: run.folder.clone(),
+            folder_name: Path::new(&run.folder).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            updated_at: run.started_at.clone(),
+            bytes: 0,
+            open_now: false,
+            folder_missing: false,
+        };
+        let done = import_session_on(&self.store, &places, &session, run.account.as_deref())?;
+        if let Some(teammate) = &run.teammate_id {
+            let _ = crate::people::assign_mission(&self.store, teammate, &done.mission_id);
+        }
+        Ok(done.mission_id)
+    }
+
     fn background_command(&self, cwd: &Path, account: Option<&str>)
         -> Result<Command, crate::claude_background::ClaudeCliOutput>
     {
@@ -6409,10 +6477,13 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
         auto_compact::claude_supports(&program).then(|| auto_compact::claude_flags(level))
     }
 
-    fn session_of(&self, conversation: &str, _account: Option<&str>) -> Option<String> {
+    fn session_of(&self, conversation: &str, account: Option<&str>) -> Option<String> {
         let newest = real_tip(conversation).unwrap_or_else(|_| conversation.to_string());
         let (meta, rows) = crate::runtime_terminal::mission(&newest).ok()?;
-        if meta["runtime"].as_str() != Some("claude") {
+        // A session belongs to the account it was made on: another one has no record of it to go on from.
+        if meta["runtime"].as_str() != Some("claude")
+            || meta["resolvedRouteId"].as_str().and_then(crate::agent_accounts::account_from_route) != account
+        {
             return None;
         }
         crate::runtime_terminal::session(&rows)
@@ -6422,31 +6493,35 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
         &self,
         run: &crate::claude_background::BackgroundRun,
     ) -> crate::claude_background::BringInOutcome {
-        if let Some(ref conversation) = run.conversation {
-            match crate::runtime_terminal::catch_up(conversation) {
-                Ok(imported) if imported > 0 => {
-                    let tip = real_tip(conversation).unwrap_or_else(|_| conversation.clone());
-                    return crate::claude_background::BringInOutcome::BroughtIn(tip);
-                }
-                Ok(_) => {
-                    return crate::claude_background::BringInOutcome::Refused(
-                        "Its turn was not found in Claude Code's record of the conversation."
-                            .to_string(),
-                    );
-                }
-                Err(err) => {
-                    return crate::claude_background::BringInOutcome::Refused(err);
-                }
+        use crate::claude_background::BringInOutcome::{BroughtIn, Refused};
+        // `claude agents` can say "done" a moment before the last lines of the transcript are written.
+        const LOOKS: usize = 5;
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        const APART: Duration = Duration::from_millis(1_500);
+        #[cfg(any(test, feature = "test-hooks"))]
+        const APART: Duration = Duration::from_millis(10);
+        let claude_home = match self.claude_home(run.account.as_deref()) {
+            Ok(home) => home,
+            Err(why) => return Refused(why),
+        };
+        let reader = crate::runtime_terminal::TranscriptReader::new(Some(claude_home.clone()), None);
+        let mut why = String::new();
+        for look in 0..LOOKS {
+            if look > 0 {
+                std::thread::sleep(APART);
+            }
+            let found = match (&run.conversation, &run.session_id) {
+                (Some(conversation), _) => self.continued(run, conversation, &reader),
+                (None, Some(session)) => self.begun(run, session, &claude_home).map(Some),
+                (None, None) => return Refused("Claude Code never said which session it was.".into()),
+            };
+            match found {
+                Ok(Some(mission)) => return BroughtIn(mission),
+                Ok(None) => why = "Its turn was not found in Claude Code's record of the conversation.".into(),
+                Err(said) => why = said,
             }
         }
-        if run.session_id.is_none() {
-            return crate::claude_background::BringInOutcome::Refused(
-                "Claude Code never said which session it was.".to_string(),
-            );
-        }
-        crate::claude_background::BringInOutcome::Refused(
-            "Its turn was not found in Claude Code's record of the conversation.".to_string(),
-        )
+        Refused(why)
     }
 }
 
