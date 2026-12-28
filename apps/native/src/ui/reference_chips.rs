@@ -212,10 +212,11 @@ pub(super) fn toggle_folder_menu(s: &mut State) {
     let mut recent = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok()).unwrap_or_default();
     // App.tsx:7460 labels the whole known list before the Composer excludes install folders and slices to eight.
     recent = locust_core::folders::folder_labels(&recent);
-    recent.retain(|folder| !is_install_folder(std::path::Path::new(&folder.path)));
     recent.sort_by(|a, b| b.last_used_at.as_deref().unwrap_or("").cmp(a.last_used_at.as_deref().unwrap_or("")));
-    recent.truncate(8); // Composer.tsx:2657: this menu shows at most eight remembered folders.
-    s.reference_work.recent_folders = recent;
+    // Composer.tsx:2657: this menu shows at most eight remembered folders. The disk is asked about no others: one long
+    // forgotten may be on a drive that has to wake first.
+    s.reference_work.recent_folders = recent.into_iter()
+        .filter(|folder| !is_install_folder(std::path::Path::new(&folder.path))).take(8).collect();
 }
 
 fn open_recent_folder(s: &mut State, tx: &mut Tx, owner: &Target, row: &locust_core::folders::KnownFolder) {
