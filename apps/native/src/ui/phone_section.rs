@@ -4213,6 +4213,15 @@ mod tests {
         assert!(current_phone_control(&rt.elements(), "phone-open-browser").is_none_or(|button| !button.focusable));
     }
 
+    fn s1_damaged_phone(rt: &rune::Runtime<State>) {
+        assert!(rt.state.phone_anywhere.is_none(), "a damaged receipt is not Off");
+        let shown = all_text(&rt.elements());
+        assert!(shown.contains(DAMAGED_PHONE));
+        assert!(!shown.contains(OFF));
+        assert!(current_phone_control(&rt.elements(), "phone-switch").unwrap().focusable);
+        assert!(current_phone_control(&rt.elements(), "phone-open-browser").is_none_or(|button| !button.focusable));
+    }
+
     #[test]
     fn job256_s1_an_unreadable_phone_on_start_and_revisit_never_cleans_a_saved_away_look() {
         // Include malformed bytes, a type/version error, a syntactically
@@ -4246,9 +4255,9 @@ mod tests {
             s1_phone_read_settled(&mut rt);
             assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()),
                 "startup did not preserve the away receipt for {damage}");
-            s1_refused_phone(&rt);
+            if damage == "directory" { s1_refused_phone(&rt); } else { s1_damaged_phone(&rt); }
             s1_revisit_phone(&mut rt);
-            s1_refused_phone(&rt);
+            if damage == "directory" { s1_refused_phone(&rt); } else { s1_damaged_phone(&rt); }
             assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()));
             assert!(gh.calls.lock().unwrap().is_empty(), "unknown phone must not reach GitHub");
             assert_eq!(sent(&relay, "reset") + sent(&relay, "away-close") + sent(&relay, "pair-open"), 0);
@@ -4380,7 +4389,7 @@ mod tests {
         let relay = FakeRelay::new();
         let mut rt = s1_restart_phone(&store, gh.clone(), &relay);
         s1_phone_read_settled(&mut rt);
-        s1_refused_phone(&rt);
+        s1_damaged_phone(&rt);
         s1_revisit_phone(&mut rt);
         assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()));
         assert!(gh.calls.lock().unwrap().is_empty(), "the due status read was held");
