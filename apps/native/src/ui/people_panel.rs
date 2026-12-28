@@ -116,6 +116,8 @@ pub(super) struct Panel {
     pub entry: Value,
     pub fields: Vec<TextEdit>,
     pub note: TextEdit,
+    /// The saved About you the box was last filled with: anything else in it is a draft.
+    note_shown: String,
     pub memory: TextEdit,
     pub editing: Option<String>,
     lesson_teammate: Option<String>,
@@ -457,15 +459,16 @@ fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
     if let Some(profile) = answer.profile {
         match profile {
             Ok(profile) => {
+                // Never erase the note the person has started typing, before the read or while it was held.
+                if panel.note.text == receipt.note_at_press {
+                    let saved = if same_team { saved_note(&profile.team) } else { saved_note(&panel.team) };
+                    show_saved_note(panel, &saved);
+                }
                 if same_team {
                     panel.team_revision = panel.team_revision.wrapping_add(1);
                     panel.team = profile.team;
                 }
                 panel.memory_mode = panel.team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
-                // Never erase the note the person has started typing while the read was held.
-                if panel.note.text == receipt.note_at_press {
-                    panel.note = field(panel.team["settings"]["aboutYou"].as_str().unwrap_or(""));
-                }
                 panel.changed_since = profile.changed_since;
                 panel.memories = profile.memories;
                 panel.error.clear();
@@ -502,6 +505,22 @@ fn month_spend(s: &State, id: &str) -> Option<locust_core::spend::Spend> {
     let month = locust_core::spend::month_of(&chrono::Local::now().to_rfc3339())?;
     locust_core::teammate_month::spend_for_month(&s.people_panel.month_turns, &month, |conversation| s.people_panel.team["missionOwners"][conversation] == id)
 }
+fn saved_note(team: &Value) -> String {
+    team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned()
+}
+/// Words in the About you box that are not saved yet: neither what the box was filled with nor what the known team holds.
+/// (The team can be known before the box is ever filled, so an empty box is not taken for a note being cleared.)
+fn note_is_a_draft(panel: &Panel) -> bool {
+    let words = panel.note.text.trim();
+    words != panel.note_shown.trim() && words != saved_note(&panel.team).trim()
+}
+/// The About you box follows the saved note, and a draft stays as it is typed. Asked before the known team is replaced.
+fn show_saved_note(panel: &mut Panel, saved: &str) {
+    if !note_is_a_draft(panel) || panel.note.text.trim() == saved.trim() {
+        panel.note = field(saved);
+    }
+    panel.note_shown = saved.to_owned();
+}
 fn reload(s: &mut State) {
     s.people_panel.month_job.cancel();
     s.people_panel.read_kind = None;
@@ -520,7 +539,7 @@ fn reload(s: &mut State) {
     match result {
         Ok((team, memories)) => {
             s.people_panel.memory_mode = team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
-            s.people_panel.note = field(team["settings"]["aboutYou"].as_str().unwrap_or(""));
+            show_saved_note(&mut s.people_panel, &saved_note(&team));
             (s.people_panel.roster_owners, s.people_panel.last_runs) =
                 s.data.as_ref().map_or_else(Default::default, |store| roster_activity(store, &team));
             s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
@@ -2952,10 +2971,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
 /// unless the person is part-way through writing it.
 pub(super) fn settings_changed_elsewhere(s: &mut State, settings: &Value) {
     let panel = &mut s.people_panel;
-    let note = |settings: &Value| settings["aboutYou"].as_str().unwrap_or("").to_owned();
-    if panel.note.text == note(&panel.team["settings"]) {
-        panel.note = field(&note(settings));
-    }
+    show_saved_note(panel, settings["aboutYou"].as_str().unwrap_or(""));
     panel.memory_mode = settings["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
     if panel.team.is_object() {
         panel.team["settings"] = settings.clone();
@@ -2969,8 +2985,7 @@ pub(super) fn focus_settings_changed(s:&mut State,patch:&Value){
     let panel=&mut s.people_panel;
     let Some(fields)=patch.as_object().filter(|fields|!fields.is_empty()) else{return;};
     if let Some(note)=fields.get("aboutYou").and_then(Value::as_str){
-        let saved=panel.team["settings"]["aboutYou"].as_str().unwrap_or("");
-        if panel.note.text==saved{panel.note=field(note);}
+        show_saved_note(panel,note);
     }
     if let Some(mode)=fields.get("memoryMode").and_then(Value::as_str){
         panel.memory_mode=mode.to_owned();
@@ -3616,11 +3631,12 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
             // MemoryScreen.tsx:400–403: once answered, this suggestion is no longer in the list.
             let Some(line) = all.iter().find(|r| r["id"] == id).and_then(|r| r["text"].as_str()) else { return };
             let line = line.to_owned();
-            let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
-            let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
-            let text_now = if add { locust_core::about_you::with_suggestion(&saved, &line) } else { saved };
-            let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
+            let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::answer_about_you(store, id.as_str().unwrap_or(""), add));
             if result.is_ok(){
+                // A note half written in the box gets the line too: saving it later must not take the line out again.
+                if add && note_is_a_draft(&s.people_panel) {
+                    s.people_panel.note = field(&locust_core::about_you::with_suggestion(&s.people_panel.note.text, &line));
+                }
                 crate::settings_panel::local_focus_choice(s,"aboutYou");
                 crate::settings_panel::local_focus_choice(s,"aboutYouSuggestions");
             }

@@ -407,3 +407,18 @@ fn job218_interview_save_outdates_a_profile_read_already_held() {
     assert!(rt.find("instructions-card-save").is_none());
     assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW);
 }
+
+// MemoryScreen.tsx:604–606: words typed before a read began are a draft too.
+#[test]
+fn a_note_half_written_before_the_read_is_not_replaced_by_it() {
+    let (_dir, store) = scratch();
+    store.save_json("teammates.json", &saved_team("Latest teammate")).unwrap();
+    store.save_json("memories.json", &memory("Latest memory")).unwrap();
+    let mut rt = fixture(&store, false);
+    rt.update(|s,_| s.people_panel.note.replace_text("Half written"));
+    command(&mut rt,'5');
+    rt.update(|s,_| wait_for_profile_test(s));
+    settle(&mut rt);
+    assert!(shown(&rt,"Latest memory"),"the read landed");
+    assert_eq!(rt.state.people_panel.note.text,"Half written");
+}

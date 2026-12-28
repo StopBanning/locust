@@ -42,3 +42,21 @@ fn a_locust_md_with_one_byte_that_is_not_utf8_is_still_briefed() {
     assert!(said.contains("Run the tests with pnpm test."), "{said}");
     assert!(said.contains("Caf\u{fffd} Rosa"), "{said}");
 }
+
+// MemoryScreen.tsx:333-358: an answer is about one line. The note and the other lines are as they are saved now, not as
+// a window read them before.
+#[test]
+fn answering_one_suggested_line_keeps_a_newer_note_and_the_other_lines() {
+    let (_t, store) = fixture();
+    let line = |id: &str, text: &str| json!({"id": id, "text": text, "by": "Wren", "at": "2026-11-03T15:00:00.000Z"});
+    settings(&store, "A newer note.", Some(vec![line("ays_1", "Prefers diffs."), line("ays_2", "Asks first.")])).unwrap();
+    let saved = || team(&store).unwrap()["settings"].clone();
+    answer_about_you(&store, "ays_1", true).unwrap();
+    assert_eq!(saved()["aboutYou"], "A newer note.\nPrefers diffs.");
+    assert_eq!(saved()["aboutYouSuggestions"].as_array().unwrap().len(), 1);
+    answer_about_you(&store, "ays_1", true).unwrap();
+    assert_eq!(saved()["aboutYou"], "A newer note.\nPrefers diffs.", "one already answered is not added twice");
+    answer_about_you(&store, "ays_2", false).unwrap();
+    assert_eq!(saved()["aboutYou"], "A newer note.\nPrefers diffs.");
+    assert!(saved().get("aboutYouSuggestions").is_none(), "no line waiting leaves no key behind");
+}
