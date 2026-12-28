@@ -208,6 +208,55 @@ pub fn telegram_whole(text: &str, room: usize) -> String {
     )
 }
 
+/// Words too long for one message, as plain pieces cut between words.
+fn cut_words(text: &str, max: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = text.to_owned();
+    while !rest.is_empty() {
+        let room = max.saturating_sub(20);
+        let char_len = rest.chars().count();
+        let split_chars = if char_len <= room {
+            char_len
+        } else {
+            let prefix: String = rest.chars().take(room).collect();
+            match prefix.rfind(' ') {
+                Some(byte_pos) => {
+                    let c = prefix[..byte_pos].chars().count();
+                    c.max(room / 2)
+                }
+                None => room / 2,
+            }
+        };
+        let byte_end = rest.char_indices().nth(split_chars).map(|(i, _)| i).unwrap_or(rest.len());
+        pieces.push(telegram_escape(&rest[..byte_end]));
+        rest = rest[byte_end..].trim_start().to_owned();
+    }
+    pieces
+}
+
+/// Lines of ready HTML as pieces of at most `max`, split between lines. Only a single line longer than that loses its
+/// formatting, and is split between words.
+fn packed_lines(lines: &[String], max: usize) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut piece = String::new();
+    for line in lines {
+        let parts = if line.chars().count() <= max { vec![line.clone()] } else { cut_words(&plain_of(line), max) };
+        for part in parts {
+            if !piece.is_empty() && piece.chars().count() + 1 + part.chars().count() > max {
+                pieces.push(std::mem::take(&mut piece));
+            }
+            if !piece.is_empty() {
+                piece.push('\n');
+            }
+            piece.push_str(&part);
+        }
+    }
+    if !piece.is_empty() {
+        pieces.push(piece);
+    }
+    pieces
+}
+
 pub fn telegram_blocks(markdown: &str, max: usize) -> Vec<String> {
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     static TABLE_RE: OnceLock<Regex> = OnceLock::new();
@@ -229,35 +278,8 @@ pub fn telegram_blocks(markdown: &str, max: usize) -> Vec<String> {
     let mut paragraph: Vec<String> = Vec::new();
 
     let end_paragraph = |blocks: &mut Vec<String>, paragraph: &mut Vec<String>| {
-        if paragraph.is_empty() {
-            return;
-        }
-        let html = paragraph.join("\n");
+        blocks.extend(packed_lines(paragraph, max));
         paragraph.clear();
-        if html.chars().count() <= max {
-            blocks.push(html);
-            return;
-        }
-        let mut rest = plain_of(&html);
-        while !rest.is_empty() {
-            let room = max.saturating_sub(20);
-            let char_len = rest.chars().count();
-            let split_chars = if char_len <= room {
-                char_len
-            } else {
-                let prefix: String = rest.chars().take(room).collect();
-                match prefix.rfind(' ') {
-                    Some(byte_pos) => {
-                        let c = prefix[..byte_pos].chars().count();
-                        c.max(room / 2)
-                    }
-                    None => room / 2,
-                }
-            };
-            let byte_end = rest.char_indices().nth(split_chars).map(|(i, _)| i).unwrap_or(rest.len());
-            blocks.push(telegram_escape(&rest[..byte_end]));
-            rest = rest[byte_end..].trim_start().to_owned();
-        }
     };
 
     let mut at = 0usize;
@@ -298,7 +320,8 @@ pub fn telegram_blocks(markdown: &str, max: usize) -> Vec<String> {
                 quoted.push(inline(stripped));
                 at += 1;
             }
-            blocks.push(format!("<blockquote>{}</blockquote>", quoted.join("\n")));
+            let room = max.saturating_sub("<blockquote></blockquote>".len());
+            blocks.extend(packed_lines(&quoted, room).into_iter().map(|part| format!("<blockquote>{part}</blockquote>")));
             continue;
         }
         if line.trim().is_empty() {
@@ -308,7 +331,8 @@ pub fn telegram_blocks(markdown: &str, max: usize) -> Vec<String> {
         }
         if let Some(caps) = heading_re.captures(line) {
             end_paragraph(&mut blocks, &mut paragraph);
-            blocks.push(format!("<b>{}</b>", inline(&caps[1])));
+            let room = max.saturating_sub("<b></b>".len());
+            blocks.extend(packed_lines(&[inline(&caps[1])], room).into_iter().map(|part| format!("<b>{part}</b>")));
             at += 1;
             continue;
         }
@@ -479,6 +503,27 @@ mod tests {
             assert!(message.chars().count() <= TELEGRAM_MESSAGE_MAX);
         }
         assert_eq!(answer_messages("Ada", "Done.", TELEGRAM_MESSAGE_MAX), vec!["<b>Ada</b>\n\nDone."]);
+    }
+
+    #[test]
+    fn a_long_quote_and_a_long_heading_are_sent_in_pieces_and_a_long_list_keeps_its_links() {
+        let whole = |markdown: &str| {
+            let blocks = telegram_blocks(markdown, TELEGRAM_MESSAGE_MAX);
+            assert!(blocks.len() > 1);
+            for block in &blocks {
+                assert!(block.chars().count() <= TELEGRAM_MESSAGE_MAX);
+                assert_eq!(html_problem(block), None);
+            }
+            blocks
+        };
+        let quote = whole(&(0..200).map(|i| format!("> Line {i} {}", "word ".repeat(10))).collect::<Vec<_>>().join("\n"));
+        assert!(quote.iter().all(|b| b.starts_with("<blockquote>") && b.ends_with("</blockquote>")));
+        assert!(quote.last().unwrap().contains("Line 199 "));
+        let heading = whole(&format!("# {}last", "word ".repeat(1_000)));
+        assert!(heading.last().unwrap().ends_with("last</b>"));
+        let sources =
+            (0..40).map(|i| format!("- [Source {i}](https://example.com/{}/{i})", "a".repeat(120))).collect::<Vec<_>>().join("\n");
+        assert_eq!(whole(&sources).iter().map(|b| b.matches("<a href").count()).sum::<usize>(), 40);
     }
 
     #[test]
