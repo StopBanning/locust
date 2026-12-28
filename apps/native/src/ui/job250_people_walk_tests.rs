@@ -333,3 +333,22 @@ fn job250_monthly_limit_formats_on_real_blur_only_when_numeric(){
     assert!(!focused(&rt,"team-monthly-limit"));
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1,"no blur saved the unfinished form");
 }
+
+#[test]
+fn job253_keeping_a_memory_does_not_discard_the_unsaved_about_you_note() {
+    if in_child("job253_keeping_a_memory_does_not_discard_the_unsaved_about_you_note"){return;}
+    let (dirs,store,_hook)=setup();
+    let mut rt=mounted(&dirs.0,&store,false);
+    fill(&mut rt,"composer","Synthetic memory suggestion",false);
+    key(&mut rt,Key::Enter);
+    pump_saying(&mut rt,"real memory proposal",|s|
+        s.flight.is_none()&&people::memories(&store).is_ok_and(|v|v["memories"].as_array().is_some_and(|r|r.len()==1)),
+        |_|records(&store.ledger_dir().unwrap()));
+    let id=memory_row(&store)["memoryId"].as_str().unwrap().to_owned();
+    memory_page(&mut rt,false);
+    fill(&mut rt,"about-you","An unsaved sample note",false);
+    press(&mut rt,&format!("memory-keep-{id}"),false);
+    assert_eq!(memory_row(&store)["status"],"kept");
+    assert_eq!(rt.state.people_panel.note.text,"An unsaved sample note",
+        "keeping a memory must not clear another form's unsaved text");
+}
