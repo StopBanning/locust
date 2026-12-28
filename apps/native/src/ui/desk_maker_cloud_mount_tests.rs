@@ -75,7 +75,7 @@ fn job224_b_browser_maker_reads_use_the_existing_owners_and_exact_project() {
                     let stdout=match args{
                         ["rev-parse","--path-format=absolute","--git-common-dir"]=>git_root.clone(),
                         ["rev-parse","HEAD"]|["merge-base","HEAD",_]=>"fixture-base".into(),
-                        ["diff","--binary",_,"HEAD"]=>"diff --git a/f b/f\n+fixture".into(),
+                        ["diff","--binary",..,_,"HEAD"]=>"diff --git a/f b/f\n+fixture".into(),
                         _=>String::new(),
                     };
                     GitRan{code:0,stdout,stderr:String::new()}

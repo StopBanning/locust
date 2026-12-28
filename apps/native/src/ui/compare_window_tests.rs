@@ -531,8 +531,10 @@ fn a_comparison_is_never_kept_into_another_project() {
         std::fs::write(copy.join("result.txt"), mid).unwrap();
         copies.push(copy);
         let l1 = json!({"schemaVersion":27,"recordType":"mission.created","ledgerSequence":1,"occurredAt":"2026-11-13T00:00:00.000Z","metadata":{"missionId":mid,"teammateId":"nobody","workspaceId":workspace,"runtime":"codex","model":"gpt-6","prompt":"Add result.txt","createdAt":"2026-11-13T00:00:00.000Z"}});
-        let l2 = json!({"schemaVersion":27,"recordType":"mission.event","ledgerSequence":2,"event":{"sequence":1,"occurredAt":"2026-11-13T00:00:02.000Z","type":"run.completed","payload":{}}});
-        std::fs::write(ledger_dir.join(format!("{mid}.jsonl")), format!("{l1}\n{l2}\n")).unwrap();
+        // Only an answer can be kept.
+        let l2 = json!({"schemaVersion":27,"recordType":"mission.event","ledgerSequence":2,"event":{"sequence":1,"occurredAt":"2026-11-13T00:00:01.000Z","type":"message.delta","payload":{"itemId":"m1","text":"Added.","operation":"replace","final":true}}});
+        let l3 = json!({"schemaVersion":27,"recordType":"mission.event","ledgerSequence":3,"event":{"sequence":2,"occurredAt":"2026-11-13T00:00:02.000Z","type":"run.completed","payload":{}}});
+        std::fs::write(ledger_dir.join(format!("{mid}.jsonl")), format!("{l1}\n{l2}\n{l3}\n")).unwrap();
         cmp_store.add_turn(&cmp.compare_id, slot, mid).unwrap();
     }
     let keep_from = |rt: &mut _, folder: &std::path::Path| {

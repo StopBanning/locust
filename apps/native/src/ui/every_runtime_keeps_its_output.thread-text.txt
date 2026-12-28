@@ -47,7 +47,7 @@ Replay the recorded run. Listed a folder, ran a search, edited 2 files, ran 2 co
 Replay the recorded run. OK Details
 
 ## antigravity/transcript-write-then-followup.jsonl
-Replay the recorded run. Edited hello.txt DONE DONE Edited 1 file Writing hello.txt Write Antigravity did not report the change (time) Details
+Replay the recorded run. File Creation Verification DONE DONE Edited 1 file Writing hello.txt Write Antigravity did not report the change (time) Details
 
 ## claude/background-stopped-with-run.jsonl
 Replay the recorded run. Background task: sleep 8 seconds then write to out.txt I've started the background task that will sleep for 8 seconds and then write "finished" to out.txt. (time) · ran sleep 8 && echo finished > out.txt Details
