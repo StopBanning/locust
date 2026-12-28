@@ -662,3 +662,21 @@ fn job212_d5_settings_sign_out_waits_for_one_agent_and_says_its_failure() {
     assert_eq!(w.cloud.count(is_computers), 2);
     assert!(words(&w).contains("Claude Code could not be signed out."));
 }
+
+/// With two computers listed, Delete on the second deletes that one, once, and never the first.
+#[test]
+fn delete_on_the_second_computer_listed_deletes_that_one_only() {
+    let mut w = on(Some(SettingsPageId::Cloud));
+    poll(&mut w, true);
+    let mut kiln = reading("kiln-a1b2", "Shutdown", None, &[]);
+    kiln.computer.repository = "acme/kiln".into();
+    kiln.computer.display_name = "Locust".into();
+    w.cloud.last(is_computers).answer(Ok(listing(vec![reading("hearth-x7q9", "Shutdown", None, &[]), kiln])));
+    poll(&mut w, true);
+    press(&mut w, "cloud-computer-kiln-a1b2-ask-delete");
+    assert!(words(&w).contains("Delete kiln's cloud computer?"), "{}", words(&w));
+    assert!(!words(&w).contains("Delete hearth's cloud computer?"));
+    press_twice(&mut w, "cloud-computer-kiln-a1b2-delete");
+    let asked: Vec<_> = w.cloud.requests().into_iter().filter(|r| matches!(r, Request::Remove(_))).collect();
+    assert!(asked == [Request::Remove("kiln-a1b2".into())], "the one pressed, once");
+}
