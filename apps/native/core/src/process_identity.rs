@@ -92,16 +92,28 @@ pub(crate) fn new_mission_id()->String {
     id
 }
 
-pub(crate) fn mission_owner(id:&str)->Option<(u32,Option<u64>)>{
+/// A legacy native id did not record exact creation time. For realistic
+/// epoch nanoseconds, a later process is not the writer of that turn.
+/// Tiny synthetic/invalid clock values are not identity evidence. New
+/// stamped ids use equality, even after a wall-clock adjustment.
+pub(crate) fn mission_gone(observed:Observation,nanos:u128,birth:Option<u64>)->bool{
+    if observed.gone(birth){return true;}
+    if birth.is_some()||nanos<1_000_000_000_000_000_000{return false;}
+    const EPOCH:u64=116_444_736_000_000_000;
+    observed.birth().and_then(|ticks|ticks.checked_sub(EPOCH))
+        .is_some_and(|ticks|u128::from(ticks)*100>nanos)
+}
+
+pub(crate) fn mission_owner(id:&str)->Option<(u32,u128,Option<u64>)>{
     let mut parts=id.strip_prefix("mission_native_")?.split('_');
     let pid=parts.next()?.parse::<u32>().ok()?;
-    let _=parts.next()?.parse::<u128>().ok()?;
+    let nanos=parts.next()?.parse::<u128>().ok()?;
     let birth=match parts.next(){
         None=>None,
         Some(stamp)=>Some(stamp.strip_prefix('p')?.parse::<u64>().ok().filter(|n|*n!=0)?),
     };
     if parts.next().is_some(){return None;}
-    Some((pid,birth))
+    Some((pid,nanos,birth))
 }
 
 #[cfg(test)]
@@ -119,14 +131,22 @@ pub(crate) mod tests {
         assert_eq!(open_refused(Some(87)),Observation::Gone);
         assert_eq!(open_refused(Some(5)),Observation::Unknown);
         assert_eq!(open_refused(None),Observation::Unknown);
-        assert_eq!(mission_owner("mission_native_123_45"),Some((123,None)));
-        assert_eq!(mission_owner("mission_native_123_45_p67"),Some((123,Some(67))));
+        assert_eq!(mission_owner("mission_native_123_45"),Some((123,45,None)));
+        assert_eq!(mission_owner("mission_native_123_45_p67"),Some((123,45,Some(67))));
         assert_eq!(mission_owner("mission_native_123_45_p67_extra"),None);
         assert_eq!(mission_owner("mission_native_cloud_abcd"),None);
         const EPOCH:u64=116_444_736_000_000_000;
         assert!(birth_after_ms(EPOCH+20_000,1));
         assert!(!birth_after_ms(EPOCH+19_999,1));
         assert!(!birth_after_ms(0,1));
+        let timestamp=1_800_000_000_000_000_000u128;
+        let old_birth=EPOCH+(timestamp/100) as u64;
+        let current=Observation::Live{birth:Some(old_birth+1)};
+        assert!(mission_gone(current,timestamp,None));
+        assert!(!mission_gone(current,1,None));
+        assert!(!mission_gone(current,timestamp,Some(old_birth+1)));
+        assert!(!mission_gone(Observation::Unknown,timestamp,None));
+
     }
     #[test]
     fn job251_process_identity_peer(){
@@ -174,6 +194,10 @@ pub(crate) mod tests {
             let birth=actual.birth().expect("actual birth stamp");
             assert!(crate::native::orphaned(&format!("mission_native_{pid}_1_p{}",birth+1)));
             assert!(!actual.gone(Some(birth)));
+            let nanos=u128::from(birth-116_444_736_000_000_000)*100;
+            assert!(crate::native::orphaned(&format!("mission_native_{pid}_{}",nanos-100)));
+            assert!(!crate::native::orphaned(&format!("mission_native_{pid}_{nanos}")));
+
         }
         peer.release();
         assert!(observe(pid).gone(actual.birth()));

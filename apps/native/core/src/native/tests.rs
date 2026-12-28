@@ -1722,6 +1722,23 @@ fn a_follow_up_to_a_turn_whose_process_is_gone_is_not_refused_as_running() {
 }
 
 #[test]
+fn job251_quit_running_ids_keep_the_newest_stamped_turn_per_flag(){
+    let pid=std::process::id();
+    let stamp=crate::process_identity::observe(pid).birth().unwrap_or(55);
+    let mut running=HashMap::new();
+    let first=Arc::new(AtomicBool::new(false));
+    let second=Arc::new(AtomicBool::new(false));
+    let older=format!("mission_native_{pid}_1_p{stamp}");
+    let newest=format!("mission_native_{pid}_3_p{stamp}");
+    let other=format!("mission_native_{pid}_2_p{stamp}");
+    running.insert(older,first.clone());
+    running.insert(newest.clone(),first.clone());
+    running.insert("not-a-turn".into(),first);
+    running.insert(other.clone(),second);
+    assert_eq!(running_turn_ids(&running),vec![other,newest]);
+}
+
+#[test]
 fn a_turn_whose_process_is_gone_is_not_running() {
     // This process, not running it: ended without its last record.
     assert!(orphaned(&format!("mission_native_{}_1", std::process::id())));

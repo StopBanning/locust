@@ -1899,12 +1899,12 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
     m.values().map(Arc::as_ptr).collect::<std::collections::HashSet<_>>().len()
 }
 
-/// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`). It is orphaned when that process is
+/// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`, with its Windows birth suffix). It is orphaned when that process is
 /// this one and no longer runs it, or another process that is gone. Ids of any other shape are never orphaned here.
 pub fn orphaned(mission_id: &str) -> bool {
-    let Some((pid,birth))=crate::process_identity::mission_owner(mission_id) else{return false;};
+    let Some((pid,nanos,birth))=crate::process_identity::mission_owner(mission_id) else{return false;};
     if pid==std::process::id(){return !owns(mission_id);}
-    crate::process_identity::observe(pid).gone(birth)
+    crate::process_identity::mission_gone(crate::process_identity::observe(pid),nanos,birth)
 }
 
 /// Starts doing admission work before their run has an address. This is
@@ -2093,10 +2093,12 @@ pub(crate) fn shutdown_receipt() -> Result<(), String> {
 /// and the turn itself), the newest id this process gave a turn (`new_id`). Keys of any other shape are never a turn
 /// this process could have records for.
 fn running_turn_ids(m: &HashMap<String, Arc<AtomicBool>>) -> Vec<String> {
-    let prefix = format!("mission_native_{}_", std::process::id());
+    let pid=std::process::id();
+    let current=crate::process_identity::observe(pid);
     let mut newest: HashMap<*const AtomicBool, (u128, &String)> = HashMap::new();
     for (key, flag) in m {
-        let Some(nanos) = key.strip_prefix(&prefix).and_then(|n| n.parse::<u128>().ok()) else { continue };
+        let Some((owner,nanos,birth))=crate::process_identity::mission_owner(key) else{continue;};
+        if owner!=pid||crate::process_identity::mission_gone(current,nanos,birth){continue;}
         let held = newest.entry(Arc::as_ptr(flag)).or_insert((nanos, key));
         if nanos > held.0 {
             *held = (nanos, key);
