@@ -176,8 +176,12 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     if shown(s) { s.own_agents.unseen = false; }
     if shown(s) && s.own_agents.agents.is_none() {
-        if let Some(agents) = store(s).and_then(|store| store.list().ok()) {
-            s.own_agents.agents = Some(agents);
+        if let Some(listed) = store(s).map(|store| store.list()) {
+            // A list that does not read is not an empty one: no agents are shown, and the card says why.
+            s.own_agents.agents = Some(listed.unwrap_or_else(|why| {
+                s.own_agents.said = Some((why, false));
+                Vec::new()
+            }));
             changed = true;
         }
     } else if !shown(s) {
@@ -243,9 +247,10 @@ fn remove(s: &mut State, drawn: &AcpAgent, tx: &Tx) {
             s.own_agents.armed = None;
             if let Some(store) = store(s) {
                 // Do not confirm against a different saved row with the same slug.
-                if !store.list().is_ok_and(|agents| agents.contains(drawn)) {
-                    s.own_agents.agents = None;
-                    return;
+                match store.list() {
+                    Ok(agents) if agents.contains(drawn) => {}
+                    Ok(_) => { s.own_agents.agents = None; return; }
+                    Err(why) => { s.own_agents.said = Some((why, false)); return; }
                 }
                 // AcpAgentsSettings.tsx:57–61 leaves the list alone if the write fails, and says nothing; the reason
                 // is said here.

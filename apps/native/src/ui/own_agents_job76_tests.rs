@@ -164,8 +164,7 @@ fn an_acp_remove_write_refusal_leaves_the_list_unchanged_and_says_why() {
     let key = "acp-agent-remove-acp_goose";
     click(&mut rt, key);
     assert!(rt.state.own_agents.armed.is_some());
-    // A directory where the file would be written refuses the atomic replacement. The old
-    // row still matches the fallback list, so the press reaches the real store's refusal.
+    // A directory where the file belongs: a list that does not read is not an empty one, so the row stays.
     let file = data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE);
     std::fs::create_dir_all(&file).unwrap();
     rt.update(|s, _| {

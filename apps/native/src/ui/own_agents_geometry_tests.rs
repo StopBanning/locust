@@ -67,12 +67,17 @@ fn escape_disarms_remove_without_changing_the_saved_list() {
     assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists(), "neither press removed anything");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_add_does_not_clear_or_replace_the_list() {
+    use std::os::unix::fs::PermissionsExt;
     // AcpAgentsSettings.tsx:91; main/acp-agents.ts:128–132,162. A persistence failure rejects the call.
     let (dirs, data, mut rt) = window(Some(goose()));
     let file = data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE);
-    std::fs::create_dir(&file).unwrap(); // Writing the staged file is safe; replacing this directory must fail.
+    // The list can be read and its lock taken; nothing new can be written beside it.
+    std::fs::write(file.with_extension("json.lock"), "").unwrap();
+    let writable = std::fs::metadata(data.root()).unwrap().permissions();
+    std::fs::set_permissions(data.root(), std::fs::Permissions::from_mode(0o555)).unwrap();
     type_into(&mut rt, "acp-agent-name", "Stub");
     type_into(&mut rt, "acp-agent-command", &stub_command(&dirs));
     click(&mut rt, "acp-agent-add");
@@ -81,7 +86,17 @@ fn a_failed_add_does_not_clear_or_replace_the_list() {
     assert_eq!(rt.state.own_agents.name.text, "Stub");
     assert!(rt.find("acp-agent-acp_goose").is_some());
     assert!(rt.find("acp-agent-acp_stub").is_none());
-    assert!(file.is_dir(), "the original path was not replaced");
+    std::fs::set_permissions(data.root(), writable).unwrap();
+    assert!(!file.exists(), "nothing was saved");
+}
+
+#[test]
+fn a_list_that_does_not_read_says_so_and_is_not_shown_as_an_empty_one() {
+    let (_dirs, data, mut rt) = window(Some(goose()));
+    std::fs::write(data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE), "{\"agents\":[{\"id\":").unwrap();
+    rt.update(|s, _| s.own_agents.agents = None); // The list is read again.
+    pump(&mut rt, settled);
+    assert_eq!(said(&rt), "The list of your own agents could not be read, so nothing was changed.");
 }
 
 #[test]

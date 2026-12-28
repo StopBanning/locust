@@ -751,7 +751,7 @@ impl AcpAgentsStore {
     }
 
     pub fn list(&self) -> Result<Vec<AcpAgent>, String> {
-        Ok(self.read())
+        self.read_checked()
     }
 
     pub fn test(&self, command_line: &str) -> Result<AcpAgentAnswer, String> {
