@@ -958,3 +958,27 @@ fn own_copies_work_in_a_project_that_is_itself_a_linked_worktree() {
     assert!(matches!(manager.checkpoint("tm_wren", &message("Change the cart")), Ok(Checkpoint::Committed { .. })));
     assert_eq!(git(&["status", "--porcelain"], &project), "");
 }
+
+#[test]
+fn leaves_a_new_file_over_fifty_megabytes_out_of_the_commit_and_where_it_is() {
+    let root = repository();
+    let manager = Manager::new(&root.0);
+    let tree = manager.ensure("tm_wren", "Wren", None).unwrap();
+    std::fs::File::create(tree.join("data.bin")).unwrap().set_len(CHECKPOINT_MAX_FILE_BYTES + 1).unwrap();
+    std::fs::write(tree.join("notes.md"), "why\n").unwrap();
+    let Checkpoint::Committed { files, skipped, .. } = manager.checkpoint("tm_wren", &message("Turn")).unwrap() else {
+        panic!("the small file was not committed")
+    };
+    assert_eq!(files, vec!["notes.md"]);
+    assert_eq!(skipped, vec![("data.bin".to_string(), CHECKPOINT_MAX_FILE_BYTES + 1)]);
+    assert!(!git(&["ls-tree", "-r", "--name-only", "HEAD"], &tree).lines().any(|f| f == "data.bin"), "committed");
+    assert_eq!(std::fs::metadata(tree.join("data.bin")).unwrap().len(), CHECKPOINT_MAX_FILE_BYTES + 1, "and still there");
+
+    // Alone, it is named and nothing is committed.
+    let head = git(&["rev-parse", "HEAD"], &tree);
+    let Checkpoint::Skipped { skipped } = manager.checkpoint("tm_wren", &message("Turn two")).unwrap() else {
+        panic!("committed with only the big file changed")
+    };
+    assert_eq!(skipped, vec![("data.bin".to_string(), CHECKPOINT_MAX_FILE_BYTES + 1)]);
+    assert_eq!(git(&["rev-parse", "HEAD"], &tree), head);
+}
