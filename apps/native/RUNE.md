@@ -262,6 +262,10 @@ two; the later ones are additive in the same way.
 material and a way to read an element's material headless, delete `vendor/rune` and the `[patch]` table, switch
 `window_glass.rs` to Rune's names, and keep the window tests in `src/ui/window_glass_tests.rs` passing. Moving the pin
 while the patch is on means re-taking the copy from the new commit and re-applying the second commit's diff.
+- Rows out of sight: a row nothing can show is placed without the long walk (`runtime/paint/unseen.rs`), and between two
+  pictures of one commit whole runs of such rows keep what the last picture wrote, until a node in or above them moves
+  (`runtime/paint/still_runs.rs`, `Scene::take_moved`). `RUNE_UNSEEN_ROAD=check` (debug builds) draws both ways and
+  compares. Tests: `vendor/rune/crates/rune/tests/unseen_rows.rs`.
 
 ## Moving the pin
 
