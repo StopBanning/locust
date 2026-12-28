@@ -151,7 +151,16 @@ fn difference(stream: &Value) -> Option<String> {
         ));
     }
     for (i, (e, r)) in electron.iter().zip(&rust).enumerate() {
-        let (want, have) = (steady(&e["payload"]), steady(&r.payload));
+        let (want, mut have) = (steady(&e["payload"]), steady(&r.payload));
+        // On purpose more than Electron: these two agents' thinking is kept in its row, where Electron keeps the row
+        // empty. Only that, only there; what the row says is `*_events_case_tests`.
+        if matches!(stream["reader"].as_str(), Some("antigravity" | "copilot"))
+            && r.kind == "step.completed"
+            && have["stepKind"] == "reasoning"
+            && want.get("message").is_none()
+        {
+            have.as_object_mut().unwrap().remove("message");
+        }
         if want != have {
             return Some(format!("event #{i} {}: {}", r.kind, first_json_difference(&want, &have, "payload")));
         }

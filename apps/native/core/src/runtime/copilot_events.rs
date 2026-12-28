@@ -159,7 +159,8 @@ pub struct CopilotNormalizer {
     pub saw_result: bool,
     count: usize,
     open_tools: HashMap<String, (String, Option<String>)>,
-    open_reasoning: HashSet<String>,
+    /// Each open thought, with what it has said so far.
+    open_reasoning: HashMap<String, String>,
     reasoning_ordinals: HashMap<String, String>,
     unknown: HashSet<String>,
     started_run: bool,
@@ -404,19 +405,28 @@ impl CopilotNormalizer {
         }
         if type_name == "assistant.reasoning_delta" {
             let rid = self.reasoning_key(s(data, "reasoningId"));
-            if !self.open_reasoning.insert(rid.clone()) {
+            if let Some(said) = self.open_reasoning.get_mut(&rid) {
+                said.push_str(s(data, "deltaContent"));
                 return vec![];
             }
+            self.open_reasoning.insert(rid.clone(), s(data, "deltaContent").to_owned());
             return vec![self.event("step.started", json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence}))];
         }
         if type_name == "assistant.reasoning" {
             let rid = self.reasoning_key(s(data, "reasoningId"));
             let was = self.open_reasoning.remove(&rid);
             let mut out = Vec::new();
-            if !was {
+            if was.is_none() {
                 out.push(self.event("step.started", json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence})));
             }
-            out.push(self.event("step.completed", json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence})));
+            let mut done = json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence});
+            // The whole thought when Copilot gives it, else the pieces it sent.
+            let whole = s(data, "content");
+            let said = text(if whole.trim().is_empty() { was.as_deref().unwrap_or_default() } else { whole }.trim(), 16384);
+            if !said.is_empty() {
+                done["message"] = json!(said);
+            }
+            out.push(self.event("step.completed", done));
             return out;
         }
         if matches!(

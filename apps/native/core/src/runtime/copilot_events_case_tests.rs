@@ -504,7 +504,19 @@ fn opens_one_reasoning_step_on_the_first_delta_closes_it_on_the_block_and_says_n
     ]);
     let before_end = &events[..events.len() - 1];
     assert_eq!(kinds(before_end), ["step.started", "step.completed"]);
+    assert_eq!(before_end[1].payload["message"], "**Reading README file**");
     assert!(!ledger(before_end).contains("r1"));
+}
+
+/// The closing record can come empty; the pieces already said the thought.
+#[test]
+fn a_thought_that_closes_empty_keeps_the_words_its_pieces_said() {
+    let events = run(&[
+        line(json!({"type":"assistant.reasoning_delta","data":{"reasoningId":"r1","deltaContent":"**Reading"}})),
+        line(json!({"type":"assistant.reasoning_delta","data":{"reasoningId":"r1","deltaContent":" README**"}})),
+        line(json!({"type":"assistant.reasoning","data":{"reasoningId":"r1","content":""}})),
+    ]);
+    assert_eq!(events[1].payload["message"], "**Reading README**");
 }
 
 #[test]

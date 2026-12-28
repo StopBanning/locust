@@ -146,7 +146,7 @@ fn evidence_for(parsed: &Value, kind: &str) -> Value {
     evidence_of(kind, Some(&evidence_raw(parsed)))
 }
 
-/// plannerEvidence: the model's reasoning deleted from the kept record, not blanked.
+/// The step's record without its thinking: the thinking row holds the words, once.
 fn planner_evidence(parsed: &Value) -> Value {
     if parsed.get("thinking").is_none() {
         return evidence_for(parsed, "PLANNER_RESPONSE");
@@ -292,10 +292,10 @@ impl TranscriptNormalizer {
         vec![self.event("tool.completed", done)]
     }
 
-    fn reasoning(&mut self, events: &mut Vec<Event>, evidence: &Value) {
+    fn reasoning(&mut self, events: &mut Vec<Event>, thought: &str, evidence: &Value) {
         // Opened and closed here: the transcript has no line saying the model stopped thinking.
         events.push(self.event("step.started", json!({"stepKind": "reasoning", "evidence": evidence})));
-        events.push(self.event("step.completed", json!({"stepKind": "reasoning", "evidence": evidence})));
+        events.push(self.event("step.completed", json!({"stepKind": "reasoning", "message": text(thought.trim(), 16384), "evidence": evidence})));
     }
 
     fn planner_events(&mut self, parsed: &Value, step: i64) -> Vec<Event> {
@@ -318,8 +318,8 @@ impl TranscriptNormalizer {
         {
             // The completion signal, even when the model reasoned in the same step.
             self.latest_final = true;
-            if thinking.is_some() {
-                self.reasoning(&mut events, &evidence);
+            if let Some(thought) = &thinking {
+                self.reasoning(&mut events, thought, &evidence);
             }
             events.push(self.event(
                 "message.delta",
@@ -329,8 +329,8 @@ impl TranscriptNormalizer {
         }
 
         self.latest_final = false;
-        if thinking.is_some() {
-            self.reasoning(&mut events, &evidence);
+        if let Some(thought) = &thinking {
+            self.reasoning(&mut events, thought, &evidence);
         }
         for (index, call) in calls.iter().enumerate() {
             if !obj(call) {

@@ -110,15 +110,17 @@ fn opens_and_closes_the_reasoning_step_in_one_go_so_nothing_is_left_unfinished()
 }
 
 #[test]
-fn never_stores_the_models_reasoning_and_does_not_even_record_that_a_thinking_field_was_there() {
+fn the_models_thinking_is_kept_once_in_its_own_row() {
     // case: never stores the model's reasoning, and does not even record that a thinking field was there
+    // Electron drops the words here. Here they are shown and kept, as every agent's are.
     let events = followup().1;
     let evidence = &events[0].payload["evidence"];
     assert!(evidence["raw"].get("thinking").is_none(), "{evidence}");
     assert_eq!(evidence["redacted"], true);
     let ledger = ledger(&events);
-    assert!(!ledger.contains("File Creation Verification"));
-    assert!(!ledger.contains("easily verifiable operation"));
+    assert_eq!(ledger.matches("File Creation Verification").count(), 1);
+    let thought = events.iter().find(|e| e.kind == "step.completed" && e.payload["stepKind"] == "reasoning").unwrap();
+    assert!(thought.payload["message"].as_str().unwrap().contains("easily verifiable operation"));
 }
 
 #[test]
@@ -198,6 +200,7 @@ fn is_the_end_of_the_turn_and_the_reasoning_is_still_its_own_step() {
         &json!({"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-06T03:02:28Z","thinking":"**Defining the answer**","content":"Locust is a desktop app."}).to_string(),
     );
     assert_eq!(kinds(&events), ["step.started", "step.completed", "message.delta"]);
+    assert_eq!(events[1].payload["message"], "**Defining the answer**");
     assert_eq!(events[2].payload["text"], "Locust is a desktop app.");
     assert!(n.latest_final);
 }
@@ -269,7 +272,7 @@ fn reconstructs_the_added_file_from_the_content_the_call_carried() {
 fn still_keeps_the_reasoning_out_of_the_patchs_own_event() {
     // case: still keeps the reasoning out of the patch's own event
     let events = normalizer().accept_line(&created());
-    assert!(!ledger(&events).contains("SECRET REASONING"));
+    assert!(!events[2].payload.to_string().contains("SECRET REASONING"));
 }
 
 // a tool result with nothing open to attach it to
