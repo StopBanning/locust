@@ -701,7 +701,11 @@ fn execute_in(
                 return Err("This turn already ended. Nothing was changed.".into());
             }
             h.scoped(id, profile)?;
-            h.navigate(id, resolved.as_str(), false)?;
+            if let Some(folder) = folder {
+                h.navigate_for_run(id, resolved.as_str(), folder)?;
+            } else {
+                h.navigate(id, resolved.as_str(), false)?;
+            }
             Ok(json!({"opened":resolved.as_str()}))
         }
         // History traversal can leave an origin too; ask rather than guessing where WebKit will land.
