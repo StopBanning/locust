@@ -398,8 +398,9 @@ pub(super) struct CompareState {
     kept_write_gate: Option<Box<dyn FnOnce() + Send>>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
-    /// The column whose answer was just copied, and when: its tool shows the check for 1.6s (CompareView.tsx:284-288).
-    pub(super) copied: Option<(CompareSlotId, std::time::Instant)>,
+    /// The comparison and column whose answer was just copied, and when: its tool shows the check for 1.6s
+    /// (CompareView.tsx:284-288).
+    pub(super) copied: Option<(String, CompareSlotId, std::time::Instant)>,
 }
 
 pub(super) fn runtime_display_name(runtime: &str) -> &'static str {
@@ -542,9 +543,13 @@ pub(super) fn effort_aria_label(
     models: &[locust_core::engine::Models],
 ) -> Option<String> {
     let effort = slot_effort(pick, models)?;
-    let (base, fast) = locust_core::effort_levels::split_effort(&effort.level);
-    Some(format!("Effort for model {}: {}{}", slot_letter(slot_index), locust_core::effort_levels::effort_name(base),
-        if fast { ", fast" } else { "" }))
+    Some(format!("Effort for model {}: {}", slot_letter(slot_index), effort_words(&effort.level)))
+}
+
+/// A level as the person reads it: "Extra high, fast" for `xhigh-fast`.
+fn effort_words(level: &str) -> String {
+    let (base, fast) = locust_core::effort_levels::split_effort(level);
+    format!("{}{}", locust_core::effort_levels::effort_name(base), if fast { ", fast" } else { "" })
 }
 
 fn available_choices(s: &State) -> Vec<ModelChoice> {
@@ -841,8 +846,7 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
                 account: p.account.clone(),
                 effort: level.clone().filter(|level| p.effort.is_some() || level_in_id(p).as_ref() != Some(level)),
                 label: match level {
-                    Some(level) => Some(format!("{} · {}", label.unwrap_or_else(|| p.model.clone()),
-                        locust_core::effort_levels::effort_name(&level))),
+                    Some(level) => Some(format!("{} · {}", label.unwrap_or_else(|| p.model.clone()), effort_words(&level))),
                     None => label,
                 },
                 mode: column_mode(changes, &p.runtime),
@@ -1568,11 +1572,18 @@ fn carry_kept_route(s: &mut State, cmp: &Compare, slot: CompareSlotId) {
     let carried = route_after_keep(&column.route.runtime, &column.route.model, column.route.effort.as_deref(), &agents);
     let own = s.teammates.iter().find(|t| t.id == teammate_id).and_then(|t| t.runtime.clone());
     let runtime = (own.as_deref() != Some(carried.runtime.as_str())).then_some(carried.runtime);
-    s.picks.insert(teammate_id, TurnPick { model: carried.model, effort: carried.effort, runtime, account: None });
+    // The account it ran on as well, or another plan would pay for the next message. None on the column is this
+    // computer's own sign-in, which a pick says as `Some(None)`; a plain None would be the teammate's.
+    let account = Some(column.route.account.clone());
+    s.picks.insert(teammate_id, TurnPick { model: carried.model, effort: carried.effort, runtime, account });
 }
 
 fn snapshot_final_text(snap: &ledger::Snapshot) -> String {
-    for item in snap.items.iter().rev() {
+    final_text(&snap.items)
+}
+
+fn final_text(items: &[ledger::Item]) -> String {
+    for item in items.iter().rev() {
         if let ledger::Item::Assistant { text, .. } = item {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
@@ -3249,7 +3260,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     // The copy receipt's check stands for its hold, then goes: its press asked a wake for the end, and this poll is
     // where that wake lands. Without this the check stayed until something else rebuilt the window.
-    let receipt_ended = s.compare.copied.is_some_and(|(_, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
+    let receipt_ended = s.compare.copied.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
     if receipt_ended {
         s.compare.copied = None;
     }
@@ -4762,7 +4773,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
         // The Copy tool (CompareView.tsx:378-388; `.lc-compare__tool`, shell.css): 24 square, radius 6, a 14px glyph in
         // muted, the hover surface; dimmed to 0.4 with nothing to copy.
-        let copied_now = s.compare.copied.is_some_and(|(c, at)| c == slot.slot && at.elapsed() < crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
+        let copied_now = s.compare.copied.as_ref().is_some_and(|(id, c, at)| *id == cmp.compare_id && *c == slot.slot && at.elapsed() < crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
         let nothing = ans.is_empty();
         let mut copy_tool = row()
             .key(format!("compare-copy-{letter}"))
@@ -4785,9 +4796,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             let answer = ans.clone();
             let slot_id = slot.slot;
+            let compare_id = cmp.compare_id.clone();
             copy_tool = copy_tool.focusable(true).hover(l.c("hover-surface")).on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 tx.copy(answer.clone());
-                s.compare.copied = Some((slot_id, std::time::Instant::now()));
+                s.compare.copied = Some((compare_id.clone(), slot_id, std::time::Instant::now()));
                 tx.wake_after(crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
             });
         }
@@ -5905,6 +5917,9 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
             menu.query = outcome.query;
             menu.typed = Some(now);
             s.compare.judge_menu = outcome.open.then(|| menu.clone());
+        } else if open && !outcome.open {
+            // Tab: the list closes and the key goes on to move the focus.
+            s.compare.judge_menu = None;
         }
         outcome.prevent
     });
@@ -6284,9 +6299,8 @@ fn use_tune_skill(
             "{tm_name} no longer runs on an agent that takes skills, so a skill would not reach it. The teammate is unchanged."
         ));
     }
-    locust_core::teammate_skills::add(store, teammate_id, skill, Some(compare_id))
-        .map(|_| ())
-        .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())
+    // Its refusals are written for the person: too many skills, or a list that will not read.
+    locust_core::teammate_skills::add(store, teammate_id, skill, Some(compare_id)).map(|_| ())
 }
 
 fn tune_side_busy(s: &State) -> bool {
@@ -6295,7 +6309,7 @@ fn tune_side_busy(s: &State) -> bool {
 
 fn start_tune_admission(
     s: &mut State, store: crate::store::Store, cmp: &Compare, combine: bool,
-    prompt: impl FnOnce(&crate::store::Store) -> String + Send + 'static,
+    prompt: impl FnOnce(&crate::store::Store) -> Result<String, String> + Send + 'static,
 ) {
     if tune_side_busy(s) { return }
     let Some(tm_id) = cmp.teammate_id.as_deref() else { return };
@@ -6308,13 +6322,14 @@ fn start_tune_admission(
     let job = s.compare.file_work.sibling().own_workers();
     job.request((store, cmp.clone(), tm, route, folder), move |(store, cmp, tm, route, folder)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Reads only: a kept run that has not finished is said before anything about the teammate (main/index.ts:5639).
+            let prompt = prompt(&store)?;
             let tm_id = cmp.teammate_id.as_deref().ok_or("This teammate could not be read. Nothing was started.")?;
             check_teammate_route_matches_tune(&store, &cmp, tm_id)?;
             // The visible lesson may have been saved elsewhere between paint and press.
             if !combine && locust_core::tune_lesson_store::list(&store, Some(tm_id)).iter().any(|lesson| lesson.compare_id == cmp.compare_id) {
                 return Err(locust_core::tune::TUNE_LESSON_FALLBACK.into());
             }
-            let prompt = prompt(&store);
             let model = (route.model != "account-default").then(|| route.model.clone());
             let started = locust_core::engine_api::api().send(
                 native::Send { teammate: tm, conversation: None, prompt, model, effort: route.effort.clone() },
@@ -6339,7 +6354,84 @@ pub(super) fn start_tune_combine(s: &mut State, cmp: &Compare) {
         return;
     };
     let ask = cmp.prompt.clone();
-    start_tune_admission(s, store, cmp, true, move |_| locust_core::tune::tune_combine_prompt(&ask, &setups));
+    start_tune_admission(s, store, cmp, true, move |_| Ok(locust_core::tune::tune_combine_prompt(&ask, &setups)));
+}
+
+const KEPT_RUN_UNFINISHED: &str = "Wait for the kept run to finish first. Nothing was started.";
+
+/// One run's own record, from this profile's ledgers or Electron's; none when it is in neither or cannot be read.
+fn recorded_run(store: &crate::store::Store, id: &str) -> Option<ledger::Transcript> {
+    if !ledger::safe_id(id) { return None; }
+    let leaf = format!("{id}.jsonl");
+    let own = store.ledger_dir().ok()?.join(&leaf);
+    let path = if own.exists() { own } else { store.electron().join("mission-ledger").join(&leaf) };
+    let run = ledger::read_transcript(path);
+    (run.error.is_none() && run.metadata.is_some()).then_some(run)
+}
+
+/// What a column changed, from its own record: its copy is gone once a column is kept (tune-lessons.ts
+/// `columnChangesSummary`). `brought` are the files a Keep put into the project.
+fn recorded_changes(run: &ledger::Transcript, brought: &[String]) -> String {
+    fn add(items: &[ledger::Item], folder: Option<&str>, said: &mut Vec<String>) {
+        use locust_core::activity_entries::{net_entries, unreported};
+        let mut lines: Vec<String> = net_entries(items, folder)
+            .into_iter()
+            .map(|(_, entry)| {
+                let path: String = locust_core::path_words::relative_path(&entry.file.path, folder).chars().take(120).collect();
+                match entry.row_counts() {
+                    Some((added, removed)) => format!("{path} (+{added} -{removed})"),
+                    None => path,
+                }
+            })
+            .collect();
+        for item in items {
+            let ledger::Item::Tool { status, detail, .. } = item else { continue };
+            if *status != ledger::Status::Failed && let Some((what, true, _)) = unreported(item) {
+                lines.push(what.trim().chars().take(160).collect());
+            }
+            add(&detail.children, folder, said);
+        }
+        for line in lines {
+            if !line.is_empty() && !said.contains(&line) { said.push(line); }
+        }
+    }
+    let mut said = Vec::new();
+    add(&run.items, run.metadata.as_ref().and_then(|meta| meta.cwd.as_deref()), &mut said);
+    for path in brought {
+        if !said.iter().any(|line| line == path || line.starts_with(&format!("{path} ("))) { said.push(path.clone()); }
+    }
+    if said.is_empty() { return "no file changes".to_owned(); }
+    said.truncate(20);
+    said.join(", ")
+}
+
+/// The three setups as the lesson's prompt quotes them, each run read from its own record: a kept conversation opened
+/// from the sidebar has none of them on screen, and Keep has cleaned their copies up (main/index.ts:5637-5660).
+fn tune_note_setups(
+    store: &crate::store::Store, cmp: &Compare, measured: &[locust_core::tune::TuneMeasured],
+) -> Result<Vec<locust_core::tune::TuneLessonSetup>, String> {
+    let kept = cmp.kept.as_ref().ok_or(KEPT_RUN_UNFINISHED)?;
+    let mut setups = Vec::new();
+    for slot in &cmp.slots {
+        let run = slot.mission_ids.last().and_then(|id| recorded_run(store, id));
+        if slot.slot == kept.slot && run.as_ref().is_none_or(|run| run.running) {
+            return Err(KEPT_RUN_UNFINISHED.into());
+        }
+        let brought = kept.brought.as_deref().filter(|_| slot.slot == kept.slot).unwrap_or_default();
+        setups.push(locust_core::tune::TuneLessonSetup {
+            setup: locust_core::compare::setup_name(slot),
+            instructions: slot.route.instructions.clone().unwrap_or_default(),
+            why: slot.route.why.clone(),
+            skill: slot.route.skill.clone(),
+            answer: run.as_ref().map(|run| final_text(&run.items)).unwrap_or_default(),
+            changes: cmp.changes.then(|| match &run {
+                Some(run) => recorded_changes(run, brought),
+                None => "its record could not be read, so its file changes are not known".to_owned(),
+            }),
+            measured: measured.iter().find(|m| m.slot == slot.slot).cloned(),
+        });
+    }
+    Ok(setups)
 }
 
 pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
@@ -6347,16 +6439,11 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
     let Some(store) = s.data.clone() else { return };
     let Some(tm_id) = cmp.teammate_id.as_deref() else { return };
     let Some(kept) = cmp.kept.as_ref().map(|k| k.slot) else { return };
-    // The lesson reads the kept run's answer: never one still being written (Electron's handler).
-    let kept_done = cmp
-        .slots
-        .iter()
-        .find(|slot| slot.slot == kept)
-        .and_then(|slot| slot.mission_ids.last())
-        .and_then(|id| s.compare.snapshots.get(id))
-        .is_some_and(|snap| !snap.running);
-    if !kept_done {
-        s.compare.tune_note_error = Some("Wait for the kept run to finish first. Nothing was started.".into());
+    // The lesson reads the kept run's answer: never one still being written (Electron's handler). What this window has
+    // seen of it can say so at once; without that, its record is asked in the worker.
+    let kept_run = cmp.slots.iter().find(|slot| slot.slot == kept).and_then(|slot| slot.mission_ids.last());
+    if kept_run.is_none_or(|id| s.compare.snapshots.get(id).is_some_and(|snap| snap.running)) {
+        s.compare.tune_note_error = Some(KEPT_RUN_UNFINISHED.into());
         return;
     }
     // A TUNE, MEASURED (0.811): each setup's record over every run, as its benchmark shows it, when it was run again.
@@ -6366,34 +6453,6 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
     } else {
         Vec::new()
     };
-    let setups: Vec<locust_core::tune::TuneLessonSetup> = cmp
-        .slots
-        .iter()
-        .map(|slot| {
-            let answer = slot
-                .mission_ids
-                .last()
-                .and_then(|id| s.compare.snapshots.get(id))
-                .map(|snap| snapshot_final_text(snap).trim().to_owned())
-                .unwrap_or_default();
-            let changes = cmp.changes.then(|| {
-                s.compare
-                    .changes_lines
-                    .get(&(cmp.compare_id.clone(), slot.slot))
-                    .cloned()
-                    .unwrap_or_else(|| "no file changes".to_owned())
-            });
-            locust_core::tune::TuneLessonSetup {
-                setup: locust_core::compare::setup_name(slot),
-                instructions: slot.route.instructions.clone().unwrap_or_default(),
-                why: slot.route.why.clone(),
-                skill: slot.route.skill.clone(),
-                answer,
-                changes,
-                measured: measured.iter().find(|m| m.slot == slot.slot).cloned(),
-            }
-        })
-        .collect();
     let kept_column = cmp.slots.iter().find(|c| c.slot == kept);
     let kept_name = kept_column.map(locust_core::compare::setup_name).unwrap_or_else(|| format!("Column {}", kept.upper()));
     // Electron: the kept setup's words are the teammate's already (Use was pressed), Current aside.
@@ -6401,12 +6460,14 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
     let tm_id = tm_id.to_owned();
     let ask = cmp.prompt.clone();
     let changed_files = cmp.changes;
+    let tuned = cmp.clone();
     start_tune_admission(s, store, cmp, false, move |store| {
+        let setups = tune_note_setups(store, &tuned, &measured)?;
         let saved = crate::tune_teammate::read_teammate_saved(store, &tm_id).map(|t| t.1).unwrap_or_default();
         let used_instructions = kept_name != "Current" && kept_instructions.as_deref() == Some(saved.as_str());
-        locust_core::tune::tune_lesson_prompt(&locust_core::tune::TuneLessonPromptInput {
+        Ok(locust_core::tune::tune_lesson_prompt(&locust_core::tune::TuneLessonPromptInput {
             ask, setups, kept: kept_name, used_instructions, changed_files,
-        })
+        }))
     });
 }
 

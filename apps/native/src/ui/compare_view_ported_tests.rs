@@ -362,10 +362,17 @@ fn copy_is_a_quiet_tool_that_copies_and_shows_its_check() {
     assert_eq!(none.help.as_deref(), Some("No answer to copy yet."));
     assert!(near(none.opacity, decl(".lc-compare__tool:disabled", "opacity").parse().unwrap()), "dimmed with nothing to copy");
     press(&mut rt, "compare-copy-a");
-    assert!(rt.state.compare.copied.is_some_and(|(slot, _)| slot == CompareSlotId::A));
+    assert!(rt.state.compare.copied.as_ref().is_some_and(|(_, slot, _)| *slot == CompareSlotId::A));
     assert_eq!(info(&rt, "compare-copy-a").help.as_deref(), Some("Copied."));
     press(&mut rt, "compare-copy-b");
-    assert!(rt.state.compare.copied.is_some_and(|(slot, _)| slot == CompareSlotId::A), "nothing copied from an empty column");
+    assert!(rt.state.compare.copied.as_ref().is_some_and(|(_, slot, _)| *slot == CompareSlotId::A), "nothing copied from an empty column");
+    // Another comparison opened within the hold: its column A was not copied.
+    rt.update(|s, _| {
+        s.compare.compares[0].compare_id = "cmp_2".into();
+        s.compare.active_id = Some("cmp_2".into());
+    });
+    rt.frame(0.05);
+    assert_eq!(info(&rt, "compare-copy-a").help.as_deref(), Some("Copy its answer."));
 }
 
 #[test]
@@ -667,11 +674,11 @@ fn the_scorecard_has_weighted_votes_and_a_table_instead_of_a_filled_card() {
 fn the_copy_check_goes_when_its_hold_ends() {
     let hold = crate::look::motion::COMPARE_COPY_RECEIPT_HOLD;
     let mut s = State::default();
-    s.compare.copied = Some((CompareSlotId::A, std::time::Instant::now()));
+    s.compare.copied = Some(("cmp_1".into(), CompareSlotId::A, std::time::Instant::now()));
     assert!(!poll(&mut s), "within its hold the check stands and nothing asks for a rebuild");
     assert!(s.compare.copied.is_some());
     let ended = std::time::Instant::now().checked_sub(hold + std::time::Duration::from_millis(10)).unwrap();
-    s.compare.copied = Some((CompareSlotId::A, ended));
+    s.compare.copied = Some(("cmp_1".into(), CompareSlotId::A, ended));
     assert!(poll(&mut s), "the poll at the end of the hold rebuilds the window");
     assert!(s.compare.copied.is_none(), "and the check is gone");
 }
