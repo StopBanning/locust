@@ -904,3 +904,38 @@ fn a_retried_turn_is_not_evicted_early_from_sent_by_an_earlier_start_error() {
     );
     assert_eq!(started, 1, "a retried turn must not lose its sent guard early and start a duplicate fix");
 }
+
+#[cfg(windows)]
+#[test]
+fn job252_check_descendant_peer(){
+    if std::env::var_os("LOCUST_JOB252_CHECK_PEER").is_none(){return;}
+    let pid=std::process::id();
+    let birth=crate::process_identity::observe(pid).birth().expect("this actual peer is held");
+    std::fs::write("peer-ready",format!("{pid} {birth}")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    std::fs::write("peer-finished","did not stop").unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_timed_check_ends_the_actual_descendant_that_keeps_its_pipe_open(){
+    let dir=TempDir::new("job252-check-tree");
+    std::fs::copy(std::env::current_exe().unwrap(),dir.0.join("peer.exe")).unwrap();
+    let start=std::time::Instant::now();
+    let result=run_check_command("set LOCUST_JOB252_CHECK_PEER=1&& peer.exe --exact edit_check::tests::job252_check_descendant_peer --nocapture",&dir.0,2_000);
+    assert!(result.timed_out,"actual shell and child exceeded the deadline: {result:?}");
+    let ready=std::fs::read_to_string(dir.0.join("peer-ready")).expect("descendant actually ran");
+    let (pid,birth)=ready.split_once(' ').unwrap();
+    assert!(crate::process_identity::observe(pid.parse().unwrap()).gone(Some(birth.parse().unwrap())),"the shell stopped but its child did not");
+    assert!(!dir.0.join("peer-finished").exists());
+    assert!(start.elapsed()<std::time::Duration::from_secs(8),"{:?}",start.elapsed());
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_a_reader_with_no_close_does_not_hold_the_check_forever(){
+    let (release,held)=std::sync::mpsc::channel::<()>();
+    let reader=std::thread::spawn(move||{let _=held.recv_timeout(std::time::Duration::from_secs(3));});
+    assert!(!finish_readers(vec![reader]),"an unclosed pipe is not a drained pipe");
+    let _=release.send(());
+}

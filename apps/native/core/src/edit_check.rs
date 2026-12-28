@@ -199,6 +199,7 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
             Err(e) => {
                 // A failed wait is not an answer that the child or its
                 // holders of the output pipes have exited.
+                #[cfg(windows)]
                 stop_check_tree(&mut child);
                 finish_readers(readers);
                 let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
