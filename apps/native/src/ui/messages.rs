@@ -3085,6 +3085,23 @@ mod tests {
     }
 
     #[test]
+    fn job253_a_current_project_without_a_brief_cannot_own_the_old_note() {
+        let mut rt=job253_group_history_window();
+        rt.state.org.groups.iter_mut().find(|g|g.group_id=="grp_new").unwrap().instructions.clear();
+        rt.frame(0.0);
+        let (x,y)=rt.find("group-join-toggle-0").expect("the old brief is still drawn");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.frame(0.05);rt.settle_all();rt.frame(0.05);
+        assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Old instructions fixture.")));
+        if let Some((x,y))=rt.find("group-join-edit-0") {
+            rt.pointer_down(x,y);rt.pointer_up(x,y);
+            rt.frame(0.05);
+        }
+        assert!(!rt.state.group_settings.open || rt.state.group_settings.group_id=="grp_old",
+            "a current project with no briefing still does not own the old note");
+    }
+
+    #[test]
     fn thread_renders_group_join_expandable_instructions_and_leaving_line() {
         let mut s = State::default();
         let gid = "grp_trading".to_owned();
