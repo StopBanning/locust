@@ -1115,9 +1115,11 @@ fn end_of(path: &Path, length: u64, most: u64) -> Option<String> {
     use std::io::{Read, Seek};
     let mut file = std::fs::File::open(path).ok()?;
     let start = length.saturating_sub(most);
-    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    // From the byte before, so a line that begins right at the limit is seen to be whole.
+    let from = start.saturating_sub(1);
+    file.seek(std::io::SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
-    file.take(most).read_to_end(&mut bytes).ok()?;
+    file.take(length - from).read_to_end(&mut bytes).ok()?;
     let whole = if start == 0 { 0 } else { bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |at| at + 1) };
     Some(String::from_utf8_lossy(&bytes[whole..]).into_owned())
 }

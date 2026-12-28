@@ -475,9 +475,6 @@ fn a_name_too_short_or_too_long_is_never_looked_for() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-// A link in Claude Code's folders is never followed: the file read is always one Claude Code wrote there.
-// Creating symlinks without elevation is Unix-only.
-#[cfg(unix)]
 #[test]
 fn a_very_long_transcript_loses_its_oldest_lines_and_never_its_newest() {
     let root = temp_root("long-transcript");
@@ -504,6 +501,9 @@ fn a_conversation_on_an_added_account_is_looked_for_in_that_accounts_home() {
     assert_eq!(header("mission_first").unwrap(), mission("mission_first").unwrap().0);
 }
 
+// A link in Claude Code's folders is never followed: the file read is always one Claude Code wrote there.
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_transcript_that_is_a_link_is_not_read() {
     let root = temp_root("transcript-link");
