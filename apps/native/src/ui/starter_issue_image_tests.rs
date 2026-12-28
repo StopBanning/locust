@@ -190,6 +190,46 @@ fn a_late_issue_paste_replaces_only_the_box_it_was_asked_from() {
 }
 
 
+#[test]
+fn job254_two_issue_choices_keep_their_own_drafts_and_send_attribution() {
+    let temp=FixtureFolder::new();
+    let (mut rt,answers)=picker(&temp.0);
+    rt.update(|s,_|sync_draft_key(s));
+    let first=conversation_draft_key(&rt.state).unwrap();
+    choosing(&mut rt,&answers);
+    land(&mut rt);
+    answers.recv_timeout(Duration::from_secs(15)).unwrap();
+    land(&mut rt);
+    assert_eq!(staged_for(&rt.state,&rt.state.draft.text).as_ref().map(|i|i.number),Some(5));
+    let first_words=rt.state.draft.text.clone();
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().conversation.conversation_id=Some("second-issue-draft".into());
+        sync_draft_key(s);
+        s.issues.open=true;
+        s.issues.picker_target=target(s);
+        s.issues.issues=vec![ListedIssue{number:6,title:"Repair second item".into(),url:"https://github.com/acme/hearth/issues/6".into(),author:None,created_at:"2026-10-12T09:00:00Z".into(),labels:vec![]}];
+        s.issues.gh=Some(Arc::new(|args,_|{
+            assert_eq!(&args[..3],["issue","view","6"]);
+            Ok(serde_json::json!({"title":"Repair second item","url":"https://github.com/acme/hearth/issues/6","body":"Second fixture issue","labels":[],"comments":[]}).to_string())
+        }));
+    });
+    rt.frame(0.016);
+    let (x,y)=rt.find("issue-6").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    answers.recv_timeout(Duration::from_secs(15)).unwrap();
+    land(&mut rt);
+    assert_eq!(staged_for(&rt.state,&rt.state.draft.text).as_ref().map(|i|i.number),Some(6));
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().conversation.conversation_id=Some(first);
+        sync_draft_key(s);
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,first_words);
+    assert_eq!(staged_for(&rt.state,&rt.state.draft.text).as_ref().map(|i|i.number),Some(5),"the real Send/Queue attribution must follow this draft");
+    assert!(rt.find("issue-draft-5").is_some(),"the returned draft's own issue chip is drawn");
+    assert!(staged_for(&rt.state,"Use GitHub issue #6").is_none(),"second draft cannot lend its issue");
+}
+
 // case: goes into the box when it was asked from a starting row, which is gone once its run takes an id
 // Electron an-issue-or-command-fills-the-box-it-was-asked-from.test.ts:43–47.
 #[test]

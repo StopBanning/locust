@@ -167,6 +167,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
     if s.diff_notes.owner.as_deref() == Some(previous) { s.diff_notes.owner = Some(next.to_owned()); }
+    crate::issue_list::promote_staged(s, previous, next);
     crate::cloud_window::promote_choice(s, previous, next);
 }
 

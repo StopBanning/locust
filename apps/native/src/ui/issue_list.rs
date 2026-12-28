@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     folder: PathBuf,
     draft_key: String,
@@ -38,6 +38,7 @@ pub(super) struct Picker {
     pub pending: Option<StartedIssue>,
     picker_target: Option<Target>,
     staged: Option<StagedIssue>,
+    parked: std::collections::HashMap<Target, (StagedIssue, StartedIssue)>,
     remembered_job: Latest<(String, Option<StartedIssue>)>,
     requested_issue: Option<String>,
     remembered_issue: Option<(String, StartedIssue)>,
@@ -138,11 +139,17 @@ pub(super) fn offered(s: &State) -> bool {
     matches!((&s.issues.ready, folder(s)), (Some((at, true)), Some(now)) if *at == now)
 }
 
+fn staged_here(s: &State) -> Option<(&StagedIssue, &StartedIssue)> {
+    let here = target(s)?;
+    if let Some(staged) = s.issues.staged.as_ref().filter(|stage| stage.target == here) {
+        return Some((staged, s.issues.pending.as_ref()?));
+    }
+    s.issues.parked.get(&here).map(|(staged, issue)| (staged, issue))
+}
+
 /// Captured at the send or queue boundary, not inferred from the prepared prompt.
 pub(super) fn staged_for(s: &State, typed: &str) -> Option<StartedIssue> {
-    let staged = s.issues.staged.as_ref()?;
-    let issue = s.issues.pending.as_ref()?;
-    if target(s).as_ref() != Some(&staged.target) { return None; }
+    let (_, issue) = staged_here(s)?;
     // App.tsx:5740,11098 accepts the explicit marker. github-issue.ts:170–172
     // generates "Fix #N:" and its URL, so that actual brief also keeps its
     // attribution after the person adds to it. Neither can create metadata.
@@ -150,6 +157,21 @@ pub(super) fn staged_for(s: &State, typed: &str) -> Option<StartedIssue> {
     let original_marker = typed.lines().any(|line| line.trim() == issue.url)
         && typed.lines().any(|line| line.trim_start().starts_with(&format!("Fix #{}:", issue.number)));
     (marked || original_marker).then(|| issue.clone())
+}
+
+/// The confirmed first send renames the pending draft in its own
+/// project. Do not move any same-spelled draft from another project.
+pub(super) fn promote_staged(s: &mut State, previous: &str, next: &str) {
+    let Some(folder) = folder(s) else { return; };
+    let from = Target { folder: folder.clone(), draft_key: previous.into() };
+    let to = Target { folder, draft_key: next.into() };
+    if let Some(staged) = s.issues.staged.as_mut().filter(|stage| stage.target == from) {
+        staged.target = to.clone();
+    }
+    if let Some((mut staged, issue)) = s.issues.parked.remove(&from) {
+        staged.target = to.clone();
+        s.issues.parked.insert(to, (staged, issue));
+    }
 }
 
 pub(super) fn set_waker(s: &mut State, waker: Waker) {
@@ -272,6 +294,12 @@ fn land_issue(s: &mut State, mut at: Target, draft: &composer::DraftTarget, brie
         s.draft.focused = true;
         s.issues.open = false;
     }
+    if let (Some(old), Some(issue)) = (s.issues.staged.take(), s.issues.pending.take())
+        && old.target != at
+    {
+        s.issues.parked.insert(old.target.clone(), (old, issue));
+    }
+    s.issues.parked.remove(&at);
     s.issues.pending = Some(issue);
     s.issues.staged = Some(StagedIssue { target: at, brief });
 }
@@ -394,9 +422,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
 
 fn view_at(s: &State, p: &Palette, now: i64) -> Option<El> {
     if !s.issues.open {
-        let staged = s.issues.staged.as_ref()?;
-        let issue = s.issues.pending.as_ref()?;
-        if target(s).as_ref() != Some(&staged.target) || s.draft.text != staged.brief {
+        let (staged, issue) = staged_here(s)?;
+        if s.draft.text != staged.brief {
             return None;
         }
         return Some(row().key(format!("issue-draft-{}", issue.number)).role("status")
