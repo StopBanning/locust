@@ -560,7 +560,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let mut column_opened = false;
     let refused_note = refused_by_mode(items, s).map(|(at, _)| at);
     // Thread.tsx:296, 584-589 `lastBusy`: only the newest busy note carries the press.
-    let busy_note = s.ledger.as_ref().and_then(|pane| pane.snapshot.busy_note.as_deref())
+    // BesideConversation.tsx does not supply the main thread's busy action.
+    let busy_note = middle.then_some(s.ledger.as_ref()).flatten().and_then(|pane| pane.snapshot.busy_note.as_deref())
         .and_then(|said| items.iter().rposition(|item| matches!(item, ledger::Item::Note { text, .. } if text == said)));
     // A stitched turn already places its divider at the point the handoff happened.
     let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {

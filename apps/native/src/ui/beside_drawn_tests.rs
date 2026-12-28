@@ -201,3 +201,35 @@ fn beside_and_middle_keep_independent_scroll_positions(){
     assert!(y(&rt,"Middle paragraph 69.")>middle_before+50.);
     assert!((y(&rt,"Beside paragraph 69.")-side_after).abs()<1.);
 }
+
+#[test]
+fn job253_the_busy_note_beside_does_not_offer_to_stop_the_middle_turn() {
+    const NOTE: &str = "The model's provider answered: unavailable. OpenCode is trying again on its own.";
+    let rt = window_with_beside("mission_wren", |s| {
+        let items = vec![ledger::Item::User("Middle task".into()), ledger::Item::Note {
+            level: "warning".into(), text: NOTE.into(),
+        }];
+        let owner = s.teammates[0].clone();
+        s.ledger = Some(LedgerPane {
+            header: owner, conversation: Conversation { conversation_id: Some("mission_wren".into()), turns: vec![] },
+            items: items.clone(), dir: Default::default(), worker: None,
+            snapshot: ledger::Snapshot { tip: "mission_wren".into(), running: true, busy_note: Some(NOTE.into()), items,
+                turn_metas: vec![ledger::Metadata { mission_id: "mission_wren".into(), runtime: "opencode".into(),
+                    model: "opencode/glm-5.3-flash-free".into(), prompt: "Middle task".into(), ..Default::default() }],
+                ..Default::default() },
+            cold_tip: None, due: f64::INFINITY, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.,
+        });
+        s.models.insert("tm_wren".into(), vec![engine::Models { runtime: "opencode".into(), model: None, effort: None,
+            teammate: None, models: vec![
+                engine::Model { id: "opencode/glm-5.3-flash-free".into(), name: "GLM 5.3 Flash Free".into(), efforts: vec![] },
+                engine::Model { id: "opencode/beam-free".into(), name: "Beam Free".into(), efforts: vec![] },
+            ] }]);
+        let beside = s.beside.as_mut().unwrap();
+        beside.items.push(ledger::Item::Note { level: "warning".into(), text: NOTE.into() });
+    });
+    assert!(has_key(&rt, "busy-free-offer"), "the middle's live turn does own a switch offer");
+    let inside = in_panel(&rt);
+    assert!(inside.iter().any(|e| e.text.as_deref() == Some(NOTE)), "the other conversation's recorded notice is drawn");
+    assert!(!inside.iter().any(|e| e.key.as_deref() == Some("busy-free-offer")),
+        "the beside transcript cannot mount a stop-and-switch action that belongs to the middle turn");
+}
