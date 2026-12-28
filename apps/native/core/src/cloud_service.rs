@@ -42,6 +42,8 @@ use std::sync::{
 
 pub const OFF_REASON: &str = "Cloud computers are not on in this version of Locust.";
 pub(crate) const CLOSED: &str = "Locust is closing. That cloud request was not started.";
+/// The same refusal where it was a Stop, or a newer request in its place, and Locust is staying open.
+pub(crate) const STOPPED: &str = "Stopped. That cloud request was not started.";
 const CONSENT: &str = "Confirm Set up before Locust starts a cloud computer that may cost money.";
 const COPY_BUSY: &str =
     "This cloud copy is busy with another request. Wait for it to finish, then try again.";
@@ -764,6 +766,10 @@ impl CloudService {
                     run.run(request, &working, native.as_deref())
                 }))
                 .unwrap_or_else(|_| Err(other("The cloud worker stopped before it finished.")));
+                let result = match result {
+                    Err(error) if error == other(CLOSED) && !run.closed.load(Ordering::Acquire) => Err(other(STOPPED)),
+                    result => result,
+                };
                 working.finish(result);
             })
             .map_err(|_| "Locust could not start the cloud worker.")?;

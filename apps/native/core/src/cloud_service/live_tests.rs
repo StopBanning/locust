@@ -769,7 +769,7 @@ fn cancelling_a_follow_up_waiting_for_counting_starts_nothing() {
     let next = fixture.service.request(fixture.request(false)).unwrap();
     fixture.wait_for_brief(&next);
     next.cancel();
-    assert!(matches!(completed_while_running(next), Err(CloudComputerError::Other(words)) if words == CLOSED));
+    assert!(matches!(completed_while_running(next), Err(CloudComputerError::Other(words)) if words == STOPPED));
     assert_eq!(fixture.state("mission_next"), None);
     fixture.release.send(()).unwrap();
     assert!(matches!(completed(fixture.first.clone()), Ok(Reply::Dispatch(Ok(())))));

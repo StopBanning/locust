@@ -162,7 +162,7 @@ fn uncertain() -> CloudDispatchError {
 
 /// Refusals the service gives before it opens a provider: nothing was sent, so the draft may be sent again.
 fn never_started(words: &str) -> bool {
-    [MISSING_GH, CLOSED, crate::cloud_computer::receipts::UNREADABLE].contains(&words)
+    [MISSING_GH, CLOSED, STOPPED, crate::cloud_computer::receipts::UNREADABLE].contains(&words)
 }
 
 pub(crate) fn begin_native(
