@@ -480,3 +480,30 @@ fn a_long_decision_question_uses_the_referees_pretty_paragraph_rule() {
         assert!(distinct > 0, "the fixture must distinguish pretty and plain wrapping");
     }
 }
+
+// A decision must not take the live composer words while admission is
+// waiting for a reference owned by that same composer.
+#[test]
+fn job253_pending_reference_refusal_preserves_the_decisions_unrelated_draft() {
+    #[inline(never)]
+    fn mount() -> Box<Runtime<State>> {
+        let mut s = asked();
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.route_can_run = true;
+        s.selected_ready = true;
+        s.draft.replace_text("My unrelated unsent message");
+        s.references_key = crate::composer_wiring::conversation_draft_key(&s).expect("the drawn box owns references");
+        s.reference_work.busy = true;
+        let text = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+        let mut rt = Box::new(Runtime::with_text(s, dark_thread, (800.0, 600.0), Env::new(true, 1.0), text));
+        rt.frame(0.0);
+        rt
+    }
+    let mut rt = mount();
+    assert!(crate::reference_chips::pending_here(&rt.state));
+    assert!(crate::composer_wiring::send_blocked_now(&rt.state).is_none(), "the route itself is ready");
+    press(&mut rt, "decision-option-1");
+    assert_eq!(rt.state.composer_note.as_deref(), Some(crate::reference_chips::WAIT_FOR_REFERENCES));
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text, "My unrelated unsent message");
+}
