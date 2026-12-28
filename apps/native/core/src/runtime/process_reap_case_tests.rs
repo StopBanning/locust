@@ -125,3 +125,25 @@ fn an_agent_that_ends_by_itself_keeps_what_it_left_running() {
     }
     assert!(kept, "an ordinary end took the command it had started with it");
 }
+
+/// Linux refuses to start a program that a fork in another thread still holds open for writing. An agent that was just
+/// written or updated starts once it is let go; the turn does not fail for it.
+#[cfg(unix)]
+#[test]
+fn a_program_still_held_open_for_writing_starts_once_it_is_let_go() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let program = std::env::temp_dir().join(format!("locust-busy-agent-{}", crate::invariants::unique_nanos()));
+    let mut held = std::fs::File::create(&program).unwrap();
+    held.write_all(b"#!/bin/sh\necho started\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+    });
+    let child = super::spawn(&mut std::process::Command::new(&program), std::process::Stdio::null(), std::process::Stdio::null());
+    let_go.join().unwrap();
+    let said = child.map(|child| child.wait_with_output().unwrap().stdout);
+    let _ = std::fs::remove_file(&program);
+    assert_eq!(said.unwrap(), b"started\n");
+}

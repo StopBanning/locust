@@ -326,7 +326,7 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = spawn_when_free(&mut command).map_err(|e| fail(format!("git {first}: {e}")))?;
+    let mut child = crate::runtime::process::spawn_when_free(&mut command).map_err(|e| fail(format!("git {first}: {e}")))?;
     // Both read side by side. A commit hook that says more than a pipe holds waits for a reader, and nobody read what it
     // said until everything else was over: the landing stood still for the whole limit and was then stopped half-way.
     fn keep(mut from: impl Read + Send + 'static, most: usize, closed: std::sync::mpsc::Sender<()>) -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
@@ -392,26 +392,6 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
 fn making(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
     static MAKING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     MAKING.lock().unwrap_or_else(|broken| broken.into_inner()).entry(path.to_owned()).or_default().clone()
-}
-
-/// How long `spawn_when_free` waits out a busy program: 50 tries, 20 ms apart, one second in all.
-const BUSY_TRIES: u32 = 50;
-const BUSY_PAUSE: Duration = Duration::from_millis(20);
-
-/// Starts `command`, waiting out "Text file busy". On Linux a program file that a fork in another thread still holds open
-/// for writing (it inherits the handle until it runs its own program) cannot start for a moment; that is not a missing
-/// git. Any other error, or a program still busy after a second, comes back as it is.
-fn spawn_when_free(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    let mut tries = 0;
-    loop {
-        match command.spawn() {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
-                tries += 1;
-                std::thread::sleep(BUSY_PAUSE);
-            }
-            started => return started,
-        }
-    }
 }
 
 // ---- landing (Electron's LandBlock, LandPreview, LandResult) ------------------------------------------------------

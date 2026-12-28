@@ -516,6 +516,26 @@ pub(crate) fn take_whole_characters(pending: &mut Vec<u8>) -> String {
     text
 }
 
+/// How long `spawn_when_free` waits out a busy program: 50 tries, 20 ms apart, one second in all.
+const BUSY_TRIES: u32 = 50;
+const BUSY_PAUSE: Duration = Duration::from_millis(20);
+
+/// Starts `command`, waiting out "Text file busy". On Linux a program file that a fork in another thread still holds open
+/// for writing (it inherits the handle until it runs its own program) cannot start for a moment; nothing has
+/// started, so it can be asked again. Any other error, or a program still busy after a second, comes back as it is.
+pub(crate) fn spawn_when_free(command: &mut Command) -> io::Result<std::process::Child> {
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            started => return started,
+        }
+    }
+}
+
 /// Configure each runtime's pipe policy, then isolate the child from the host process group.
 pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<OwnedChild> {
     own_group(command);
@@ -523,7 +543,7 @@ pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<O
     #[cfg(windows)]
     {OwnedChild::new(command)}
     #[cfg(not(windows))]
-    {command.spawn()}
+    {spawn_when_free(command)}
 }
 /// Actual runtime launch boundary, separate from probes and ordinary
 /// child utilities. Preserve the known/unknown startup distinction.
