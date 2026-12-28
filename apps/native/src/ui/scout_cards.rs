@@ -3689,4 +3689,16 @@ pub(super) mod tests {
         assert!(!w2.contains("Change it first"));
         assert!(rt2.find("scout-post-send-c_failed").is_none());
     }
+
+    // An ask that went out but could not be noted offers no Send on the board either: a press there would send it twice.
+    #[test]
+    fn the_board_offers_no_send_for_an_ask_that_went_out_but_could_not_be_noted() {
+        let mut s = board_test_state(vec![board_wait_card_now(true)], false);
+        s.scout.post_errors.insert("card_now".into(), SENT_NOT_NOTED.to_owned());
+        let rt = render_state(s, draw_board_dark);
+        assert!(collect_rt_text(&rt).contains("Atlas has waited 25 minutes for your OK."), "the card stays");
+        assert!(rt.find("board-scout-send-card_now").is_none(), "it went out once, so it is not offered again");
+        assert!(rt.find("board-scout-change-card_now").is_none());
+        assert!(rt.find("board-scout-dismiss-card_now").is_some());
+    }
 }
