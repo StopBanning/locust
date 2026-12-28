@@ -252,3 +252,18 @@ fn only_a_file_the_person_picked_is_copied_in_and_a_refused_start_leaves_nothing
     assert!(!copy.exists());
     assert_eq!(read(&p.outer.join("secret.txt")), "secret");
 }
+
+/// The person's own ignore list holds a name in an older alphabet: the line is added and nothing of theirs is lost.
+#[test]
+fn an_ignore_list_that_is_not_plain_text_keeps_every_rule_of_the_persons() {
+    let p = project();
+    let exclude = p.root.join(".git").join("info").join("exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    let theirs = b"secrets.env\ncaf\xe9.txt\nlast".to_vec();
+    std::fs::write(&exclude, &theirs).unwrap();
+    keep_out_of_git(&p.root);
+    let after = std::fs::read(&exclude).unwrap();
+    assert_eq!(after, [theirs.as_slice(), b"\n.locust/\n"].concat());
+    keep_out_of_git(&p.root);
+    assert_eq!(std::fs::read(&exclude).unwrap(), after);
+}

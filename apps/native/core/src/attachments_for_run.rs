@@ -401,11 +401,24 @@ pub(crate) fn keep_out_of_git(folder: &Path) {
         return;
     }
     let exclude = folder.join(".git").join("info").join("exclude");
-    let current = std::fs::read_to_string(&exclude).unwrap_or_default();
-    if let Some(next) = exclude_with(&current) {
-        let _ = exclude.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(&exclude, next);
+    let _ = add_to_exclude(&exclude);
+}
+
+/// The `.locust/` line added to a repository's exclude file. Read as bytes and only ever added to: the person's own
+/// rules can be in any alphabet, and one that would not read as text once cost them the whole list.
+pub(crate) fn add_to_exclude(exclude: &Path) -> std::io::Result<()> {
+    let current = match std::fs::read(exclude) {
+        Ok(current) => current,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&current);
+    let Some(next) = exclude_with(&text) else { return Ok(()) };
+    if let Some(parent) = exclude.parent() {
+        std::fs::create_dir_all(parent)?;
     }
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(exclude)?;
+    std::io::Write::write_all(&mut file, next[text.len()..].as_bytes())
 }
 
 #[cfg(test)]

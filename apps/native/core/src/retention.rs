@@ -242,19 +242,10 @@ pub fn read_storage_report_kept(ledger_dir: &Path) -> Result<StorageReport, Stri
     crate::invariants::lock(READER.get_or_init(Default::default)).report(ledger_dir)
 }
 
+/// As a conversation deleted by hand goes, and dated as one: the copy already in the Trash is only ever replaced by the
+/// rename. Taken away first, it was lost when somebody else had just moved the conversation there.
 fn move_to_trash(ledger_dir: &Path, mission_id: &str) -> io::Result<bool> {
-    let from = ledger_dir.join(format!("{mission_id}.jsonl"));
-    let trash_dir = ledger_dir.join(".trash");
-    let to = trash_dir.join(format!("{mission_id}.jsonl"));
-    fs::create_dir_all(&trash_dir)?;
-    if to.exists() {
-        let _ = fs::remove_file(&to);
-    }
-    match fs::rename(&from, &to) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
+    crate::trash::delete_mission(ledger_dir, mission_id, &[]).map_err(io::Error::other)
 }
 
 /// Preview or execute pruning of old native conversations, preserving running turns and continuity chains.
@@ -522,6 +513,18 @@ mod tests {
             });
             fs::write(root.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
         }
+    }
+
+    #[test]
+    fn a_conversation_somebody_else_just_put_in_the_trash_stays_there() {
+        let root = temp_root();
+        seed(&root, &[("m_gone", 100, None)]);
+        assert!(move_to_trash(&root, "m_gone").unwrap());
+        // It is in the Trash and no longer in the list: a second tidy-up that still had it on its own list.
+        assert!(!move_to_trash(&root, "m_gone").unwrap());
+        assert!(root.join(".trash").join("m_gone.jsonl").exists());
+        assert!(crate::trash::restore_mission(&root, "m_gone").unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     pub(super) fn remaining(root: &Path) -> Vec<String> {
