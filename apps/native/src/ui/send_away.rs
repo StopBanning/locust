@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Origin {
     pub(super) draft_key: String,
     pub(super) queue_key: Option<String>,
@@ -477,6 +478,8 @@ pub(super) fn poll(s: &mut State) -> bool {
                 thread_view::forget_run_folders();
                 let unconfirmed = unconfirmed(&error);
                 let named_project=send.start.named_project.take();
+                // A cloud send and one into a named project keep their own.
+                let kept_elsewhere = named_project.is_some() || send.start.cloud.is_some() || send.from_card;
                 if let Some(moved)=named_project {
                     crate::named_project_send::land_move(s,&moved,Some(&error));
                     if unconfirmed {crate::named_project_send::hold_unknown(s,moved,&send.origin);}
@@ -496,6 +499,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     remember_unconfirmed_stop(s, send.window_send_id.take(), send.stop_when_named.take().is_some());
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
+                    if !held && !kept_elsewhere { hold_unanswered(s, &send.origin); }
                 } else if !held && !send.from_card {
                     return_draft(s, &send.origin, &error);
                 } else {
@@ -722,6 +726,52 @@ pub(super) fn stop_failed(s: &mut State, asked: &str, why: String) {
 pub(super) fn stop_pressed_again(s: &mut State) {
     let Some(pane) = &s.ledger else { return };
     s.away_stops.retain(|stop| stop.turn != pane.snapshot.tip);
+}
+
+/// A message from the box whose send was never answered. It may be running, so it is never sent again or put back by
+/// itself; the box it was written in offers it.
+pub(super) struct Unanswered {
+    id: u128,
+    pub(super) origin: Origin,
+}
+
+fn hold_unanswered(s: &mut State, origin: &Origin) {
+    // A queued row and a card still have their own words.
+    if origin.files.is_none() { return; }
+    s.unanswered.push(Unanswered { id: locust_core::invariants::unique_nanos(), origin: origin.clone() });
+}
+
+/// The start on screen was never answered.
+pub(super) fn hold_unanswered_on_screen(s: &mut State, origin: &Origin) {
+    if s.send_start.cloud.is_none() && s.send_start.named_project.is_none() && s.decision_press.is_none() {
+        hold_unanswered(s, origin);
+    }
+}
+
+pub(super) fn unanswered_here(s: &State) -> Option<(&Origin, u128)> {
+    let key = conversation_draft_key(s)?;
+    s.unanswered.iter().find(|one| one.origin.draft_key == key).map(|one| (&one.origin, one.id))
+}
+
+/// Discard, or the first half of putting it back.
+pub(super) fn forget_unanswered(s: &mut State, id: u128) -> Option<Origin> {
+    let at = s.unanswered.iter().position(|one| one.id == id)?;
+    let origin = s.unanswered.remove(at).origin;
+    s.send_refusals.remove(&origin.draft_key);
+    Some(origin)
+}
+
+pub(super) fn put_back_unanswered(s: &mut State, tx: &mut Tx, id: u128) {
+    if unanswered_here(s).is_none_or(|(_, here)| here != id) { return; }
+    let Some(origin) = forget_unanswered(s, id) else { return };
+    give_back_carried(s, &origin, true);
+    let together = composer::Drafts::restored_text(&origin.words, &s.draft.text);
+    s.draft.replace_text(together);
+    let mut files = origin.files.unwrap_or_default();
+    composer::drafts::add_unique_files(&mut files, std::mem::take(&mut s.attached));
+    s.attached = files;
+    s.draft.focused = true;
+    tx.focus_key("composer");
 }
 
 pub(super) const RETURNED_ELSEWHERE: &str =

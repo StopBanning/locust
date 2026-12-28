@@ -640,6 +640,8 @@ pub(super) struct State {
     pub(super) send_start: send_away::Start,
     pub(super) send_starts: u64,
     pub(super) send_refusals: HashMap<String, String>,
+    /// Messages whose send was never answered, kept beside the box they were written in.
+    pub(super) unanswered: Vec<crate::send_away::Unanswered>,
     pub(super) draft_return_note: Option<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
@@ -1153,6 +1155,7 @@ impl Default for State {
             send_start: send_away::Start::default(),
             send_starts: 0,
             send_refusals: HashMap::new(),
+            unanswered: Vec::new(),
             draft_return_note: None,
             #[cfg(test)]
             test_send: None,

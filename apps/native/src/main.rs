@@ -4127,6 +4127,8 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         if let Some(row) = s.queue_in_flight.take() {
                             let originals = std::mem::take(&mut s.queue_originals);
                             composer_wiring::keep_unacknowledged(s, row, originals);
+                        } else if let Some(origin) = &origin {
+                            send_away::hold_unanswered_on_screen(s, origin);
                         }
                         s.decision_press = None;
                         refresh_recent(s);

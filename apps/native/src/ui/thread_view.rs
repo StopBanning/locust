@@ -1035,6 +1035,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
                     .on_press_tx(move |s:&mut State,tx|crate::named_project_send::restore(s,tx,handle)))));
         }
+        if let Some((held, handle)) = crate::send_away::unanswered_here(s) {
+            let files = held.files.as_ref().map_or(0, Vec::len);
+            composer_stack = composer_stack.child(col().key("send-unanswered").w_full()
+                .child(text("Your message may already have been sent — check the conversation before pressing Send.").font(type_::LABEL).color(p.amber).wrap())
+                .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
+                .children((files > 0).then(|| text(composer::attachment_label(files)).font(type_::LABEL).color(p.muted)))
+                .child(row().center_y()
+                    .child(apart(|| crate::look::controls::ghost_button(&l, "Put back in the box").key("send-unanswered-restore")
+                        .on_press_tx(move |s: &mut State, tx| crate::send_away::put_back_unanswered(s, tx, handle))))
+                    .child(apart(|| crate::look::controls::ghost_button(&l, "Discard").key("send-unanswered-discard")
+                        .on_press(move |s: &mut State| { crate::send_away::forget_unanswered(s, handle); })))));
+        }
         let refused=crate::send_away::refusal(s);
         let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
         if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {

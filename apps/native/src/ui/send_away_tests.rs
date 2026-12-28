@@ -124,6 +124,40 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
         REFUSAL.to_owned()
     };
     assert_eq!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(note.as_str())), !started);
+    assert_eq!(rt.state.unanswered.len(), usize::from(lost), "only a send nobody answered is kept aside");
+    if lost {
+        // It may be running, so it is offered and never put back by itself.
+        assert!(rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some(WORDS)));
+        press(&mut rt, "send-unanswered-restore");
+        assert_eq!(rt.state.draft.text, WORDS);
+        assert!(rt.state.unanswered.is_empty() && rt.find("send-unanswered").is_none());
+        assert!(seen.try_recv().is_err(), "nothing was sent again");
+    }
+}
+
+/// The same with the conversation still on screen, and with a file.
+#[test]
+fn an_unanswered_send_on_screen_keeps_its_words_and_files_to_put_back() {
+    let mut rt = refusal_fixture();
+    let (go, answers) = mpsc::channel::<Result<Started, String>>();
+    let answers = std::sync::Mutex::new(answers);
+    rt.state.test_send = Some(Arc::new(move |_: Option<String>, _: String| answers.lock().unwrap().recv_timeout(HOLD).unwrap()));
+    let (land, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.draft.replace_text(WORDS);
+        s.attached = vec!["notes.md".into()];
+        submit_composer(s, tx, false);
+    });
+    assert!(rt.state.sending.is_pending());
+    answer(&mut rt, &go, &landed, Err(LOST.into()));
+    assert_eq!(rt.state.draft.text, "");
+    rt.update(|s, _| s.draft.replace_text("My next message"));
+    press(&mut rt, "send-unanswered-restore");
+    assert_eq!(rt.state.draft.text, format!("{WORDS}\n\nMy next message"));
+    assert_eq!(rt.state.attached, ["notes.md"]);
 }
 
 // case: apps/desktop/src/renderer/src/components/Composer.tsx:1312–1333 clears at dispatch and never restores when started.
