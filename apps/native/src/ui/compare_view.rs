@@ -2409,6 +2409,7 @@ fn request_compares(s: &mut State, recover: bool) {
                         receipt_problems: Default::default(),
                         recovery_live: Some(RecoveryOwner{initial:live.into_iter().collect(),fresh}), engine:None, waker:Default::default(),
                     });
+                    host.tidy_kept_at_startup();
                     CompareReruns::new(cmp_store.clone(), host).settle_leftover();
                 }
                 // Unknown ownership is not permission to remove copies.
@@ -3001,6 +3002,85 @@ impl NativeRerunsHost {
             }
         }
         let _=remove_compare_copies(&compare.compare_id,&copy_root);
+    }
+    /// A successful Keep remains successful even when a page in a
+    /// different process held its old copy through cleanup. Startup is
+    /// the next chance to remove those already-retired directories, not
+    /// a new Keep or permission to delete by a loose name prefix.
+    fn tidy_kept_at_startup(&self){
+        use std::io::ErrorKind;
+        // Only the app's own managed root is covered by this fallback.
+        // A custom root or reparse point is not a new deletion authority.
+        let root=compare_root(&self.store);
+        if root!=self.store.root().join("compare"){return;}
+        let plain=|meta:&std::fs::Metadata|{
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes()&0x400!=0{return false;}
+            }
+            !meta.file_type().is_symlink()
+        };
+        let plain_dir=|path:&Path|{
+            let Ok(meta)=std::fs::symlink_metadata(path) else{return false;};
+            meta.is_dir()&&plain(&meta)&&self.store.check(path).ok().as_deref()==Some(path)
+        };
+        if !plain_dir(&root){return;}
+        let Ok(list)=self.cmp_store.list() else{return;};
+        let Some(owner)=&self.recovery_live else{return;};
+        for listed in list.into_iter().filter(|cmp|cmp.kept.is_some()&&copies(cmp)&&cmp.rerun_of.is_none()){
+            let Ok(_operation)=locust_core::compare::begin_operation(&self.store,&listed.compare_id) else{continue;};
+            let Ok(Some(cmp))=self.cmp_store.get(&listed.compare_id) else{continue;};
+            if cmp.kept.is_none()||!copies(&cmp)||cmp.rerun_of.is_some(){continue;}
+            let ids:Vec<_>=cmp.slots.iter().flat_map(|col|col.mission_ids.iter().chain(&col.retried))
+                .chain(cmp.judge.as_ref().into_iter().flat_map(|judge|judge.mission_ids.iter().chain(&judge.panel_mission_ids))).collect();
+            // Never use the earlier presentation or initial startup list
+            // as new authority to remove a directory.
+            let Ok(live)=(owner.fresh)() else{continue;};
+            if live.iter().any(|id|ids.iter().any(|recorded|
+                recorded.as_str()==id.strip_prefix("pending:").unwrap_or(id))){continue;}
+            for col in &cmp.slots{
+                if col.mission_ids.is_empty(){continue;}
+                let name=locust_core::compare::compare_tree_id(&cmp.compare_id,col.slot);
+                let copy=root.join(&name);
+                // An already-removed path is not evidence authorizing
+                // removal of a different path or a manifest on its own.
+                match std::fs::symlink_metadata(&copy){
+                    Err(e) if e.kind()==ErrorKind::NotFound=>continue,
+                    Ok(_)=>{},
+                    Err(_)=>continue,
+                }
+                if !plain_dir(&copy)||locust_core::desk_compare::checked_copy(&self.store,&cmp,col).is_err(){continue;}
+                if cmp.changes_in==Some(ChangesIn::Copy){
+                    // The ordinary cleanup accepts a comparison prefix.
+                    // Here the existing checked exact slot is the complete
+                    // authority. Do not sweep names that merely resemble it.
+                    if std::fs::remove_dir_all(&copy).is_ok(){
+                        let manifest=root.join(format!("{name}.manifest.json"));
+                        if std::fs::symlink_metadata(&manifest).is_ok_and(|m|m.is_file()&&plain(&m))
+                            && self.store.check(&manifest).ok().as_deref()==Some(manifest.as_path()){
+                            let _=std::fs::remove_file(manifest);
+                        }
+                    }
+                }else{
+                    // Worktree cleanup has an additional project and git
+                    // ownership proof. Never infer the project from a
+                    // leftover directory's .git file.
+                    let Some(mission)=col.mission_ids.last() else{continue;};
+                    let Ok(snap)=locust_core::desk_compare::snapshot(&self.store,mission) else{continue;};
+                    let Some(workspace)=snap.turn_metas.iter().find(|meta|meta.mission_id==*mission).and_then(|meta|meta.workspace_id.as_deref()) else{continue;};
+                    let Ok(Some(project))=locust_core::folders::path_of(&self.store,workspace) else{continue;};
+                    let Ok(project)=locust_core::desk_compare::checked_project(&self.store,Some(Path::new(&project)),&cmp) else{continue;};
+                    let Ok(porcelain)=locust_core::changes::git(&project,&["worktree","list","--porcelain"]) else{continue;};
+                    // A missing or unreadable registration must not
+                    // authorize pruning any branches or other worktrees.
+                    let branch=locust_core::worktrees::recorded_branch_of(&porcelain,&copy);
+                    if branch==format!("locust/{name}"){
+                        discard_compare_worktrees(&project,&cmp.compare_id,&[col.slot],&root);
+                    }
+                }
+            }
+        }
     }
     /// Startup and a deliberate Run again share the same checked child
     /// recovery. Holding the parent's operation for the latter does not
@@ -8176,6 +8256,69 @@ mod compare_startup_recovery_job217_tests {
         recover_after_join(&mut s);
         assert!(!s.compare.startup_recovery, "a later team read is not another start");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // A held page in a prior window may have kept an ordinary comparison
+    // directory from being removed. The startup owner must remove only
+    // the checked, already-kept, non-running copy, never land it again.
+    #[test]
+    fn job254_startup_retires_only_proven_kept_copy_directories_after_owner_check() {
+        let root=std::env::temp_dir().join(format!("kept-copy-recovery-{}",locust_core::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let rows=locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let project=root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("notes.txt"),"person kept these bytes").unwrap();
+        let fixture=|mission:&str,kept:bool,proved:bool|{
+            let cmp=rows.create(CreateCompareInput{
+                teammate_id:None,prompt:"Compare fixture".into(),
+                routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("codex","b")],
+                changes:true,changes_in:Some(ChangesIn::Copy),blind:false,base:None,rerun_of:None,
+            }).unwrap();
+            let copy=compare_root(&store).join(locust_core::compare::compare_tree_id(&cmp.compare_id,CompareSlotId::A));
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("notes.txt"),"left-over copy, not the project bytes").unwrap();
+            let cwd=if proved{copy.as_path()}else{project.as_path()};
+            let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,mission,"Question","a","fixture","codex",&[],None,
+                &serde_json::json!({"cwd":cwd,"workspaceId":locust_core::people::workspace_id(&project)})).unwrap();
+            writer.append("run.completed",serde_json::json!({"process":{"exitCode":0}}),None).unwrap();
+            drop(writer);
+            rows.add_turn(&cmp.compare_id,CompareSlotId::A,mission).unwrap();
+            if kept {rows.keep(&cmp.compare_id,CompareSlotId::A,Some(vec!["notes.txt".into()])).unwrap();}
+            (cmp.compare_id,copy)
+        };
+        let good=fixture("m_kept_cleanup",true,true);
+        let live=fixture("m_kept_live",true,true);
+        let wrong=fixture("m_kept_wrong_copy",true,false);
+        let open=fixture("m_unkept_copy",false,true);
+        let unrelated=compare_root(&store).join(format!("{}-unrelated",good.0));
+        std::fs::create_dir_all(&unrelated).unwrap();
+        std::fs::write(unrelated.join("notes.txt"),"not a column copy").unwrap();
+        let build=||{let mut s=Box::new(State::default());s.data=Some(store.clone());s};
+        // Even when the initial read answered, a failed fresh ownership
+        // query on this worker cannot become permission to remove copies.
+        let calls=std::sync::atomic::AtomicUsize::new(0);
+        let mut s=build();
+        s.compare.startup_live_read=Some(Box::new(move||{
+            if calls.fetch_add(1,Ordering::SeqCst)==0{Ok(vec![])}else{Err("Engine unavailable".into())}
+        }));
+        recover_once_joined(&mut s);
+        recover_after_join(&mut s);
+        wait_for_compares(&mut s);
+        assert!(good.1.is_dir(),"fresh owner was unknown");
+        drop(s);
+        let mut s=build();
+        s.compare.startup_live_read=Some(Box::new(||Ok(vec!["m_kept_live".into()])));
+        recover_once_joined(&mut s);
+        recover_after_join(&mut s);
+        wait_for_compares(&mut s);
+        assert!(!good.1.exists(),"the ordinary kept comparison's exact leftover was removed at start");
+        assert!(live.1.is_dir()&&wrong.1.is_dir()&&open.1.is_dir());
+        assert_eq!(std::fs::read_to_string(unrelated.join("notes.txt")).unwrap(),"not a column copy");
+        assert_eq!(std::fs::read_to_string(project.join("notes.txt")).unwrap(),"person kept these bytes");
+        assert!(rows.get(&good.0).unwrap().unwrap().kept.is_some(),"the original successful Keep remains true");
+        drop(s);
+        let _=std::fs::remove_dir_all(root);
     }
 
     #[test]
