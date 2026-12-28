@@ -684,6 +684,8 @@ pub(super) fn dismiss_cards(s: &mut State, card_ids: Vec<String>, how: Option<Sc
     }
 }
 
+const SENT_NOT_NOTED: &str = "Sent, but Scout could not note it, so its answer will not come back as a card.";
+
 pub(super) fn sent_comment(
     s: &mut State,
     card_id: String,
@@ -691,8 +693,16 @@ pub(super) fn sent_comment(
     teammate_id: String,
 ) {
     if let Some(host) = ensure_host(s) {
-        let st = host.scout.sent_comment(&card_id, &mission_id, &teammate_id);
-        s.scout.state = Some(st);
+        match host.scout.sent_comment(&card_id, &mission_id, &teammate_id) {
+            Ok(st) => {
+                s.scout.post_errors.remove(&card_id);
+                s.scout.state = Some(st);
+            }
+            // It went out, so it is never sent again from here: the card stays and says what will be missing.
+            Err(_) => {
+                s.scout.post_errors.insert(card_id, SENT_NOT_NOTED.to_owned());
+            }
+        }
     } else if let Some(st) = &mut s.scout.state {
         st.cards.retain(|c| c.card_id != card_id);
     }
@@ -1317,6 +1327,13 @@ fn render_card(
             );
         }
         box_el = box_el.child(post_box);
+    } else if let Some(err) = panel.post_errors.get(&card.card_id) {
+        box_el = box_el.child(
+            text(err.clone())
+                .font(type_::BODY_INHERITED)
+                .color(l.c("text-primary"))
+                .wrap(),
+        );
     }
 
     let mut actions = row().w_full().gap(l.t.px("space-3")).center_y().flex_wrap();
@@ -3582,6 +3599,32 @@ pub(super) mod tests {
         let updated_words = collect_rt_text(&rt);
         assert!(updated_words.contains("Updated reply text."));
         assert!(updated_words.contains("Post it on #212"));
+    }
+
+    #[test]
+    fn an_ask_that_was_sent_but_could_not_be_noted_says_so_on_its_card() {
+        let root = std::env::temp_dir().join(format!("scout-not-noted-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("scout.json", &serde_json::json!({"settings":{"on":false},"cards":[
+            {"cardId":"c_ask","at":"2026-12-20T12:00:00Z","key":"comment-ask:fixture","urgency":"now","said":"You asked on #2",
+             "commentAsk":{"id":"7","repository":"acme/app","number":2,"url":"https://github.com/acme/app/issues/2","message":"Made-up ask."}}
+        ]})).unwrap();
+        let mut s = base_state(true);
+        s.demo = true;
+        s.data = Some(store.clone());
+        let host = ensure_host(&mut s).unwrap();
+        let mut state = host.scout.state_checked().unwrap();
+        state.settings.on = true;
+        s.scout.state = Some(state);
+        std::fs::write(store.root().join("scout.json"), b"damaged").unwrap();
+        sent_comment(&mut s, "c_ask".into(), "m_fixture".into(), "tm_fixture".into());
+        let rt = render_state(s, home_sec_el);
+        let words = collect_rt_text(&rt);
+        assert!(words.contains("You asked on #2"), "{words}");
+        assert!(words.contains(SENT_NOT_NOTED), "{words}");
+        drop(rt);
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     // case: says when posted or failed and never offers Post again

@@ -869,8 +869,8 @@ fn raises_a_failed_turn_with_its_reason_and_open_it_with_no_post() {
         .card_id
         .clone();
 
-    scout.sent_comment(&card_a, "m-a", "ada");
-    scout.sent_comment(&card_b, "m-b", "lin");
+    scout.sent_comment(&card_a, "m-a", "ada").unwrap();
+    scout.sent_comment(&card_b, "m-b", "lin").unwrap();
     assert!(scout.state().cards.is_empty());
 
     deps.comment_answers
@@ -932,7 +932,7 @@ fn raises_a_failed_turn_with_its_reason_and_open_it_with_no_post() {
         .lock()
         .unwrap()
         .insert("m-c".to_owned(), CommentAnswer::Failed("already failed".to_owned()));
-    let after_sent_c = scout.sent_comment(&card_c, "m-c", "lin");
+    let after_sent_c = scout.sent_comment(&card_c, "m-c", "lin").unwrap();
     assert!(after_sent_c
         .cards
         .iter()
@@ -1053,7 +1053,7 @@ fn scout_edit_post_updates_message_before_attempted_and_rejects_empty_or_attempt
     let scout = Scout::with_scheduler(deps.clone(), sched.clone());
     let state = scout.look();
     let ask_id = state.cards[0].card_id.clone();
-    scout.sent_comment(&ask_id, "m-20", "ada");
+    scout.sent_comment(&ask_id, "m-20", "ada").unwrap();
     deps.comment_answers
         .lock()
         .unwrap()
@@ -1098,7 +1098,7 @@ fn scout_post_writes_attempted_before_gh_and_saves_posted_url() {
     let sched = FakeScheduler::new(ts("2026-09-16T10:00:00Z").timestamp_millis());
     let scout = Scout::with_scheduler(deps.clone(), sched.clone());
     let ask_id = scout.look().cards[0].card_id.clone();
-    scout.sent_comment(&ask_id, "m-21", "ada");
+    scout.sent_comment(&ask_id, "m-21", "ada").unwrap();
     deps.comment_answers
         .lock()
         .unwrap()
@@ -1138,7 +1138,7 @@ fn says_why_a_post_failed_and_never_retries_after_looks_or_restart() {
     let sched = FakeScheduler::new(ts("2026-09-16T10:00:00Z").timestamp_millis());
     let scout = Scout::with_scheduler(deps.clone(), sched.clone());
     let ask_id = scout.look().cards[0].card_id.clone();
-    scout.sent_comment(&ask_id, "m-22", "ada");
+    scout.sent_comment(&ask_id, "m-22", "ada").unwrap();
     deps.comment_answers
         .lock()
         .unwrap()
@@ -1599,7 +1599,7 @@ fn host_reads_comments_posts_via_gh_input_hook_and_reads_last_teammate_and_comme
 fn answered_post(deps: &Arc<MockCommentDeps>, scout: &Arc<Scout>) -> String {
     deps.comment_queue.lock().unwrap().push(vec![ok_gh_comment(23, "colin", "/locust ada go", 212, "2026-09-16T10:00:10Z")]);
     let ask_id = scout.look().cards[0].card_id.clone();
-    scout.sent_comment(&ask_id, "m-23", "ada");
+    scout.sent_comment(&ask_id, "m-23", "ada").unwrap();
     deps.comment_answers.lock().unwrap().insert("m-23".to_owned(), CommentAnswer::Text("Reply".to_owned()));
     scout.on_run_ended("m-23");
     scout.state().cards[0].card_id.clone()
@@ -1618,6 +1618,26 @@ fn a_tried_comment_cannot_have_its_text_changed() {
     let err = scout.edit_post(&post_id, "Different words").unwrap_err();
     assert!(err.contains("cannot be changed"), "{err}");
     assert_eq!(scout.state().cards[0].fact.post.clone().unwrap().message, "Reply\n\nWritten by Ada, a Locust teammate.");
+}
+
+// The ask went out, but Scout could not write down which conversation answers it: that is said, never hidden.
+#[test]
+fn a_sent_ask_scout_could_not_note_says_so_and_keeps_its_card() {
+    let tmp = TempDir::new();
+    let deps = MockCommentDeps::new(tmp.path(), "2026-09-16T10:00:00Z");
+    deps.seed_on(None);
+    deps.comment_queue
+        .lock()
+        .unwrap()
+        .push(vec![ok_gh_comment(23, "colin", "/locust ada go", 212, "2026-09-16T10:00:10Z")]);
+    let scout = Scout::with_scheduler(deps.clone(), FakeScheduler::new(0));
+    let ask_id = scout.look().cards[0].card_id.clone();
+    let saved = fs::read(&deps.file).unwrap();
+    fs::write(&deps.file, b"damaged").unwrap();
+    assert!(scout.sent_comment(&ask_id, "m-23", "ada").is_err());
+    fs::write(&deps.file, &saved).unwrap();
+    assert_eq!(scout.state().cards[0].card_id, ask_id);
+    assert!(scout.sent_comment(&ask_id, "m-23", "ada").unwrap().cards.is_empty());
 }
 
 /// Electron's reader fixture: no process, network, model, or real account.
@@ -1896,7 +1916,7 @@ fn raises_the_full_answer_only_for_the_started_ask_including_a_turn_completed_be
         "mission".into(),
         CommentAnswer::Text("Fixed.\nAll details.".into()),
     );
-    let state = scout.sent_comment(&card, "mission", "ada");
+    let state = scout.sent_comment(&card, "mission", "ada").unwrap();
     assert_eq!(state.cards[0].fact.said, "Ada answered your ask on #212");
     assert_eq!(
         state.cards[0].fact.post.as_ref().unwrap().message,

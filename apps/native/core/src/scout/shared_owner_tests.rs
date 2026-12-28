@@ -288,7 +288,7 @@ fn job225_scout_end_reads_the_other_desktops_exact_new_comment_turn(){
     ]});
     store.save_json(SCOUT_FILE,&seed).unwrap();
     a.state_checked().unwrap();b.state_checked().unwrap();
-    a.sent_comment("ask-fixture","m_fixture_comment","tm_fix");
+    a.sent_comment("ask-fixture","m_fixture_comment","tm_fix").unwrap();
     *db.comment_answer.lock().unwrap()=Some(CommentAnswer::Text("The other owner has the answer.".into()));
     b.on_run_ended("m_fixture_comment");
     let state=b.state_checked().unwrap();

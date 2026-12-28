@@ -2959,24 +2959,26 @@ impl Scout {
         if self.pending_event(mission_id,&kept){self.gave_up(mission_id,why);}
     }
 
+    /// The ask on this card was sent as `mission_id`, whose answer comes back as a card. An error means that could
+    /// not be saved, so it will not.
     pub fn sent_comment(
         &self,
         card_id: &str,
         mission_id: &str,
         teammate_id: &str,
-    ) -> ScoutState {
+    ) -> Result<ScoutState, String> {
         let team = self.deps.team().unwrap_or_default();
         let name = team
             .into_iter()
             .find(|m| m.teammate_id == teammate_id)
             .map(|m| m.name)
             .unwrap_or_else(|| "Your teammate".to_owned());
-        let state = self.mutate(|latest| {
+        let state = self.try_mutate(|latest| {
             let Some(card) = latest.cards.iter().find(|c| c.card_id == card_id) else {
-                return latest.clone();
+                return Ok(latest.clone());
             };
             let Some(ask) = card.fact.comment_ask.clone() else {
-                return latest.clone();
+                return Ok(latest.clone());
             };
             let mut next = latest.clone();
             next.cards.retain(|c| c.card_id != card_id);
@@ -2999,9 +3001,9 @@ impl Scout {
                     week.sent += 1;
                 }
             }
-            next
-        });
-        self.answer_comment(mission_id).unwrap_or(state)
+            Ok(next)
+        }, true)?;
+        Ok(self.answer_comment(mission_id).unwrap_or(state))
     }
 
     pub fn answer_comment(&self, mission_id: &str) -> Option<ScoutState> {
