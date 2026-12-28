@@ -470,7 +470,7 @@ pub(super) fn close_competing_panes(s: &mut State) {
     }
     crate::changes_panel::close(s);
     s.inspector_open = false;
-    s.review = None;
+    crate::review_changes::leave(s);
     s.beside = None;
     crate::reply_actions::cancel_file_open(s);
     s.file_view = None;

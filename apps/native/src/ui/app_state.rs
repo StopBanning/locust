@@ -418,6 +418,10 @@ pub(super) struct State {
     #[cfg(test)]
     pub(super) review_send_hook: Option<crate::review_action::SendHook>,
     pub(super) review_settling: Option<crate::review_changes::Settlement>,
+    /// A closed panel whose landing or resolve is still being made.
+    pub(super) review_finishing: Option<crate::review_changes::Review>,
+    /// Where the landing message's field writes in the frame its panel goes.
+    pub(super) review_gone: rune::TextEdit,
     #[cfg(test)]
     pub(super) review_test_host: Option<crate::review_changes::TestHost>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
@@ -1010,6 +1014,8 @@ impl Default for State {
             #[cfg(test)]
             review_send_hook: None,
             review_settling: None,
+            review_finishing: None,
+            review_gone: rune::TextEdit::default(),
             #[cfg(test)]
             review_test_host: None,
             selection_ask: None,

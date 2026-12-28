@@ -207,7 +207,7 @@ pub(super) fn control(s: &State, p: &Palette, window: Option<f32>) -> Option<El>
             return;
         }
         // App.tsx:10405–10411 closes the competing panels when opening Changes.
-        s.review = None;
+        crate::review_changes::leave(s);
         s.inspector_open = false;
         s.terminal.open = false;
         crate::invariants::lock(&s.browser.host).open = false;

@@ -1432,6 +1432,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.tag_job.set_waker(waker.clone());
     s.next_steps_job.set_waker(waker.clone());
     s.review_job.set_waker(waker.clone());
+    s.terminal.catchup.set_waker(waker.clone());
     s.github_job.set_waker(waker.clone());
     s.connectors_job.set_waker(waker.clone());
     s.connectors.add.set_waker(&waker);
@@ -1542,6 +1543,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
             look_for_folders = s.last_restore.is_some();
         }
         startup_mark!("last_restore");
+        // Elsewhere the engine does it (engine_process.rs): the runs are its own.
+        #[cfg(windows)]
         if startup {
             locust_core::cursor_config::recover_on_startup(store.root());
         }
@@ -1902,6 +1905,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         .unwrap_or_else(|| default_composer_runtime(s));
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
     let fresh_model = target.fresh_account_default(runtime);
+    // A queued message has the choices it was queued with, not what the chip says now.
+    let shown_level = if s.queue_in_flight.is_none() { thread_view::level_on_the_chip(s, &target) } else { None };
     if from_page && teammate_id == LEDGER_TARGET {
         // Named by its agent, as Recent names a conversation nobody owns (`recent_header`).
         header.name = engine::runtime_name(runtime).into();
@@ -2025,7 +2030,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                 } else {send(conversation,message)};
             }
             let model = pick.as_ref().map(|p| p.model.as_str());
-            let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
+            let effort = pick.as_ref().and_then(|p| p.effort.as_deref()).or(shown_level.as_deref());
             let runtime = pick.as_ref().and_then(|p| p.runtime.clone());
             let account = if cloud.is_some() { Some(None) } else { pick.as_ref().and_then(|p| p.account.clone()) };
             if let Some(teammate) = native_job {

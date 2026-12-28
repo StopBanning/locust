@@ -163,7 +163,6 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let digit = ('1'..='9').contains(&ch);
     if s.draft.focused
         || s.find_query.focused
-        || s.palette_query.focused
         || crate::approval_card::typing_reason(s)
         || s.sidebar_query.focused
         || s.rename_id.is_some()

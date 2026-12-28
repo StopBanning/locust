@@ -136,6 +136,11 @@ pub(super) fn route_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> (Stri
     (route.runtime.to_owned(), route.model.to_owned(), route.account.map(str::to_owned), route.effort.map(str::to_owned))
 }
 
+/// The level the chip shows: what a send is given, so the run is never on another one than the person was shown.
+pub(super) fn level_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> Option<String> {
+    composer_route(s, target).shown_effort
+}
+
 pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
     let target = composer_target(s)?;
     let route = composer_route(s, &target);

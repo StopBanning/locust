@@ -385,6 +385,11 @@ fn request_read(s: &mut State, kind: ReadKind) {
         TeamActivity { scope, kind, routine_revision, rule_revision, team_revision, note_at_press, answer }
     });
 }
+/// What the month is added up from, each turn on whoever ran it.
+fn month_turns(store: &crate::store::Store) -> Result<Vec<locust_core::usage::UsageTurn>, String> {
+    let owners = people::team(store).map_or(Value::Null, |team| team["missionOwners"].clone());
+    locust_core::usage_ledger::usage_turns_owned(store, &owners, false)
+}
 fn read_profile(store: &crate::store::Store, kind: ReadKind, folder: Option<&str>) -> ReadAnswer {
     read_profile_with_team(store, kind, folder, None)
 }
@@ -392,10 +397,10 @@ fn read_profile_with_team(store: &crate::store::Store, kind: ReadKind, folder: O
     let mut answer = ReadAnswer { month: None, roster: None, profile: None, memories: None };
     match kind {
         ReadKind::Memory => answer.memories = Some(people::memories(store)),
-        ReadKind::Spend => answer.month = Some(locust_core::usage_ledger::usage_turns(store)),
+        ReadKind::Spend => answer.month = Some(month_turns(store)),
         ReadKind::Month => {
             answer.roster = people::team(store).ok().map(|team| roster_activity(store, &team));
-            answer.month = Some(locust_core::usage_ledger::usage_turns(store));
+            answer.month = Some(month_turns(store));
         }
         ReadKind::Full => {
             answer.profile = Some((|| {
@@ -410,7 +415,7 @@ fn read_profile_with_team(store: &crate::store::Store, kind: ReadKind, folder: O
                     rules: crate::approval_rule_store::list(store),
                 })
             })());
-            answer.month = Some(locust_core::usage_ledger::usage_turns(store));
+            answer.month = Some(month_turns(store));
         }
     }
     answer
