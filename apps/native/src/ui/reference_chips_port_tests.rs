@@ -373,3 +373,30 @@ fn the_repository_field_refuses_a_surrogate_pair_across_its_utf16_boundary() {
     assert_eq!(rt.state.reference_work.repository.text, format!("{allowed}a"), "a final one-unit edit fits");
     assert!(!rt.state.reference_work.busy, "editing alone never dispatches a download");
 }
+
+#[test]
+fn job253_removing_one_reference_does_not_remove_a_second_windows_addition() {
+    #[inline(never)]
+    fn mount(f: &Fixture, mission: &str) -> Box<Runtime<State>> {
+        let mut s=state(f,Some(mission));
+        read_list(&mut s);
+        Box::new(draw(s))
+    }
+    let f=Fixture::read();
+    let mission="mission_reference253_shared";
+    let original=references::add_folder(&f.1,&f.folder("first")).unwrap();
+    references::bind(&f.1,mission,None,&[original.id.clone()],None).unwrap();
+    let mut first=mount(&f,mission);
+    let mut second=mount(&f,mission);
+    let extra=f.folder("second");
+    press(&mut second,"reference-add-folder");
+    assert!(second.file_dialog().is_some());
+    second.resolve_file_dialog(Some(extra.clone())).unwrap();
+    second.frame(0.0);
+    let before=references::select(&f.1,Some(mission),None).unwrap();
+    assert_eq!(before.len(),2,"second window did add its reference");
+    press(&mut first,&format!("reference-remove-{}",original.id));
+    let after=references::select(&f.1,Some(mission),None).unwrap();
+    assert_eq!(after,vec![before[1].clone()],"Remove may drop only the chip that was pressed");
+    assert!(extra.is_dir());
+}

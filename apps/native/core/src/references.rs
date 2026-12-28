@@ -280,6 +280,30 @@ pub fn set(store: &Store, mission: &str, ids: &[String]) -> Result<(), String> {
     set_saving(store, mission, ids, |index| store.save_json(FILE, index))
 }
 
+/// Apply one named chip action to the durable current list, not the
+/// caller's entire painted snapshot. Return the list that was committed.
+pub fn change_item(store: &Store, mission: &str, id: &str, add: bool) -> Result<Vec<Item>, String> {
+    let _w = writes(store)?;
+    let mut s = load_locked(store)?;
+    let root = root_of(&s, mission)?;
+    let before = ids_for(&s, Some(mission))?;
+    let mut ids = before.clone();
+    if add {
+        if !ids.iter().any(|held| held == id) { ids.push(id.to_owned()); }
+    } else {
+        ids.retain(|held| held != id);
+    }
+    let selected = checked(&s, &ids)?;
+    if ids == before { return Ok(selected); }
+    s["turns"][&root] = json!(root);
+    s["turns"][mission] = json!(root);
+    s["conversations"][&root] = json!(ids);
+    store.save_json(FILE, &s)?;
+    collect(store, &mut s, &before);
+    store.save_json(FILE, &s)?;
+    Ok(selected)
+}
+
 /// The separate write seam also lets tests refuse the first save before any cache cleanup.
 fn set_saving(store: &Store, mission: &str, ids: &[String], save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let _w = writes(store)?;
