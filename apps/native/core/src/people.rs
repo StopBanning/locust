@@ -1375,6 +1375,12 @@ fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync
     #[cfg(test)]
     KEPT_AFTER_BYTES.with(|hook| if let Some(f) = hook.borrow_mut().take() { f(); });
     let after = owner_opened_stamp(&opened, &opened.metadata().ok()?);
+    #[cfg(test)]
+    let after = if KEPT_AFTER_STAMP_UNKNOWN.with(|slot| slot.replace(false)) {
+        None
+    } else {
+        after
+    };
     if stamp.is_some() && stamp != after { return None; }
     let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).ok()?);
     if let Some(stamp) = stamp {
@@ -1396,6 +1402,7 @@ thread_local! {
     static KEPT_UNKNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static KEPT_BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static KEPT_AFTER_BYTES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static KEPT_AFTER_STAMP_UNKNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static KEPT_BEFORE_MEMO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Native teammates files [`native_team_kept`] checked on this thread.
     static KEPT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

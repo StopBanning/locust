@@ -254,3 +254,18 @@ fn job252_owner_record_replaced_before_memo_publication_is_not_published() {
     assert_eq!(owner_of(&store, "m_fixture"), None);
     assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_after_with_different_length"));
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job252_unavailable_post_read_owner_descriptor_cannot_be_certified_by_the_path() {
+    let (_t, store) = fixture();
+    let path = store.electron().join("teammates.json");
+    std::fs::write(&path, roster_row("tm_fixture")).unwrap();
+    let before = owner_path_stamp(&path).unwrap().1.unwrap();
+    // Only the held descriptor's post-read observation is unavailable.
+    // The current pathname has its original, known metadata receipt.
+    KEPT_AFTER_STAMP_UNKNOWN.with(|slot| slot.set(true));
+    assert_eq!(owner_of(&store, "m_fixture"), None);
+    assert!(owner_path_stamp(&path).unwrap().1.unwrap() == before);
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_fixture"));
+}
