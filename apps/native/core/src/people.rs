@@ -1275,34 +1275,98 @@ fn native_team_kept(store: &Store) -> Option<std::sync::Arc<Value>> {
     (file["schemaVersion"] == 1 && file["teammates"].is_array()).then_some(file)
 }
 
-/// A JSON file parsed once and kept while it is unchanged (the same length and modified time: a save or a write changes
-/// the time). The sidebar asks a conversation's owner for every row it draws, and the window draws every frame while a
-/// turn's orb moves, so reading the file each time made each frame tens of milliseconds (speed-1 row 5).
+/// A JSON file parsed once and kept while its file identity, change
+/// time, size and modification time agree. A restored write time alone
+/// must not keep a stale owner. The sidebar asks for each drawn row:
+/// unchanged rows perform a stat (Windows: a metadata handle), not a
+/// fresh JSON read or Store::check.
 fn kept_json(path: &Path) -> Option<std::sync::Arc<Value>> {
     kept_json_if(path, || true)
 }
 
-/// [`kept_json`], reading the file again only when `allowed` agrees; a kept file is handed back without asking it.
+const MAX_KEPT_JSON: u64 = 2 * 1024 * 1024;
+
+#[derive(PartialEq, Eq)]
+struct OwnerStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: (crate::store_windows_rules::Identity, i64),
+}
+
+#[cfg(unix)]
+fn owner_unix_stamp(meta: &std::fs::Metadata) -> Option<OwnerStamp> {
+    use std::os::unix::fs::MetadataExt;
+    Some(OwnerStamp {
+        len: meta.len(), modified: meta.modified().ok()?,
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+fn owner_opened_stamp(file: &std::fs::File, meta: &std::fs::Metadata) -> Option<OwnerStamp> {
+    #[cfg(unix)]
+    { let _ = file; owner_unix_stamp(meta) }
+    #[cfg(windows)]
+    { Some(OwnerStamp {
+        len: meta.len(), modified: meta.modified().ok()?,
+        identity: crate::store_windows::file_cache_identity(file).ok()?,
+    }) }
+    #[cfg(not(any(unix, windows)))]
+    { let _ = (file, meta); None }
+}
+
+fn owner_path_stamp(path: &Path) -> Option<(u64, Option<OwnerStamp>)> {
+    #[cfg(unix)]
+    {
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() { return None; }
+        Some((meta.len(), owner_unix_stamp(&meta)))
+    }
+    #[cfg(not(unix))]
+    {
+        let file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() { return None; }
+        Some((meta.len(), owner_opened_stamp(&file, &meta)))
+    }
+}
+
+/// The cache is only a presentation shortcut. Unknown or changing
+/// metadata cannot publish a memo; read at most the existing 2 MiB
+/// bound from the same descriptor used to establish the stamp.
 fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync::Arc<Value>> {
-    type Kept = std::collections::HashMap<std::path::PathBuf, ((u64, std::time::SystemTime), std::sync::Arc<Value>)>;
+    use std::io::Read;
+    type Kept = std::collections::HashMap<std::path::PathBuf, (OwnerStamp, std::sync::Arc<Value>)>;
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 2 * 1024 * 1024 {
-        return None;
-    }
-    let stamp = (meta.len(), meta.modified().ok()?);
-    if let Some((was, file)) = crate::invariants::lock(&KEPT).as_ref().and_then(|kept| kept.get(path)) {
-        if *was == stamp {
-            return Some(file.clone());
-        }
-    }
-    if !allowed() {
-        return None;
-    }
+    let (len, observed) = owner_path_stamp(path)?;
+    if len > MAX_KEPT_JSON { return None; }
+    if let Some(stamp) = observed.as_ref()
+        && let Some((was, file)) = crate::invariants::lock(&KEPT).as_ref().and_then(|kept| kept.get(path))
+        && was == stamp
+    { return Some(file.clone()); }
+    if !allowed() { return None; }
+    let mut opened = std::fs::File::open(path).ok()?;
+    let before = opened.metadata().ok()?;
+    if !before.is_file() || before.len() > MAX_KEPT_JSON { return None; }
+    let stamp = owner_opened_stamp(&opened, &before);
+    if observed.is_some() && observed != stamp { return None; }
     #[cfg(test)]
     KEPT_READS.with(|n| n.set(n.get() + 1));
-    let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok()?);
-    crate::invariants::lock(&KEPT).get_or_insert_with(Default::default).insert(path.to_owned(), (stamp, file.clone()));
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut opened).take(MAX_KEPT_JSON + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_KEPT_JSON { return None; }
+    let after = owner_opened_stamp(&opened, &opened.metadata().ok()?);
+    if stamp.is_some() && stamp != after { return None; }
+    let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).ok()?);
+    if let Some(stamp) = stamp {
+        // A replaced path cannot publish the previous descriptor's row.
+        if !owner_path_stamp(path).is_some_and(|(_, current)| current.as_ref() == Some(&stamp)) {
+            return None;
+        }
+        crate::invariants::lock(&KEPT).get_or_insert_with(Default::default).insert(path.to_owned(), (stamp, file.clone()));
+    }
     Some(file)
 }
 

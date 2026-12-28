@@ -108,3 +108,81 @@ fn a_native_teammates_file_that_leads_into_codex_s_folder_names_no_owner() {
         assert_eq!(owner_of(&store, "m_one").as_deref(), Some("tm_old"), "a file in Codex's folder is never believed");
     }
 }
+
+#[cfg(any(unix, windows))]
+fn real_change(path: &std::path::Path) -> (i64, i64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.metadata().unwrap();
+        (meta.ctime(), meta.ctime_nsec())
+    }
+    #[cfg(windows)]
+    {
+        let file = std::fs::File::open(path).unwrap();
+        (crate::store_windows::file_cache_identity(&file).unwrap().1, 0)
+    }
+}
+
+fn roster_row(owner: &str) -> String {
+    json!({"schemaVersion":1,"teammates":[],"missionOwners":{"m_fixture":owner}}).to_string()
+}
+
+fn write_with_time(path: &std::path::Path, owner: &str, modified: std::time::SystemTime) {
+    std::fs::write(path, roster_row(owner)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(path).unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job252_in_place_owner_write_restoring_the_same_mtime_is_not_hidden() {
+    let (_t, store) = fixture();
+    let path = store.electron().join("teammates.json");
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    write_with_time(&path, "tm_aaaa", time);
+    let old = path.metadata().unwrap();
+    let changed = real_change(&path);
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_aaaa"));
+    let before = reads();
+    // Ensure the actual OS change clock has advanced, rather than
+    // pretending a scheduler tick is sufficient on every filesystem.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        write_with_time(&path, "tm_bbbb", time);
+        if real_change(&path) != changed { break; }
+        assert!(std::time::Instant::now() < deadline, "filesystem supplied no changed receipt");
+        std::thread::yield_now();
+    }
+    let new = path.metadata().unwrap();
+    assert_eq!(new.len(), old.len());
+    assert_eq!(new.modified().unwrap(), old.modified().unwrap());
+    for _ in 0..200 {
+        assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_bbbb"));
+    }
+    assert_eq!(reads() - before, 1, "read the changed file once; unchanged asks keep it");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job252_replacing_native_roster_at_the_same_length_and_mtime_refreshes_owners() {
+    let (_t, store) = fixture();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let path = store.root().join("teammates.json");
+    let replacement = store.root().join("replacement.json");
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    write_with_time(&path, "tm_aaaa", time);
+    write_with_time(&replacement, "tm_bbbb", time);
+    let old = path.metadata().unwrap();
+    assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_aaaa"));
+    let before = reads();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let new = path.metadata().unwrap();
+    assert_eq!(new.len(), old.len());
+    assert_eq!(new.modified().unwrap(), old.modified().unwrap());
+    for _ in 0..200 {
+        assert_eq!(owner_of(&store, "m_fixture").as_deref(), Some("tm_bbbb"));
+    }
+    assert_eq!(reads() - before, 1);
+}
