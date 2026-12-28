@@ -785,10 +785,9 @@ impl Scout {
             }
             let at = iso_string(self.deps.now());
             let scout_id = latest.settings.teammate_id.as_deref();
-            let team: Vec<ScoutTeammate> = self
-                .deps
-                .team()
-                .unwrap_or_default()
+            // Without the team a name in the comment means nothing, and the ask would go to somebody else.
+            let Ok(team) = self.deps.team() else { return };
+            let team: Vec<ScoutTeammate> = team
                 .into_iter()
                 .filter(|m| Some(m.teammate_id.as_str()) != scout_id)
                 .collect();
@@ -1008,16 +1007,18 @@ impl Scout {
                 .or(latest_comments)
                 .unwrap_or_else(|| CommentWatch::at(look_stamp));
             let scout_id = from.settings.teammate_id.as_deref();
-            let team: Vec<ScoutTeammate> = self
-                .deps
-                .team()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|m| Some(m.teammate_id.as_str()) != scout_id)
-                .collect();
-            let res = self.deps.read_comments(&base, &team, look_stamp);
-            facts.extend(res.facts);
-            next_comments = Some(res.watch);
+            // Without the team a name in the comment means nothing: leave the comments for the next look.
+            if let Ok(team) = self.deps.team() {
+                let team: Vec<ScoutTeammate> = team
+                    .into_iter()
+                    .filter(|m| Some(m.teammate_id.as_str()) != scout_id)
+                    .collect();
+                let res = self.deps.read_comments(&base, &team, look_stamp);
+                facts.extend(res.facts);
+                next_comments = Some(res.watch);
+            } else {
+                next_comments = Some(base);
+            }
         } else {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_comments.clear();

@@ -179,6 +179,32 @@ fn comment_url_tail_re() -> &'static Regex {
     regex(r"#issuecomment-\d+$")
 }
 
+/// The teammate an ask begins with, and the words after the name. A name can be more than one word, can follow an
+/// `@`, and can end in a comma or a colon; "Ada Lovelace" is found before "Ada".
+pub(super) fn named_first<'a, 't>(raw: &'a str, team: &'t [ScoutTeammate]) -> Option<(&'t ScoutTeammate, &'a str)> {
+    let bare = raw.strip_prefix('@').unwrap_or(raw);
+    let mut found: Option<(&'t ScoutTeammate, &'a str)> = None;
+    for mate in team {
+        let name = mate.name.trim();
+        let Some(head) = bare.get(..name.len()) else {
+            continue;
+        };
+        let rest = &bare[name.len()..];
+        let ends = rest
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == ',' || c == ':');
+        if !name.is_empty()
+            && ends
+            && head.eq_ignore_ascii_case(name)
+            && found.is_none_or(|(longest, _)| longest.name.trim().len() < name.len())
+        {
+            found = Some((mate, rest.trim_start_matches([',', ':']).trim()));
+        }
+    }
+    found
+}
+
 /// One cached signed-in `gh` login per window, and one since-bounded comments list call per look.
 pub struct CommentReader {
     login: Mutex<Option<String>>,
@@ -327,17 +353,8 @@ impl CommentReader {
                 continue;
             };
             let raw = body[m.end()..].trim();
-            let first = raw.split_whitespace().next().unwrap_or("");
-            let named = (!first.is_empty())
-                .then(|| {
-                    team.iter()
-                        .find(|mate| mate.name.eq_ignore_ascii_case(first))
-                })
-                .flatten();
-            let task = match named {
-                Some(_) => raw[first.len()..].trim(),
-                None => raw,
-            };
+            let named = named_first(raw, team);
+            let task = named.map_or(raw, |(_, rest)| rest);
             if task.is_empty() {
                 continue;
             }
@@ -419,7 +436,7 @@ impl CommentReader {
                     number,
                     url: url.to_owned(),
                     message,
-                    named_teammate_id: named.map(|m| m.teammate_id.clone()),
+                    named_teammate_id: named.map(|(mate, _)| mate.teammate_id.clone()),
                 },
                 &viewed.title,
                 task,
