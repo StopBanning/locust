@@ -1007,3 +1007,22 @@ fn job249_c0_phone_entropy_failure_neither_binds_nor_keeps_a_key() {
     assert_eq!(secrets.sealed.lock().unwrap().len(), 1);
     host.dispose();
 }
+
+/// A card link that only begins like GitHub's never reaches the phone: another host behind a dot or an @, plain http,
+/// or a second line holding another address.
+#[test]
+fn a_scout_link_that_only_looks_like_githubs_never_reaches_the_phone() {
+    for url in [
+        "https://github.com.evil.example/x",
+        "https://github.com@evil.example/x",
+        "http://github.com/acme/app",
+        "https://github.com/a\nhttps://evil.example",
+    ] {
+        let card = make_scout_card(1, |c| c.fact.open = Some(ScoutOpen::Url { url: url.into(), label: "Open".into() }));
+        assert_eq!(phone_scout_cards(&[card])[0].url, None, "{url}");
+    }
+    let card = make_scout_card(1, |c| {
+        c.fact.open = Some(ScoutOpen::Url { url: "https://github.com/acme/app/issues/9".into(), label: "Open".into() })
+    });
+    assert_eq!(phone_scout_cards(&[card])[0].url.as_deref(), Some("https://github.com/acme/app/issues/9"));
+}
