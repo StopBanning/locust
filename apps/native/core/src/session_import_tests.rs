@@ -1062,7 +1062,11 @@ fn job252_cursor_sqlite_reads_the_real_store_but_never_creates_or_writes_it() {
     let modified=fs::metadata(&db).unwrap().modified().unwrap();
     assert_eq!(run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='0';").unwrap(),"first\n");
     assert_eq!(run_sqlite_readonly(&db,"SELECT NULL;").unwrap(),"\n");
+    assert_eq!(run_sqlite_readonly(&db,"SELECT 'first' UNION ALL SELECT 'second';").unwrap(),"first\nsecond\n");
     assert_eq!(run_sqlite_readonly(&db,"SELECT value FROM meta WHERE key='absent';").unwrap(),"");
+    // Read SQLite's effective setting through the actual connection,
+    // not elapsed wall time or a test-only flag.
+    assert_eq!(run_sqlite_readonly(&db,"PRAGMA busy_timeout;").unwrap(),"0\n");
     // RETURNING requires the same reader to step the write statement. The
     // file itself must refuse; a read/write-open mutation would change it.
     let refused=run_sqlite_readonly(&db,"UPDATE meta SET value='other' WHERE key='0' RETURNING value;");

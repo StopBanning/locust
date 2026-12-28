@@ -11,6 +11,12 @@ copy holds every licence text too. That file is written by
 `apps/native/scripts/rust-notices.py`. The notices of Rust's own standard
 library are beside it in the app, in `COPYRIGHT-library.html`.
 
+The Rust app for Windows x64 uses the same notice generator's separate
+`THIRD_PARTY_NOTICES_RUST_WINDOWS.md` list. Its Cursor conversation reader
+includes rusqlite and bundled SQLite (the SQLite public-domain notice is
+in its published header); no separately installed sqlite3 executable is
+needed. The generator's `--windows-app` output includes the full texts.
+
 ## Terminal
 
 - xterm.js (`@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0, `@xterm/addon-web-links` 0.12.0), MIT.
