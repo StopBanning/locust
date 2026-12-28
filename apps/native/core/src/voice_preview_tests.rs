@@ -291,3 +291,25 @@ fn job252_windows_trigger_refused_publication_does_not_return_an_unkept_success(
     assert_eq!(trigger(&p.1,|scratch|fs::write(scratch,&fresh)).unwrap(),fresh);
     assert_eq!(fs::read(target).unwrap(),fresh);
 }
+
+#[cfg(windows)]
+#[test]
+fn job252_windows_cleanup_never_removes_a_replacement_scratch() {
+    let p=Profile::new();
+    let kept=p.1.root().join(DIRECTORY).join("held-original.wav");
+    let moved=kept.clone();
+    let replacement=Arc::new(std::sync::Mutex::new(None));
+    let at_cleanup=replacement.clone();
+    BEFORE_SCRATCH_CLEANUP.with(|slot|*slot.borrow_mut()=Some(Box::new(move |scratch| {
+        // The speaker and read guard are gone. Keep the actual original
+        // alive at a different name so its file identity cannot be reused.
+        fs::rename(scratch,&moved).unwrap();
+        fs::write(scratch,b"another file").unwrap();
+        *at_cleanup.lock().unwrap()=Some(scratch.to_owned());
+    })));
+    assert_eq!(trigger(&p.1,|scratch|fs::write(scratch,wave())).unwrap(),wave());
+    let replacement=replacement.lock().unwrap().take().expect("actual cleanup boundary");
+    assert_eq!(fs::read(replacement).unwrap(),b"another file");
+    assert_eq!(fs::read(kept).unwrap(),wave());
+    assert_eq!(fs::read(p.1.root().join(DIRECTORY).join("hello.wav")).unwrap(),wave());
+}

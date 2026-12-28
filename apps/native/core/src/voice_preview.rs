@@ -6,12 +6,15 @@ use crate::{
     voice_call_rules::is_voice,
 };
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::Mutex,
 };
+
+#[cfg(any(not(windows),test))]
+use std::{fs, path::PathBuf};
 
 const DIRECTORY: &str = "voice-previews";
 const MAX_BYTES: usize = 1_500_000;
@@ -161,10 +164,12 @@ fn make_windows_trigger(store:&Store,dir:&Path,speak:impl FnOnce(&Path)->io::Res
     // another file. Take Store's checked, exclusively-created private leaf
     // and retain every held directory/protected ancestor until cleanup.
     let held = crate::store_windows::create(store,dir,&name,false)?;
+    let original = crate::store_windows::file_cache_identity(&held)?.0;
     let (writer,_parents,_protected) = held.into_parts();
-    let temporary = Temporary(dir.join(&name));
+    let temporary = WindowsTemporary { store, dir, name: name.clone(), original };
     // Move writer into a nested scope so it and the read-only handle
-    // close before Temporary cleans the scratch name, including on errors.
+    // close before WindowsTemporary reopens the same scratch for checked
+    // cleanup, including on errors.
     let bytes = (move || {
         // Hold actual data-read access, not merely attributes: Windows
         // share accounting ignores a metadata-only open. The speech writer
@@ -194,7 +199,39 @@ fn make_windows_trigger(store:&Store,dir:&Path,speak:impl FnOnce(&Path)->io::Res
     Ok(bytes)
 }
 
+// A pathname alone is no longer authority after the speech guard closes.
+// Keep the original file identity, then reopen with delete authority and
+// only clean that exact file by handle. A replaced name is left alone.
+#[cfg(windows)]
+struct WindowsTemporary<'a> {
+    store: &'a Store,
+    dir: &'a Path,
+    name: String,
+    original: crate::store_windows_rules::Identity,
+}
+
+#[cfg(all(windows,test))]
+thread_local! {
+    static BEFORE_SCRATCH_CLEANUP: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+impl Drop for WindowsTemporary<'_> {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(hook)=BEFORE_SCRATCH_CLEANUP.with(|slot|slot.borrow_mut().take()) {
+            hook(&self.dir.join(&self.name));
+        }
+        let Ok(held)=crate::store_windows::open_import_source(self.store,self.dir,&self.name,true) else{return;};
+        if crate::store_windows::file_cache_identity(&held).ok().map(|(id,_)|id)!=Some(self.original){return;}
+        crate::store_windows::cleanup(&held);
+    }
+}
+
+#[cfg(not(windows))]
 struct Temporary(PathBuf);
+#[cfg(not(windows))]
 impl Drop for Temporary {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
