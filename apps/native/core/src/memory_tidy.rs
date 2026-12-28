@@ -129,13 +129,40 @@ pub fn readable_reason(reason: &str, memories: &[(&str, &str)]) -> String {
     crate::static_regex!(r"\s+([.,;:!?])").replace_all(&named, "$1").trim().to_owned()
 }
 
+/// The tidy blocks taken out, and with them a fence that held nothing else. Read fence by fence: a pattern for "an empty
+/// fence" also fits the end of one code block and the start of the next, and takes the wall between them away.
+fn without_tidy_blocks(text: &str) -> String {
+    if !text.contains("<locust-tidy") {
+        return text.to_owned();
+    }
+    let tidy = crate::static_regex!(r"<locust-tidy\s*>[\s\S]*?</locust-tidy>");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    while at < lines.len() {
+        let opens = lines[at].trim_start().strip_prefix("```").is_some_and(|rest| !rest.contains('`'));
+        let closes = if opens { lines[at + 1..].iter().position(|line| line.trim() == "```").map(|n| at + 1 + n) } else { None };
+        let Some(end) = closes else {
+            kept.push(lines[at]);
+            at += 1;
+            continue;
+        };
+        let held = lines[at + 1..end].join("\n");
+        if tidy.is_match(&held) && tidy.replace_all(&held, "").trim().is_empty() {
+            kept.push("");
+        } else {
+            kept.extend_from_slice(&lines[at..=end]);
+        }
+        at = end + 1;
+    }
+    tidy.replace_all(&kept.join("\n"), "").into_owned()
+}
+
 /// The reply a person reads: memory blocks outside code taken out (one in a fence was not acted on, so it stays), and
 /// every tidy block taken out, fenced or not, with the empty fence it leaves behind (`stripMemoryBlocks`).
 pub fn strip_memory_blocks(text: &str) -> String {
     let kept = strip_blocks_outside_code(text, crate::static_regex!(r"<locust-memory\s*>([\s\S]*?)</locust-memory>"));
-    let kept = crate::static_regex!(r"<locust-tidy\s*>[\s\S]*?</locust-tidy>").replace_all(&kept, "");
-    // Electron's EMPTY_FENCE ends in a lookahead for a newline or the end; the newline is captured and put back.
-    let kept = crate::static_regex!(r"(^|\n)[ \t]*```[^\n`]*\n\s*```[ \t]*(\n|$)").replace_all(&kept, "$1$2");
+    let kept = without_tidy_blocks(&kept);
     crate::static_regex!(r"\n{3,}").replace_all(&kept, "\n\n").trim_end().to_owned()
 }
 
