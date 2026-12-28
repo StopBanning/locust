@@ -212,8 +212,10 @@ pub fn empty_trash_dir(ledger_dir: &Path) -> Result<(usize, Vec<String>), String
 /// and remove any comparisons whose every answer is gone along with their copies (`comparesGoneWith`).
 pub fn empty_trash(store: &Store) -> Result<usize, String> {
     let ledger_dir = store.ledger_dir().map_err(|_| ERR_EMPTY.to_string())?;
+    let sessions = crate::session_import::sessions_in_trash(store);
     let (gone, ids) = empty_trash_dir(&ledger_dir)?;
     if ids.is_empty() { return Ok(0); }
+    let _ = crate::session_import::forget_deleted_for_good(store, &sessions);
     let _ = crate::references::forget(store, &ids);
     let _ = crate::conversation_names::forget(store, &ids);
     let _ = crate::people::unassign_missions(store, &ids);
@@ -519,6 +521,39 @@ mod tests {
         assert!(!copy_dir.exists());
         assert!(cmp_store.get(&kept_cmp.compare_id).unwrap().is_some());
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_terminal_conversation_deleted_for_good_may_be_brought_in_again() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        let brought_in = |mission: &str, session: &str| {
+            write_mission(&ledger, mission, "2026-09-17T10:00:00.000Z", "a");
+            let path = ledger.join(format!("{mission}.jsonl"));
+            let started = json!({"recordType": "mission.event", "event": {"type": "mission.started", "payload": {"runtimeThreadId": session}}});
+            let words = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{words}{started}\n")).unwrap();
+        };
+        for (mission, session) in [("m_gone", "ses_gone"), ("m_half", "ses_half"), ("m_half_live", "ses_half"), ("m_pending", "ses_pending")] {
+            brought_in(mission, session);
+        }
+        store.save_json("terminal-imports.json", &json!({
+            "ses_gone": {"through": "2026-09-17T10:00:00.000Z"}, "ses_half": {"through": "2026-09-17T10:00:00.000Z"},
+            "ses_pending": {"pending": {}}, "ses_other": {"through": "2026-09-17T10:00:00.000Z"},
+        })).unwrap();
+        for mission in ["m_gone", "m_half", "m_pending"] {
+            delete_mission(&ledger, mission, &[]).unwrap();
+        }
+        let named = || {
+            let imports = store.seeded_json("terminal-imports.json", json!({})).unwrap();
+            let mut ids: Vec<String> = imports.as_object().unwrap().keys().cloned().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(named().len(), 4, "in the Trash it still counts as brought in");
+        assert_eq!(empty_trash(&store).unwrap(), 3);
+        assert_eq!(named(), ["ses_half", "ses_other", "ses_pending"]);
         let _ = fs::remove_dir_all(root);
     }
 
