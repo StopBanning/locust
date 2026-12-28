@@ -1284,26 +1284,39 @@ impl ScoutAway {
         disabled
     }
 
-    /// A refused close may mean the pull request is already closed. A
-    /// merged PR is different: its workflow must also be known to be off.
-    fn pr_already_clean(&self, held: &SavedAway, pr: &SavedPr, folder: &str) -> bool {
+    /// Only the saved pull request's exact identity is evidence about it.
+    fn checked_pr(&self, held: &SavedAway, pr: &SavedPr, folder: &str) -> Option<Value> {
         let api = format!("repos/{}/pulls/{}", held.repo, pr.number);
-        let Some(row) = self.deps.gh.run(&["api", &api], folder, None).ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return false };
+        let row = self.deps.gh.run(&["api", &api], folder, None).ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())?;
         let same_repo = |value: &Value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&held.repo));
-        if row["number"].as_u64() != Some(pr.number) || row["state"] != "closed"
+        if row["number"].as_u64() != Some(pr.number)
             || row["html_url"].as_str().is_none_or(|url| !url.eq_ignore_ascii_case(&pr.url))
             || row["head"]["ref"] != AWAY_BRANCH || !same_repo(&row["head"]["repo"]["full_name"])
             || row["base"]["ref"].as_str() != Some(held.branch.as_str())
             || !same_repo(&row["base"]["repo"]["full_name"])
         {
-            return false;
+            return None;
         }
+        Some(row)
+    }
+
+    /// A refused close may mean the pull request is already closed. A
+    /// merged PR is different: its workflow must also be known to be off.
+    fn pr_already_clean(&self, held: &SavedAway, pr: &SavedPr, folder: &str) -> bool {
+        let Some(row) = self.checked_pr(held, pr, folder) else { return false };
+        if row["state"] != "closed" { return false; }
         match row["merged"].as_bool() {
             Some(false) => true,
             Some(true) => self.workflow_gone_or_disabled(held, folder),
             None => false,
         }
+    }
+
+    fn pr_closed_without_merge(&self, held: &SavedAway, pr: &SavedPr) -> bool {
+        let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
+        self.checked_pr(held, pr, &folder)
+            .is_some_and(|row| row["state"] == "closed" && row["merged"].as_bool() == Some(false))
     }
 
     fn turn_off(&self, st: &mut ScoutAwayState, mut held: SavedAway, room_gone: bool) -> bool {
@@ -1463,21 +1476,11 @@ impl ScoutAway {
     }
 
     fn merged_yet(&self, held: &SavedAway) -> Option<bool> {
-        let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
-        let api = format!(
-            "repos/{}/contents/{AWAY_WORKFLOW_PATH}?ref={}",
-            held.repo, held.branch
-        );
-        if self.deps.gh.run(&["api", &api, "--jq", ".sha"], &folder, None).is_ok() {
-            return Some(true);
-        }
+        if self.saved_on_default(held) { return Some(true); }
+        // Old or unreadable default contents do not prove the current PR
+        // landed. Only its own explicit abandoned state allows cleanup.
         let pr = held.pr.as_ref()?;
-        let pr_api = format!("repos/{}/pulls/{}", held.repo, pr.number);
-        if let Ok(state) = self.deps.gh.run(&["api", &pr_api, "--jq", ".state"], &folder, None)
-            && state.trim() == "closed"
-        {
-            return Some(false); // closed without merging
-        }
+        if self.pr_closed_without_merge(held, pr) { return Some(false); }
         None
     }
 
@@ -1635,11 +1638,7 @@ impl ScoutAway {
                 st.message = None;
                 self.persist_inner(&mut st, Some(next));
             } else {
-                let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
-                let pr_api = format!("repos/{}/pulls/{}", held.repo, up.number);
-                if let Ok(state) = self.deps.gh.run(&["api", &pr_api, "--jq", ".state"], &folder, None)
-                    && state.trim() == "closed"
-                {
+                if self.pr_closed_without_merge(&held, up) {
                     let mut next = held;
                     next.update = None;
                     st.message = Some(
@@ -1653,9 +1652,6 @@ impl ScoutAway {
         if check && !held.merged {
             match self.merged_yet(&held) {
                 Some(true) => {
-                    if !self.saved_on_default(&held) {
-                        return self.status_from(&st);
-                    }
                     match self.workflow_active(&held) {
                         Some(true) => {}
                         Some(false) => {

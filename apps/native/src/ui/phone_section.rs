@@ -3620,7 +3620,14 @@ mod tests {
                 }
                 return Err("Not merged".into());
             } else if joined.contains("/pulls/12") {
-                return Ok(if self.closed.load(Ordering::Acquire) { "closed" } else { "open" }.into());
+                if joined.ends_with("--jq .state") {
+                    return Ok(if self.closed.load(Ordering::Acquire) { "closed" } else { "open" }.into());
+                }
+                serde_json::json!({"number":12,"html_url":"https://github.com/acme/app/pull/12",
+                    "state":if self.closed.load(Ordering::Acquire) { "closed" } else { "open" },
+                    "merged":self.merged.load(Ordering::Acquire),
+                    "head":{"ref":locust_core::scout_away::AWAY_BRANCH,"repo":{"full_name":"acme/app"}},
+                    "base":{"ref":"main","repo":{"full_name":"acme/app"}}})
             } else if joined.contains("/git/ref/heads") {
                 return Ok("commit0".into());
             } else if joined.contains("/git/commits/") {
