@@ -1156,6 +1156,8 @@ fn held_tune_side(test: &str, combine: bool) {
         "missionOwners":{},"settings":{}
     })).unwrap();
     store.keep(&id, CompareSlotId::B, None).unwrap();
+    // The note is written from the kept run's own record.
+    super::kept_instructions_port_tests::finished_run(rt.state.data.as_ref().unwrap(), &format!("{id}_b"), "Done.", None);
     rt.update(|s, _| {
         s.browser.initialized = true;
         s.compare.compares = vec![store.get(&id).unwrap().unwrap()];

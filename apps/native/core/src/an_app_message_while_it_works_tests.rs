@@ -342,7 +342,9 @@ fn a_message_that_already_started_a_turn_is_not_sent_again() {
     for tools in [queued, idle] {
         // Again while that turn works, and again once it is done.
         assert_eq!(status(&send(&tools))["status"], "started");
-        end(&tools, "mission_next_1", completed("mission_next_1"));
+        let mut done = completed("mission_next_1");
+        done.started_by["messageId"] = json!("m2");
+        end(&tools, "mission_next_1", done);
         assert_eq!(status(&send(&tools))["status"], "started");
         assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
         assert!(tools.locust.steered.lock().unwrap().iter().all(|(mission, _, _)| mission == "mission_a"));

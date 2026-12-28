@@ -594,7 +594,7 @@ fn runs_nothing_before_note_what_this_tune_showed_is_pressed_whether_or_not_the_
 }
 
 /// One finished run on disk: a step that changed `file`, when one is named, then its answer.
-fn finished_run(store: &locust_core::store::Store, id: &str, answer: &str, file: Option<&str>) {
+pub(super) fn finished_run(store: &locust_core::store::Store, id: &str, answer: &str, file: Option<&str>) {
     use serde_json::json;
     let mut rows = vec![json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {
         "missionId": id, "runtime": "opencode", "model": "opencode/example-free", "prompt": "Explain it.", "cwd": "/work/app",
@@ -792,6 +792,8 @@ fn the_cost_reads_13_muted_and_the_folded_words_open_in_a_mono_box_on_the_raised
         assert!(drawn.len() == electron.len() && drawn.iter().zip(&electron).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01)), "the words in mono ({smoothing:?})");
         // A side turn's one line of its own, in the review's 13 muted.
         click(&mut rt, "tune-note-lesson");
+        rt.update(|s, _| await_admissions(s));
+        settle(&mut rt);
         drawn_as(&rt, "tune-note-message", summary_size, false, note_message_ink, smoothing);
         let row = keyed(&rt, "tune-note-row");
         near(keyed(&rt, "tune-note-message").rect[2], row.rect[2], "a line of its own");

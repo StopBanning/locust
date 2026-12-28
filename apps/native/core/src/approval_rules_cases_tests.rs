@@ -315,7 +315,7 @@ fn a_never_holds_for_a_helpers_command_and_an_allow_does_not_speak_for_it() {
     assert_eq!(decided(&h, helper("git status")).0, "ask");
 }
 
-/// A diff is cut for the card, and the files are read from it: what stands after the cut is judged by nobody.
+/// A diff is cut in the middle for the card, and the files are read from it: what stood there is judged by nobody.
 #[test]
 fn an_allow_does_not_answer_a_change_that_is_not_all_there() {
     let h = host();
@@ -324,7 +324,7 @@ fn an_allow_does_not_answer_a_change_that_is_not_all_there() {
     let change = |first: &str, lines: usize| {
         let mut card = request("mission_wren", "opencode", Kind::FileChange, "Change 1 file", first, Some(FOLDER));
         let body = "+a line of the change\n".repeat(lines);
-        let diff = format!("--- a/{first}\n+++ b/{first}\n@@ -0,0 +1,{lines} @@\n{body}--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-a\n+b\n");
+        let diff = format!("--- a/{first}\n+++ b/{first}\n@@ -0,0 +1,{lines} @@\n{body}--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-a\n+b\n--- a/{first}\n+++ b/{first}\n@@ -9000,0 +9000,{lines} @@\n{body}");
         card.patch = diff_patch_from(&diff, FOLDER);
         assert_eq!(card.patch.as_ref().unwrap().truncated, lines > 1_000);
         card

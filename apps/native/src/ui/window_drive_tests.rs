@@ -2671,7 +2671,7 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
                 "type": "run.completed",
                 "sourceAdapter": "claude",
                 "occurredAt": "2026-11-12T10:01:10.000Z",
-                "payload": { "text": "Done", "usage": { "costUsd": 0.0125 } }
+                "payload": { "text": "Done", "usage": { "usd": 0.0125 } }
             }
         }),
     ];

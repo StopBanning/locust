@@ -1620,7 +1620,7 @@ fn a_turns_record_tells_the_chat_what_it_goes_on_from_and_how_it_ended() {
     let started = ("run.started", serde_json::json!({"runtimeThreadId": "thread_1"}));
     let said = ("message.delta", serde_json::json!({"itemId": "a", "operation": "append", "text": "Half of it.", "final": true}));
 
-    let carried = serde_json::json!({"startedBy": {"kind": "carry-on"}, "continuesFrom": {"missionId": "mission_before", "checkpointEpoch": 1, "reason": "route-switch"}});
+    let carried = serde_json::json!({"startedBy": {"kind": "carry-on", "from": "claude"}, "continuesFrom": {"missionId": "mission_before", "checkpointEpoch": 1, "reason": "route-switch"}});
     write_record(&store, "mission_carried", carried, &[started.clone(), said.clone()]);
     let read = read_mission("mission_carried").unwrap();
     assert_eq!(read.started_by_kind.as_deref(), Some("carry-on"));

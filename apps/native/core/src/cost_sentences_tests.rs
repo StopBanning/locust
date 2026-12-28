@@ -41,7 +41,7 @@ fn a_reported_cost_reads_as_dollars_in_a_benchmark_cell() {
 fn still_prefers_the_runtime_own_unit_when_there_is_one() {
     let reported = serde_json::json!({
         "type": "run.completed",
-        "payload": {"usage": {"costUsd": 0.42, "inputTokens": 120, "outputTokens": 38}}
+        "payload": {"usage": {"usd": 0.42, "inputTokens": 120, "outputTokens": 38}}
     });
     assert_eq!(cost_label_and_line(&[reported], false), ("Cost", "$0.42".to_owned()));
 }

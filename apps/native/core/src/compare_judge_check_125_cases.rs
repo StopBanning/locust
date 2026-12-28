@@ -83,6 +83,7 @@ fn judge_attachment_preserves_the_answer_check_receipt() {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
     let root = Temp(std::env::temp_dir().join(format!("locust-judge-file-{}", crate::native::uuid_v4().unwrap())));
+    fs::create_dir_all(&root.0).unwrap();
     let mut a = answer("A", Some(JudgedCheckOutcome::Passed), &[]);
     a.text = "A".repeat(ANSWER_CHARS);
     let mut b = answer("B", Some(JudgedCheckOutcome::Failed), &FAILED_LINES);

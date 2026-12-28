@@ -328,7 +328,7 @@ mod tests {
         );
         let added = unavailable_reason("ask", "acp").unwrap();
         assert!(!added.contains("Cursor") && added.ends_with("does not run in this mode."), "{added}");
-        assert!(unavailable_reason_on("ask", "cursor", Some("win32")).unwrap().contains("Windows"));
+        assert_eq!(unavailable_reason_on("ask", "cursor", Some("win32")), None);
     }
 
     // --- connectors-are-not-the-mode.test.tsx

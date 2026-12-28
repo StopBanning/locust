@@ -313,7 +313,7 @@ fn a_long_history_of_turns_still_reads_and_takes_the_next_one() {
     let tid = wren["teammateId"].as_str().unwrap().to_owned();
     let mut owners = serde_json::Map::new();
     for i in 0..30_000 {
-        owners.insert(format!("mission_{i:060}"), json!(tid));
+        owners.insert(format!("mission_{i:056}"), json!(tid));
     }
     fs::write(t.team_path(), json!({"schemaVersion": 1, "teammates": [wren], "missionOwners": owners}).to_string()).unwrap();
     assert!(fs::metadata(t.team_path()).unwrap().len() > 2 << 20);
