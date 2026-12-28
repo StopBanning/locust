@@ -210,6 +210,10 @@ pub trait McpCallbacks: Send + Sync {
     fn answer_connection(&self, asked: RemoteMcpAsk, _accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
         self.answer(asked)
     }
+    fn answer_request(&self, asked: RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        if !accepting() { return RemoteMcpReply { status: 503, body: json!({"error":"pc-offline"}).to_string() }; }
+        self.answer(asked)
+    }
     fn deny_connections(&self) {}
     fn sync(&self);
 }
@@ -1596,12 +1600,14 @@ impl PhoneAnywhere {
         }
         // Whoever holds serial_lock may be waiting on a relay that says nothing: their wait ends now, not in ten seconds.
         self.inner.pending.lock().unwrap().fail_all();
-        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
+            let _guard = crate::invariants::gate(&self.inner.serial_lock);
             let mut st = self.inner.state.lock().unwrap();
             st.disposed = true;
             self.inner.wake.notify_all();
         }
+        // A closing worker may be waiting for this same serial gate. The
+        // disposed flag is already authoritative; don't join under it.
         self.inner.deny_and_join_connections();
         self.inner.stop_socket();
         let handles: Vec<_> = {
@@ -1652,9 +1658,10 @@ impl PhoneAnywhereInner {
     }
 
     fn spawn_tracked(self: &Arc<Self>, f: impl FnOnce(Arc<Self>) + Send + 'static) {
+        let mut fl = self.in_flight.lock().unwrap();
+        if self.disposed_flag.load(Ordering::SeqCst) { return; }
         let this = Arc::clone(self);
         let handle = std::thread::spawn(move || f(this));
-        let mut fl = self.in_flight.lock().unwrap();
         fl.retain(|h| !h.is_finished());
         fl.push(handle);
     }
@@ -1961,6 +1968,7 @@ impl PhoneAnywhereInner {
     }
 
     fn let_go(self: &Arc<Self>) {
+        if self.disposed_flag.load(Ordering::SeqCst) { return; }
         let (is_closing, refused, connected) = {
             let st = self.state.lock().unwrap();
             (
@@ -2226,13 +2234,21 @@ impl PhoneAnywhereInner {
                 let answer = move |this: Arc<Self>| {
                     let ask = asked.ask.clone();
                     let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        // The same caller lifetime is used for a waiting
+                        // read, not only for a connect card. Never hold the
+                        // state mutex across the remote call.
+                        let accepting = || {
+                            !this.disposed_flag.load(Ordering::SeqCst)
+                                && (!connects || this.accepting_connects.load(Ordering::SeqCst))
+                                && this.state.lock().unwrap().socket.as_ref().is_some_and(|(id, _)| *id == conn_id)
+                        };
                         if connects {
-                            mcp.answer_connection(asked, &|| this.accepting_connects.load(Ordering::SeqCst))
+                            mcp.answer_connection(asked, &accepting)
                         } else {
-                            mcp.answer(asked)
+                            mcp.answer_request(asked, &accepting)
                         }
                     })).unwrap_or_else(|_| RemoteMcpReply { status: 500, body: json!({ "error": "locust-failed" }).to_string() });
-                    this.send_frame(json!({ "t": "mcp-answer", "ask": ask, "status": answer.status, "body": answer.body }));
+                    this.send_frame_on(json!({ "t": "mcp-answer", "ask": ask, "status": answer.status, "body": answer.body }), Some(conn_id));
                 };
                 if connects {
                     let mut workers = self.connect_in_flight.lock().unwrap();

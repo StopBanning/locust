@@ -236,6 +236,10 @@ impl McpRelay for StubMcpRelay {
 /// Locust's tool calls, as an app on this computer makes them (the door's engine).
 pub trait McpTools: Send + Sync {
     fn call(&self, name: &str, arguments: &Value) -> Result<ToolResult, String>;
+    fn call_cancellable(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> Result<ToolResult, String> {
+        if !keep_waiting() { return Err(NOT_COMPLETED.into()); }
+        self.call(name, arguments)
+    }
 }
 
 /// The door's own tools (`door::tools_from_anywhere`), or any function that answers a call as they do.
@@ -769,7 +773,7 @@ impl RemoteMcp {
     }
 
     /// One MCP request, with the key it came with. JSON-RPC, one at a time, answered as JSON.
-    fn call(&self, auth: Option<&str>, body: &str) -> RemoteMcpReply {
+    fn call(&self, auth: Option<&str>, body: &str, keep_waiting: &dyn Fn() -> bool) -> RemoteMcpReply {
         let presented = auth.filter(|key| is_key(key)).map(sha256_base64url);
         let now = self.now();
         let grant = presented.and_then(|presented| self.lock().grants.iter().find(|one| same_hash(&one.access, &presented)).cloned());
@@ -827,7 +831,7 @@ impl RemoteMcp {
                 if tool["name"] == "start_conversation" && !arguments["cloud"].is_null() && arguments["cloud"] != false {
                     return self.rpc(id, mcp_text("Starting a Claude cloud chat is not offered from here. Nothing was started.", true));
                 }
-                let result = match self.options.tools.call(tool["name"].as_str().unwrap_or(""), &arguments) {
+                let result = match self.options.tools.call_cancellable(tool["name"].as_str().unwrap_or(""), &arguments, keep_waiting) {
                     Ok(result) => result.to_json(),
                     Err(_) => mcp_text(NOT_COMPLETED, true),
                 };
@@ -1016,13 +1020,15 @@ impl RemoteMcp {
 
     /// A phone session may stop admitting cards while an existing request is on its way here.
     pub fn answer_connection(&self, asked: &RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        // Connect retains its existing explicit 403 denial/card rules.
+        if asked.kind != AskKind::Connect && !accepting() { return reply(503, json!({"error": "pc-offline"})); }
         if self.occupied(&self.lock()) {
             return reply(503, json!({"error": "mcp-already-open"}));
         }
         match asked.kind {
             AskKind::Connect => self.connect(&asked.body, accepting),
             AskKind::Token => self.token(&asked.body),
-            AskKind::Call => self.call(asked.auth.as_deref(), &asked.body),
+            AskKind::Call => self.call(asked.auth.as_deref(), &asked.body, accepting),
         }
     }
 

@@ -263,7 +263,7 @@ fn held_or_made<T: Clone>(held: &mut Option<T>, make: impl FnOnce() -> Option<T>
 }
 
 fn options(store: locust_core::store::Store, relay: Arc<dyn McpRelay>) -> Options {
-    let tools = locust_core::door::tools_from_anywhere(store.clone());
+    let tools = locust_core::door::cancellable_tools_from_anywhere(store.clone());
     let mut options = Options::new(store.root().join(REMOTE_MCP_FILE), relay, Arc::new(tools));
     // index.ts createRemoteMcp: other apps' own setting first, then the phone's, whose link this rides.
     options.refusal = Arc::new(|| {

@@ -53,6 +53,10 @@ impl Drop for Fixture {
 }
 impl Fixture {
     fn new() -> (Self, Box<dyn Fn() -> bool + Send + Sync>) {
+        Self::with_mcp(None)
+    }
+
+    fn with_mcp(mcp: Option<Arc<dyn McpCallbacks>>) -> (Self, Box<dyn Fn() -> bool + Send + Sync>) {
         let path = std::env::temp_dir().join(format!("locust-f505-{}", crate::native::uuid_v4().unwrap()));
         fs::create_dir_all(&path).unwrap();
         let now = Arc::new(AtomicI64::new(0));
@@ -64,7 +68,7 @@ impl Fixture {
             refusal: None, changed: None, connect: Arc::new(move |_| Ok(connected.clone())),
             now: Some(Arc::new(move || clock.load(Ordering::SeqCst))),
             protect_file: Some(Arc::new(|_| Ok(()))), retry_ms: Some(Arc::new(|_| 60_000)),
-            away: None, hooks: None, desk: None, notes: None, github_user: None, computer_name: None, mcp: None,
+            away: None, hooks: None, desk: None, notes: None, github_user: None, computer_name: None, mcp,
         });
         let keys = new_pc_keys();
         pc.inner.state.lock().unwrap().saved = Some(Saved { relay: "https://relay.test".into(),
@@ -131,4 +135,57 @@ fn f505_a_held_ping_does_not_hold_the_receiver() {
     receiver.join().unwrap();
     assert!(worker.join().unwrap());
     assert!(heard_while_held, "the ping held the receiver's state lock");
+}
+
+
+struct ShutdownMcp {
+    entered: Mutex<Option<mpsc::Sender<()>>>,
+    hold: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl ShutdownMcp {
+    fn answer_while(&self, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        if let Some(entered) = self.entered.lock().unwrap().take() { entered.send(()).unwrap(); }
+        let mut released = self.hold.lock().unwrap();
+        while !*released && accepting() {
+            released = self.changed.wait(released).unwrap();
+        }
+        RemoteMcpReply { status: 200, body: "{}".into() }
+    }
+
+    fn release(&self) {
+        *self.hold.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
+impl McpCallbacks for ShutdownMcp {
+    fn answer(&self, _: RemoteMcpAsk) -> RemoteMcpReply { self.answer_while(&|| true) }
+    fn answer_request(&self, _: RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply { self.answer_while(accepting) }
+    fn deny_connections(&self) {
+        // Synchronize the wake with a reader about to wait; the owner has
+        // already withdrawn its accepting predicate before this callback.
+        let _hold = self.hold.lock().unwrap();
+        self.changed.notify_all();
+    }
+    fn sync(&self) {}
+}
+
+#[test]
+fn f509_quitting_joins_an_ordinary_relay_read_without_waiting_for_its_answer() {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let mcp = Arc::new(ShutdownMcp { entered: Mutex::new(Some(entered_tx)), hold: Mutex::new(false), changed: Condvar::new() });
+    let (f, _tick) = Fixture::with_mcp(Some(mcp.clone()));
+    let conn = f.pc.inner.state.lock().unwrap().socket.as_ref().unwrap().0;
+    f.pc.inner.heard_frame(conn, &json!({"t":"mcp-ask", "ask":"fixtureask000001", "kind":"call", "body":"{}"}).to_string());
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let pc = f.pc.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let quit = std::thread::spawn(move || { pc.dispose(); let _ = done_tx.send(()); });
+    let finished_before_external_release = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+    // Release even on a fault, so a failing witness cannot hang the suite.
+    mcp.release();
+    quit.join().unwrap();
+    assert!(finished_before_external_release, "the ordinary relay call was not given its shutting-down owner's lifetime");
 }

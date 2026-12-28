@@ -333,6 +333,12 @@ impl McpCallbacks for ServeMcp {
             None => RemoteMcpReply { status: 503, body: serde_json::json!({ "error": "pc-offline" }).to_string() },
         }
     }
+    fn answer_request(&self, asked: RemoteMcpAsk, accepting: &dyn Fn() -> bool) -> RemoteMcpReply {
+        match self.remote() {
+            Some(remote) => remote.answer_connection(&asked, accepting),
+            None => RemoteMcpReply { status: 503, body: serde_json::json!({ "error": "pc-offline" }).to_string() },
+        }
+    }
     fn deny_connections(&self) {
         if let Some(remote) = self.remote() {
             remote.dispose();
