@@ -35,6 +35,11 @@ struct GhState {
     fail_ref_update: bool,
     fail_pr_creation: bool,
     existing_pr: Option<Value>,
+    on_default: Option<(String, String)>,
+    workflow_state: Option<String>,
+    workflow_path: Option<String>,
+    carried_script: Option<String>,
+    enables: usize,
     reads: usize,
     creates: usize,
     branch_updates: usize,
@@ -49,7 +54,18 @@ impl ScoutAwayGh for Gh {
             return Ok(json!({"nameWithOwner":REPO,"visibility":"PUBLIC","defaultBranchRef":{"name":"main"},"viewerPermission":"ADMIN"}).to_string());
         }
         if line == "api user --jq .login" { return Ok("fixture".into()); }
-        if line.contains("/contents/") { return Err("not on default".into()); }
+        if line.contains("/contents/") {
+            let Some((workflow, script)) = &st.on_default else { return Err("not on default".into()); };
+            if line.contains(AWAY_WORKFLOW_PATH) {
+                return Ok(if args.contains(&"--jq") {"existing-sha".into()} else {workflow.clone()});
+            }
+            return Ok(script.clone());
+        }
+        if line.contains("/actions/workflows/locust-scout.yml") {
+            let state = st.workflow_state.as_deref().ok_or("workflow state unknown")?;
+            return Ok(json!({"path":st.workflow_path.as_deref().unwrap_or(AWAY_WORKFLOW_PATH),"state":state}).to_string());
+        }
+        if line.starts_with("workflow enable") { st.enables += 1; return Err("no confirmed enable".into()); }
         if line.contains("/git/ref/heads/main") { return Ok("base1".into()); }
         if line.contains("/git/commits/base1") { return Ok(json!({"tree":{"sha":"tree0"}}).to_string()); }
         if line.contains("/git/trees") { return Ok(json!({"sha":"tree1"}).to_string()); }
@@ -75,12 +91,13 @@ impl ScoutAwayGh for Gh {
     }
 }
 fn owner(dir: &Temp, gh: Arc<Mutex<GhState>>) -> ScoutAway {
+    let script = gh.clone();
     ScoutAway::new(ScoutAwayDeps {
         file: dir.0.join(SCOUT_AWAY_FILE),
         folder: Arc::new(|| Some("/fixture".into())),
         gh: Arc::new(Gh(gh)),
-        relay: Arc::new(|| Some(Arc::new(Relay))),
-        script: Arc::new(|| SCRIPT.into()),
+        relay: Arc::new(|| Some(Arc::new(Relay) as Arc<dyn ScoutAwayRelay>)),
+        script: Arc::new(move || script.lock().unwrap().carried_script.clone().unwrap_or_else(|| SCRIPT.into())),
         tz: Arc::new(|| "UTC".into()),
         now: Arc::new(|| DateTime::<Utc>::UNIX_EPOCH),
     })
@@ -141,4 +158,59 @@ fn f1906_an_unrelated_or_ambiguous_open_pr_never_authorizes_adoption() {
         let st = gh.lock().unwrap();
         assert_eq!((st.creates, st.reads), (1, 1));
     }
+}
+
+
+#[test]
+fn f1901_an_old_default_file_or_disabled_workflow_is_not_a_running_away_look() {
+    let dir = Temp::new();
+    let gh = Arc::new(Mutex::new(GhState {
+        on_default: Some((away_workflow(1), "// old away program".into())),
+        workflow_state: Some("disabled_manually".into()),
+        ..Default::default()
+    }));
+    let away = owner(&dir, gh.clone());
+    assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+    gh.lock().unwrap().workflow_state = Some("active".into());
+    assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "the old script is not this PR's contents");
+    gh.lock().unwrap().on_default = Some((away_workflow(2), SCRIPT.into()));
+    assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "the workflow itself must match too");
+    {
+        let mut st = gh.lock().unwrap();
+        st.on_default = Some((away_workflow(1), SCRIPT.into()));
+        st.workflow_state = None;
+    }
+    assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "unreadable active state is unknown");
+    {
+        let mut st = gh.lock().unwrap();
+        st.workflow_state = Some("active".into());
+        st.workflow_path = Some(".github/workflows/other.yml".into());
+    }
+    assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "another workflow's active state proves nothing");
+    {
+        let mut st = gh.lock().unwrap();
+        st.workflow_state = Some("disabled_manually".into());
+        st.workflow_path = None;
+    }
+    assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "both files may be merged while the workflow stays disabled");
+    // This is an observation of an externally completed deliberate action,
+    // not a new enable request emitted by the periodic status read.
+    gh.lock().unwrap().workflow_state = Some("active".into());
+    assert!(matches!(away.status(true), ScoutAwayStatus::On { .. }));
+    assert_eq!(gh.lock().unwrap().enables, 0);
+}
+
+#[test]
+fn f1901_merge_confirmation_uses_the_saved_script_not_a_newly_installed_version() {
+    let dir = Temp::new();
+    let gh = Arc::new(Mutex::new(GhState::default()));
+    assert!(matches!(owner(&dir, gh.clone()).set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+    {
+        let mut st = gh.lock().unwrap();
+        st.on_default = Some((away_workflow(1), SCRIPT.into()));
+        st.workflow_state = Some("active".into());
+        st.carried_script = Some("// locally newer version".into());
+    }
+    assert!(matches!(owner(&dir, gh).status(true), ScoutAwayStatus::On { outdated: true, .. }),
+        "the saved PR really arrived; a new application version does not invalidate its merge");
 }

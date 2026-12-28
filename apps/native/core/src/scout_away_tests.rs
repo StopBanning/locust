@@ -393,6 +393,10 @@ impl ScoutAwayGh for FakeGh {
         if line == "api user --jq .login" {
             return Ok("person\n".into());
         }
+        if line == format!("api repos/{REPO}/actions/workflows/locust-scout.yml") {
+            return if st.on_main.is_some() { Ok(json!({"path": AWAY_WORKFLOW_PATH, "state": "active"}).to_string()) }
+                else { Err("Not merged".into()) };
+        }
         if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=main")) {
             let Some((wf, _)) = &st.on_main else {
                 return Err("HTTP 404".into());

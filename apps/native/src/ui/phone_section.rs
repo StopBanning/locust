@@ -3607,6 +3607,10 @@ mod tests {
                     "viewerPermission":if self.non_admin.load(Ordering::Acquire) { "WRITE" } else { "ADMIN" }})
             } else if joined.contains("api user") {
                 return Ok("person".into());
+            } else if joined.contains("/actions/workflows/locust-scout.yml") {
+                if self.merged.load(Ordering::Acquire) {
+                    serde_json::json!({"path":locust_core::scout_away::AWAY_WORKFLOW_PATH,"state":"active"})
+                } else { return Err("Not merged".into()); }
             } else if joined.contains("/contents/") {
                 if self.merged.load(Ordering::Acquire) {
                     let text = if joined.contains("yml") {

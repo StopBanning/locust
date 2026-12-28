@@ -1358,7 +1358,7 @@ impl ScoutAway {
         }
     }
 
-    fn on_default(&self, held: &SavedAway, workflow: &str, script: &str) -> bool {
+    fn default_contents(&self, held: &SavedAway) -> (Option<String>, Option<String>) {
         let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
         let read = |path: &str| {
             let api = format!("repos/{}/contents/{path}?ref={}", held.repo, held.branch);
@@ -1369,7 +1369,36 @@ impl ScoutAway {
         };
         let had_wf = read(AWAY_WORKFLOW_PATH).map(|s| s.replace("\r\n", "\n"));
         let had_sc = read(AWAY_SCRIPT_PATH).map(|s| s.replace("\r\n", "\n"));
+        (had_wf, had_sc)
+    }
+
+    fn on_default(&self, held: &SavedAway, workflow: &str, script: &str) -> bool {
+        let (had_wf, had_sc) = self.default_contents(held);
         had_wf.as_deref() == Some(workflow) && had_sc.as_deref() == Some(script)
+    }
+
+    /// Initial setup records the hash of both files it actually proposed.
+    /// A newer application may carry a different script before that PR lands.
+    fn saved_on_default(&self, held: &SavedAway) -> bool {
+        let Some(workflow) = held.workflow.as_deref() else { return false };
+        let (had_wf, had_sc) = self.default_contents(held);
+        had_wf.as_deref().is_some_and(|wf| sha256_b64url(wf) == workflow)
+            && had_sc.as_deref().is_some_and(|script| sha256_b64url(script) == held.script)
+    }
+
+    /// Read the declared workflow's state by its exact file, not a display
+    /// name. A status read never enables a workflow or retries a write.
+    fn workflow_active(&self, held: &SavedAway) -> Option<bool> {
+        let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
+        let api = format!("repos/{}/actions/workflows/locust-scout.yml", held.repo);
+        let raw = self.deps.gh.run(&["api", &api], &folder, None).ok()?;
+        let row: Value = serde_json::from_str(&raw).ok()?;
+        if row["path"] != AWAY_WORKFLOW_PATH { return None; }
+        match row["state"].as_str()? {
+            "active" => Some(true),
+            "disabled_manually" | "disabled_inactivity" | "disabled_fork" => Some(false),
+            _ => None,
+        }
     }
 
     fn merged_yet(&self, held: &SavedAway) -> Option<bool> {
@@ -1563,6 +1592,20 @@ impl ScoutAway {
         if check && !held.merged {
             match self.merged_yet(&held) {
                 Some(true) => {
+                    if !self.saved_on_default(&held) {
+                        return self.status_from(&st);
+                    }
+                    match self.workflow_active(&held) {
+                        Some(true) => {}
+                        Some(false) => {
+                            st.message = Some("The away workflow is not enabled. Enable it on GitHub to finish.".into());
+                            return self.status_from(&st);
+                        }
+                        None => {
+                            st.message = Some("GitHub did not confirm that the away workflow is enabled.".into());
+                            return self.status_from(&st);
+                        }
+                    }
                     let mut next = held;
                     next.merged = true;
                     st.message = None;
