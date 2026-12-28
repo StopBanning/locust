@@ -746,6 +746,22 @@ fn words_the_windows_fullest_first_with_when_they_reset() {
 }
 
 #[test]
+fn job254_a_missing_usage_window_number_does_not_hide_other_windows() {
+    let events=record(&mut normalizer(),limit_info(json!({
+        "status":"allowed","unifiedWindows":{
+            "five_hour":{"utilization":null},
+            "other":{},
+            "seven_day":{"utilization":0.63}
+        }
+    })));
+    assert_eq!(events.len(),1);
+    assert_eq!(events[0].kind,"adapter.diagnostic");
+    assert_eq!(events[0].payload["code"],"claude.usage_window");
+    assert_eq!(events[0].payload["message"],"7-day window 63% used");
+    assert_eq!(usage_window_text(&json!({"five_hour":{"utilization":null},"other":{}})),None);
+}
+
+#[test]
 fn becomes_a_usage_window_diagnostic_not_a_limit_while_the_status_is_allowed() {
     // case: becomes a usage_window diagnostic, not a limit, while the status is allowed
     let events = record(

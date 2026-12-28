@@ -119,7 +119,7 @@ pub fn usage_window_text(windows: &Value) -> Option<String> {
     let obj = windows.as_object()?;
     let mut parts: Vec<(i64, String)> = Vec::new();
     for (key, value) in obj {
-        let used = value["utilization"].as_f64().filter(|n| n.is_finite())?;
+        let Some(used) = value["utilization"].as_f64().filter(|n| n.is_finite()) else { continue };
         let used = (used * 100.0).round() as i64;
         let label = match key.as_str() {
             "five_hour" => "5-hour window".into(),
