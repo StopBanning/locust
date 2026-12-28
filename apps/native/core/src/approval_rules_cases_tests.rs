@@ -375,6 +375,72 @@ fn is_denied_when_any_path_matches_a_deny_even_beside_allowed_ones() {
     assert_eq!(copilot_change(&h, "src/app.ts, src/secrets/key.ts", FOLDER), "deny");
 }
 
+/// A project can carry a link. A card and a saved rule go by the file it leads to, not only by the link's name.
+#[cfg(unix)]
+#[test]
+fn a_link_is_judged_by_where_it_leads() {
+    use std::os::unix::fs::symlink;
+    let h = host();
+    let base = h.root.canonicalize().unwrap().join("linked");
+    let project = base.join("project");
+    std::fs::create_dir_all(project.join("docs")).unwrap();
+    for file in [base.join("away"), project.join("ci.yml"), project.join(".env"), project.join("docs/plan.md")] {
+        std::fs::write(file, "mine").unwrap();
+    }
+    symlink(base.join("away"), project.join("docs/x")).unwrap();
+    symlink("../ci.yml", project.join("docs/ci")).unwrap();
+    symlink("plan.md", project.join("docs/latest.md")).unwrap();
+    symlink(base.join("not-there-yet"), project.join("docs/nothing")).unwrap();
+    symlink(".env", project.join("notes")).unwrap();
+    let cwd = project.to_str().unwrap();
+    let away = base.join("away");
+    save(&h, RuleEffect::Allow, RuleKind::Edit, "docs/**", None, None);
+    for (path, want) in [
+        ("docs/new.md", "allow"),
+        ("docs/plan.md", "allow"),
+        ("docs/latest.md", "allow"),
+        ("docs/x", "ask"),
+        ("docs/ci", "ask"),
+        ("docs/nothing", "ask"),
+        ("nope/../docs/x", "ask"),
+    ] {
+        assert_eq!(edit(&h, path, cwd), want, "{path}");
+    }
+    // The card says the file is outside, and that this project cannot give it back.
+    let (_, summary, _, _, reversible) = describe_claude_tool("Edit", &json!({ "file_path": project.join("docs/x") }), cwd);
+    assert_eq!(summary, "Change 1 file outside your project folder");
+    assert!(reversible.unwrap().contains("a link that leads outside"));
+    let (_, summary, detail, _, _) = describe_claude_tool("Edit", &json!({ "file_path": project.join("docs/plan.md") }), cwd);
+    assert_eq!((summary.as_str(), detail.as_str()), ("Change 1 file", "docs/plan.md"));
+    let opencode = open_code_permission_request(
+        &json!({ "permission": "edit", "patterns": ["docs/x"], "metadata": { "filepath": project.join("docs/x") } }),
+        cwd,
+    );
+    assert_eq!(opencode["params"]["locustCard"]["summary"], "Change 1 file outside your project folder");
+    // No rule is offered for one name of a file that has another.
+    let place = RuleContext { teammate_id: None, folder: Some(cwd.into()) };
+    let offered = |path: &str| rule_candidate_of(&RuledAction::Edit { paths: vec![path.into()] }, &place).map(|draft| draft.pattern);
+    assert_eq!(offered("docs/plan.md").as_deref(), Some("docs/plan.md"));
+    assert_eq!(offered("docs/x"), None);
+    assert_eq!(offered("docs/ci"), None);
+    // A "never" is not walked round by another name, inside the project or out of it.
+    save(&h, RuleEffect::Deny, RuleKind::Edit, ".env", None, None);
+    save(&h, RuleEffect::Deny, RuleKind::Edit, away.to_str().unwrap(), None, None);
+    assert_eq!(edit(&h, "notes", cwd), "deny");
+    assert_eq!(edit(&h, "docs/x", cwd), "deny");
+    assert_eq!(edit(&h, "docs/plan.md", cwd), "allow");
+}
+
+/// On a disk that ignores letter case, `src/SECRETS` is the denied `src/secrets`; a full path is held the same way.
+#[test]
+fn a_never_on_a_file_ignores_letter_case_inside_and_outside_the_folder() {
+    let h = host();
+    path_rules(&h);
+    save(&h, RuleEffect::Deny, RuleKind::Edit, "/etc/**", None, None);
+    assert_eq!(edit(&h, "/work/src/SECRETS/key.ts", "/work"), "deny");
+    assert_eq!(edit(&h, "/ETC/hosts", "/work"), "deny");
+}
+
 #[test]
 fn reads_the_folder_without_case_on_windows() {
     // case: reads the folder without case on Windows

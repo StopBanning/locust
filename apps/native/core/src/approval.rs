@@ -449,6 +449,9 @@ pub fn describe_codex(
     }
 }
 
+/// What the card says of undoing a change to a file the project reaches through a link that leads out of it.
+const LINKED_OUT: &str = "Not from here — this path is a link that leads outside your project folder, so the project’s version control does not hold what it changes.";
+
 /// `permission-host.ts:builtInOrConnector` for Claude `can_use_tool`.
 pub fn describe_claude_tool(
     tool_name: &str,
@@ -516,6 +519,10 @@ pub fn describe_claude_tool(
             None
         };
         let outside = !file.is_empty() && !cwd.is_empty() && relative.is_none();
+        let linked_out = relative.is_some() && crate::approval_rules::really_inside(&file, cwd).is_none();
+        if linked_out {
+            return (Kind::FileChange, "Change 1 file outside your project folder".into(), file, None, Some(LINKED_OUT.into()));
+        }
         if outside {
             return (
                 Kind::FileChange,
@@ -1939,27 +1946,43 @@ pub fn open_code_permission_request(permission: &Value, cwd: &str) -> Value {
             )
         }
         "edit" => {
-            let file = said("filepath")
-                .or_else(|| said("filePath"))
-                .unwrap_or_else(|| patterns.join(", "));
+            // The one file it names, or each of the patterns when it names none.
+            let files = match said("filepath").or_else(|| said("filePath")) {
+                Some(file) => vec![file],
+                None => patterns.iter().filter(|p| !p.is_empty()).cloned().collect(),
+            };
             let diff = said("diff");
-            let outside = !file.is_empty()
-                && !cwd.is_empty()
-                && crate::approval_rules::inside_folder(&file, cwd).is_none();
-            let locust_card = if outside {
+            let mut outside = 0;
+            let mut linked_out = false;
+            for file in &files {
+                if cwd.is_empty() {
+                    continue;
+                }
+                if crate::approval_rules::inside_folder(file, cwd).is_none() {
+                    outside += 1;
+                } else if crate::approval_rules::really_inside(file, cwd).is_none() {
+                    outside += 1;
+                    linked_out = true;
+                }
+            }
+            let count = files.len();
+            let many = if count > 1 { format!("Change {count} files") } else { "Change 1 file".to_owned() };
+            let locust_card = if outside > 0 {
+                let where_ = if outside == count { String::new() } else { format!(", {outside} of them") };
                 card(
-                    Some("Change 1 file outside your project folder"),
-                    "Change 1 file",
+                    Some(&format!("{many}{where_} outside your project folder")),
+                    &many,
                     None,
-                    Some(OUTSIDE_NOT_UNDOABLE),
+                    Some(if linked_out { LINKED_OUT } else { OUTSIDE_NOT_UNDOABLE }),
                 )
             } else {
-                card(None, "Change 1 file", None, None)
+                card((count > 1).then_some(many.as_str()), &many, None, None)
             };
-            let rel = crate::approval_patch::relative_to_folder(
-                &file,
-                (!cwd.is_empty()).then_some(cwd),
-            );
+            let rel = files
+                .iter()
+                .map(|file| crate::approval_patch::relative_to_folder(file, (!cwd.is_empty()).then_some(cwd)))
+                .collect::<Vec<_>>()
+                .join(", ");
             let mut p = json!({
                 "summary": rel,
                 "cwd": cwd,

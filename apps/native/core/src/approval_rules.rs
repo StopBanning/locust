@@ -244,6 +244,36 @@ pub fn inside_folder(path: &str, folder: &str) -> Option<String> {
     Some(rest[1..].to_owned())
 }
 
+/// Where a path leads, links followed. The part that does not exist yet keeps its name. None for a link to nothing,
+/// since what it would make cannot be placed.
+fn followed(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut at = path.to_path_buf();
+    let mut missing = Vec::new();
+    while std::fs::symlink_metadata(&at).is_err() {
+        missing.push(at.file_name()?.to_owned());
+        at.pop();
+    }
+    let mut real = at.canonicalize().ok()?;
+    for name in missing.iter().rev() {
+        real.push(name);
+    }
+    Some(real)
+}
+
+/// `inside_folder` by where the path leads and not by its words: a link in the project can lead to another file of
+/// it, or out of it (None). A folder that is not on this computer, a cloud run's, can only be judged by the words.
+pub(crate) fn really_inside(path: &str, folder: &str) -> Option<String> {
+    // The words first, so `..` is settled and cannot step back out of a link.
+    let said = inside_folder(path, folder)?;
+    let Ok(root) = std::path::Path::new(folder).canonicalize() else {
+        return Some(said);
+    };
+    let real = followed(&root.join(&said))?;
+    let real = slashes(&real.strip_prefix(&root).ok()?.to_string_lossy());
+    // A disk that ignores letter case gives its own spelling of the same file.
+    Some(if real.to_lowercase() == said.to_lowercase() { said } else { real })
+}
+
 fn glob_to_regex(pattern: &str, case_blind: bool) -> Result<regex::Regex, regex::Error> {
     let text = slashes(pattern)
         .strip_prefix("./")
@@ -347,16 +377,23 @@ fn path_rule_matches(rule: &ApprovalRule, paths: &[String], context: &RuleContex
         return false;
     }
     let relative: Vec<_> = paths.iter().map(|p| inside_folder(p, folder)).collect();
+    // Through a link, the file's own name and the one it was asked by both count: either one is enough for a "never",
+    // and an allow has to cover both.
+    let real: Vec<_> = paths.iter().map(|p| really_inside(p, folder)).collect();
     if rule.effect == RuleEffect::Deny {
-        relative.iter().any(|p| {
+        relative.iter().chain(&real).any(|p| {
             p.as_ref()
                 .is_some_and(|path| path_matches(&rule.pattern, path, true))
         }) || paths
             .iter()
             .any(|p| path_matches(&rule.pattern, &slashes(p), true))
+            || paths.iter().zip(&real).filter(|(_, real)| real.is_none()).any(|(p, _)| {
+                followed(&std::path::Path::new(folder).join(p))
+                    .is_some_and(|place| path_matches(&rule.pattern, &slashes(&place.to_string_lossy()), true))
+            })
     } else {
         let case_blind = invariants::regex(r"^[A-Za-z]:").is_match(folder);
-        relative.iter().all(|p| {
+        relative.iter().chain(&real).all(|p| {
             p.as_ref().is_some_and(|path| {
                 !path.is_empty() && path_matches(&rule.pattern, path, case_blind)
             })
@@ -586,6 +623,10 @@ pub fn rule_candidate_of(action: &RuledAction, context: &RuleContext) -> Option<
             }
             let relative = inside_folder(&paths[0], folder_path)?;
             if relative.is_empty() || relative.contains(['*', '?']) {
+                return None;
+            }
+            // Through a link the rule would name one file and speak for another.
+            if really_inside(&paths[0], folder_path).as_deref() != Some(relative.as_str()) {
                 return None;
             }
             Some(ApprovalRuleDraft {
