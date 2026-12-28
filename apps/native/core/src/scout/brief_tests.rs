@@ -111,6 +111,7 @@ struct MockState {
     since_calls: Vec<(String, Vec<String>)>,
     brief_hook: Option<BriefFactsHook>,
     held_hook: Option<HeldAlertsHook>,
+    waiting_fails: bool,
 }
 
 struct MockDeps(Arc<Mutex<MockState>>);
@@ -126,7 +127,11 @@ impl ScoutDeps for MockDeps {
         self.0.lock().unwrap().github.clone()
     }
     fn waiting(&self) -> Result<Vec<WaitingCard>, String> {
-        Ok(self.0.lock().unwrap().waiting.clone())
+        let st = self.0.lock().unwrap();
+        if st.waiting_fails {
+            return Err("The cards waiting on you could not be read.".into());
+        }
+        Ok(st.waiting.clone())
     }
     fn failed_turn(&self, _mission_id: &str) -> Result<Option<FailedTurn>, String> {
         Ok(None)
@@ -222,6 +227,7 @@ impl Harness {
             since_calls: vec![],
             brief_hook: None,
             held_hook: None,
+            waiting_fails: false,
         }));
         let sched = FakeScheduler::new(clock.timestamp_millis());
         let scout = Scout::with_scheduler(Arc::new(MockDeps(st.clone())), sched);
@@ -1636,4 +1642,24 @@ fn the_away_look_hears_a_new_brief_hour_or_new_quiet_hours_alone() {
     assert_eq!(told.lock().unwrap().last(), Some(&json!([{"from": 22, "to": 6}, 8])), "the quiet hours alone");
     h.scout.set_from_settings(&ScoutChange { goal: Some("Ship it".into()), ..Default::default() }).unwrap();
     assert_eq!(told.lock().unwrap().len(), 2, "nothing about the hours changed");
+}
+
+/// A brief that could not read who waits on the person never tells them that nobody does.
+#[test]
+fn a_brief_that_could_not_read_who_waits_never_says_nobody_does() {
+    let h = Harness::new("brief-waiting-unread", local_dt(2026, 10, 22, 6, 30, 0));
+    {
+        let mut st = h.st.lock().unwrap();
+        st.waiting_fails = true;
+        st.brief_runs = Some(BriefRuns { finished: 0, failed: 0, more: false });
+        st.github = Ok(None);
+    }
+    h.scout.turn_on(Some(&route()));
+    h.scout.set(&ScoutChange { brief_at: Some(Some(7)), ..Default::default() });
+    h.scout.look();
+    h.at(10, 22, 8, 15);
+    h.scout.look();
+    let brief = h.cards_of("brief:");
+    assert_eq!(brief.len(), 1);
+    assert!(!brief[0].fact.said.contains("Nothing waits on you"), "{}", brief[0].fact.said);
 }
