@@ -1026,3 +1026,22 @@ fn a_scout_link_that_only_looks_like_githubs_never_reaches_the_phone() {
     });
     assert_eq!(phone_scout_cards(&[card])[0].url.as_deref(), Some("https://github.com/acme/app/issues/9"));
 }
+
+/// A key of the wrong length, or none at all, counts as a wrong key like any other: enough of them and that address is
+/// refused, the right key included.
+#[test]
+fn a_key_of_the_wrong_length_or_none_is_counted_as_wrong() {
+    let (_dir, host, _, _, listener, _) = harness();
+    let on = host.set_enabled(true);
+    let key = key_of(on.url.as_deref());
+    let port = port_of(on.url.as_deref());
+    assert_eq!(listener.request(get_req(port, "/api/state", Some(&"é".repeat(32)))).status, 401);
+    assert_eq!(listener.request(get_req(port, "/api/state", Some("short"))).status, 401);
+    let handler = listener.active_handler.lock().unwrap().clone().unwrap();
+    assert_eq!(handler.wrong.lock().unwrap().by_address["192.168.1.50"].len(), 2);
+    for _ in 2..MAX_WRONG {
+        assert_eq!(listener.request(get_req(port, "/api/state", None)).status, 401);
+    }
+    assert_eq!(listener.request(get_req(port, "/api/state", Some(&key))).status, 429);
+    host.dispose();
+}
