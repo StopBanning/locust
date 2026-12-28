@@ -8,13 +8,14 @@
 use locust_core::bot_rig::{FaceActivity, BOT_FRAMES_PER_SECOND};
 use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
+use locust_core::buddy::listener::socket_beside;
 use locust_core::buddy::settings::{self, Corner, Look};
 use locust_core::buddy::moves::{self, Doing, Stance, Swing};
 use locust_core::buddy::play::{carried_face, Around, Heart, Play, TRICK};
 use locust_core::buddy::spot::{self, Area, PetBox, Spot};
 use locust_core::buddy::answer::{self, Buttons};
 use locust_core::buddy::{
-    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_holding, sweep, voice_clip, Answer, Ask, AskKind,
+    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_holding, start_private, sweep, voice_clip, Answer, Ask, AskKind,
     Board, Bubble, BuddySettings, BuddyState, Change, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
@@ -1050,6 +1051,12 @@ pub fn setup_pressed(s: &mut State) {
     }
 }
 
+/// The buddy cannot hear Claude Code, or not all of it: said in the panel where that is put right.
+fn say_deaf(s: &mut State, trouble: String) {
+    setup_pressed(s);
+    s.setup_error = Some(trouble);
+}
+
 /// Reads where Claude Code's settings stand, off the UI thread, tagged with the press count it was asked at.
 fn request_hook_status(s: &mut State) {
     let (generation, settings) = (s.hooks_gen, s.paths.settings.clone());
@@ -1133,7 +1140,7 @@ pub fn setup_blocker(paths: &SetupPaths) -> Option<String> {
     None
 }
 
-fn add_hooks(restart: Option<&RestartListener>, port: u16, paths: &SetupPaths, now: &str) -> Result<(), String> {
+fn add_hooks(restart: Option<&RestartListener>, paths: &SetupPaths, now: &str) -> Result<(), String> {
     if let Some(blocker) = setup_blocker(paths) {
         return Err(blocker);
     }
@@ -1148,7 +1155,7 @@ fn add_hooks(restart: Option<&RestartListener>, port: u16, paths: &SetupPaths, n
         let _ = put_header_file_back(Some(restart), &paths.header_file, earlier.as_deref(), false);
         return Err(error);
     }
-    if let Err(error) = hook_setup::install(&paths.settings, port, &paths.header_file, &paths.backups, now) {
+    if let Err(error) = hook_setup::install(&paths.settings, &paths.header_file, &paths.backups, now) {
         let note = put_header_file_back(restart, &paths.header_file, earlier.as_deref(), true).unwrap_or_default();
         return Err(format!("{error}{note}"));
     }
@@ -1160,7 +1167,7 @@ fn add_hooks(restart: Option<&RestartListener>, port: u16, paths: &SetupPaths, n
 /// is as it was, and nothing in the settings changed.
 #[cfg(test)]
 pub fn setup_confirmed(s: &mut State, paths: &SetupPaths, now: &str) -> Result<(), String> {
-    let result = add_hooks(s.restart_listener.as_ref(), s.settings.port, paths, now);
+    let result = add_hooks(s.restart_listener.as_ref(), paths, now);
     finish_setup(s, paths, &result);
     result
 }
@@ -1208,7 +1215,6 @@ fn request_setup(s: &mut State, add: bool) {
     s.hooks_gen += 1;
     s.hooks_job.cancel();
     let paths = s.paths.clone();
-    let port = s.settings.port;
     let restart = s.restart_listener.take();
     let gate = s.setup_gate.clone();
     #[cfg(test)]
@@ -1221,7 +1227,7 @@ fn request_setup(s: &mut State, add: bool) {
             // quit hook from returning while a write or rollback is begun.
             #[cfg(test)]
             if let Some(hold) = hold { hold(); }
-            if add { add_hooks(restart.as_ref(), port, &paths, &stamp())?; }
+            if add { add_hooks(restart.as_ref(), &paths, &stamp())?; }
             else { remove_hooks(&paths, &stamp())?; }
             let status = read_hook_status(&paths.settings);
             drop(closed);
@@ -1542,7 +1548,11 @@ fn listener_token(header_file: &Path) -> String {
 
 /// Where Claude Code's settings say the buddy's hooks are.
 fn read_hook_status(path: &Path) -> Status {
-    std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).map_or(Status::Absent, |settings| hook_setup::status(&settings))
+    settings_in(path).map_or(Status::Absent, |settings| hook_setup::status(&settings))
+}
+
+fn settings_in(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 fn source_name(source: PetSource) -> &'static str {
@@ -1719,8 +1729,9 @@ fn refresh_dot(s: &mut State) {
 /// The overlay the dot's menu acts on, for picks that arrive from the system's menu.
 static PICKS: OnceLock<OverlayHandle<State>> = OnceLock::new();
 
-/// The hook listener, kept where a quit can stop it before the process exits.
-static LISTENING: Mutex<Option<locust_core::buddy::Listening>> = Mutex::new(None);
+/// The hook listeners, kept where a quit can stop them before the process exits: the private line, and the port of hooks
+/// an older buddy set up.
+static LISTENING: Mutex<Vec<locust_core::buddy::Listening>> = Mutex::new(Vec::new());
 
 // This is the separate accessory process (main.rs selects --buddy before
 // starting the Locust window). An OS-initiated quit runs its host quit hook
@@ -1733,9 +1744,9 @@ fn close_setup_on_quit(_: &mut (), _: &mut Tx) {
     if let Some(gate) = SETUP_QUIT.get() { close_setup_gate(gate); }
 }
 
-/// Stops the listener, if it is still up.
+/// Stops the listeners that are still up.
 fn stop_listening() {
-    if let Some(listening) = LISTENING.lock().ok().and_then(|mut held| held.take()) {
+    for listening in LISTENING.lock().map(|mut held| std::mem::take(&mut *held)).unwrap_or_default() {
         listening.stop();
     }
 }
@@ -1914,23 +1925,41 @@ pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     s.bot_stage.poll(clock, s.ghost_still(), true, tx)
 }
 
-/// Listens for the hooks on `port`. Each post is queued on the overlay, in the order it arrived, and applied on the UI
-/// thread one at a time; which app is in front and which owns the session are looked up there, as the event is handled.
-fn listen(port: u16, token: &str, feed: OverlayHandle<State>) -> Result<locust_core::buddy::Listening, StartError> {
-    start_holding(port, token, move |body, pid, answer| {
-        let at = Moment::at(epoch_ms());
-        feed.update(move |s, _| {
-            let effects = on_event_held(s, body, pid, &at, answer);
-            if let Some(clip) = effects.clip {
-                play(clip, s.settings.volume.gain());
-            } else if let Some(line) = effects.speak {
-                say(line);
-            }
-            apply_window(s);
-            refresh_dot(s);
-        });
-    })
+/// Listens for the hooks on the private line, and on the port of hooks an older buddy set up while Claude Code's settings
+/// still hold those. Each post is queued on the overlay, in the order it arrived, and applied on the UI thread one at a
+/// time; which app is in front and which owns the session are looked up there, as the event is handled. Gives what the
+/// person has to know when that older port is another program's.
+fn listen(paths: &SetupPaths, token: &str, feed: &OverlayHandle<State>) -> Result<Option<String>, StartError> {
+    let heard = || {
+        let feed = feed.clone();
+        move |body: Value, pid: Option<i32>, answer: Option<Answer>| {
+            let at = Moment::at(epoch_ms());
+            feed.update(move |s, _| {
+                let effects = on_event_held(s, body, pid, &at, answer);
+                if let Some(clip) = effects.clip {
+                    play(clip, s.settings.volume.gain());
+                } else if let Some(line) = effects.speak {
+                    say(line);
+                }
+                apply_window(s);
+                refresh_dot(s);
+            });
+        }
+    };
+    let mut up = vec![start_private(&socket_beside(&paths.header_file), token, heard())?];
+    let mut trouble = None;
+    if let Some(port) = settings_in(&paths.settings).as_ref().and_then(hook_setup::old_port) {
+        match start_holding(port, token, heard()) {
+            Ok(listening) => up.push(listening),
+            Err(_) => trouble = Some(OLD_PORT_TAKEN.to_owned()),
+        }
+    }
+    LISTENING.lock().unwrap_or_else(|poison| poison.into_inner()).extend(up);
+    Ok(trouble)
 }
+
+/// Said when hooks an older buddy set up post to a port that another program has.
+const OLD_PORT_TAKEN: &str = "Another program is listening where Claude Code's older lines send their messages, so it gets them instead of the buddy. Reconnect to end that.";
 
 /// Runs the helper until it is quit. Exits quietly when another buddy already listens.
 pub fn run() {
@@ -1945,9 +1974,8 @@ pub fn run() {
 
     let host = AppSpec { fonts: crate::look::BASE_FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut app = App::new(host).args(Vec::new()).windowless().on_quit(close_setup_on_quit);
-    let port = settings.port;
     let voice = store.as_ref().map(|store| store.root().join(locust_core::buddy::VOICE_DIR));
-    let state = State { paths, voice, ..State::new(settings) };
+    let state = State { paths: paths.clone(), voice, ..State::new(settings) };
     let setup_gate = state.setup_gate.clone();
     let _ = SETUP_QUIT.set(setup_gate.clone());
     // Opens where it was dropped last time, not in a corner first.
@@ -1956,25 +1984,20 @@ pub fn run() {
     let spec = OverlaySpec::new("Locust Buddy", (PET, PET), crate::buddy_view::view).options(options).setup(setup).poll(poll);
     let overlay = app.overlay(spec, state);
 
-    match listen(port, &token, overlay.clone()) {
-        Ok(listening) => *LISTENING.lock().unwrap() = Some(listening),
+    let trouble = match listen(&paths, &token, &overlay) {
+        Ok(trouble) => trouble,
         Err(StartError::InUse) => std::process::exit(0),
-        Err(StartError::Other(error)) => {
-            eprintln!("Locust Buddy could not listen on port {port}: {error}");
-            std::process::exit(1);
-        }
+        Err(StartError::Other(error)) => Some(format!("The buddy cannot hear Claude Code: {error}.")),
     };
     // Setting up Claude Code gives the listener a new token; it is restarted through this.
     let restarting = overlay.clone();
     let live = Mutex::new(token);
     let restart = move |token: &str| -> Result<(), String> {
-        let start = |token: &str| match listen(port, token, restarting.clone()) {
-            Ok(listening) => {
-                *LISTENING.lock().unwrap() = Some(listening);
-                Ok(())
-            }
-            Err(StartError::InUse) => Err(format!("Another program holds port {port}.")),
-            Err(StartError::Other(error)) => Err(format!("Port {port} would not open: {error}.")),
+        let start = |token: &str| match listen(&paths, token, &restarting) {
+            // A port another program has is no trouble here: the lines that post to it are about to be replaced.
+            Ok(_) => Ok(()),
+            Err(StartError::InUse) => Err("Another buddy is already listening.".to_owned()),
+            Err(StartError::Other(error)) => Err(format!("The buddy could not listen: {error}.")),
         };
         restart_with(&live, token, &stop_listening, &start)
     };
@@ -1989,6 +2012,9 @@ pub fn run() {
         // Offered only from the app (a bare binary has no bundle to open at login). Reading it sets nothing.
         if crate::os_hosts::packaged() {
             s.login = crate::os_hosts::LaunchAgent::named(LOGIN_LABEL).map(|agent| LoginSwitch::new(Box::new(BuddyAgent(agent))));
+        }
+        if let Some(trouble) = trouble {
+            say_deaf(s, trouble);
         }
         s.app_lookup = Some(Box::new(|pid| (buddy_open::front_app(), pid.and_then(buddy_open::owner_of))));
         apply_window(s);

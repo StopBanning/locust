@@ -1,7 +1,6 @@
 //! The buddy's own settings: one small JSON file in Locust's native data folder.
 //! The buddy has no Electron counterpart, so nothing here is ever seeded from Electron's folder.
 
-use super::listener::DEFAULT_PORT;
 use super::spot::Spot;
 use crate::store::Store;
 use serde_json::{json, Map, Value};
@@ -88,12 +87,11 @@ pub struct BuddySettings {
     /// How loud recorded lines play (Colin, 1 Dec: "a volume slider ... It's a little low").
     pub volume: Volume,
     pub quiet: Option<Quiet>,
-    pub port: u16,
 }
 
 impl Default for BuddySettings {
     fn default() -> Self {
-        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, spot: None, pet: None, ascii: false, desk: true, speak: false, volume: Volume::Full, quiet: None, port: DEFAULT_PORT }
+        BuddySettings { look: Look::Pet, corner: Corner::BottomRight, spot: None, pet: None, ascii: false, desk: true, speak: false, volume: Volume::Full, quiet: None }
     }
 }
 
@@ -167,7 +165,6 @@ fn from_json(value: &Value) -> BuddySettings {
         speak: field("speak").and_then(Value::as_bool).unwrap_or(default.speak),
         volume: field("volume").and_then(Value::as_str).and_then(Volume::from_name).unwrap_or(default.volume),
         quiet: field("quiet").and_then(quiet_from_json),
-        port: field("port").and_then(Value::as_u64).filter(|port| (1..=u64::from(u16::MAX)).contains(port)).map_or(default.port, |port| port as u16),
     }
 }
 
@@ -198,7 +195,6 @@ pub fn save(store: &Store, settings: &BuddySettings) -> Result<(), String> {
     object.insert("speak".into(), json!(settings.speak));
     object.insert("volume".into(), json!(settings.volume.name()));
     object.insert("quiet".into(), settings.quiet.map_or(Value::Null, |q| json!({ "from": q.from_min, "to": q.to_min })));
-    object.insert("port".into(), json!(settings.port));
     store.save_json(FILE, &Value::Object(object))
 }
 

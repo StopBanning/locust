@@ -5,6 +5,7 @@
 //! The token never goes into the settings file: the handler tells curl to read its `Authorization` header line
 //! from a separate file (`-H @file`), whose text is [`header_file_text`].
 
+use super::listener::socket_beside;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,10 @@ const FIRST_EVENTS: usize = 11;
 
 const NOT_JSON: &str = "Claude Code's settings file is not valid JSON. Nothing was changed.";
 const ODD_SHAPE: &str = "Claude Code's settings file keeps its hooks in a form the buddy does not know. Nothing was changed.";
-const URL_START: &str = "http://127.0.0.1:";
+/// How an older buddy's hooks reached it: a port that any program can take while no buddy runs.
+const OLD_URL_START: &str = "http://127.0.0.1:";
+/// The longest path a Unix socket can have, on a Mac.
+const SOCKET_PATH_MAX: usize = 103;
 
 /// Where Claude Code's settings live: `CLAUDE_CONFIG_DIR` wins (pass its value), else `<home>/.claude`.
 pub fn settings_path(home: &Path, config_dir: Option<&str>) -> PathBuf {
@@ -60,39 +64,44 @@ pub fn header_file_text(token: &str) -> String {
 /// it must be absolute, because the hook runs from whatever folder Claude Code is in.
 pub fn header_file_is_usable(header_file: &Path) -> Result<(), String> {
     match header_file.to_str() {
-        Some(text) if !text.contains('\'') && header_file.is_absolute() => Ok(()),
+        Some(text) if !text.contains('\'') && header_file.is_absolute() => {
+            let long = socket_beside(header_file).as_os_str().len() > SOCKET_PATH_MAX;
+            if long { Err("The folder the buddy keeps its files in has too long a path. Nothing was changed.".to_string()) } else { Ok(()) }
+        }
         _ => Err("The buddy's header file path has a quote mark or an odd character in it, or is not a full path. Nothing was changed.".to_string()),
     }
 }
 
+/// The curl every hook runs, up to its headers: only over the buddy's private line, whatever proxy or curl settings the
+/// person has.
+fn curl(seconds: u64, header_file: &Path) -> String {
+    format!("/usr/bin/curl -q -s --noproxy '*' --unix-socket '{}' -m {seconds} -X POST -H @'{}'", socket_beside(header_file).display(), header_file.display())
+}
+
+const POSTS: &str = "-H \"X-Claude-Pid: $PPID\" -H 'Content-Type: application/json' --data-binary @- http://localhost/claude/hook 2>/dev/null || true";
+
 /// One `command` handler. The caller must have checked the path with [`header_file_is_usable`] (this cannot fail,
 /// so a path with a single quote would break out of the quotes); [`install`] does check.
-pub fn handler(port: u16, header_file: &Path) -> Value {
-    let command = format!(
-        "/usr/bin/curl -s -m 5 -X POST -H @'{}' -H '{MARK}' -H \"X-Claude-Pid: $PPID\" -H 'Content-Type: application/json' --data-binary @- {URL_START}{port}/claude/hook 2>/dev/null || true",
-        header_file.display()
-    );
+pub fn handler(header_file: &Path) -> Value {
+    let command = format!("{} -H '{MARK}' {POSTS}", curl(5, header_file));
     json!({"type": "command", "command": "/bin/sh", "timeout": 10, "args": ["-c", command]})
 }
 
 /// The handler for a hook that waits for the buddy's answer: the same post, marked [`HOLD_MARK`], with curl allowed to
 /// wait [`HOLD_CURL_S`]. What the buddy answers is the hook's output; an empty answer changes nothing in Claude Code.
 /// With no buddy listening it returns at once, as every handler does.
-pub fn held_handler(port: u16, header_file: &Path) -> Value {
-    let command = format!(
-        "/usr/bin/curl -s -m {HOLD_CURL_S} -X POST -H @'{}' -H '{MARK}' -H '{HOLD_MARK}' -H \"X-Claude-Pid: $PPID\" -H 'Content-Type: application/json' --data-binary @- {URL_START}{port}/claude/hook 2>/dev/null || true",
-        header_file.display()
-    );
+pub fn held_handler(header_file: &Path) -> Value {
+    let command = format!("{} -H '{MARK}' -H '{HOLD_MARK}' {POSTS}", curl(HOLD_CURL_S, header_file));
     json!({"type": "command", "command": "/bin/sh", "timeout": HOLD_CURL_S + 10, "args": ["-c", command]})
 }
 
 /// Our groups on one event: one handler each, except that a permission ask waits for the bubble, and `PreToolUse`
 /// has a second, waiting group for Claude's multiple-choice question only.
-pub fn groups_for(event: &str, port: u16, header_file: &Path) -> Vec<Value> {
+pub fn groups_for(event: &str, header_file: &Path) -> Vec<Value> {
     match event {
-        "PermissionRequest" => vec![json!({"hooks": [held_handler(port, header_file)]})],
-        "PreToolUse" => vec![json!({"hooks": [handler(port, header_file)]}), json!({"matcher": "AskUserQuestion", "hooks": [held_handler(port, header_file)]})],
-        _ => vec![json!({"hooks": [handler(port, header_file)]})],
+        "PermissionRequest" => vec![json!({"hooks": [held_handler(header_file)]})],
+        "PreToolUse" => vec![json!({"hooks": [handler(header_file)]}), json!({"matcher": "AskUserQuestion", "hooks": [held_handler(header_file)]})],
+        _ => vec![json!({"hooks": [handler(header_file)]})],
     }
 }
 
@@ -106,7 +115,7 @@ fn ours_in(group: &Value) -> usize {
 
 /// The settings with one of our groups on each event. Anything of ours already there is replaced, so a second call
 /// changes nothing. The caller must have checked the header file path (see [`handler`]).
-pub fn with_ours(settings: &Value, port: u16, header_file: &Path) -> Value {
+pub fn with_ours(settings: &Value, header_file: &Path) -> Value {
     let mut out = without_ours(settings);
     if !out.is_object() {
         out = Value::Object(Map::new());
@@ -121,7 +130,7 @@ pub fn with_ours(settings: &Value, port: u16, header_file: &Path) -> Value {
         if !groups.is_array() {
             *groups = json!([]);
         }
-        groups.as_array_mut().expect("made an array above").extend(groups_for(event, port, header_file));
+        groups.as_array_mut().expect("made an array above").extend(groups_for(event, header_file));
     }
     out
 }
@@ -164,16 +173,16 @@ pub fn without_ours(settings: &Value) -> Value {
 }
 
 /// Exactly what [`install`] adds, in words and JSON, for the person to read before they press the button.
-pub fn shown_to_the_person(port: u16, header_file: &Path) -> String {
-    let handler = handler(port, header_file);
-    let held = held_handler(port, header_file);
+pub fn shown_to_the_person(header_file: &Path) -> String {
+    let handler = handler(header_file);
+    let held = held_handler(header_file);
     let command = handler["args"][1].as_str().unwrap_or_default();
     let waits = held["args"][1].as_str().unwrap_or_default();
     let events = EVENTS.join(", ");
     let json = serde_json::to_string_pretty(&handler).unwrap_or_default();
     let minutes = HOLD_CURL_S / 60;
     format!(
-        "Locust Buddy will add one hook to each of these Claude Code events in your settings file:\n{events}\n\nEach hook runs this command, which sends the event to Locust Buddy on this computer and does nothing if the buddy is not running:\n{command}\n\nThe hook, as it is written to the file:\n{json}\n\nTwo of them wait for your answer on the bubble, for up to {minutes} minutes: the PermissionRequest hook, and a second PreToolUse hook for Claude's multiple-choice questions only. You can still answer in Claude Code at any time, and whichever comes first counts. They run this command:\n{waits}\n\nYour own settings and hooks are not changed, and the buddy can take these lines out again. Your login token is not written to the settings file; it stays in {}.\n",
+        "Locust Buddy will add one hook to each of these Claude Code events in your settings file:\n{events}\n\nEach hook runs this command, which sends the event to Locust Buddy through a folder only your account can open, and does nothing if the buddy is not running:\n{command}\n\nThe hook, as it is written to the file:\n{json}\n\nTwo of them wait for your answer on the bubble, for up to {minutes} minutes: the PermissionRequest hook, and a second PreToolUse hook for Claude's multiple-choice questions only. You can still answer a permission in Claude Code at any time, and whichever comes first counts. A question appears in Claude Code once its bubble is closed or you press Open. They run this command:\n{waits}\n\nYour own settings and hooks are not changed, and the buddy can take these lines out again. Your login token is not written to the settings file; it stays in {}.\n",
         header_file.display()
     )
 }
@@ -182,32 +191,48 @@ pub fn shown_to_the_person(port: u16, header_file: &Path) -> String {
 #[derive(Debug, PartialEq)]
 pub enum Status {
     Absent,
-    /// Every event has exactly one of our handlers, all pointing at this port.
-    Present { port: u16 },
-    /// Ours on every event an older buddy added, at one port, but not the lines this buddy adds now (an older buddy's): adding again updates
-    /// them.
-    Outdated { port: u16 },
-    /// Some of ours, but not on every event (or different ports).
+    /// Exactly what this buddy adds.
+    Present,
+    /// Ours on every event an older buddy added, all over one line, but not the lines this buddy adds now: adding again
+    /// updates them.
+    Outdated,
+    /// Some of ours, but not on every event (or over different lines).
     Partly,
 }
 
-fn port_of(handler: &Value) -> Option<u16> {
+/// How one of our hooks reaches the buddy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Line {
+    Private,
+    Port(u16),
+}
+
+fn line_of(handler: &Value) -> Option<Line> {
     let command = handler["args"].as_array()?.iter().filter_map(Value::as_str).find(|s| s.contains(MARK))?;
-    let rest = &command[command.find(URL_START)? + URL_START.len()..];
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    let Some(at) = command.find(OLD_URL_START) else { return command.contains("--unix-socket").then_some(Line::Private) };
+    let digits: String = command[at + OLD_URL_START.len()..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().map(Line::Port)
+}
+
+/// The port an older buddy's hooks in these settings still post to, if any do.
+pub fn old_port(settings: &Value) -> Option<u16> {
+    let groups = settings["hooks"].as_object()?.values().flat_map(|groups| groups.as_array().into_iter().flatten());
+    groups.flat_map(|group| group["hooks"].as_array().into_iter().flatten()).filter(|h| is_ours(h)).find_map(|h| match line_of(h) {
+        Some(Line::Port(port)) => Some(port),
+        _ => None,
+    })
 }
 
 pub fn status(settings: &Value) -> Status {
     let mut total = 0;
     let (mut every_event_has_ours, mut every_first_one) = (true, true);
-    let mut ports = Vec::new();
+    let mut lines = Vec::new();
     for (at, event) in EVENTS.into_iter().enumerate() {
         let mut here = 0;
         for group in settings["hooks"][event].as_array().into_iter().flatten() {
             for h in group["hooks"].as_array().into_iter().flatten().filter(|h| is_ours(h)) {
                 here += 1;
-                ports.push(port_of(h));
+                lines.push(line_of(h));
             }
         }
         total += here;
@@ -221,24 +246,21 @@ pub fn status(settings: &Value) -> Status {
     if total == 0 && !elsewhere {
         return Status::Absent;
     }
-    let one_port = match ports.first().copied().flatten() {
-        Some(port) if ports.iter().all(|p| *p == Some(port)) => Some(port),
-        _ => None,
-    };
-    match (one_port, every_first_one && !elsewhere) {
-        (Some(port), true) => {
-            // Exactly the groups this buddy adds, at that port: anything else of ours is an older install.
+    let one_line = lines.first().copied().flatten().is_some_and(|line| lines.iter().all(|l| *l == Some(line)));
+    match one_line && every_first_one && !elsewhere {
+        true => {
+            // Exactly the groups this buddy adds: anything else of ours is an older install.
             let ours_now = |event: &str| -> Vec<Value> {
                 settings["hooks"][event].as_array().into_iter().flatten().filter(|g| ours_in(g) > 0).cloned().collect()
             };
             let header = header_of(settings).unwrap_or_default();
-            if every_event_has_ours && EVENTS.iter().all(|event| ours_now(event) == groups_for(event, port, Path::new(&header))) {
-                Status::Present { port }
+            if every_event_has_ours && EVENTS.iter().all(|event| ours_now(event) == groups_for(event, Path::new(&header))) {
+                Status::Present
             } else {
-                Status::Outdated { port }
+                Status::Outdated
             }
         }
-        _ => Status::Partly,
+        false => Status::Partly,
     }
 }
 
@@ -369,10 +391,10 @@ fn write_safely(path: &Path, original: Option<&[u8]>, new: &Value, backups: &Pat
 /// When the file did not exist there is nothing to copy, so no backup is made (the returned path then names a file
 /// that does not exist) and the file is created, owner-only, holding only our lines. A symlinked settings file is
 /// written through to its target.
-pub fn install(path: &Path, port: u16, header_file: &Path, backups: &Path, now: &str) -> Result<PathBuf, String> {
+pub fn install(path: &Path, header_file: &Path, backups: &Path, now: &str) -> Result<PathBuf, String> {
     header_file_is_usable(header_file)?;
     let (settings, original) = read_settings(path)?;
-    let made = write_safely(path, original.as_deref(), &with_ours(&settings, port, header_file), backups, now)?;
+    let made = write_safely(path, original.as_deref(), &with_ours(&settings, header_file), backups, now)?;
     Ok(made.unwrap_or_else(|| backups.join(format!("claude-settings-{now}.json"))))
 }
 

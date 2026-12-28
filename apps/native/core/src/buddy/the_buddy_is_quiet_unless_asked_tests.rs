@@ -22,7 +22,7 @@ fn temp_store() -> (Temp, Store) {
 fn a_new_buddy_is_silent_and_has_no_quiet_hours() {
     let s = BuddySettings::default();
     assert_eq!((s.speak, s.quiet, s.look, s.corner), (false, None, Look::Pet, Corner::BottomRight));
-    assert_eq!((s.pet, s.port), (None, crate::buddy::DEFAULT_PORT));
+    assert_eq!(s.pet, None);
 }
 
 #[test]
@@ -93,7 +93,6 @@ fn settings_come_back_as_they_were_saved() {
         speak: true,
         volume: Volume::Quiet,
         quiet: Some(Quiet { from_min: 23 * 60 + 30, to_min: 6 * 60 + 15 }),
-        port: 50_123,
     };
     save(&store, &saved).unwrap();
     assert_eq!(load(&store), saved);
@@ -116,15 +115,10 @@ fn a_damaged_settings_file_falls_back_to_the_defaults() {
     write("[1, 2]");
     assert_eq!(load(&store), BuddySettings::default());
     // A wrong field takes its own default; the others keep what was saved.
-    write(r#"{"look": 7, "speak": true, "corner": "top-right", "port": 0, "quiet": {"from": 5000, "to": 60}, "pet": {"source": "a"}}"#);
+    write(r#"{"look": 7, "speak": true, "corner": "top-right", "quiet": {"from": 5000, "to": 60}, "pet": {"source": "a"}}"#);
     let loaded = load(&store);
     assert_eq!((loaded.look, loaded.speak, loaded.corner), (Look::Pet, true, Corner::TopRight));
-    assert_eq!((loaded.port, loaded.quiet, loaded.pet), (crate::buddy::DEFAULT_PORT, None, None));
-    // Control: a port out of range is refused and a good port is kept.
-    write(r#"{"port": 70000}"#);
-    assert_eq!(load(&store).port, crate::buddy::DEFAULT_PORT);
-    write(r#"{"port": 4242}"#);
-    assert_eq!(load(&store).port, 4242);
+    assert_eq!((loaded.quiet, loaded.pet), (None, None));
     // A spot missing a number, or with one that is not a number, keeps the pet in its corner.
     write(r#"{"spot": {"x": 10}}"#);
     assert_eq!(load(&store).spot, None);
