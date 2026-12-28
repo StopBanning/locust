@@ -4799,16 +4799,16 @@ mod tests {
     #[test]
     fn a_turn_whose_engine_is_gone_reads_as_stopped_at_once() {
         // E5: the engine process that ran it died, so its ledger has no ending and was written just now.
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let dead = child.id();
-        child.wait().unwrap();
-        let temp = Temp::new();
-        let gone = format!("mission_native_{dead}_1");
+        let mut child=crate::process_identity::tests::HeldPeer::new();
+        let gone=child.mission();
+        child.release();
+        let temp=Temp::new();
         write(&temp.path(&gone), &[created(&gone, "Prompt"), delta(1, "Partial", "append", false)]);
         let snapshot = Session::new(temp.0.clone(), gone.clone()).poll().unwrap();
         assert!(!snapshot.running, "its engine is gone, so it is not running, though it was written just now");
-        // A turn of a process that is still there (launchd, pid 1) reads as running.
-        let alive = "mission_native_1_2".to_string();
+        // A turn of an actual process that is still there reads as running.
+        let child=crate::process_identity::tests::HeldPeer::new();
+        let alive=child.mission();
         write(&temp.path(&alive), &[created(&alive, "Prompt"), delta(1, "Partial", "append", false)]);
         assert!(Session::new(temp.0.clone(), alive).poll().unwrap().running);
     }

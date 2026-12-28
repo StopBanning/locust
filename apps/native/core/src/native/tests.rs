@@ -1707,23 +1707,29 @@ fn a_follow_up_to_a_turn_whose_process_is_gone_is_not_refused_as_running() {
         let mut w = LedgerWriter::create_continuing(&t.store(), id, "p", "m", "x", None).unwrap();
         w.append("run.started", json!({"runtimeThreadId":"t1"}), None).unwrap();
     };
-    begin("mission_native_4194999_1");
-    let gone = prior_of("mission_native_4194999_1").unwrap();
+    let mut peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    peer.release();
+    begin(&id);
+    let gone=prior_of(&id).unwrap();
     assert!(!gone.running, "its process is gone, so the turn has ended");
     assert_eq!(gone.thread.as_deref(), Some("t1"), "and the follow-up resumes its session");
-    // A turn of a live process (launchd) with no ending is still running.
-    begin("mission_native_1_1");
-    assert!(prior_of("mission_native_1_1").unwrap().running);
+    // A real live process with no ending is still running on either system.
+    let peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    begin(&id);
+    assert!(prior_of(&id).unwrap().running);
 }
 
 #[test]
 fn a_turn_whose_process_is_gone_is_not_running() {
     // This process, not running it: ended without its last record.
     assert!(orphaned(&format!("mission_native_{}_1", std::process::id())));
-    // A process that cannot exist.
-    assert!(orphaned("mission_native_4194999_1"));
-    // A live process (launchd).
-    assert!(!orphaned("mission_native_1_1"));
+    let mut peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    assert!(!orphaned(&id),"actual live process");
+    peer.release();
+    assert!(orphaned(&id),"actual process that ended");
     // Electron's ids and odd shapes are left to the file's own state.
     assert!(!orphaned("mission_87e6bbdd-b609-4690-bf13-24c3c9fc03d7"));
     assert!(!orphaned("mission_native_x_1"));

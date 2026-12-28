@@ -14,7 +14,7 @@ use locust_core::buddy::play::{Around, Heart, Play, TRICK};
 use locust_core::buddy::spot::{self, Area, PetBox, Spot};
 use locust_core::buddy::answer::{self, Buttons};
 use locust_core::buddy::{
-    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, process, speak, spoken_line, start_holding, sweep, voice_clip, Answer, Ask, AskKind,
+    bubble as bubble_for, changes_from_hook, may_pop, may_speak, new_token, speak, spoken_line, start_holding, voice_clip, Answer, Ask, AskKind,
     Board, Bubble, BuddySettings, BuddyState, Change, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
@@ -189,7 +189,7 @@ pub enum PetSheet {
 /// What the sweep needs to know from outside, gathered off the UI thread: which pids are still running, and when each
 /// waiting session's transcript was last written (milliseconds since the Unix epoch).
 struct Facts {
-    alive: HashMap<i32, bool>,
+    alive: HashMap<(locust_core::buddy::Key,i32,u64),locust_core::process_identity::Observation>,
     modified: HashMap<PathBuf, Option<u64>>,
 }
 
@@ -1417,10 +1417,10 @@ fn request_sweep(s: &mut State) {
         return;
     }
     let rows = s.board.rows();
-    let pids: Vec<i32> = rows.iter().filter_map(|session| session.pid).collect();
+    let pids: Vec<_> = rows.iter().filter_map(|session| session.pid.map(|pid|(session.key.clone(),pid,session.process_visit))).collect();
     let transcripts: Vec<PathBuf> = rows.iter().filter(|session| session.state == BuddyState::NeedsYou).filter_map(|session| session.transcript.clone()).collect();
     s.sweep_job.request((pids, transcripts), |(pids, transcripts)| Facts {
-        alive: pids.into_iter().map(|pid| (pid, process::alive(pid))).collect(),
+        alive: pids.into_iter().map(|key| {let status=locust_core::process_identity::observe(key.1 as u32);(key,status)}).collect(),
         modified: transcripts
             .into_iter()
             .map(|path| {
@@ -1433,7 +1433,7 @@ fn request_sweep(s: &mut State) {
 
 fn apply_sweep(s: &mut State, now_ms: u64, facts: &Facts) -> bool {
     // A session that arrived after the facts were gathered is left alone this time.
-    let changed = sweep(&mut s.board, now_ms, &|pid| facts.alive.get(&pid).copied().unwrap_or(true), &|path| facts.modified.get(path).copied().flatten());
+    let changed = locust_core::buddy::sweep_observed(&mut s.board, now_ms, &|row| row.pid.and_then(|pid|facts.alive.get(&(row.key.clone(),pid,row.process_visit)).copied()), &|path| facts.modified.get(path).copied().flatten());
     if changed {
         keep_bubble_current(s);
         let_go_of_finished_asks(s);

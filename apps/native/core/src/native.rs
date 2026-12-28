@@ -1902,31 +1902,9 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
 /// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`). It is orphaned when that process is
 /// this one and no longer runs it, or another process that is gone. Ids of any other shape are never orphaned here.
 pub fn orphaned(mission_id: &str) -> bool {
-    let Some(pid) = mission_id
-        .strip_prefix("mission_native_")
-        .and_then(|rest| rest.split('_').next())
-        .and_then(|pid| pid.parse::<u32>().ok())
-    else {
-        return false;
-    };
-    if pid == std::process::id() {
-        return !owns(mission_id);
-    }
-    !process_alive(pid)
-}
-
-fn process_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // Signal 0 checks the process exists without touching it; EPERM means it exists under another user.
-        let result = unsafe { libc::kill(pid as i32, 0) };
-        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
+    let Some((pid,birth))=crate::process_identity::mission_owner(mission_id) else{return false;};
+    if pid==std::process::id(){return !owns(mission_id);}
+    crate::process_identity::observe(pid).gone(birth)
 }
 
 /// Starts doing admission work before their run has an address. This is
@@ -2262,13 +2240,7 @@ pub fn uuid_v4() -> io::Result<String> {
     ))
 }
 
-fn new_id() -> String {
-    format!(
-        "mission_native_{}_{}",
-        std::process::id(),
-        crate::invariants::unique_nanos()
-    )
-}
+fn new_id() -> String {crate::process_identity::new_mission_id()}
 
 /// A Claude Code command with the command guard and without any ticked connectors or session fork.
 pub fn claude_args(
