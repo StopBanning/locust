@@ -1465,12 +1465,27 @@ fn read_connection(path: &Path) -> Option<(String, String)> {
     fine.then(|| (address.to_owned(), token.to_owned()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static BRIDGE_BUDGET_FOR_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// One tool call through the door, in the bridge's words when it does not come back.
 pub fn bridge_call(connection: &Path, name: &str, arguments: &Value) -> Value {
     let Some((url, token)) = read_connection(connection) else {
         return bridge_result(NOT_RUNNING, true);
     };
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build();
+    // Only the read of an actual cloud-session-shaped id has the longer
+    // budget: the local Check can spend up to 120s reading its transcript
+    // (claude_cloud.rs). No mutation or other tool gains a retry or budget.
+    let cloud_read = name == "read_reply"
+        && arguments["conversation_id"].as_str().and_then(|id| id.strip_prefix("cc_"))
+            .is_some_and(|id| (1..=32).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    let budget = Duration::from_secs(if cloud_read { 150 } else { 60 });
+    #[cfg(test)]
+    BRIDGE_BUDGET_FOR_TEST.with(|seen| seen.set(Some(budget)));
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(budget).build();
     let answer = agent
         .post(&url)
         .set("authorization", &format!("Bearer {token}"))
