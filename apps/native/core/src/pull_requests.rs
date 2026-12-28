@@ -1339,6 +1339,18 @@ impl<T> LinkWatch<T> {
         (id, should_read)
     }
 
+    /// A queued read that never started and lost its last listener is not
+    /// a negative network answer. Keep older data but allow a later show to
+    /// ask normally; remove a never-read listenerless slot entirely.
+    pub fn cancel_pending(&mut self,address:&PullLinkAddress) {
+        let key=Self::key_of(address);
+        if let Some(slot)=self.slots.get_mut(&key) {
+            if !slot.listeners.is_empty() {return;}
+            slot.pending=false;
+            if slot.at==0 {self.slots.remove(&key);}
+        }
+    }
+
     pub fn finish_read(&mut self, address: &PullLinkAddress, value: Option<T>, now: u64, is_moving: impl Fn(&T) -> bool) {
         if let Some(slot) = self.slots.get_mut(&Self::key_of(address)) {
             slot.value = value;
