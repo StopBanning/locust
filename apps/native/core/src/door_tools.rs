@@ -1808,6 +1808,9 @@ impl<L: Locust> Tools<L> {
         {
             let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
             if starting.contains(id) {
+                if sending {
+                    return ToolResult::refused("That conversation is still starting, so this message was not sent. Send it again in a moment.");
+                }
                 let mut r = ToolResult::ok("Still working: starting the next turn.");
                 r.structured = Some(json!({"message": r.text, "status": "working", "runtime": null, "model": null, "folder": null, "can_carry_on": false}));
                 return r;

@@ -598,3 +598,22 @@ fn a_voice_calls_own_conversation_is_refused_a_mode_or_model_in_the_same_words()
     assert!(!send(json!({})).is_error);
     assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn job256_f610_starting_refuses_only_a_second_send_not_a_read() {
+    let tools = tools(false);
+    mission_1(&tools);
+    let release = gate(&tools.locust.start_gate);
+    let first = send_from_another_thread(&tools, "first");
+    wait_for("the first start is held", || tools.locust.starts.load(Ordering::SeqCst) == 1);
+    let second = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "second"}));
+    let read = tools.call("read_reply", &json!({"conversation_id": "mission_1"}));
+    release.send(()).unwrap();
+    assert!(!first.join().unwrap().is_error);
+    assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
+    assert!(second.is_error, "an unadmitted message is not success");
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(!read.is_error);
+    assert_eq!(read.text, STARTING);
+    assert_eq!(read.structured.as_ref().unwrap()["status"], "working");
+}
