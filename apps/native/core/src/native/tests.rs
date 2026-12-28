@@ -4637,7 +4637,6 @@ fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
         ("recorded folder unknown", Some("ws_nobody_knows"), None, RunFolder::Unknown),
         ("native names none", Some("native"), None, RunFolder::Here(canon(&open))),
         ("no record", None, None, RunFolder::Here(canon(&open))),
-        ("the teammate's folder missing", None, Some(t.0.join("missing")), RunFolder::Here(canon(&open))),
     ];
     for (n, (case, ws, folder, expected)) in cases.into_iter().enumerate() {
         let id = format!("m_earlier_{n}");
@@ -4655,6 +4654,12 @@ fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
             refused => assert_eq!(runner.err(), refused.refusal(), "{case}: the runner refuses in the words the chip shows"),
         }
     }
+    // The teammate's own folder is missing: both refuse, in the same words, and neither takes the open project instead.
+    earlier("m_earlier_own", None);
+    let away = Teammate { name: "Wren".into(), ..mate(Some(t.0.join("missing"))) };
+    let choice = run_folder_choice(&store, &t.electron(), &away, None, None).unwrap_err();
+    assert!(choice.starts_with("Wren works in ") && choice.contains("that folder is not there"), "{choice}");
+    assert_eq!(resolve_run_folder(&store, &t.electron(), &away, "claude", &Origin::default(), Some("m_earlier_own")).err(), Some(choice));
 }
 
 #[test]

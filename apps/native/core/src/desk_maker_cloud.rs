@@ -192,7 +192,7 @@ mod tests {
                         .with_git(move|args,_,_|GitRan{code:0,stderr:String::new(),stdout:match args{
                             ["rev-parse","--path-format=absolute","--git-common-dir"]=>git_root.clone(),
                             ["rev-parse","HEAD"]|["merge-base","HEAD",_]=>"fixture-base".into(),
-                            ["diff","--binary",_,"HEAD"]=>"x".repeat(size),
+                            ["diff","--binary",..,"HEAD"]=>"x".repeat(size),
                             _=>String::new(),
                         }})
                         .with_terminal(|run|{

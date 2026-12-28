@@ -731,7 +731,7 @@ fn an_opencode_that_never_answers_is_stopped() {
     let quick = output_within(Command::new("python3").args(["-c", "print('[]')"]), Duration::from_secs(20)).unwrap();
     assert_eq!(String::from_utf8_lossy(&quick.stdout).trim(), "[]");
     let begun = std::time::Instant::now();
-    assert!(output_within(Command::new("python3").args(["-c", "import time; time.sleep(60)"]), Duration::from_millis(300)).is_none());
+    assert!(output_within(Command::new("python3").args(["-c", "import time; time.sleep(60)"]), Duration::from_millis(300)).is_err());
     assert!(begun.elapsed() < Duration::from_secs(20));
     assert_eq!(OPENCODE_LIMIT, Duration::from_secs(30));
 }
