@@ -434,6 +434,13 @@ fn a_reply_draws_a_picture_whose_name_has_a_space_or_a_bracket() {
     }
 }
 
+#[test]
+fn a_links_place_in_angle_brackets_is_not_taken_for_a_tag() {
+    let kept = |line: &str| crate::markdown_prep::keep_html_as_words(line);
+    assert_eq!(kept("[Notes](<my notes.md>) for <model>"), "[Notes](<my notes.md>) for \\<model>");
+    assert_eq!(kept("[Notes](</div> and on"), "[Notes](\\</div> and on");
+}
+
 /// An unchanged scan intentionally sends no wake. In these fixtures wait
 /// for worker settlement rather than assume it finished in one frame.
 fn wait_for_scan(s: &State) {

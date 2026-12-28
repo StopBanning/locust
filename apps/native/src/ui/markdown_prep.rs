@@ -159,7 +159,8 @@ pub fn electron_line_shapes(body: &str) -> String {
 /// markup"). CommonMark reads `<model>`, `</div>` or `<!--` as HTML, and rune-kit draws nothing for HTML, so those words
 /// were lost (`a-blank-line-does-not-end-a-list.test.tsx`, "drops no words from any entry in the changelog": 0.845.0
 /// opens `<!-- big -->`, 0.479.0 says "Switch to <model>"). Each such `<` is escaped so the line reads as written. An
-/// autolink (`<https://…>`) stays one, and code (fenced, indented, or between backticks) is not touched.
+/// autolink (`<https://…>`) stays one, a link's own `(<my file.md>)` stays its place, and code (fenced, indented, or
+/// between backticks) is not touched.
 pub fn keep_html_as_words(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + 8);
     let mut fence = Fenced::default();
@@ -201,7 +202,10 @@ fn escape_tags(line: &str, out: &mut String) {
             let tag = after.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || "/!?".contains(c));
             let lower = after.get(..8).unwrap_or(after).to_ascii_lowercase();
             let autolink = ["http://", "https://", "mailto:"].iter().any(|a| lower.starts_with(a));
-            if tag && !autolink {
+            // `[notes](<my notes.md>)`: where a link goes, not a tag.
+            let destination = line[..i].trim_end().ends_with("](")
+                && after.split_once('>').is_some_and(|(_, rest)| rest.trim_start().starts_with([')', '"', '\'', '(']) && rest.contains(')'));
+            if tag && !autolink && !destination {
                 out.push('\\');
             }
         }
