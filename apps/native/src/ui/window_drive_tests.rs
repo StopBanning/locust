@@ -8324,3 +8324,25 @@ mod job249_board_walk;
 
 #[path = "job250_people_walk_tests.rs"]
 mod job250_people_walk_tests;
+
+#[test]
+fn job253_return_while_a_reference_is_being_added_keeps_the_message() {
+    let (_dirs,store,mut rt)=window_without_browser_bridge("ask");
+    let _guard=native::hooks::install(store, fake("m1-app-server.py","success"));
+    pump(&mut rt,"chips bound to this composer",|s|!s.references_key.is_empty());
+    click(&mut rt,"folder-chip");
+    click(&mut rt,"folder-menu-reference");
+    click(&mut rt,"reference-github");
+    click(&mut rt,"reference-repository");
+    // Refused locally before a download; the real picker stays pending until
+    // its reply is consumed by poll. The frames below only drive real input.
+    rt.paste("invalid/fixture;not-a-repository");
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.state.reference_work.busy);
+    type_and_send(&mut rt,"Read the reference I just chose");
+    assert!(rt.state.flight.is_none(),"Send admitted while the requested reference had no answer");
+    assert_eq!(rt.state.draft.text,"Read the reference I just chose");
+    assert_eq!(rt.state.composer_note.as_deref(),Some("Wait for the references to be ready. Your message is still in the box."));
+}

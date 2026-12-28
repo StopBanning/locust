@@ -1215,6 +1215,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if s.demo || s.own_commands.ask.is_some() {
         return;
     }
+    if crate::reference_chips::pending_here(s) {
+        s.composer_note = Some(crate::reference_chips::WAIT_FOR_REFERENCES.into());
+        return;
+    }
     if s.terminal.catchup.is_pending() {
         s.composer_note = Some("Reading terminal turns…".into());
         return;

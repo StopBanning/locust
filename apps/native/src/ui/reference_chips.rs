@@ -97,6 +97,12 @@ pub(super) fn sent(s: &mut State, key: &str, ids: &[String]) {
     }
 }
 
+pub(super) const WAIT_FOR_REFERENCES: &str = "Wait for the references to be ready. Your message is still in the box.";
+
+pub(super) fn pending_here(s: &State) -> bool {
+    s.reference_work.busy && key_now(s).as_deref() == Some(s.references_key.as_str())
+}
+
 /// The owner and generation of a drawn control. The cached poll key alone can be one frame behind.
 #[derive(Clone, PartialEq, Eq)]
 struct Target {

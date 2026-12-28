@@ -562,6 +562,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
                 && !(stopping && cancelling)
+                && (stopping || !crate::reference_chips::pending_here(s))
                 && !crate::cloud_window::pending_here(s);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
