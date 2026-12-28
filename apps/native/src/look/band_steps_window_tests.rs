@@ -20,6 +20,17 @@ fn run(rt: &mut Runtime<State>, clock: &mut f64, secs: f64, mut each: impl FnMut
     (frames, rt.stats.commits - commits)
 }
 
+/// Frames the window until what its workers read at the start is in: each answer rebuilds it once, whenever it comes,
+/// and on a busy computer that can be long after the first frames. Nothing new for 0.3 s of real time is at rest.
+fn at_rest(rt: &mut Runtime<State>, clock: &mut f64) {
+    let (deadline, mut still) = (std::time::Instant::now() + std::time::Duration::from_secs(30), 0);
+    while still < 12 {
+        assert!(std::time::Instant::now() < deadline, "the window kept rebuilding itself for 30 seconds");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        still = if run(rt, clock, 0.1, |_| {}).1 == 0 { still + 1 } else { 0 };
+    }
+}
+
 /// The running row's actual glyph paint, sampled across every quad (not a per-letter tint).
 fn title_colouring(rt: &Runtime<State>) -> Vec<[u8; 4]> {
     let ([x0, y0, w, h], _) = rt.presented("conversation-title-m_other").expect("the running row's title is drawn");
@@ -57,7 +68,7 @@ fn unfocused(mut rt: Runtime<State>) -> Runtime<State> {
 fn after_extra_frames(extra: usize) -> (u32, u64) {
     let mut rt = unfocused(window("m_other", false));
     let mut clock = 0.0;
-    run(&mut rt, &mut clock, 0.5, |_| {});
+    at_rest(&mut rt, &mut clock);
     for _ in 0..extra {
         let wake = rt.wake_deadline().expect("the band asks for its next step");
         let at = (clock + 0.007).min(wake - 0.001).max(clock + 0.001);
@@ -92,7 +103,7 @@ fn focused_band_and_face() {
     // Focused, Wren's face (Wren's row runs) frames the window on its own beat too; those frames rebuild nothing.
     let mut rt = window("m_other", false);
     let mut clock = 0.0;
-    run(&mut rt, &mut clock, 0.5, |_| {});
+    at_rest(&mut rt, &mut clock);
     let at = clock + 0.02;
     step(&mut rt, &mut clock, at);
     let (frames, commits) = run(&mut rt, &mut clock, 2.0, |_| {});
@@ -105,7 +116,7 @@ fn a_frame_between_two_steps_rebuilds_nothing_for_the_band() {
     let _engine = locust_core::native::hooks::no_saved_rules();
     let mut rt = unfocused(window("m_other", false));
     let mut clock = 0.0;
-    run(&mut rt, &mut clock, 0.5, |_| {});
+    at_rest(&mut rt, &mut clock);
     // Frame at the start of the step the band asked a wake for: the next step is 50 ms on.
     let at = rt.state.band_wake.expect("the band asked for a step") as f64 * crate::working_shimmer::FRAME_MS as f64 / 1000.0;
     step(&mut rt, &mut clock, at);
@@ -178,7 +189,7 @@ fn the_band_steps_on_its_own_wake_at_each_50_ms_step() {
     let _engine = locust_core::native::hooks::no_saved_rules();
     let mut rt = unfocused(window("m_other", false));
     let mut clock = 0.0;
-    run(&mut rt, &mut clock, 0.5, |_| {});
+    at_rest(&mut rt, &mut clock);
     let (start, mut last, mut changes, mut animating) = (clock, title_colouring(&rt), Vec::new(), false);
     while clock - start < 2.0 {
         let at = next_frame(&rt, clock, animating);
@@ -206,7 +217,7 @@ fn the_live_clock_rebuilds_the_window_when_its_second_turns() {
     let mut rt = unfocused(window("m_1", true));
     rt.state.scene_live_now_ms = Some(started + 12_000);
     let mut clock = 0.0;
-    run(&mut rt, &mut clock, 0.3, |_| {});
+    at_rest(&mut rt, &mut clock);
     assert_eq!(rt.state.live_clock_shown, Some(12), "the poll read the clock the line shows");
     let commits = rt.stats.commits;
     rt.state.scene_live_now_ms = Some(started + 12_400);
@@ -224,10 +235,11 @@ fn the_live_clock_rebuilds_the_window_when_its_second_turns() {
 #[test]
 fn a_moving_window_rebuilds_once_when_the_minute_turns() {
     let _engine = locust_core::native::hooks::no_saved_rules();
-    // The window's clock starts 2 s before a minute on the wall.
-    crate::LABEL_WALL_BASE.with(|b| b.set(Some(60.0 * 29_000_000.0 - 2.0)));
     let mut rt = unfocused(window("m_other", false));
     let mut clock = 0.0;
+    at_rest(&mut rt, &mut clock);
+    // It is 2 s before a minute on the wall now.
+    crate::LABEL_WALL_BASE.with(|b| b.set(Some(60.0 * 29_000_000.0 - 2.0 - clock)));
     run(&mut rt, &mut clock, 1.5, |_| {});
     let (_, before) = run(&mut rt, &mut clock, 0.4, |_| {});
     assert_eq!(before, 0, "inside a minute the moving band rebuilds nothing");
