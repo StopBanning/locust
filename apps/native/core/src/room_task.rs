@@ -348,15 +348,15 @@ pub struct ClaimCandidateTask<'a> {
 
 /// The one open row a post is plainly about, or nothing (`rowNamedByPost`).
 pub fn row_named_by_post<'a>(post_text: &str, tasks: &[ClaimCandidateTask<'a>]) -> Option<&'a str> {
-    let lower = post_text.to_lowercase();
-    let said = non_word_re().replace_all(&lower, " ");
+    // Whole words: "fix the login page" is not about "Fix the log".
+    let said = format!(" {} ", task_key(post_text));
     let mut named: Vec<&'a str> = Vec::new();
     for task in tasks {
         if task.state != "open" || task.owner_id.is_some() {
             continue;
         }
         let words = task_key(task.text);
-        if utf16_len(&words) >= 8 && said.contains(words.as_str()) {
+        if utf16_len(&words) >= 8 && said.contains(&format!(" {words} ")) {
             named.push(task.task_id);
         }
     }
@@ -735,6 +735,13 @@ mod tests {
             row_named_by_post("Wren: please start Write the release notes now.", &tasks),
             Some("t1")
         );
+    }
+
+    #[test]
+    fn a_post_does_not_claim_a_row_whose_last_word_is_only_the_start_of_its_own() {
+        let tasks = [open_candidate("t1", "Fix the log")];
+        assert_eq!(row_named_by_post("I will fix the login page", &tasks), None);
+        assert_eq!(row_named_by_post("Please fix the log today", &tasks), Some("t1"));
     }
 
     #[test]

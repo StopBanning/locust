@@ -275,3 +275,29 @@ fn apply_takes_only_a_folder_offered_for_its_row_that_is_here_while_the_old_one_
     let many = vec![(id, here); 2001];
     assert_eq!(moves_for(&t.store, &many, &offered, Some(&home)), Err(None));
 }
+
+#[test]
+fn a_damaged_conversation_does_not_keep_the_others_from_being_told_of_the_move() {
+    let t = setup();
+    let old = "C:\\work\\demo";
+    let id = id_of(old);
+    folders::learn(&t.store, &[(id.clone(), old.to_owned())]).unwrap();
+    let ledgers = t.store.ledger_dir().unwrap();
+    let names: Vec<String> = (0..6).map(|n| format!("m_{n}")).collect();
+    for name in &names {
+        let meta = json!({"workspaceId": id, "mode": "ask"});
+        crate::ledger_write::LedgerWriter::create_runtime_with(&t.store, name, "Words", "model", "fixture", "codex", &[], None, &meta).unwrap();
+    }
+    // Two of them, since a folder is read in no set order.
+    for damaged in ["m_0", "m_5"] {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(ledgers.join(format!("{damaged}.jsonl"))).unwrap();
+        file.write_all(b"{\"recordType\":\"mission.ev").unwrap();
+    }
+    let one = FolderMove { id, path: path_text(&t.local), old_path: old.into() };
+    assert!(apply_move(&t.store, &[ledgers.clone()], &one).is_err());
+    for name in &names[1..5] {
+        let text = std::fs::read_to_string(ledgers.join(format!("{name}.jsonl"))).unwrap();
+        assert!(text.contains("host.folder_moved"), "{name}");
+    }
+}

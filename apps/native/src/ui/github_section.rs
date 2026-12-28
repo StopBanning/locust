@@ -7,7 +7,7 @@ use super::*;
 use locust_core::github_account::{
     Account, CliVersions, GITHUB_CLI_PAGE, GithubAccount, InstallResult, RealGh, SignInCode, SignInResult, account_line, cli_is_behind,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 /// GitHub's mark, drawn as Electron's `GitHubMark` draws it.
 pub(super) static GITHUB_MARK: rune::Icon = rune::Icon {
@@ -24,6 +24,8 @@ pub(super) struct Card {
     pub code: Option<SignInCode>,
     /// The code belongs to the same card as the submitted sign-in, not another open window.
     code_inbox: Arc<Mutex<Option<SignInCode>>>,
+    /// Stop, for this one sign-in: it may still be waiting behind a read of the account when it is pressed.
+    stop: Arc<AtomicBool>,
     pub copied: bool,
     pub said: Option<String>,
     pub installing: bool,
@@ -149,14 +151,16 @@ fn github_action(failed: &'static str, work: impl FnOnce() -> Answer) -> Answer 
 fn sign_in(s: &mut State) {
     let code_inbox = Arc::new(Mutex::new(None));
     s.github.code_inbox = code_inbox.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    s.github.stop = stop.clone();
     s.github.signing_in = true;
     s.github.code = None;
     s.github.copied = false;
     s.github.said = None;
     let account = account(s);
-    s.github_job.request((account, code_inbox), |(account, code_inbox)| {
+    s.github_job.request((account, code_inbox, stop), |(account, code_inbox, stop)| {
         github_action("The sign-in could not be started. Nothing was signed in or changed.", || {
-            Answer::SignedIn(account.sign_in(|code| *code_inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(code)))
+            Answer::SignedIn(account.sign_in_unless(&stop, |code| *code_inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(code)))
         })
     });
 }
@@ -289,7 +293,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         }));
     }
     if card.signing_in {
-        actions = actions.child(button(&l, "Stop", "github-stop", false, false).on_press(|s: &mut State| account(s).cancel()));
+        actions = actions.child(button(&l, "Stop", "github-stop", false, false).on_press(|s: &mut State| {
+            s.github.stop.store(true, Ordering::SeqCst);
+            account(s).cancel()
+        }));
     }
     let body_font = rune::TextStyle {
         weight: 600.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)

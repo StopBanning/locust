@@ -87,7 +87,7 @@ pub fn parse_artifact(file_name: &str, contents: &str) -> Parsed {
     let body = fence.captures(head).and_then(|c| c.get(1)).map_or(head, |m| m.as_str());
     let field = |key: &str| -> Option<String> {
         // YAML `key: value` and TOML `key = value`, one line, first wins.
-        let found = regex::Regex::new(&format!(r"(?im)^{key}\s*[:=]\s*(.+)$")).expect("field pattern");
+        let found = regex::Regex::new(&format!(r"(?im)^{key}[ \t]*[:=][ \t]*(.+)$")).expect("field pattern");
         let value = found.captures(body).and_then(|c| c.get(1)).map(|m| unquote(m.as_str())).unwrap_or_default();
         (!value.is_empty()).then_some(value)
     };

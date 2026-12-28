@@ -51,7 +51,8 @@ pub enum Settle {
 /// nothing at all when the person has since changed any of those same files; Discard throws the copy away. Ok is
 /// what to say; Err is the refusal, said.
 pub fn settle(store: &Store, copies: &RoutineCopies, routine_id: &str, decision: Settle) -> Result<String, String> {
-    let routine = crate::routines::progress::get(store, routine_id).ok().flatten();
+    let routine = crate::routines::progress::get(store, routine_id)
+        .map_err(|_| "Your routines could not be read, so nothing was kept or discarded. Reload routines, then try again.")?;
     let Some((routine, staged)) = routine.and_then(|r| r.get("staged").cloned().map(|s| (r, s))) else {
         return Err("Those changes were already kept or discarded.".into());
     };
@@ -79,6 +80,19 @@ pub fn settle(store: &Store, copies: &RoutineCopies, routine_id: &str, decision:
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn routines_that_cannot_be_read_are_not_said_to_be_settled_already() {
+        let root = std::env::temp_dir().join(format!("locust-settle-{}", crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &json!({"schemaVersion": 1, "routines": []})).unwrap();
+        let copies = RoutineCopies::in_store(&store);
+        assert_eq!(settle(&store, &copies, "rt_x", Settle::Keep).unwrap_err(), "Those changes were already kept or discarded.");
+        std::fs::write(store.root().join("routines.json"), "damaged").unwrap();
+        assert!(settle(&store, &copies, "rt_x", Settle::Keep).unwrap_err().starts_with("Your routines could not be read"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     // routine-recovery.test.ts, "main IPC validates the sender, workspace, request and reports persistence failures":
     // the request and the workspace; native has no sender to validate.

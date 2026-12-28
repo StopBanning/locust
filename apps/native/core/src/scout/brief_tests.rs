@@ -306,6 +306,19 @@ fn brief_fact_says_each_count_in_locusts_words_and_one_sentence_when_quiet() {
     assert_eq!(quiet.lines, None);
 }
 
+#[test]
+fn brief_says_how_many_more_wait_and_never_that_nobody_does_unread() {
+    let waiting = |count: i64| (0..count).map(|_| BriefWaiting { name: Some("Ada".into()), minutes: 20 }).collect();
+    let line = |count: i64| {
+        brief_fact(&ScoutBrief { waiting: waiting(count), ..Default::default() }, "2026-10-22").lines.unwrap().remove(0)
+    };
+    assert!(line(6).ends_with("; Ada, 20 min; and 2 more."), "{}", line(6));
+    assert!(!line(4).contains("more"), "{}", line(4));
+
+    let unread = brief_fact(&ScoutBrief { waiting_unread: true, ..Default::default() }, "2026-10-22");
+    assert_eq!(unread.said, "Good morning. Nothing ran since yesterday.");
+}
+
 // apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:80
 // case: is kept as an hour Settings offers, and turned off with null
 #[test]

@@ -89,6 +89,7 @@ fn says_how_old_an_issue_is() {
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-19T12:00:00Z").unwrap().timestamp_millis();
     assert_eq!(issue_age("2026-10-19T11:00:00Z", now), "1 hour ago");
     assert_eq!(issue_age("2026-10-17T12:00:00Z", now), "2 days ago");
+    assert_eq!(issue_age("2025-10-22T12:00:00Z", now), "1 year ago", "362 days is twelve months, and not yet 365 days");
     assert_eq!(issue_age("not a date", now), "");
 }
 

@@ -294,12 +294,7 @@ pub fn current_drafts(current: &str) -> TuneDrafts {
 
 pub fn parse_tune_drafts(raw: &str, with_skill: bool) -> Option<TuneDrafts> {
     if raw.encode_utf16().count() > 32_000 { return None; }
-    let stripped = crate::invariants::regex(r"(?is)<think>.*?</think>").replace_all(raw, "");
-    let candidate = crate::invariants::regex(r"(?is)```(?:json)?\s*(.*?)```").captures(&stripped)
-        .and_then(|m| m.get(1)).map_or(stripped.as_ref(), |m| m.as_str());
-    let first = candidate.find('{')?;
-    let last = candidate.rfind('}')?;
-    let obj: Value = serde_json::from_str(candidate.get(first..=last)?).ok()?;
+    let obj: Value = serde_json::from_str(&reply_object(raw)).ok()?;
     // In-flight drafts authored by older Native builds still use work/know.
     let old_format = obj.get("how").is_none() && obj.get("knows").is_none();
     let work_obj = obj.get(if old_format { "work" } else { "how" })?.as_object()?;
@@ -484,12 +479,7 @@ pub fn combine_setups(compare: &Compare) -> Option<TuneCombineSetups> {
 pub fn parse_tune_combine_receipt(raw: &str, kept: &str) -> Result<(String, String), &'static str> {
     let parsed = || {
         if raw.is_empty() || raw.encode_utf16().count() > 32_000 { return None; }
-        let stripped = crate::invariants::regex(r"(?is)<think>.*?</think>").replace_all(raw, "");
-        let candidate = crate::invariants::regex(r"(?is)```(?:json)?\s*(.*?)```").captures(&stripped)
-            .and_then(|m| m.get(1)).map_or(stripped.as_ref(), |m| m.as_str());
-        let first = candidate.find('{')?;
-        let last = candidate.rfind('}')?;
-        let v: Value = serde_json::from_str(candidate.get(first..=last)?).ok()?;
+        let v: Value = serde_json::from_str(&reply_object(raw)).ok()?;
         let inst = v.get("instructions")?.as_str()?.trim().to_owned();
         if inst.is_empty() || inst.contains('\0') || inst.encode_utf16().count() > 4_000 { return None; }
         let note = skill_line(v.get("note")?.as_str()?);
@@ -529,7 +519,7 @@ fn mid_sentence(text: &str) -> String {
 pub fn tune_lesson_line(when: &str, action: &str) -> String {
     let cue = crate::invariants::regex(r"(?i)^when\s+").replace(when.trim(), "");
     let cue = crate::invariants::regex(r"[.,;:]+$").replace(&cue, "");
-    let action = crate::invariants::regex(r"(?i)^do[:\s]+").replace(action.trim(), "");
+    let action = crate::invariants::regex(r"(?i)^do:\s*").replace(action.trim(), "");
     let action = action.strip_suffix('.').unwrap_or(&action);
     format!("When {}, {}.", mid_sentence(&cue), mid_sentence(action))
 }
@@ -566,10 +556,17 @@ fn mentions_edit_row(because: &str, row: &TuneEditOutcome) -> bool {
     changed.chars().count() >= 4 && haystack.contains(&changed)
 }
 
-/// Read as the lesson and the combine are (tune.ts 0.811): past a think block, a fence, or a line before the object.
+/// The object in a reply (tune.ts 0.811): past a think block, a fence, or a line before it. The whole reply is tried
+/// first, since a skill inside the object may hold a code block of its own.
 fn reply_object(raw: &str) -> String {
     let stripped = crate::invariants::regex(r"(?is)<think>.*?</think>").replace_all(raw, "");
     let stripped = stripped.trim();
+    if let (Some(first), Some(last)) = (stripped.find('{'), stripped.rfind('}'))
+        && let Some(whole) = stripped.get(first..=last)
+        && serde_json::from_str::<Value>(whole).is_ok()
+    {
+        return whole.to_owned();
+    }
     let candidate = crate::invariants::regex(r"(?is)```(?:json)?\s*(.*?)```")
         .captures(stripped)
         .and_then(|c| c.get(1))
@@ -906,6 +903,21 @@ mod tests {
             "description": "Use",
             "body": "a".repeat(MAX_SKILL_BODY + 1)
         })).is_none());
+    }
+
+    #[test]
+    fn a_skill_with_a_code_block_in_it_is_read_with_the_rest_of_the_answer() {
+        let body = "Run the tests:\n```bash\nnpm test\n```\nThen say what failed.";
+        let answer = json!({
+            "how": {"instructions": "Check first.", "why": "Catches it early"},
+            "knows": {"skill": {"name": "run-tests", "description": "Use after a change", "body": body}, "why": "Adds the steps"}
+        }).to_string();
+        for raw in [answer.clone(), format!("Here it is:\n```json\n{answer}\n```")] {
+            let read = parse_tune_drafts(&raw, true).expect("the drafts");
+            assert_eq!(read.know.skill.expect("the skill").body, body);
+        }
+        let both = json!({"instructions": "Run:\n```bash\nnpm test\n```", "note": "Both edits."}).to_string();
+        assert_eq!(parse_tune_combine_receipt(&both, "Be brief.").map(|(_, note)| note), Ok("Both edits.".into()));
     }
 
     #[test]

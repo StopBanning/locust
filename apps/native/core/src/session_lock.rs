@@ -528,6 +528,10 @@ pub fn process_is_locust(pid: i64, run: &dyn Fn(&str, &[&str]) -> String) -> boo
     let pid = pid.to_string();
     let name = run("ps", &["-p", &pid, "-o", "comm="]);
     let name = name.trim();
+    // No answer is not "somebody else's": the process is alive, and the ten-minute limit still ends its lock.
+    if name.is_empty() {
+        return true;
+    }
     let base = name.rsplit('/').next().unwrap_or("");
     if base == "Locust" || base == "Locust Native" || base.starts_with("locust-native") {
         return true;
@@ -535,7 +539,7 @@ pub fn process_is_locust(pid: i64, run: &dyn Fn(&str, &[&str]) -> String) -> boo
     // The development build runs as Electron: trusted only when its arguments show this app.
     if base == "Electron" {
         let args = run("ps", &["-p", &pid, "-o", "args="]);
-        return args.contains("apps/desktop") || args.contains("apps\\desktop");
+        return args.trim().is_empty() || args.contains("apps/desktop") || args.contains("apps\\desktop");
     }
     false
 }

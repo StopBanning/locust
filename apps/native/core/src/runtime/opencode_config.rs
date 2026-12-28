@@ -410,6 +410,18 @@ pub fn configure(
     configure_with_seal(c, mode, store, v2, false)
 }
 
+/// The variables that tell OpenCode where its settings, data, cache and state are.
+pub const HOME_KEYS: [&str; 4] = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"];
+
+/// The folder Locust's own OpenCode runs keep all four in, apart from the person's.
+pub fn own_home(store: &Store) -> io::Result<PathBuf> {
+    Ok(store
+        .ledger_dir()?
+        .parent()
+        .ok_or_else(|| io::Error::other("Native ledger has no parent directory"))?
+        .join("opencode-home"))
+}
+
 pub fn configure_with_seal(
     c: &mut Command,
     mode: Mode,
@@ -417,11 +429,7 @@ pub fn configure_with_seal(
     v2: bool,
     sealed: bool,
 ) -> io::Result<PathBuf> {
-    let home = store
-        .ledger_dir()?
-        .parent()
-        .ok_or_else(|| io::Error::other("Native ledger has no parent directory"))?
-        .join("opencode-home");
+    let home = own_home(store)?;
     store.write_new_file_in(
         &home,
         &format!(
@@ -430,12 +438,7 @@ pub fn configure_with_seal(
         ),
         |_|Ok(()),
     )?;
-    for key in [
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_STATE_HOME",
-    ] {
+    for key in HOME_KEYS {
         c.env(key, &home);
     }
     let plugin = write_guard(store, v2).map_err(|e| {

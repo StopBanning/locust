@@ -51,7 +51,8 @@ pub fn list_from_disk(dir: &Path) -> std::io::Result<Vec<String>> {
         .filter_map(Result::ok)
         .map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) { format!("{name}/") } else { name }
+            // Through a link: a linked skill folder is one all the same.
+            if std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()) { format!("{name}/") } else { name }
         })
         .collect())
 }
@@ -121,9 +122,13 @@ fn read_text(path: &Path, o: &SetupOptions, found: &mut RuntimeSetup) -> Option<
 }
 
 fn read_json(path: &Path, o: &SetupOptions, found: &mut RuntimeSetup) -> Option<Map<String, Value>> {
+    read_with(path, o, found, |text| serde_json::from_str(text).ok())
+}
+
+fn read_with(path: &Path, o: &SetupOptions, found: &mut RuntimeSetup, parse: fn(&str) -> Option<Value>) -> Option<Map<String, Value>> {
     let text = read_text(path, o, found)?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => {
+    match parse(&text) {
+        Some(Value::Object(map)) => {
             found.sources.push(shown(path));
             Some(map)
         }
@@ -249,8 +254,9 @@ fn opencode(o: &SetupOptions, home: &Path, ws: Option<&Path>) -> RuntimeSetup {
     if let Some(ws) = ws {
         paths.extend([ws.join("opencode.json"), ws.join(".opencode").join("opencode.json")]);
     }
-    for path in paths {
-        let config = read_json(&path, o, &mut found);
+    // Its settings may hold comments, under either name.
+    for path in paths.into_iter().flat_map(|path| [path.with_extension("jsonc"), path]) {
+        let config = read_with(&path, o, &mut found, crate::opencode_skill_paths::parse_jsonc);
         add_names(&mut found.mcp_servers, keys_of(get(&config, "mcp")));
     }
     // OpenCode's skills (read from its source): Claude Code's and the shared .agents folders, and its own.

@@ -590,6 +590,24 @@ fn the_script_a_launcher_points_at_is_fingerprinted_too() {
     assert!(updated.asked.count("--version") >= 1, "{:?}", updated.asked.all());
 }
 
+#[test]
+fn an_agent_behind_a_version_managers_shim_is_asked_every_time() {
+    let store: Arc<MapFacts> = Arc::default();
+    for folder in ["/home/someone/.asdf/shims", "/home/someone/.volta/bin"] {
+        for version in ["1.2.3", "1.3.0"] {
+            let mut m = machine(
+                move |c| Some(PathBuf::from(format!("{folder}/{c}"))),
+                move |_, _| ok(&format!("{version} --resume --output-format stream-json")),
+            );
+            m.facts = Some(store.clone() as Arc<dyn FactsCache>);
+            // The shim itself is the same file before and after the upgrade.
+            m.stat = Arc::new(|_| Some(Stamp { size: 1000, modified_ns: 10 }));
+            let found = discover_installed(&m, &EachOptions::default());
+            assert!(found.iter().any(|f| f.version.as_deref() == Some(version)), "{folder}: {found:?}");
+        }
+    }
+}
+
 /// A script launcher (a Windows shape) brings its folder: the CLI behind it updates itself while it stays put.
 #[test]
 fn a_script_launchers_folder_is_part_of_its_fingerprint() {

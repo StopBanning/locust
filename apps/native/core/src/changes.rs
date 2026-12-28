@@ -82,6 +82,65 @@ impl Hunk {
         )
     }
 }
+/// A name as git writes it: one with a quote, a control character or a letter past plain English stands in quotes,
+/// with those bytes escaped.
+fn written_name(said: &str) -> String {
+    let Some(inner) = said.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else { return said.to_owned() };
+    let mut bytes = inner.bytes().peekable();
+    let mut name = Vec::with_capacity(inner.len());
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            name.push(byte);
+            continue;
+        }
+        match bytes.next() {
+            Some(first @ b'0'..=b'7') => {
+                let mut value = u32::from(first - b'0');
+                for _ in 0..2 {
+                    let Some(next) = bytes.next_if(|b| (b'0'..=b'7').contains(b)) else { break };
+                    value = value * 8 + u32::from(next - b'0');
+                }
+                name.push(value as u8);
+            }
+            Some(b'a') => name.push(7),
+            Some(b'b') => name.push(8),
+            Some(b't') => name.push(b'\t'),
+            Some(b'n') => name.push(b'\n'),
+            Some(b'v') => name.push(11),
+            Some(b'f') => name.push(12),
+            Some(b'r') => name.push(b'\r'),
+            Some(other) => name.push(other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+/// The two names of a `diff --git` line, without their `a/` and `b/`. None when git was told to write no prefixes:
+/// the lines after it name the file then.
+fn header_names(names: &str) -> Option<(String, String)> {
+    let (old, new) = if names.ends_with('"') {
+        // Inside quotes a quote is always escaped, so this is where the second name begins.
+        let at = names.rfind(" \"b/")?;
+        (&names[..at], &names[at + 1..])
+    } else if names.starts_with('"') {
+        let at = names.rfind("\" b/")?;
+        (&names[..=at], &names[at + 2..])
+    } else {
+        // The same name twice, unless it was renamed: a folder called "x b" is no second name.
+        let half = names.len().saturating_sub(1) / 2;
+        match (names.get(..half), names.get(half..)) {
+            (Some(old), Some(new))
+                if new.strip_prefix(" b/").is_some_and(|new| Some(new) == old.strip_prefix("a/")) => (old, &new[1..]),
+            _ => {
+                let at = names.rfind(" b/")?;
+                (&names[..at], &names[at + 1..])
+            }
+        }
+    };
+    Some((written_name(old).strip_prefix("a/")?.to_owned(), written_name(new).strip_prefix("b/")?.to_owned()))
+}
+
 pub fn parse(text: &str) -> Vec<File> {
     let mut files = Vec::new();
     let mut file: Option<File> = None;
@@ -113,13 +172,14 @@ pub fn parse(text: &str) -> Vec<File> {
                 continue;
             }
         }
-        if let Some(names) = line.strip_prefix("diff --git a/") {
+        // Every one ends the file before it, however its own names are written.
+        if let Some(names) = line.strip_prefix("diff --git ") {
             if let Some(f) = file.take() {
                 files.push(f)
             }
-            if let Some((old, new)) = names.rsplit_once(" b/") {
+            if let Some((old, new)) = header_names(names) {
                 file = Some(File {
-                    path: new.into(),
+                    path: new.clone(),
                     status: if old == new { "MODIFIED" } else { "RENAMED" }.into(),
                     hunks: vec![],
                 });
@@ -129,7 +189,7 @@ pub fn parse(text: &str) -> Vec<File> {
         }
         if let Some(old) = line.strip_prefix("--- ") {
             // git ends a name with a space in it with a tab, for patch programs.
-            let old = old.strip_suffix('\t').unwrap_or(old);
+            let old = written_name(old.strip_suffix('\t').unwrap_or(old));
             if file.as_ref().is_some_and(|f| !f.hunks.is_empty())
                 && let Some(f) = file.take()
             {
@@ -139,18 +199,18 @@ pub fn parse(text: &str) -> Vec<File> {
             if old == "/dev/null" {
                 f.status = "ADDED".into()
             } else if f.path.is_empty() {
-                f.path = old.strip_prefix("a/").unwrap_or(old).into();
+                f.path = old.strip_prefix("a/").unwrap_or(&old).into();
                 f.status = "MODIFIED".into()
             }
             continue;
         }
         let Some(f) = file.as_mut() else { continue };
         if let Some(new) = line.strip_prefix("+++ ") {
-            let new = new.strip_suffix('\t').unwrap_or(new);
+            let new = written_name(new.strip_suffix('\t').unwrap_or(new));
             if new == "/dev/null" {
                 f.status = "DELETED".into()
             } else {
-                let next = new.strip_prefix("b/").unwrap_or(new);
+                let next = new.strip_prefix("b/").unwrap_or(&new);
                 if f.status == "MODIFIED" && !f.path.is_empty() && f.path != next {
                     f.status = "RENAMED".into();
                 }
@@ -164,7 +224,7 @@ pub fn parse(text: &str) -> Vec<File> {
             f.status = "DELETED".into()
         }
         if let Some(p) = line.strip_prefix("rename to ") {
-            f.path = p.into();
+            f.path = written_name(p);
             f.status = "RENAMED".into()
         }
         if let Some(c) =

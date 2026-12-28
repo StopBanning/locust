@@ -194,8 +194,19 @@ impl CursorDefaultModel {
         if text.ends_with('\n') {
             body.push('\n');
         }
-        let tmp = self.file.with_extension(format!("json.locust-{}.tmp", std::process::id()));
-        let done = fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &self.file).is_ok();
+        // The file a link leads to, with the permissions it had: it holds the person's sign-in.
+        let file = fs::canonicalize(&self.file).unwrap_or_else(|_| self.file.clone());
+        let tmp = file.with_extension(format!("json.locust-{}.tmp", std::process::id()));
+        let done = fs::metadata(&file)
+            .and_then(|was| {
+                fs::write(&tmp, "")?;
+                #[cfg(unix)]
+                fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+                fs::write(&tmp, &body)?;
+                fs::set_permissions(&tmp, was.permissions())?;
+                fs::rename(&tmp, &file)
+            })
+            .is_ok();
         if !done {
             let _ = fs::remove_file(&tmp);
         }

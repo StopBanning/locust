@@ -66,3 +66,39 @@ fn judge_host_uses_files_only_above_the_inline_message_limit() {
         assert!(fs::read_to_string(file).unwrap().contains(&answer.text), "file must include the untruncated original");
     }
 }
+
+#[test]
+fn a_question_that_fills_the_message_is_filed_beside_the_answers() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("locust-judge-question-{}-{}", std::process::id(), crate::invariants::unique_nanos())));
+    fs::create_dir(&scratch.0).unwrap();
+    // Two units each to the engine, one character to a count of characters.
+    for question in ["why ".repeat(1_975), "\u{1F41D}".repeat(3_950)] {
+        let brief = build_judge_brief(Some(&scratch.0), &question, &long_answers(), None, None, None, false).unwrap();
+        assert!(brief.encode_utf16().count() <= MAX_PROMPT_LENGTH, "the engine refuses anything longer");
+        let named = brief.split("It is in the file ").nth(1).unwrap().split(". Read it").next().unwrap();
+        assert_eq!(fs::read_to_string(scratch.0.join(named)).unwrap().trim(), question.trim());
+        assert!(brief.contains("Answer C is in the file"));
+    }
+}
+
+#[test]
+fn answers_filed_in_a_repository_stay_out_of_its_commits() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("locust-judge-git-{}-{}", std::process::id(), crate::invariants::unique_nanos())));
+    fs::create_dir_all(scratch.0.join(".git/info")).unwrap();
+    build_judge_brief(Some(&scratch.0), "make a small arcade game", &long_answers(), None, None, None, false).unwrap();
+    let exclude = fs::read_to_string(scratch.0.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|line| line.contains(".locust/")), "{exclude}");
+}
+
+// Making a link needs a right most Windows accounts do not have.
+#[cfg(unix)]
+#[test]
+fn answers_are_not_written_through_a_link() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("locust-judge-link-{}-{}", std::process::id(), crate::invariants::unique_nanos())));
+    let (project, elsewhere) = (scratch.0.join("project"), scratch.0.join("elsewhere"));
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, project.join(".locust")).unwrap();
+    assert!(build_judge_brief(Some(&project), "make a small arcade game", &long_answers(), None, None, None, false).is_err());
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}

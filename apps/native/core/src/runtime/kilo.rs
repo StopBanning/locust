@@ -214,17 +214,20 @@ impl Kilo {
     fn failure(&mut self, message: &str, code: &str, attempts: usize, stage: &str) {
         let mut normal = AcpNormalizer::default();
         normal.started_at = crate::ledger_write::now();
-        self.queued.push_back(normal.event(
-            "adapter.diagnostic",
-            json!({
-                "level":"error",
-                "code":format!("kilo.{code}"),
-                "message":super::events::text(message,16384),
-                "terminal":false,
-                "stage":stage,
-                "attempts":attempts
-            }),
-        ));
+        // A run the person stopped is cancelled, not failed (`opencode.rs` `failure`).
+        if !self.cancelled() {
+            self.queued.push_back(normal.event(
+                "adapter.diagnostic",
+                json!({
+                    "level":"error",
+                    "code":format!("kilo.{code}"),
+                    "message":super::events::text(message,16384),
+                    "terminal":false,
+                    "stage":stage,
+                    "attempts":attempts
+                }),
+            ));
+        }
         self.queued
             .extend(normal.finish("", Value::Null, self.cancelled(), Some(message), false));
         if code=="termination-unconfirmed" && let Some(end)=self.queued.back_mut(){

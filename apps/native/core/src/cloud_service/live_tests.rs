@@ -769,7 +769,7 @@ fn cancelling_a_follow_up_waiting_for_counting_starts_nothing() {
     let next = fixture.service.request(fixture.request(false)).unwrap();
     fixture.wait_for_brief(&next);
     next.cancel();
-    assert!(matches!(completed_while_running(next), Err(CloudComputerError::Other(words)) if words == CLOSED));
+    assert!(matches!(completed_while_running(next), Err(CloudComputerError::Other(words)) if words == STOPPED));
     assert_eq!(fixture.state("mission_next"), None);
     fixture.release.send(()).unwrap();
     assert!(matches!(completed(fixture.first.clone()), Ok(Reply::Dispatch(Ok(())))));
@@ -1256,6 +1256,23 @@ fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_n
         assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"),
             signed_in.then_some(CloudTurnState::Working));
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_cloud_turn_refused_before_anything_started_says_why() {
+    let launch: native_bridge::Launch = Arc::new(|_,_,_,_,_| panic!("nothing may launch"));
+    let refused = |files: &Files, available: bool| {
+        let ports = Arc::new(Fake { available, looks: Default::default(), counts: Default::default() });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports);
+        native_bridge::begin_on(&service, native_input(files), Arc::new(AtomicBool::new(false)), |_| {}, launch.clone()).err()
+    };
+    let files = Files::new();
+    files.populate();
+    assert!(matches!(refused(&files, false), Some(CloudDispatchError::RuntimeStartFailed { message }) if message == MISSING_GH));
+    fs::write(files.paths().receipt_file, "not receipts").unwrap();
+    assert!(matches!(refused(&files, true), Some(CloudDispatchError::RuntimeStartFailed { message })
+        if message == crate::cloud_computer::receipts::UNREADABLE));
 }
 
 /// Native's isolated integration witness uses this very same service and

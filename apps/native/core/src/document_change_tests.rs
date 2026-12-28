@@ -70,6 +70,20 @@ fn strikes_and_marks_whole_words_never_the_inside_of_one() {
     );
 }
 
+#[test]
+fn only_words_that_went_are_struck_when_a_line_loses_its_start() {
+    let shorter = changes::parse("--- a/p.md\n+++ b/p.md\n@@ -1 +1 @@\n-Also, the fox\n+the fox\n").remove(0);
+    assert_eq!(
+        document_changes(&shorter),
+        vec![ChangedPassage::Changed {
+            before: String::new(),
+            removed: "Also, ".into(),
+            added: String::new(),
+            after: "the fox".into(),
+        }]
+    );
+}
+
 // case: reads a heading, a bullet, a quote and a table row as a reader sees them
 #[test]
 fn reads_a_heading_a_bullet_a_quote_and_a_table_row_as_a_reader_sees_them() {

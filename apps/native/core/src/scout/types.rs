@@ -1613,6 +1613,8 @@ pub struct BriefHeld {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScoutBrief {
     pub waiting: Vec<BriefWaiting>,
+    /// Who waits was not read, with the teammates watch off or a read that failed: then no words say nobody does.
+    pub waiting_unread: bool,
     pub finished: u32,
     pub failed: u32,
     pub more: bool,
@@ -1760,7 +1762,7 @@ pub fn brief_fact(brief: &ScoutBrief, day: &str) -> ScoutFact {
     let span = brief.span.as_deref().unwrap_or("Since yesterday");
     let mut lines = Vec::new();
     if !brief.waiting.is_empty() {
-        let waiting: Vec<String> = brief
+        let mut waiting: Vec<String> = brief
             .waiting
             .iter()
             .take(4)
@@ -1772,6 +1774,9 @@ pub fn brief_fact(brief: &ScoutBrief, day: &str) -> ScoutFact {
                 )
             })
             .collect();
+        if brief.waiting.len() > 4 {
+            waiting.push(format!("and {} more", brief.waiting.len() - 4));
+        }
         lines.push(format!("Waiting on you: {}.", waiting.join("; ")));
     }
     if brief.finished + brief.failed > 0 {
@@ -1852,6 +1857,8 @@ pub fn brief_fact(brief: &ScoutBrief, day: &str) -> ScoutFact {
         },
         said: if news {
             "Good morning. Here is where things stand.".to_owned()
+        } else if brief.waiting_unread {
+            format!("Good morning. Nothing ran {since_lower}.")
         } else {
             format!("Good morning. Nothing waits on you, and nothing ran {since_lower}.")
         },

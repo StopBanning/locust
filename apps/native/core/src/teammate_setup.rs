@@ -274,6 +274,15 @@ pub fn read_workspace_brief_text(folder: &Path, runtime: Option<&str>) -> Option
             kept = &kept[..kept.len() - 1];
         }
         text = kept.join("\n");
+        // The first line alone is too long: as much of it as fits, rather than none.
+        if kept.is_empty() {
+            let mut end = MAX_BRIEF_BYTES;
+            while !all[0].is_char_boundary(end) {
+                end -= 1;
+            }
+            text = all[0][..end].to_owned();
+            kept = &all[..1];
+        }
     }
     Some(WorkspaceBrief {
         text: text.trim_end().to_owned(),
@@ -1392,6 +1401,15 @@ mod tests {
         assert_eq!(skills.project, 0);
         assert_eq!(skills.personal, PersonalSkillsSetup { count: 0, lent: true, found_itself: true });
         assert_eq!(cursor.connectors, None);
+    }
+
+    #[test]
+    fn a_brief_that_is_one_very_long_line_is_cut_and_not_dropped() {
+        let folder = Scratch::new("locust-setup-one-line-");
+        std::fs::write(folder.0.join(WORKSPACE_BRIEF), format!("a{}", "é".repeat(20_000))).unwrap();
+        let brief = read_workspace_brief_text(&folder.0, None).unwrap();
+        // The bound falls inside a letter, so the cut is one byte before it.
+        assert_eq!((brief.text.len(), brief.lines, brief.truncated), (MAX_BRIEF_BYTES - 1, 1, true));
     }
 
     // a-teammates-setup-is-read-fresh.test.ts:219–225

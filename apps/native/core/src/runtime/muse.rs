@@ -309,7 +309,10 @@ impl Runtime for Muse {
             return Ok(self.queued.pop_front());
         }
         if let Some(message) = self.control.failure() {
-            self.queued.clear();
+            // What it said before this is shown first, then why it ended.
+            while let Ok(Ok(raw)) = self.lines.try_recv() {
+                self.queued.extend(self.normal.accept_line(&raw));
+            }
             self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             if message == OVERFLOW {
                 self.normal.note_output_limit_exceeded();
@@ -317,11 +320,12 @@ impl Runtime for Muse {
             let d = self
                 .normal
                 .diagnostic("error", "native.transport", &message);
+            self.queued.push_back(d);
             self.queued.extend(
                 self.normal
                     .finish(self.stopping.is_some() || self.cancelled(), self.exit_code),
             );
-            return Ok(Some(d));
+            return Ok(self.queued.pop_front());
         }
         if self
             .stopping

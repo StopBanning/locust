@@ -1040,6 +1040,8 @@ mod interrupted_imports {
         let before = missions(&store);
         let (_, warnings) = list_all_for_window(&store, &places, &NoProvider, None);
         assert!(warnings.iter().any(|w| w.contains("interrupted import was finished")), "{warnings:?}");
+        let names = crate::conversation_names::names(&store);
+        assert_eq!(names.values().collect::<Vec<_>>(), ["A fixture"], "it is called what it was called where it came from");
         let visible = missions(&store);
         assert_eq!(visible.len(), 2);
         assert!(visible.contains(&before[0]));

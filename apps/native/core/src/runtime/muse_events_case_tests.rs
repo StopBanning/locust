@@ -360,3 +360,56 @@ fn knows_which_task_kinds_are_muses_own() {
     assert!(!muse_task_is_internal(Some("tool.shell.command")));
     assert!(!muse_task_is_internal(None));
 }
+
+// ---- what Locust itself stopped
+
+/// The events of a turn whose program had printed `line` when the connection to it failed.
+fn cut_off_after(line: String) -> Vec<Event> {
+    let mut rt = Muse::spawn(Command::new("python3").args(["-c", "import time; time.sleep(30)"])).unwrap();
+    rt.start(&Turn {
+        prompt: "Say OK".into(),
+        folder: std::env::temp_dir(),
+        model: None,
+        effort: None,
+        resume: None,
+        mode: Mode::Ask,
+        approvals: None,
+        mission_id: "mission_cut".into(),
+        run_id: "run_cut".into(),
+    })
+    .unwrap();
+    let (sent, lines) = std::sync::mpsc::sync_channel(4);
+    sent.send(Ok(line)).unwrap();
+    rt.lines = lines;
+    rt.terminal_road_for_test("transport");
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    let mut events = vec![];
+    while !(rt.normal.ended && rt.queued.is_empty()) {
+        assert!(Instant::now() < deadline, "the turn never ended");
+        events.extend(rt.next_event().unwrap());
+    }
+    events
+}
+
+#[test]
+fn words_sent_before_the_connection_failed_are_kept() {
+    let events = cut_off_after(record("run.output.delta", json!({"text": "Half an answer"}), 2).to_string());
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    let said = events.iter().position(|e| e.kind == "message.delta" && e.payload["text"] == "Half an answer");
+    let why = events.iter().position(|e| e.payload["code"] == "native.transport");
+    assert!(said.is_some() && said < why, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| matches!(**k, "run.failed" | "run.completed" | "run.cancelled")).count(), 1, "{kinds:?}");
+    assert_eq!(kinds.last(), Some(&"run.failed"));
+}
+
+#[test]
+fn a_key_in_muses_own_reason_is_not_kept_in_the_record() {
+    let key = format!("sk-ant-api03-{}", "a1B2c3D4".repeat(6)); // public-guard: allow
+    let reason = json!({"reason": format!("the server refused {key}")});
+    for kind in ["failed", "cancelled", "rejected"] {
+        let events = records_then(&[started_run(), lifecycle("started", json!({}), 2), lifecycle(kind, reason.clone(), 3), completed_terminal(4)], 0);
+        let row = first(&events, "tool.failed");
+        assert!(row.payload["status"].as_str().unwrap().contains("the server refused"), "{kind}: {}", row.payload);
+        assert!(!row.payload.to_string().contains(&key), "{kind}: {}", row.payload);
+    }
+}

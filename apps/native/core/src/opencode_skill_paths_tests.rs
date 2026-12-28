@@ -110,3 +110,20 @@ fn keeps_an_empty_configuration_empty_and_returns_only_string_paths() {
     let content = "{\"skills\":{\"paths\":[false,1,null,\"/kept\",\"\"]}}";
     assert_eq!(opencode_skill_paths(&f.cwd, &f.home, &env(&[("OPENCODE_CONFIG_CONTENT", content)])).unwrap(), ["/kept"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_does_not_stop_a_run() {
+    use std::os::unix::ffi::OsStrExt;
+    const ODD: &str = "LOCUST_ODD_VARIABLE_CHILD";
+    if std::env::var_os(ODD).is_some() {
+        assert!(!unicode_vars().contains_key(ODD));
+        return;
+    }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "opencode_skill_paths::tests::a_variable_that_is_not_text_does_not_stop_a_run"])
+        .env(ODD, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}

@@ -132,6 +132,9 @@ fn a_holder_pid_now_owned_by_something_that_is_not_locust_is_stale() {
         assert!(process_is_locust(4242, &ps("/Applications/Locust.app/Contents/MacOS/Locust\n", "")));
         assert!(process_is_locust(4242, &ps("/Users/x/work/dogfood-bin/locust-native-233d16c46\n", "")));
         assert!(!process_is_locust(4242, &ps("/usr/sbin/cupsd\n", "")));
+        // A `ps` that was too slow to answer says nothing about whose it is.
+        assert!(process_is_locust(4242, &ps("", "")));
+        assert!(process_is_locust(4242, &ps("Electron", "")));
         // The development build is Electron running this app; any other Electron app on a reused pid is not Locust.
         assert!(process_is_locust(4242, &ps("Electron", "/x/Electron /Users/x/work/locust/apps/desktop")));
         assert!(!process_is_locust(4242, &ps("Electron", "/Applications/Slack.app/Contents/MacOS/Electron")));

@@ -147,7 +147,9 @@ pub fn resolve_workspace_path(options: &ResolveOptions<'_>) -> WorkspaceResoluti
         };
     }
 
-    if !is_inside_directory(options.cwd, options.install_directory, options.win32)
+    // A folder deleted under the terminal has no path to be told by.
+    if is_absolute_for_platform(options.cwd, options.win32)
+        && !is_inside_directory(options.cwd, options.install_directory, options.win32)
         && not_a_teammate_folder(
             options.cwd,
             options.home_directory,

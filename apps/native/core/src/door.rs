@@ -1145,7 +1145,7 @@ impl Locust for Engine {
     }
 
     /// The routines, only where the window offered its runner (door_routines): the door with no window has none.
-    fn routines(&self) -> Option<Vec<Value>> {
+    fn routines(&self) -> Result<Vec<Value>, String> {
         crate::door_routines::list(&self.store)
     }
 

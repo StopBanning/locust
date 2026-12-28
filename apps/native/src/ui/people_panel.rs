@@ -4371,7 +4371,10 @@ pub(super) fn wait_for_team_import_test(s:&mut State) {
 fn team_notice_words(res: &locust_core::team_card::TeamCardImportResult) -> Option<String> {
     if res.added.is_empty() && res.skipped.is_empty() { return None; }
     let added = if res.added.is_empty() { "No one was added.".to_owned() } else { format!("Added {} from the team card.", res.added.join(", ")) };
-    let skipped = if res.skipped.is_empty() { String::new() } else {
+    let skipped = if res.skipped.is_empty() { String::new() } else if res.skipped_why.len() == res.skipped.len() {
+        res.skipped.iter().zip(&res.skipped_why)
+            .map(|(who, why)| format!(" {who} could not be added: {}.", why.trim_end_matches('.'))).collect()
+    } else {
         format!(" {} could not be added: the card's details for them did not read.", res.skipped.join(", "))
     };
     let instructed = if res.instructed.is_empty() { String::new() } else {

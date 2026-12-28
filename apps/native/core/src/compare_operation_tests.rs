@@ -414,6 +414,33 @@ fn job224_closed_window_cannot_reopen_an_admitted_rubric_draft_while_the_owner_i
     assert_eq!(store.get(&comparison.compare_id).unwrap().unwrap().point_drafts,["m_rubric"]);
 }
 
+#[test]
+fn one_damaged_record_keeps_sending_closed_but_not_the_persons_own_reopen(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    op.begin_send("start-a").unwrap();drop(op);
+    let dir=f.store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m_other_conversation.jsonl"),b"{").unwrap();
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_ok());
+    assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
+    // One that did start is still found past the damage, and not called unsent.
+    let marker=pending(&f,&compare.compare_id,"judge-1",11);
+    crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_started_judge","First","model","fixture","codex",&[],None,
+        &json!({"windowSendId":marker})).unwrap();
+    assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_err());
+}
+
+#[test]
+fn a_column_that_answers_after_a_refusal_is_no_longer_called_refused(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let compare=store.create(input()).unwrap();
+    let refused=store.refuse(&compare.compare_id,CompareSlotId::A,"The plan ran out.").unwrap();
+    assert_eq!(refused.slots[0].refused.as_deref(),Some("The plan ran out."));
+    let answered=store.add_turn(&compare.compare_id,CompareSlotId::A,"m_follow_up").unwrap();
+    assert_eq!(answered.slots[0].refused,None);
+}
+
 // Two hundred are kept. The oldest once made way for its own rerun, and changes nobody had decided on went too.
 #[test]
 fn room_for_one_more_is_never_made_from_the_one_run_again_or_from_undecided_changes(){

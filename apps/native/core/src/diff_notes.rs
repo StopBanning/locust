@@ -212,10 +212,12 @@ pub fn note_outcome(note: &SentDiffNote, edited: &[File]) -> NoteOutcome {
         out
     };
     let wanted = key(&note.path);
-    let Some(file) = edited.iter().find(|f| {
+    // The very file first, then one whose path ends the same way: `src/index.ts` is not the `index.ts` beside it.
+    let same_end = |f: &&File| {
         let have = key(&f.path);
-        have == wanted || have.ends_with(&format!("/{wanted}")) || wanted.ends_with(&format!("/{have}"))
-    }) else {
+        have.ends_with(&format!("/{wanted}")) || wanted.ends_with(&format!("/{have}"))
+    };
+    let Some(file) = edited.iter().find(|f| key(&f.path) == wanted).or_else(|| edited.iter().find(same_end)) else {
         return NoteOutcome::Untouched;
     };
     if file.status == "DELETED" {

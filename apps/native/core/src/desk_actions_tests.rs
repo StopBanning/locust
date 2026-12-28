@@ -568,3 +568,19 @@ fn job226_browser_start_with_wrong_run_id_is_unknown_not_an_invented_receipt() {
     assert!(matches!(h.send("browser","start",START,request),Some(DeskTell::ResErr{refused:true,..})));
     assert_eq!(port.got().len(),1);
 }
+
+#[test]
+fn a_turn_cut_short_by_a_crash_still_belongs_to_its_conversation() {
+    use std::io::Write;
+    let t=Temp::make();t.team();let folder=t.work();
+    previous(&t,"m_first",None,&folder,json!({}));
+    previous(&t,"m_second",Some("m_first"),&folder,json!({}));
+    let store=t.store();let ledger=store.ledger_dir().unwrap().join("m_first.jsonl");
+    let write=|words:&[u8]|std::fs::OpenOptions::new().append(true).open(&ledger).unwrap().write_all(words).unwrap();
+    write(br#"{"recordType":"mission.ev"#);
+    assert_eq!(conversation_root(&store,"m_second").as_deref(),Ok("m_first"));
+    assert!(recorded_ledger(&store,"m_first").is_err(),"nothing is added after a cut line");
+    // Once more follows it, the line is damage in the middle and not a cut end.
+    write(b"\n{}\n");
+    assert!(conversation_root(&store,"m_second").is_err());
+}

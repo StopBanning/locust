@@ -28,8 +28,21 @@ fn seg<'a>(t:&'a Trace,key:&str)->Option<&'a Segment>{t.segments.iter().find(|s|
 }
 #[test] fn counts_several_commands_and_says_how_they_came_out(){let mut events=vec![start()];events.extend(tool(2,"a","shell","ls",1));events.extend(tool(4,"b","shell","pwd",3));events.push(done(6,4));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran ls and pwd");assert!(seg(&t,"calls").is_none());}
 #[test] fn carries_the_notices_it_used_to_only_count_as_sentences_on_the_fold(){let events=vec![start(),ev(2,"adapter.diagnostic",json!({"code":"codex.setup","level":"info","terminal":false,"message":"Skill descriptions were shortened."}),1),ev(3,"tool.started",json!({"itemId":"a","name":"Bash","command":"ls","phase":"started"}),2),ev(4,"tool.completed",json!({"itemId":"a","name":"Bash","command":"ls","phase":"completed","output":"README.md"}),3),done(5,4)];let t=trace(&events,false);assert_eq!(t.notices,[Notice{level:"info".into(),message:"Skill descriptions were shortened.".into(),source:"claude".into()}]);assert!(!fold(&events).items.iter().any(|i|matches!(i,Item::Note{..})));}
-#[test] fn says_a_subagent_did_not_report_in_amber_only_once_the_turn_is_over(){let mut events=vec![start(),ev(2,"tool.started",json!({"itemId":"a","name":"Agent","command":"Search","phase":"started"}),1)];assert_eq!(trace(&events,true).text(),"1s · asked 1 subagent");events.push(ev(3,"run.cancelled",json!({"process":{}}),30));let t=trace(&events,false);assert_eq!(t.text(),"stopped at 30s · nothing was changed · asked 1 subagent · it did not report");assert_eq!(seg(&t,"subagents").unwrap().tone.as_deref(),Some("amber"));}
+#[test] fn says_a_subagent_did_not_report_in_amber_only_once_the_turn_is_over(){let mut events=vec![start(),ev(2,"tool.started",json!({"itemId":"a","name":"Agent","command":"Search","phase":"started"}),1)];assert_eq!(trace(&events,true).text(),"1s · asked 1 subagent");events.push(ev(3,"run.cancelled",json!({"process":{}}),30));let t=trace(&events,false);assert_eq!(t.text(),"stopped at 30s · asked 1 subagent · it did not report");assert_eq!(seg(&t,"subagents").unwrap().tone.as_deref(),Some("amber"));}
 #[test] fn has_the_duration_as_its_floor_and_words_a_stop_honestly(){assert_eq!(activity_trace(&[],&[start(),done(2,275)],"completed").text(),"4m 35s");assert_eq!(crate::ledger::duration_text(3_960_000),"1h 06m");assert_eq!(outcome(&[ev(1,"run.failed",json!({"message":"x"}),0)],false),"failed");}
+#[test]
+fn a_stopped_turn_that_ran_a_command_does_not_say_nothing_was_changed() {
+    let stopped = |seq: u64| ev(seq, "run.cancelled", json!({"process": {}}), 9);
+    let mut ran = vec![start()];
+    ran.extend(tool(2, "a", "shell", "rm -rf build", 1));
+    ran.push(stopped(4));
+    assert_eq!(trace(&ran, false).text(), "stopped at 9s · ran rm -rf build");
+    let mut read = vec![start()];
+    read.extend(tool(2, "a", "read", "README.md", 1));
+    read.push(stopped(4));
+    assert_eq!(trace(&read, false).text(), "stopped at 9s · nothing was changed · 1 tool call");
+}
+
 // case: missionView.ts:3392,3445 at 3f8b2e0b2 name a command step `withoutShellWrapper(event.payload.command)`, and
 // :2060-2063 name the line's commands from those names. Codex reports each command inside `/bin/zsh -lc '…'`.
 #[test] fn names_codexs_commands_without_the_shell_that_launched_them(){let mut events=vec![start()];events.extend(tool(2,"a","shell","/bin/zsh -lc 'sleep 6; ls | head -5'",1));events.extend(tool(4,"b","shell","/bin/zsh -lc pwd",3));events.push(done(6,4));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran sleep and pwd");}

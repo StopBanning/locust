@@ -149,6 +149,22 @@ fn edit_check_keeps_whole_failure_and_before_for_fix() {
     assert_eq!(before, vec!["FAIL a.test.ts", "FAIL b.test.ts"]);
 }
 
+#[test]
+fn a_failure_is_compared_with_the_last_check_that_finished() {
+    let ec = EditCheck::new();
+    let failed = CheckRun { exit_code: Some(1), output: "FAIL a.test.ts\n".into(), timed_out: false, error: None };
+    let mut run = scripted(vec![
+        failed.clone(),
+        CheckRun { exit_code: None, output: "starting\n".into(), timed_out: true, error: None },
+        failed,
+    ]);
+    let mut after = || ec.after(Path::new("/tmp/work"), None, None, |_| Some("true".into()), |_| {}, &mut run).unwrap();
+    assert_eq!(after().outcome, EditCheckOutcome::Failed);
+    assert_eq!(after().outcome, EditCheckOutcome::TimedOut);
+    let third = after();
+    assert!(third.unchanged && third.new_lines.is_empty(), "{third:?}");
+}
+
 // case: keeps each folder to itself
 #[test]
 fn edit_check_keeps_each_folder_to_itself() {

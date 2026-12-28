@@ -66,7 +66,8 @@ pub fn never_served(path: &Path) -> bool {
         .components()
         .filter_map(|c| {
             if let Component::Normal(p) = c {
-                Some(p.to_string_lossy().to_lowercase())
+                // A Mac disk reads the long s and its joined forms as s and st, and lower case leaves them alone.
+                Some(p.to_string_lossy().to_lowercase().replace('ſ', "s").replace(['ﬅ', 'ﬆ'], "st"))
             } else {
                 None
             }

@@ -188,8 +188,12 @@ fn build_plugin(base: &Path, name: &'static str, from: Option<&Path>, only: Opti
     std::fs::write(dir.join(".claude-plugin/plugin.json"), format!("{manifest}\n")).ok()?;
     let mut copied = Vec::new();
     for skill in names {
-        if from.is_some_and(|f| copy_dir(&f.join(&skill), &dir.join("skills").join(&skill)).is_ok()) {
+        let target = dir.join("skills").join(&skill);
+        if from.is_some_and(|f| copy_dir(&f.join(&skill), &target).is_ok()) {
             copied.push(format!("{name}:{skill}"));
+        } else {
+            // Claude Code loads every folder it finds here: no part of a skill that did not copy whole.
+            let _ = std::fs::remove_dir_all(&target);
         }
     }
     (!copied.is_empty()).then_some(Plugin { name, dir, skills: copied })

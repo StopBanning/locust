@@ -1051,11 +1051,9 @@ impl Scout {
             .clone()
             .unwrap_or_else(|| iso_string(at - ChronoDuration::hours(24)));
         let ran = self.deps.brief_facts(&since, &from.look_ids);
-        let waiting = if from.settings.watches.teammates {
-            self.deps.waiting().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let waiting = if from.settings.watches.teammates { self.deps.waiting().ok() } else { None };
+        let waiting_unread = waiting.is_none();
+        let waiting = waiting.unwrap_or_default();
         let counts = |key: &str| !key.starts_with("brief:") && !key.starts_with("waiting:");
         let others: Vec<&ScoutCard> = from
             .cards
@@ -1132,6 +1130,7 @@ impl Scout {
                     }
                 })
                 .collect(),
+            waiting_unread,
             finished: ran.as_ref().map_or(0, |r| r.finished),
             failed: ran.as_ref().map_or(0, |r| r.failed),
             more: ran.as_ref().is_some_and(|r| r.more),

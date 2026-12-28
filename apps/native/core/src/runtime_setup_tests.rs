@@ -155,6 +155,28 @@ fn lists_codex_skills_from_codex_skills_and_the_agents_folders_never_the_claude_
 }
 
 #[test]
+fn reads_opencode_settings_with_comments_under_either_name() {
+    let files = disk(&[
+        (at(".config/opencode/opencode.jsonc"), "{\n  // mine\n  \"mcp\": {\"context7\": {},},\n}".into()),
+        (in_ws("opencode.json"), "{\"mcp\": {\"shop\": {}} /* theirs */}".into()),
+    ]);
+    let setup = read(Some(WS), &files, &none);
+    assert_eq!(setup["opencode"].mcp_servers, names_of(&["context7", "shop"]));
+    assert!(setup["opencode"].unreadable.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_listed_as_a_folder() {
+    let root = std::env::temp_dir().join(format!("locust-setup-link-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("real")).unwrap();
+    std::fs::create_dir_all(root.join("skills")).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("skills/linked")).unwrap();
+    assert_eq!(list_from_disk(&root.join("skills")).unwrap(), ["linked/"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn lists_opencode_skills_from_the_claude_and_agents_folders_and_its_own() {
     let setup = read(Some(WS), &disk(&[]), &tree());
     assert_eq!(setup["opencode"].skills, names_of(&["reskin", "new-lead", "shared-one", "project-agents", "opencode-own"]));

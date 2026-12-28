@@ -123,6 +123,7 @@ fn reads_the_names_from_the_listings_of_the_three_with_no_get() {
     assert_eq!(listed_names("gemini", GEMINI_LIST), w(&["probe-web"]));
     assert_eq!(listed_names("antigravity", ANTIGRAVITY_LIST), w(&["probe-dash", "probe-web"]));
     assert_eq!(listed_names("opencode", OPENCODE_LIST), w(&["probe-web", "probe-local"]));
+    assert_eq!(listed_names("opencode", "●  ○ github disabled\n●  ⚠ linear needs authentication\n"), w(&["github", "linear"]));
     // A URL or an error line is never a name.
     assert!(!listed_names("opencode", OPENCODE_LIST).iter().any(|n| n == "https://example.com/mcp"));
 }

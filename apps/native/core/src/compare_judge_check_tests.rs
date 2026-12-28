@@ -57,3 +57,11 @@ fn the_line_over_the_columns_says_what_the_judges_read_or_where_to_set_a_check()
         Some("Your check, npm test, is still running in a copy. A judge asked now waits for it to finish, then reads what it said in each copy.")
     );
 }
+
+#[test]
+fn a_first_failure_that_printed_nothing_is_not_called_the_same_as_before() {
+    let mut silent = check(JudgedCheckOutcome::Failed, &[]);
+    assert!(check_text("A", &silent).ends_with("failed and printed nothing."));
+    silent.unchanged = true;
+    assert!(check_text("A", &silent).ends_with("failed, the same way as after its turn before."));
+}

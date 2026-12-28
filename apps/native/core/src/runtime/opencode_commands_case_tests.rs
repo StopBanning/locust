@@ -34,6 +34,8 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 httpd = HTTPServer(('127.0.0.1', 0), H)
+if S.get('before'):
+    sys.stdout.buffer.write((S['before'] + '\n').encode()); sys.stdout.flush()
 print('opencode server listening on http://127.0.0.1:%d' % httpd.server_address[1], flush=True)
 httpd.serve_forever()
 "#;
@@ -103,6 +105,14 @@ impl Fake {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+#[test]
+fn a_long_line_before_the_address_is_cut_between_letters() {
+    // The last 4,000 bytes of it begin inside a letter.
+    let fake = Fake::new(json!({"json": listed(), "before": format!("a{}", "é".repeat(2_500))}));
+    assert!(fake.learn("1.18.27").unwrap().iter().any(|c| c.name == "init"));
+    fake.assert_killed();
 }
 
 /// JavaScript's `encodeURIComponent`, as Electron's expected URL is written.

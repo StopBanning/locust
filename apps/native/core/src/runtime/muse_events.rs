@@ -425,7 +425,7 @@ impl MuseNormalizer {
             p["phase"] = json!("completed");
             p["evidence"] = evidence.clone();
             if let Some(r) = reason {
-                p["status"] = json!(r.chars().take(512).collect::<String>());
+                p["status"] = json!(super::events::redact_secrets(r).chars().take(512).collect::<String>());
             }
             let failed = self.event("tool.failed", p);
             if self.sandbox_said
@@ -457,7 +457,7 @@ impl MuseNormalizer {
             let status = match event["reason"].as_str() {
                 Some(r) => format!(
                     "Muse Code stopped it ({})",
-                    r.chars().take(400).collect::<String>()
+                    super::events::redact_secrets(r).chars().take(400).collect::<String>()
                 ),
                 None => "Muse Code stopped it".into(),
             };
@@ -474,7 +474,7 @@ impl MuseNormalizer {
             let status = match event["reason"].as_str() {
                 Some(r) => format!(
                     "Muse Code did not run it ({})",
-                    r.chars().take(400).collect::<String>()
+                    super::events::redact_secrets(r).chars().take(400).collect::<String>()
                 ),
                 None => "Muse Code did not run it".into(),
             };

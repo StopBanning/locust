@@ -29,7 +29,14 @@ where
     if head.is_empty() {
         return None;
     }
-    let status = git(&["status", "--porcelain", "-z"], folder).unwrap_or_default();
+    // Git names files from the top of the checkout, which is not `folder` for a project in a folder of one.
+    let top = git(&["rev-parse", "--show-toplevel"], folder)
+        .ok()
+        .map(|top| std::path::PathBuf::from(top.trim_end_matches(['\r', '\n'])))
+        .filter(|top| top.is_absolute())
+        .unwrap_or_else(|| folder.to_path_buf());
+    // Each new file by itself: a new folder is otherwise one line, whatever is saved in it.
+    let status = git(&["status", "--porcelain", "-z", "--untracked-files=all"], folder).unwrap_or_default();
     let entries: Vec<&str> = status
         .split('\0')
         .filter(|entry| is_porcelain_entry(entry))
@@ -39,7 +46,7 @@ where
     parts.push(head.to_owned());
     for entry in entries {
         let rel = &entry[3..];
-        let stamped = match std::fs::metadata(folder.join(rel)) {
+        let stamped = match std::fs::metadata(top.join(rel)) {
             Ok(info) => {
                 let mtime_ms = info
                     .modified()

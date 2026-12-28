@@ -684,7 +684,14 @@ fn app_update_service_telling<M: UpdaterLike + 'static>(
         updater: chosen.unwrap_or_else(|| Box::new(NoFeedUpdater::default())),
         current_version: current_version.to_owned(),
         supported,
-        held_back: (!supported).then_some(if driven { HeldBack::Driven } else { HeldBack::NoFeed }),
+        held_back: (!supported).then_some(if driven {
+            HeldBack::Driven
+        } else if feed.is_some() {
+            // There are updates, and this copy cannot take them: it was opened from a disk image, say.
+            HeldBack::Copy
+        } else {
+            HeldBack::NoFeed
+        }),
         check_only: false,
         package_url: None,
         live_mission_count,

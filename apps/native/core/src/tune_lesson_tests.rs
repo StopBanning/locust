@@ -412,6 +412,11 @@ fn joins_the_two_fields_as_one_sentence_lower_casing_a_capitalised_first_word() 
     );
 }
 
+#[test]
+fn a_lesson_that_begins_with_do_keeps_the_word() {
+    assert_eq!(tune_lesson_line("unsure", "Do not guess."), "When unsure, do not guess.");
+}
+
 // case: keeps an acronym or a name as written
 #[test]
 fn keeps_an_acronym_or_a_name_as_written() {

@@ -68,7 +68,11 @@ pub fn read_commands(mut command: Command, v2: bool, timeout: Duration) -> Resul
                     said.push_str(&line);
                     said.push('\n');
                     if said.len() > 4_000 {
-                        said = said[said.len() - 4_000..].to_owned();
+                        let mut cut = said.len() - 4_000;
+                        while !said.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        said.replace_range(..cut, "");
                     }
                     if let Some(found) = listening.captures(&said) {
                         break found[1].to_owned();

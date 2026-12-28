@@ -30,6 +30,7 @@ pub const WAIT_LIMIT_S: u64 = 20;
 const MODES: [&str; 5] = ["ask", "plan", "accept-edits", "approve-each", "auto"];
 /// Modes that change nothing: a routine made only of these may run from outside with the switch off.
 const READ_ONLY: [&str; 2] = ["ask", "plan"];
+pub(crate) const NO_ROUTINES: &str = "This Locust does not offer routines to other apps.";
 
 /// MODE_NAME: the words Locust's own mode control uses, for a sentence a person may read.
 fn mode_name(mode: &str) -> &str {
@@ -243,9 +244,9 @@ pub trait Locust: Send + Sync {
     fn follow_up_route(&self, _mission: &str) -> Option<Route> {
         None
     }
-    /// The saved routines, as the routine card reads them; None when this Locust does not offer routines to other apps.
-    fn routines(&self) -> Option<Vec<Value>> {
-        None
+    /// The saved routines, as the routine card reads them; else why they cannot be listed.
+    fn routines(&self) -> Result<Vec<Value>, String> {
+        Err(NO_ROUTINES.into())
     }
     /// The routine card's own Run, with the values the app gave: the first step's conversation, or the runner's own
     /// refusal, word for word.
@@ -1371,7 +1372,7 @@ impl<L: Locust> Tools<L> {
 
     /// findRoutine: one routine by its id, or its name in any case; else why not.
     fn find_routine(&self, given: &Value) -> Result<Value, String> {
-        let Some(all) = self.locust.routines() else { return Err("This Locust does not offer routines to other apps.".into()) };
+        let all = self.locust.routines()?;
         let Some(given) = text_arg(given, 200) else { return Err("Name a routine by its id or name from list_routines.".into()) };
         let matches: Vec<&Value> = all
             .iter()
@@ -1384,7 +1385,10 @@ impl<L: Locust> Tools<L> {
     }
 
     fn list_routines(&self) -> ToolResult {
-        let Some(all) = self.locust.routines() else { return ToolResult::refused("This Locust does not offer routines to other apps.") };
+        let all = match self.locust.routines() {
+            Ok(all) => all,
+            Err(why) => return ToolResult::refused(why),
+        };
         let team = self.locust.teammates().unwrap_or_default();
         let own = self.locust.own_mode();
         let name_of = |id: &str| team.iter().find(|(t, _)| t.id == id).map(|(t, _)| t.name.clone()).unwrap_or_else(|| "a teammate no longer here".into());
