@@ -89,13 +89,17 @@ pub fn make_compare_copy(
         ));
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    copy_tree(&source, &target).map_err(|e| format!("A copy of the folder could not be made: {e}"))?;
-    let manifest = hash_tree(&target).map_err(|e| e.to_string())?;
-    fs::write(
-        manifest_path(root, compare_id, slot)?,
-        serde_json::to_string(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let record = manifest_path(root, compare_id, slot)?;
+    let made = copy_tree(&source, &target).map_err(|e| format!("A copy of the folder could not be made: {e}")).and_then(|()| {
+        let manifest = hash_tree(&target).map_err(|e| e.to_string())?;
+        fs::write(&record, serde_json::to_string(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    });
+    // Half a copy looks like a whole one to the next try, which would work in it and could never keep the answer.
+    if let Err(why) = made {
+        let _ = fs::remove_dir_all(&target);
+        let _ = fs::remove_file(&record);
+        return Err(why);
+    }
     Ok(target)
 }
 
@@ -107,18 +111,7 @@ pub fn copy_changes(compare_id: &str, slot: CompareSlotId, root: &Path) -> Resul
             .map_err(|_| "The copy's record could not be read.".to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let now = hash_tree(&target).map_err(|e| e.to_string())?;
-    let changed = now
-        .iter()
-        .filter(|(p, h)| before.get(*p) != Some(h))
-        .map(|(p, _)| p.clone())
-        .collect();
-    let deleted = before
-        .keys()
-        .filter(|p| !now.contains_key(*p))
-        .cloned()
-        .collect();
-    Ok(CopyChanges { changed, deleted })
+    crate::routine_copy::changes_since(&before, &target)
 }
 
 fn in_folder(folder: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -147,32 +140,17 @@ pub fn bring_in_copy(
             .map_err(|_| "The copy's record could not be read.".to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let CopyChanges { changed, deleted } = copy_changes(compare_id, slot, root)?;
-    let mut touched: Vec<String> = changed.iter().chain(&deleted).cloned().collect();
+    let changes = copy_changes(compare_id, slot, root)?;
+    let mut touched: Vec<String> = changes.changed.iter().chain(&changes.deleted).cloned().collect();
     if touched.is_empty() {
         return Ok(BringIn::Nothing);
     }
-    let mut yours = Vec::new();
-    for path in &touched {
-        let current = hash_of(&in_folder(folder, path)?).ok();
-        if current.as_ref() != before.get(path) {
-            yours.push(path.clone());
-        }
-    }
+    let place = |path: &str| in_folder(folder, path);
+    let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &place)?;
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }
-    for path in &changed {
-        let to = in_folder(folder, path)?;
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let from = path.split('/').fold(target.clone(), |at, p| at.join(p));
-        fs::copy(from, &to).map_err(|e| e.to_string())?;
-    }
-    for path in &deleted {
-        let _ = fs::remove_file(in_folder(folder, path)?);
-    }
+    crate::routine_copy::put_in(&target, &changes, &target.with_extension("before"), &place)?;
     touched.sort();
     Ok(BringIn::Brought(touched))
 }
@@ -508,10 +486,10 @@ pub fn copy_diff(
 
 // ---- Git worktrees for compare columns (outside the project folder) ------------------------------------------------
 
+/// Whether the folder is a repository's top, as Electron asks it (`probe`). One inside a repository is copied instead: a
+/// column in a worktree works at the top of the whole repository, and its answer can land where the person has not looked.
 pub fn is_git_repo(folder: &Path) -> bool {
-    run_git_text(&["rev-parse", "--is-inside-work-tree"], folder)
-        .map(|s| s.trim() == "true")
-        .unwrap_or(false)
+    crate::changes::repository(folder) == Some(true)
 }
 
 pub fn git_head(folder: &Path) -> Option<String> {
@@ -655,7 +633,9 @@ pub const NOT_BYPRODUCTS: [&str; 7] = [
 ];
 
 /// Never runs a program the repository's config names to draw a diff.
-const PLAIN_DIFF: [&str; 3] = ["--no-color", "--no-ext-diff", "--no-textconv"];
+/// The prefixes are said out loud: with the person's `diff.noprefix` on, `git apply` took the first folder's name for one
+/// and put `src/new.ts` in the top folder.
+const PLAIN_DIFF: [&str; 5] = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /// "+12 -3 in 2 files" from `git diff --numstat`; a binary file ("-") counts as a file with no lines (treeChangesOf).
 pub fn tree_changes_of(numstat: &str) -> (usize, usize, usize) {
@@ -721,16 +701,18 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     let patch = git_dir.join(format!("locust-bring-in-{name}.patch"));
     let patch_str=crate::child_paths::text(&patch).map_err(|e|e.to_string())?;
     let output = format!("--output={patch_str}");
+    // From the repository's top: from a folder inside it, `git apply` skips every file outside that folder and says it is done.
+    let top = PathBuf::from(run_git_text(&["rev-parse", "--show-toplevel"], folder)?.trim_end_matches(['\r', '\n']));
     let result = (|| {
         let mut diff = vec!["diff"];
         diff.extend_from_slice(&PLAIN_DIFF);
         diff.extend_from_slice(&["--cached", "--binary", output.as_str(), base, "--"]);
         diff.extend_from_slice(&NOT_BYPRODUCTS);
         run_git_text(&diff, &target)?;
-        if let Err(why) = run_git_text(&["apply", "--check", &patch_str], folder) {
+        if let Err(why) = run_git_text(&["apply", "--check", &patch_str], &top) {
             return Err(why.trim_start_matches("git apply:").trim().to_owned());
         }
-        run_git_text(&["apply", &patch_str], folder).map(|_| ())
+        run_git_text(&["apply", &patch_str], &top).map(|_| ())
     })();
     let _ = fs::remove_file(&patch);
     result?;
@@ -1065,6 +1047,19 @@ mod worktree_keep_tests {
         let t = two_columns();
         assert_eq!(compare_worktree_changes("cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap(), (2, 2, 1));
         assert_eq!(compare_worktree_changes("cmp_1", CompareSlotId::B, &t.copies, Some(&t.base)).unwrap(), (1, 1, 1));
+    }
+
+    #[test]
+    fn the_persons_own_way_of_showing_a_diff_does_not_move_what_is_kept() {
+        for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")] {
+            let t = two_columns();
+            git(&["config", name, value], &t.folder);
+            fs::create_dir_all(t.a.join("docs/deep")).unwrap();
+            fs::write(t.a.join("docs/deep/new.md"), "new\n").unwrap();
+            assert!(matches!(bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap(), BringIn::Brought(_)), "{name}");
+            assert_eq!(fs::read_to_string(t.folder.join("docs/deep/new.md")).unwrap(), "new\n", "{name}");
+            assert!(!t.folder.join("deep").exists(), "{name}");
+        }
     }
 
     #[test]

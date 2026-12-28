@@ -11,6 +11,7 @@
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const MAX_COPY_FILES: u64 = 20_000;
@@ -157,6 +158,151 @@ pub(crate) fn hash_tree_opts(tree: &Path, name_large_files: bool) -> std::io::Re
     Ok(out)
 }
 
+/// A path inside a tree, from its name with forward slashes.
+fn at(tree: &Path, path: &str) -> PathBuf {
+    path.split('/').fold(tree.to_path_buf(), |at, part| at.join(part))
+}
+
+/// The left-out folders a program's own files can be moved into. The others hold what a tool downloads.
+const MADE_BY_A_BUILD: &[&str] = &["dist", "build", ".next", "target", ".cache", ".turbo"];
+
+/// What was changed in `copy` since it was made with the files in `before`. A file is deleted only when nothing is left
+/// under its name: one that grew past what a copy is given is brought like any other, one that moved into a folder a
+/// copy leaves out is brought from there, and one that became a link is named and refused. Taken for deleted, each of
+/// these cost the person their own file and the new one with it.
+pub(crate) fn changes_since(before: &BTreeMap<String, String>, copy: &Path) -> Result<CopyChanges, String> {
+    let now = hash_tree_opts(copy, true).map_err(|e| e.to_string())?;
+    let mut changed: Vec<String> = now.iter().filter(|(p, h)| before.get(*p) != Some(h)).map(|(p, _)| p.clone()).collect();
+    let mut deleted = Vec::new();
+    for path in before.keys().filter(|p| !now.contains_key(*p)) {
+        match fs::symlink_metadata(at(copy, path)) {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => deleted.push(path.clone()),
+            // A folder has taken its name.
+            Ok(there) if there.is_dir() => deleted.push(path.clone()),
+            // The same file spelled another way, on a drive that reads capitals and small letters alike.
+            Ok(there) if there.is_file() && now.keys().any(|p| p != path && p.to_lowercase() == path.to_lowercase()) => deleted.push(path.clone()),
+            Ok(_) => return Err(format!("{path} is a link there now, and Locust does not bring links in.")),
+            Err(e) => return Err(format!("{path} could not be read: {e}")),
+        }
+    }
+    if !deleted.is_empty() {
+        moved_out_of_sight(copy, copy, false, &deleted.iter().map(|p| (name_of(p), before[p].as_str())).collect(), &mut changed).map_err(|e| e.to_string())?;
+        changed.sort();
+    }
+    Ok(CopyChanges { changed, deleted })
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The files of `gone` (name and content) that now stand in a folder `hash_tree` does not look into.
+fn moved_out_of_sight(copy: &Path, dir: &Path, inside: bool, gone: &std::collections::BTreeSet<(&str, &str)>, found: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (name, kind) = (entry.file_name(), entry.file_type()?);
+        let built = MADE_BY_A_BUILD.iter().any(|l| name == *l);
+        if kind.is_dir() && (built || !LEFT_OUT.iter().any(|l| name == *l)) {
+            moved_out_of_sight(copy, &entry.path(), inside || built, gone, found)?;
+        } else if inside && kind.is_file() && name.to_str().is_some_and(|name| gone.range((name, "")..).next().is_some_and(|(n, _)| *n == name)) {
+            let hash = hash_of(&entry.path())?;
+            if gone.contains(&(name.to_str().unwrap_or_default(), hash.as_str())) {
+                let path = entry.path();
+                let within = path.strip_prefix(copy).unwrap_or(&path);
+                found.push(within.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Which of a copy's changes the person has since made differently in the folder.
+pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: &CopyChanges, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<Vec<String>, String> {
+    let mut yours = Vec::new();
+    for path in changes.changed.iter().chain(&changes.deleted) {
+        if hash_of(&place(path)?).ok().as_ref() == before.get(path) {
+            continue;
+        }
+        // A new spelling of a file that goes finds that file, on a drive that reads capitals and small letters alike.
+        // The old spelling is asked about by itself.
+        let respelled = !before.contains_key(path) && changes.deleted.iter().any(|gone| gone.to_lowercase() == path.to_lowercase());
+        if !respelled {
+            yours.push(path.clone());
+        }
+    }
+    Ok(yours)
+}
+
+/// Puts a copy's changes into the folder, all of them or none: what they replace is set aside in `aside` first, and put
+/// back when a step fails. What goes is removed before what comes is written, so a file can become a folder.
+pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<(), String> {
+    let _ = fs::remove_dir_all(aside);
+    let (mut kept, mut made) = (Vec::new(), Vec::new());
+    let mut put = || -> Result<(), String> {
+        for path in changes.deleted.iter().chain(&changes.changed) {
+            let from = place(path)?;
+            if fs::metadata(&from).is_ok_and(|m| m.is_file()) {
+                fs::create_dir_all(aside).map_err(|e| e.to_string())?;
+                let to = aside.join(kept.len().to_string());
+                fs::copy(&from, &to).map_err(|e| format!("{path}: {e}"))?;
+                kept.push((from, to));
+            }
+        }
+        for path in &changes.deleted {
+            match fs::remove_file(place(path)?) {
+                Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Err(format!("{path}: {e}")),
+                _ => {}
+            }
+        }
+        for path in &changes.changed {
+            let to = place(path)?;
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
+            }
+            remove_if_empty(&to).map_err(|e| format!("{path}: {e}"))?;
+            if !kept.iter().any(|(from, _)| *from == to) {
+                made.push(to.clone());
+            }
+            fs::copy(at(copy, path), &to).map_err(|e| format!("{path}: {e}"))?;
+        }
+        Ok(())
+    };
+    let Err(why) = put() else {
+        let _ = fs::remove_dir_all(aside);
+        return Ok(());
+    };
+    for new in &made {
+        let _ = fs::remove_file(new);
+    }
+    let mut lost = false;
+    for (from, to) in &kept {
+        if let Some(parent) = from.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = remove_if_empty(from);
+        lost |= fs::copy(to, from).is_err();
+    }
+    if lost {
+        return Err(format!("{why}. Some of your files could not be put back; they are in {}", aside.display()));
+    }
+    let _ = fs::remove_dir_all(aside);
+    Err(why)
+}
+
+/// A folder with nothing but empty folders in it makes way for a file. One that holds a file stays, and is an error.
+fn remove_if_empty(path: &Path) -> std::io::Result<()> {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_if_empty(&entry.path())?;
+        }
+    }
+    fs::remove_dir(path)
+}
+
 /// `createRoutineCopies(root)`.
 #[derive(Clone, Debug)]
 pub struct RoutineCopies {
@@ -247,11 +393,7 @@ impl RoutineCopies {
             &fs::read_to_string(self.manifest(routine_id)?).map_err(|_| "The copy's record could not be read.".to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let now = hash_tree(&self.path(routine_id)?).map_err(|e| e.to_string())?;
-        Ok(CopyChanges {
-            changed: now.iter().filter(|(p, h)| before.get(*p) != Some(h)).map(|(p, _)| p.clone()).collect(),
-            deleted: before.keys().filter(|p| !now.contains_key(*p)).cloned().collect(),
-        })
+        changes_since(&before, &self.path(routine_id)?)
     }
 
     /// Keep: the changed files written into the folder and the deleted ones removed -- nothing at all when the person
@@ -277,8 +419,8 @@ impl RoutineCopies {
     fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool)->Result<BringIn,String>{
         let before: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(self.manifest(routine_id)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let CopyChanges { changed, deleted } = self.changes(routine_id)?;
-        let mut touched: Vec<String> = changed.iter().chain(&deleted).cloned().collect();
+        let changes = self.changes(routine_id)?;
+        let mut touched: Vec<String> = changes.changed.iter().chain(&changes.deleted).cloned().collect();
         if touched.is_empty() {
             return Ok(BringIn::Nothing);
         }
@@ -296,28 +438,12 @@ impl RoutineCopies {
             }
             Ok(joined)
         };
-        let mut yours = Vec::new();
-        for path in &touched {
-            let current = hash_of(&in_folder(path)?).ok();
-            if current.as_ref() != before.get(path) {
-                yours.push(path.clone());
-            }
-        }
+        let yours = changed_by_the_person(&before, &changes, &in_folder)?;
         if !yours.is_empty() {
             return Ok(BringIn::YourChanges(yours));
         }
         let copy = self.path(routine_id)?;
-        for path in &changed {
-            let to = in_folder(path)?;
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let from = path.split('/').fold(copy.clone(), |at, p| at.join(p));
-            fs::copy(from, &to).map_err(|e| e.to_string())?;
-        }
-        for path in &deleted {
-            let _ = fs::remove_file(in_folder(path)?);
-        }
+        put_in(&copy, &changes, &copy.with_extension("before"), &in_folder)?;
         touched.sort();
         Ok(BringIn::Brought(touched))
     }
@@ -404,6 +530,92 @@ pub(crate) mod tests {
         copies.make("rt_deps", &folder.0).unwrap();
         copies.make("rt_deps", &folder.0).unwrap();
         assert_eq!(fs::read_to_string(folder.0.join("node_modules/pkg/index.js")).unwrap(), "the real dependency");
+    }
+
+    /// A folder with one file in it, and its copy.
+    fn one_file(name: &str, text: &str) -> (Temp, Temp, RoutineCopies, PathBuf) {
+        let (folder, root) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"));
+        fs::create_dir_all(folder.0.join(name).parent().unwrap()).unwrap();
+        fs::write(folder.0.join(name), text).unwrap();
+        let copies = RoutineCopies::new(&root.0);
+        let copy = copies.make("rt_abc", &folder.0).unwrap();
+        (folder, root, copies, copy)
+    }
+
+    #[test]
+    fn a_file_that_grew_past_what_a_copy_is_given_is_kept_grown_and_not_deleted() {
+        let (folder, _root, copies, copy) = one_file("log.csv", "small\n");
+        fs::File::create(copy.join("log.csv")).unwrap().set_len(MAX_COPIED_FILE_BYTES + 1).unwrap();
+        fs::File::create(copy.join("video.mov")).unwrap().set_len(MAX_COPIED_FILE_BYTES + 2).unwrap();
+        assert_eq!(copies.changes("rt_abc").unwrap(), CopyChanges { changed: vec!["log.csv".into(), "video.mov".into()], deleted: vec![] });
+        assert!(matches!(copies.keep("rt_abc").unwrap(), BringIn::Brought(_)));
+        assert_eq!(fs::metadata(folder.0.join("log.csv")).unwrap().len(), MAX_COPIED_FILE_BYTES + 1);
+        assert_eq!(fs::metadata(folder.0.join("video.mov")).unwrap().len(), MAX_COPIED_FILE_BYTES + 2);
+    }
+
+    #[test]
+    fn a_file_moved_into_a_folder_copies_leave_out_arrives_there() {
+        let (folder, _root, copies, copy) = one_file("page.html", "<p>words</p>\n");
+        fs::create_dir_all(copy.join("dist")).unwrap();
+        fs::rename(copy.join("page.html"), copy.join("dist/page.html")).unwrap();
+        fs::write(copy.join("dist/made-by-the-build.js"), "1").unwrap();
+        assert_eq!(copies.changes("rt_abc").unwrap(), CopyChanges { changed: vec!["dist/page.html".into()], deleted: vec!["page.html".into()] });
+        copies.keep("rt_abc").unwrap();
+        assert_eq!(fs::read_to_string(folder.0.join("dist/page.html")).unwrap(), "<p>words</p>\n");
+        assert!(!folder.0.join("page.html").exists() && !folder.0.join("dist/made-by-the-build.js").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_became_a_link_is_refused_by_name_and_the_persons_stays() {
+        let (folder, _root, copies, copy) = one_file("notes.md", "mine\n");
+        fs::remove_file(copy.join("notes.md")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", copy.join("notes.md")).unwrap();
+        assert!(copies.changes("rt_abc").unwrap_err().contains("notes.md is a link"));
+        assert!(copies.keep("rt_abc").is_err());
+        assert_eq!(fs::read_to_string(folder.0.join("notes.md")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_file_that_became_a_folder_and_a_folder_that_became_a_file_are_both_kept() {
+        let (folder, _root, copies, copy) = one_file("guide", "one page\n");
+        fs::remove_file(copy.join("guide")).unwrap();
+        fs::create_dir_all(copy.join("guide")).unwrap();
+        fs::write(copy.join("guide/first.md"), "many pages\n").unwrap();
+        copies.keep("rt_abc").unwrap();
+        assert_eq!(fs::read_to_string(folder.0.join("guide/first.md")).unwrap(), "many pages\n");
+        let copy = copies.make("rt_abc", &folder.0).unwrap();
+        fs::remove_dir_all(copy.join("guide")).unwrap();
+        fs::write(copy.join("guide"), "one page again\n").unwrap();
+        copies.keep("rt_abc").unwrap();
+        assert_eq!(fs::read_to_string(folder.0.join("guide")).unwrap(), "one page again\n");
+    }
+
+    #[test]
+    fn a_keep_that_fails_part_way_leaves_the_folder_as_it_was_and_can_be_pressed_again() {
+        let (folder, _root, copies, copy) = one_file("a.md", "a, mine\n");
+        fs::write(copy.join("a.md"), "a, new\n").unwrap();
+        fs::create_dir_all(copy.join("made")).unwrap();
+        fs::write(copy.join("made/b.md"), "b, new\n").unwrap();
+        // The person's own file stands where the copy made a folder.
+        fs::write(folder.0.join("made"), "in the way\n").unwrap();
+        assert!(copies.keep("rt_abc").is_err());
+        assert_eq!(fs::read_to_string(folder.0.join("a.md")).unwrap(), "a, mine\n");
+        assert_eq!(fs::read_to_string(folder.0.join("made")).unwrap(), "in the way\n");
+        fs::remove_file(folder.0.join("made")).unwrap();
+        assert_eq!(copies.keep("rt_abc").unwrap(), BringIn::Brought(vec!["a.md".into(), "made/b.md".into()]));
+        assert_eq!(fs::read_to_string(folder.0.join("made/b.md")).unwrap(), "b, new\n");
+        assert!(!copy.with_extension("before").exists());
+    }
+
+    #[test]
+    fn a_name_respelled_in_capitals_only_is_kept_whatever_the_drive_makes_of_capitals() {
+        let (folder, _root, copies, copy) = one_file("Readme.md", "words\n");
+        fs::rename(copy.join("Readme.md"), copy.join("README.md")).unwrap();
+        assert!(matches!(copies.keep("rt_abc").unwrap(), BringIn::Brought(_)));
+        let names: Vec<_> = fs::read_dir(&folder.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, vec!["README.md"]);
+        assert_eq!(fs::read_to_string(folder.0.join("README.md")).unwrap(), "words\n");
     }
 
     #[test]
