@@ -1331,16 +1331,24 @@ fn phone_scout_id(id: &str) -> String {
 
 impl PhoneCalls for PhoneScoutCalls {
     fn state(&self) -> PhoneState {
-        let mut state = self.engine.state();
+        self.checked_state().unwrap_or_default()
+    }
+
+    fn checked_state(&self) -> Result<PhoneState, String> {
+        let mut state = self.engine.checked_state()?;
         state.scout = self.scout.as_ref().and_then(Weak::upgrade).map(|scout| {
             let mut cards = phone_scout_cards(&scout.state().cards);
             for card in &mut cards { card.card_id = phone_scout_id(&card.card_id); }
             cards
         });
-        state
+        Ok(state)
     }
 
     fn turns(&self, mission_id: &str) -> Option<Vec<PhoneTurn>> { self.engine.turns(mission_id) }
+
+    fn checked_turns(&self, mission_id: &str) -> Result<Option<Vec<PhoneTurn>>, String> {
+        self.engine.checked_turns(mission_id)
+    }
 
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool {
         self.engine.answer_card(approval_id, approve)

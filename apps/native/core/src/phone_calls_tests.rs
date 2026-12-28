@@ -65,6 +65,9 @@ struct Fake {
     mark: Mutex<String>,
     live: Mutex<Vec<String>>,
     reads: AtomicUsize,
+    extra_missions: Mutex<Vec<PhoneMission>>,
+    hidden_looks: Mutex<Vec<String>>,
+    hidden_unreadable: std::sync::atomic::AtomicBool,
     /// Pressed again while the first message is on its way.
     again: Mutex<Option<Arc<EnginePhoneCalls>>>,
     again_said: Mutex<Option<PhoneSent>>,
@@ -73,7 +76,13 @@ struct Fake {
 impl PhoneEngine for Fake {
     fn missions(&self) -> Vec<PhoneMission> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        vec![mission("m1", "Plan the trip", None), mission("m22", "And the hotel?", Some("m1"))]
+        let mut missions = vec![mission("m1", "Plan the trip", None), mission("m22", "And the hotel?", Some("m1"))];
+        missions.extend(self.extra_missions.lock().unwrap().clone());
+        missions
+    }
+    fn hidden_looks(&self) -> Result<Vec<String>, String> {
+        if self.hidden_unreadable.load(Ordering::SeqCst) { return Err("Could not read Scout's looks.".into()); }
+        Ok(self.hidden_looks.lock().unwrap().clone())
     }
     fn live(&self) -> Vec<String> {
         self.live.lock().unwrap().clone()
@@ -203,6 +212,38 @@ fn shows_a_waiting_card_by_who_and_what_with_the_whole_of_what_it_allows_and_the
 }
 
 #[test]
+fn f508_the_phone_hides_only_scout_looks_in_the_list_and_turns() {
+    let fake = ready();
+    // Both turns came from Scout. Only one is its hidden look; the other
+    // is an ordinary fix conversation. A legacy look may lack that mark.
+    let mut look = mission("look", "Private look", None);
+    look.started_by_kind = Some("scout".to_owned());
+    let mut fix = mission("fix", "Fix the problem", None);
+    fix.started_by_kind = Some("scout".to_owned());
+    let legacy = mission("legacy", "Another look", None);
+    *fake.extra_missions.lock().unwrap() = vec![look, fix, legacy];
+    *fake.hidden_looks.lock().unwrap() = vec!["look".to_owned(), "legacy".to_owned()];
+    let calls = calls_with(fake.clone(), Arc::default());
+    let state = crate::phone_host::answer_phone(&*calls, "GET", "/api/state", None).unwrap();
+    let ids = state.data["conversations"].as_array().unwrap().iter().map(|c| c["missionId"].as_str().unwrap()).collect::<Vec<_>>();
+    assert!(!ids.contains(&"look") && !ids.contains(&"legacy"), "Scout looks are not conversations");
+    assert!(ids.contains(&"fix"));
+    assert!(calls.turns("look").is_none() && calls.turns("legacy").is_none());
+    assert!(calls.turns("fix").is_some());
+    // A late saved look receipt is a changed visibility decision even
+    // if the ledger generation, live set and minute are identical.
+    fake.hidden_looks.lock().unwrap().push("fix".to_owned());
+    assert!(calls.turns("fix").is_none());
+    assert_eq!(fake.reads.load(Ordering::SeqCst), 2);
+    // An unreadable owner receipt is not a known-empty look list.
+    fake.hidden_unreadable.store(true, Ordering::SeqCst);
+    let state = crate::phone_host::answer_phone(&*calls, "GET", "/api/state", None).unwrap();
+    assert_eq!(state.status, 503);
+    let turns = crate::phone_host::answer_phone(&*calls, "GET", "/api/turns?id=look", None).unwrap();
+    assert_eq!(turns.status, 503);
+}
+
+#[test]
 fn reads_the_conversations_once_per_change_a_turn_starting_or_ending_or_a_new_minute() {
     let fake = ready();
     let clock = Arc::new(AtomicI64::new(60_000 * 1000));
@@ -306,4 +347,22 @@ fn a_notes_send_is_busy_only_for_the_two_refusals_made_before_anything_started()
     assert_eq!(note_delivery_of(&PhoneSent::Err { message: "Codex could not start.".to_owned() }), NoteDelivery::Failed);
     // The engine never said whether it started: the note is not let go to be sent again.
     assert_eq!(note_delivery_of(&PhoneSent::Err { message: "Locust's engine did not answer: timed out".to_owned() }), NoteDelivery::Unknown);
+}
+
+#[test]
+fn f508_native_phone_reads_the_exact_scout_receipt_without_overwriting_it() {
+    let root = std::env::temp_dir().join(format!("locust-f508-{}", crate::native::uuid_v4().unwrap()));
+    let electron = root.join("electron");
+    std::fs::create_dir_all(&electron).unwrap();
+    let store = crate::store::Store::new(root.join("native"), electron.clone()).unwrap();
+    std::fs::write(electron.join("scout.json"), br#"{"lookIds":["old_look"]}"#).unwrap();
+    let phone = NativePhoneEngine::new(store.clone());
+    assert_eq!(phone.hidden_looks().unwrap(), ["old_look"]);
+    store.save_json("scout.json", &json!({"lookIds":["new_look"]})).unwrap();
+    assert_eq!(phone.hidden_looks().unwrap(), ["new_look"]);
+    let kept = store.root().join("scout.json");
+    std::fs::write(&kept, b"not JSON").unwrap();
+    assert!(phone.hidden_looks().is_err(), "do not replace an unknown native receipt with the old Electron list");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"not JSON");
+    std::fs::remove_dir_all(root).unwrap();
 }

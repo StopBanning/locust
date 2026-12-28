@@ -304,7 +304,9 @@ pub struct PhoneAnswer {
 /// What the phone host asks of Locust (state, turns, card answer, send, dismiss Scout card).
 pub trait PhoneCalls: Send + Sync {
     fn state(&self) -> PhoneState;
+    fn checked_state(&self) -> Result<PhoneState, String> { Ok(self.state()) }
     fn turns(&self, mission_id: &str) -> Option<Vec<PhoneTurn>>;
+    fn checked_turns(&self, mission_id: &str) -> Result<Option<Vec<PhoneTurn>>, String> { Ok(self.turns(mission_id)) }
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool;
     fn send(&self, mission_id: &str, text: &str) -> PhoneSent;
     fn dismiss_scout(&self, _card_id: &str) -> Option<bool> {
@@ -727,9 +729,9 @@ pub fn answer_phone(
     let pathname = parsed.path();
     if method == "GET" {
         if pathname == "/api/state" {
-            return Some(PhoneAnswer {
-                status: 200,
-                data: calls.state().to_json(),
+            return Some(match calls.checked_state() {
+                Ok(state) => PhoneAnswer { status: 200, data: state.to_json() },
+                Err(message) => PhoneAnswer { status: 503, data: json!({"message": message}) },
             });
         }
         if pathname == "/api/turns" {
@@ -738,12 +740,13 @@ pub fn answer_phone(
                 .find(|(k, _)| k == "id")
                 .map(|(_, v)| v.into_owned())
                 .unwrap_or_default();
-            return Some(match calls.turns(&id) {
-                None => PhoneAnswer {
+            return Some(match calls.checked_turns(&id) {
+                Err(message) => PhoneAnswer { status: 503, data: json!({"message": message}) },
+                Ok(None) => PhoneAnswer {
                     status: 404,
                     data: json!({ "message": "That conversation is not in Locust any more." }),
                 },
-                Some(turns) => PhoneAnswer {
+                Ok(Some(turns)) => PhoneAnswer {
                     status: 200,
                     data: json!({ "turns": turns.iter().map(PhoneTurn::to_json).collect::<Vec<_>>() }),
                 },
