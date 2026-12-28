@@ -1691,13 +1691,29 @@ impl Scout {
     }
 
     fn arm_answer_wait(self: &Arc<Self>, mission_id: &str) {
-        if self.disposed.load(Ordering::SeqCst) { return; }
         let Some(deadline) = self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.get(mission_id)
-            .filter(|look| look.expires_handle.is_none()).map(|look| look.deadline_ms) else { return };
-        let weak = Arc::downgrade(self);
-        let id = mission_id.to_owned();
+            .map(|look| look.deadline_ms) else { return };
         let delay = (deadline.saturating_sub(self.deps.now().timestamp_millis()).max(0) as u64)
             .min(self.deps.answer_wait_ms());
+        self.arm_answer_wait_in(mission_id, delay);
+    }
+
+    /// A look whose end could not be saved is still waiting: hold it again, and try once more in a minute.
+    fn hold_again(self: &Arc<Self>, mission_id: &str, look: PendingLook, owned: bool) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if owned { st.owned_looks.insert(mission_id.to_owned()); }
+            st.pending.insert(mission_id.to_owned(), PendingLook { expires_handle: None, ..look });
+        }
+        self.arm_answer_wait_in(mission_id, 60_000);
+    }
+
+    fn arm_answer_wait_in(self: &Arc<Self>, mission_id: &str, delay: u64) {
+        if self.disposed.load(Ordering::SeqCst) { return; }
+        if !self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.get(mission_id)
+            .is_some_and(|look| look.expires_handle.is_none()) { return; }
+        let weak = Arc::downgrade(self);
+        let id = mission_id.to_owned();
         let handle = self.scheduler.later(delay, Box::new(move || {
             if let Some(me) = weak.upgrade() && !me.catch_up(&id) {
                 me.gave_up(&id, "Scout’s model took too long to answer.");
@@ -1805,23 +1821,28 @@ impl Scout {
     }
 
     fn gave_up(self: &Arc<Self>, mission_id: &str, why: &str) {
-        let removed = {
+        let (owned,removed) = {
             let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
-            st.owned_looks.remove(mission_id);
-            st.pending.remove(mission_id)
+            (st.owned_looks.remove(mission_id),st.pending.remove(mission_id))
         };
         let Some(local)=removed else{return;};
         if let Some(h)=local.expires_handle{self.scheduler.cancel(h);}
         let mut receipt=None;
+        let mut settled=false;
         let claimed=self.try_mutate(|latest|{
             let mut next=latest.clone();
             let Some(look)=next.pending_looks.get_mut(mission_id).filter(|r|!r.retrying)else{
+                settled=true;
                 return Err("Scout's look was already settled or its replacement is unconfirmed.".into());
             };
             receipt=Some(look.clone());
             look.retrying=true;
             Ok(next)
         },true);
+        if claimed.is_err()&&!settled{
+            self.hold_again(mission_id,local,owned);
+            return;
+        }
         let (Ok(state),Some(look))=(claimed,receipt)else{return;};
         if !look.stop_requested{self.deps.stop(&look.run_id);}
         let next=if !self.disposed.load(Ordering::SeqCst)&&!look.stop_requested
@@ -1872,11 +1893,17 @@ impl Scout {
     fn settle_receipts(
         &self, card_ids: &[String], answers: Option<&HashMap<usize, ScoutAnswer>>, why: Option<&str>, missions: &[&str],
     ) -> ScoutState {
-        self.mutate(|from| {
+        self.try_settle_receipts(card_ids, answers, why, missions).unwrap_or_else(|_| self.state())
+    }
+
+    fn try_settle_receipts(
+        &self, card_ids: &[String], answers: Option<&HashMap<usize, ScoutAnswer>>, why: Option<&str>, missions: &[&str],
+    ) -> Result<ScoutState, String> {
+        self.try_mutate(|from| {
             let mut next = from.clone();
             if !missions.is_empty()&&!missions.iter().any(|id|from.pending_looks.get(*id)
                 .is_some_and(|r|answers.is_none()||!r.retrying)){
-                return next;
+                return Ok(next);
             }
             for id in missions { next.pending_looks.remove(*id); }
             next.cards = from
@@ -1908,8 +1935,8 @@ impl Scout {
                 })
                 .collect();
             next.model_said = why.map(str::to_owned);
-            next
-        })
+            Ok(next)
+        }, false)
     }
 
     fn ended(self: &Arc<Self>, mission_id: &str) {
@@ -1927,10 +1954,9 @@ impl Scout {
                 self.gave_up(mission_id, &why);
             }
             AnswerResult::Text(text) => {
-                let removed = {
+                let (owned, removed) = {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.owned_looks.remove(mission_id);
-                    st.pending.remove(mission_id)
+                    (st.owned_looks.remove(mission_id), st.pending.remove(mission_id))
                 };
                 let Some(look) = removed else { return };
                 if let Some(h) = look.expires_handle {
@@ -1945,7 +1971,10 @@ impl Scout {
                     })
                     .collect();
                 let parsed = scout_answers(&text, look.card_ids.len(), &answer_team);
-                let _ = self.settle_receipt(&look.card_ids, Some(&parsed), None, Some(mission_id));
+                if self.try_settle_receipts(&look.card_ids, Some(&parsed), None, &[mission_id]).is_err() {
+                    self.hold_again(mission_id, look, owned);
+                    return;
+                }
                 if let Some(note) = scout_note_of(&text) {
                     let day = scout_day(self.deps.now());
                     self.mutate(|latest| {

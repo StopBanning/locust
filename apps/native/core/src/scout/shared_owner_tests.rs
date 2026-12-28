@@ -20,6 +20,7 @@ struct Deps{
     looks:AtomicUsize,
     check:Mutex<Option<FolderCheckResult>>,
     stops:AtomicUsize,
+    answer:Mutex<Option<String>>,
     comment_answer:Mutex<Option<CommentAnswer>>,
     stop_hook:Mutex<Option<Hook>>,
     post_hook:Mutex<Option<Hook>>,
@@ -28,7 +29,7 @@ struct Deps{
     prepare_hook:Mutex<Option<Hook>>,
 }
 impl Deps{
-    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),check:Mutex::new(None),stops:AtomicUsize::new(0),comment_answer:Mutex::new(None),stop_hook:Mutex::new(None),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
+    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),check:Mutex::new(None),stops:AtomicUsize::new(0),answer:Mutex::new(None),comment_answer:Mutex::new(None),stop_hook:Mutex::new(None),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
     fn call(hook:&Mutex<Option<Hook>>){let held=hook.lock().unwrap().take();if let Some(h)=held{h();}}
 }
 impl ScoutDeps for Deps{
@@ -45,10 +46,17 @@ impl ScoutDeps for Deps{
     fn team(&self)->Result<Vec<ScoutTeammate>,String>{Ok(vec![ScoutTeammate{teammate_id:"tm_fix".into(),name:"Fixture".into(),role:"Fixes".into()}])}
     fn ask(&self,_:&str,_:&str,_:Option<&str>)->AskResult{AskResult::Refused("No provider in fixture.".into())}
     fn stop(&self,_:&str){self.stops.fetch_add(1,Ordering::SeqCst);Self::call(&self.stop_hook);}
-    fn look_status(&self,_:&str)->LookStatus{LookStatus::Running}
+    fn look_status(&self,_:&str)->LookStatus{
+        if self.answer.lock().unwrap().is_some(){LookStatus::Ended}else{LookStatus::Running}
+    }
     fn comment_answer(&self,_:&str)->Option<CommentAnswer>{self.comment_answer.lock().unwrap().clone()}
     fn next_free_model(&self,_:&str,_:&[String])->Option<String>{None}
-    fn answer_of(&self,_:&str)->AnswerResult{AnswerResult::Failed("Fixture.".into())}
+    fn answer_of(&self,_:&str)->AnswerResult{
+        match self.answer.lock().unwrap().clone(){
+            Some(text)=>AnswerResult::Text(text),
+            None=>AnswerResult::Failed("Fixture.".into()),
+        }
+    }
     fn make_teammate(&self,_:&ScoutRoute)->Result<String,String>{Err("No provider in fixture.".into())}
     fn teammate_exists(&self,_:&str)->Result<bool,String>{Ok(true)}
     fn has_fixes(&self)->bool{true}
@@ -324,6 +332,33 @@ fn job225_scout_two_ends_contend_for_one_durable_fallback_claim(){
     a.provider_refused("m_fixture_look","Fixture old answer stopped.");
     assert_eq!(da.stops.load(Ordering::SeqCst),1);
     assert_eq!(db.stops.load(Ordering::SeqCst),0,"the second owner never retries or stops an already claimed answer");
+}
+
+// A look that ended while Scout's file could not be saved used to leave its card "reading" until Locust was opened again.
+#[test]
+fn a_look_whose_end_could_not_be_saved_settles_its_card_a_minute_later(){
+    for answer in [Some("Nothing to add.".to_owned()),None]{
+        let(_tmp,store,da,_a,_db,_b)=fixture();
+        seed_pending(&store,false);
+        let clock=scheduler::FakeScheduler::new(0);
+        let scout=Scout::with_scheduler(da.clone(),clock.clone());
+        scout.start_checked(10_000_000).unwrap();
+        *da.answer.lock().unwrap()=answer;
+        let file=store.root().join(SCOUT_FILE);
+        let saved=fs::read(&file).unwrap();
+        // A folder in the file's place refuses the save, after the real read and decision.
+        let blocked=file.clone();
+        BEFORE_SHARED_SCOUT_SAVE.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+            fs::remove_file(&blocked).unwrap();fs::create_dir(&blocked).unwrap();
+        })));
+        scout.on_run_ended("m_fixture_look");
+        fs::remove_dir(&file).unwrap();fs::write(&file,&saved).unwrap();
+        assert!(scout.state_checked().unwrap().cards[0].reading,"the end was not saved");
+        clock.advance_ms(60_000);
+        assert!(!scout.state_checked().unwrap().cards[0].reading);
+        let raw:Value=serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(raw["pendingLooks"].get("m_fixture_look").is_none());
+    }
 }
 
 #[test]
