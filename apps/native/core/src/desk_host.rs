@@ -7,15 +7,10 @@
 use crate::desk::{
     DeskAccess, desk_access, is_desk_event, on_the_computer, render_settings_page,
 };
-use crate::desk_snapshot::{
-    DeskSnapshot, SealedSnapshot, open_snapshot, seal_snapshot, snapshot_key, snapshot_when,
-    snapshot_with,
-};
 use crate::voice_desk::{self, DeskVoice};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc, atomic::{AtomicBool, Ordering}};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MISSION_APPROVAL_CHANNEL: &str = "mission-approval:request";
 
@@ -249,7 +244,6 @@ struct DeskHostState {
     queues: HashMap<String, Vec<QueuedTell>>,
     queue_order: Vec<String>,
     flushing: bool,
-    snapshot: Option<DeskSnapshot>,
     voice_job: Option<BrowserVoiceJob>,
 }
 
@@ -505,7 +499,6 @@ impl DeskHost {
                 queues: HashMap::new(),
                 queue_order: Vec::new(),
                 flushing: false,
-                snapshot: None,
                 voice_job: None,
             })),
             voice: None,
@@ -618,29 +611,6 @@ impl DeskHost {
     /// Render a Settings page for a browser (`for_browser = true`) or for this computer (`false`).
     pub fn settings_page(&self, page_id: &str, for_browser: bool) -> Option<String> {
         render_settings_page(page_id, for_browser)
-    }
-
-    /// Seal the cached read snapshot with the caller's 256-bit key.
-    pub fn sealed_snapshot(&self, key: &[u8; 32]) -> Option<SealedSnapshot> {
-        let st = self.state.lock().unwrap();
-        let snap = st.snapshot.as_ref()?;
-        seal_snapshot(key, snap).ok()
-    }
-
-    /// Open a sealed snapshot with the caller's 256-bit key.
-    pub fn open_cached_snapshot(
-        &self,
-        key: &[u8; 32],
-        sealed: &SealedSnapshot,
-    ) -> Option<DeskSnapshot> {
-        open_snapshot(key, sealed)
-    }
-
-    /// Format when the cached read snapshot was last written, relative to `now_ms`.
-    pub fn snapshot_label(&self, now_ms: i64) -> Option<String> {
-        let st = self.state.lock().unwrap();
-        let snap = st.snapshot.as_ref()?;
-        Some(snapshot_when(snap.at as i64, now_ms))
     }
 
     fn call_context(&self) -> CallContext {
@@ -838,7 +808,7 @@ impl DeskHost {
             }
         }
         if !send_ready {
-            // Direct callers need a completed response/snapshot. The phone
+            // Direct callers need a completed response. The phone
             // callback does not wait for parallel reads: those workers tell
             // ready answers and the next sealed frame can be admitted.
             for _ in 0..pending { let _ = finished.recv(); }
@@ -1171,14 +1141,7 @@ impl CallContext {
             Ok(val)
         });
         let item = match result {
-            Ok(val) => {
-                if call.access == DeskAccess::Read {
-                    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-                    let key = snapshot_key(&call.channel, &call.args);
-                    st.snapshot = Some(snapshot_with(st.snapshot.as_ref(), &key, val.to_json_lossy(), at));
-                }
-                DeskTell::ResOk { id: call.id, value: desk_encode(&val) }
-            }
+            Ok(val) => DeskTell::ResOk { id: call.id, value: desk_encode(&val) },
             Err(err) => DeskTell::ResErr { id: call.id, message: error_words(&err), refused: false },
         };
         DeskHost::enqueue(&mut st, &call.device, item);
