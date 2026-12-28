@@ -156,7 +156,7 @@ impl Muse {
         command: &mut Command,
         prompt_file: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::null(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(&child);

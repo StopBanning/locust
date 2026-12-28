@@ -270,7 +270,7 @@ impl Acp {
         command
             .env_remove("LOCUST_NATIVE_ACP_MODEL_OPTION")
             .env_remove("LOCUST_NATIVE_ACP_MODEL_VALUE");
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::piped(), Stdio::piped())?;
         let failure = Arc::new(Mutex::new(None));
         let gone = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));

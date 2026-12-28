@@ -367,10 +367,18 @@ fn a_failed_start_is_never_an_unhandled_rejection_and_names_the_systems_code() {
 fn sanitizes_asynchronous_launch_errors_and_does_not_retry() {
     // case: sanitizes asynchronous launch errors and does not retry
     let dir = scratch("launch");
-    let program = dir.join(format!("launch failed while handling {PROMPT}"));
+    // Windows must reach CreateProcess with an actual .exe-shaped invalid
+    // file, not the executable-name search's missing-extension refusal.
+    #[cfg(windows)]
+    let program=dir.join(format!("launch failed while handling {PROMPT}.exe"));
+    #[cfg(not(windows))]
+    let program=dir.join(format!("launch failed while handling {PROMPT}"));
     std::fs::write(&program, "not a program").unwrap();
     let Err(error) = Claude::spawn_with(&mut Command::new(&program), Limits::default()) else { panic!("started") };
+    #[cfg(not(windows))]
     assert_eq!(error.to_string(), "Runtime process failed to start (EACCES)");
+    #[cfg(windows)]
+    assert_eq!(error.to_string(),"Runtime process failed to start (EFTYPE)");
     assert!(!format!("{error:?}").contains(PROMPT));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -637,4 +645,51 @@ fn a_steer_after_the_result_arrives_but_before_it_is_read_is_refused_and_never_w
     assert_eq!(last(&events).kind, "run.completed");
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), "eof:", "nothing was written after the result");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job251_windows_launch_codes_match_node_words_without_the_os_message(){
+    use super::windows_launch_code;
+    for (code,expected) in [(2,"ENOENT"),(3,"ENOENT"),(15,"ENOENT"),(123,"ENOENT"),
+        (126,"ENOENT"),(161,"ENOENT"),(267,"ENOENT"),(5,"EPERM"),(1314,"EPERM"),
+        (193,"EFTYPE"),(87,"EINVAL"),(4,"EMFILE"),(8,"ENOMEM"),(14,"ENOMEM"),
+        (111,"ENAMETOOLONG"),(206,"ENAMETOOLONG"),(999_999,"UNKNOWN")]{
+        assert_eq!(windows_launch_code(code),expected,"system code {code}");
+    }
+    for (code,expected) in [(3,"Codex CLI could not be started: its program was not found. It may have been moved or uninstalled; Settings can install it again."),
+        (5,"Codex CLI could not be started: this computer did not allow its program to run."),
+        (193,"Codex CLI could not be started.")]{
+        let reason=format!("Runtime process failed to start ({})",windows_launch_code(code));
+        assert_eq!(crate::failure_words::transport_sentence("codex",None,&reason),expected);
+    }
+    let raw=std::io::Error::other("made-up start refused");
+    let uncertain=super::super::process::startup_error(raw,false);
+    assert!(super::super::process::startup_exit_unconfirmed(&super::owned_launch_error(uncertain)));
+}
+
+#[test]
+fn job251_actual_runtime_launches_name_the_missing_program_without_paths(){
+    let dir=scratch("job251-missing");
+    let missing=dir.join("made-up-missing-folder").join("missing.exe");
+    // Match actual driver spawns, not an error manufactured by the test.
+    macro_rules! actual{
+        ($driver:ty)=>{
+            match <$driver>::spawn(&mut Command::new(&missing)){
+                Ok(_)=>panic!("unexpected runtime"),
+                Err(e)=>{
+                    assert_eq!(e.kind(),std::io::ErrorKind::NotFound);
+                    assert_eq!(e.to_string(),"Runtime process failed to start (ENOENT)");
+                    assert!(!format!("{e:?}").contains("made-up-missing-folder"));
+                }
+            }
+        }
+    }
+    actual!(super::super::codex::Codex);
+    actual!(super::super::claude::Claude);
+    actual!(super::super::cursor::Cursor);
+    actual!(super::super::copilot::PrintCopilot);
+    actual!(super::super::antigravity::Antigravity);
+    actual!(super::super::muse::Muse);
+    actual!(super::super::acp::Acp);
+    let _=std::fs::remove_dir_all(dir);
 }

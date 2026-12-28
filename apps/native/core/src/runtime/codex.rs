@@ -169,7 +169,11 @@ impl Codex {
         let remote = cloud.is_some();
         let compact_limit_override = command.get_args().any(|arg|
             arg.to_str().is_some_and(|arg| arg.starts_with("model_auto_compact_token_limit=")));
-        let mut child = super::process::spawn(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })?;
+        let mut child = if remote {
+            super::process::spawn(command,Stdio::piped(),Stdio::null())?
+        } else {
+            super::process::spawn_runtime(command,Stdio::piped(),Stdio::piped())?
+        };
         let (stderr, stderr_reader) = if remote {
             // gh/ssh may print credentials or sign-in addresses to stderr. Do not retain them.
             (Arc::new(Mutex::new(String::new())), None)

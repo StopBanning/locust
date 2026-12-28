@@ -478,6 +478,12 @@ pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<O
     #[cfg(not(windows))]
     {command.spawn()}
 }
+/// Actual runtime launch boundary, separate from probes and ordinary
+/// child utilities. Preserve the known/unknown startup distinction.
+pub(super) fn spawn_runtime(command:&mut Command,stdin:Stdio,stderr:Stdio)->io::Result<OwnedChild>{
+    spawn(command,stdin,stderr).map_err(super::records::owned_launch_error)
+}
+
 /// Kill an owned child (and its Windows job) and use the existing bounded
 /// confirmation on Windows; never wait forever after a failed signal.
 pub(crate) fn kill_owned_reap(child:&mut OwnedChild)->bool{
