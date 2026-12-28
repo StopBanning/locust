@@ -3621,6 +3621,8 @@ fn github_signs_in_from_the_connectors_card_with_the_code_gh_prints() {
     let (signed_in, approved) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     crate::github_section::use_gh(Arc::new(FakeGh { signed_in: signed_in.clone(), approved: approved.clone(), asked: Mutex::new(vec![]) }));
     let (_dirs, _store, mut rt) = window();
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("connectors");
@@ -3637,6 +3639,9 @@ fn github_signs_in_from_the_connectors_card_with_the_code_gh_prints() {
     assert!(waiting.contains("AB12-CD34") && waiting.contains("Copy code and open GitHub") && waiting.contains("Stop"), "{waiting}");
     click(&mut rt, "github-copy-code");
     assert_eq!(rt.state.github.opened, vec!["https://github.com/login/device".to_owned()]);
+    // Said once the clipboard has it, not when it was asked.
+    pump(&mut rt, "the copied code", |s| s.github.copied);
+    settle(&mut rt);
     assert!(text_in(&rt, "github-card").join(" ").contains("Copied. Open GitHub again"));
 
     // GitHub says yes: gh's account is read again and named on the card.
@@ -4331,6 +4336,28 @@ fn job256_c308_link_keeps_only_the_home_draft() {
     assert!(rt.state.draft.focused && rt.find("from-a-link").is_some());
     rt.update(|s, tx| { poll(s, 0.0, tx); });
     assert_eq!(rt.state.draft.text, "Words from link\n\nHome's own words", "taken just once");
+    // The same link again: its words once. Clear: only the link's words go.
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Words%20from%20link"));
+    assert_eq!(rt.state.draft.text, "Words from link\n\nHome's own words");
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Another%20link"));
+    assert_eq!(rt.state.draft.text, "Another link\n\nHome's own words");
+    settle(&mut rt);
+    click(&mut rt, "from-a-link-clear");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Home's own words");
+    assert_eq!(rt.state.attached, [home_file.clone()]);
+    assert!(rt.find("from-a-link").is_none());
+    // The link's words were changed: Clear puts back what the box held when the link came.
+    rt.update(|s, _| {
+        crate::link_open::open(s, "locust://new?prompt=Words%20from%20link");
+        s.draft.replace_text("Words changed\n\nHome's own words");
+    });
+    settle(&mut rt);
+    click(&mut rt, "from-a-link-clear");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Home's own words");
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Words%20from%20link"));
+    settle(&mut rt);
 
     let mate = if rt.find("teammate-tm_codec").is_some() { "teammate-tm_codec" } else { "rail-tm_codec" };
     click(&mut rt, mate);
@@ -5578,7 +5605,8 @@ fn update_installs_the_newer_version_and_the_row_says_updated() {
         fn discover(&self) -> Vec<updates::Discovered> {
             vec![updates::Discovered {
                 id: "codex".into(),
-                version: Some("0.153.0".into()),
+                // What a real look finds: the version the install put there.
+                version: Some(if self.0.lock().unwrap().is_empty() { "0.153.0" } else { "0.156.1" }.into()),
                 executable: Some(updates::Executable {
                     discovered_path: "/opt/homebrew/bin/codex".into(),
                     executable_path: "/opt/homebrew/bin/node".into(),

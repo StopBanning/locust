@@ -17,6 +17,19 @@ fn opencode_models(s: &State, teammate_id: &str) -> Vec<locust_core::engine::Mod
         .unwrap_or_default()
 }
 
+/// The message goes back in the box, to send there: its words above what is being written, its files with the ones
+/// waiting. Electron's `setHandBack` (App.tsx:6427-6434) writes over both.
+pub(super) fn hand_back(s: &mut State, prompt: &str) {
+    let (words, files) = locust_core::attachments::split_attachments(prompt);
+    let there = s.draft.text == words || s.draft.text.starts_with(&format!("{words}\n\n"));
+    if !words.is_empty() && !there {
+        let both = composer::Drafts::restored_text(&words, &s.draft.text);
+        s.draft.replace_text(both);
+    }
+    composer::drafts::add_unique_files(&mut s.attached, files);
+    s.draft.focused = true;
+}
+
 /// App.tsx:6427-6434: stops the run, puts the chat box on the next model and hands the message back with its files.
 fn apply_switch(s: &mut State, teammate_id: &str, next_runtime: &str, next_model: &str, prompt: &str) {
     stop(s);
@@ -30,10 +43,7 @@ fn apply_switch(s: &mut State, teammate_id: &str, next_runtime: &str, next_model
         },
     );
     if !prompt.is_empty() {
-        let (words, files) = locust_core::attachments::split_attachments(prompt);
-        s.draft.replace_text(words);
-        s.attached = files;
-        s.draft.focused = true;
+        hand_back(s, prompt);
     }
 }
 
@@ -125,7 +135,7 @@ fn limit_offer(s: &State, p: &Palette, column_width: f32, now_ms: i64) -> Option
     let turn = pane.snapshot.turn_metas.last()?;
     let teammate = pane.header.id.clone();
     let tip = turn.mission_id.clone();
-    let (prompt, attachments) = locust_core::attachments::split_attachments(&turn.prompt);
+    let prompt = turn.prompt.clone();
     let label = format!("Switch to {}", connectors_off::opencode_model_display_name(&next));
     let look = crate::look::controls::Look::of(p);
     let press = crate::rerun_note::press(&look, None, &label, false)
@@ -140,9 +150,7 @@ fn limit_offer(s: &State, p: &Palette, column_width: f32, now_ms: i64) -> Option
                     effort: None,
                     account: Some(None),
                 });
-                s.draft.replace_text(prompt.clone());
-                s.attached.clone_from(&attachments);
-                s.draft.focused = true;
+                hand_back(s, &prompt);
             });
     let note = crate::rerun_note::view(&look, Some(connectors_off::limit_model_offer_sentence(Some(why)).to_string()), press);
     Some(crate::rerun_note::in_column(note.key("limit-model-offer"), column_width))
@@ -393,7 +401,7 @@ mod tests {
         let pick = rt.state.picks.get("tm_1").expect("switch is wired to the displayed teammate");
         assert_eq!(pick.runtime.as_deref(), Some("opencode"));
         assert_eq!(pick.model, "opencode/glm-5.3-flash-free");
-        assert_eq!(rt.state.draft.text, "Where can I keep savings for three years?");
+        assert_eq!(rt.state.draft.text, "Where can I keep savings for three years?\n\nunrelated draft");
         assert!(rt.state.draft.focused);
     }
 
@@ -435,6 +443,24 @@ mod tests {
         rt.frame(0.016);
         assert_eq!(rt.state.draft.text, "Compare these.");
         assert_eq!(rt.state.attached, ["/made-up/table.csv"]);
+    }
+
+    #[test]
+    fn stopping_and_switching_keeps_what_is_being_written_and_its_files() {
+        let sent = locust_core::attachments::with_attachments("Compare these.", &["/made-up/table.csv".to_owned()]);
+        let mut rt = render_recorded_busy("opencode.provider_busy.runtime_error");
+        rt.update(move |s, _| {
+            s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().prompt = sent;
+            s.draft.replace_text("half a thought");
+            s.attached = vec!["/made-up/mine.txt".into()];
+        });
+        rt.frame(0.016);
+        let (x, y) = rt.find("busy-free-offer").expect("busy offer button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.draft.text, "Compare these.\n\nhalf a thought");
+        assert_eq!(rt.state.attached, ["/made-up/mine.txt", "/made-up/table.csv"]);
     }
 
     // a-free-model-that-says-nothing-is-offered-another.test.tsx

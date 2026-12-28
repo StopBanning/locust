@@ -351,7 +351,12 @@ const RATE_LIMITED: &str = r#"timestamp=2026-09-29T03:40:47.596Z level=ERROR mes
 #[test]
 fn offers_the_next_model_on_the_failure_card() {
     let payload = json!({ "kind": "unknown", "message": "OpenCode ended. The runtime reported that it is out of capacity right now.", "process": { "stderr": RATE_LIMITED } });
-    let (mut rt, d) = failed_turn("opencode", "opencode/beam-free", payload, |s| s.draft.replace_text("half a thought"));
+    let (mut rt, d) = failed_turn("opencode", "opencode/beam-free", payload, |s| {
+        s.draft.replace_text("half a thought");
+        s.attached = vec!["/made-up/mine.txt".into()];
+        let last = s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap();
+        last.prompt = locust_core::attachments::with_attachments("Summarize the turns", &["/made-up/table.csv".to_owned()]);
+    });
     // Rust's failure card is the error line under the turn (no "The run could not continue" heading): it is drawn.
     assert!(d.has("out of capacity right now"), "{:?}", d.texts);
     assert!(d.has("Switch to Longcat 2.5 Preview Free") && d.key("next-model-action"), "{:?}", d.texts);
@@ -362,6 +367,7 @@ fn offers_the_next_model_on_the_failure_card() {
     let s = &rt.state;
     assert_eq!(s.picks.get("tm_codec").map(|p| (p.runtime.as_deref(), p.model.as_str())), Some((Some("opencode"), "opencode/longcat-2.5-preview-free")));
     assert_eq!(s.draft.text, "Summarize the turns\n\nhalf a thought", "what was being written is still there, below");
+    assert_eq!(s.attached, ["/made-up/mine.txt", "/made-up/table.csv"], "its file comes back as a file, beside the one waiting");
     assert!(s.flight.is_none() && !s.sending.is_pending());
     // A paid model, or one with no other free model listed, offers no next model.
     let paid = json!({ "kind": "unknown", "message": "OpenCode ended.", "process": { "stderr": RATE_LIMITED } });

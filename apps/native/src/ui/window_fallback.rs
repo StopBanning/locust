@@ -75,6 +75,12 @@ fn reload(s: &mut State) {
     fresh.draft.focused = false;
     fresh.attached = std::mem::take(&mut s.attached);
     fresh.draft_return_note = s.draft_return_note.take();
+    // What waits with a draft: page parts, notes on a change, tagged teammates, and the warning on a link's words.
+    fresh.page_points = std::mem::take(&mut s.page_points);
+    fresh.diff_notes = std::mem::take(&mut s.diff_notes);
+    fresh.tagged = std::mem::take(&mut s.tagged);
+    fresh.from_link = s.from_link;
+    fresh.link_words = s.link_words.take();
     // An attachment placement already requested still belongs to its
     // captured DraftTarget; moving the draft map also carries its alias.
     fresh.text_attachment_jobs = std::mem::take(&mut s.text_attachment_jobs);

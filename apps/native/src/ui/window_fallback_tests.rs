@@ -428,6 +428,10 @@ fn job256_c202_reload_keeps_active_and_other_conversations_drafts_with_their_fil
     rt.update(|s, _| {
         s.draft.replace_text("The active draft");
         s.attached = vec!["active-fixture.txt".into()];
+        s.from_link = true;
+        s.diff_notes.waiting.push(locust_core::diff_notes::DiffNote {
+            key: "made-up-note".into(), path: "a.txt".into(), line: Some(1), kind: '+', code: "x".into(), text: "a note".into(),
+        });
         s.drafts.fill_at("mission-parked-fixture", "Another draft".into(), vec!["other-fixture.txt".into()]);
         s.window_fallback.fail_next.set(true);
     });
@@ -445,6 +449,8 @@ fn job256_c202_reload_keeps_active_and_other_conversations_drafts_with_their_fil
     });
     assert_eq!(rt.state.draft.text, "The active draft");
     assert_eq!(rt.state.attached, ["active-fixture.txt"]);
+    assert!(rt.state.from_link, "the warning on a link's words stays with them");
+    assert_eq!(rt.state.diff_notes.waiting.len() + rt.state.diff_notes.by_conversation.values().map(Vec::len).sum::<usize>(), 1);
     rt.update(|s,_| crate::composer_wiring::switch_draft_box(s, Some(active.clone()), Some("mission-parked-fixture".into())));
     assert_eq!(rt.state.draft.text, "Another draft");
     assert_eq!(rt.state.attached, ["other-fixture.txt"]);

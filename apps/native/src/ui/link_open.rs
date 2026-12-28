@@ -26,11 +26,35 @@ fn show(s: &mut State, link: LocustLink) {
     s.rooms.notice = None;
     // The Home box may already hold a draft. Its words go after the link,
     // and its attachments stay where navigation restored them.
-    let words = composer::Drafts::restored_text(&link.prompt, &s.draft.text);
+    // An earlier link's words make room for this one's; the person's never do.
+    let own = match s.link_words.take().filter(|_| s.from_link) {
+        Some(last) => last.taken_from(&s.draft.text).unwrap_or_else(|| s.draft.text.clone()),
+        None => s.draft.text.clone(),
+    };
+    let words = composer::Drafts::restored_text(&link.prompt, &own);
     s.recall_at = -1;
     s.draft.replace_text(words);
     s.draft.focused = true;
     s.from_link = true;
+    s.link_words = Some(LinkWords { link: link.prompt, own });
+}
+
+/// What a link put in Home's box, and what the box held before it.
+pub(super) struct LinkWords { link: String, own: String }
+
+impl LinkWords {
+    /// The box without the link's words, or nothing when they were edited and can't be told apart.
+    fn taken_from(&self, text: &str) -> Option<String> {
+        if text == self.link { return Some(String::new()); }
+        text.strip_prefix(&self.link)?.strip_prefix("\n\n").map(str::to_owned)
+    }
+}
+
+/// The note's Clear takes the link's words away and leaves the person's own.
+fn clear(s: &mut State) {
+    let left = s.link_words.take().map(|last| last.taken_from(&s.draft.text).unwrap_or(last.own)).unwrap_or_default();
+    s.draft.replace_text(left);
+    s.from_link = false;
 }
 
 /// Sent or emptied: the note goes once the box is empty, and does not come back with what is typed next.
@@ -54,6 +78,7 @@ pub(super) fn poll_at(s: &mut State, now: Instant) -> bool {
 pub(super) fn clear_if_empty(s: &mut State) -> bool {
     if s.from_link && crate::pages::is(s, crate::pages::Page::Home) && s.draft.text.trim().is_empty() {
         s.from_link = false;
+        s.link_words = None;
         return true;
     }
     false
@@ -83,10 +108,7 @@ pub(super) fn note(s: &State, l: &crate::look::controls::Look) -> Option<El> {
                     .color(l.c("text-primary"))
                     .key("from-a-link-clear")
                     .role("button")
-                    .on_press(|s: &mut State| {
-                        s.draft.replace_text("");
-                        s.from_link = false;
-                    }),
+                    .on_press(clear),
             ),
     )
 }

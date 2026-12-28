@@ -48,13 +48,7 @@ pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
 fn switch_model(s: &mut State, teammate: &str, runtime: &str, model: &str, prompt: &str) {
     s.picks.insert(teammate.to_owned(), TurnPick { runtime: Some(runtime.to_owned()), model: model.to_owned(), effort: None, account: None });
     if !prompt.is_empty() {
-        if s.draft.text.trim().is_empty() {
-            s.draft.replace_text(prompt);
-        } else if !s.draft.text.starts_with(prompt) {
-            let both = format!("{prompt}\n\n{}", s.draft.text);
-            s.draft.replace_text(&both);
-        }
-        s.draft.focused = true;
+        crate::free_offer::hand_back(s, prompt);
     }
 }
 

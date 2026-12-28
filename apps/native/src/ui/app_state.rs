@@ -330,6 +330,7 @@ pub(super) struct State {
     pub(super) claude_app: crate::claude_app_card::Card,
     /// The box holds a message a locust:// link brought, not yet sent or cleared.
     pub(super) from_link: bool,
+    pub(super) link_words: Option<crate::link_open::LinkWords>,
     pub(super) pending_link: Option<(locust_core::locust_link::LocustLink, std::time::Instant)>,
     /// The folder a new conversation's `Folder:` line last named (folder_line_pick), so it is opened once.
     pub(super) folder_line_tried: Option<std::path::PathBuf>,
@@ -965,6 +966,7 @@ impl Default for State {
             github: Default::default(),
             claude_app: Default::default(),
             from_link: false,
+            link_words: None,
             pending_link: None,
             folder_line_tried: None,
             named_project: Default::default(),
