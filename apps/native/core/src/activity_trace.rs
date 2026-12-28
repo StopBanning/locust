@@ -153,7 +153,9 @@ pub(crate) fn activity_trace_from<'a>(items:&[Item],events:impl Iterator<Item = 
     let stopped=matches!(outcome,"failed"|"cancelled");
     push("duration",format!("{}{}",if stopped{"stopped at "}else{""},crate::ledger::duration_text(ms)),false);
     let edits=crate::activity_entries::file_count(&out.changed_paths, workspace);
-    if outcome=="cancelled" && edits==0 {push("nothing","nothing was changed".into(),false);out.segments.last_mut().unwrap().tone=Some("muted".into());}
+    // A command or a subagent can change files and name none, so "nothing" is said only of a turn that had neither.
+    let may_have_changed=trimmed || items.iter().any(|i|matches!(i,Item::Tool{name,detail,..} if detail.helper || (crate::steps_line::kind_of(name,detail)==crate::steps_line::Kind::Shell && !matches!(detail.runtime_status.as_str(),"refused"|"declined"))));
+    if outcome=="cancelled" && edits==0 && !may_have_changed {push("nothing","nothing was changed".into(),false);out.segments.last_mut().unwrap().tone=Some("muted".into());}
     let mut thought=0;let mut open=std::collections::HashMap::new();
     for e in events.clone() {let p=&e["payload"];let id=p["itemId"].as_str().unwrap_or("reasoning");
         if p["stepKind"]=="reasoning" {if e["type"]=="step.started" {if let Some(t)=stamp(e){open.insert(id,t);}} else if matches!(e["type"].as_str(),Some("step.completed"|"step.failed")) {if let (Some(a),Some(b))=(open.remove(id),stamp(e)){thought+=(b-a).max(0) as u64;}}}
