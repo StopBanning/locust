@@ -95,3 +95,37 @@ fn the_history_draws_its_links_when_the_workroom_cannot_be_read() {
     assert_eq!(drawn[0].direction, "posted");
     assert_eq!(drawn[0].text, None);
 }
+
+/// A check fix Locust sent is a turn with no bubble of its own. Counted by bubbles, every exchange after one was drawn
+/// under the message before its own, and the last turn's not at all.
+#[test]
+fn an_exchange_after_a_check_fix_is_drawn_once_in_its_own_turn() {
+    let mut s = state(Vec::new(), vec![atlas_message("wm_1")]);
+    let said = |id: &str| ledger::Item::Assistant { item_id: id.into(), text: format!("Answer {id}."), r#final: true };
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = vec![
+        ledger::Item::User("First".into()), said("one"),
+        ledger::Item::CheckFix { command: "npm test".into(), fix: 1, of: 2, prompt: "Fix the check.".into() }, said("two"),
+        ledger::Item::User("Last".into()), said("three"),
+    ];
+    pane.snapshot.items = pane.items.clone();
+    pane.snapshot.turn_metas.push(ledger::Metadata {
+        mission_id: "mission_fix".into(), started_by_kind: Some("check-fix".into()),
+        check_fix: Some(locust_core::edit_check::CheckFixStarter { command: "npm test".into(), fix: 1, of: 2 }), ..Default::default()
+    });
+    pane.snapshot.turn_metas.push(ledger::Metadata { mission_id: "mission_3".into(), ..Default::default() });
+    pane.snapshot.peer_links = vec![("mission_3".into(), link("received", "wm_1"))];
+    let mut rt = rune::Runtime::new(s, |s: &State, _: &mut Cx<State>| {
+        crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "Wren", &Palette::new(true), s)
+    }, (800.0, 1600.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let all = rt.elements();
+    let top = |key: &str| {
+        let drawn: Vec<_> = all.iter().filter(|e| !e.exiting && e.key.as_deref() == Some(key)).collect();
+        assert_eq!(drawn.len(), 1, "{key} is drawn once");
+        drawn[0].rect[1]
+    };
+    let exchange = top("peer-toggle-mission_3:tm_atlas");
+    assert!(top("mission_1/ledger-item-3") < exchange, "after the fix's own answer");
+    assert!(exchange < top("mission_1/ledger-item-4"), "above the message it came in with");
+}

@@ -661,7 +661,6 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         }
         messages
     };
-    messages = emit_turn_peers(messages, hidden_turns, true);
     // One face per run of speech, Copy once under the turn's last reply (Thread.tsx continuesSpeech, lastSpeech).
     let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty());
     let last_speech = locust_core::speech_runs::last_speech(items, running, said);
@@ -727,6 +726,11 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         memory_next:items[..first_item].iter().filter(|item|starts_turn(item)).count(),
         memory_current:None,
     };
+    // Which turn the column opens on, by turns and not by bubbles: a check fix is a turn with no bubble. A turn whose
+    // own first line is on screen puts its cards there itself.
+    let first_shown=initial.memory_next;
+    let opened_here=!items.get(first_item).is_some_and(starts_turn);
+    if opened_here { messages = emit_turn_peers(messages, first_shown, true); }
     // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
     // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
     let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
@@ -902,9 +906,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     if ui > hidden_turns {
                         messages = messages.children(cloud_readout(ui - 1));
                     }
-                    messages = emit_turn_peers(messages, ui - 1, false);
-                    messages = emit_turn_peers(messages, ui, true);
                 }
+                let turn = memory_next.saturating_sub(1);
+                if turn > first_shown { messages = emit_turn_peers(messages, turn - 1, false); }
+                if turn > first_shown || !opened_here { messages = emit_turn_peers(messages, turn, true); }
                 // The ui-th bubble's own turn: a fix turn Locust sent draws a line, not a bubble, so it is passed over.
                 let at=person_turn_at(metas,ui);
                 let this_meta=at.and_then(|i|metas.get(i));
@@ -940,7 +945,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after_note = true;
                     messages = messages.child(note);
                 }
-                if group_joins.iter().any(|j|j.before_turn==ui)||group_leavings.iter().any(|j|j.before_turn==ui){
+                if group_joins.iter().any(|j|j.before_turn==turn)||group_leavings.iter().any(|j|j.before_turn==turn){
                     after_note=true;
                 }
                 messages = emit_group_lines_at(
@@ -948,7 +953,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     &group_joins,
                     &group_leavings,
                     active_group_id.as_deref(),
-                    |bt| bt == ui,
+                    |bt| bt == turn,
                     p,
                     s,
                 );
@@ -1308,6 +1313,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 prompt,
             } => {
                 let teammate_name = (!name.trim().is_empty() && name != "Locust").then_some(name);
+                let turn = memory_next.saturating_sub(1);
+                if turn > first_shown { messages = emit_turn_peers(messages, turn - 1, false); }
+                if turn > first_shown || !opened_here { messages = emit_turn_peers(messages, turn, true); }
+                messages = emit_group_lines_at(messages, &group_joins, &group_leavings, active_group_id.as_deref(), |bt| bt == turn, p, s);
                 edit_check_card::check_fix_line(
                     command,
                     *fix,
@@ -1395,7 +1404,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     if user_index > hidden_turns && !running {
         messages = messages.children(cloud_readout(user_index - 1));
     }
-    messages = emit_turn_peers(messages, user_index.saturating_sub(1), false);
+    messages = emit_turn_peers(messages, border.memory_next.saturating_sub(1), false);
     if !running {
         messages = messages.children(memory_receipt(memory_mission));
     }
@@ -1404,7 +1413,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         &group_joins,
         &group_leavings,
         active_group_id.as_deref(),
-        |bt| bt >= user_index,
+        |bt| bt >= border.memory_next,
         p,
         s,
     );
