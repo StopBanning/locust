@@ -876,6 +876,45 @@ fn job255_scout_checks_only_runs_of_the_branch_not_pull_requests() {
     assert_eq!(facts[0].said,"Lint failed on main.");
 }
 
+#[test]
+fn job255_scout_never_calls_a_half_read_quiet_but_accepts_disabled_issues() {
+    for fail in ["review", "branch", "run", "issue", "bad_json", "disabled", "unknown_setting", "bad_setting", "none"] {
+        let mut unread = None;
+        let mut callback = |why| unread=Some(why);
+        let read = read_scout_github(Path::new("/fixture"), |args,_| {
+            let joined=args.join(" ");
+            if joined.starts_with("pr list --search") && fail=="review" { return Err(GhError::Failed("timeout".into())); }
+            if joined.starts_with("repo view") && joined.contains("hasIssuesEnabled") {
+                return match fail {
+                    "disabled"=>Ok("false\n".into()),
+                    "unknown_setting"=>Err(GhError::Failed("timeout".into())),
+                    "bad_setting"=>Ok("null".into()),
+                    _=>Ok("true".into()),
+                };
+            }
+            if joined.starts_with("repo view") {
+                return if fail=="branch" {Err(GhError::Failed("timeout".into()))} else {Ok("main".into())};
+            }
+            if joined.starts_with("run list") && fail=="run" { return Err(GhError::Failed("timeout".into())); }
+            if joined.starts_with("issue list") {
+                return match fail {
+                    "issue"|"disabled"|"unknown_setting"|"bad_setting"=>Err(GhError::Failed("issue query failed".into())),
+                    "bad_json"=>Ok("not an array".into()),
+                    _=>Ok("[]".into()),
+                };
+            }
+            Ok("[]".into())
+        },None,Some(&mut callback));
+        if matches!(fail,"disabled"|"none") {
+            assert!(read.is_some(),"{fail}: a complete read is still usable");
+            assert_eq!(unread,None);
+        } else {
+            assert!(read.is_none(),"{fail}: an incomplete read must not count as quiet");
+            assert_eq!(unread,Some(ScoutGithubUnread::Unreadable));
+        }
+    }
+}
+
 // ---- main/scout-folder.ts folder_mark_of ----
 
 #[test]

@@ -110,8 +110,18 @@ where
             return None;
         }
     };
+    let read_array = |out: String| -> Option<String> {
+        serde_json::from_str::<serde_json::Value>(&out).ok()?.is_array().then_some(out)
+    };
+    // A later failure cannot prove that this known GitHub folder has no news.
+    // Keep the previous observation instead of settling this look as quiet.
+    let mut missed = || {
+        if let Some(cb) = unread.as_deref_mut() { cb(ScoutGithubUnread::Unreadable); }
+        None
+    };
+    let Some(mine) = read_array(mine) else { return missed(); };
     let review_query = format!("review-requested:{who}");
-    let reviews = gh(
+    let Some(reviews) = gh(
         &[
             "pr",
             "list",
@@ -126,8 +136,8 @@ where
         ],
         folder,
     )
-    .unwrap_or_else(|_| "[]".to_owned());
-    let branch_name = gh(
+    .ok().and_then(read_array) else { return missed(); };
+    let Ok(branch_name) = gh(
         &[
             "repo",
             "view",
@@ -138,11 +148,10 @@ where
         ],
         folder,
     )
-    .unwrap_or_default()
-    .trim()
-    .to_owned();
+    else { return missed(); };
+    let branch_name = branch_name.trim().to_owned();
     let branch = if regex(r"^[\w./-]{1,200}$").is_match(&branch_name) {
-        let runs_json = gh(
+        let Some(runs_json) = gh(
             &[
                 "run",
                 "list",
@@ -155,7 +164,7 @@ where
             ],
             folder,
         )
-        .unwrap_or_else(|_| "[]".to_owned());
+        .ok().and_then(read_array) else { return missed(); };
         let runs = branch_runs_of(&runs_json)
             .into_iter()
             .filter(|run| run.workflow != AWAY_WORKFLOW_NAME)
@@ -165,9 +174,9 @@ where
             runs,
         })
     } else {
-        None
+        return missed();
     };
-    let issues_json = gh(
+    let issues_json = match gh(
         &[
             "issue",
             "list",
@@ -180,7 +189,20 @@ where
         ],
         folder,
     )
-    .unwrap_or_else(|_| "[]".to_owned());
+    {
+        Ok(out) => match read_array(out) {
+            Some(out) => out,
+            None => return missed(),
+        },
+        Err(_) => {
+            // A repository with issues deliberately disabled has no issue news.
+            // A failed read of the setting itself proves nothing.
+            match gh(&["repo", "view", "--json", "hasIssuesEnabled", "--jq", ".hasIssuesEnabled"], folder) {
+                Ok(setting) if setting.trim() == "false" => "[]".to_owned(),
+                _ => return missed(),
+            }
+        }
+    };
     Some(ScoutGithub {
         prs: pull_requests_of(&mine),
         reviews: reviews_asked_of(&reviews),
