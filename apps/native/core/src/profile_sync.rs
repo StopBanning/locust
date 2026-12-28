@@ -1155,8 +1155,33 @@ impl SyncAccountRemote for HttpSyncRemote {
     }
 }
 
-/// Real HTTP transport for `HttpSyncRemote` using `ureq`.
-pub struct UreqSyncHttpFetch;
+/// Real HTTP transport for `HttpSyncRemote` using `ureq`. A relay that goes silent ends the call: a sync that waits for
+/// ever holds the next one, and the person sees only "syncing".
+pub struct UreqSyncHttpFetch {
+    agent: ureq::Agent,
+}
+
+impl UreqSyncHttpFetch {
+    pub fn new() -> Self {
+        Self::quiet_for(std::time::Duration::from_secs(60))
+    }
+
+    /// `silence` is the longest wait for the next bytes either way, not for the whole piece: a slow line may take its time.
+    pub(crate) fn quiet_for(silence: std::time::Duration) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(30))
+            .timeout_read(silence)
+            .timeout_write(silence)
+            .build();
+        Self { agent }
+    }
+}
+
+impl Default for UreqSyncHttpFetch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl SyncHttpFetch for UreqSyncHttpFetch {
     fn send(
@@ -1167,7 +1192,7 @@ impl SyncHttpFetch for UreqSyncHttpFetch {
         body: Option<&[u8]>,
     ) -> Result<SyncHttpReply, String> {
         use std::io::Read;
-        let req = ureq::request(method, url).set("authorization", auth);
+        let req = self.agent.request(method, url).set("authorization", auth);
         let resp = match body {
             Some(bytes) => req
                 .set("content-type", "application/octet-stream")
@@ -1180,7 +1205,8 @@ impl SyncHttpFetch for UreqSyncHttpFetch {
             Err(ureq::Error::Transport(t)) => return Err(t.to_string()),
         };
         let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
+        // Half a piece is no piece: passed on, it reads as a copy somebody damaged.
+        reader.read_to_end(&mut buf).map_err(|e| e.to_string())?;
         Ok(SyncHttpReply { status, body: buf })
     }
 }

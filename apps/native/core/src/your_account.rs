@@ -303,7 +303,7 @@ impl YourAccount {
                     &link.relay,
                     &link.room,
                     &link.token,
-                    Arc::new(UreqSyncHttpFetch),
+                    Arc::new(UreqSyncHttpFetch::new()),
                 )) as Arc<dyn SyncAccountRemote>
             })
         });

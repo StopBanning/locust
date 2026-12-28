@@ -1,7 +1,7 @@
 use crate::profile_backup::read_backup;
 use crate::profile_sync::{
     CHUNK_BYTES, HttpSyncRemote, ListedCopy, PROFILE_SYNC_FILE, PushOptions, SEAL_OVERHEAD, SYNC_QUIET_MS,
-    SyncAccountRemote, SyncHttpFetch, SyncHttpReply, SyncKeys, SyncPulled, SyncPushed, SyncRefused, SyncRemote, SyncSchedule, SyncUsage,
+    SyncAccountRemote, SyncHttpFetch, SyncHttpReply, SyncKeys, SyncPulled, SyncPushed, SyncRefused, SyncRemote, SyncSchedule, SyncUsage, UreqSyncHttpFetch,
     ask_id, chunk_id_of, chunks_of, file_id_of, grant_id_of, granted_match_of, manifest_id, match_of, new_ask_keys, new_profile_key, open_file,
     profile_key_from_code, pull_profile, push_profile, recovery_code, seal_file, sync_keys,
 };
@@ -656,6 +656,35 @@ fn does_not_open_with_another_key_and_refuses_a_copy_caught_halfway_through_a_sy
             reason: "Colin's PC was syncing while this was read. Try again in a minute.".into()
         }
     );
+}
+
+/// What a relay that answers `said` and then keeps the line open for `open` gives the sync.
+fn answered_by_a_relay_saying(said: &'static [u8], open: std::time::Duration) -> Result<SyncHttpReply, String> {
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/piece", relay.local_addr().unwrap());
+    let serving = std::thread::spawn(move || {
+        let (mut line, _) = relay.accept().unwrap();
+        let mut asked = Vec::new();
+        let mut byte = [0u8; 1];
+        while !asked.ends_with(b"\r\n\r\n") && std::io::Read::read(&mut line, &mut byte).unwrap() == 1 {
+            asked.push(byte[0]);
+        }
+        line.write_all(said).unwrap();
+        std::thread::sleep(open);
+    });
+    let answer = UreqSyncHttpFetch::quiet_for(std::time::Duration::from_millis(300)).send(&url, "GET", "Bearer t", None);
+    serving.join().unwrap();
+    answer
+}
+
+#[test]
+fn a_relay_that_stops_part_way_or_goes_silent_is_an_error_not_a_shorter_piece() {
+    let now = std::time::Duration::ZERO;
+    let whole = answered_by_a_relay_saying(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nword", now).unwrap();
+    assert_eq!((whole.status, whole.body), (200, b"word".to_vec()));
+    assert!(answered_by_a_relay_saying(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\nword", now).is_err());
+    assert!(answered_by_a_relay_saying(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\nword", std::time::Duration::from_secs(2)).is_err());
+    assert!(answered_by_a_relay_saying(b"", std::time::Duration::from_secs(2)).is_err());
 }
 
 #[test]
