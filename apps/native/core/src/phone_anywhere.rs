@@ -17,7 +17,7 @@ use crate::web_push::{PushSubscriptionKeys, encrypt_push};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -329,9 +329,29 @@ struct InnerState {
     collect_notes_again: bool,
     /// Notes taken whose delivery was never confirmed: asked about again, they are held, not called sent.
     notes_unsure: HashSet<String>,
-    device_locks: HashMap<String, Arc<Mutex<()>>>,
+    // A present line owns one worker, even while its queue is temporarily
+    // empty because its head is being handled.
+    device_lines: HashMap<String, VecDeque<DeviceMessage>>,
     github_epoch:u64,
     github_closing:bool,
+}
+
+struct DeviceMessage {
+    connection: u64,
+    room: String,
+    link: LinkKeys,
+    n: String,
+    c: String,
+}
+
+impl DeviceMessage {
+    fn current(&self, st: &InnerState, device: &str) -> bool {
+        !st.disposed && st.connected
+            && st.socket.as_ref().is_some_and(|(id, _)| *id == self.connection)
+            && st.saved.as_ref().is_some_and(|held| !held.closing && held.room == self.room
+                && held.devices.iter().any(|d| d.id == device))
+            && st.keys.get(device) == Some(&self.link)
+    }
 }
 
 const GITHUB_SIGNED_OUT:&str="Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.";
@@ -387,6 +407,8 @@ struct PhoneAnywhereInner {
     wake: Condvar,
     #[cfg(test)]
     wait_wakes: AtomicU64,
+    #[cfg(test)]
+    before_device_message: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Clone)]
@@ -867,7 +889,7 @@ impl PhoneAnywhere {
                     collecting_notes: false,
                     collect_notes_again: false,
                     notes_unsure: HashSet::new(),
-                    device_locks: HashMap::new(),
+                    device_lines: HashMap::new(),
                     github_epoch:0,
                     github_closing:false,
                 }),
@@ -885,6 +907,8 @@ impl PhoneAnywhere {
                 wake: Condvar::new(),
                 #[cfg(test)]
                 wait_wakes: AtomicU64::new(0),
+                #[cfg(test)]
+                before_device_message: Mutex::new(None),
             }),
         }
     }
@@ -2314,12 +2338,7 @@ impl PhoneAnywhereInner {
                     }
                     return;
                 }
-                let device = from.to_owned();
-                let n = n.to_owned();
-                let c = c.to_owned();
-                self.spawn_tracked(move |this| {
-                    this.handle_device_message(&device, &n, &c);
-                });
+                self.queue_device_message(conn_id, from, n, c);
             }
             _ => {}
         }
@@ -2541,34 +2560,81 @@ impl PhoneAnywhereInner {
         }
     }
 
-    fn handle_device_message(&self, device: &str, n: &str, c: &str) {
-        let dev_lock = {
+    /// The socket reader appends before starting a worker, so arrival order
+    /// cannot be overtaken by the scheduler's mutex acquisition order.
+    /// Different devices still have independent lines.
+    fn queue_device_message(self: &Arc<Self>, connection: u64, device: &str, n: &str, c: &str) {
+        // Register a new line worker before dispose can drain tracked
+        // workers. Never start one after disposal was announced.
+        let mut flights = self.in_flight.lock().unwrap();
+        if self.disposed_flag.load(Ordering::SeqCst) { return; }
+        let first = {
             let mut st = self.state.lock().unwrap();
-            Arc::clone(
-                st.device_locks
-                    .entry(device.to_owned())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
+            let Some(held) = st.saved.as_ref() else { return; };
+            let Some(&link) = st.keys.get(device) else { return; };
+            let message = DeviceMessage { connection, room: held.room.clone(), link, n: n.to_owned(), c: c.to_owned() };
+            if !message.current(&st, device) { return; }
+            use std::collections::hash_map::Entry;
+            match st.device_lines.entry(device.to_owned()) {
+                Entry::Occupied(mut line) => { line.get_mut().push_back(message); false }
+                Entry::Vacant(line) => { line.insert(VecDeque::from([message])); true }
+            }
         };
-        let _dev_guard = crate::invariants::gate(&dev_lock);
+        if first {
+            let lane = device.to_owned();
+            let this = Arc::clone(self);
+            match std::thread::Builder::new().name("locust-device-line".into()).spawn(move || this.drain_device_line(&lane)) {
+                Ok(worker) => {
+                    flights.retain(|h| !h.is_finished());
+                    flights.push(worker);
+                }
+                Err(_) => {
+                    // No worker started, and the flights lock still excludes
+                    // another enqueue. Leave no permanently owned empty line.
+                    self.state.lock().unwrap().device_lines.remove(device);
+                }
+            }
+        }
+    }
 
-        let (room, link) = {
-            let st = self.state.lock().unwrap();
-            let Some(held) = st.saved.as_ref() else {
-                return;
+    fn drain_device_line(&self, device: &str) {
+        loop {
+            let message = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(line) = st.device_lines.get_mut(device) else { return; };
+                match line.pop_front() {
+                    Some(message) => message,
+                    None => {
+                        // Removal and enqueue are ordered by this same lock.
+                        st.device_lines.remove(device);
+                        return;
+                    }
+                }
             };
-            let Some(&lk) = st.keys.get(device) else {
-                return;
-            };
-            (held.room.clone(), lk)
-        };
-        let Ok(mut said) = open_json(&link.open, n, c, &aad_of(&room, device, Direction::DeviceToPc))
+            // A failing call may already have acted. It is never requeued;
+            // a panic in one call must not strand the next queued request.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.handle_device_message(device, &message);
+            }));
+        }
+    }
+
+    fn handle_device_message(&self, device: &str, message: &DeviceMessage) {
+        #[cfg(test)]
+        {
+            let before = self.before_device_message.lock().unwrap().take();
+            if let Some(before) = before { before(); }
+        }
+        if self.disposed_flag.load(Ordering::SeqCst) || !message.current(&self.state.lock().unwrap(), device) { return; }
+        let (room, link, n, c) = (&message.room, message.link, &message.n, &message.c);
+        let Ok(mut said) = open_json(&link.open, n, c, &aad_of(room, device, Direction::DeviceToPc))
         else {
             return;
         };
         if let Some(part) = parse_desk_part(&said) {
             let whole = {
                 let mut st = self.state.lock().unwrap();
+                if !message.current(&st, device) { return; }
                 let joiner = st
                     .desk_joins
                     .entry(device.to_owned())
@@ -2586,7 +2652,7 @@ impl PhoneAnywhereInner {
         if said.get("v").and_then(Value::as_u64) == Some(1)
             && said.get("kind").and_then(Value::as_str) == Some("desk")
         {
-            self.handle_desk_frame(device, &said);
+            self.handle_desk_frame(device, message, &said);
             return;
         }
         // Parse phone request
@@ -2630,6 +2696,7 @@ impl PhoneAnywhereInner {
         let now = self.now();
         {
             let mut st = self.state.lock().unwrap();
+            if !message.current(&st, device) { return; }
             let Some(held) = st.saved.as_mut() else {
                 return;
             };
@@ -2693,13 +2760,13 @@ impl PhoneAnywhereInner {
         if let Ok(boxed) = seal_json(
             &link.seal,
             &json!({ "v": 1, "kind": "res", "id": req_id, "status": status, "data": data }),
-            &aad_of(&room, device, Direction::PcToDevice),
+            &aad_of(room, device, Direction::PcToDevice),
         ) {
-            self.send_frame(json!({ "t": "send", "to": device, "n": boxed.n, "c": boxed.c }));
+            self.send_frame_on(json!({ "t": "send", "to": device, "n": boxed.n, "c": boxed.c }), Some(message.connection));
         }
     }
 
-    fn handle_desk_frame(&self, device: &str, frame: &Value) {
+    fn handle_desk_frame(&self, device: &str, message: &DeviceMessage, frame: &Value) {
         let Some(desk) = &self.options.desk else {
             return;
         };
@@ -2732,6 +2799,7 @@ impl PhoneAnywhereInner {
         let refusal = self.refusal();
         let allowed_desk = {
             let st = self.state.lock().unwrap();
+            if !message.current(&st, device) { return; }
             let Some(held) = st.saved.as_ref() else {
                 return;
             };
@@ -2757,6 +2825,7 @@ impl PhoneAnywhereInner {
         }
         {
             let mut st = self.state.lock().unwrap();
+            if !message.current(&st, device) { return; }
             let Some(held) = st.saved.as_mut() else {
                 return;
             };
@@ -3429,3 +3498,7 @@ mod phone_mcp_refused_open_tests;
 #[cfg(test)]
 #[path = "phone_anywhere_guard_tests.rs"]
 mod phone_anywhere_guard_tests;
+
+#[cfg(test)]
+#[path = "phone_order_tests.rs"]
+mod phone_order_tests;
