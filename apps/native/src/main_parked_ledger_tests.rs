@@ -741,3 +741,38 @@ fn job217_reopening_a_parked_conversation_keeps_typing_while_its_stamp_check_wai
     assert!(thread_says(&rt, "The late answer."));
     assert_eq!(rt.state.draft.text, "typing while the disk is held");
 }
+
+/// One read of the open conversation by the road a running turn uses: asked by the tick, answered by its worker.
+fn read_once(s: &mut State) {
+    s.ledger.as_mut().unwrap().due = 0.0;
+    ledger_tick(s, 0.0, &mut Tx::default());
+    assert!(s.ledger.as_ref().unwrap().worker.is_none(), "the reader is away on its worker");
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.ledger.as_ref().unwrap().worker.is_none() {
+        assert!(std::time::Instant::now() < until, "the read never landed");
+        std::thread::yield_now();
+        ledger_tick(s, 0.0, &mut Tx::default());
+    }
+}
+
+/// The column's kept rows are found by the list's address, so a read that brings nothing new must not move the list.
+#[test]
+fn a_read_that_finds_the_same_thread_leaves_the_list_where_it_is() {
+    let (dirs, _hook, mut s) = window();
+    record(&ledger_folder(&dirs), "m_a", None, true);
+    open(&mut s, "m_a", None);
+    read_once(&mut s);
+    let first = s.ledger.as_ref().unwrap().items.clone();
+    assert!(!first.is_empty(), "the record has a thread");
+    let at = s.ledger.as_ref().unwrap().items.as_ptr();
+    read_once(&mut s);
+    assert_eq!(s.ledger.as_ref().unwrap().items, first);
+    assert_eq!(s.ledger.as_ref().unwrap().items.as_ptr(), at, "the same thread was copied over itself");
+    // New words do replace it.
+    append_late_words(&dirs);
+    read_once(&mut s);
+    let pane = s.ledger.as_ref().unwrap();
+    assert!(pane.items.iter().any(|item| matches!(item, ledger::Item::Assistant { text, .. } if text == "The late answer.")),
+        "the late answer is in the list: {:?}", pane.items);
+    assert_eq!(pane.items, pane.snapshot.items);
+}

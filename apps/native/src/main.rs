@@ -965,7 +965,11 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if pane.loading {
                         tx.settle();
                     }
-                    pane.items = snapshot.items.clone();
+                    // A read that found the same thread leaves the list where it is: what the column kept is kept by the
+                    // list's address (messages.rs), and a long conversation is not copied four times a second.
+                    if pane.items != snapshot.items {
+                        pane.items = snapshot.items.clone();
+                    }
                     s.ledger_history = worker.history_projection()
                         .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
                     s.changes.invalidate_history_turns();
