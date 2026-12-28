@@ -46,3 +46,82 @@ fn closing_a_previously_reaped_child_does_not_signal_its_group() {
     assert_eq!(signals, 0, "closing a reaped child must not signal its former group");
     assert!(crate::invariants::lock(&control.state).closed);
 }
+
+/// A Stop as the drivers make it: the watchdog on, the grace time set, the polite signal, then the poll that reaps.
+/// `job` is how the shell starts the command it leaves behind; the shell itself obeys the signal at once.
+fn a_stop_leaves_nothing_of(job: &str) {
+    use crate::load_waits::wait_for;
+    let dir = std::env::temp_dir().join(format!("locust-stop-left-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("left.pid");
+    let script = format!("trap 'exit 0' INT; {job} echo $! > \"$1.new\"; mv \"$1.new\" \"$1\"; i=0; while [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done");
+    let mut child = spawn(
+        Command::new("/bin/sh").args(["-c", &script, "sh", file.to_str().unwrap()]),
+        Stdio::null(),
+        Stdio::null(),
+    )
+    .unwrap();
+    let control = Arc::new(Control::default());
+    control.watch(&child);
+    let mut left = 0u32;
+    wait_for("the command left running", || {
+        left = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        left > 1
+    });
+    // A grace time no test run reaches: only the reap can end what is left.
+    control.cancel_at(Instant::now() + Duration::from_secs(600));
+    control.interrupt(&child);
+    let mut ended = false;
+    let until = Instant::now() + crate::load_waits::UNDER_LOAD;
+    while !ended && Instant::now() < until {
+        ended = control.try_wait(&mut child).unwrap().is_some();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let gone_by = Instant::now() + Duration::from_secs(5);
+    while !started_at(&[left]).is_empty() && Instant::now() < gone_by {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survived = !started_at(&[left]).is_empty();
+    // Clean up before any assertion: neither process may outlive a failing test.
+    if survived {
+        unsafe {
+            libc::kill(left as i32, libc::SIGKILL);
+        }
+    }
+    control.close_and_reap(&mut child);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ended, "the shell did not end at the polite signal");
+    assert!(!control.forced(), "the grace time ran out, so this proved nothing");
+    assert!(!survived, "Stop left a command running: {job}");
+}
+
+#[test]
+fn a_stop_ends_a_background_job_that_ignores_the_polite_signal() {
+    a_stop_leaves_nothing_of("(trap '' INT; exec sleep 60) </dev/null >/dev/null 2>&1 &");
+}
+
+#[test]
+fn a_stop_ends_a_background_job_in_a_group_of_its_own() {
+    a_stop_leaves_nothing_of("set -m; (trap '' INT; exec sleep 60) </dev/null >/dev/null 2>&1 & set +m;");
+}
+
+#[test]
+fn an_agent_that_ends_by_itself_keeps_what_it_left_running() {
+    // Nobody asked for a stop, so a server the agent was asked to start is not ended with it.
+    let mut child = spawn(
+        Command::new("/bin/sh").args(["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!"]),
+        Stdio::null(),
+        Stdio::null(),
+    )
+    .unwrap();
+    let mut said = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    let left: u32 = said.trim().parse().unwrap();
+    let control = Control::default();
+    crate::load_waits::wait_for("the shell to end", || control.try_wait(&mut child).unwrap().is_some());
+    let kept = !started_at(&[left]).is_empty();
+    unsafe {
+        libc::kill(left as i32, libc::SIGKILL);
+    }
+    assert!(kept, "an ordinary end took the command it had started with it");
+}

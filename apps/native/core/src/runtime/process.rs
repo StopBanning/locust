@@ -58,12 +58,6 @@ impl Signal{
         #[cfg(not(windows))]
         kill_process(self.pid);
     }
-    fn interrupt(&self){
-        #[cfg(windows)]
-        self.group();
-        #[cfg(not(windows))]
-        interrupt_process(self.pid);
-    }
     pub(crate) fn terminal(&self){
         #[cfg(windows)]
         self.group();
@@ -238,11 +232,14 @@ pub fn interrupt_process(pid: u32) {
     let _=pid;
     // Read detached descendants before signaling the parent: a CLI that obeys SIGINT exits at once, orphaning them.
     #[cfg(unix)]
+    interrupt_tree(pid, &read_descendants_outside_group(pid));
+}
+#[cfg(unix)]
+fn interrupt_tree(pid: u32, outside: &[u32]) {
     unsafe {
-        let outside=read_descendants_outside_group(pid);
         libc::kill(-(pid as i32), libc::SIGINT);
         libc::kill(pid as i32, libc::SIGINT);
-        for child in outside {
+        for &child in outside {
             libc::kill(child as i32, libc::SIGINT);
         }
     }
@@ -261,6 +258,10 @@ pub struct ControlState {
     pub closed: bool,
     /// The deadline passed with the process still watched, so it was ended by force (not by its own exit).
     pub forced: bool,
+    /// What the run had started outside its own process group when it was asked to stop, each with the moment it
+    /// began: once its parent has gone, only that moment says the number is still the same process.
+    #[cfg(unix)]
+    outside: Vec<(u32, String)>,
 }
 #[derive(Default)]
 pub struct Control {
@@ -289,11 +290,33 @@ impl Control {
     /// Waitpid releases the PID. Serialize the reap itself, not just the notification after it.
     pub fn try_wait(&self, child: &mut OwnedChild) -> io::Result<Option<ExitStatus>> {
         let mut state = crate::invariants::lock(&self.state);
+        #[cfg(unix)]
+        Self::end_left_behind(&mut state, child.id());
         let status = child.try_wait();
         if Self::no_longer_owned(&status) {
             self.close(&mut state);
         }
         status
+    }
+
+    /// A stopped agent can end at the polite signal and leave a command it started running: a shell's `&` job ignores
+    /// SIGINT. The watchdog has nothing left to watch then, so what is left is ended here, before the reap: until
+    /// waitpid has answered, the agent's number names its own group and nobody else's.
+    #[cfg(unix)]
+    fn end_left_behind(state: &mut ControlState, pid: u32) {
+        if state.closed || state.deadline.is_none() || !ended_unreaped(pid) {
+            return;
+        }
+        kill(pid);
+        let outside = std::mem::take(&mut state.outside);
+        let numbers: Vec<u32> = outside.iter().map(|(child, _)| *child).collect();
+        for left in started_at(&numbers) {
+            if outside.contains(&left) {
+                unsafe {
+                    libc::kill(left.0 as i32, libc::SIGKILL);
+                }
+            }
+        }
     }
 
     fn no_longer_owned(status: &io::Result<Option<ExitStatus>>) -> bool {
@@ -320,8 +343,20 @@ impl Control {
     }
 
     pub fn interrupt(&self, child: &OwnedChild) {
-        let target=signal(child);
-        self.signal_if_live(child.id(), |_|target.interrupt());
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut state = crate::invariants::lock(&self.state);
+        if state.closed {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let outside = read_descendants_outside_group(child.id());
+            // Read before the signal: what obeys it is gone at once.
+            state.outside = started_at(&outside);
+            interrupt_tree(child.id(), &outside);
+        }
+        #[cfg(not(unix))]
+        signal(child).group();
     }
 
     /// The same wait that closes the signal/watchdog capability on reap also
@@ -347,6 +382,8 @@ impl Control {
 
     fn close_and_reap_with(&self, child: &mut OwnedChild, signal: impl FnOnce(&mut OwnedChild)) {
         let mut state = crate::invariants::lock(&self.state);
+        #[cfg(unix)]
+        Self::end_left_behind(&mut state, child.id());
         // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
         if !state.closed && !Self::no_longer_owned(&child.try_wait()) {
             signal(child);
@@ -1111,6 +1148,37 @@ fn read_descendants_outside_group(root: u32) -> Vec<u32> {
         .output()
         .map(|o| descendants_outside_group(&String::from_utf8_lossy(&o.stdout), root))
         .unwrap_or_default()
+}
+
+/// Whether an owned child has ended and is still waiting to be reaped. WNOWAIT leaves it waiting, so its number cannot
+/// be given to another process before the caller has signaled its group.
+#[cfg(unix)]
+fn ended_unreaped(pid: u32) -> bool {
+    // SAFETY: siginfo is a C output struct, zeroed as waitid asks for when nothing has ended.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let asked = unsafe {
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+    };
+    asked == 0 && unsafe { info.si_pid() } != 0
+}
+
+/// Each of these processes that is still there, with the moment it began in `ps`'s own words.
+#[cfg(unix)]
+fn started_at(pids: &[u32]) -> Vec<(u32, String)> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let list = pids.iter().map(|pid| pid.to_string()).collect::<Vec<_>>().join(",");
+    let Ok(said) = Command::new("/bin/ps").args(["-o", "pid=,lstart=", "-p", &list]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&said.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, began) = line.trim().split_once(' ')?;
+            Some((pid.parse().ok()?, began.trim().to_owned()))
+        })
+        .collect()
 }
 
 /// Terminal jobs may leave the shell's group. Snapshot parentage while the root is owned.
