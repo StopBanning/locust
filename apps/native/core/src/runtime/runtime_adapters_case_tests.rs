@@ -1148,6 +1148,8 @@ fn caps_captured_output_and_never_uses_a_shell() {
 // case: terminates a timed-out probe
 #[test]
 fn terminates_a_timed_out_probe() {
+    #[cfg(not(windows))]
+    {
     let mut cmd = Command::new("/bin/sleep");
     cmd.arg("30");
     let mut child = process::spawn(&mut cmd, std::process::Stdio::null(), std::process::Stdio::null()).unwrap();
@@ -1156,6 +1158,20 @@ fn terminates_a_timed_out_probe() {
     control.cancel_at(std::time::Instant::now() + std::time::Duration::from_millis(40));
     assert!(process::confirm_exit(&mut child, std::time::Duration::from_secs(3)));
     assert!(control.forced());
+    }
+    #[cfg(windows)]
+    {
+        // Actual nested process job, not a Unix sleep path or root-only wait.
+        let fixture=process::tests::WindowsTreeFixture::new();
+        let (mut child,kids)=process::tests::raw_tree(&fixture);
+        let control=Arc::new(process::Control::default());
+        control.watch(&child);
+        control.cancel_at(std::time::Instant::now()+std::time::Duration::from_millis(40));
+        assert!(process::confirm_owned_exit(&mut child,std::time::Duration::from_secs(3)));
+        assert!(control.forced());
+        process::tests::assert_members_gone(kids);
+        assert!(!fixture.marker().exists());
+    }
 }
 
 // case: takes a timed-out probe's whole tree down, not only the shim it spawned
@@ -1164,6 +1180,8 @@ fn takes_timed_out_probes_whole_tree_down() {
     let snapshot = "10 1\n20 10\n30 20\n40 10\n99 1\n";
     assert_eq!(process::descendants_of(snapshot, 10), vec![30, 40, 20]);
 
+    #[cfg(not(windows))]
+    {
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", "sleep 30 & wait"]);
     let mut child = process::spawn(&mut cmd, std::process::Stdio::null(), std::process::Stdio::null()).unwrap();
@@ -1171,6 +1189,16 @@ fn takes_timed_out_probes_whole_tree_down() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     process::end_terminal_tree(pid);
     assert!(process::confirm_exit(&mut child, std::time::Duration::from_secs(3)));
+    }
+    #[cfg(windows)]
+    {
+        let fixture=process::tests::WindowsTreeFixture::new();
+        let (mut child,kids)=process::tests::raw_tree(&fixture);
+        process::signal(&child).terminal();
+        assert!(process::confirm_owned_exit(&mut child,std::time::Duration::from_secs(3)));
+        process::tests::assert_members_gone(kids);
+        assert!(!fixture.marker().exists());
+    }
 }
 
 // case: off Windows, spawns the probe as its own process group and signals the group on timeout
