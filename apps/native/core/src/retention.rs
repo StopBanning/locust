@@ -63,7 +63,9 @@ fn parse_rfc3339(s: &str) -> Option<DateTime<Utc>> {
 }
 
 fn inspect_ledger_file(path: &Path) -> ParsedHeader {
-    let Ok(raw) = fs::read_to_string(path) else {
+    // A line torn in the middle of a letter is a damaged line, not a file that cannot be opened: one such file stopped
+    // every other from being cleared.
+    let Ok(raw) = fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else {
         return ParsedHeader {
             readable: false,
             openable: false,
@@ -426,6 +428,9 @@ pub fn prune_preview_summary(preview: &PruneResult) -> String {
     let turns = |count: usize| -> String {
         format!("{count} turn{}", if count == 1 { "" } else { "s" })
     };
+    if !preview.unreadable.is_empty() {
+        return format!("Nothing can be deleted now: {} could not be opened, so Locust cannot tell what belongs together.", turns(preview.unreadable.len()));
+    }
     if preview.deleted.is_empty() {
         let mut because = Vec::new();
         if !preview.kept_for_continuity.is_empty() {
@@ -752,6 +757,27 @@ mod tests {
     }
 
     #[test]
+    fn a_line_torn_inside_a_letter_does_not_stop_the_others_and_a_refusal_says_why() {
+        let root = temp_root();
+        seed(&root, &[("mission_old", 40, None), ("mission_torn", 40, None)]);
+        let mut torn = fs::read(root.join("mission_torn.jsonl")).unwrap();
+        torn.extend_from_slice(b"{\"recordType\":\"mission.event\",\"text\":\"\xf0\x9f\x98");
+        fs::write(root.join("mission_torn.jsonl"), torn).unwrap();
+        let res = prune_missions(&root, Some(30.0), false, None, &[], now()).unwrap();
+        assert_eq!(res.deleted, vec!["mission_old"]);
+        assert_eq!(remaining(&root), vec!["mission_torn"]);
+        assert_eq!(prune_done_summary(&res), "Deleted 1 turn.");
+        seed(&root, &[("mission_old", 40, None)]);
+        fs::create_dir_all(root.join("mission_locked.jsonl")).unwrap();
+        let res = prune_missions(&root, Some(30.0), true, None, &[], now()).unwrap();
+        assert!(prune_preview_summary(&res).starts_with("Nothing can be deleted now: 1 turn could not be opened"));
+        assert!(prune_done_summary(&res).starts_with("Nothing was deleted: 1 turn could not be opened"));
+        let some = PruneResult { deleted: vec!["a".into(), "b".into()], failed: vec!["c".into()], ..Default::default() };
+        assert_eq!(prune_done_summary(&some), "Deleted 2 turns. 1 turn could not be deleted.");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn storage_report_and_preview_summary() {
         let root = temp_root();
         assert_eq!(read_storage_report(&root).unwrap(), StorageReport::default());
@@ -779,6 +805,16 @@ mod tests {
             "Delete 1 turn for good, with 1 turn kept as part of a conversation you are keeping and 1 turn kept because they are running."
         );
     }
+}
+
+/// What a prune did, in the words the window shows after it.
+pub fn prune_done_summary(done: &PruneResult) -> String {
+    let turns = |count: usize| format!("{count} turn{}", if count == 1 { "" } else { "s" });
+    if !done.unreadable.is_empty() {
+        return format!("Nothing was deleted: {} could not be opened, so Locust cannot tell what belongs together.", turns(done.unreadable.len()));
+    }
+    let gone = format!("Deleted {}.", turns(done.deleted.len()));
+    if done.failed.is_empty() { gone } else { format!("{gone} {} could not be deleted.", turns(done.failed.len())) }
 }
 
 #[cfg(test)]

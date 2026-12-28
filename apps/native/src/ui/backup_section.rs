@@ -288,10 +288,7 @@ fn confirm_retention(s: &mut State) {
         let result = live.map_err(|_| "The missions could not be pruned.".to_owned())
             .and_then(|live| request_retention(store.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || live));
         PrivacyAnswer::Retention(match result {
-            Ok(PruneResult { deleted, .. }) => {
-                let gone = deleted.len();
-                RetentionUiState::Done(format!("Deleted {gone} turn{}.", if gone == 1 { "" } else { "s" }))
-            }
+            Ok(done) => RetentionUiState::Done(retention::prune_done_summary(&done)),
             Err(msg) => RetentionUiState::Error(msg),
         })
     });
