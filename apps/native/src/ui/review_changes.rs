@@ -143,7 +143,7 @@ fn ask(s: &mut State, what: Ask) {
                 Answer::Turn(sha, diff)
             }
             Ask::Land(message, seen) => Answer::Land(manager.land_as_read(&id, &name, &message, Some(&seen))),
-            Ask::Resolve => Answer::Resolve(manager.start_resolving(&id)),
+            Ask::Resolve => Answer::Resolve(manager.resolve(&id, &name)),
         }
     });
 }

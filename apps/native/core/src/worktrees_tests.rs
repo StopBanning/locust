@@ -911,3 +911,37 @@ fn two_turns_that_start_together_make_the_teammates_copy_once() {
     assert_eq!(read(&made[0].join("cart.py")), "def total(items):\n    return 0\n");
     assert_eq!(git(&["status", "--porcelain"], &made[0]).trim(), "");
 }
+
+/// git's status leaves ignored files out and its remove deletes them: a `.env` a teammate made is named first, and what
+/// a build made is not.
+#[test]
+fn a_copy_with_ignored_work_in_it_is_not_removed_without_naming_it() {
+    let root = repository();
+    std::fs::write(root.0.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+    git(&["add", "."], &root.0);
+    git(&["commit", "-q", "-m", "ignores"], &root.0);
+    let manager = Manager::new(&root.0);
+    let wren = manager.ensure("tm_wren", "Wren", None).unwrap();
+    std::fs::create_dir(wren.join("node_modules")).unwrap();
+    std::fs::write(wren.join("node_modules/made.js"), "1\n").unwrap();
+    assert!(manager.uncommitted("tm_wren").unwrap().is_empty());
+    std::fs::write(wren.join(".env"), "PORT=1\n").unwrap();
+    assert_eq!(manager.uncommitted("tm_wren").unwrap(), vec![".env"]);
+    assert!(manager.remove("tm_wren", None).is_err());
+    assert!(wren.join(".env").is_file());
+    manager.remove("tm_wren", Some(&[".env".into()])).unwrap();
+    assert!(!wren.exists());
+}
+
+#[test]
+fn own_copies_work_in_a_project_that_is_itself_a_linked_worktree() {
+    let first = repository();
+    let elsewhere = temp("locust-linked");
+    let project = elsewhere.0.join("project");
+    git(&["worktree", "add", "-q", "-b", "side", project.to_str().unwrap()], &first.0);
+    let manager = Manager::new(&project);
+    let wren = manager.ensure("tm_wren", "Wren", None).unwrap();
+    std::fs::write(wren.join("cart.py"), "changed\n").unwrap();
+    assert!(matches!(manager.checkpoint("tm_wren", &message("Change the cart")), Ok(Checkpoint::Committed { .. })));
+    assert_eq!(git(&["status", "--porcelain"], &project), "");
+}

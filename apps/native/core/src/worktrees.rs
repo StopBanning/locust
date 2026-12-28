@@ -213,6 +213,33 @@ pub fn changed_paths_of(porcelain: &str) -> Vec<String> {
         .collect()
 }
 
+/// Folders of made or fetched files, and a system's own: a copy is removed without naming them.
+const NOT_WORK: [&str; 14] = ["node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next", "target", ".cache", ".turbo", ".locust", ".pytest_cache", ".DS_Store", "Thumbs.db"];
+
+/// What removing a copy would delete: its uncommitted changes, and the files git ignores that somebody may have made (a
+/// `.env`, a local database), which git deletes without a word.
+const WHAT_WOULD_GO: [&str; 4] = ["status", "--porcelain", "--untracked-files=all", "--ignored=matching"];
+fn would_go(porcelain: &str) -> Vec<String> {
+    let kept: Vec<&str> = porcelain.split('\n').filter(|line| {
+        !line.strip_prefix("!! ").is_some_and(|path| path.trim_matches('"').split('/').any(|part| NOT_WORK.contains(&part)))
+    }).collect();
+    changed_paths_of(&kept.join("\n"))
+}
+
+/// The repository's own `.git`: `<root>/.git`, or, where the project is itself a linked worktree or a submodule and
+/// `.git` is a file, the folder it leads to.
+fn common_directory_of(root: &Path) -> PathBuf {
+    let plain = root.join(".git");
+    let Some(named) = plain.is_file().then(|| std::fs::read_to_string(&plain).ok()).flatten()
+        .and_then(|text| text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(|l| l.trim().to_owned()))
+    else { return plain };
+    let own = root.join(named);
+    match std::fs::read_to_string(own.join("commondir")) {
+        Ok(common) => own.join(common.trim()),
+        Err(_) => own,
+    }
+}
+
 /// One turn committed on a branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchTurn {
@@ -506,7 +533,8 @@ fn admin_directory_of(git_file: &Path, root: &Path) -> Option<PathBuf> {
     let named = text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(str::trim)?;
     let admin = git_file.parent()?.join(named);
     let admin = std::fs::canonicalize(&admin).unwrap_or(admin);
-    let worktrees = std::fs::canonicalize(root.join(".git").join("worktrees")).unwrap_or_else(|_| root.join(".git").join("worktrees"));
+    let worktrees = common_directory_of(root).join("worktrees");
+    let worktrees = std::fs::canonicalize(&worktrees).unwrap_or(worktrees);
     let inside = admin.strip_prefix(&worktrees).ok()?;
     (!inside.as_os_str().is_empty()).then_some(admin)
 }
@@ -584,7 +612,7 @@ impl Manager {
 
     /// `.locust/` goes in the repository's own exclude file, once, so the trees never show as changes.
     fn exclude_locust_directory(&self) -> Result<(), String> {
-        let info = self.root.join(".git").join("info");
+        let info = common_directory_of(&self.root).join("info");
         let exclude = info.join("exclude");
         crate::attachments_for_run::add_to_exclude(&exclude).map_err(|e| format!("{} could not be written: {e}", exclude.display()))
     }
@@ -676,7 +704,7 @@ impl Manager {
     /// is refused, naming the changes, unless `discard` names exactly those changes; one made since is refused again.
     pub fn remove(&self, teammate_id: &str, discard: Option<&[String]>) -> Result<(), String> {
         let path = self.tree_path(teammate_id)?;
-        let changes = changed_paths_of(&self.git(&["status", "--porcelain", "--untracked-files=all"], &path)?);
+        let changes = would_go(&self.git(&WHAT_WOULD_GO, &path)?);
         let path_text = git_path_argument(&path)?;
         let remove = |force: &[&str]| {
             // Git keeps a tree it never finished locked, and does not remove a locked one.
@@ -700,7 +728,7 @@ impl Manager {
     /// The uncommitted changes in a teammate's copy, as git status names them: what removing it would delete.
     pub fn uncommitted(&self, teammate_id: &str) -> Result<Vec<String>, String> {
         let path = self.tree_path(teammate_id)?;
-        Ok(changed_paths_of(&self.git(&["status", "--porcelain", "--untracked-files=all"], &path)?))
+        Ok(would_go(&self.git(&WHAT_WOULD_GO, &path)?))
     }
 
     /// filesWithMarkers: which of `files` at `reference` still carry conflict markers; None when git could not say.
@@ -847,6 +875,17 @@ impl Manager {
         let sha = self.git(&["rev-parse", "HEAD"], &self.root)?.trim().to_string();
         let branch_reset = self.git(&["reset", "-q", "--keep", &sha], &path).is_ok();
         Ok(LandResult::Landed { sha, onto, files: preview.files, branch_reset })
+    }
+
+    /// What the teammate is asked to finish, as the preview tells it: a merge already begun, or marks left in files it
+    /// committed, or else a merge begun now.
+    pub fn resolve(&self, teammate_id: &str, name: &str) -> Result<Vec<String>, String> {
+        let preview = self.land_preview(teammate_id, name)?;
+        match preview.block {
+            Some(LandBlock::Merging) => Ok(preview.files),
+            Some(LandBlock::Markers(files)) => Ok(files),
+            _ => self.start_resolving(teammate_id),
+        }
     }
 
     /// Hand a conflict back to the teammate: merge the person's branch into its copy, uncommitted, so its next turn
