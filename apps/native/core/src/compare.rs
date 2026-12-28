@@ -789,7 +789,10 @@ pub fn compare_record(compares: &[Compare]) -> BTreeMap<String, (usize, usize)> 
 
 /// The last "keep Answer X" counts; undefined when negated or not in `slots`.
 pub fn judge_pick_of(text: &str, slots: &[CompareSlotId]) -> Option<CompareSlotId> {
-    let re = crate::invariants::regex(r"(?i)(\bnot\s+|n't\s+)?\bkeep:?[\s*_]*answer\s+([a-c])\b");
+    // "would not want to keep", "wouldn’t keep": the words between, and the curly mark, still turn it down.
+    let re = crate::invariants::regex(
+        r"(?i)((?:\bnot|\bnever|n['’]t)(?:\s+(?:want|wish|choose|like|recommend|advise|be|able|inclined|to))*\s+)?\bkeep:?[\s*_]*answer\s+([a-c])\b",
+    );
     let last = re.captures_iter(text).last()?;
     if last.get(1).is_some() {
         return None;
@@ -1048,7 +1051,7 @@ impl CompareOperation {
             }else{None};
             let state=admission.as_ref().and_then(|gate|gate.states.get(&marker)).cloned();
             let never_entered=matches!(state,Some(AdmissionState::Permitted|AdmissionState::Refused));
-            let exact=exact_sent_mission(store,&marker,never_entered);
+            let exact=exact_sent_mission(store,&marker,never_entered,false);
             // A rubric draft is a read-only run, but its whole wait owns
             // the comparison. If a window closes mid-draft, the durable
             // marker must not allow another window to Keep or ask while
@@ -1139,8 +1142,9 @@ fn draft_mission_live(mission:&str)->Result<bool,String>{
 #[cfg(test)]
 thread_local!{static DRAFT_LIVE_FOR_TEST:std::cell::RefCell<Option<Box<dyn Fn(&str)->Result<bool,String>>>>=std::cell::RefCell::new(None);}
 
-fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Option<(String,bool)>,String>{
-    let mut found=None;
+/// `past_damage`: a record that cannot be read is passed over, for the person's own word only. Sending stays closed on it.
+fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool,past_damage:bool)->Result<Option<(String,bool)>,String>{
+    let mut found:Option<(String,bool)>=None;
     let dir=store.ledger_dir().map_err(|_|UNKNOWN_COMPARISON)?;
     for (folder,live) in [(dir.clone(),true),(dir.join(".trash"),false)]{
         let entries=match std::fs::read_dir(&folder){
@@ -1148,10 +1152,10 @@ fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Optio
             Err(error) if (!live||never_entered)&&error.kind()==std::io::ErrorKind::NotFound=>continue,
             Err(_)=>return Err(UNKNOWN_COMPARISON.into()),
         };
-        for entry in entries{
+        let carries=|entry:std::io::Result<fs::DirEntry>|->Result<Option<(String,bool)>,String>{
             let entry=entry.map_err(|_|UNKNOWN_COMPARISON)?;
             let path=entry.path();
-            if path.extension().is_none_or(|e|e!="jsonl"){continue;}
+            if path.extension().is_none_or(|e|e!="jsonl"){return Ok(None);}
             if !entry.file_type().map_err(|_|UNKNOWN_COMPARISON)?.is_file(){return Err(UNKNOWN_COMPARISON.into());}
             let id=path.file_stem().and_then(|s|s.to_str()).filter(|s|crate::ledger::safe_id(s)).ok_or(UNKNOWN_COMPARISON)?;
             use std::io::BufRead;
@@ -1164,9 +1168,15 @@ fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Optio
             if row["recordType"]!="mission.created"||row["metadata"]["missionId"]!=id{return Err(UNKNOWN_COMPARISON.into());}
             let metadata=&row["metadata"];
             if metadata.get("windowSendId").is_some_and(|m|!m.is_null()&&!m.is_string()){return Err(UNKNOWN_COMPARISON.into());}
-            if metadata["windowSendId"]==marker{
-                if found.is_some(){return Err(UNKNOWN_COMPARISON.into());}
-                found=Some((id.to_owned(),live));
+            Ok((metadata["windowSendId"]==marker).then(||(id.to_owned(),live)))
+        };
+        for entry in entries{
+            match carries(entry){
+                Ok(None)=>{},
+                Ok(Some(_)) if found.is_some()=>return Err(UNKNOWN_COMPARISON.into()),
+                Ok(hit)=>found=hit,
+                Err(_) if past_damage=>{},
+                Err(why)=>return Err(why),
             }
         }
     }
@@ -1222,7 +1232,8 @@ pub fn acknowledge_unknown(store:&Store,id:&str)->Result<Compare,String>{
         if matches!(admission.states.get(marker),Some(AdmissionState::Started(_))){
             return Err(UNKNOWN_COMPARISON.into());
         }
-        if exact_sent_mission(store,marker,true)?.is_some(){
+        // One damaged record, even of another conversation, would keep it closed for good.
+        if exact_sent_mission(store,marker,true,true)?.is_some(){
             return Err(UNKNOWN_COMPARISON.into());
         }
     }
@@ -1350,6 +1361,9 @@ impl CompareStore {
             "{}\n",
             serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?
         );
+        if text.len() > MAX_FILE_BYTES {
+            return Err("The comparisons file would be too large to open again, so nothing was changed.".into());
+        }
         let path = self.file_path();
         let tmp = self.root_dir.join(format!(
             "compares.json.{}.{}.tmp",
@@ -1499,6 +1513,8 @@ impl CompareStore {
                 .iter_mut()
                 .find(|s| s.slot == slot)
                 .ok_or_else(|| "That comparison has no such column.".to_string())?;
+            // It started, so an earlier refusal is no longer how this column stands.
+            col.refused = None;
             col.mission_ids.push(mission_id.to_owned());
             if col.mission_ids.len() > MAX_TURNS_PER_SLOT {
                 col.mission_ids.drain(0..col.mission_ids.len() - MAX_TURNS_PER_SLOT);
@@ -1815,6 +1831,9 @@ mod tests {
         );
         assert_eq!(judge_pick_of("I would not keep Answer A.", &slots), None);
         assert_eq!(judge_pick_of("I wouldn't keep Answer B as it is.", &slots), None);
+        assert_eq!(judge_pick_of("I wouldn’t keep Answer B as it is.", &slots), None);
+        assert_eq!(judge_pick_of("I would not want to keep Answer A.", &slots), None);
+        assert_eq!(judge_pick_of("I would never choose to keep Answer A.", &slots), None);
         assert_eq!(
             judge_pick_of("I would keep Answer C.", &[CompareSlotId::A, CompareSlotId::B]),
             None

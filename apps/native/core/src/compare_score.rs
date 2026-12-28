@@ -42,6 +42,13 @@ fn strip_weight(line: &str) -> (&str, Option<usize>) {
     if let Some(m) = re.find(line)
         && let Some(caps) = re.captures(line)
     {
+        // "3 x 3" is a size; "fast x3" and "under 200 x2" are weights.
+        if caps.get(2).is_some()
+            && line[..m.start()].ends_with(|c: char| c.is_ascii_digit())
+            && m.as_str().trim_start().chars().nth(1).is_some_and(char::is_whitespace)
+        {
+            return (line, None);
+        }
         let w = caps
             .get(1)
             .or_else(|| caps.get(2))
@@ -119,7 +126,20 @@ pub fn scorecard_request(points: &[String], letters: &[&str]) -> String {
 }
 
 fn plain(line: &str) -> String {
-    let stripped = line.replace(['*', '_', '`'], "");
+    // A mark around words goes; one inside a name (`parse_row`) is part of it.
+    let inside = |at: usize| {
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        word(line[..at].chars().rev().find(|c| *c != '_')) && word(line[at..].chars().find(|c| *c != '_'))
+    };
+    let stripped: String = line
+        .char_indices()
+        .filter(|(at, c)| match c {
+            '*' | '`' => false,
+            '_' => inside(*at),
+            _ => true,
+        })
+        .map(|(_, c)| c)
+        .collect();
     let re = crate::invariants::regex(r"^\s*(?:[-•>]\s*)+");
     re.replace(&stripped, "").trim().to_owned()
 }
@@ -322,6 +342,20 @@ pub fn score_of(row: Option<&[Option<ScoreVerdict>]>, weights: Option<&[usize]>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_at_the_end_of_a_point_is_not_its_weight() {
+        let points = Some("Works on a grid of 3 x 3\nIs fast x3\nLoads in under 200 x2\nReads well (x 2)");
+        assert_eq!(criteria_weights(points), [1, 3, 2, 2]);
+        assert_eq!(criteria_lines(points), ["Works on a grid of 3 x 3", "Is fast", "Loads in under 200", "Reads well"]);
+    }
+
+    #[test]
+    fn a_name_in_a_point_keeps_its_underscores_and_marks_around_words_still_go() {
+        assert_eq!(drafted_points("POINT 1: Adds a test for `parse_row`"), ["Adds a test for parse_row"]);
+        assert_eq!(drafted_points("__POINT 1:__ Loads _fast_ in my__module"), ["Loads fast in my__module"]);
+        assert_eq!(drafted_points("**POINT 1:** Loads *fast*"), ["Loads fast"]);
+    }
 
     #[test]
     fn a_judge_scores_each_answer() {
