@@ -338,3 +338,38 @@ fn job250_private_path_case_alias_is_never_staged(){
     assert_eq!(fs::read_to_string(root.join(".LOCUST/fixture.txt")).unwrap(),"private fixture");
     assert!(pathspec_bytes(&shown(&[".LOCUST/fixture.txt"]),100,false).is_err());
 }
+
+#[test]
+fn job251_repository_top_identity_accepts_only_the_same_existing_folder() {
+    let folder = repository();
+    let root = &folder.0;
+    let nested = root.join("subfolder");
+    fs::create_dir(&nested).unwrap();
+    let reported = crate::child_paths::ordinary(root).unwrap();
+    assert!(same_existing_top(root, &reported));
+    assert!(!same_existing_top(&nested, &reported));
+    assert!(!same_existing_top(root, &nested));
+    assert!(!same_existing_top(root, &root.join("missing")));
+    assert!(!same_existing_top(root, Path::new("")));
+    assert!(!same_existing_top(root, Path::new(".")));
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_windows_git_top_ordinary_spelling_keeps_the_real_commit_scope() {
+    let folder = repository();
+    let root = &folder.0;
+    assert!(root.to_string_lossy().starts_with(r"\\?\"));
+    let ordinary = sh(&["rev-parse", "--show-toplevel"], root);
+    assert!(!ordinary.trim().starts_with(r"\\?\"));
+    assert_eq!(Path::new(ordinary.trim()).canonicalize().unwrap(), *root);
+    fs::write(root.join("cart.py"), "x = 2\n").unwrap();
+    let (c, _) = commits(false);
+    let shown = ["cart.py".to_owned()];
+    assert!(matches!(c.changes(root), FolderChanges::Changes { files, .. } if files.iter().map(|f|f.path.as_str()).eq(["cart.py"])));
+    let nested = root.join("subfolder");
+    fs::create_dir(&nested).unwrap();
+    assert!(matches!(c.changes(&nested), FolderChanges::None(_)));
+    assert!(matches!(c.commit(root, "Change x", Then::Commit, Some(&shown), None), CommitResult::Done { .. }));
+    assert_eq!(sh(&["show", "--format=", "--name-only", "HEAD"], root).trim(), "cart.py");
+}
