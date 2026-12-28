@@ -966,6 +966,7 @@ const UI: &str = r####"
    */
   function noteCard(one, inThread) {
     var receipt = noteSendReceipts.get(one.note);
+    var cardPairing = pairingVisit;
     var card = el('div', { class: 'card', 'data-note': one.held || 'waiting' }, [
       el('div', { class: 'who', text: 'You · ' + when(new Date(one.t).toISOString()) + (inThread || !one.title ? '' : ' · ' + one.title) }),
       el('div', { class: 'what', text: inThread ? one.text : (one.text.length > 300 ? one.text.slice(0, 300) + '…' : one.text) })
@@ -980,9 +981,18 @@ const UI: &str = r####"
     card.append(el('div', { class: 'snippet', text: words }));
     var row = el('div', { class: 'row' });
     var busy = function (on) { Array.prototype.forEach.call(row.querySelectorAll('button'), function (b) { b.disabled = on; }); };
+    function currentCard() {
+      return root.contains(card);
+    }
     var discard = function (said) {
+      if (!currentCard()) return;
       busy(true);
-      transport.takeBack(one).then(function (how) { toast(how === 'gone' ? 'Your computer already took that one.' : said); }, function (e) { busy(false); toast(e.message); });
+      transport.takeBack(one).then(function (how) {
+        if (cardPairing === pairingVisit) toast(how === 'gone' ? 'Your computer already took that one.' : said);
+      }, function (e) {
+        busy(false);
+        if (cardPairing === pairingVisit) toast(e.message);
+      });
     };
     function removeSent(sent) {
       if (sent.removing || sent.pairing !== pairingVisit) return;
@@ -999,14 +1009,14 @@ const UI: &str = r####"
       });
     }
     if (receipt && receipt.phase === 'sent') {
-      row.append(el('button', { class: 'act no', type: 'button', text: 'Remove sent note', on: { click: function () { removeSent(receipt); } } }));
+      row.append(el('button', { class: 'act no', type: 'button', text: 'Remove sent note', on: { click: function () { if (currentCard()) removeSent(receipt); } } }));
       if (receipt.removing) busy(true);
       card.append(row);
       return card;
     }
     if (!receipt && (one.held === 'old' || one.held === 'failed')) {
       row.append(el('button', { class: 'act yes', type: 'button', text: 'Send now', on: { click: function () {
-        if (noteSendReceipts.has(one.note)) return;
+        if (!currentCard() || noteSendReceipts.has(one.note)) return;
         var sent = { phase: 'sending', removing: false, pairing: pairingVisit };
         noteSendReceipts.set(one.note, sent);
         busy(true);
@@ -1157,13 +1167,16 @@ const UI: &str = r####"
     box.value = draft.words;
     var send = el('button', { type: 'submit' });
     var one = { box: box, send: send, form: null, off: false, running: false, composing: false, draft: draft, pairing: pairingVisit };
+    function currentComposer() {
+      return composer === one;
+    }
     one.resize = function () { box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px'; };
     one.controls = function () {
       box.placeholder = one.running ? 'Wait for this turn to finish' : one.off ? 'Leave a message for later' : 'Send the next message';
       send.textContent = one.off ? 'Leave' : 'Send';
       send.disabled = one.running || one.draft.pending;
     };
-    box.addEventListener('input', function () { one.draft.words = box.value; one.draft.edited += 1; one.resize(); });
+    box.addEventListener('input', function () { if (!currentComposer()) return; one.draft.words = box.value; one.draft.edited += 1; one.resize(); });
     box.addEventListener('compositionstart', function () { one.composing = true; });
     box.addEventListener('compositionend', function () { one.composing = false; });
     function finished(sentDraft, edited, accepted) {
@@ -1178,7 +1191,7 @@ const UI: &str = r####"
     }
     one.form = el('form', { class: 'compose', on: { submit: function (event) {
       event.preventDefault();
-      if (one.draft.pending || one.running || one.composing) return;
+      if (!currentComposer() || one.draft.pending || one.running || one.composing) return;
       var text = box.value.trim(); if (!text) return;
       var sentDraft = one.draft, edited = sentDraft.edited;
       function failed(e) {

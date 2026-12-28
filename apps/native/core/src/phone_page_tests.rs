@@ -408,3 +408,18 @@ fn job255_f2307_old_pairing_note_receipt_cannot_remove_the_new_pairing_note() {
 fn job255_f2307_a_definite_held_note_refusal_still_offers_the_normal_action() {
     phone_ui_case("definiteHeldNoteRefusalCanBeOfferedAgain");
 }
+
+#[test]
+fn job255_f2306_detached_composer_has_no_current_visit_or_pairing_authority() {
+    phone_ui_case("staleComposerDoesNotSubmitOrEditAnotherVisit");
+}
+
+#[test]
+fn job255_f2307_detached_note_card_has_no_current_visit_or_pairing_authority() {
+    phone_ui_case("staleHeldNoteCardCannotActAfterItsVisitOrPairing");
+}
+
+#[test]
+fn job255_f2307_old_discard_receipt_cannot_speak_for_a_new_pairing() {
+    phone_ui_case("discardReceiptCannotSpeakForNewPairing");
+}

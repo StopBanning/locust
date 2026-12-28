@@ -283,3 +283,81 @@ async function definiteHeldNoteRefusalCanBeOfferedAgain(source) {
   assert.deepEqual(f.transport.removed, []);
   assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1);
 }
+
+async function staleComposerDoesNotSubmitOrEditAnotherVisit(source) {
+  const f = phoneFixture(source);
+  f.page.refresh(); await f.flush();
+  await f.open('a');
+  const oldField = f.input('Original draft');
+  const oldForm = f.root.querySelector('form');
+  await f.back(); await f.open('b');
+  f.input('Other current draft');
+  // Local detached callbacks stand in for a late UI event. Admit nothing.
+  oldForm.fire('submit');
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 0, 'a left form owns no current send');
+  await f.back(); await f.open('a');
+  oldField.value = 'Late old field input'; oldField.fire('input');
+  assert.equal(f.box().value, 'Original draft');
+  f.page.render();
+  await f.back(); await f.open('a');
+  assert.equal(f.box().value, 'Original draft', 'a replaced field cannot mutate the re-opened draft object');
+  const priorPairingForm = f.root.querySelector('form');
+  f.reset(); await f.flush(); await f.open('a');
+  f.input('New pairing current draft');
+  priorPairingForm.fire('submit');
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 0, 'a prior pairing form owns no current send');
+  f.submit();
+  assert.deepEqual(f.reads.filter(read => read.path === '/api/send').map(read=>read.body),
+    [{ missionId: 'a', text: 'New pairing current draft' }]);
+  f.resolveSend({ ok: true }); await f.flush();
+  assert.equal(f.box().value, '');
+}
+
+async function staleHeldNoteCardCannotActAfterItsVisitOrPairing(source) {
+  const f = phoneFixture(source);
+  const entry = {note:'note-fixture',missionId:'a',title:'a',text:'Local first note',t:Date.now(),held:'old'};
+  f.transport.heldNotes.push(entry);
+  f.page.refresh(); await f.flush();
+  const button = words => f.root.querySelectorAll('button').find(b => b.textContent === words);
+  const oldSend = button('Send now'), oldDiscard = button('Discard');
+  await f.open('a');
+  oldSend.fire('click');
+  oldDiscard.fire('click');
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 0, 'the departed card may not submit');
+  assert.deepEqual(f.transport.removed, [], 'the departed card may not discard');
+  const priorSend = button('Send now'), priorDiscard = button('Discard');
+  f.transport.heldNotes = [{...entry,text:'Local second note'}];
+  f.reset(); await f.flush();
+  priorSend.fire('click'); priorDiscard.fire('click');
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 0, 'the prior pairing card may not submit');
+  assert.deepEqual(f.transport.removed, []);
+  f.transport.removalFails = true;
+  button('Send now').fire('click');
+  assert.deepEqual(f.reads.filter(read => read.path === '/api/send').map(read => read.body),
+    [{missionId:'a',text:'Local second note'}]);
+  f.resolveSend({ok:true}); await f.flush();
+  assert.deepEqual(f.transport.removed,['note-fixture']);
+  const staleRemove = button('Remove sent note');
+  f.page.refresh(); await f.flush();
+  staleRemove.fire('click');
+  assert.deepEqual(f.transport.removed,['note-fixture'], 'a detached cleanup press owns no removal');
+  f.transport.removalFails = false;
+  button('Remove sent note').fire('click'); await f.flush();
+  assert.deepEqual(f.transport.removed,['note-fixture','note-fixture']);
+}
+
+async function discardReceiptCannotSpeakForNewPairing(source) {
+  for (const failure of [false, true]) {
+    const f = phoneFixture(source);
+    const entry = {note:'note-fixture',missionId:'a',title:'a',text:'Local first note',t:Date.now(),held:'old'};
+    f.transport.heldNotes.push(entry);
+    f.transport.removalFails = failure;
+    f.page.refresh(); await f.flush();
+    const discard = f.root.querySelectorAll('button').find(b => b.textContent === 'Discard');
+    discard.fire('click');
+    f.transport.heldNotes = [{ ...entry, text: 'New pairing local note' }];
+    f.reset(); await f.flush();
+    assert.equal(f.document.querySelector('.toast'), null, 'an old discard receipt may not speak for a new pairing');
+    assert.deepEqual(f.transport.removed,['note-fixture']);
+  }
+}
