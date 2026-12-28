@@ -238,6 +238,23 @@ fn selected(s: &Value, mission: Option<&str>, ids: Option<&[String]>) -> Result<
 
 /// bind: after a turn starts, its conversation keeps these references, and the turn's folder is noted.
 pub fn bind(store: &Store, mission: &str, previous: Option<&str>, ids: &[String], cwd: Option<&str>) -> Result<(), String> {
+    bind_saving(store, mission, previous, ids, cwd, |index| store.save_json(FILE, index))
+}
+
+/// The list on disk first, and only then the copies it no longer names: a save that is refused leaves both as they were
+/// (Electron conversation-references.ts:242–252). It is written again only when a copy went or is waiting to go.
+fn save_then_collect(store: &Store, s: &mut Value, before: &[String], mut save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+    save(s)?;
+    let written = (s["items"].clone(), s["pendingCollection"].clone());
+    collect(store, s, before);
+    if s["items"] == written.0 && s["pendingCollection"] == written.1 {
+        return Ok(());
+    }
+    save(s)
+}
+
+fn bind_saving(store: &Store, mission: &str, previous: Option<&str>, ids: &[String], cwd: Option<&str>,
+    save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let _w = writes(store)?;
     let mut s = load_locked(store)?;
     checked(&s, ids)?;
@@ -255,8 +272,7 @@ pub fn bind(store: &Store, mission: &str, previous: Option<&str>, ids: &[String]
         s["folders"][mission] = json!(c);
     }
     s["conversations"][&root] = json!(ids);
-    collect(store, &mut s, &before);
-    store.save_json(FILE, &s)
+    save_then_collect(store, &mut s, &before, save)
 }
 
 /// set: change a conversation's references from its chips, before its next turn.
@@ -265,7 +281,7 @@ pub fn set(store: &Store, mission: &str, ids: &[String]) -> Result<(), String> {
 }
 
 /// The separate write seam also lets tests refuse the first save before any cache cleanup.
-fn set_saving(store: &Store, mission: &str, ids: &[String], mut save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+fn set_saving(store: &Store, mission: &str, ids: &[String], save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let _w = writes(store)?;
     let mut s = load_locked(store)?;
     checked(&s, ids)?;
@@ -274,10 +290,7 @@ fn set_saving(store: &Store, mission: &str, ids: &[String], mut save: impl FnMut
     s["turns"][&root] = json!(root);
     s["turns"][mission] = json!(root);
     s["conversations"][&root] = json!(ids);
-    // Electron conversation-references.ts:242–252: put the new list on disk before moving any old copy.
-    save(&s)?;
-    collect(store, &mut s, &before);
-    save(&s)
+    save_then_collect(store, &mut s, &before, save)
 }
 
 /// forget: drop references for deleted-for-good missions and collect unused items.
@@ -311,8 +324,7 @@ pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
     if let Some(convs) = s["conversations"].as_object_mut() {
         convs.retain(|root, _| kept_roots.contains(root));
     }
-    collect(store, &mut s, &before);
-    store.save_json(FILE, &s)
+    save_then_collect(store, &mut s, &before, |index| store.save_json(FILE, index))
 }
 
 /// discard: a reference added but not kept on any conversation.
@@ -409,19 +421,22 @@ fn run_clone(program: &str, args: &[String], cwd: &std::path::Path, check: &dyn 
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let command = if program == "gh" { crate::github_account::real_gh_command() } else { program.to_owned() };
-    let mut child = Command::new(command)
+    let mut command = Command::new(command);
+    command
         .args(args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .spawn()
-        .map_err(|_| DOWNLOAD_FAILED.to_string())?;
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
+    // With all it starts: gh hands the download to a git of its own, which went on filling the disk when only gh ended.
+    let mut child = crate::runtime::process::spawn(&mut command, Stdio::null(), Stdio::null()).map_err(|_| DOWNLOAD_FAILED.to_string())?;
+    if let Some(mut out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut out, &mut std::io::sink());
+        });
+    }
     let start = Instant::now();
     let mut checked = Instant::now();
     loop {
@@ -435,8 +450,8 @@ fn run_clone(program: &str, args: &[String], cwd: &std::path::Path, check: &dyn 
             None
         };
         if stop.is_some() || start.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::runtime::process::signal(&child).group();
+            crate::runtime::process::kill_owned_reap(&mut child);
             return Err(stop.unwrap_or_else(|| DOWNLOAD_FAILED.into()));
         }
         std::thread::sleep(Duration::from_millis(20));
