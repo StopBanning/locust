@@ -66,9 +66,35 @@ fn read_list(s: &mut State) {
     refresh(s);
 }
 
-/// The ids a send passes: the chips on screen.
-pub(super) fn ids(s: &State) -> Vec<String> {
-    s.reference_items.iter().map(|i| i.id.clone()).collect()
+fn ids_of(items: &[references::Item]) -> Vec<String> {
+    items.iter().map(|i| i.id.clone()).collect()
+}
+
+/// The ids a send from the box `key` passes. A button can open a new conversation and send in one press, before `poll`
+/// reads that box's chips, so the list on screen counts only when it is that box's. None: this window could not read
+/// them, and the engine reads the conversation's saved list itself.
+pub(super) fn ids(s: &State, key: &str) -> Option<Vec<String>> {
+    if s.references_key == key {
+        return (!s.reference_work.load_failed).then(|| ids_of(&s.reference_items));
+    }
+    key.starts_with("pending:")
+        .then(|| s.reference_work.draft_items.get(key).map(|items| ids_of(items)).unwrap_or_default())
+}
+
+/// A folder or repository is still being added to the box on screen.
+pub(super) fn still_adding(s: &State) -> bool {
+    s.reference_work.busy && key_now(s).as_deref() == Some(s.references_key.as_str())
+}
+
+/// A first message was accepted while another box was on screen: its references wait in the box it left no longer.
+pub(super) fn sent(s: &mut State, key: &str, ids: &[String]) {
+    if let Some(draft) = s.reference_work.draft_items.get_mut(key) {
+        draft.retain(|item| !ids.contains(&item.id));
+    }
+    s.reference_work.draft_items.retain(|_, draft| !draft.is_empty());
+    if s.references_key == key {
+        s.reference_items.retain(|item| !ids.contains(&item.id));
+    }
 }
 
 /// The owner and generation of a drawn control. The cached poll key alone can be one frame behind.

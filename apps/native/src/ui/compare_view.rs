@@ -2631,7 +2631,8 @@ fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,fol
 fn return_comparison_ask(s: &mut State, draft_key: &Option<String>, words: &str, files: &[String], tags: &[String], why: &str) {
     if let Some(key) = draft_key {
         crate::send_away::return_draft(s, &crate::send_away::Origin {
-            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec())
+            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec()),
+            carried: Default::default(),
         }, why);
     }
     if crate::composer_wiring::conversation_draft_key(s) == *draft_key {

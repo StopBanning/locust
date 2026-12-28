@@ -8,6 +8,22 @@ pub(super) struct Origin {
     pub(super) words: String,
     // A queue or a card may send a different message without owning the box's chips.
     pub(super) files: Option<Vec<String>>,
+    pub(super) carried: Carried,
+}
+
+/// What a press took from beside the words, so that a refusal gives it all back. Electron clears these only once the
+/// start is accepted.
+#[derive(Clone, Default)]
+pub(super) struct Carried {
+    pub(super) notes: Vec<locust_core::diff_notes::DiffNote>,
+    /// Whose notes they are, which is not always the box they were sent from.
+    pub(super) notes_of: Option<String>,
+    pub(super) points: Vec<page_points_ui::Part>,
+    /// The page the model was picked on (None: the conversation), the teammate it was picked for, and the pick.
+    pub(super) pick: Option<(Option<pages::Page>, String, TurnPick)>,
+    pub(super) left_out: Vec<String>,
+    /// The reference ids this start was given.
+    pub(super) references: Vec<String>,
 }
 
 /// One press of Send. Electron gives each its own key (App.tsx:5771 `pending:N`) and its run remembers its own mode.
@@ -439,6 +455,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
                 issue_list::reload_on_receipt(s);
                 let first_turn = send.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none());
+                if first_turn { reference_chips::sent(s, &send.origin.draft_key, &send.origin.carried.references); }
                 if let Some(flight) = send.flight.take().filter(|flight| flight.conversation_id.is_none()) {
                     let admitted = AdmittedRow { conversation: started.conversation_id.clone(),
                         turn: turn_of(&started), flight, attempt: send.start.attempt };
@@ -710,11 +727,32 @@ pub(super) fn stop_pressed_again(s: &mut State) {
 pub(super) const RETURNED_ELSEWHERE: &str =
     "Your last message was not sent. It is back in the box of the conversation you wrote it in.";
 
+/// The one-time pick a refused send took: the next press runs on what the person chose, not the teammate's usual.
+pub(super) fn give_back_pick(s: &mut State, origin: &Origin, here: bool) {
+    let Some((page, teammate, pick)) = origin.carried.pick.clone() else { return };
+    let from_home = page.is_some() && teammate == LEDGER_TARGET;
+    if let Some(page) = page {
+        s.page_picks.entry((page, teammate.clone())).or_insert_with(|| pick.clone());
+    }
+    // Nobody's box goes back to Home, where the page's own pick is the one read.
+    if here && !from_home { s.picks.entry(teammate).or_insert(pick); }
+}
+
+fn give_back_carried(s: &mut State, origin: &Origin, here: bool) {
+    let carried = origin.carried.clone();
+    s.diff_notes.give_back(carried.notes_of, carried.notes);
+    page_points_ui::put_back(s, carried.points);
+    if here && s.left_out_by_you.is_empty() { s.left_out_by_you = carried.left_out; }
+    give_back_pick(s, origin, here);
+}
+
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
     // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
     let later_start = on_a_starting_row(s, &origin.draft_key);
-    if !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
+    let here = !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key);
+    give_back_carried(s, origin, here);
+    if here {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
         // The files cleared on Send, before the ones attached since. Electron drops those (Composer.tsx:1324).

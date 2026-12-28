@@ -657,7 +657,7 @@ fn job217_the_failed_admission_uses_the_original_box_and_says_nothing_ran() {
     rt.update(|s,_| {
         crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
         let key = crate::conversation_draft_key(s).unwrap();
-        let origin = crate::send_away::Origin { draft_key: key, queue_key: None, words: "Keep my message".into(), files: Some(vec![]) };
+        let origin = crate::send_away::Origin { draft_key: key, queue_key: None, words: "Keep my message".into(), files: Some(vec![]), carried: Default::default() };
         crate::send_away::return_draft(s, &origin, &locust_core::ledger_failure::sentence(Some("The record could not be made.")));
     });
     rt.frame(0.0);

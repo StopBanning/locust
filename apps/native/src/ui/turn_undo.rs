@@ -60,6 +60,8 @@ pub(super) struct Panel {
     pub(super) states: HashMap<String, UndoState>,
     asking: HashSet<String>,
     pub(super) resume_attempt: Option<crate::recovery_card::Attempt>,
+    /// The one-time pick a Resume took, until it is accepted: whose it was, and the pick.
+    pub(super) resume_pick: Option<(String, TurnPick)>,
     pub(super) resume_unknown: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     undoing: bool,
     refusal: Option<(PathBuf, String, String)>,

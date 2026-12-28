@@ -219,6 +219,7 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
         s.draft.replace_text(since);
         s.send_origin = Some(send_away::Origin {
             draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: Some(vec![]),
+            carried: Default::default(),
         });
         let (land, landed) = mpsc::channel();
         s.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
@@ -259,6 +260,7 @@ fn schedule_refusal(rt: &mut Runtime<State>, words: &str, files: &[&str]) -> (mp
     rt.state.send_origin = Some(send_away::Origin {
         draft_key, queue_key: None, words: words.into(),
         files: Some(files.iter().map(|p| (*p).into()).collect()),
+        carried: Default::default(),
     });
     let (go, wait) = mpsc::channel();
     let (land, landed) = mpsc::channel();
@@ -491,6 +493,83 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
     assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+}
+
+fn a_note() -> locust_core::diff_notes::DiffNote {
+    locust_core::diff_notes::DiffNote {
+        key: "src/app.ts:add::11".into(), path: "src/app.ts".into(), line: Some(11), kind: '+',
+        code: "const port = 3001".into(), text: "Read it from PORT.".into(),
+    }
+}
+
+fn a_page_part() -> locust_core::browser_point::PagePointChip {
+    let point = locust_core::browser_point::read_browser_point(&serde_json::json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("a made-up picker answer").point;
+    locust_core::browser_point::PagePointChip { id: "point-1".into(), point, note: String::new(), attachment: None }
+}
+
+/// Electron empties the notes, the parts and the pick only once the start is accepted. Here the press takes them, so a
+/// refusal has to put each one back, in the conversation it was written for.
+#[test]
+fn a_refused_send_gives_back_its_note_its_page_part_and_its_one_time_pick() {
+    for away in [false, true] {
+        let mut rt = refusal_fixture();
+        rt.state.selected_ready = true;
+        rt.state.route_can_run = true;
+        let who = rt.state.ledger.as_ref().unwrap().header.id.clone();
+        let pick = TurnPick { model: "gpt-6-astra".into(), effort: None, runtime: None, account: None };
+        rt.update(|s, _| {
+            s.draft.replace_text(WORDS);
+            s.diff_notes.waiting = vec![a_note()];
+            s.page_points.chips = vec![a_page_part()];
+            s.picks.insert(who.clone(), pick.clone());
+        });
+        let (sent, sent_prompt) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        rt.state.test_send = Some(Arc::new(move |_, prompt| {
+            sent.send(prompt).unwrap();
+            wait.lock().unwrap().recv_timeout(HOLD).unwrap();
+            Err(REFUSAL.into())
+        }));
+        let (wake, landed) = mpsc::channel();
+        rt.state.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        press(&mut rt, "send");
+        let prompt = sent_prompt.recv_timeout(ARRIVES).unwrap();
+        assert!(prompt.contains("Read it from PORT.") && prompt.contains("button#save"), "{prompt}");
+        assert!(rt.state.diff_notes.waiting.is_empty() && rt.state.page_points.chips.is_empty());
+        if away { move_box(&mut rt, pages::Page::Home); }
+        finish_refusal(&mut rt, (release, landed));
+        if away {
+            assert!(rt.state.diff_notes.waiting.is_empty(), "the note is not for Home's message");
+            move_box(&mut rt, pages::Page::Conversation);
+        } else {
+            assert_eq!(rt.state.picks.get(&who), Some(&pick), "the next press runs where the person chose");
+        }
+        assert_eq!(rt.state.draft.text, WORDS);
+        assert_eq!(rt.state.diff_notes.waiting, [a_note()], "away: {away}");
+        assert_eq!(rt.state.page_points.chips, [a_page_part()], "away: {away}");
+    }
+}
+
+// Electron: "Wait for the references to be ready. Your message is still in the box."
+#[test]
+fn send_waits_for_a_reference_still_being_added() {
+    let mut rt = refusal_fixture();
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.draft.replace_text(WORDS);
+        s.references_key = ORIGINAL.into();
+        s.reference_work.busy = true;
+        submit_composer(s, tx, false);
+    });
+    assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending());
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Wait for the references to be ready. Your message is still in the box."));
 }
 
 const SECOND: &str = "then check the signup page";
@@ -1848,7 +1927,7 @@ fn removing_a_teammate_whose_send_was_left_behind_says_it_stops_their_work() {
     };
     let mut s = State::default();
     s.teammates = vec![mate("tm_left"), mate("tm_idle")];
-    s.send_origin = Some(crate::send_away::Origin { draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: None });
+    s.send_origin = Some(crate::send_away::Origin { draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: None, carried: Default::default() });
     s.flight = Some(Flight {
         teammate_id: "tm_left".into(), conversation_id: Some(ORIGINAL.into()), header: None, after_tip: None,
         message: Some(WORDS.into()),

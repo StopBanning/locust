@@ -1908,6 +1908,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
+    let picked_here = if from_page { s.page_picks.get(&(page, teammate_id.clone())) } else { s.picks.get(&teammate_id) }
+        .map(|pick| (from_page.then_some(page), teammate_id.clone(), pick.clone()));
     let pick = if from_page {
         s.page_picks.remove(&(page, teammate_id.clone()))
             .or_else(|| (page == pages::Page::Home).then_some(s.saved_home_setup.as_ref()).flatten()
@@ -1957,12 +1959,23 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let picked_files = if consumes_files { s.attached.clone() }
         else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
     let named_project = named_project_send::take_move(s);
-    send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
+    let references = reference_chips::ids(s, &draft_key);
+    let carried = send_away::Carried {
+        // Only the box's own press takes what waits in the box. A queued row has its notes in its words, and a card's
+        // message is not the one they were written for.
+        notes: if consumes_files { s.diff_notes.waiting.clone() } else { Vec::new() },
+        notes_of: s.diff_notes.owner.clone(),
+        points: std::mem::take(&mut s.page_points.going),
+        pick: picked_here,
+        left_out: s.left_out_by_you.clone(),
+        references: references.clone().unwrap_or_default(),
+    };
+    send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files, carried });
     send_away::set_named_project(s,named_project.clone());
     send_away::set_cloud(s, cloud.clone());
     let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
     // The notes on the changes go with this message, as one block after the person's words.
-    let message = diff_notes_ui::take_into(s, message);
+    let message = if consumes_files { diff_notes_ui::take_into(s, message) } else { message };
     s.own_turn = None;
     // Keep the real teammate ID on ledger sends and capture this conversation's header and tip on the flight.
     s.flight = Some(Flight {
@@ -1995,7 +2008,6 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if let Some(moved)=&named_project && let Some(header)=s.flight.as_mut().and_then(|f|f.header.as_mut()) {
         header.folder=Some(moved.to.to_string_lossy().into_owned());
     }
-    let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
     // An earlier message being edited: the turn starts again from the one before it, after the files the person asked to
@@ -2056,7 +2068,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                 let origin = native::Origin {
                         // A direct send from this window, not a host, relay or routine origin.
                         as_runtime_command: true,
-                        reference_ids: Some(references),
+                        reference_ids: references,
                         issue,
                         window_send_id,
                         runtime,
@@ -3990,6 +4002,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
             let after = s.flight.as_ref().and_then(|f| f.after_tip.clone());
             match result {
                 Ok(started) => {
+                    s.turn_undo.resume_pick = None;
                     send_away::accepted_on_screen(s, &started);
                     send_away::named_project_admitted(s);
                     issue_list::reload_on_receipt(s);
@@ -4116,14 +4129,19 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         refresh_recent(s);
                         set_status(s, &id, &send_away::unconfirmed_note(&error), StatusTone::Red);
                     } else {
-                        if let Some(message) = message
-                            && !requeued_after_busy(s, &error)
-                        {
-                            if let Some(origin) = &origin {
-                                send_away::return_draft(s, origin, &error);
-                            } else {
-                                restore_failed_draft(s, message);
+                        if let Some(message) = message {
+                            let requeued = requeued_after_busy(s, &error);
+                            match &origin {
+                                // Its words are the queue's or the card's again, and the pick is for them.
+                                Some(origin) if requeued => send_away::give_back_pick(s, origin, true),
+                                Some(origin) => send_away::return_draft(s, origin, &error),
+                                None if requeued => {}
+                                None => restore_failed_draft(s, message),
                             }
+                        }
+                        // A refused Resume had taken the pick too.
+                        if origin.is_none() && let Some((who, pick)) = s.turn_undo.resume_pick.take() {
+                            s.picks.entry(who).or_insert(pick);
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }

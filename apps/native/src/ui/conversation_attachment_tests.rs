@@ -132,6 +132,7 @@ fn returned_file_and_newer_files_appear_once_on_arrival() {
     visit(&mut rt, B);
     rt.update(|s,_| crate::send_away::return_draft(s, &crate::send_away::Origin {
         draft_key: CA.into(), queue_key: None, words: "the words".into(), files: Some(vec!["sent.md".into(), "second.md".into()]),
+        carried: Default::default(),
     }, "The send did not start."));
     shows(&rt, "", &[]);
     visit(&mut rt, A);

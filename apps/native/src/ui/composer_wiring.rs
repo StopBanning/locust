@@ -1210,6 +1210,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
         return;
     }
+    if crate::reference_chips::still_adding(s) {
+        s.composer_note = Some("Wait for the references to be ready. Your message is still in the box.".into());
+        return;
+    }
     if send_blocked_now(s).is_some() || !can_send(s) {
         if let Some(why) = send_blocked_now(s) {
             s.composer_note = Some(why.to_owned());
@@ -1264,6 +1268,9 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if !s.queue_io.managed() { s.queue_in_flight = None; }
     s.queue_originals.clear();
     crate::send_with_draft(s, tx, Some(original));
+    // Still here: nothing was started, so the parts are in the box again.
+    let going = std::mem::take(&mut s.page_points.going);
+    if s.compare.composer_mode == compare_view::CompareComposerMode::Direct { crate::page_points_ui::put_back(s, going); }
 }
 
 pub(super) fn queue_phase(s: &State) -> &'static str {
