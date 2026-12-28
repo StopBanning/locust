@@ -3,8 +3,16 @@
 use super::*;
 use std::collections::HashMap;
 
-const HOME: &str = "/Users/colin";
-const WS: &str = "/Users/colin/shop";
+// Drive-qualified on Windows: a leading slash alone is drive-relative,
+// so the real resolver quite correctly looks under the current drive.
+#[cfg(windows)]
+const HOME: &str = "C:/made-up/person";
+#[cfg(windows)]
+const WS: &str = "C:/made-up/person/shop";
+#[cfg(not(windows))]
+const HOME: &str = "/made-up/person";
+#[cfg(not(windows))]
+const WS: &str = "/made-up/person/shop";
 
 fn normal(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
