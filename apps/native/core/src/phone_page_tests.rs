@@ -512,3 +512,13 @@ fn job255_d_superseded_pairing_answers_cannot_replace_latest_pairing() {
 fn job255_d_old_note_list_cannot_erase_a_newer_acknowledged_note() {
     phone_relay_cache_case("oldNoteListCannotEraseANewerAcknowledgedNote");
 }
+
+#[test]
+fn f501_a_phone_question_has_no_approval_buttons_and_keeps_ordinary_approvals() {
+    phone_ui_case("questionWaitsForTheComputer");
+}
+
+#[test]
+fn f501_an_older_phone_decision_receipt_says_the_question_still_waits_on_the_computer() {
+    phone_ui_case("olderPhoneDecisionReceiptNamesTheStillWaitingQuestion");
+}

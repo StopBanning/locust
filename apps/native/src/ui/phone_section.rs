@@ -1401,6 +1401,9 @@ impl PhoneCalls for PhoneScoutCalls {
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool {
         self.engine.answer_card(approval_id, approve)
     }
+    fn answer_card_checked(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        self.engine.answer_card_checked(approval_id, approve)
+    }
 
     fn send(&self, mission_id: &str, text: &str) -> PhoneSent { self.engine.send(mission_id, text) }
 

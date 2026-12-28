@@ -1396,6 +1396,7 @@ impl PhoneCalls for FakeCalls {
                 name: None,
                 exact: None,
                 plain: None,
+                answer_on_computer: false,
             }],
             conversations: Vec::new(),
             scout: None,

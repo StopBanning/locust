@@ -210,6 +210,11 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// Answer a card once.
     fn decide(&self, approval_id: &str, decision: Decision, reason: Option<String>) -> Result<(), String>;
+    /// The phone can answer approvals only; an older/unknown engine must
+    /// never fall back to the desktop's general decision path.
+    fn decide_phone(&self, _approval_id: &str, _approve: bool) -> Result<(), String> {
+        Err("That card could not be answered from the phone.".into())
+    }
     /// Answer a question card: each question's answers by its id, a chosen option by its label.
     fn answer(&self, approval_id: &str, answers: Vec<(String, Vec<String>)>) -> Result<(), String>;
     /// Save an allow or deny rule from the card, then answer it once.
@@ -409,6 +414,9 @@ impl EngineApi for InProcess {
     }
     fn decide(&self, approval_id: &str, decision: Decision, reason: Option<String>) -> Result<(), String> {
         native::decide_approval(approval_id, decision, reason)
+    }
+    fn decide_phone(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        native::approvals_channel().decide_phone(approval_id, approve).map(|_| ())
     }
     fn answer(&self, approval_id: &str, answers: Vec<(String, Vec<String>)>) -> Result<(), String> {
         native::answer_approval(approval_id, answers)

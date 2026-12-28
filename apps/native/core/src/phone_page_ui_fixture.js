@@ -20,7 +20,7 @@ function phoneFixture(source) {
     addEventListener(name, body) { this.handlers[name] = body; }
     fire(name) { this.handlers[name]?.({ preventDefault() {} }); }
     appendChild(node) { assert(!node.parent); node.parent = this; this.children.push(node); }
-    append(...nodes) { nodes.forEach(node => this.appendChild(node)); }
+    append(...nodes) { nodes.forEach(node => this.appendChild(typeof node === "string" ? document.createTextNode(node) : node)); }
     contains(node) { return this === node || this.children.some(child => child.contains(node)); }
     removeChild(node) {
       const index = this.children.indexOf(node);
@@ -76,7 +76,7 @@ function phoneFixture(source) {
     paired: () => true, problem: () => '',
     off: false, offline() { return this.off; },
     holdTurns: false, holdStates: false,
-    heldNotes: [], removed: [], removalFails: false,
+    heldNotes: [], removed: [], removalFails: false, waitingCards: [], decideReply: { ok: true },
     notes() { return this.heldNotes.slice(); },
     takeBack(entry) {
       this.removed.push(entry.note);
@@ -88,7 +88,7 @@ function phoneFixture(source) {
     api(path, body) {
       reads.push({ path, body });
       if (path === '/api/state') {
-        const result = { conversations: conversations.slice(), waiting: [], scout: [] };
+        const result = { conversations: conversations.slice(), waiting: this.waitingCards.slice(), scout: [] };
         if (this.holdStates) return new Promise((resolve,reject) => heldStates.push({ok:()=>resolve(result),fail:()=>reject(new Error('Local older read unavailable'))}));
         return Promise.resolve(result);
       }
@@ -98,6 +98,7 @@ function phoneFixture(source) {
         if (this.holdTurns) return new Promise(resolve => heldTurns.push(() => resolve(result)));
         return Promise.resolve(result);
       }
+      if (path === '/api/decide') return Promise.resolve(this.decideReply);
       if (path === '/api/send') return new Promise((resolve,reject) => { assert.equal(answerSend, null); answerSend = resolve; refuseSend = reject; });
       throw Error('Unexpected local fixture request');
     }
@@ -415,4 +416,40 @@ async function overlappingListReadsLeaveOnlyTheLatestReceipt(source) {
     assert.deepEqual(names(), ['New local heading','b'], 'an older list receipt must not replace the latest list');
     assert.equal(f.refreshTimers(), 1, 'only the newest read owns a timer');
   }
+}
+
+// Actual rendered waiting cards, not a source assertion. The transport is local.
+async function questionWaitsForTheComputer(source) {
+  const f = phoneFixture(source);
+  const question = { approvalId: 'question-fixture', name: 'Made-up teammate', summary: 'Which option?', answerOnComputer: true };
+  const approval = { approvalId: 'approval-fixture', name: 'Made-up teammate', summary: 'Read a file' };
+  f.transport.waitingCards = [question, approval];
+  f.page.refresh(); await f.flush();
+  const cards = f.root.querySelectorAll('.card');
+  const card = cards.find(c => c.querySelector('.what')?.textContent === question.summary);
+  assert(card, 'the question remains on the phone');
+  assert.equal(card.querySelectorAll('button').length, 0, 'there are no approval buttons on a question');
+  assert.equal(card.querySelector('.note')?.textContent, 'Answer this one in Locust on your computer.');
+  const ordinary = cards.find(c => c.querySelector('.what')?.textContent === approval.summary);
+  assert.deepEqual(ordinary.querySelectorAll('button').map(b => b.textContent), ['Allow once', 'Deny']);
+  ordinary.querySelectorAll('button')[0].fire('click'); await f.flush();
+  assert.deepEqual(f.reads.filter(r => r.path === '/api/decide').map(r => r.body), [{ approvalId: approval.approvalId, approve: true }]);
+  assert.equal(f.document.querySelector('.toast').textContent, 'Allowed once.');
+  assert(f.root.querySelectorAll('.card').some(c => c.querySelector('.what')?.textContent === question.summary));
+}
+async function olderPhoneDecisionReceiptNamesTheStillWaitingQuestion(source) {
+  const f = phoneFixture(source);
+  const question = { approvalId: 'question-fixture', name: 'Made-up teammate', summary: 'Which option?' };
+  // An older display has not yet received the new projection. The checked
+  // owner refuses the action and the next read has the correct marker.
+  f.transport.waitingCards = [question];
+  f.page.refresh(); await f.flush();
+  const stale = f.root.querySelector('.card').querySelectorAll('button')[1];
+  f.transport.waitingCards = [{ ...question, answerOnComputer: true }];
+  f.transport.decideReply = { ok: false, message: 'Answer this one in Locust on your computer.' };
+  stale.fire('click'); await f.flush();
+  assert.equal(f.document.querySelector('.toast').textContent, 'Answer this one in Locust on your computer.');
+  const card = f.root.querySelector('.card');
+  assert.equal(card.querySelector('.what').textContent, question.summary);
+  assert.equal(card.querySelectorAll('button').length, 0);
 }

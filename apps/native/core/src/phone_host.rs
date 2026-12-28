@@ -149,6 +149,7 @@ pub struct PhoneWaiting {
     pub name: Option<String>,
     pub exact: Option<String>,
     pub plain: Option<PhonePlain>,
+    pub answer_on_computer: bool,
 }
 
 impl PhoneWaiting {
@@ -163,6 +164,9 @@ impl PhoneWaiting {
         }
         if let Some(exact) = &self.exact {
             obj.insert("exact".into(), json!(exact));
+        }
+        if self.answer_on_computer {
+            obj.insert("answerOnComputer".into(), json!(true));
         }
         if let Some(plain) = &self.plain {
             obj.insert("plain".into(), plain.to_json());
@@ -308,6 +312,9 @@ pub trait PhoneCalls: Send + Sync {
     fn turns(&self, mission_id: &str) -> Option<Vec<PhoneTurn>>;
     fn checked_turns(&self, mission_id: &str) -> Result<Option<Vec<PhoneTurn>>, String> { Ok(self.turns(mission_id)) }
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool;
+    fn answer_card_checked(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        self.answer_card(approval_id, approve).then_some(()).ok_or_else(|| "That card was already answered.".into())
+    }
     fn send(&self, mission_id: &str, text: &str) -> PhoneSent;
     fn dismiss_scout(&self, _card_id: &str) -> Option<bool> {
         None
@@ -762,10 +769,12 @@ pub fn answer_phone(
             obj.get("approve").and_then(Value::as_bool),
         )
     {
-        return Some(PhoneAnswer {
-            status: 200,
-            data: json!({ "ok": calls.answer_card(approval_id, approve) }),
-        });
+        let answer = calls.answer_card_checked(approval_id, approve);
+        let data = match answer {
+            Err(why) if why == crate::approval::PHONE_QUESTION => json!({"ok":false,"message":why}),
+            other => json!({"ok":other.is_ok()}),
+        };
+        return Some(PhoneAnswer { status: 200, data });
     }
     if pathname == "/api/scout/dismiss"
         && let Some(obj) = fields

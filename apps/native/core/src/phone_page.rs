@@ -1013,6 +1013,12 @@ const UI: &str = r####"
   }
   function waitingCard(item) {
     var card = el('div', { class: 'card', 'data-waiting': true });
+    if (item.answerOnComputer === true) {
+      card.append(el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),
+        el('div', { class: 'what', text: item.summary }),
+        el('div', { class: 'note', text: 'Answer this one in Locust on your computer.' }));
+      return card;
+    }
     var buttons = [
       el('button', { class: 'act yes', type: 'button', text: 'Allow once' }),
       el('button', { class: 'act no', type: 'button', text: 'Deny' })
@@ -1021,7 +1027,7 @@ const UI: &str = r####"
       button.addEventListener('click', function () {
         buttons.forEach(function (b) { b.disabled = true; });
         transport.api('/api/decide', { approvalId: item.approvalId, approve: index === 0 }).then(function (r) {
-          toast(r.ok ? (index === 0 ? 'Allowed once.' : 'Denied.') : 'That card was already answered.');
+          toast(r.ok ? (index === 0 ? 'Allowed once.' : 'Denied.') : r.message === 'Answer this one in Locust on your computer.' ? r.message : 'That card was already answered.');
           refresh();
         }).catch(function (e) { buttons.forEach(function (b) { b.disabled = false; }); if (e.message !== 'unpaired') toast(e.message); });
       });
