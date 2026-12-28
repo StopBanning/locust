@@ -334,6 +334,8 @@ fn cuts_a_big_conversation_into_pieces_and_sends_again_only_the_piece_that_grew(
         push_profile(&profile.0, &opts),
         SyncPushed::Ok { sent: 1, bytes: 11, .. }
     ));
+    // Another computer puts its pieces back together.
+    assert_eq!(mission_a(&relay, &mine, &keys), Ok(format!("{}y", "x".repeat(CHUNK_BYTES + 10))));
 }
 
 #[test]
