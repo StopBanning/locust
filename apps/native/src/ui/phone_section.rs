@@ -93,6 +93,8 @@ pub(crate) struct PhoneAnywhereLink {
     read_again: bool,
     #[cfg(test)]
     wifi_host: Option<Arc<PhoneHost>>,
+    #[cfg(test)]
+    wifi_platform_available: Option<bool>,
     settings_failure: Option<&'static str>,
     away: Option<Arc<ScoutAway>>,
     away_status: Option<ScoutAwayStatus>,
@@ -1814,8 +1816,20 @@ fn wifi_host(s: &State) -> Option<Arc<PhoneHost>> {
     { let _ = s; HOST.get().cloned() }
 }
 
+fn wifi_refusal(s: &State) -> Option<&'static str> {
+    #[cfg(test)]
+    let available = s.phone_anywhere_link.wifi_platform_available.unwrap_or(true);
+    #[cfg(not(test))]
+    let available = { let _ = s; cfg!(unix) };
+    locust_core::phone_server::wifi_platform_refusal(available)
+}
+
 fn set_mode(s: &mut State, mode: PhoneMode) {
     if s.phone_anywhere_link.phone_busy() { return; }
+    if mode == PhoneMode::Wifi && let Some(why) = wifi_refusal(s) {
+        s.phone_anywhere_link.settings_failure = Some(why);
+        return;
+    }
     s.phone_anywhere_link.settings_failure = None;
     // Do not turn off Wi-Fi if the replacement cannot be opened at all.
     if mode == PhoneMode::Anywhere && s.phone_anywhere_link.live.is_none() {
@@ -1911,6 +1925,7 @@ pub(crate) fn open() {
         listener: Arc::new(TcpPhoneListener),
         refusal: Arc::new(|| {
             locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone")
+                .or_else(|| locust_core::phone_server::wifi_platform_refusal(cfg!(unix)).map(str::to_owned))
         }),
         addresses: Arc::new(|| phone_addresses(&interfaces())),
         port: PHONE_PORT,
@@ -1984,6 +1999,10 @@ fn new_code(s: &mut State) {
 
 fn pick_way(s: &mut State, wifi: bool) {
     if s.phone_anywhere_link.phone_busy() { return; }
+    if wifi && let Some(why) = wifi_refusal(s) {
+        s.phone_anywhere_link.settings_failure = Some(why);
+        return;
+    }
     let mode = current_mode(s);
     if mode == PhoneMode::Off {
         s.phone_picked_wifi = wifi;
@@ -5375,6 +5394,44 @@ mod tests {
         click_key(&mut rt2, "phone-way-wifi");
         assert!(!rt2.state.phone_anywhere_link.is_live(), "switching to Wi-Fi should drop PhoneAnywhere");
         assert_eq!(rt2.state.phone_anywhere.as_ref().map(|a| a.enabled), Some(false));
+    }
+
+    #[test]
+    fn unavailable_wifi_does_not_turn_off_an_existing_anywhere_link() {
+        let (_root, store) = temp_store("unsupported-wifi");
+        let relay = FakeRelay::new();
+        let connector = relay.connector();
+        let mut rt = Box::new(headless_window(store, move |link| {
+            link.wifi_platform_available = Some(false);
+            link.set_test_relay(connector, "https://relay.test", None);
+        }));
+        click_key(&mut rt, "phone-way-wifi");
+        assert!(!rt.state.phone_picked_wifi);
+        assert!(all_text(&rt.elements()).contains("Only on this Wi-Fi is not available on this system yet."));
+        // A previously selected Wi-Fi mode still reaches the actual switch road.
+        rt.update(|s, _| {
+            s.phone_picked_wifi = true;
+            // A prior chooser refusal must not satisfy the switch's own receipt.
+            s.phone_anywhere_link.settings_failure = None;
+        });
+        rt.frame(0.0);
+        // The old drawn warning can animate out; it is no longer the held receipt.
+        assert!(rt.state.phone_anywhere_link.settings_failure.is_none());
+        assert!(rt.accessibility_action("phone-switch", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert_eq!(rt.state.phone_anywhere_link.settings_failure, Some("Only on this Wi-Fi is not available on this system yet."));
+        assert!(!rt.state.phone_anywhere.as_ref().is_some_and(|a| a.enabled));
+        assert!(!rt.state.phone_anywhere_link.phone_busy());
+        assert!(all_text(&rt.elements()).contains("Only on this Wi-Fi is not available on this system yet."));
+        rt.update(|s, _| s.phone_picked_wifi = false);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        click_key(&mut rt, "phone-way-wifi");
+        assert!(rt.state.phone_anywhere.as_ref().is_some_and(|a| a.enabled));
+        assert!(rt.state.phone_anywhere_link.is_live());
+        assert_eq!(sent(&relay, "reset"), 0);
+        assert!(!rt.state.phone_anywhere_link.phone_busy());
+        assert!(all_text(&rt.elements()).contains("Only on this Wi-Fi is not available on this system yet."));
     }
 
     // The real host's command can be held without waiting on the window

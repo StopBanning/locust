@@ -584,6 +584,36 @@ fn ignores_a_saved_phone_opt_in_and_refuses_forged_pairing_without_a_listener_or
 }
 
 #[test]
+fn unsupported_local_wifi_keeps_the_host_off_on_load_and_enable() {
+    let (dir, former, _, secrets, _, _) = harness();
+    assert!(former.set_enabled(true).enabled, "a formerly supported computer saved an enabled setting");
+    former.dispose();
+    let path = dir.0.join(PHONE_FILE);
+    let previous = std::fs::read(&path).unwrap();
+    let listener = FakeListenerFactory::new();
+    let host = PhoneHost::new(PhoneHostOptions {
+        directory: dir.0.clone(),
+        page: Arc::new(String::new),
+        calls: FakeCalls::new(),
+        secrets: secrets.clone(),
+        listener: listener.clone(),
+        refusal: Arc::new(|| crate::phone_server::wifi_platform_refusal(false).map(str::to_owned)),
+        addresses: Arc::new(Vec::new),
+        port: 0,
+        now_ms: Arc::new(|| 0),
+    });
+    assert_eq!(crate::phone_server::wifi_platform_refusal(true), None);
+    for state in [host.load(), host.set_enabled(true), host.settings()] {
+        assert!(!state.enabled);
+        assert!(state.url.is_none());
+        assert_eq!(state.message.as_deref(), Some("Only on this Wi-Fi is not available on this system yet."));
+    }
+    assert_eq!(listener.bind_count.load(Ordering::Relaxed), 0);
+    assert_eq!(secrets.sealed.lock().unwrap().len(), 1, "no new key and no deletion");
+    assert_eq!(std::fs::read(&path).unwrap(), previous);
+}
+
+#[test]
 fn pairing_key_is_sealed_in_secret_box_never_plaintext_and_scrubbed_from_errors() {
     let (dir, host, _, secrets, _, _) = harness();
     let on = host.set_enabled(true);
