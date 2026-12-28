@@ -209,3 +209,25 @@ fn a_live_receiving_turn_outranks_a_stale_completed_summary() {
     });
     assert_eq!(state(&rt, "msg_fix").as_deref(), Some("Working"));
 }
+
+#[test]
+fn the_open_button_under_a_beside_turn_opens_its_exact_received_conversation() {
+    let mut rt = window(&[("msg_fix", CASPER, FIX)], false, |s| {
+        delivered(s, "msg_fix", "mis_fix", false);
+        let lead = s.ledger.take().unwrap();
+        s.conversations.get_mut("tm_bro").unwrap().conversation_id = Some("mis_middle".into());
+        s.beside = Some(crate::beside::BesideState {
+            mission_id: LEAD.into(), title: "The lead beside".into(), owner_name: Some("Bro".into()),
+            items: lead.items, metas: lead.snapshot.turn_metas.clone(), snapshot: Some(lead.snapshot),
+            ..Default::default()
+        });
+    });
+    let panel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("beside-panel")).unwrap();
+    let open = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("handed-out-open-msg_fix")).unwrap();
+    assert!(open.path.starts_with(&format!("{}/", panel.path)), "the pressed control belongs to the beside panel");
+    let (x, y) = rt.find("handed-out-open-msg_fix").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..5 { rt.frame(0.05); }
+    assert_eq!(rt.state.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()), Some("mis_fix"));
+}
