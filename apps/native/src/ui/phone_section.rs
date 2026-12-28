@@ -833,7 +833,13 @@ pub(crate) fn mirror_desk(s: &mut State) {
 pub(super) type DeskSettings = (locust_core::workspace_settings::WorkspaceSettings, serde_json::Value);
 
 pub(super) fn take_desk_settings(s: &mut State) -> Option<DeskSettings> {
-    s.phone_anywhere_link.desk_settings.lock().unwrap_or_else(|e| e.into_inner()).take()
+    // A browser writer holds this slot through its checked disk write.
+    // A busy slot is not an empty receipt; the writer wakes us on release.
+    match s.phone_anywhere_link.desk_settings.try_lock() {
+        Ok(mut pending) => pending.take(),
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner().take(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
 }
 
 /// index.ts WORKSPACE_SETTINGS_CHANGE_CHANNEL: a paired browser changes only the settings that grant nothing, whatever
