@@ -172,6 +172,11 @@ pub fn save_with_receipt(store: &Store, mut r: Value) -> Result<Value, String> {
         }
         let next_inputs = crate::routine_inputs::parse_inputs_array(next_inputs)
             .ok_or_else(|| "Routine inputs are invalid".to_string())?;
+        // A new time counts from now, as a resumed one does: one that already passed was never this routine's to run
+        // or to miss.
+        if r.get("schedule").is_some_and(|s| !s.is_null() && *s != rows[at]["schedule"]) {
+            rows[at]["resumedAt"] = json!(now());
+        }
         // Editor changes only these fields; never accept replacement progress or reset run counts.
         for key in ["name", "steps", "schedule"] {
             if r.get(key).is_none() { continue; }
