@@ -183,6 +183,10 @@ pub trait ScoutDeps: Send + Sync {
     fn has_check_support(&self) -> bool {
         false
     }
+    /// The project the folder check runs in, and a fix is made from.
+    fn workspace_id(&self) -> Option<String> {
+        None
+    }
     fn folder_busy(&self) -> bool {
         false
     }
@@ -906,6 +910,7 @@ impl Scout {
 
         if from.settings.watches.check && self.deps.has_check_support() && !self.deps.folder_busy()
         {
+            let workspace = self.deps.workspace_id();
             let mark = self.deps.folder_mark();
             if let Some(m) = &mark
                 && mark.as_deref() != from.folder_mark.as_deref()
@@ -913,13 +918,16 @@ impl Scout {
                 && let Some(result) = self.deps.run_check()
                 && !self.deps.folder_busy()
             {
-                let before = from.last_check.as_ref().map(|c| c.passed);
-                facts.extend(check_facts(before, &result, m));
+                // Another project's check says nothing about this one's.
+                let before = from
+                    .last_check
+                    .as_ref()
+                    .and_then(|c| c.of(workspace.as_deref()))
+                    .map(|c| c.passed);
+                let told = check_facts(before, &result, m);
+                last_check = Some(LastCheck::after(from.last_check.as_ref(), workspace, &result, &told));
+                facts.extend(told);
                 folder_mark = Some(m.clone());
-                last_check = Some(LastCheck {
-                    passed: result.passed,
-                    command: Some(result.command),
-                });
             }
             check_stale = mark.is_some() && mark != folder_mark;
         }
@@ -1269,8 +1277,15 @@ impl Scout {
         let brief_due = from.settings.brief_at.is_some_and(|h| at.hour() >= h)
             && from.last_brief_day.as_deref() != Some(&day)
             && !in_quiet_hours(from.settings.quiet, at);
+        // A check that turned in this project leaves another project's card, and the fix ready on it, alone.
+        let checked_in = gathered.last_check.as_ref().and_then(|c| c.workspace.clone());
         let outdated = |card: &ScoutCard| -> bool {
-            (check_turned && card.fact.key.starts_with("check:"))
+            (check_turned
+                && card.fact.key.starts_with("check:")
+                && from
+                    .last_check
+                    .as_ref()
+                    .is_none_or(|last| last.made(checked_in.as_deref(), &card.fact.key)))
                 || (brief_due && card.fact.key.starts_with("brief:"))
                 || (week_due && card.fact.key.starts_with("week:"))
         };
@@ -2429,7 +2444,25 @@ impl Scout {
         {
             return;
         }
-        let Some(last_check) = from.last_check.as_ref().filter(|c| !c.passed) else {
+        let Some(card) = card else {
+            return;
+        };
+        let Some(kept_check) = from.last_check.as_ref() else {
+            return;
+        };
+        // The fix is made from the project that is open now, with its check's command: the card has to be its own.
+        let project = self.deps.workspace_id();
+        if !kept_check.made(project.as_deref(), &card.fact.key) {
+            self.fix_of(
+                card_id,
+                Some(ScoutFix::Held {
+                    why: "This check failed in another project. Open that project, then press Prepare again.".into(),
+                }),
+                None,
+            );
+            return;
+        }
+        let Some(last_check) = kept_check.of(project.as_deref()).filter(|c| !c.passed) else {
             return;
         };
         let Some(command) = last_check.command.clone() else {
@@ -2651,7 +2684,20 @@ impl Scout {
             Ok(next)
         },true)?;
         let Some((fix_id,name,mission_id))=target else{return Ok(state);};
-        let brought = bring(&fix_id)?;
+        let brought = match bring(&fix_id) {
+            Ok(brought) => brought,
+            Err(why) => {
+                // Refused before the copy was opened: nothing was written, so this press was no attempt.
+                if why == self::fix::COPIES_BUSY {
+                    self.try_mutate(|latest| {
+                        let mut next = latest.clone();
+                        next.apply_attempts.remove(&fix_id);
+                        Ok(next)
+                    }, true)?;
+                }
+                return Err(why);
+            }
+        };
         let applied_id = fix_id.clone();
         // Special cases (`scout.ts:1102, 1104, 1106`): map BringIn variants onto applied/stale/unfixed.
         let next_fix = match brought {

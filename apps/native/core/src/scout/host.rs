@@ -1143,6 +1143,11 @@ impl ScoutDeps for ScoutHostDeps {
         crate::edit_check::check_command_for(&self.store, Some(&ws_id)).is_some()
     }
 
+    fn workspace_id(&self) -> Option<String> {
+        self.workspace_folder()
+            .map(|folder| crate::workspace_settings::workspace_id_for(&folder))
+    }
+
     fn folder_busy(&self) -> bool {
         !crate::engine_api::api().running().is_empty()
     }

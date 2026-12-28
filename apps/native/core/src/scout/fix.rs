@@ -17,6 +17,8 @@ pub const SCOUT_FIX_TURNS: usize = 2;
 pub const SCOUT_FIX_MS: u64 = 30 * 60_000;
 /// A fix's copy is named so, and the command guard knows a fix's folder by it.
 pub const SCOUT_FIX_PREFIX: &str = "rt_scoutfix";
+/// Said when another fix's copy is in use: this press was refused before anything was touched.
+pub(super) const COPIES_BUSY: &str = "Scout is already working on a fix. Try again.";
 
 pub fn scout_fix_root_from(home: Option<&Path>, env_val: Option<&str>) -> PathBuf {
     if let Some(set) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
@@ -598,7 +600,7 @@ impl ScoutFixes {
             Err(std::sync::TryLockError::Poisoned(error))=>{
                 let guard=error.into_inner();self.copy_actions.clear_poison();guard
             }
-            Err(std::sync::TryLockError::WouldBlock)=>return Err("Scout is already working on a fix. Try again.".into()),
+            Err(std::sync::TryLockError::WouldBlock)=>return Err(COPIES_BUSY.into()),
         };
         if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
         let copies=self.deps.copies();
