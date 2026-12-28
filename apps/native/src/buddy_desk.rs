@@ -4,7 +4,7 @@
 use crate::buddy::{PetSheet, State, PET, PET_HEADROOM};
 use crate::look::bots::bot_body::{lit_bot, static_bot_body, BODY_SCALE};
 use crate::look::bots::static_bot_face_shape;
-use crate::look::type_;
+use crate::look::{shape, type_};
 use locust_core::bot_spec::BotFace;
 use locust_core::buddy::desk::{Screen, LEAVES_MS};
 use locust_core::buddy::desk_art::{self, Ink, Px, STEP_MS};
@@ -278,7 +278,7 @@ pub(crate) fn draw(s: &State, desk: &Desk, pet_on_right: bool, light_theme: bool
     }
     if desk.helpers > MINIS && !desk.minis.is_empty() {
         let more = text(format!("+{}", desk.helpers - MINIS)).font(type_::BUDDY_ASCII).color(Color::WHITE);
-        let pill = row().size(MORE_W, 16.0).center().radius(8.0).fill(Color::BLACK.alpha(0.6)).child(more);
+        let pill = row().size(MORE_W, 16.0).center().radius(shape::disc_radius(16.0)).fill(Color::BLACK.alpha(0.6)).child(more);
         all = all.child(pill.absolute(place(w - MORE_W, MORE_W), h - 20.0));
     }
     all
