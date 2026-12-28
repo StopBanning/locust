@@ -524,3 +524,57 @@ fn a_decision_about_a_running_step_is_stale_even_when_its_attempt_and_step_match
     assert!(f.read().get("schedule").is_some());
     assert_eq!(f.started(), 1);
 }
+
+/// A second routine beside the fixture's, due an hour after it was made. The fixture's own is due after six.
+fn hourly(f: &F) -> String {
+    crate::routines::save_with_receipt(
+        &f.store,
+        json!({"name": "Hourly", "teammateId": "tm_one", "steps": ["Look."], "schedule": {"kind": "every", "hours": 1}}),
+    )
+    .unwrap()["routineId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_checkers_very_long_answer_holds_its_own_routine_and_the_next_one_still_starts() {
+    let f = fixture();
+    crate::routines::save(&f.store, json!({"routineId": f.id, "name": "Release", "steps": ["Check it."], "handOffs": [{"check": true}]})).unwrap();
+    let other = hourly(&f);
+    let runner = f.restart();
+    ok(runner.run(&f.id, None));
+    f.complete("mission_1");
+    f.host.reply("mission_1", &format!("VERDICT: CHANGES NEEDED: {}", "a".repeat(5_000)));
+    assert_eq!(runner.tick(f.at(2 * 3_600_000)).unwrap(), vec![other]);
+    let e = f.execution();
+    assert_eq!(e["status"], "held");
+    let reason = text(&e["reason"]);
+    assert!(reason.contains("the checker, asked for changes: aaa") && reason.ends_with("then run the routine again."), "{reason}");
+    assert_eq!(f.read()["runs"], 0);
+}
+
+#[test]
+fn a_routine_whose_end_cannot_be_written_is_said_and_stops_no_other() {
+    let f = fixture();
+    f.steps(json!(["Only step."]));
+    let other = hourly(&f);
+    ok(f.restart().run(&f.id, None));
+    f.complete("mission_1");
+    let (flaky, runner) = f.flaky();
+    flaky.fail_record_once.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(runner.tick(f.at(2 * 3_600_000)).unwrap_err(), "disk full");
+    assert_eq!(f.started(), 2, "the other routine was due and had nothing wrong with it");
+    assert_eq!(progress::get(&f.store, &other).unwrap().unwrap()["execution"]["status"], "running");
+}
+
+#[test]
+fn a_copy_run_may_change_as_many_files_as_a_copy_may_hold() {
+    let left = |count: usize| {
+        let names: Vec<String> = (0..count).map(|n| format!("src/{n}.ts")).collect();
+        json!({"attemptId": "a1", "finishedAt": "2026-10-01T10:00:00.000Z", "folder": "/w", "changed": names, "deleted": []})
+    };
+    assert!(progress::valid_staged(&left(3_000)));
+    assert!(progress::valid_staged(&left(20_000)));
+    assert!(!progress::valid_staged(&left(20_001)));
+}
