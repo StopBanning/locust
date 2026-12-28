@@ -2726,7 +2726,11 @@ fn workspace_sections(
         .filter(|s| !s.is_empty());
     let memory_off = file["settings"]["memoryMode"] == "off";
     let workspace_brief = crate::teammate_setup::read_workspace_brief_text(folder, runtime);
-    let mut sections = folder_sentences(workspace_brief.as_ref(), stands_apart, &folder.display().to_string());
+    // Only the model-facing sentence uses the ordinary path. All memory,
+    // workspace and LOCUST.md lookups above/below keep the original folder.
+    let named = if cloud || stands_apart { folder.display().to_string() }
+        else { crate::child_paths::text(folder).map_err(|e| e.to_string())? };
+    let mut sections = folder_sentences(workspace_brief.as_ref(), stands_apart, &named);
     if let Some((group_name, group_instructions)) = group
         && let Some(section) = crate::groups::group_section(group_name, group_instructions)
     {
@@ -3974,6 +3978,29 @@ mod tests {
         assert!(live.contains("- applies (this folder, by the person,"));
         assert!(live.ends_with("\n\nrun"));
     }
+    #[cfg(windows)]
+    #[test]
+    fn job251_a_canonical_folder_is_named_ordinary_in_the_real_model_brief() {
+        let (dir, store) = fixture();
+        let folder = dir.0.join("workspace");
+        std::fs::create_dir(&folder).unwrap();
+        let canonical = folder.canonicalize().unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?"));
+        save_teammate(&store, person("Codec")).unwrap();
+        let roster = team(&store).unwrap();
+        let who = roster["teammates"][0]["teammateId"].as_str().unwrap();
+        let expected = format!(r#"You are working in the folder "{}"."#, folder.display());
+        let words = brief(&store, who, &canonical, "Count the files.").unwrap();
+        assert!(words.contains(&expected), "{words}");
+        assert!(!words.contains(r"\\?"));
+        std::fs::write(canonical.join("LOCUST.md"), "Read first.").unwrap();
+        let words = brief(&store, who, &canonical, "Count the files.").unwrap();
+        assert!(words.contains(&format!(r#"Instructions for the folder "{}""#, folder.display())));
+        assert!(words.contains("Read first."));
+        assert!(!words.contains(r"\\?"));
+        assert_eq!(folder.canonicalize().unwrap(),canonical);
+    }
+
     #[test]
     fn secret_refusal_words_match_electron() {
         let (_dir, store) = fixture();

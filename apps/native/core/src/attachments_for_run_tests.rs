@@ -210,7 +210,13 @@ fn only_a_file_the_person_picked_is_copied_in_and_a_refused_start_leaves_nothing
     let p = project();
     let secret = p.outer.join("secret.txt").to_string_lossy().into_owned();
     let inside = p.root.join("NOTES.md").to_string_lossy().into_owned();
-    let odd = p.outer.join("two\nlines.txt").to_string_lossy().into_owned();
+    // Win32 cannot create U+000A in a filename. DEL is legal on NTFS and
+    // still takes attachment_preamble's identical JSON-quoted branch.
+    #[cfg(windows)]
+    let odd_name = "two\u{007f}lines.txt";
+    #[cfg(not(windows))]
+    let odd_name = "two\nlines.txt";
+    let odd = p.outer.join(odd_name).to_string_lossy().into_owned();
     std::fs::write(&odd, "odd").unwrap();
     let copy = p.root.join(".locust/attachments/secret.txt");
     let prompt = with_attachments("Read these.", &[secret.clone(), inside.clone(), "src/app.ts".into()]);

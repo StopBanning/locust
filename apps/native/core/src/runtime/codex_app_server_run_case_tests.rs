@@ -477,3 +477,28 @@ fn compacts_the_thread_and_ends_when_that_turn_does() {
     assert_eq!(end.kind, "run.completed");
     assert_eq!(end.payload["process"]["exitCode"], 0);
 }
+
+#[cfg(windows)]
+#[test]
+fn job251_a_real_canonical_cwd_reaches_codex_as_ordinary_on_start_and_resume() {
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let folder=std::env::temp_dir().join(format!("job251-codex-cwd-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    std::fs::create_dir(&folder).unwrap();
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _guard=Temp(folder.clone());
+    let canonical=folder.canonicalize().unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let expected=folder.to_str().unwrap();
+    let fresh=started(Turn {folder:canonical.clone(),..turn_in(Mode::Ask)});
+    for method in ["config/read","thread/start"] {
+        assert_eq!(fresh.params_of(method).unwrap()["cwd"],expected);
+    }
+    let warm=started(Turn {folder:canonical.clone(),..resuming(Mode::Ask,None)});
+    assert_eq!(warm.params_of("thread/resume").unwrap()["cwd"],expected);
+    assert_eq!(warm.params_of("config/read").unwrap()["cwd"],expected);
+    let fork=started_with(Turn {folder:canonical.clone(),..resuming(Mode::Ask,None)},|c|c.with_fork(true));
+    assert_eq!(fork.params_of("thread/fork").unwrap()["cwd"],expected);
+    assert_eq!(folder.canonicalize().unwrap(),canonical);
+}

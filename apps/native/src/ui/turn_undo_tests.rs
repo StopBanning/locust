@@ -207,3 +207,60 @@ fn job226_unconfirmed_undo_is_drawn_without_a_second_undo_button(){
     assert!(words.contains("Undo was started but its answer was not confirmed."),"{words}");
     assert!(!words.contains("Undo these changes"),"{words}");
 }
+
+// The Windows core process-death witnesses exercise the real pending
+// journal. Here the already-read Resume receipt is a stand-in so the
+// mounted window's action can also be exercised on Linux with the real
+// checkpoint worker. Rendering it must never submit the action itself.
+#[test]
+fn job251_thread_finish_undo_is_a_deliberate_press_for_its_exact_mission(){
+    let (_t,store,work)=turn_that_wrote("mission_resume_foot");
+    let _hook=locust_core::native::hooks::install(store.clone(),None);
+    let mut rt=Box::new(window(&work,"mission_resume_foot",items(&["report.md","notes.md"])));
+    rt.update(|s,_|{
+        s.turn_undo.states.insert("mission_resume_foot".into(),UndoState::Resume{path:"report.md".into()});
+    });
+    for _ in 0..10{rt.frame(0.05);}
+    let words=said(&rt);
+    assert!(words.contains("Undo was interrupted while putting back report.md. Finish this file only?"),"{words}");
+    assert!(words.contains("Finish Undo")&&!words.contains("Undo these changes"),"{words}");
+    assert!(!rt.state.turn_undo.undoing&&!rt.state.undo_job.is_pending());
+    assert!(locust_core::checkpoints::undone(&store,&work,"mission_resume_foot").is_none());
+    assert_eq!(std::fs::read(work.join("report.md")).unwrap(),b"x\n");
+    press(&mut rt,"/undo-resume");
+    pump(&mut rt,"the deliberate Finish Undo answer",|s|s.turn_undo.states.get("mission_resume_foot").is_some_and(UndoState::put_back));
+    let answer=locust_core::checkpoints::undone(&store,&work,"mission_resume_foot").unwrap();
+    assert_eq!(answer["restored"],json!(["notes.md","report.md"]),"the stand-in resume receipt used the exact underlying checkpoint");
+    assert!(locust_core::checkpoints::undone(&store,&work,"mission_another").is_none());
+    assert!(!said(&rt).contains("Finish Undo"));
+}
+
+#[inline(never)]
+fn job251_changes_resume_window(store:&Store,work:&Path)->Box<rune::Runtime<State>>{
+    let mut state=State::default();
+    crate::pages::show(&mut state,crate::pages::Page::Changes);
+    state.changes.records=locust_core::checkpoints::records(store,work).unwrap();
+    let record=&mut state.changes.records.iter_mut().find(|(id,_)|id=="mission_resume_changes").unwrap().1;
+    record["undoResume"]=json!("notes.md");
+    state.changes.folder=work.to_owned();
+    Box::new(rune::Runtime::new(state,|s,_|crate::changes_panel::view(s,&Palette::new(true)),(900.0,900.0),rune::Env::new(true,1.0)))
+}
+
+#[test]
+fn job251_changes_finish_undo_is_a_deliberate_press_for_its_exact_mission(){
+    let (_t,store,work)=turn_that_wrote("mission_resume_changes");
+    let _hook=locust_core::native::hooks::install(store.clone(),None);
+    let mut rt=job251_changes_resume_window(&store,&work);
+    for _ in 0..10{rt.frame(0.05);}
+    let words=said(&rt);
+    assert!(words.contains("Undo was interrupted while putting back notes.md. Finish this file only?"),"{words}");
+    assert!(words.contains("Finish Undo")&&!words.contains("Undo these changes"),"{words}");
+    assert!(!rt.state.undo_job.is_pending());
+    assert!(locust_core::checkpoints::undone(&store,&work,"mission_resume_changes").is_none());
+    assert_eq!(std::fs::read(work.join("notes.md")).unwrap(),b"x\n");
+    press(&mut rt,"changes-undo-resume-mission_resume_changes");
+    pump(&mut rt,"the deliberate Changes Finish Undo answer",|s|s.changes.result.as_deref().is_some_and(|words|words.contains("Undone:")));
+    let result=locust_core::checkpoints::undone(&store,&work,"mission_resume_changes").unwrap();
+    assert_eq!(result["restored"],json!(["notes.md","report.md"]));
+    assert!(locust_core::checkpoints::undone(&store,&work,"mission_another").is_none());
+}

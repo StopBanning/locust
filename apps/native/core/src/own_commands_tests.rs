@@ -200,18 +200,45 @@ fn treats_a_leading_bang_as_command_mode_and_escape_takes_the_mark_off() {
     assert_eq!(leave_command_mode("!"), "");
 }
 
-/// oneShot on a Mac or Linux: the line runs as `<shell> -lc <line>` in the conversation's folder (the shell is the one
-/// the terminal panel opens). PowerShell's stdin, cmd's /d /s /c and WSL's `-- bash -lc` are Windows', not this port's.
+/// oneShot uses the actual terminal panel's first shell, unchanged text,
+/// stdin for PowerShell or the shell's own command arguments. A POSIX
+/// command is not a PowerShell command (own-commands.ts:251–255).
 #[test]
 fn runs_one_command_in_the_terminal_panel_shell() {
     // case: runs one command in the terminal panel shell
     let folder = temp("shell");
-    let ran = run_line("pwd -P; echo hello", &folder.0);
     let canonical = folder.0.canonicalize().unwrap();
-    assert_eq!(ran.output, format!("{}\nhello\n", canonical.display()));
+    #[cfg(not(windows))]
+    let (command, expected) = ("pwd -P; echo hello", canonical);
+    #[cfg(windows)]
+    let (command, expected) = {
+        let shell=crate::terminal::terminal_shells().into_iter().next().expect("the person's default Windows shell");
+        // The Windows pwd alias is Get-Location, not a Unix program;
+        // supplying -P to that alias actually refuses. Test the same
+        // two outputs in the language of the shell the app selects.
+        let command=match shell.id.as_str() {
+            "pwsh"|"powershell" => "[Console]::WriteLine((Get-Location).Path); [Console]::WriteLine('hello')",
+            "cmd" => "cd & echo hello",
+            other => panic!("expected the Windows built-in shell, got {other}"),
+        };
+        (command,crate::child_paths::ordinary(&canonical).unwrap())
+    };
+    let ran = run_line(command, &folder.0);
+    assert_eq!(ran.output, format!("{}\nhello\n", expected.display()));
     assert_eq!((ran.exit, ran.stopped), (Some(0), false));
     let failed = run_line("exit 3", &folder.0);
     assert_eq!(failed.exit, Some(3));
+    #[cfg(windows)]
+    {
+        let shell=crate::terminal::terminal_shells().into_iter().next().unwrap();
+        if matches!(shell.id.as_str(),"pwsh"|"powershell") {
+            // The person's quotes and &/% syntax are PowerShell's
+            // literal string here. It must not run through cmd.exe.
+            let quoted=run_line("[Console]::WriteLine('a & b %PATH%')",&folder.0);
+            assert_eq!(quoted.output,"a & b %PATH%\n");
+            assert_eq!((quoted.exit,quoted.stopped),(Some(0),false));
+        }
+    }
 }
 
 /// A fake `!` line runner, as Electron's test spawns a scripted process: what it was asked to run, and its output.

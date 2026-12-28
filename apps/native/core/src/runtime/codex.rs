@@ -169,7 +169,11 @@ impl Codex {
         let remote = cloud.is_some();
         let compact_limit_override = command.get_args().any(|arg|
             arg.to_str().is_some_and(|arg| arg.starts_with("model_auto_compact_token_limit=")));
-        let mut child = super::process::spawn(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })?;
+        let mut child = if remote {
+            super::process::spawn(command,Stdio::piped(),Stdio::null())?
+        } else {
+            super::process::spawn_runtime(command,Stdio::piped(),Stdio::piped())?
+        };
         let (stderr, stderr_reader) = if remote {
             // gh/ssh may print credentials or sign-in addresses to stderr. Do not retain them.
             (Arc::new(Mutex::new(String::new())), None)
@@ -877,6 +881,10 @@ impl Runtime for Codex {
         self.approvals = turn.approvals.clone();
         self.mission_id = turn.mission_id.clone();
         self.run_id = turn.run_id.clone();
+        // Keep the original in the approval/file authority. The protocol cwd
+        // is the checked ordinary child spelling, not a new filesystem root.
+        let child_cwd = if self.cloud.is_some() { turn.folder.to_string_lossy().into_owned() }
+            else { crate::child_paths::text(&turn.folder)? };
         self.folder = turn.folder.to_string_lossy().into_owned();
         self.mode = turn.mode;
         self.request(
@@ -887,7 +895,9 @@ impl Runtime for Codex {
         // The run's skills, before the thread starts so its first turn lists them (codex-app-server-run.ts). Refused,
         // the turn runs without them.
         if !self.sealed && self.cloud.is_none() {
-            let roots = crate::skills::roots(&turn.mission_id);
+            let roots = crate::skills::roots(&turn.mission_id).iter()
+                .map(|root| crate::child_paths::text(std::path::Path::new(root)))
+                .collect::<io::Result<Vec<_>>>()?;
             if !roots.is_empty() {
                 let _ = self.request("skills/extraRoots/set", json!({"extraRoots": roots}));
             }
@@ -897,7 +907,7 @@ impl Runtime for Codex {
         // read-only is Codex's sandbox, and a program outside it may write. The other modes keep their Codex as it is.
         let mut config = if policy.sandbox == "read-only" {
             // A refused read is said in Codex's own words, which tell whether updating it would help; a stop is a stop.
-            let (settings, failure) = match self.request("config/read", json!({"cwd":turn.folder})) {
+            let (settings, failure) = match self.request("config/read", json!({"cwd":child_cwd})) {
                 Ok(read) => (read["config"].clone(), None),
                 Err(_) if self.cancelled() => return Err(err("Interrupted before the turn started")),
                 Err(refused) => (Value::Null, Some(refused.to_string())),
@@ -935,7 +945,7 @@ impl Runtime for Codex {
         let config = if config.as_object().is_some_and(|c| c.is_empty()) { None } else { Some(config) };
         let result = match &turn.resume {
             None => {
-                let mut params = json!({"cwd":turn.folder,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
+                let mut params = json!({"cwd":child_cwd,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
                 if let Some(config) = &config {
                     params["config"] = config.clone();
                 }
@@ -945,7 +955,7 @@ impl Runtime for Codex {
                 self.request("thread/start", params)?
             }
             Some(prior) => {
-                let mut params = json!({"threadId":prior,"excludeTurns":true,"cwd":turn.folder,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
+                let mut params = json!({"threadId":prior,"excludeTurns":true,"cwd":child_cwd,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
                 if let Some(config) = &config {
                     params["config"] = config.clone();
                 }

@@ -174,30 +174,34 @@ fn beyond_electron_the_later_rule_wins_and_a_re_inclusion_names_the_path_it_brin
 
 #[test]
 fn beyond_electron_the_rules_files_are_the_folders_own_then_the_home_folders() {
-    // cursor-visibility.ts: `.cursorignore` in the folder, nearest first, then in the home folder.
-    let paths = cursor_ignore_paths(Path::new("/work/app"), Some(Path::new("/Users/pat")));
-    assert_eq!(paths, vec![Path::new("/work/app/.cursorignore").to_path_buf(), Path::new("/Users/pat/.cursorignore").to_path_buf()]);
+    // cursor-visibility.ts: .cursorignore in the folder, nearest first, then in the home folder.
+    let home = if cfg!(windows) { Path::new(r"C:\Users\fixture") } else { Path::new("/Users/pat") };
+    let work = home.join("work").join("app");
+    let paths = cursor_ignore_paths(&work, Some(home));
+    assert_eq!(paths, vec![work.join(".cursorignore"), home.join(".cursorignore")]);
 }
 
 #[test]
 fn beyond_electron_it_says_the_first_file_that_hides_the_folder_and_a_file_it_cannot_read_says_nothing() {
-    let cwd = Path::new("/Users/pat/.claude/work");
-    let home = Path::new("/Users/pat");
-    let read = |files: Vec<(&'static str, &'static str)>| {
-        move |path: &Path| files.iter().find(|(p, _)| Path::new(p) == path).map(|(_, text)| (*text).to_owned())
+    let home = if cfg!(windows) { Path::new(r"C:\Users\fixture") } else { Path::new("/Users/pat") };
+    let cwd = home.join(".claude").join("work");
+    let home_rules=home.join(".cursorignore");
+    let own_rules=cwd.join(".cursorignore");
+    let read = |files: Vec<(std::path::PathBuf, &'static str)>| {
+        move |path: &Path| files.iter().find(|(p, _)| p.as_path() == path).map(|(_, text)| (*text).to_owned())
     };
     // Neither file there: nothing to say.
-    assert_eq!(cursor_cannot_see(cwd, Some(home), &read(vec![])), None);
-    // Only the home folder's, and it hides the folder: its path is named in the sentence.
-    let said = cursor_cannot_see(cwd, Some(home), &read(vec![("/Users/pat/.cursorignore", ".claude/")])).unwrap();
-    assert!(said.starts_with("Cursor cannot read files here: /Users/pat/.cursorignore hides this folder with the rule \".claude/\"."));
+    assert_eq!(cursor_cannot_see(&cwd, Some(home), &read(vec![])), None);
+    // Only the home folder's, and it hides the folder: its native path is named in the sentence.
+    let said = cursor_cannot_see(&cwd, Some(home), &read(vec![(home_rules.clone(), ".claude/")])).unwrap();
+    assert!(said.starts_with(&format!(r#"Cursor cannot read files here: {} hides this folder with the rule ".claude/"."#,home_rules.display())));
     // The folder's own file does not hide it, so the home folder's is asked next.
-    let both = read(vec![("/Users/pat/.claude/work/.cursorignore", "node_modules/"), ("/Users/pat/.cursorignore", ".claude/")]);
-    assert!(cursor_cannot_see(cwd, Some(home), &both).unwrap().contains("/Users/pat/.cursorignore"));
+    let both = read(vec![(own_rules.clone(), "node_modules/"), (home_rules.clone(), ".claude/")]);
+    assert!(cursor_cannot_see(&cwd, Some(home), &both).unwrap().contains(home_rules.to_str().unwrap()));
     // The folder's own file hides it first.
-    let own = read(vec![("/Users/pat/.claude/work/.cursorignore", ".claude/*"), ("/Users/pat/.cursorignore", ".claude/")]);
-    let said = cursor_cannot_see(cwd, Some(home), &own).unwrap();
-    assert!(said.contains("/Users/pat/.claude/work/.cursorignore") && said.contains("\".claude/*\""));
+    let own = read(vec![(own_rules.clone(), ".claude/*"), (home_rules.clone(), ".claude/")]);
+    let said = cursor_cannot_see(&cwd, Some(home), &own).unwrap();
+    assert!(said.contains(own_rules.to_str().unwrap()) && said.contains(r#"".claude/*""#));
 }
 
 #[test]

@@ -573,8 +573,7 @@ impl Claude {
         // gh needs its own local sign-in to make the connection. Agent args
         // and environment are assembled by the transport, not copied here.
         if !remote { records::keep_allowlisted_environment(command); }
-        let mut child = super::process::spawn(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })
-            .map_err(|e| records::launch_error(&e))?;
+        let mut child = super::process::spawn_runtime(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })?;
         // spawn configured a piped stdin; no prior take occurs.
         let mut stdin = child
             .stdin

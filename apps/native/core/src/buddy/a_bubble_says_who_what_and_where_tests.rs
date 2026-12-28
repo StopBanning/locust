@@ -16,6 +16,8 @@ fn session(folder: &str, state: BuddyState, ask: Option<Ask>) -> Session {
         last_said: None,
         error: None,
         pid: None,
+        process_birth: None,
+        process_visit: 0,
         transcript: None,
         heard_ms: 0,
     }

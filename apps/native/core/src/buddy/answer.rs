@@ -126,7 +126,14 @@ fn everyday_command(command: &str, cwd: &Path) -> bool {
     // Every word that names a place must stay inside the folder: no home, no root, no way up.
     let leaves = all.iter().any(|w| {
         let w = w.trim_start_matches(|c| c == '=' || c == '\'' || c == '"');
-        w.starts_with('~') || w.split('/').any(|part| part == "..") || (w.starts_with('/') && !inside(Path::new(w), cwd)) || reaches_what_runs(Path::new(w), cwd)
+        let word = Path::new(w);
+        // PowerShell/Git Bash may name a DOS drive with forward slashes.
+        // A drive-relative word has a prefix too, but is not an absolute
+        // name we can prove lies under this cwd. Root-relative words were
+        // already refused on every system.
+        let names_root = w.starts_with('/') || word.has_root() ||
+            matches!(word.components().next(), Some(Component::Prefix(_)));
+        w.starts_with('~') || w.split('/').any(|part| part == "..") || (names_root && !inside(word, cwd)) || reaches_what_runs(word, cwd)
     });
     if leaves || all.iter().any(|w| w.starts_with("--force") || *w == "--amend" || *w == "-f" || *w == "--hard" || *w == "--delete") {
         return false;

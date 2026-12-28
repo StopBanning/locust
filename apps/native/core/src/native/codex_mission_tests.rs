@@ -1072,7 +1072,10 @@ fn a_codex_thread_gets_locusts_command_guard_for_its_folder_and_none_when_codex_
     assert_eq!(guard["bypass_hook_trust"], true);
     let hook = &guard["hooks"]["PreToolUse"][0];
     assert_eq!((&hook["matcher"], &hook["hooks"][0]["type"], &hook["hooks"][0]["timeout"]), (&json!("Bash"), &json!("command"), &json!(15)));
+    #[cfg(not(windows))]
     assert!(hook["hooks"][0]["command"].as_str().unwrap().ends_with(" --command-guard"));
+    #[cfg(windows)]
+    assert!(hook["hooks"][0]["command"].as_str().unwrap().ends_with(" '--command-guard'"));
     // Another hook Codex would load: no guard, and so no bypass either.
     fs::write(home.join("hooks.json"), r#"{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "theirs"}]}]}}"#).unwrap();
     assert_eq!(crate::command_guard::codex_config_for_home(&folder, Some(&home)), None);
@@ -1260,7 +1263,9 @@ fn a_copilot_teammate_is_sent_the_effort_it_was_given() {
 #[test]
 fn every_copilot_run_gets_locusts_command_guard_as_a_plugin_and_no_other_runtime_that_plugin() {
     let t = Temp::new();
-    let plugin = t.0.join("native/guard/copilot-command-guard").to_string_lossy().into_owned();
+    // Electron's plugin path is an ordinary native path.join, not a
+    // mixed separator or verbatim profile name.
+    let plugin = t.0.join("native").join("guard").join("copilot-command-guard").to_string_lossy().into_owned();
     {
         let _hook = hooks::install(t.store(), argv_fake(&t, "copilot", &[], false));
         let started = send(on(&t, "copilot", "ask", "Say hi.")).unwrap();

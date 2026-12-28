@@ -4799,16 +4799,16 @@ mod tests {
     #[test]
     fn a_turn_whose_engine_is_gone_reads_as_stopped_at_once() {
         // E5: the engine process that ran it died, so its ledger has no ending and was written just now.
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let dead = child.id();
-        child.wait().unwrap();
-        let temp = Temp::new();
-        let gone = format!("mission_native_{dead}_1");
+        let mut child=crate::process_identity::tests::HeldPeer::new();
+        let gone=child.mission();
+        child.release();
+        let temp=Temp::new();
         write(&temp.path(&gone), &[created(&gone, "Prompt"), delta(1, "Partial", "append", false)]);
         let snapshot = Session::new(temp.0.clone(), gone.clone()).poll().unwrap();
         assert!(!snapshot.running, "its engine is gone, so it is not running, though it was written just now");
-        // A turn of a process that is still there (launchd, pid 1) reads as running.
-        let alive = "mission_native_1_2".to_string();
+        // A turn of an actual process that is still there reads as running.
+        let child=crate::process_identity::tests::HeldPeer::new();
+        let alive=child.mission();
         write(&temp.path(&alive), &[created(&alive, "Prompt"), delta(1, "Partial", "append", false)]);
         assert!(Session::new(temp.0.clone(), alive).poll().unwrap().running);
     }
@@ -4916,9 +4916,27 @@ mod tests {
         assert_eq!(session.poll().unwrap().tip, "child");
     }
 
+    // Open the real directory for a timestamp-only fixture edit. Win32
+    // needs backup semantics for directory handles, plus WRITE_ATTRIBUTES
+    // for SetFileTime. The same directory is changed, not a fake probe.
+    fn mark_folder(dir:&Path, at:SystemTime) {
+        #[cfg(windows)]
+        let file={
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).access_mode(0x180)
+                .custom_flags(0x02000000).open(dir).unwrap()
+        };
+        #[cfg(not(windows))]
+        let file=fs::File::open(dir).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(fs::metadata(dir).unwrap().modified().unwrap(),at,"the fixture's actual directory stamp");
+    }
     /// Sets a folder's last change back, as if its last file had been made a while ago.
     fn age_folder(dir: &Path, by: Duration) {
-        fs::File::open(dir).unwrap().set_modified(SystemTime::now() - by).unwrap();
+        // NTFS stamps are 100 ns; use a representable exact value here so
+        // the positive timestamp assertion does not depend on rounding.
+        let secs=(SystemTime::now()-by).duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        mark_folder(dir,SystemTime::UNIX_EPOCH+Duration::from_secs(secs));
     }
 
     #[test]
@@ -4983,7 +5001,7 @@ mod tests {
         fs::remove_file(temp.path("root")).unwrap();
         // Hold the folder stamp unchanged: the missing-file clause itself,
         // not the new directory mtime, must cause the probe to ask again.
-        fs::File::open(&temp.0).unwrap().set_modified(folder_time).unwrap();
+        mark_folder(&temp.0,folder_time);
         assert!(probe.changed_on_disk(), "a missing file asks for a real reread, never an empty snapshot");
         assert_eq!(probe.changed_on_disk(), session.changed_on_disk());
     }
@@ -5013,7 +5031,7 @@ mod tests {
         assert_eq!(session.scans, 2, "the folder changed just before the scan, so it is listed again");
         // A whole-second time is read as a coarse clock: 1.5 s after it is still within its granule.
         let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() - 60);
-        fs::File::open(&temp.0).unwrap().set_modified(whole).unwrap();
+        mark_folder(&temp.0,whole);
         session.folders_seen = vec![Some(whole)];
         session.scan_began = Some(whole + Duration::from_millis(1500));
         assert!(!session.folders_unchanged());

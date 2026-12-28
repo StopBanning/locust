@@ -27,6 +27,17 @@ impl Drop for Temp {
     }
 }
 
+// The local bare-repository argument is not a network URL. Git for
+// Windows expects an ordinary drive path here, not the canonical NT
+// namespace spelling which can be read as a remote hostname.
+fn local_remote(path: &Path) -> String {
+    let name = crate::child_paths::text(path).expect("ordinary local fixture path");
+    #[cfg(windows)]
+    { name.replace('\\', "/") }
+    #[cfg(not(windows))]
+    { name }
+}
+
 fn sh(args: &[&str], cwd: &Path) -> String {
     let out = Command::new("git").args(args).current_dir(cwd).output().expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -42,11 +53,12 @@ fn repository() -> (Temp, Temp) {
     sh(&["config", "user.email", "you@example.test"], &folder.0);
     sh(&["config", "user.name", "You"], &folder.0);
     sh(&["config", "commit.gpgsign", "false"], &folder.0);
+    sh(&["config", "core.autocrlf", "false"], &folder.0);
     fs::write(folder.0.join("cart.py"), "def total(items):\n    return 0\n").expect("write");
     sh(&["add", "."], &folder.0);
     sh(&["commit", "-q", "-m", "first"], &folder.0);
     sh(&["remote", "add", "origin", "https://github.com/someone/pebble.git"], &folder.0);
-    sh(&["remote", "set-url", "--push", "origin", &bare.0.to_string_lossy()], &folder.0);
+    sh(&["remote", "set-url", "--push", "origin", &local_remote(&bare.0)], &folder.0);
     sh(&["push", "-q", "-u", "origin", "main"], &folder.0);
     sh(&["remote", "set-head", "origin", "main"], &folder.0);
     (folder, bare)
@@ -198,7 +210,7 @@ fn a_pull_request_for_an_issue_says_which_issue_it_fixes() {
 fn a_refused_push_keeps_the_commit_and_says_so() {
     let (folder, _bare) = repository();
     let nowhere = folder.0.join("no-such-remote");
-    sh(&["remote", "set-url", "--push", "origin", &nowhere.to_string_lossy()], &folder.0);
+    sh(&["remote", "set-url", "--push", "origin", &local_remote(&nowhere)], &folder.0);
     fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
     let (c, _) = commits();
     let done = c.commit(&folder.0, "Fix", Then::Push, None, None);

@@ -3,6 +3,7 @@
 //! file.
 use super::tests::{echo_door, temp};
 use super::*;
+#[cfg(unix)]
 use crate::engine_process::{Client, LOCK, SOCKET, Server};
 
 fn file_text(path: &Path) -> String {
@@ -10,6 +11,7 @@ fn file_text(path: &Path) -> String {
 }
 
 /// The door the file names still listens (the real door's tools are not asked: only that it is there).
+#[cfg(unix)]
 fn listens(connection: &Path) -> bool {
     let (url, _) = read_connection(connection).expect("a connection file");
     let port = url::Url::parse(&url).unwrap().port().unwrap();
@@ -20,6 +22,8 @@ fn answers(connection: &Path) -> bool {
     bridge_call(connection, "list_teammates", &json!({}))["content"][0]["text"] != NOT_RUNNING
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn a_second_launch_on_one_data_folder_finds_the_doors_engine_and_never_starts_its_own() {
     // Short: `engine.sock`'s whole path must fit a Unix socket's name.

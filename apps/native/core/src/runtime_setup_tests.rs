@@ -3,8 +3,16 @@
 use super::*;
 use std::collections::HashMap;
 
-const HOME: &str = "/Users/colin";
-const WS: &str = "/Users/colin/shop";
+// Drive-qualified on Windows: a leading slash alone is drive-relative,
+// so the real resolver quite correctly looks under the current drive.
+#[cfg(windows)]
+const HOME: &str = "C:/made-up/person";
+#[cfg(windows)]
+const WS: &str = "C:/made-up/person/shop";
+#[cfg(not(windows))]
+const HOME: &str = "/made-up/person";
+#[cfg(not(windows))]
+const WS: &str = "/made-up/person/shop";
 
 fn normal(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/").to_lowercase()
@@ -204,4 +212,42 @@ fn copilot_reads_the_claude_skills_folder_in_the_project_but_not_at_home() {
     let list = folders(&[(at(".claude/skills"), &["home-claude/"]), (in_ws(".claude/skills"), &["project-claude/"])]);
     let setup = read(Some(WS), &disk(&[]), &list);
     assert_eq!(setup["copilot"].skills, names_of(&["project-claude"]));
+}
+
+#[test]
+fn job251_project_skills_are_read_from_an_actual_platform_absolute_folder() {
+    let root = std::env::temp_dir().join(format!("setup-{}", crate::invariants::unique_nanos()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let own = root.join("machine");
+    let project = root.join("project");
+    for folder in [
+        own.join(".agents/skills/machine-shared"),
+        own.join(".claude/skills/machine-claude"),
+        project.join(".agents/skills/project-shared"),
+        project.join(".github/skills/project-github"),
+        project.join(".opencode/skills/project-open"),
+        project.join(".claude/skills/project-claude"),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    assert!(project.is_absolute());
+    let setup = read_runtime_setup(&SetupOptions {
+        workspace: Some(project.clone()), home: own.clone(),
+        read: &read_from_disk, list: &list_from_disk,
+    });
+    assert_eq!(setup["codex"].skills, names_of(&["machine-shared", "project-shared"]));
+    assert_eq!(setup["cursor"].skills, names_of(&["machine-shared", "project-shared"]));
+    assert_eq!(setup["copilot"].skills, names_of(&["machine-shared", "project-github", "project-shared", "project-claude"]));
+    assert_eq!(setup["opencode"].skills, names_of(&["machine-claude", "machine-shared", "project-claude", "project-shared", "project-open"]));
+    assert!(setup.values().all(|row| row.unreadable.is_empty()));
+    // No folder selected: the project's skills are gone; machine names stay.
+    let setup = read_runtime_setup(&SetupOptions {
+        workspace: None, home: own, read: &read_from_disk, list: &list_from_disk,
+    });
+    assert_eq!(setup["codex"].skills, names_of(&["machine-shared"]));
+    assert_eq!(setup["copilot"].skills, names_of(&["machine-shared"]));
 }

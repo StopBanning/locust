@@ -216,7 +216,7 @@ pub(crate) fn command_at(
 
 impl Antigravity {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::piped(), Stdio::piped())?;
         let stderr = records::capture_stderr(
             child
                 .stderr

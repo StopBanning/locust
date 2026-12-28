@@ -179,3 +179,18 @@ fn job183b_an_invalid_companion_greeting_is_not_offered() {
         );
     }
 }
+
+#[test]
+fn job251_a_saved_greeting_is_replaced_whole_and_a_refusal_keeps_the_previous_recording() {
+    let p = Profile::new();
+    let first = webm(2_000);
+    let mut second = webm(3_000);
+    second[9] = 19;
+    save(&p.1, "sol", &first).unwrap();
+    save(&p.1, "sol", &second).unwrap();
+    assert!(save(&p.1, "sol", &webm(999)).is_err());
+    assert_eq!(saved(&p.1, "sol"), Some(second));
+    let names: Vec<_> = fs::read_dir(p.1.root().join(DIRECTORY)).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, [std::ffi::OsString::from("sol.webm")]);
+}

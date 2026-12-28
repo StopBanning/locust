@@ -704,6 +704,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // The separate process uses a Unix socket; Windows runs its one local owner.
+    #[cfg(unix)]
     #[test]
     fn the_engines_outside_door_reaches_the_windows_routine_runner() {
         split_routine_door(false, "routine_host::tests::the_engines_outside_door_reaches_the_windows_routine_runner");

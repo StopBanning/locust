@@ -193,7 +193,7 @@ pub fn command(
 
 impl PrintCopilot {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::null(), Stdio::piped())?;
         let control = Arc::new(Control::default());
         control.watch(&child);
         // Capture stderr for policy/model refusals.

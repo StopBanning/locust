@@ -474,6 +474,7 @@ fn git_paths(folder: &Path, args: &[&str], paths:&[String], timeout:Duration, pr
 }
 
 
+#[cfg(not(windows))]
 fn norm(path: &str) -> String {
     let joined = path.replace('\\', "/");
     let mut out = String::new();
@@ -485,13 +486,31 @@ fn norm(path: &str) -> String {
     out.trim_end_matches('/').to_lowercase()
 }
 
+// Git reports an ordinary DOS name; Rust's checked Windows folder
+// spelling may be verbatim. Compare the two existing filesystem names
+// after resolution, not their printed forms. Unknown is never permission
+// to take the repository's contents from a nested folder.
+#[cfg(any(windows, test))]
+fn same_existing_top(folder: &Path, reported: &Path) -> bool {
+    if !reported.is_absolute() { return false; }
+    match (folder.canonicalize(), reported.canonicalize()) {
+        (Ok(here), Ok(top)) => here == top,
+        _ => false,
+    }
+}
+
 fn is_top(folder: &Path) -> bool {
     if git(folder, &["rev-parse", "--is-inside-work-tree"]).map(|s| s.trim().to_owned()).as_deref() != Ok("true") {
         return false;
     }
     let top = git(folder, &["rev-parse", "--show-toplevel"]).map(|s| s.trim().to_owned()).unwrap_or_default();
-    let here = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
-    !top.is_empty() && norm(&top) == norm(&here.to_string_lossy())
+    #[cfg(windows)]
+    { same_existing_top(folder, Path::new(&top)) }
+    #[cfg(not(windows))]
+    {
+        let here = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+        !top.is_empty() && norm(&top) == norm(&here.to_string_lossy())
+    }
 }
 
 fn same_files(left: &[String], right: &[String]) -> bool {
