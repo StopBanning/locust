@@ -36,21 +36,13 @@ pub fn local_image_path(href: &str) -> Option<String> {
         if !trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
             return None;
         }
-        // `file:///abs` or `file://localhost/abs`; any other host is another machine, and a query or fragment is no file.
-        let url = url::Url::parse(trimmed).ok()?;
-        if url.query().is_some() || url.fragment().is_some() {
-            return None;
-        }
-        if url.host_str().is_some_and(|host| !host.eq_ignore_ascii_case("localhost")) {
-            return None;
-        }
-        // A path that does not decode is no path (local-image-link.ts:37-41 on Electron main, 3dd0bca: decodeURIComponent
-        // throws on a `%` without two hex digits after it, or on bytes that are not UTF-8).
-        let raw = url.path().as_bytes();
-        if raw.iter().enumerate().any(|(at, b)| *b == b'%' && !(raw.get(at + 1).is_some_and(u8::is_ascii_hexdigit) && raw.get(at + 2).is_some_and(u8::is_ascii_hexdigit))) {
-            return None;
-        }
-        let mut path = url.to_file_path().ok()?.to_str()?.to_owned();
+        // Electron shared/local-image-link.ts:35–43 (3dd0bca, the
+        // original linked-picture port): parse the spelling, not the
+        // local OS's file URL conversion. No filesystem access here.
+        // A Windows drive keeps its slash form even on Windows; a Unix
+        // path remains words until the host's checked folder read.
+        let rest=crate::static_regex!(r"(?i)^file://(?:localhost)?(/[^?#]*)$").captures(trimmed)?;
+        let mut path=decode_file_path(rest.get(1)?.as_str())?;
         // `file:///C:/x.png` names `C:/x.png`, wherever this runs.
         if crate::static_regex!(r"(?i)^/[a-z]:[\\/]").is_match(&path) {
             path.remove(0);
@@ -63,6 +55,32 @@ pub fn local_image_path(href: &str) -> Option<String> {
         return None;
     }
     is_image_path(&path).then_some(path)
+}
+
+/// decodeURIComponent's strict UTF-8 and escape rules. Keep the original
+/// slash spelling; neither this function nor its caller opens a file.
+fn decode_file_path(raw:&str)->Option<String>{
+    let raw=raw.as_bytes();
+    let mut out=Vec::with_capacity(raw.len());
+    let mut at=0;
+    let hex=|byte:u8|match byte{
+        b'0'..=b'9'=>Some(byte-b'0'),
+        b'a'..=b'f'=>Some(byte-b'a'+10),
+        b'A'..=b'F'=>Some(byte-b'A'+10),
+        _=>None,
+    };
+    while at<raw.len(){
+        if raw[at]==b'%' {
+            let hi=hex(*raw.get(at+1)?)?;
+            let lo=hex(*raw.get(at+2)?)?;
+            out.push((hi<<4)|lo);
+            at+=3;
+        }else{
+            out.push(raw[at]);
+            at+=1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The local pictures a reply's links name, in the order written, each path once, at most [`MAX_REPLY_PICTURES`]. A
