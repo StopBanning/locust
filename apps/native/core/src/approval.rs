@@ -1150,6 +1150,27 @@ impl Channel {
         >,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
+        self.ask_shaped(run_id, mission_id, runtime, method, params, changes_by_item, runtime == "opencode", cancel)
+    }
+
+    /// `ask_codex_with_changes`, told whether the runtime's own denial carries the person's reason. OpenCode's reject
+    /// has a message for it; an ACP agent's, OpenCode 2's too, has none, so there it goes to the run as its next input.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_shaped(
+        &self,
+        run_id: &str,
+        mission_id: &str,
+        runtime: &str,
+        method: &str,
+        params: &Value,
+        changes_by_item: Option<
+            &std::sync::Mutex<
+                std::collections::HashMap<String, Vec<crate::approval_patch::FileChangeRecord>>,
+            >,
+        >,
+        reason_rides: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
         // Refused, and said out loud by the caller: an unattributed denial must not be quiet in a mode whose whole point
         // is that a person decides (approval-channel.ts).
         let Some((kind, summary, detail, cwd)) = describe_codex(method, params) else {
@@ -1250,8 +1271,7 @@ impl Channel {
         };
         let remembered_here = codex && request.always_key.is_some();
         let item = item_id.map(str::to_owned);
-        let opencode = runtime == "opencode";
-        self.ask_by_run(request, run_id, item, !opencode, cancel).map(|(answer, _)| {
+        self.ask_by_run(request, run_id, item, !reason_rides, cancel).map(|(answer, _)| {
             // Never "acceptForSession" to Codex for an action Locust remembers itself: told that, Codex stops asking
             // and a saved rule never sees the next one (approval-channel.ts, codexAlways).
             let answer = match answer {
@@ -1268,7 +1288,7 @@ impl Channel {
             let mut result = protocol_answer_for(&answer);
             // OpenCode's reject carries a message the model reads, so a reason rides the denial itself; read by
             // `open_code_reply_for`, it never reaches Codex.
-            if opencode
+            if reason_rides
                 && let Answer::Decision { decision: Decision::Deny, reason: Some(why), .. } = &answer
                 && !why.is_empty()
             {
@@ -1371,7 +1391,7 @@ impl Channel {
         // approval-channel.ts: an ACP request becomes the Codex-shaped request every other card is made from
         // (acpPermissionRequest), and the answer goes back as the kind of option to choose (acpAnswerFor).
         let (method, request) = acp_permission_request(params, cwd);
-        self.ask_codex_with_changes(_run_id, mission_id, runtime, &method, &request, json!(0), None, cancel)
+        self.ask_shaped(_run_id, mission_id, runtime, &method, &request, None, false, cancel)
             .map(|result| acp_answer_for(&result) != "reject_once")
     }
 
