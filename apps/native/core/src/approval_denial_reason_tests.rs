@@ -178,3 +178,13 @@ fn a_reason_not_yet_shown_goes_with_its_run() {
     channel.release("mission_1");
     assert_eq!(channel.take_denied_saying("run_1"), vec![]);
 }
+
+/// Another run ending takes nothing of this run's reason: it is still there to be told.
+#[test]
+fn another_run_ending_leaves_this_runs_reason() {
+    let _rules = crate::native::hooks::no_saved_rules();
+    let (channel, _) = denied_on("codex", Some("use the build script instead"));
+    channel.release("mission_2");
+    let kept = channel.take_denied_saying("run_1");
+    assert_eq!(kept.iter().map(|d| d.reason.as_str()).collect::<Vec<_>>(), ["use the build script instead"]);
+}
