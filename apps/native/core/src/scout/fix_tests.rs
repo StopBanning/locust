@@ -387,12 +387,10 @@ fn stops_at_the_turn_limit_and_the_time_limit_and_says_why_a_turn_that_changes_n
             folder: folder_bg,
         })
     });
-    for _ in 0..200 {
-        if !slow_deps.started.lock().unwrap().is_empty() && slow_sched.pending_count() > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // Moved on before the timer is there, the clock never rings and the turn never ends.
+    crate::load_waits::wait_for("the slow turn and its timer", || {
+        !slow_deps.started.lock().unwrap().is_empty() && slow_sched.pending_count() > 0
+    });
     slow_sched.advance_ms(SCOUT_FIX_MS);
     let slow_outcome = handle.join().unwrap();
     assert_eq!(
@@ -658,13 +656,7 @@ fn check_card(scout: &Scout) -> Option<super::types::ScoutCard> {
 }
 
 fn wait_until(pred: impl Fn() -> bool) {
-    for _ in 0..200 {
-        if pred() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("condition not reached in time");
+    crate::load_waits::wait_for("what the test waits for", pred);
 }
 
 fn route() -> ScoutRoute {
@@ -962,12 +954,9 @@ fn one_fix_at_a_time_and_a_stop_ends_the_one_under_way_with_its_reason() {
     let first = input(&folder);
     let fixes_bg = fixes.clone();
     let handle = std::thread::spawn(move || fixes_bg.prepare(&first));
-    for _ in 0..400 {
-        if !deps.started.lock().unwrap().is_empty() && sched.pending_count() > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    crate::load_waits::wait_for("the first fix and its timer", || {
+        !deps.started.lock().unwrap().is_empty() && sched.pending_count() > 0
+    });
     assert!(fixes.busy());
     assert_eq!(fixes.prepare(&input(&folder)), ScoutFixOutcome::Unfixed { why: "Scout is preparing another fix.".into(), mission_id: None });
     assert_eq!(deps.started.lock().unwrap().len(), 1, "the second fix started nothing");

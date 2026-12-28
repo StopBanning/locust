@@ -130,6 +130,10 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
 
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
+        // As written: `cmd` reads its own quoting, not the one a program's arguments are given in.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/D /S /C \"{command}\""));
+        #[cfg(not(windows))]
         c.args(["/C", command]);
         c
     } else {
@@ -201,7 +205,7 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
                 // holders of the output pipes have exited.
                 #[cfg(windows)]
                 stop_check_tree(&mut child);
-                finish_readers(readers);
+                finish_readers(readers, &mut child);
                 let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
                 return CheckRun {
                     exit_code: None,
@@ -213,7 +217,7 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
         }
     }
 
-    let drained=finish_readers(readers);
+    let drained=finish_readers(readers, &mut child);
     let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     CheckRun {
         exit_code,
@@ -273,19 +277,27 @@ fn stop_check_tree(child:&mut crate::runtime::process::OwnedChild) {
 
 // A Windows pipe can still be held by a process we could not confirm
 // ended. The worker must not join that pipe forever after its deadline.
-fn finish_readers(readers:Vec<std::thread::JoinHandle<()>>)->bool{
-    #[cfg(windows)]
-    { finish_readers_bounded(readers) }
-    #[cfg(not(windows))]
-    {for r in readers{let _=r.join();}true}
+// Elsewhere what holds it is something the check left running (`npm start &`):
+// it is of the check, and ends with it.
+fn finish_readers(readers:Vec<std::thread::JoinHandle<()>>,_child:&mut crate::runtime::process::OwnedChild)->bool{
+    #[cfg(unix)]
+    if !readers_end_within(&readers,Duration::from_secs(1)) {
+        let group=_child.id() as libc::pid_t;
+        if group>0 {unsafe{libc::killpg(group,libc::SIGKILL);}}
+    }
+    finish_readers_bounded(readers)
 }
 
-#[cfg(any(windows,test))]
-fn finish_readers_bounded(readers:Vec<std::thread::JoinHandle<()>>)->bool{
-    let until=Instant::now()+Duration::from_secs(1);
+fn readers_end_within(readers:&[std::thread::JoinHandle<()>],limit:Duration)->bool{
+    let until=Instant::now()+limit;
     while readers.iter().any(|r|!r.is_finished())&&Instant::now()<until{
         std::thread::sleep(Duration::from_millis(5));
     }
+    readers.iter().all(|r|r.is_finished())
+}
+
+fn finish_readers_bounded(readers:Vec<std::thread::JoinHandle<()>>)->bool{
+    readers_end_within(&readers,Duration::from_secs(1));
     let drained=readers.iter().all(|r|r.is_finished());
     for r in readers{if r.is_finished(){let _=r.join();}}
     drained

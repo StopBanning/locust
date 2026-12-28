@@ -960,3 +960,20 @@ fn job252_a_reader_with_no_close_does_not_hold_the_check_forever(){
     assert!(finish_readers_bounded(vec![reader]),"an actual finished pipe is drained");
     assert!(completed.load(Ordering::Acquire));
 }
+
+// A check that leaves something running (`npm start &`) once never came back, and its conversation never ended.
+#[cfg(unix)]
+#[test]
+fn a_check_that_leaves_something_running_is_over_when_the_check_is() {
+    let began = std::time::Instant::now();
+    let ran = run_check_command("echo fine; sleep 60 & echo $!", &std::env::temp_dir(), 30_000);
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+    assert_eq!((ran.exit_code, ran.timed_out, ran.error.clone()), (Some(0), false, None));
+    let left: i32 = ran.output.lines().last().unwrap().parse().unwrap();
+    assert!(ran.output.starts_with("fine\n"));
+    let gone = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        unsafe { libc::kill(left, 0) != 0 }
+    });
+    assert!(gone, "what it left running ends with it");
+}

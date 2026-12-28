@@ -660,9 +660,9 @@ pub(crate) fn launch_spend_refusal(
         return Some(unreadable());
     };
     let turns = if managed {
-        usage_ledger::usage_turns_readable(store)
+        usage_ledger::usage_turns_owned(store, &roster["missionOwners"], true)
     } else {
-        usage_ledger::usage_turns(store)
+        usage_ledger::usage_turns_owned(store, &roster["missionOwners"], false)
     };
     let Ok(turns) = turns else {
         return Some(unreadable());

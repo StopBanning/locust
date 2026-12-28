@@ -228,7 +228,7 @@ fn would_go(porcelain: &str) -> Vec<String> {
 
 /// The repository's own `.git`: `<root>/.git`, or, where the project is itself a linked worktree or a submodule and
 /// `.git` is a file, the folder it leads to.
-fn common_directory_of(root: &Path) -> PathBuf {
+pub(crate) fn common_directory_of(root: &Path) -> PathBuf {
     let plain = root.join(".git");
     let Some(named) = plain.is_file().then(|| std::fs::read_to_string(&plain).ok()).flatten()
         .and_then(|text| text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(|l| l.trim().to_owned()))

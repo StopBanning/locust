@@ -360,6 +360,9 @@ pub fn fill_inputs(routine: &Value) -> Result<Value, String> {
 
 /// "2 files changed in its copy, waiting for you under Routines ..." (`waitingWords`).
 fn waiting_words(staged: &Value) -> String {
+    if let Some(why) = staged["unread"].as_str() {
+        return format!("What it changed in its copy could not be read ({why}); the copy is kept as it is");
+    }
     let count = staged["changed"].as_array().map_or(0, Vec::len) + staged["deleted"].as_array().map_or(0, Vec::len);
     let (s, them) = if count == 1 { ("", "it") } else { ("s", "them") };
     format!("{count} file{s} changed in its copy, waiting for you under Routines: Keep writes {them} into the folder, Discard throws {them} away")
@@ -541,9 +544,22 @@ impl Inner {
         let mut staged = None;
         let in_copy = execution["inCopy"] == true;
         if in_copy && let Some(copies) = self.host.copies() {
-            if let (Ok(changes), Some(folder)) = (copies.changes(routine_id), copies.source(routine_id))
-                && changes.changed.len() + changes.deleted.len() > 0
-            {
+            let read = copies.changes(routine_id).and_then(|changes| {
+                if changes.changed.len() + changes.deleted.len() == 0 {
+                    return Ok(None);
+                }
+                let folder = copies.source(routine_id).ok_or("Where this copy came from is not recorded.")?;
+                Ok(Some((changes, folder)))
+            });
+            // What it did cannot be read: that is not "it did nothing", and its copy is the only place the work is.
+            if let Err(why) = &read && copies.path(routine_id).is_ok_and(|copy| copy.exists()) {
+                let routine = self.routines.get(routine_id)?.ok_or("That routine is no longer here.")?;
+                let why = why.trim_end_matches('.');
+                let reason = format!("The run finished, but what it changed in its copy could not be read: {why}. The copy is kept as it is.");
+                self.hold(&routine, execution, &reason, false, true, false)?;
+                return Ok(Some(json!({"unread": why})));
+            }
+            if let Ok(Some((changes, folder))) = read {
                 staged = Some(json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
                     "folder": folder.to_string_lossy(), "changed": changes.changed, "deleted": changes.deleted}));
             }

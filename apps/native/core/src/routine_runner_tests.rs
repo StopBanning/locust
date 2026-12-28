@@ -1269,6 +1269,25 @@ mod works_in_a_copy {
         assert_eq!(host.last_notice(), "Routine \"Inbox receipt\" finished: 1 step completed. Nothing changed in its copy, so there is nothing to keep.");
     }
 
+    // "What it changed could not be read" is not "it changed nothing": the copy holds the only work there is.
+    #[test]
+    fn a_copy_whose_changes_cannot_be_read_is_kept_and_said() {
+        let Set { mem, host, _dirs, .. } = set_up(true);
+        let r = runner(&mem, &host);
+        ok(r.run("rt_inbox", None));
+        let copy = host.copies.as_ref().unwrap().path("rt_inbox").unwrap();
+        std::fs::write(copy.with_extension("manifest.json"), "{").unwrap();
+        host.phase("mission_1", Phase::Completed);
+        r.on_run_ended("mission_1").unwrap();
+        assert!(copy.join("receipt.md").exists());
+        let e = mem.execution("rt_inbox");
+        assert_eq!(e["status"], "held");
+        assert!(e["reason"].as_str().unwrap().starts_with("The run finished, but what it changed in its copy could not be read: "), "{e}");
+        assert!(host.last_notice().contains("the copy is kept as it is"), "{}", host.last_notice());
+        ok(r.recover(&decide("rt_inbox", &e["attemptId"], &e["step"], Decision::Abandon)));
+        assert!(!copy.exists());
+    }
+
     #[test]
     fn abandoning_a_held_copy_run_takes_its_copy_with_it() {
         let Set { mem, host, _dirs, .. } = set_up(true);
