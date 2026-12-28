@@ -162,6 +162,7 @@ fn an_account_that_is_not_signed_in_is_named_in_red_and_the_starters_wait() {
     let with_account = |account: Option<locust_core::agent_accounts::AccountState>| {
         let mut s = state();
         s.teammates[0].account = Some(id.into());
+        s.agent_accounts.read_at = Some(std::time::Instant::now());
         s.agent_accounts.accounts = account
             .into_iter()
             .map(|state| locust_core::agent_accounts::Account { id: id.into(), agent: locust_core::agent_accounts::Agent::Codex, name: "Work Codex".into(), state })
@@ -179,6 +180,12 @@ fn an_account_that_is_not_signed_in_is_named_in_red_and_the_starters_wait() {
     // Removed: the account's name is gone.
     let rt = draw(with_account(None));
     assert_eq!(info(&rt, "idle-hint").text.as_deref(), Some("Sign in to Removed account in Settings > AI agents before Codec starts."));
+    // Not read yet, as just after launch: nothing is known to be wrong.
+    let mut s = with_account(None);
+    s.agent_accounts.read_at = None;
+    let rt = draw(s);
+    assert_eq!(info(&rt, "idle-hint").text.as_deref(), Some("Pick one, or say what you need below."));
+    assert!((info(&rt, "idle-starter-0").opacity - 1.0).abs() < 0.01, "the starters can be pressed");
 }
 
 #[test]

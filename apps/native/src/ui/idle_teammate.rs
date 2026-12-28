@@ -194,6 +194,8 @@ fn can_start(s: &State, mate: &Teammate) -> bool {
 /// outcomes stand for that status, as the Team cards read them (home_panel `runtime_blocked_label`).
 pub(super) fn blocked_sentence(s: &State, mate: &Teammate) -> Option<String> {
     if let Some(account) = mate.account.as_deref() {
+        // Not read yet, or not readable: that is not an account taken away. The send itself says if it is signed out.
+        if !s.agent_accounts.known() { return None; }
         let accounts = &s.agent_accounts.accounts;
         if accounts.iter().any(|a| a.id == account && a.state == locust_core::agent_accounts::AccountState::Ready) {
             return None;

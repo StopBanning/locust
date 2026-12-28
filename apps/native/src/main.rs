@@ -1566,6 +1566,10 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && s.settings_panel.agents.is_none() {
         agents_section::request(s);
     }
+    // A teammate's own account is known from launch too, not only once Settings or Usage has been opened.
+    if !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        agent_accounts_card::reload(s);
+    }
     startup_mark!("discovery_asked");
     if startup && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         home_panel::refresh_changelog(s);
