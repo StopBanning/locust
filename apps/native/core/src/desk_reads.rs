@@ -868,4 +868,16 @@ mod tests {
         assert!(read(&store,None,"diagnostics:report",&[DeskValue::Json(json!("outside"))]).is_err());
     }
 
+
+    /// A long history of turns makes the teammates file bigger than other files may be; the browser still reads it.
+    #[test]
+    fn a_teammates_file_grown_past_four_megabytes_by_its_turns_is_still_read() {
+        let (_temp,store) = fixture();
+        let owners: serde_json::Map<String, Value> = (0..150_000).map(|n| (format!("mission_{n:012}"), json!("t_wren"))).collect();
+        put(store.root(),"teammates.json",json!({"schemaVersion":1,"teammates":[],"missionOwners":owners,"missionTitles":{},"missionPins":[]}));
+        assert!(std::fs::metadata(store.root().join("teammates.json")).unwrap().len() > MAX_READ);
+        let answer=request(&store,None,"teammates:list",&[]);
+        assert_eq!(answer["ok"],true,"{}",answer["error"]);
+        assert_eq!(answer["data"]["missionOwners"]["mission_000000149999"],"t_wren");
+    }
 }
