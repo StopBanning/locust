@@ -1036,6 +1036,9 @@ mod worktree_keep_tests {
         let (folder, copies) = (root.join("project"), root.join("compare"));
         fs::create_dir_all(&folder).unwrap();
         git(&["init", "-q", "-b", "main"], &folder);
+        // The made-up repository's fixture specifies exact LF bytes.
+        // Do not let the host Git's core.autocrlf rewrite them on checkout.
+        git(&["config", "core.autocrlf", "false"], &folder);
         git(&["config", "user.email", "person@locust.test"], &folder); // public-guard: allow
         git(&["config", "user.name", "The person"], &folder);
         fs::write(folder.join("cart.py"), "def total(items):\n    return 0\n").unwrap();

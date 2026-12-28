@@ -343,7 +343,13 @@ fn job226_non_file_is_refused_before_any_descriptor_open() {
     let attempted = Rc::new(Cell::new(false));
     let seen = attempted.clone();
     BEFORE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(move || seen.set(true))));
-    let result = checked_read(&root.join("directory").to_string_lossy(),std::slice::from_ref(&root), |_| false);
+    // An external request must use a real ordinary drive path on Windows.
+    // The extended canonical name is internal authority, not an accepted
+    // request spelling; presenting it here would only test the earlier
+    // device-path refusal and never reach the non-file gate.
+    let supplied=crate::child_paths::ordinary(&root).unwrap();
+    assert_eq!(supplied.canonicalize().unwrap(),root);
+    let result = checked_read(&supplied.join("directory").to_string_lossy(),std::slice::from_ref(&supplied), |_| false);
     // The real pre-open gate must prevent an OS open; the second metadata
     // check guards descriptor swaps, not opening an arbitrary special file.
     BEFORE_OPEN.with(|slot| { slot.borrow_mut().take(); });
