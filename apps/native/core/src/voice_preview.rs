@@ -163,13 +163,14 @@ fn make_windows_trigger(store:&Store,dir:&Path,speak:impl FnOnce(&Path)->io::Res
     let held = crate::store_windows::create(store,dir,&name,false)?;
     let (writer,_parents,_protected) = held.into_parts();
     let temporary = Temporary(dir.join(&name));
-    // Move writer into a nested scope so it and the metadata-only handle
+    // Move writer into a nested scope so it and the read-only handle
     // close before Temporary cleans the scratch name, including on errors.
     let bytes = (move || {
-        // No data read/write access here: PowerShell's writer can truncate
-        // and write the actual scratch file even if it shares no writers.
-        // But FILE_SHARE_DELETE is absent, so it cannot be swapped for a link.
-        let guard=File::options().access_mode(0x80|0x20000) // FILE_READ_ATTRIBUTES | READ_CONTROL
+        // Hold actual data-read access, not merely attributes: Windows
+        // share accounting ignores a metadata-only open. The speech writer
+        // can truncate/write with FILE_SHARE_READ even if it shares no
+        // writers. No FILE_SHARE_DELETE, so the leaf cannot be replaced.
+        let guard=File::options().access_mode(1|0x80|0x20000) // FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL
             .share_mode(1|2).custom_flags(0x0020_0000) // OPEN_REPARSE_POINT
             .open(dir.join(&name))?;
         // The original exclusive creator still holds the leaf while the
