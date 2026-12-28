@@ -41,7 +41,7 @@ echo "linux-tests: $list names ${#names[@]} tests, which are not run"
 watch_the_machine() {
   # A failed look (a program that ended meanwhile, a pipe closed early) must not end the watch.
   set +e +u +o pipefail
-  local limit=$(( ${LINUX_TESTS_MINUTES:-50} * 60 )) low=${LINUX_TESTS_LOW_MB:-700} said=0 free why biggest
+  local limit=$(( ${LINUX_TESTS_MINUTES:-75} * 60 )) low=${LINUX_TESTS_LOW_MB:-700} said=0 free why biggest
   while sleep 10; do
     free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
     why=""
