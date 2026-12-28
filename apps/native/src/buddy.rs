@@ -1959,7 +1959,7 @@ fn listen(paths: &SetupPaths, token: &str, feed: &OverlayHandle<State>) -> Resul
 }
 
 /// Said when hooks an older buddy set up post to a port that another program has.
-const OLD_PORT_TAKEN: &str = "Another program is listening where Claude Code's older lines send their messages, so it gets them instead of the buddy. Replace the lines to end that.";
+const OLD_PORT_TAKEN: &str = "Another program is listening where Claude Code's older lines send their messages, so it gets them instead of the buddy. Reconnect to end that.";
 
 /// Runs the helper until it is quit. Exits quietly when another buddy already listens.
 pub fn run() {

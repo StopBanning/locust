@@ -86,7 +86,7 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
         board.rows().into_iter().map(|session| DotItem { id: format!("{ROW}{}", session.key.id), label: format!("{} · {}", name(session), row_state(session)), checked: false }).collect();
     let setup = match hooks {
         Status::Present { .. } => "Remove from Claude Code…",
-        Status::Outdated { .. } => "Update Claude Code…",
+        Status::Outdated { .. } => "Reconnect to Claude Code…",
         _ => "Set up Claude Code…",
     };
     menu.push(item("pet", "Show the pet", settings.look == Look::Pet));

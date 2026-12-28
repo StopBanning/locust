@@ -408,7 +408,7 @@ fn list(s: &State, p: &Palette, dark: bool) -> El {
     }
     let setup_label = match s.hooks {
         Status::Present { .. } => "Remove from Claude Code…",
-        Status::Outdated { .. } => "Update Claude Code…",
+        Status::Outdated { .. } => "Reconnect to Claude Code…",
         _ => "Set up Claude Code…",
     };
     let setup_row = row()
@@ -442,7 +442,7 @@ fn setup(s: &State, p: &Palette) -> El {
     };
     // An older buddy's lines are replaced whole by Add: the new ones let the bubble answer an everyday ask.
     let outdated = matches!(s.hooks, Status::Outdated { .. });
-    let title = if present { "Remove from Claude Code" } else if outdated { "Update Claude Code's lines" } else { "Set up Claude Code" };
+    let title = if present { "Remove from Claude Code" } else if outdated { "Reconnect to Claude Code" } else { "Set up Claude Code" };
     let mut panel = panel("buddy-setup", p)
         .h(SETUP_H)
         .gap(8.0)
@@ -458,7 +458,7 @@ fn setup(s: &State, p: &Palette) -> El {
     if present {
         buttons = buttons.child(plain_button(p, "buddy-setup-remove", if s.setup_busy { "Removing…" } else { "Remove them" }).disabled(s.setup_busy).on_press(buddy::remove_pressed));
     } else if usable.is_ok() {
-        buttons = buttons.child(plain_button(p, "buddy-setup-add", if s.setup_busy { "Saving…" } else if outdated { "Replace with these lines" } else { "Add these lines" }).disabled(s.setup_busy).on_press(buddy::add_pressed));
+        buttons = buttons.child(plain_button(p, "buddy-setup-add", if s.setup_busy { "Saving…" } else if outdated { "Reconnect" } else { "Add these lines" }).disabled(s.setup_busy).on_press(buddy::add_pressed));
     }
     panel.child(buttons)
 }

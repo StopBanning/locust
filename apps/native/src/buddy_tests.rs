@@ -620,6 +620,8 @@ fn the_setup_item_offers_removal_once_installed() {
     let board = Board::new();
     let label = |hooks: &Status| dot_menu(&board, &BuddySettings::default(), Some(false), hooks).into_iter().find(|item| item.id == "setup").unwrap().label;
     assert!(label(&Status::Present).starts_with("Remove from Claude Code"));
+    // Colin, 28 Dec: "Update Claude Code" read as an update of Claude Code itself.
+    assert_eq!(label(&Status::Outdated), "Reconnect to Claude Code…");
     // Control: absent or partly there it offers setting up.
     assert!(label(&Status::Absent).starts_with("Set up Claude Code"));
     assert!(label(&Status::Partly).starts_with("Set up Claude Code"));
