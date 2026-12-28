@@ -462,3 +462,14 @@ fn a_codex_limit_lifts_when_the_moment_it_named_has_passed() {
     assert_eq!(before.get("codex").map(String::as_str), Some("weekly limit reached, resets 2026-11-20T20:05:00.000Z"));
     assert!(limited_runtimes_from_at(&missions, parse_ms("2026-11-20T20:05:00Z")).is_empty());
 }
+
+/// The reading is kept for ten minutes. One from before the limit was hit says nothing of it; one from after lifts it.
+#[test]
+fn a_reading_from_before_the_limit_does_not_lift_it() {
+    let missions = vec![out_on("2026-11-17T20:05:00Z", OUT)];
+    let now = parse_ms("2026-11-17T20:11:00Z");
+    let read = |at: &str| Some(format!("{} · as of {at}", reading(0.67, 1.0)));
+    assert_eq!(limited_with_reading_at(&missions, read("2026-11-17T20:00:00.000Z"), now), only("antigravity", OUT));
+    assert_eq!(limited_with_reading_at(&missions, read("2026-11-17T20:10:00.000Z"), now), HashMap::new());
+    assert_eq!(limited_with_reading_at(&missions, None, now), only("antigravity", OUT));
+}
