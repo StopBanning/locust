@@ -236,6 +236,73 @@ pub(crate) fn prepare_startup_workspace(
     chosen
 }
 
+// Keep the Documents lookup injectable: the portable startup tests must never
+// create a folder in the actual user's profile.
+pub(crate) fn startup_default_workspace(
+    win32: bool, home: Option<&str>, documents: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if win32 {
+        // A redirection or localised folder is the person's Documents. A
+        // failed lookup is unknown, not permission to invent another one.
+        return documents()
+            .filter(|path| is_absolute_for_platform(path, true))
+            .map(|path| resolve_lexical(&format!("{path}\\Locust"), true));
+    }
+    home.map(|h| Path::new(h).join("Documents").join("Locust").to_string_lossy().into_owned())
+}
+
+// Ask the ordinary Windows user's shell for the same known folder Electron
+// gets with app.getPath('documents'). The call only reads the registration; the
+// existing default-workspace road decides whether to create the Locust child.
+#[cfg(windows)]
+fn system_documents_folder() -> Option<String> {
+    use std::ffi::c_void;
+    use std::ptr::{null_mut, null};
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+    const DOCUMENTS: Guid = Guid {
+        data1: 0xfdd39ad0, data2: 0x238f, data3: 0x46af,
+        data4: [0xad, 0xb4, 0x6c, 0x85, 0x48, 0x03, 0x69, 0xc7],
+    };
+    const DONT_VERIFY: u32 = 0x4000;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *const c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+    struct ShellPath(*mut u16);
+    impl Drop for ShellPath {
+        fn drop(&mut self) {
+            // This allocation belongs to the shell even when it returned an
+            // error. The documented release is CoTaskMemFree (null is fine).
+            unsafe { CoTaskMemFree(self.0.cast()) }
+        }
+    }
+    let mut result = ShellPath(null_mut());
+    // SAFETY: the GUID and result pointer live through the synchronous call.
+    // A null token selects the current user; DONT_VERIFY does not create the
+    // folder or test the availability of a redirected network folder.
+    let status = unsafe { SHGetKnownFolderPath(&DOCUMENTS, DONT_VERIFY, null(), &mut result.0) };
+    if status < 0 || result.0.is_null() { return None; }
+    // SAFETY: a successful call returns an allocated, NUL-terminated UTF-16
+    // string. Stop at the terminator, bound the accepted length and free it.
+    let length = (0..32768).find(|&n| unsafe { *result.0.add(n) == 0 })?;
+    String::from_utf16(unsafe { std::slice::from_raw_parts(result.0, length) }).ok()
+}
+
+#[cfg(not(windows))]
+fn system_documents_folder() -> Option<String> { None }
+
 pub fn resolve_startup_workspace(remembered: Option<&str>) -> Option<String> {
     let argv: Vec<String> = std::env::args().collect();
     let cwd = std::env::current_dir()
@@ -243,9 +310,7 @@ pub fn resolve_startup_workspace(remembered: Option<&str>) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let home = crate::home_folder::text();
-    let default_ws = home
-        .as_deref()
-        .map(|h| Path::new(h).join("Documents").join("Locust").to_string_lossy().into_owned());
+    let default_ws = startup_default_workspace(cfg!(windows), home.as_deref(), system_documents_folder);
     let system_dir = std::env::var("SystemRoot").ok();
     // index.ts: the install folder is the one the app's own program sits in (`dirname(app.getPath('exe'))`). A bundled
     // .app launched from Finder starts in "/", which folder_caution already refuses as a launch folder; "/" must never
