@@ -346,11 +346,11 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
     let body = body.child(choices).child(
         row().w_full().justify_center().child(
             // IdleTeammate.tsx:185-191: the reason it cannot start, in `lc-tone-red` (`--lc-red-text`, shell.css:19132);
-            // else the invitation while it can start, and "Connect a runtime…" while it cannot.
+            // else the invitation while it can start. The only unblocked refusal here is a running turn.
             text(match &blocked {
                 Some(why) => why.clone(),
                 None if able => crate::starters::PICK_ONE.to_owned(),
-                None => crate::starters::CONNECT_RUNTIME.to_owned(),
+                None => "A turn is already running.".to_owned(),
             })
                 .key("idle-hint")
                 .font(type_::IDLE_HINT)

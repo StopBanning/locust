@@ -20,6 +20,8 @@ pub const NEW_TEAMMATE: &str = "New teammate";
 pub const YOUR_TEAM: &str = "Your team";
 pub const COVER_CLAIM: &str = "Autonomous teammates on your own machine";
 pub const PICK_ONE: &str = "Pick one, or say what you need below.";
+// Electron's old busy hint, retained for the parity and first-send witnesses.
+#[cfg(test)]
 pub const CONNECT_RUNTIME: &str = "Connect a runtime to start a mission.";
 
 #[derive(Clone, Copy)]
