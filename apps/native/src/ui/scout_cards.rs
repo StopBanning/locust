@@ -32,7 +32,6 @@ mod noticed_rows;
 pub(super) enum ActionOutcome {
     State(ScoutState),
     SettingFailed,
-    Looked(ScoutState),
     TurnedOn {
         outcome: TurnOnOutcome,
         roster: Option<Vec<Teammate>>,
@@ -45,6 +44,15 @@ pub(super) enum ActionOutcome {
         card_id: String,
         result: Result<ScoutState, String>,
     },
+}
+
+/// Look's receipt is independent of card actions, and only its own
+/// completion releases the Look and settings controls.
+struct LookReceipt {
+    owner: Option<Arc<ScoutHost>>,
+    began_at_seq: u64,
+    previous_notes: String,
+    result: Result<ScoutState, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +113,7 @@ pub(super) struct Panel {
     pub setting_message: Option<String>,
     pub state_job: Latest<Result<ScoutState,String>>,
     pub action_job: Latest<ActionOutcome>,
+    look_job: Option<Latest<LookReceipt>>,
     pub log_job: Latest<Result<ScoutLogSnapshot, String>>,
     pub opencode_job: Latest<Vec<engine::Models>>,
     pub opencode_requested: bool,
@@ -167,6 +176,7 @@ impl Default for Panel {
             setting_message: None,
             state_job: Latest::default(),
             action_job: Latest::default(),
+            look_job: None,
             log_job: Latest::default(),
             opencode_job: Latest::default(),
             opencode_requested: false,
@@ -179,6 +189,7 @@ pub(super) fn setup_wakers(s: &mut State, waker: &rune::Waker) {
     if let Some(host)=&s.scout.host{host.deps.set_change_waker(waker.clone());}
     s.scout.state_job.set_waker(waker.clone());
     s.scout.action_job.set_waker(waker.clone());
+    if let Some(look) = &s.scout.look_job { look.set_waker(waker.clone()); }
     for work in s.scout.fix_jobs.values() {
         work.set_waker(waker.clone());
     }
@@ -338,8 +349,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match outcome {
             ActionOutcome::SettingFailed => {
-                s.scout.looking = false;
-                s.scout.setting_busy = false;
+                s.scout.setting_busy = s.scout.looking;
                 s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
                 if let Some(pending) = s.scout.goal_pending.take() {
                     s.scout.goal_draft.get_or_insert_with(|| TextEdit::new(&pending));
@@ -349,7 +359,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
             }
             ActionOutcome::State(st) => {
-                s.scout.setting_busy = false;
+                s.scout.setting_busy = s.scout.looking;
                 if let Some(pending) = s.scout.goal_pending.take() {
                     if s.scout
                         .goal_draft
@@ -370,21 +380,8 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
                 s.scout.state = Some(st);
             }
-            ActionOutcome::Looked(st) => {
-                // ScoutSetting.tsx:180–183,219,273–279: a field that has
-                // not been changed continues to show Scout's saved notes.
-                // Rune's edit accessor may have materialised a clean draft
-                // just for its caret; that is not an edited textarea.
-                let previous = s.scout.state.as_ref().map(|old| old.notes.join("\n")).unwrap_or_default();
-                if s.scout.notes_draft.as_ref().is_some_and(|draft| draft.text == previous) {
-                    s.scout.notes_draft = None;
-                }
-                s.scout.looking = false;
-                s.scout.setting_busy = false;
-                s.scout.state = Some(st);
-            }
             ActionOutcome::TurnedOn { outcome, roster } => {
-                s.scout.setting_busy = false;
+                s.scout.setting_busy = s.scout.looking;
                 s.scout.invite_busy = false;
                 match outcome {
                     TurnOnOutcome::Ok(st) => {
@@ -426,6 +423,40 @@ pub(super) fn poll(s: &mut State) -> bool {
                         s.scout.post_errors.insert(card_id, why);
                     }
                 }
+            }
+        }
+    }
+
+    if let Some(receipt) = s.scout.look_job.as_ref().and_then(|job| job.take()) {
+        s.scout.look_job = None;
+        s.scout.looking = false;
+        s.scout.setting_busy = false;
+        changed = true;
+        let owner_still_here = match (&receipt.owner, &s.scout.host) {
+            (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+            (None, None) => true,
+            _ => false,
+        };
+        if owner_still_here {
+            match receipt.result {
+                Ok(st) => {
+                    // A clean caret draft follows the latest saved notes;
+                    // a locally edited draft is retained as before.
+                    if s.scout.notes_draft.as_ref().is_some_and(|draft| draft.text == receipt.previous_notes) {
+                        s.scout.notes_draft = None;
+                    }
+                    // A dismiss (or another published change) may already
+                    // be newer than the look's returned snapshot. Never draw
+                    // that older snapshot over the owner's newer publication.
+                    if receipt.owner.as_ref().is_some_and(|owner| owner.deps.state_seq() != receipt.began_at_seq) {
+                        if let Some(latest) = receipt.owner.and_then(|owner| owner.deps.latest_state()) {
+                            s.scout.state = Some(latest);
+                        }
+                    } else {
+                        s.scout.state = Some(st);
+                    }
+                }
+                Err(_) => s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned()),
             }
         }
     }
@@ -524,8 +555,8 @@ pub(super) fn request_refresh_state(s: &mut State) {
 
 pub(super) fn look_now(s: &mut State) {
     // ScoutSetting.tsx:194–201,246,273: Look now goes through the
-    // same act as every setting. The notes editor and the other controls
-    // must hold while this very action_job is still awaiting its result.
+    // same busy interval as every setting. Card actions have independent
+    // receipts and cannot release the controls while the look is still held.
     if s.scout.looking || s.scout.setting_busy {
         return;
     }
@@ -542,10 +573,16 @@ pub(super) fn look_now(s: &mut State) {
     s.scout.looking = true;
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
-    s.scout.action_job.request((), move |()| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work(){Ok(state)=>ActionOutcome::Looked(state),Err(_)=>ActionOutcome::SettingFailed}))
-            .unwrap_or(ActionOutcome::SettingFailed)
+    let owner = s.scout.host.clone();
+    let began_at_seq = owner.as_ref().map_or(0, |owner| owner.deps.state_seq());
+    let previous_notes = s.scout.state.as_ref().map(|old| old.notes.join("\n")).unwrap_or_default();
+    let job = s.scout.action_job.sibling::<LookReceipt>();
+    job.request((), move |()| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work()))
+            .unwrap_or_else(|_| Err(SCOUT_SETTING_FAILED.to_owned()));
+        LookReceipt { owner, began_at_seq, previous_notes, result }
     });
+    s.scout.look_job = Some(job);
 }
 
 pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
@@ -3735,5 +3772,137 @@ pub(super) mod tests {
         assert!(rt.find("board-scout-send-card_now").is_none(), "it went out once, so it is not offered again");
         assert!(rt.find("board-scout-change-card_now").is_none());
         assert!(rt.find("board-scout-dismiss-card_now").is_some());
+    }
+
+    #[test]
+    fn dismissing_a_home_card_during_look_now_does_not_lose_the_look_completion() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+        #[inline(never)]
+        fn draw(s: &State, cx: &mut Cx<State>) -> El {
+            if crate::pages::is(s, crate::pages::Page::Settings) {
+                col().w_full().h_full().child(crate::scout_setting::section(s, &Palette::new(true), None))
+            } else {
+                home_sec_el(s, cx)
+            }
+        }
+        let root = std::env::temp_dir().join(format!("scout-look-dismiss-{}", locust_core::invariants::unique_nanos()));
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let mut s = base_state(true);
+        s.demo = true;
+        let card = make_card("c_dismiss_look", ScoutUrgency::Now, "A notice to dismiss");
+        s.scout.state.as_mut().unwrap().cards = vec![card];
+        let old = s.scout.state.clone().unwrap();
+        let mut kept = locust_core::scout::store::Kept::default();
+        kept.settings = old.settings.clone();
+        kept.cards = old.cards.clone();
+        store.save_json("scout.json", &kept.to_json()).unwrap();
+        let host = Arc::new(ScoutHost::start_with_scheduler(store.clone(), locust_core::scout::scheduler::FakeScheduler::new(0)));
+        s.data = Some(store.clone());
+        s.scout.host = Some(host.clone());
+        s.scout.host_root = Some(store.root().to_path_buf());
+        let (started, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            started.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            old.clone()
+        }));
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        let mut rt = Box::new(render_state(s, draw));
+        click_key(&mut rt, "scout-setting-look-now");
+        began.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(rt.state.scout.looking);
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+        rt.frame(0.0);
+        assert!(rt.accessibility_action("scout-dismiss-c_dismiss_look",rune::accesskit::Action::Click,None),"the card has a reachable Dismiss action");
+        rt.frame(0.0);
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.action_job.is_pending()
+            || rt.state.scout.state.as_ref().is_none_or(|st| !st.cards.is_empty())
+        {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "dismissal never landed");
+            std::thread::yield_now();
+        }
+        rt.update_if(|s, _| poll(s));
+        assert!(rt.state.scout.looking && rt.state.scout.setting_busy, "the dismissal released another owner's controls");
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.look_job.is_some() {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < until, "look never landed");
+            std::thread::yield_now();
+        }
+        assert!(rt.state.scout.state.as_ref().unwrap().cards.is_empty(), "an older look resurrected the dismissed card");
+        assert!(!rt.state.scout.looking, "the look's own completion was dropped");
+        assert!(!rt.state.scout.setting_busy);
+        assert!(host.scout.state_checked().unwrap().cards.is_empty(), "dismissal was kept for a fresh read");
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+        rt.frame(0.0);
+        assert!(!rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id() == Some("scout-setting-look-now")).unwrap().1.is_disabled());
+        drop(rt);
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+
+    #[test]
+    fn a_look_receipt_cannot_replace_the_scout_cards_of_a_new_profile() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::{Duration, Instant};
+        fn draw(s: &State, _: &mut Cx<State>) -> El {
+            col().w_full().h_full().child(crate::scout_setting::section(s, &Palette::new(true), None))
+        }
+        let root = std::env::temp_dir().join(format!("scout-look-profile-{}", locust_core::invariants::unique_nanos()));
+        let first = store::Store::new(root.join("first"), root.join("old-electron")).unwrap();
+        let second = store::Store::new(root.join("second"), root.join("new-electron")).unwrap();
+        let mut s = base_state(true);
+        s.demo = true;
+        let mut kept = locust_core::scout::store::Kept::default();
+        kept.settings = s.scout.state.as_ref().unwrap().settings.clone();
+        kept.cards = vec![make_card("c_first_profile", ScoutUrgency::Now, "The old profile")];
+        first.save_json("scout.json", &kept.to_json()).unwrap();
+        kept.cards = vec![make_card("c_second_profile", ScoutUrgency::Now, "The new profile")];
+        second.save_json("scout.json", &kept.to_json()).unwrap();
+        let owner = Arc::new(ScoutHost::start_with_scheduler(first.clone(), locust_core::scout::scheduler::FakeScheduler::new(0)));
+        s.scout.state = Some(owner.scout.state_checked().unwrap());
+        let old = s.scout.state.clone().unwrap();
+        s.data = Some(first.clone());
+        s.scout.host = Some(owner.clone());
+        s.scout.host_root = Some(first.root().to_path_buf());
+        let (entered, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            old.clone()
+        }));
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        let mut rt = Box::new(render_state(s, draw));
+        click_key(&mut rt, "scout-setting-look-now");
+        began.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| s.data = Some(second.clone()));
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.state.as_ref().is_none_or(|st| st.cards.first().is_none_or(|c| c.card_id != "c_second_profile")) {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < end, "the new profile never loaded");
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.look_job.is_some() {
+            rt.update_if(|s, _| poll(s));
+            assert!(Instant::now() < end, "the old look never answered");
+            std::thread::yield_now();
+        }
+        let state = rt.state.scout.state.as_ref().unwrap();
+        assert_eq!(state.cards.iter().map(|c| c.card_id.as_str()).collect::<Vec<_>>(), ["c_second_profile"]);
+        assert!(!rt.state.scout.looking && !rt.state.scout.setting_busy);
+        drop(rt);
+        drop(owner);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
