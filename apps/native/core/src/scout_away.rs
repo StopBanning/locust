@@ -1248,6 +1248,64 @@ impl ScoutAway {
         secret.is_ok() && end.is_ok()
     }
 
+    /// A complete successful list can prove that a named item is gone.
+    /// A refused read, incomplete page, invalid shape or inconsistent count cannot.
+    fn cleanup_list(&self, held: &SavedAway, folder: &str, kind: &str) -> Option<Vec<Value>> {
+        let api = format!("repos/{}/actions/{kind}", held.repo);
+        let raw = self.deps.gh.run(&["api", "-X", "GET", &api, "-f", "per_page=100"], folder, None).ok()?;
+        let body: Value = serde_json::from_str(&raw).ok()?;
+        let total = body["total_count"].as_u64()?;
+        let rows = body[kind].as_array()?;
+        (rows.len() as u64 == total).then(|| rows.clone())
+    }
+
+    fn secret_gone(&self, held: &SavedAway, folder: &str) -> bool {
+        let Some(rows) = self.cleanup_list(held, folder, "secrets") else { return false };
+        let mut names = std::collections::BTreeSet::new();
+        for row in &rows {
+            let Some(name) = row["name"].as_str().filter(|name| !name.is_empty()) else { return false };
+            if !names.insert(name.to_ascii_uppercase()) { return false; }
+        }
+        !names.contains(AWAY_SECRET)
+    }
+
+    fn workflow_gone_or_disabled(&self, held: &SavedAway, folder: &str) -> bool {
+        let Some(rows) = self.cleanup_list(held, folder, "workflows") else { return false };
+        let mut paths = std::collections::BTreeSet::new();
+        let mut disabled = true;
+        for row in &rows {
+            let Some(path) = row["path"].as_str().filter(|path| !path.is_empty()) else { return false };
+            if !paths.insert(path) { return false; }
+            if path == AWAY_WORKFLOW_PATH {
+                disabled = matches!(row["state"].as_str(),
+                    Some("disabled_manually" | "disabled_inactivity" | "disabled_fork"));
+            }
+        }
+        disabled
+    }
+
+    /// A refused close may mean the pull request is already closed. A
+    /// merged PR is different: its workflow must also be known to be off.
+    fn pr_already_clean(&self, held: &SavedAway, pr: &SavedPr, folder: &str) -> bool {
+        let api = format!("repos/{}/pulls/{}", held.repo, pr.number);
+        let Some(row) = self.deps.gh.run(&["api", &api], folder, None).ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return false };
+        let same_repo = |value: &Value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&held.repo));
+        if row["number"].as_u64() != Some(pr.number) || row["state"] != "closed"
+            || row["html_url"].as_str().is_none_or(|url| !url.eq_ignore_ascii_case(&pr.url))
+            || row["head"]["ref"] != AWAY_BRANCH || !same_repo(&row["head"]["repo"]["full_name"])
+            || row["base"]["ref"].as_str() != Some(held.branch.as_str())
+            || !same_repo(&row["base"]["repo"]["full_name"])
+        {
+            return false;
+        }
+        match row["merged"].as_bool() {
+            Some(false) => true,
+            Some(true) => self.workflow_gone_or_disabled(held, folder),
+            None => false,
+        }
+    }
+
     fn turn_off(&self, st: &mut ScoutAwayState, mut held: SavedAway, room_gone: bool) -> bool {
         let mut progress = held.cleanup.clone().unwrap_or_default();
         progress.relay |= room_gone;
@@ -1265,13 +1323,16 @@ impl ScoutAway {
         }
         let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
         if !progress.secret {
-            progress.secret = self.deps.gh.run(&["secret", "delete", AWAY_SECRET, "--repo", &held.repo], &folder, None).is_ok();
+            progress.secret = self.deps.gh.run(&["secret", "delete", AWAY_SECRET, "--repo", &held.repo], &folder, None).is_ok()
+                || self.secret_gone(&held, &folder);
         }
         if !progress.workflow {
             progress.workflow = if held.merged {
                 self.deps.gh.run(&["workflow", "disable", AWAY_WORKFLOW_NAME, "--repo", &held.repo], &folder, None).is_ok()
+                    || self.workflow_gone_or_disabled(&held, &folder)
             } else if let Some(pr) = &held.pr {
                 self.deps.gh.run(&["pr", "close", &pr.number.to_string(), "--repo", &held.repo, "--delete-branch"], &folder, None).is_ok()
+                    || self.pr_already_clean(&held, pr, &folder)
             } else { true };
         }
         if progress.relay && progress.secret && progress.workflow {

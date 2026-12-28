@@ -40,6 +40,15 @@ struct GhState {
     workflow_path: Option<String>,
     carried_script: Option<String>,
     enables: usize,
+    fail_delete: bool,
+    fail_disable: bool,
+    fail_close_pr: bool,
+    secret_list: Option<Value>,
+    workflow_list: Option<Value>,
+    pr_receipt: Option<Value>,
+    deletes: usize,
+    disables: usize,
+    closes_pr: usize,
     reads: usize,
     creates: usize,
     branch_updates: usize,
@@ -82,6 +91,27 @@ impl ScoutAwayGh for Gh {
             st.creates += 1;
             if st.fail_pr_creation { return Err("PR creation reply lost".into()); }
             return Ok(json!({"url":format!("https://github.com/{REPO}/pull/12"),"number":12}).to_string());
+        }
+        if line.starts_with("secret delete") {
+            st.deletes += 1;
+            return if st.fail_delete { Err("delete could not be confirmed".into()) } else { Ok("".into()) };
+        }
+        if line.starts_with("workflow disable") {
+            st.disables += 1;
+            return if st.fail_disable { Err("disable could not be confirmed".into()) } else { Ok("".into()) };
+        }
+        if line.starts_with("pr close") {
+            st.closes_pr += 1;
+            return if st.fail_close_pr { Err("close could not be confirmed".into()) } else { Ok("".into()) };
+        }
+        if line.contains("/actions/secrets") {
+            return st.secret_list.as_ref().map(Value::to_string).ok_or_else(|| "secret list unknown".into());
+        }
+        if line.contains("/actions/workflows") {
+            return st.workflow_list.as_ref().map(Value::to_string).ok_or_else(|| "workflow list unknown".into());
+        }
+        if line.ends_with("/pulls/12") {
+            return st.pr_receipt.as_ref().map(Value::to_string).ok_or_else(|| "pull request unknown".into());
         }
         if line.contains("/pulls") && args.contains(&"GET") {
             st.reads += 1;
@@ -213,4 +243,94 @@ fn f1901_merge_confirmation_uses_the_saved_script_not_a_newly_installed_version(
     }
     assert!(matches!(owner(&dir, gh).status(true), ScoutAwayStatus::On { outdated: true, .. }),
         "the saved PR really arrived; a new application version does not invalidate its merge");
+}
+
+#[test]
+fn f1903_known_absent_secret_and_disabled_or_absent_workflow_finish_cleanup_without_another_write() {
+    for absent in [false, true] {
+        let dir = Temp::new();
+        let gh = Arc::new(Mutex::new(GhState::default()));
+        let away = owner(&dir, gh.clone());
+        assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+        {
+            let mut st = gh.lock().unwrap();
+            st.on_default = Some((away_workflow(1), SCRIPT.into()));
+            st.workflow_state = Some("active".into());
+        }
+        assert!(matches!(away.status(true), ScoutAwayStatus::On { .. }));
+        {
+            let mut st = gh.lock().unwrap();
+            st.fail_delete = true;
+            st.fail_disable = true;
+            st.secret_list = Some(json!({"total_count":0,"secrets":[]}));
+            st.workflow_list = Some(if absent {
+                json!({"total_count":0,"workflows":[]})
+            } else {
+                json!({"total_count":1,"workflows":[{"path":AWAY_WORKFLOW_PATH,"state":"disabled_manually"}]})
+            });
+        }
+        assert!(matches!(away.set(ScoutAwaySet::Off), ScoutAwayStatus::Off { .. }));
+        assert!(!dir.0.join(SCOUT_AWAY_FILE).exists());
+        let st = gh.lock().unwrap();
+        assert_eq!((st.deletes, st.disables), (1, 1), "read back once, no repeated mutation");
+    }
+}
+
+#[test]
+fn f1903_unknown_or_partial_cleanup_reads_never_prove_absence() {
+    for list in [None, Some(json!({"total_count":1,"secrets":[],"workflows":[]})),
+        Some(json!({"total_count":0})), Some(json!({"total_count":1,"secrets":[{"name":AWAY_SECRET}],"workflows":[{"path":AWAY_WORKFLOW_PATH,"state":"active"}]}))] {
+        let dir = Temp::new();
+        let gh = Arc::new(Mutex::new(GhState::default()));
+        let away = owner(&dir, gh.clone());
+        assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+        {
+            let mut st = gh.lock().unwrap();
+            st.on_default = Some((away_workflow(1), SCRIPT.into()));
+            st.workflow_state = Some("active".into());
+        }
+        assert!(matches!(away.status(true), ScoutAwayStatus::On { .. }));
+        {
+            let mut st = gh.lock().unwrap();
+            st.fail_delete = true;
+            st.fail_disable = true;
+            st.secret_list = list.clone();
+            st.workflow_list = list;
+        }
+        assert!(matches!(away.set(ScoutAwaySet::Off), ScoutAwayStatus::Cleaning { .. }));
+        assert!(dir.0.join(SCOUT_AWAY_FILE).exists(), "unknown cleanup must remain durable");
+        assert!(away.for_phone().is_none(), "the held cleanup must not expose its key");
+    }
+}
+
+#[test]
+fn f1903_a_known_closed_unmerged_pr_is_done_but_an_active_merged_one_is_not() {
+    for merged in [false, true] {
+        let dir = Temp::new();
+        let gh = Arc::new(Mutex::new(GhState::default()));
+        let away = owner(&dir, gh.clone());
+        assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+        let mut receipt = pr();
+        receipt["number"] = json!(12);
+        receipt["html_url"] = json!(format!("https://github.com/{REPO}/pull/12"));
+        receipt["state"] = json!("closed");
+        receipt["merged"] = json!(merged);
+        {
+            let mut st = gh.lock().unwrap();
+            st.fail_close_pr = true;
+            st.pr_receipt = Some(receipt);
+            st.workflow_list = Some(json!({"total_count":1,"workflows":[{"path":AWAY_WORKFLOW_PATH,"state":"active"}]}));
+        }
+        let status = away.set(ScoutAwaySet::Off);
+        if merged {
+            assert!(matches!(status, ScoutAwayStatus::Cleaning { .. }));
+            assert!(dir.0.join(SCOUT_AWAY_FILE).exists());
+        } else {
+            assert!(matches!(status, ScoutAwayStatus::Off { .. }));
+            assert!(!dir.0.join(SCOUT_AWAY_FILE).exists());
+        }
+        let st = gh.lock().unwrap();
+        assert_eq!(st.closes_pr, 1);
+        assert_eq!(st.disables, 0, "do not add a new mutation from an uncertain PR closure");
+    }
 }
