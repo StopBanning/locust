@@ -370,3 +370,46 @@ fn c601_a_failed_check_asks_only_its_own_words_not_the_next_messages_file() {
     assert_eq!(rt.state.draft.text, "My next message");
     assert_eq!(rt.state.attached, ["next-message-only.txt"]);
 }
+
+#[test]
+fn c601_a_late_failed_check_refusal_does_not_return_its_card_words_into_the_next_draft() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let mut rt = c601_window(false);
+    let (sent, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    rt.state.test_send = Some(Arc::new(move |_, prompt| {
+        sent.send(prompt).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("Fixture refused before start".into())
+    }));
+    let (wake, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.frame(0.0);
+    let (x,y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    assert!(entered.recv_timeout(Duration::from_secs(20)).unwrap().contains("The fixture check failed."));
+    assert_eq!(rt.state.draft.text, "My next message");
+    release.send(()).unwrap();
+    landed.recv_timeout(Duration::from_secs(20)).unwrap();
+    rt.update_if(|s,tx| poll(s,0.0,tx));
+    rt.frame(0.016);
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text,"My next message");
+    assert_eq!(rt.state.attached,["next-message-only.txt"]);
+}
+
+#[test]
+fn c601_a_deferred_cloud_route_never_falls_back_to_local_with_an_explicit_packet() {
+    let mut rt = c601_window(false);
+    rt.state.cloud.on = true;
+    rt.frame(0.0);
+    let draft = rt.state.draft.clone();
+    let (x,y) = rt.find("edit-check-send-m1").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.composer_note.as_deref(),Some("This action needs the conversation's normal send route."));
+    assert_eq!(rt.state.draft,draft);
+    assert_eq!(rt.state.attached,["next-message-only.txt"]);
+}
