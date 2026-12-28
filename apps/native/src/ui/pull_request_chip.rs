@@ -702,9 +702,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     for addr in s.pr.issue_watch.show(&issues, now_epoch, |_| false) {
         spawn_issue_link_read(s, addr);
     }
+    forget_queued_links(s, &pulls, &issues);
     s.pr.links_found = Some((words, pulls, issues));
-
-    forget_queued_links(s,&pulls,&issues);
 
     if focus_regained {
         for addr in s.pr.link_watch.on_focus(now_epoch) {

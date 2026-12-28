@@ -124,14 +124,6 @@ fn epoch_ms() -> u64 {
 }
 
 pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
-    // The Changes view can pin a note for the conversation behind it.
-    // It has no new composer of its own: its address is that exact record,
-    // not the ephemeral new-message route of a non-conversation page.
-    if crate::pages::is(s, crate::pages::Page::Changes)
-        && let Some((teammate, conversation)) = selected_conversation(s)
-    {
-        return Some(composer::draft_key(conversation.conversation_id.as_deref(), &teammate.id));
-    }
     let target = composer_target(s)?;
     // Under a comparison the box is the conversation's behind it (App.tsx:8399-8400), not a new one's.
     let compared = crate::compare_view::asked(s).and_then(crate::compare_view::asked_conversation);
@@ -145,13 +137,7 @@ pub(super) fn sync_draft_key(s: &mut State) {
 }
 
 pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
-    if previous != next {
-        // App.tsx:8699–8720: the saved diff notes belong to the
-        // same conversation/draft key as the ordinary composer packet.
-        if let Some(key) = previous.as_deref() { s.diff_notes.put(key); }
-        s.diff_notes.switch(next.clone());
-        crate::page_points_ui::leave_draft(s);
-    }
+    if previous != next { crate::page_points_ui::change_draft(s, previous.as_deref(), next.as_deref()); }
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
         // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
         s.recall_at = -1;
@@ -168,6 +154,7 @@ pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
     if s.diff_notes.owner.as_deref() == Some(previous) { s.diff_notes.owner = Some(next.to_owned()); }
     crate::issue_list::promote_staged(s, previous, next);
+    if let Some(parts) = s.page_points.parked.remove(previous) { crate::page_points_ui::give_back(s, next, parts); }
     crate::cloud_window::promote_choice(s, previous, next);
 }
 
@@ -1172,11 +1159,13 @@ fn ask_comparison(s: &mut State, typed: &str) {
     s.tagged.clear();
 }
 
-/// The same words again from the row that still shows them (Send again, Run it again, Accept edits).
-pub(super) fn send_from_its_row(s: &mut State, tx: &mut Tx, words: String) {
+/// Words from the row or button that still shows them (Send again, Run it again, Accept edits, a failed check, Compact).
+/// Answers the words when they did not go.
+pub(super) fn send_from_its_row(s: &mut State, tx: &mut Tx, words: String) -> Option<String> {
     let before = send_away::starts(s);
-    send_beside_the_box(s, tx, words);
+    let refused = send_beside_the_box(s, tx, words);
     if send_away::starts(s) != before { send_away::words_stay_where_pressed(s); }
+    refused
 }
 
 /// Words a button sends for the person (a decision's option, Send again, Run it again), by the message box's own road.
@@ -1204,6 +1193,8 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     let editing = s.edit.editing.take();
     // A Scout card waits on the words in the box, never on a button's.
     let card = s.scout.pending_send_card_id.take();
+    let comment = s.scout.composer_card.take();
+    let writing = s.diff_notes.writing.take();
     let off_the_queue = s.off_the_queue;
     s.draft.replace_text(words.clone());
     submit_composer(s, tx, false);
@@ -1214,12 +1205,14 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     s.page_points.notes = chip_notes;
     s.tagged = tagged;
     s.diff_notes.give_back(notes_of, notes);
+    s.diff_notes.writing = writing;
     terminal_panel::release_carried(s, commands);
     // `edit_message::sent` lets it go once the other message has landed.
     s.edit.editing = editing;
     s.off_the_queue = off_the_queue;
     s.compare.composer_mode = comparing;
     s.scout.pending_send_card_id = card.filter(|_| !s.draft.text.is_empty());
+    s.scout.composer_card = comment;
     if went { return None; }
     if !s.draft.text.is_empty() || !s.attached.is_empty() {
         // The folder question's own Send would take the box as it stands now, which is another message.
@@ -1229,75 +1222,6 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
         s.composer_note.get_or_insert_with(|| "That was not sent. Your own message is still in the box.".into());
     }
     Some(words)
-}
-
-/// A card's send has its own prompt, not the visible box's belongings.
-/// The existing send receipt owns the card's refusal. Only an existing
-/// conversation's direct admission has this synchronous packet handoff.
-pub(super) fn submit_card_packet(s: &mut State, tx: &mut Tx, prompt: String, files: Vec<String>, offer_refused_in_empty_box: bool) {
-    let had_packet = !s.draft.text.is_empty() || !s.attached.is_empty() || !s.tagged.is_empty()
-        || !s.page_points.chips.is_empty() || !s.diff_notes.waiting.is_empty()
-        || s.diff_notes.writing.is_some() || s.edit.editing.is_some()
-        || !s.terminal.commands.is_empty() || !s.left_out_by_you.is_empty()
-        || s.scout.pending_send_card_id.is_some() || s.scout.composer_card.is_some();
-    if !composer_preflight(s) {
-        if offer_refused_in_empty_box && !had_packet { s.draft.replace_text(prompt); }
-        return;
-    }
-    if s.flight.is_some() || s.sending.is_pending() || turn_running(s) {
-        return;
-    }
-    // The background, maker-cloud and new-folder roads may hold a
-    // composer packet beyond this press. Never lend a temporary one to
-    // them, or silently turn their chosen route into a local send.
-    if !crate::pages::is(s, crate::pages::Page::Conversation)
-        || composer_target(s).is_none_or(|t| t.conversation_id().is_none())
-        || s.compare.composer_mode != crate::compare_view::CompareComposerMode::Direct
-        || crate::compare_view::asked(s).is_some()
-        || crate::background_runs::chosen(s) || crate::background_runs::pending(s)
-        || (s.cloud.on && crate::claude_cloud_panel::claude_picked(s))
-        || (s.cloud.codex.on && crate::cloud_tasks::codex_picked(s))
-        || (crate::cloud_window::selected_agent(s).is_some() && crate::cloud_window::use_old_stand_in(s))
-        || (s.queue_io.managed() && (s.queue_in_flight.is_some() || s.queue_io.writing()))
-    {
-        s.composer_note = Some("This action needs the conversation's normal send route.".into());
-        return;
-    }
-    let kept = s.draft.clone();
-    let attachments = std::mem::replace(&mut s.attached, files.clone());
-    let tagged = std::mem::take(&mut s.tagged);
-    let points = std::mem::take(&mut s.page_points);
-    let notes = std::mem::take(&mut s.diff_notes.waiting);
-    let writing_note = s.diff_notes.writing.take();
-    let editing = s.edit.editing.take();
-    let commands = std::mem::take(&mut s.terminal.commands);
-    let left_out = std::mem::take(&mut s.left_out_by_you);
-    let scout_pending = s.scout.pending_send_card_id.take();
-    let scout_box = s.scout.composer_card.take();
-    let pick = selected_conversation(s).map(|(mate,_)|mate.id.clone())
-        .and_then(|id|s.picks.get(&id).cloned().map(|pick|(id,pick)));
-    s.draft.replace_text(&prompt);
-    if let Some(why) = send_blocked_now(s) {
-        s.composer_note = Some(why.into());
-    } else {
-        let prepared = composer::with_attachments(&prompt, &files);
-        s.draft.replace_text(prepared);
-        crate::send_with_draft(s, tx, Some(composer::BoxDraft { words: prompt, files, why: None }));
-    }
-    let admitted = s.flight.is_some();
-    if admitted { crate::send_away::keep_box_on_refusal(s); }
-    if admitted || had_packet || !offer_refused_in_empty_box { s.draft = kept; }
-    s.attached = attachments;
-    s.tagged = tagged;
-    s.page_points = points;
-    s.diff_notes.waiting = notes;
-    s.diff_notes.writing = writing_note;
-    s.edit.editing = editing;
-    s.terminal.commands = commands;
-    s.left_out_by_you = left_out;
-    s.scout.pending_send_card_id = scout_pending;
-    s.scout.composer_card = scout_box;
-    if let Some((id,pick)) = pick { s.picks.insert(id,pick); }
 }
 
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {

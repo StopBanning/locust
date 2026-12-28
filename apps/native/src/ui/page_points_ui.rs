@@ -34,6 +34,8 @@ pub(super) struct PagePoints {
     pub next: u64,
     /// The parts the message being sent took out of the box, until its send holds them.
     pub going: Vec<Part>,
+    /// The parts waiting in drafts that are not on screen, by draft.
+    pub parked: HashMap<String, Vec<Part>>,
 }
 
 /// A part and its note as it is typed.
@@ -299,13 +301,29 @@ pub(super) fn with_points(s: &State, typed: &str, attached: &[String]) -> (Strin
     (if typed.trim().is_empty() { blocks } else { format!("{typed}\n\n{blocks}") }, attached)
 }
 
-/// App.tsx:8567 retires unsent picked parts on a real draft-key change.
-/// Cancel this visit's pending reply as well: the next visit owns a new channel.
-pub(super) fn leave_draft(s: &mut State) {
+/// Another draft is in the box: the parts picked for the one that left wait with it, as its words do, and the arriving
+/// one's are shown. Electron drops them (App.tsx:8567). A pick still under way was for the draft that left.
+pub(super) fn change_draft(s: &mut State, previous: Option<&str>, next: Option<&str>) {
     if let Some((_, _, tab)) = s.page_points.waiting.take() {
         push(s, tab, crate::browser::Command::CancelPoint);
     }
-    sent(s);
+    if let Some(previous) = previous {
+        let parts = waiting(s);
+        sent(s);
+        if !parts.is_empty() { s.page_points.parked.insert(previous.to_owned(), parts); }
+    }
+    if let Some(parts) = next.and_then(|next| s.page_points.parked.remove(next)) { put_back(s, parts); }
+}
+
+/// Parts of a message that did not go are with the draft it was written in again, on screen or not.
+pub(super) fn give_back(s: &mut State, draft_key: &str, parts: Vec<Part>) {
+    if parts.is_empty() { return; }
+    if s.drafts.current().as_deref() == Some(draft_key) { return put_back(s, parts); }
+    let kept = s.page_points.parked.entry(draft_key.to_owned()).or_default();
+    let newer = std::mem::replace(kept, parts);
+    for part in newer {
+        if !kept.iter().any(|(chip, _)| chip.id == part.0.id) { kept.push(part); }
+    }
 }
 
 /// The box emptied, once its parts went with a message; their pictures stay on disk for it.
@@ -340,7 +358,7 @@ pub(super) fn take_into(s: &mut State, typed: &str) -> String {
     message
 }
 
-/// Parts whose message did not go are in the box again. Every box shares them, so they go to the one on screen.
+/// Parts whose message did not go are in the box on screen again.
 pub(super) fn put_back(s: &mut State, parts: Vec<Part>) {
     for (chip, note) in parts {
         if s.page_points.chips.iter().any(|kept| kept.id == chip.id) { continue; }

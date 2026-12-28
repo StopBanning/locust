@@ -401,7 +401,7 @@ fn c601_a_late_failed_check_refusal_does_not_return_its_card_words_into_the_next
 }
 
 #[test]
-fn c601_a_deferred_cloud_route_never_falls_back_to_local_with_an_explicit_packet() {
+fn c601_with_cloud_on_a_failed_check_never_starts_here_and_leaves_the_box() {
     let mut rt = c601_window(false);
     rt.state.cloud.codex.on = true;
     rt.frame(0.0);
@@ -409,7 +409,7 @@ fn c601_a_deferred_cloud_route_never_falls_back_to_local_with_an_explicit_packet
     let (x,y) = rt.find("edit-check-send-m1").unwrap();
     rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
     assert!(rt.state.flight.is_none());
-    assert_eq!(rt.state.composer_note.as_deref(),Some("This action needs the conversation's normal send route."));
+    assert_eq!(rt.state.composer_note.as_deref(), Some("The cloud task could not be started. Nothing was sent."));
     assert_eq!(rt.state.draft,draft);
     assert_eq!(rt.state.attached,["next-message-only.txt"]);
 }

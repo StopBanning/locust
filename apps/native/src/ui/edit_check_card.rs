@@ -136,7 +136,12 @@ pub(super) fn card(
                         if !is_live_failed_check(s, &mission_id, &prompt) {
                             return;
                         }
-                        crate::composer_wiring::submit_card_packet(s, tx, prompt.clone(), Vec::new(), true);
+                        // Refused before it began: an empty box takes the words, one in use stays as it is.
+                        if let Some(words) = crate::composer_wiring::send_from_its_row(s, tx, prompt.clone())
+                            && s.draft.text.is_empty() && s.attached.is_empty() && !crate::composer_wiring::carries_more(s)
+                        {
+                            s.draft.replace_text(words);
+                        }
                     }));
             }
             diagnostic(&l, key,

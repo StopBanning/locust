@@ -344,6 +344,11 @@ fn job254_c503_point_then_visit(late: bool) {
     let (words,files) = page_points_ui::with_points(&rt.state, "New message", &[]);
     assert_eq!(words, "New message");
     assert!(files.is_empty(), "the second draft does not attach the first draft's picture");
+    rt.update(|s, tx| crate::select_teammate(s, "codec", tx));
+    rt.frame(0.05);
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(), Some("draft-a"));
+    assert_eq!(rt.state.page_points.chips.len(), usize::from(!late), "a finished part waits in the draft it was picked for");
+    assert!(rt.state.page_points.parked.is_empty());
 }
 
 #[test]

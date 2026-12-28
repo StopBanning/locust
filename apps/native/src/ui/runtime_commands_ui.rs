@@ -436,7 +436,7 @@ pub(super) fn compact(s: &mut State, tx: &mut Tx) {
             crate::composer_wiring::enqueue_follow_up(s, "/compact".into(), Vec::new());
         }
         CompactOffer::Ready => {
-            crate::composer_wiring::submit_card_packet(s, tx, "/compact".into(), Vec::new(), false);
+            crate::composer_wiring::send_from_its_row(s, tx, "/compact".into());
         }
     }
 }
