@@ -894,7 +894,7 @@ impl FolderCommits {
                 let _ = git(folder, &["read-tree", &saved]);
             }
             back_to_start(&new_branch);
-            let kept = if branch_failure.is_some() { " The branch changed, so Locust left the index as it is." }
+            let kept = if branch_failure.is_some() { " Locust left what was staged as it is." }
                 else if ours { "" } else { " What is staged changed while the commit ran, so Locust left it as it is." };
             if let Some(why) = branch_failure { return CommitResult::Refused(format!("{why}{kept}")); }
             let lower = said.to_lowercase();

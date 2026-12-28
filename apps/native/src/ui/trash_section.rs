@@ -107,7 +107,12 @@ fn empty_all(s: &mut State, clicks: u32, reviewed: &[HeldStamp], drawn_root: Opt
     let reviewed: Vec<_> = reviewed.iter().map(|seen| seen.0.clone()).collect();
     match trash::empty_reviewed(&store, &reviewed) {
         Ok(gone) => {
-            s.settings_panel.privacy.trash.message = Some(format!("Deleted {gone} for good."));
+            s.settings_panel.privacy.trash.message = Some(match (gone, reviewed.len().saturating_sub(gone)) {
+                (gone, 0) => format!("Deleted {gone} for good."),
+                (0, _) => "Nothing was deleted. The list changed: look at it again.".into(),
+                (gone, 1) => format!("Deleted {gone} for good. 1 is still here: it changed, or could not be deleted."),
+                (gone, kept) => format!("Deleted {gone} for good. {kept} are still here: they changed, or could not be deleted."),
+            });
             crate::backup_section::reload(s);
             load_team(s);
         }

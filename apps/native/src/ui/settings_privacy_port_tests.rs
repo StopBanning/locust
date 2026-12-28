@@ -298,7 +298,7 @@ fn job256_trash_confirmation_keeps_a_replaced_record_of_the_same_conversation() 
     assert!(locust_core::trash::delete_mission(ledger, "mission_privacy", &[]).unwrap());
     press(&mut rt, "trash-empty-confirm");
     assert_eq!(std::fs::read(&reviewed).unwrap(), bytes, "the replacement was not reviewed");
-    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Deleted 0 for good."));
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Nothing was deleted. The list changed: look at it again."));
 }
 
 #[test]
