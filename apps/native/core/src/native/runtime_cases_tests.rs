@@ -96,7 +96,7 @@ fn no_cursor_turn_in_ask_starts_beside_an_edit_run_holding_connector_rules_in_it
     let (fake, launches) = cursor_counting(&t);
     let _installed = hooks::install(t.store(), fake);
     let launched = || fs::read_to_string(&launches).map(|l| l.lines().count()).unwrap_or(0);
-    crate::cursor_config::HELD_FOR_TEST.with(|held| *held.borrow_mut() = Some(t.0.join("work")));
+    crate::cursor_config::HELD_FOR_TEST.with(|held| *held.borrow_mut() = Some(t.0.join("work").canonicalize().unwrap()));
     let refused = send(cursor_job(&t, "ask", "Look around.")).unwrap_err();
     assert_eq!(
         refused,

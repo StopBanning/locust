@@ -39,6 +39,7 @@ const OBJ_CASE_INSENSITIVE:u32=0x40;
 const OBJ_DONT_REPARSE:u32=0x1000;
 const DISK:u32=1;
 const FILE_ATTRIBUTE_TAG_INFO:i32=9;
+const FILE_BASIC_INFO:i32=0;
 const FILE_STANDARD_INFO:i32=1;
 const FILE_ID_INFO:i32=18;
 const NT_FILE_RENAME_INFORMATION:i32=10;
@@ -52,6 +53,8 @@ struct ObjectAttributes { length:u32, root:Handle, name:*mut UnicodeString, attr
 struct IoStatus { status:usize, information:usize }
 #[repr(C)]
 struct Tag { attributes:u32, tag:u32 }
+#[repr(C)]
+struct Basic { created:i64, accessed:i64, written:i64, changed:i64, attributes:u32 }
 #[repr(C)]
 struct Standard { allocation:i64, end:i64, links:u32, delete_pending:u8, directory:u8 }
 #[repr(C)]
@@ -111,6 +114,16 @@ fn info<T>(file:&File,class:i32)->io::Result<T>{
 fn identity(file:&File)->io::Result<Identity>{
     let got:Identity=info(file,FILE_ID_INFO)?;
     if !known_id(got) {return Err(refused());} Ok(got)
+}
+/// The same handle's volume/file identity and NTFS change time. Last
+/// write time alone can be restored by another writer; change time
+/// additionally records metadata operations. Missing evidence is not a
+/// usable cache key.
+pub(crate) fn file_cache_identity(file:&File)->io::Result<(Identity,i64)>{
+    let id=identity(file)?;
+    let basic:Basic=info(file,FILE_BASIC_INFO)?;
+    if basic.changed<=0{return Err(refused());}
+    Ok((id,basic.changed))
 }
 fn checked_kind(file:&File,dir:bool)->io::Result<Identity>{
     let tag:Tag=info(file,FILE_ATTRIBUTE_TAG_INFO)?;
@@ -320,6 +333,34 @@ fn descend(chain:&mut Chain,name:&OsStr,create:bool,private:bool,forbidden:&[Ide
 // never creates, never follows a reparse point, and accepts only a held
 // root or one normal child component. The page layer retains its own
 // capability and verifies its chosen root on every read.
+/// Admission may name an ordinary directory that its owner has yet to
+/// create. Validate every existing component with the same checked
+/// no-reparse authority as preview, and return false ONLY for an actual
+/// missing child open below a verified parent. The remaining components
+/// were validated by parse; no lookup or mkdir beneath a missing one.
+pub(crate) fn preview_directory_prefix(path:&Path)->io::Result<bool>{
+    let (drive,names)=parse(path)?;
+    let mut expected=PathBuf::from(format!("{}:\\",drive as char));
+    let mut chain=walk(&expected,false,&[],&[])?;
+    if !preview_path_matches(&expected,&final_name(chain.top())?){return Err(refused());}
+    for name in names{
+        chain.verify()?;
+        let file=match open_relative(Some(chain.top()),&name,READ_ATTR|TRAVERSE,
+            SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false){
+            Ok(file)=>file,
+            Err(e) if crate::store_windows_rules::known_missing_preview_child(e.raw_os_error())=>return Ok(false),
+            Err(e)=>return Err(e),
+        };
+        let id=checked_kind(&file,true)?;
+        if id.volume!=chain.held[0].1.volume{return Err(refused());}
+        expected.push(name);
+        if !preview_path_matches(&expected,&final_name(&file)?){return Err(refused());}
+        chain.held.push((file,id));
+    }
+    chain.verify()?;
+    Ok(true)
+}
+
 pub(crate) fn open_preview_root(path: &Path) -> io::Result<File> {
     let held = walk(path, false, &[], &[])?;
     held.top().try_clone()

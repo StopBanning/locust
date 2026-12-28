@@ -42,7 +42,10 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn slug(path: &Path) -> String {
-    path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    // The fake CLI, like the real one, slugs the ordinary path it receives.
+    // Temp owns a canonical NTFS path, which may carry a verbatim prefix.
+    crate::child_paths::text(path).expect("the fake CLI has an ordinary worktree path").chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 const ID: &str = "cc_0123456789abcdef0123";

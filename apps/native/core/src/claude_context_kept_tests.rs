@@ -43,7 +43,9 @@ fn a_claude_turn_keeps_its_launch_for_the_context_menu_with_its_own_flags() {
 
     let kept: Value = serde_json::from_str(&fs::read_to_string(store.root().join("claude-context-launches.json")).expect("kept")).unwrap();
     let launch = &kept[started.conversation_id.as_str()];
-    assert_eq!(launch["cwd"], json!(t.0.join("work").to_string_lossy()));
+    // Admission resolves the working folder before remembering the launch.
+    let actual_folder = t.0.join("work").canonicalize().expect("real admitted work folder");
+    assert_eq!(launch["cwd"], json!(actual_folder.to_string_lossy()));
     assert_eq!(launch["sandbox"], json!("read-only"), "Ask runs read-only");
     let args: Vec<&str> = launch["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     // The turn's own Claude flags, model included.

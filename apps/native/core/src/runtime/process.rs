@@ -685,7 +685,7 @@ pub fn stderr_prefix(pipe: impl Read + Send + 'static) -> (Arc<Mutex<String>>, s
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Kills the processes a test started when the test ends, panicking or not. A test that fails part-way (a break of
@@ -926,15 +926,15 @@ mod tests {
         for mut kid in kids{let _=kid.wait();}
     }
     #[cfg(windows)]
-    struct WindowsTreeFixture(std::path::PathBuf);
+    pub(in crate::runtime) struct WindowsTreeFixture(std::path::PathBuf);
     #[cfg(windows)]
     impl WindowsTreeFixture{
-        fn new()->Self{
+        pub(in crate::runtime) fn new()->Self{
             let folder=std::env::temp_dir().join(format!("job251-tree-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
             std::fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }
-        fn marker(&self)->std::path::PathBuf{self.0.join("survived")}
+        pub(in crate::runtime) fn marker(&self)->std::path::PathBuf{self.0.join("survived")}
         fn command(&self)->Command{windows_peer("root",Some(&self.marker()))}
     }
     #[cfg(windows)]
@@ -956,7 +956,7 @@ mod tests {
         members
     }
     #[cfg(windows)]
-    fn raw_tree(f:&WindowsTreeFixture)->(OwnedChild,Vec<(u32,u64)>){
+    pub(in crate::runtime) fn raw_tree(f:&WindowsTreeFixture)->(OwnedChild,Vec<(u32,u64)>){
         let mut root=spawn(&mut f.command(),Stdio::null(),Stdio::null()).unwrap();
         let (tx,rx)=mpsc::channel();
         let pipe=root.stdout.take().unwrap();
@@ -970,7 +970,7 @@ mod tests {
         (root,kids)
     }
     #[cfg(windows)]
-    fn assert_members_gone(members:Vec<(u32,u64)>){
+    pub(in crate::runtime) fn assert_members_gone(members:Vec<(u32,u64)>){
         for (pid,birth) in members{
             assert!(crate::process_identity::observe(pid).gone(Some(birth)),"owned descendant survived");
         }

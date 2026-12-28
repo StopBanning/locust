@@ -788,6 +788,7 @@ fn cursor_meta(folder: &Path) -> Result<Value, String> {
     Ok(val)
 }
 
+#[cfg(not(windows))]
 fn run_sqlite_readonly(db_path: &Path, sql: &str) -> Result<String, String> {
     let out = Command::new("sqlite3")
         .arg("-readonly")
@@ -801,6 +802,40 @@ fn run_sqlite_readonly(db_path: &Path, sql: &str) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Electron's agent-session-import.ts:29–32,112 reads the store itself,
+/// without a CLI. Windows ships no sqlite3.exe. Keep the two existing
+/// SELECTs and their row decoder, not a second importer or shell command.
+#[cfg(windows)]
+fn run_sqlite_readonly(db_path: &Path, sql: &str) -> Result<String, String> {
+    use rusqlite::{Connection,OpenFlags,types::ValueRef};
+    let explain = |error: rusqlite::Error| match error {
+        // The CLI reports SQLite's reason, not the wrapper's debug output
+        // or the SQL text. Preserve that useful refusal without logging the store.
+        rusqlite::Error::SqlInputError { msg, .. } => msg,
+        other => other.to_string(),
+    };
+    let db=Connection::open_with_flags(db_path,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(explain)?;
+    // rusqlite otherwise installs a 5-second busy handler. The existing
+    // CLI doesn't wait for a locked store; an unavailable read stays a refusal.
+    db.busy_timeout(std::time::Duration::ZERO).map_err(explain)?;
+    let mut query=db.prepare(sql).map_err(explain)?;
+    let mut rows=query.query([]).map_err(explain)?;
+    let mut out=String::new();
+    // Each of our two SELECTs has exactly one column. Preserve sqlite3's
+    // no-header output (one row per line, NULL empty), including malformed
+    // rows for the existing hex/JSON/identity/size decoder to refuse.
+    while let Some(row)=rows.next().map_err(explain)? {
+        match row.get_ref(0).map_err(explain)? {
+            ValueRef::Null=>{},
+            ValueRef::Text(bytes)|ValueRef::Blob(bytes)=>out.push_str(&String::from_utf8_lossy(bytes)),
+            ValueRef::Integer(n)=>out.push_str(&n.to_string()),
+            ValueRef::Real(n)=>out.push_str(&n.to_string()),
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 fn cursor_store_meta(folder: &Path) -> Result<Value, String> {

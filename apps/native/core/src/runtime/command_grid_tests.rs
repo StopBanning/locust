@@ -233,6 +233,20 @@ fn difference(case: &Value, rust: Result<(Vec<String>, Env), String>) -> Option<
         (None, Ok((args, env))) => {
             let want: Vec<String> =
                 electron["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect();
+            // The stored Electron grid is from the Unix builder. Electron
+            // codex-mission.test.ts:1641 explicitly omits this pair on
+            // Windows, which refuses the native Cursor sandbox flag.
+            #[cfg(windows)]
+            let want={
+                let mut want=want;
+                if case["runtime"]=="cursor"&&matches!(text(case,"mode"),Some("ask"|"plan")){
+                    let at=want.windows(2).position(|pair|pair==["--sandbox","enabled"])
+                        .expect("Unix oracle includes precisely the Cursor read-only sandbox pair");
+                    want.drain(at..at+2);
+                    assert!(!want.iter().any(|argument|argument=="--sandbox"),"only that one platform pair differs");
+                }
+                want
+            };
             if args != want {
                 let have: BTreeSet<&String> = args.iter().collect();
                 let need: BTreeSet<&String> = want.iter().collect();

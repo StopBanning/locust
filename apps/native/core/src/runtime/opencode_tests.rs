@@ -664,7 +664,9 @@ fn opencode_config_and_writable_homes_stay_native_for_both_versions() {
         let mut c = Command::new("opencode");
         let plugin =
             super::super::opencode_config::configure(&mut c, Mode::Auto, &store, v2).unwrap();
-        assert!(plugin.starts_with(store.root()));
+        // The guard's Windows child/URI spelling is ordinary; its checked
+        // directory identity must still be inside the native root.
+        assert!(plugin.canonicalize().unwrap().starts_with(store.root().canonicalize().unwrap()));
         for key in [
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",

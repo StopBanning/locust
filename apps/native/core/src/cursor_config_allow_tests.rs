@@ -418,11 +418,17 @@ fn names_the_file_how_it_looked_before_and_the_rules_this_locust_added_given_bac
     let keeper = CursorConnectorKeeper::new(fs.clone(), Some(store.clone()));
     let grant = keeper.allow(Path::new("C:/work"), &["robinhood-local"]);
     assert_eq!(grant.added, vec!["Mcp(robinhood-local:*)"]);
+    // Persisted keys are native path spellings, while MemIo's lookup
+    // normalizes slash differences; verify the complete actual receipt.
+    #[cfg(not(windows))]
+    const STORED_FILE:&str=FILE;
+    #[cfg(windows)]
+    const STORED_FILE:&str=r"C:/work\.cursor/cli.json";
     assert_eq!(
         stored(&store),
         json!({
             "version": 1,
-            "folders": { FILE: {
+            "folders": { STORED_FILE: {
                 "original": { "createdFile": true, "createdDir": true, "hadPermissions": false, "hadAllow": false, "hadDeny": false },
                 "rules": ["Mcp(robinhood-local:*)"]
             } }

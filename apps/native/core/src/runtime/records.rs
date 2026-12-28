@@ -604,7 +604,11 @@ mod planted_executable_tests {
                 let mut c = Command::new(&cmd);
                 c.current_dir(&project).env("PATH", &trusted).env("PATHEXT", ".CMD")
                     .env_remove("NoDefaultCurrentDirectoryInExePath")
-                    .args(["/d", "/c", "git --version"]);
+                    .args(["/d", "/c"]);
+                // cmd parses the command tail in its own grammar, not the
+                // normal Windows argv quoting of a single string argument.
+                use std::os::windows::process::CommandExt;
+                c.raw_arg("git --version");
                 if guard {
                     let (k,v) = cwd_search_switch(true).unwrap();
                     c.env(k,v);
