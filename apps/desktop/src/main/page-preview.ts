@@ -131,7 +131,7 @@ export function createPageServer(options: {
       return { ok: true, url: `${PAGE_SCHEME}://${tokenFor(dirname(real))}/${encodeURIComponent(basename(real))}` }
     },
     async handle(requestUrl) {
-      const refuse = (status: number, text: string): Response => new Response(text, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+      const refuse = (status: number, text: string): Response => new Response(text, { status, headers: { ...PAGE_LIMITS, 'content-type': 'text/plain; charset=utf-8' } })
       let url: URL
       try {
         url = new URL(requestUrl)
@@ -165,7 +165,7 @@ export function createPageServer(options: {
       if (measured.size > MAX_PAGE_FILE_BYTES) return refuse(413, 'Too large to serve here.')
       const body = await readFile(real)
       const type = TYPES[extname(real).slice(1).toLowerCase()] ?? 'application/octet-stream'
-      return new Response(body, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-store', 'access-control-allow-origin': '*' } })
+      return new Response(body, { status: 200, headers: { ...PAGE_LIMITS, 'content-type': type, 'cache-control': 'no-store', 'access-control-allow-origin': '*' } })
     }
   }
 }
@@ -196,6 +196,26 @@ export const PAGE_LIBRARY_HOSTS: readonly string[] = [
   'fonts.googleapis.com',
   'fonts.gstatic.com'
 ]
+
+const LIBRARIES = PAGE_LIBRARY_HOSTS.map((host) => `https://${host}`)
+
+/**
+ * THE SAME LIMIT, ON THE PAGE ITSELF. The filter judges web requests; not all a page can send is one. So every answer
+ * of the page server says where its page may reach, and Chromium holds the page to it, with the frames and workers it
+ * makes. A page cannot take back what its own address was served with. Both are needed:
+ *   - `connection-allowlist` holds a page and its frames, whatever they connect with;
+ *   - `content-security-policy` holds its workers too, and keeps another site's page out of its frames. The rest of
+ *     it is as open as a page is without one: inline script, eval, data: and blob: all still work.
+ * Only previewed pages are served with these: Locust's own window, its calls and the browser's tabs are as they were.
+ */
+export const PAGE_LIMITS: Readonly<Record<string, string>> = {
+  'connection-allowlist': `(response-origin ${LIBRARIES.map((host) => `"${host}/*"`).join(' ')})`,
+  'content-security-policy': [
+    `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ${LIBRARIES.join(' ')}`,
+    "frame-src 'self' data: blob:",
+    "object-src 'self' data: blob:"
+  ].join('; ')
+}
 
 export function pageMayReach(requestUrl: string, method: string): boolean {
   let url: URL

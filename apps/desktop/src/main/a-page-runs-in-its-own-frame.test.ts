@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createPageServer, fromPagePreview, isPagePath, PAGE_SCHEME, pageMayReach } from './page-preview.js'
+import { createPageServer, fromPagePreview, isPagePath, PAGE_LIBRARY_HOSTS, PAGE_LIMITS, PAGE_SCHEME, pageMayReach } from './page-preview.js'
 
 /**
  * A WEB PAGE RUNS IN LOCUST, IN A FRAME OF ITS OWN (0.425).
@@ -189,5 +189,40 @@ describe('a page on the web', () => {
     expect(pageMayReach('https://user:pass@cdn.jsdelivr.net/npm/x', 'GET')).toBe(false)
     expect(pageMayReach('https://cdn.jsdelivr.net:8443/npm/x', 'GET')).toBe(false)
     expect(pageMayReach('not an address', 'GET')).toBe(false)
+  })
+})
+
+describe('the limits a page is served with', () => {
+  /** One directive of the policy, as its sources. */
+  const sources = (policy: string, name: string): readonly string[] =>
+    policy.split(';').map((part) => part.trim().split(/\s+/)).find(([named]) => named === name)?.slice(1) ?? []
+
+  it('come with every answer: the page, what it links to, a worker\'s script and a refusal', async () => {
+    const { root, server, url } = await site()
+    await writeFile(join(root, 'site', 'worker.js'), 'postMessage(1)', 'utf8')
+    await writeFile(join(root, 'site', '.env'), 'KEY=1', 'utf8')
+    for (const [path, status] of [['index.html', 200], ['css/style.css', 200], ['worker.js', 200], ['.env', 403], ['nothing.html', 404]] as const) {
+      const answer = await server.handle(new URL(path, url).href)
+      expect(answer.status, path).toBe(status)
+      for (const [name, value] of Object.entries(PAGE_LIMITS)) expect(answer.headers.get(name), `${path} ${name}`).toBe(value)
+    }
+    expect((await server.handle(`${PAGE_SCHEME}://${'0'.repeat(24)}/index.html`)).headers.get('connection-allowlist')).toBe(PAGE_LIMITS['connection-allowlist'])
+  })
+
+  it('let it connect to its own folder and the library hosts, and nowhere else', () => {
+    const allowed = /^\(response-origin((?: "[^"]+")*)\)$/.exec(PAGE_LIMITS['connection-allowlist'] ?? '')
+    expect(allowed).not.toBeNull()
+    expect([...allowed![1]!.matchAll(/"([^"]+)"/g)].map((match) => match[1])).toEqual(PAGE_LIBRARY_HOSTS.map((host) => `https://${host}/*`))
+  })
+
+  it('hold its workers to the same places, and let no other site\'s page into its frames', () => {
+    const policy = PAGE_LIMITS['content-security-policy'] ?? ''
+    const anywhere = sources(policy, 'default-src')
+    expect(anywhere.filter((source) => source.startsWith('https:'))).toEqual(PAGE_LIBRARY_HOSTS.map((host) => `https://${host}`))
+    expect(anywhere.filter((source) => !source.startsWith('https:'))).toEqual(["'self'", "'unsafe-inline'", "'unsafe-eval'", 'data:', 'blob:'])
+    // Nothing narrower opens it again.
+    expect(sources(policy, 'connect-src')).toEqual([])
+    expect(sources(policy, 'worker-src')).toEqual([])
+    for (const name of ['frame-src', 'object-src']) expect(sources(policy, name), name).toEqual(["'self'", 'data:', 'blob:'])
   })
 })
