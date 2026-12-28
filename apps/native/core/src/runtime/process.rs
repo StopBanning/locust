@@ -251,6 +251,16 @@ pub fn own_group(command: &mut Command) {
         command.process_group(0);
     }
 }
+/// On Windows, a program asked something in the background opens no console window over what the person is doing.
+pub(crate) fn no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(WINDOWS_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
 #[derive(Default)]
 pub struct ControlState {
     pub failure: Option<String>,
@@ -706,9 +716,10 @@ pub fn stderr_prefix(pipe: impl Read + Send + 'static) -> (Arc<Mutex<String>>, s
             match read_line(&mut reader, &mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
-                    // Preserve read_line(String)'s refusal to capture invalid UTF-8.
+                    // Preserve read_line(String)'s refusal to capture invalid UTF-8, of that line only: a pipe nobody
+                    // reads any more is closed on a program that is still writing to it.
                     let Ok(line) = String::from_utf8(line) else {
-                        break;
+                        continue;
                     };
                     let mut held = crate::invariants::lock(&buffer);
                     if held.len() < 64 * 1024 {
@@ -724,6 +735,15 @@ pub fn stderr_prefix(pipe: impl Read + Send + 'static) -> (Arc<Mutex<String>>, s
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// One line that is not text ends nothing: what comes after it is still read, and the pipe stays open to be written.
+    #[test]
+    fn a_line_of_odd_bytes_does_not_end_the_reading_of_what_an_agent_says_went_wrong() {
+        let (said, done) = stderr_prefix(io::Cursor::new(b"\xff\xfe\nrefused\n".to_vec()));
+        // Disconnected once the pipe has been read to its end.
+        assert_eq!(done.recv_timeout(Duration::from_secs(10)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(*crate::invariants::lock(&said), "refused\n");
+    }
 
     /// Kills the processes a test started when the test ends, panicking or not. A test that fails part-way (a break of
     /// `interrupt_process`, say) otherwise leaves its shell looping and its children running after the whole test run

@@ -721,7 +721,9 @@ impl CursorConnectorCache {
 
 pub fn run_cursor_mcp_list() -> Option<String> {
     let exe = crate::runtime::discovery::find_named("cursor-agent").ok()?;
-    let mut child = Command::new(exe)
+    let mut command = Command::new(exe);
+    crate::runtime::process::no_window(&mut command);
+    let mut child = command
         .args(["mcp", "list"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

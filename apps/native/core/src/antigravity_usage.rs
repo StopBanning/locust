@@ -95,6 +95,7 @@ fn run_bounded_json(
     limit: Duration,
 ) -> Option<String> {
     let mut cmd = Command::new(path);
+    crate::runtime::process::no_window(&mut cmd);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

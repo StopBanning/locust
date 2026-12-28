@@ -146,7 +146,7 @@ pub fn parse_opencode_model_list(text: &str) -> Option<Value> {
     let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let mut models: Vec<Value> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        let Some(m) = re(r"^([a-z0-9][a-z0-9._-]{0,60})/([A-Za-z0-9][A-Za-z0-9._-]{0,80})$").captures(line.trim()) else { continue };
+        let Some(m) = re(r"^([a-z0-9][a-z0-9._-]{0,60})/([A-Za-z0-9][A-Za-z0-9._:/-]{0,120})$").captures(line.trim()) else { continue };
         let id = format!("{}/{}", &m[1], &m[2]);
         if models.iter().any(|x| x["id"] == id.as_str()) {
             continue;
@@ -737,7 +737,9 @@ pub fn cursor_choice_for(models: &[Value], model: Option<&str>, effort: Option<&
 /// A list command's output (stdout and stderr), or None when it is not installed or did not finish in time.
 fn output_of(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     let path = crate::runtime::discovery::find_named(program).ok()?;
-    let mut child = Command::new(path).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut command = Command::new(path);
+    crate::runtime::process::no_window(&mut command);
+    let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let (tx, rx) = mpsc::channel();
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -886,6 +888,7 @@ fn codex_session(mut command: Command, limit: Duration) -> Option<(Value, Option
     // the tree: "the process group elsewhere"). A `codex` that is a launcher for the real server would otherwise leave
     // the server running after the launcher was killed: a background process nobody asked for.
     crate::runtime::process::own_group(&mut command);
+    crate::runtime::process::no_window(&mut command);
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
@@ -993,6 +996,8 @@ pub(crate) struct CatalogSources {
     pub usage_wait: Duration,
     pub usage_kept: &'static std::sync::Mutex<std::collections::HashMap<String, String>>,
     pub installed: fn(&str) -> bool,
+    /// What the last sweep settled of each agent; None before one has.
+    pub held: fn() -> Option<Vec<crate::agents::Found>>,
     pub apple: fn() -> bool,
 }
 
@@ -1024,6 +1029,7 @@ impl CatalogSources {
             usage_wait: crate::antigravity_usage::default_catalog_wait(),
             usage_kept: &CATALOG_USAGE,
             installed: |name| crate::runtime::discovery::find_named(name).is_ok(),
+            held: crate::agents::held_answer,
             apple: crate::runtime::apple::available,
         }
     }
@@ -1111,14 +1117,22 @@ pub(crate) fn read_listed_from(sources: &CatalogSources) -> (Listed, bool) {
     if opencode_one {
         ready.push(("opencode", listed.opencode.as_ref()));
     }
-    if installed("cursor-agent") {
+    // One that is signed out was not asked for its list (`listed_when_ready`), so its empty list is no gap: counted as
+    // one, the catalogue was never kept, and every opening of the picker asked every agent again.
+    let held = (sources.held)();
+    let settled = |id: &str| held.as_deref().and_then(|found| found.iter().find(|f| f.id == id));
+    let was_asked = |id: &str| settled(id).is_none_or(|f| f.ready || f.checking);
+    let is_ready = |id: &str| settled(id).is_some_and(|f| f.ready);
+    if installed("cursor-agent") && was_asked("cursor") {
         ready.push(("cursor", listed.cursor.as_ref()));
     }
-    if installed("claude") {
+    if installed("claude") && was_asked("claude") {
         ready.push(("claude", listed.claude.as_ref()));
     }
     let incomplete = lists_its_models_but_listed_none(&ready)
-        || (opencode_two && listed.opencode_acp.is_empty());
+        || (opencode_two && listed.opencode_acp.is_empty())
+        || (is_ready("codex") && listed.codex.is_none())
+        || (is_ready("antigravity") && listed.antigravity.is_none());
     (listed, incomplete)
 }
 
@@ -1242,9 +1256,20 @@ pub fn kept_catalog(cache: &std::sync::Mutex<Option<(Instant, Vec<Value>)>>, rea
 /// The catalog `local` read last, with the moment it was read.
 static LOCAL_CATALOG: std::sync::Mutex<Option<(Instant, Vec<Value>)>> = std::sync::Mutex::new(None);
 
+/// The last catalog that listed anything, for a reader that must not wait: `LOCAL_CATALOG` stays locked for as long as
+/// every agent takes to list its models.
+static LAST_READ: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
 /// The catalog for this computer, read once and kept ten minutes (CACHE_MS): models change on release, not hourly.
 pub fn local() -> Vec<Value> {
-    local_over(&LOCAL_CATALOG, read_listed_checked)
+    local_over(&LOCAL_CATALOG, || {
+        let read = read_listed_checked();
+        let models = catalog(&read.0);
+        if !models.is_empty() {
+            *crate::invariants::lock(&LAST_READ) = models;
+        }
+        read
+    })
 }
 
 /// `local` over its cache and its sweep (apart so a test can hand it a sweep that runs no agent's CLI).
@@ -1351,9 +1376,10 @@ pub fn chip_model_name(runtime: &str, model: &str, family: Option<&ChipFamily>, 
     }
 }
 
-/// The catalog as `local` last read it, however long ago, and never read again here: empty before the first read.
+/// The catalog as `local` last read it, however long ago, and never read again here, nor waited for while it is being
+/// read (a turn starts by this): empty before the first read.
 pub fn local_as_read() -> Vec<Value> {
-    crate::invariants::lock(&LOCAL_CATALOG).as_ref().map(|(_, models)| models.clone()).unwrap_or_default()
+    crate::invariants::lock(&LAST_READ).clone()
 }
 
 #[cfg(test)]
