@@ -6,11 +6,9 @@ Also usable for synthetic CLI checks and headless snapshots. No real turns.
 import ntpath
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 
 def base_for(windows, command, env, windows_temp):
@@ -83,14 +81,9 @@ def main(command):
     windows = os.name == 'nt'
     base = base_for(windows, command, os.environ, tempfile.gettempdir() if windows else None)
     os.makedirs(base, exist_ok=True)
-    # Folders this runner left more than six hours ago are swept first; a
-    # running test's folder is never that old.
-    for stale in pathlib.Path(base).glob('locust-native-*'):
-        try:
-            if stale.is_dir() and time.time() - stale.stat().st_mtime > 6 * 3600:
-                shutil.rmtree(stale, ignore_errors=True)
-        except OSError:
-            pass
+    # A name and an old modification time prove neither ownership nor
+    # liveness. Only remove the directory this invocation creates. A
+    # killed runner may leave a directory for inspection and manual cleanup.
     # cargo-nextest removes each folder as soon as a test ends. Its child
     # may still be writing (window_drive_tests::install_runs_the_rows_line_and_says_how_it_ended).
     with tempfile.TemporaryDirectory(prefix='locust-native-', dir=base, ignore_cleanup_errors=True) as directory:
