@@ -456,3 +456,34 @@ fn job232_save_record_uses_the_shared_460_frame_and_checkbox(){
     press(&mut rt,"save-record-x");
     assert!(!rt.state.save_record.open);
 }
+
+// The raw record never replaces a file and tries 99 names. With all of them taken nothing is saved, not half of it, and
+// the window says so.
+#[test]
+fn job254_c405_a_raw_record_with_no_free_name_saves_nothing_and_says_so() {
+    let fixture = Fixture::new();
+    let ledger = recorded_turn(&fixture.store);
+    let before = fs::read(ledger).unwrap();
+    let _hooks = native::hooks::install(fixture.store.clone(),None);
+    let target = fixture.dir.join("chosen/receipt.md");
+    for attempt in 1..100 {
+        let name = if attempt == 1 { "receipt.json".into() } else { format!("receipt ({attempt}).json") };
+        fs::write(target.parent().unwrap().join(name), "an older local record").unwrap();
+    }
+    let mut rt = Box::new(window(&fixture.store));
+    press(&mut rt,"save-record-include-raw");
+    press(&mut rt,"save-record-submit");
+    until(&mut rt,|rt| rt.file_dialog().is_some());
+    rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    until(&mut rt,|rt| !rt.state.save_record.busy);
+    settle(&mut rt);
+    let receipt = rt.state.save_record.said.as_deref().expect("save receipt");
+    assert_eq!(receipt, FAILED);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref()==Some("save-record-status") && e.text.as_deref()==Some(receipt)));
+    assert!(!target.exists(), "half a record was left behind");
+    for attempt in 1..100 {
+        let name = if attempt == 1 { "receipt.json".into() } else { format!("receipt ({attempt}).json") };
+        assert_eq!(fs::read_to_string(target.parent().unwrap().join(name)).unwrap(),"an older local record");
+    }
+    assert_eq!(fs::read(fixture.store.ledger_dir().unwrap().join("mission_one.jsonl")).unwrap(),before);
+}
