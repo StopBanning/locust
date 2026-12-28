@@ -2534,3 +2534,22 @@ fn job253_refused_send_keeps_the_point_and_diff_note() {
         (Some("Explain this button"), Some("Keep this note")),
         "a definite refusal must return the whole message, including the page point and diff note");
 }
+
+/// A button's own message goes beside the box: a Scout card that waits on the box's words is not answered by it, and
+/// still waits for them.
+#[test]
+fn a_buttons_own_message_does_not_take_the_scout_card_that_waits_on_the_box() {
+    let mut rt = refusal_fixture();
+    rt.state.test_send = Some(Arc::new(|_, _| Err("The fixture starts nothing.".into())));
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.scout.pending_send_card_id = Some("ask-fixture".into());
+        s.draft.replace_text(WORDS);
+        crate::composer_wiring::send_beside_the_box(s, tx, "Option 1".into());
+        assert!(s.flight.is_some(), "the button's message went");
+        assert!(s.scout.in_flight_comment_card.is_none(), "not as the card's answer");
+        assert_eq!(s.scout.pending_send_card_id.as_deref(), Some("ask-fixture"), "the card still waits on the box");
+        assert_eq!(s.draft.text, WORDS);
+    });
+}
