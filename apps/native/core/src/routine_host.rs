@@ -235,7 +235,10 @@ impl Host for LiveHost {
     }
 
     fn is_live(&self, mission: &str) -> bool {
-        crate::engine_api::api().owns(mission)
+        let engine = crate::engine_api::api();
+        // No answer is not "no": held on that, a step still at work would wait for the person. It is looked at again on
+        // the next round, once the engine can speak for it.
+        engine.owns(mission) || engine.running_now().map_or(true, |running| running.iter().any(|id| id == mission))
     }
 
     /// The same reading the attention card makes: the last final message, and a decision block in it.
@@ -380,6 +383,27 @@ mod tests {
         }
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::a_step_that_asks_first_wakes_the_window_with_the_question_already_there");
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD, "1").output().unwrap();
+        assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    }
+
+    // An engine that has not answered says nothing of a turn, and that is never read as the turn having ended. In a
+    // process of its own: the choice of engine is the whole process's.
+    #[test]
+    fn a_step_the_engine_cannot_speak_for_is_not_taken_as_ended() {
+        const CHILD: &str = "LOCUST_TEST_ROUTINE_ENGINE_SILENT";
+        if std::env::var_os(CHILD).is_some() {
+            let (root, store) = fixture();
+            let host = LiveHost::new(store, Utc::now());
+            assert!(!crate::routine_runner::Host::is_live(&host, "mission_step"), "this process's own engine knows it is not running");
+            crate::engine_api::expect_join();
+            assert!(crate::routine_runner::Host::is_live(&host, "mission_step"));
+            let _ = std::fs::remove_dir_all(root);
+            return;
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::a_step_the_engine_cannot_speak_for_is_not_taken_as_ended");
         let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD, "1").output().unwrap();
         assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
             "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
