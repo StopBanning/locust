@@ -300,7 +300,9 @@ pub fn connectors_named_in(steps: &[String], names: &[String]) -> Vec<String> {
                 matched = true;
                 break;
             }
-            search_from = abs_start + 1;
+            // The match begins at a UTF-8 character boundary. After a
+            // rejected occurrence, advance by one whole character, not one byte.
+            search_from = abs_start + text[abs_start..].chars().next().expect("nonempty matched name").len_utf8();
         }
         if matched {
             out.push(name.clone());
@@ -1132,6 +1134,26 @@ pub fn parse_routine_file(text: &str) -> Result<RoutineFile, String> {
 mod tests {
     use super::*;
     use crate::routine_inputs::RoutineInputKind;
+
+    #[test]
+    fn job254_f1312_routine_export_skips_a_partial_unicode_connector_and_keeps_its_own_name() {
+        let routine=serde_json::json!({"teammateId":"tm_fixture","name":"Calendar review","route":{"runtime":"codex"}});
+        let partial = vec!["打开日历App，review the result.".to_owned()];
+        let names = vec!["日历".to_owned(),"Équipe".to_owned(),"日历".to_owned()];
+        let export=|steps:&[String]| {
+            let file=routine_to_file(&routine,steps,&[],&|_|None,&names);
+            serde_json::from_str::<serde_json::Value>(&routine_file_text(&file)).unwrap()
+        };
+        // As in the pinned Electron's ASCII-boundary pattern, the suffix
+        // 'App' prevents recognition; export must not panic looking onward.
+        let file=export(&partial);
+        assert_eq!(file["steps"],serde_json::json!(partial));
+        assert_eq!(file["connectors"],serde_json::json!([]));
+        let explicit = vec!["打开日历App，然后打开日历。".into(),"XÉquipe, then équipe.".into()];
+        let file=export(&explicit);
+        assert_eq!(file["steps"],serde_json::json!(explicit));
+        assert_eq!(file["connectors"],serde_json::json!(["日历","Équipe"]));
+    }
 
     fn sample_file() -> RoutineFile {
         RoutineFile {
