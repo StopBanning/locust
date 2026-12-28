@@ -784,3 +784,49 @@ fn job249_c0_door_entropy_failure_keeps_the_listener_off_with_no_connection_file
     assert!(door.listening.lock().unwrap().is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Switching the door off, not a hand-cleared token, refuses a request already arriving: its tool never runs.
+#[test]
+fn switching_the_door_off_refuses_a_request_whose_body_is_still_arriving() {
+    let dir = temp("off-mid-body");
+    let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = called.clone();
+    let door = Door::with(
+        dir.clone(),
+        "/Applications/Locust.app/x",
+        Arc::new(Mutex::new(Settings::default())),
+        Arc::new(move |_, _| {
+            c.fetch_add(1, Ordering::SeqCst);
+            json!({})
+        }),
+    );
+    assert!(door.set_enabled(true).settings.enabled);
+    let conn: Value = serde_json::from_str(&std::fs::read_to_string(door.connection_path()).unwrap()).unwrap();
+    let url = conn["url"].as_str().unwrap();
+    let tok = conn["token"].as_str().unwrap();
+    let addr = url.trim_start_matches("http://").split('/').next().unwrap();
+
+    let body = r#"{"name":"start_conversation","arguments":{}}"#;
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    write!(
+        s,
+        "POST /tools/call HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer {tok}\r\ncontent-length: {}\r\n\r\n{}",
+        body.len(),
+        &body[..5]
+    )
+    .unwrap();
+    s.flush().unwrap();
+    // Give the handler thread time to read headers and block waiting for the rest of the body.
+    std::thread::sleep(Duration::from_millis(60));
+    // The person switches the door off while the body is still arriving.
+    assert!(!door.set_enabled(false).settings.enabled);
+    write!(s, "{}", &body[5..]).unwrap();
+    s.flush().unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+    assert_eq!(called.load(Ordering::SeqCst), 0);
+    door.dispose();
+    let _ = std::fs::remove_dir_all(&dir);
+}
