@@ -2311,6 +2311,15 @@ impl ChatLink {
         // Consume the durable turn before sending anything: if posting loses its
         // receipt, or Locust closes mid-send, a restart must not send it again.
         if self.persist_snapshot(snapshot).is_err() {
+            // The run has its answer, but this attempt cannot be posted
+            // without its durable delivery record. Tell the local window,
+            // not the linked chat, and do not expose the I/O error.
+            let settings = {
+                let mut s = crate::invariants::lock(&self.state);
+                s.message = Some("The answer could not be sent because its delivery record could not be saved. The answer is in Locust.".into());
+                self.settings_from(&s)
+            };
+            self.emit_changed(settings);
             return;
         }
         self.answer_turn(mission_id, teammate_id.as_deref(), origin.as_ref(), conversation_id);

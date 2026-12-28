@@ -804,6 +804,47 @@ fn linked_answer_receipt_is_consumed_before_a_post_with_unknown_result() {
 }
 
 #[test]
+fn job257_f1611_a_refused_answer_receipt_is_said_in_locust_and_nothing_is_posted() {
+    let h = make_harness("answer-receipt-refused", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "75", Some("/ada check"), now));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    h.live.lock().unwrap().remove("m_1");
+    h.missions.lock().unwrap().insert("m_1".into(), ChatMission {
+        mission_id: "m_1".into(),
+        phase: "completed".into(),
+        events: vec![json!({"type":"message.delta","payload":{"itemId":"x","operation":"append","text":"The completed answer.","final":true}})],
+        started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+    });
+    let file = h.dir.join("fake-chat.json");
+    let before = std::fs::read(&file).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    assert!(saved["turns"].as_array().unwrap().iter().any(|t| t["missionId"] == "m_1"));
+    // A directory at the writer's own temporary-file slot makes the real
+    // save fail without permission assumptions, even for an administrator.
+    let blocked = h.dir.join("fake-chat.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let sent_before = h.app.transport.sent.lock().unwrap().len();
+    let changes_before = h.changes.lock().unwrap().len();
+    h.link.on_run_ended("m_1");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the durable consumption was refused");
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before, "no post without the durable claim");
+    let words = "The answer could not be sent because its delivery record could not be saved. The answer is in Locust.";
+    assert_eq!(h.link.settings().message.as_deref(), Some(words));
+    let changed = h.changes.lock().unwrap();
+    assert_eq!(changed.len(), changes_before + 1, "the window's real change callback is told");
+    assert_eq!(changed.last().unwrap().message.as_deref(), Some(words));
+    drop(changed);
+    // This existing failed-send rule is intentionally unchanged: no
+    // automatic reattempt even after the temporary fault has gone away.
+    std::fs::remove_dir(blocked).unwrap();
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before);
+    assert_eq!(h.changes.lock().unwrap().len(), changes_before + 1, "no second notice for the same consumed turn");
+}
+
+#[test]
 fn a_linked_chat_card_posting_at_the_turn_end_is_closed_when_it_lands() {
     let h = make_harness("ends-during-card", two_mates());
     pair_chat(&h);
