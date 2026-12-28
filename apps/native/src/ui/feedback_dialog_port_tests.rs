@@ -488,3 +488,38 @@ fn job254_c706_report_write_runs_off_the_window_and_its_receipt_cannot_reach_the
     assert!(rt.state.feedback_dialog.saved_path.is_none() && rt.state.feedback_dialog.last_sent.is_none());
     assert!(rt.state.feedback_dialog.error.is_none() && keyed(&rt,"feedback-save").focusable);
 }
+// The actual feedback form accepts 2,000 UTF-16 units. Even a shorter
+// description of non-Latin text can exceed an encoded URL's bound.
+#[test]
+fn job254_f1111_oversized_report_refuses_link_destinations_without_losing_the_description() {
+    let mut rt = Box::new(window(None,true));
+    let description="确认窗口中的文字。".repeat(125);
+    paste(&mut rt,&description);
+    assert_eq!(rt.state.feedback_dialog.description.text,description);
+    press(&mut rt,"feedback-send");
+    assert!(rt.state.feedback_dialog.last_sent.is_none(),"an oversized address was handed to the browser road");
+    assert_eq!(rt.state.feedback_dialog.error.as_deref(),Some("This report is too long for a GitHub issue link. Save as a file to keep all of it."));
+    assert_eq!(rt.state.feedback_dialog.description.text,description);
+    press(&mut rt,"feedback-email");
+    assert!(rt.state.feedback_dialog.last_sent.is_none(),"an oversized address was handed to the mail road");
+    assert_eq!(rt.state.feedback_dialog.error.as_deref(),Some("This report is too long for an email link. Save as a file to keep all of it."));
+    assert_eq!(rt.state.feedback_dialog.description.text,description);
+    press(&mut rt,"feedback-save");
+    let Some(FeedbackSent::File(report))=&rt.state.feedback_dialog.last_sent else {panic!("the whole file remains available")};
+    assert!(report.contains(&description), "the file keeps the full description");
+}
+
+#[test]
+fn job254_f1111_email_does_not_launch_an_address_over_its_smaller_limit() {
+    let mut rt=Box::new(window(None,true));
+    let description="A".repeat(1800);
+    paste(&mut rt,&description);
+    press(&mut rt,"feedback-email");
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    assert_eq!(rt.state.feedback_dialog.error.as_deref(),Some("This report is too long for an email link. Save as a file to keep all of it."));
+    // The same report fits the issue limit; do not block the other destination.
+    press(&mut rt,"feedback-send");
+    let Some(FeedbackSent::Issue(url))=&rt.state.feedback_dialog.last_sent else {panic!("the issue link fits")};
+    assert!(url.len()<=report_problem::MAX_REPORT_URL);
+    assert!(url::Url::parse(url).unwrap().query_pairs().any(|(_,body)|body.contains(&description)));
+}

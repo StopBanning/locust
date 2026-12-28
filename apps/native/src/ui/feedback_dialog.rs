@@ -123,6 +123,13 @@ pub(super) fn send_issue(s: &mut State) {
         return;
     }
     let url = report_problem::feedback_url(&current_facts(), &current_report(s));
+    // Keep the complete written description. If it cannot fit the encoded
+    // destination, refuse before invoking the actual opener, rather than
+    // inventing a failure of the browser or mail app.
+    if url.len() > report_problem::MAX_REPORT_URL {
+        s.feedback_dialog.error = Some("This report is too long for a GitHub issue link. Save as a file to keep all of it.".into());
+        return;
+    }
     s.feedback_dialog.error = None;
     s.feedback_dialog.last_sent = Some(FeedbackSent::Issue(url.clone()));
     if !s.feedback_dialog.suppress_os_open {
@@ -146,6 +153,13 @@ pub(super) fn send_email(s: &mut State) {
         return;
     }
     let url = report_problem::support_mailto_url(&current_facts(), &current_report(s));
+    // Keep the complete written description. If it cannot fit the encoded
+    // destination, refuse before invoking the actual opener, rather than
+    // inventing a failure of the browser or mail app.
+    if url.len() > report_problem::MAX_MAILTO_URL {
+        s.feedback_dialog.error = Some("This report is too long for an email link. Save as a file to keep all of it.".into());
+        return;
+    }
     s.feedback_dialog.error = None;
     s.feedback_dialog.last_sent = Some(FeedbackSent::Email(url.clone()));
     if !s.feedback_dialog.suppress_os_open {
