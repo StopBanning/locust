@@ -452,3 +452,41 @@ fn job256_c202_reload_keeps_active_and_other_conversations_drafts_with_their_fil
     assert_eq!(rt.state.draft.text, "The active draft");
     assert_eq!(rt.state.attached, ["active-fixture.txt"]);
 }
+
+
+#[test]
+fn job256_a1_reload_keeps_the_beta_choice_queued_behind_a_real_held_check() {
+    let Some(store) = isolated_store("window_fallback::tests::job256_a1_reload_keeps_the_beta_choice_queued_behind_a_real_held_check") else { return; };
+    let (svc, host) = crate::settings_panel::fake_reload_update(false, false);
+    #[inline(never)]
+    fn tall_window() -> Box<Runtime<State>> {
+        let spec = main_window_spec((1215.0, 5000.0));
+        Box::new(Runtime::new((spec.init)(), spec.view, spec.size, Env::new(true, 1.0)))
+    }
+    let mut rt = tall_window();
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native); s.browser.initialized = true;
+        super::super::setup_presentation(s, Arc::new(|| {}), false);
+        crate::pages::show(s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+        s.settings_panel.update = svc.state(); s.settings_panel.update_service = Some(svc.clone());
+    });
+    rt.frame(0.0);
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        let (x,y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.0);
+    };
+    click(&mut rt, "settings-update-check");
+    host.active.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    click(&mut rt, "settings-update-beta-builds");
+    assert!(!svc.state().every_build);
+    rt.update(|s,_| s.window_fallback.fail_next.set(true));
+    rt.frame(0.0);
+    click(&mut rt, "window-reload");
+    assert!(rt.find("window-failed").is_none());
+    host.finish.send(()).unwrap();
+    rt.update(crate::settings_panel::wait_for_reload_update);
+    assert!(svc.state().every_build);
+    let file=store.root().join(locust_core::updates::UPDATE_LANE_FILE);
+    assert!(locust_core::updates::read_update_lane(&file).every_build);
+}

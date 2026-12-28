@@ -15,11 +15,14 @@ struct FolderScope {
     project: Option<PathBuf>,
 }
 
+type CommandList = Result<Vec<StoredCommand>, String>;
+type CommandLists = (CommandList, CommandList);
+
 #[derive(Default)]
 pub(super) struct SettingsCommands {
     scope: Option<FolderScope>,
-    rows: Vec<StoredCommand>,
-    read: Latest<Vec<StoredCommand>>,
+    rows: Option<CommandLists>,
+    read: Latest<CommandLists>,
     generation: u64,
     opening: Vec<(u64, Latest<Result<(), String>>)>,
     refusal: Option<String>,
@@ -50,18 +53,21 @@ pub(super) fn poll(s: &mut State, _: &mut Tx) -> bool {
     let mut changed = false;
     if chat.scope != current {
         chat.scope = current.clone();
-        chat.rows.clear();
+        chat.rows = None;
         chat.refusal = None;
         chat.read.cancel();
         chat.generation = chat.generation.wrapping_add(1);
         if let Some(current) = current {
-            chat.read.request(current, |scope| own_commands::commands_in(&scope.profile, scope.project.as_deref()));
+            chat.read.request(current, |scope| (
+                own_commands::commands_checked_for(&scope.profile, scope.project.as_deref(), Source::Global),
+                own_commands::commands_checked_for(&scope.profile, scope.project.as_deref(), Source::Project),
+            ));
         }
         changed = true;
     }
     let reading = chat.read.is_pending();
     if !reading && let Some(list) = chat.read.take() {
-        chat.rows = list;
+        chat.rows = Some(list);
         changed = true;
     }
     chat.opening.retain(|(generation, open)| {
@@ -101,7 +107,7 @@ fn press_open(s: &mut State, tx: &mut Tx, shown: Option<&FolderScope>, which: So
     chat.opening.push((chat.generation, job));
 }
 
-fn list_row(l: &Look, row_id: &'static str, where_: &str, entries: &[StoredCommand], which: Source, presented: Option<FolderScope>) -> El {
+fn list_row(l: &Look, row_id: &'static str, where_: &str, entries: Option<&CommandList>, which: Source, presented: Option<FolderScope>) -> El {
     let (empty, label, key) = match which {
         Source::Global => ("None yet. Add a Markdown file to the folder.", "Open your commands folder", "chat-commands-open-global"),
         Source::Project => ("None in this folder yet.", "Open this folder's commands", "chat-commands-open-project"),
@@ -111,11 +117,15 @@ fn list_row(l: &Look, row_id: &'static str, where_: &str, entries: &[StoredComma
     let mut words = col().grow(1.0).shrink().min_w(0.0).gap(1.0).child(
         text(where_.to_owned()).font(rune::TextStyle { weight: 500.0, ..inherited }).color(l.c("text-primary")).wrap(),
     );
-    let mut commands = entries.iter().filter(|command| command.source == which).peekable();
-    if commands.peek().is_none() {
-        words = words.child(components::note(l, empty).pretty_lines());
-    }
-    for command in commands {
+    let entries = match entries {
+        None => { words = words.child(components::note(l, "Reading commands…").pretty_lines()); &[][..] }
+        Some(Err(why)) => { words = words.child(components::note(l, why.clone()).pretty_lines()); &[][..] }
+        Some(Ok(rows)) => {
+            if rows.is_empty() { words = words.child(components::note(l, empty).pretty_lines()); }
+            rows.as_slice()
+        }
+    };
+    for command in entries.iter().filter(|command| command.source == which) {
         let mut line = row().key(format!("chat-command-{}", command.name)).w_full().min_w(0.0)
             .items_baseline().flex_wrap().gaps(l.t.px("space-2"), l.t.px("space-4"))
             .child(text(format!("/{}", command.name)).font(inherited.family(l.ty.mono.family))
@@ -142,13 +152,13 @@ pub(in crate) fn settings_commands(s: &State, p: &Palette) -> El {
     let chat = &s.own_commands.settings;
     let current = scope(s);
     let same_scope = chat.scope == current;
-    let rows = if same_scope { chat.rows.as_slice() } else { &[] };
+    let rows = if same_scope { chat.rows.as_ref() } else { None };
     // shell.css:12945–12972,24913–24915,25789–25807: no nested card, a single inset rule,
     // 11px padding on each row and no hover fill on the row itself. The parent's 8px gap + 12px margin is 20px.
     let list = col().key("chat-commands-list").w_full().mt(4.0)
-        .child(list_row(&l, "chat-commands-global", "On this computer", rows, Source::Global, current.clone()))
+        .child(list_row(&l, "chat-commands-global", "On this computer", rows.map(|row| &row.0), Source::Global, current.clone()))
         .child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
-        .child(list_row(&l, "chat-commands-project", "This folder", rows, Source::Project, current));
+        .child(list_row(&l, "chat-commands-project", "This folder", rows.map(|row| &row.1), Source::Project, current));
     let mut command_list = col().w_full().gap(l.t.px("space-5")).child(list);
     if same_scope && let Some(refusal) = &chat.refusal {
         // ChatCommands.tsx:55 uses a paragraph, whose top margin is one em.

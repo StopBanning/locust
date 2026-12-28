@@ -259,11 +259,13 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     changed |= poll_setup_notes(s);
-    read_setup(s);
-    if let Some(setup) = s.settings_panel.setup_job.take() {
+    if let Some((key, setup)) = s.settings_panel.setup_job.take()
+        && setup_key(s).as_ref() == Some(&key) {
         s.settings_panel.setup = setup;
+        s.settings_panel.setup_receipt_for = Some(key);
         changed = true;
     }
+    read_setup(s);
     let latest = s.agents_install.line.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if latest != s.agents_install.shown {
         s.agents_install.shown = latest;
@@ -395,19 +397,24 @@ fn poll_setup_notes(s: &mut State) -> bool {
 
 /// What each agent has set up for itself (App.tsx's `readRuntimeSetup`, with the project folder when one is chosen):
 /// read again when the folder or the agents that are ready or signed out change, off the window's thread.
-fn read_setup(s: &mut State) {
-    let Some(found) = s.settings_panel.agents.as_deref() else { return };
+fn setup_key(s: &State) -> Option<(Option<String>, Vec<String>)> {
+    let found = s.settings_panel.agents.as_deref()?;
     let listed = locust_core::runtime_artifacts::listed_runtimes(found);
     let folder = s.home.folder_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
-    let wanted = (folder.clone(), listed);
+    Some((folder, listed))
+}
+
+fn read_setup(s: &mut State) {
+    let Some(wanted) = setup_key(s) else { return };
     if s.settings_panel.setup_for.as_ref() == Some(&wanted) || s.settings_panel.setup_job.is_pending() {
         return;
     }
     let Some(home) = home() else { return };
-    s.settings_panel.setup_for = Some(wanted);
-    s.settings_panel.setup_job.request((folder, home), |(folder, home)| {
+    s.settings_panel.setup_for = Some(wanted.clone());
+    s.settings_panel.setup_job.request((wanted, home), |(key, home)| {
         use locust_core::runtime_setup::{SetupOptions, list_from_disk, read_from_disk, read_runtime_setup};
-        read_runtime_setup(&SetupOptions { workspace: folder.map(std::path::PathBuf::from), home, read: &read_from_disk, list: &list_from_disk })
+        let result = read_runtime_setup(&SetupOptions { workspace: key.0.as_deref().map(std::path::PathBuf::from), home, read: &read_from_disk, list: &list_from_disk });
+        (key, result)
     });
 }
 
@@ -415,6 +422,9 @@ fn read_setup(s: &mut State) {
 /// hover. Nothing for an agent the read does not cover.
 fn setup_part(s: &State, l: &crate::look::controls::Look, f: &Found) -> Option<El> {
     use locust_core::runtime_setup::{setup_line, setup_title};
+    let current = s.home.folder_path.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let (folder, _) = s.settings_panel.setup_receipt_for.as_ref()?;
+    if folder.as_deref() != current { return None; }
     let setup = s.settings_panel.setup.get(&f.id)?;
     Some(text(setup_line(setup)).font(l.ty.body).color(l.c("text-secondary")).wrap().key(format!("agents-setup-{}", f.id)).help(setup_title(setup)))
 }
@@ -1505,6 +1515,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             format!("{connected} ready")
         } else if stuck_any {
             format!("{on_this_machine} on this machine · none answering")
+        } else if on_this_machine > 0 {
+            format!("{on_this_machine} on this machine · none ready")
         } else {
             format!("{} known · none installed yet", rows.len())
         };

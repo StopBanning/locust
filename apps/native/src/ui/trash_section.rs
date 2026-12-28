@@ -216,7 +216,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
 
     let error = state.held.as_ref().and_then(|list| list.as_ref().err());
-    if let Some(msg) = state.message.as_ref().or(error) {
+    if let Some(msg) = error.or(state.message.as_ref()) {
         body = body.child(setting_lede(&l, "trash-message", msg.clone()).my(12.0));
     }
 

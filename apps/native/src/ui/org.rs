@@ -681,6 +681,7 @@ pub fn remove_group(store: &Store, state: &mut OrgState, group_id: &str) -> Resu
     refresh_groups(store, state)
 }
 
+#[cfg(test)]
 pub fn set_group_instructions(
     store: &Store,
     state: &mut OrgState,
@@ -694,6 +695,7 @@ pub fn set_group_instructions(
     refresh_groups(store, state)
 }
 
+#[cfg(test)]
 pub fn set_group_route(
     store: &Store,
     state: &mut OrgState,
@@ -705,6 +707,21 @@ pub fn set_group_route(
     }
     locust_core::groups::set_group_route(store, group_id, route)?;
     refresh_groups(store, state)
+}
+
+pub fn save_group_settings(store: &Store, state: &mut OrgState, group_id: &str,
+    expected_instructions: &str, expected_route: &Option<GroupRoute>,
+    instructions: Option<&str>, route: Option<Option<GroupRoute>>,
+) -> Result<locust_core::groups::GroupSettingsSave, String> {
+    use locust_core::groups::GroupSettingsSave;
+    if state.groups_unreadable { return Err("Projects could not be read".into()); }
+    let result = locust_core::groups::save_group_settings(store, group_id, expected_instructions, expected_route, instructions, route)?;
+    // A read after a successful write cannot turn that save into a refusal.
+    // Update the exact row from the writer's own receipt.
+    if let GroupSettingsSave::Saved(group) = &result {
+        if let Some(row) = state.groups.iter_mut().find(|g| g.group_id == group_id) { *row = group.clone(); }
+    }
+    Ok(result)
 }
 
 /// A turn successfully moved to Trash frees its pin and put-away mark. Kept names and ownership

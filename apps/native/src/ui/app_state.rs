@@ -410,7 +410,7 @@ pub(super) struct State {
     pub(super) issues: crate::issue_list::Picker,
     pub(super) issues_job: Latest<crate::issue_list::Answer>,
     pub(super) connectors: crate::connectors_section::Card,
-    pub(super) connectors_job: Latest<Vec<locust_core::connector_reader::Connector>>,
+    pub(super) connectors_job: Latest<Option<Vec<locust_core::connector_reader::Connector>>>,
     pub(super) github_job: Latest<crate::github_section::Answer>,
     /// Settings › Teammates › Skills from GitHub: the shelf, a look and what is kept.
     pub(super) skills_from_github: crate::skills_from_github::Shelf,

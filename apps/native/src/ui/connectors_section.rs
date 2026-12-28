@@ -74,7 +74,7 @@ fn request_health(s: &mut State, invalidate: bool) {
         if invalidate {
             reader.forget();
         }
-        reader.refresh()
+        reader.refresh_checked()
     });
 }
 
@@ -106,7 +106,7 @@ pub(super) fn poll(s: &mut State) -> bool {
             if std::mem::take(&mut s.connectors.refresh_after_read) {
                 request_health(s, true);
             } else {
-                s.connectors.connectors = Some(found);
+                s.connectors.connectors = found;
             }
             true
         }

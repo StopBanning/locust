@@ -352,8 +352,13 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     .child(button(&l, if card.copied { "Copied. Open GitHub again" } else { "Copy code and open GitHub" },
                         "github-copy-code", true, false).on_press_tx(move |s: &mut State, tx| {
                         if s.github.signing_in && s.github.code.as_ref().is_some_and(|c| c.code == shown && c.url == url) {
-                            crate::reply_actions::request_copy(tx, shown.clone());
-                            s.github.copied = true;
+                            let expected = shown.clone();
+                            let page = url.clone();
+                            tx.copy_with_status(shown.clone(), move |s: &mut State, ok, _| {
+                                if !s.github.signing_in || !s.github.code.as_ref().is_some_and(|c| c.code == expected && c.url == page) { return; }
+                                s.github.copied = ok;
+                                if !ok { s.github.said = Some("The code could not be copied. Select it and copy it yourself.".into()); }
+                            });
                             open(s, &url);
                         }
                     }))
@@ -832,6 +837,8 @@ mod parity_geometry {
         let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
         for dark in [true, false] {
             let mut rt = draw(Card { signing_in: true, code: Some(fixture_code()), ..Card::default() }, dark, 590.0);
+            let clipboard=rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
             let code = node(&rt, "github-code");
             assert_eq!(code.text.as_deref(), Some("AB12-CD34"));
             // The 590px Electron fixture measures 103.6875px; Rune's glyph advances round to
@@ -841,9 +848,27 @@ mod parity_geometry {
             press(&mut rt, "github-code");
             assert_eq!(node(&rt, "github-code").selected.as_deref(), Some("AB12-CD34"));
             press(&mut rt, "github-copy-code");
+            // The fake clipboard's own write receipt can arrive in the frame
+            // that asked for it or the next one. Keep the original assertion.
+            for _ in 0..3 { if rt.state.github.copied {break;} rt.frame(0.0); }
             assert!(rt.state.github.copied);
             assert_eq!(rt.state.github.opened, ["https://github.com/login/device"]);
         }
+    }
+
+    #[test]
+    fn job256_s8_a_refused_clipboard_write_never_says_the_code_was_copied() {
+        let mut rt = Box::new(draw(Card { signing_in: true, code: Some(fixture_code()), ..Card::default() }, true, 590.0));
+        let clipboard = rune::clipboard::memory();
+        clipboard.set_text("AB12-CD34"); // The old matching contents are not this write's receipt.
+        clipboard.fail_writes(Some("made-up clipboard refusal"));
+        rt.use_clipboard(&clipboard);
+        press(&mut rt, "github-copy-code");
+        rt.frame(0.0);
+        assert!(!rt.state.github.copied);
+        assert_eq!(node(&rt, "github-copy-code").label.as_deref(), Some("Copy code and open GitHub"));
+        assert!(node(&rt, "github-said").text.unwrap().contains("could not be copied"));
+        assert_eq!(rt.state.github.opened, ["https://github.com/login/device"]);
     }
 
     struct BrokenHost;

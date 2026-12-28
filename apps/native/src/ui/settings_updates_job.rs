@@ -170,7 +170,7 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 #[cfg(test)]
-pub(super) fn wait_for_work(s: &mut State, tx: &mut Tx) {
+pub(crate) fn wait_for_work(s: &mut State, tx: &mut Tx) {
     // Tests send the real press and wait for the resulting receipt, never for a wall-clock timer.
     loop {
         let job = s.settings_panel.update_jobs.check.take().or_else(|| s.settings_panel.update_jobs.lane.take());
@@ -183,4 +183,4 @@ pub(super) fn wait_for_work(s: &mut State, tx: &mut Tx) {
 
 #[cfg(test)]
 #[path = "settings_updates_job_tests.rs"]
-mod tests;
+pub(crate) mod tests;

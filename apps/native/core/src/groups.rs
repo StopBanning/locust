@@ -828,6 +828,48 @@ pub fn set_group_instructions(
     Ok(updated)
 }
 
+/// One project dialog Save. Conflicts are the exact row seen under the same
+/// writer lock as the eventual transaction, not a separate preflight read.
+pub enum GroupSettingsSave { Saved(Group), Changed(Group) }
+
+pub fn save_group_settings(
+    store: &Store, group_id: &str,
+    expected_instructions: &str, expected_route: &Option<GroupRoute>,
+    instructions: Option<&str>, route: Option<Option<GroupRoute>>,
+) -> Result<GroupSettingsSave, String> {
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
+    if !safe_id(group_id) { return Err("Group id is invalid".into()); }
+    let (raw, mut listed) = read_source_raw(store)?;
+    let Some(group) = listed.groups.iter_mut().find(|g| g.group_id == group_id) else {
+        return Err("This project was removed, so nothing was saved. Your words are still here to copy.".into());
+    };
+    if (instructions.is_some() && group.instructions.trim() != expected_instructions.trim())
+        || (route.is_some() && &group.route != expected_route) {
+        return Ok(GroupSettingsSave::Changed(group.clone()));
+    }
+    // Validate everything before changing anything; the source snapshot is
+    // written once only after both fields have been accepted.
+    let instructions = instructions.map(|words| utf16_prefix(words.trim(), MAX_GROUP_INSTRUCTIONS_LENGTH));
+    if let Some(words) = &instructions {
+        if words.contains('\0') { return Err("Standing instructions cannot contain null bytes".into()); }
+        if let Some(kind) = crate::secrets::secret_in(words) {
+            return Err(crate::secrets::instructions_secret_refusal(&group.name, kind));
+        }
+    }
+    if route.as_ref().and_then(Option::as_ref).is_some_and(|r| !is_valid_route(r)) {
+        return Err("That route is not one a mission can start on".into());
+    }
+    if let Some(words) = instructions { group.instructions = words; }
+    if let Some(route) = route {
+        group.route = route.map(|r| GroupRoute { runtime: r.runtime.trim().to_owned(), model: r.model.trim().to_owned(),
+            mode: r.mode, account: r.account.map(|a| a.trim().to_owned()), effort: r.effort });
+        group.raw_route = None;
+    }
+    let updated = group.clone();
+    write_groups(store, &listed, raw.as_ref())?;
+    Ok(GroupSettingsSave::Saved(updated))
+}
+
 /// The prompt block injected into a turn when its conversation belongs to a group with standing instructions.
 pub fn group_section(group_name: &str, instructions: &str) -> Option<String> {
     let trimmed = instructions.trim();

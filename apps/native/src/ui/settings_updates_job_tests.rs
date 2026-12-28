@@ -44,7 +44,7 @@ impl UpdaterLike for FakeUpdate {
     }
 }
 
-fn fake(fail: bool, package: bool) -> (Service, FakeHost) {
+pub(crate) fn fake(fail: bool, package: bool) -> (Service, FakeHost) {
     let (started, active) = mpsc::channel();
     let (finish, held) = mpsc::channel();
     let listeners = Arc::new(Mutex::new(HashMap::new()));
@@ -68,9 +68,9 @@ fn fake(fail: bool, package: bool) -> (Service, FakeHost) {
     (service, FakeHost { active, finish, listeners })
 }
 
-struct FakeHost {
-    active: Receiver<()>,
-    finish: mpsc::Sender<()>,
+pub(crate) struct FakeHost {
+    pub(crate) active: Receiver<()>,
+    pub(crate) finish: mpsc::Sender<()>,
     listeners: Arc<Mutex<HashMap<String, EventListener>>>,
 }
 

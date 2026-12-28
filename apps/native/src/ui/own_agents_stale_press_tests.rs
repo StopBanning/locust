@@ -142,3 +142,24 @@ fn the_agent_controls_work_from_search_and_a_hidden_section_cannot_act() {
     assert!(rt.state.own_agents.armed.is_none());
     assert!(!data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists());
 }
+
+#[test]
+fn job256_s4_the_remove_writer_checks_the_exact_row_after_the_last_read() {
+    let (_dirs, data, rt) = window(Some(goose()));
+    let mut rt = Box::new(rt);
+    let key = "acp-agent-remove-acp_goose";
+    click(&mut rt, key);
+    let file = data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE);
+    let mut changed = goose();
+    changed["agents"][0]["name"] = serde_json::json!("New Goose");
+    rt.state.own_agents.before_remove_for_test = Some(Box::new(move || {
+        // A completed save of the other window's replacement, only in this synthetic profile.
+        std::fs::write(file, changed.to_string()).unwrap();
+    }));
+    press_before_next_frame(&mut rt, key, |s| {
+        s.own_agents.armed.as_mut().unwrap().1 -= Duration::from_secs(1);
+    });
+    let kept = locust_core::acp_agents::read_saved_agents(data.root());
+    assert_eq!(kept.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["New Goose", "Kimi"]);
+    assert!(rt.state.own_agents.armed.is_none());
+}

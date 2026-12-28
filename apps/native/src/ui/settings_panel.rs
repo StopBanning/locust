@@ -13,6 +13,8 @@ mod memory_settings;
 pub(crate) mod project_folder_settings;
 #[path = "settings_updates_job.rs"]
 mod settings_updates_job;
+#[cfg(test)]
+pub(crate) use settings_updates_job::{tests::fake as fake_reload_update, wait_for_work as wait_for_reload_update};
 #[path = "settings_io.rs"]
 mod settings_io;
 use crate::settings_pages::{
@@ -98,7 +100,8 @@ pub(super) struct Panel {
     /// which project folder and agents they were read for, and the read itself.
     pub setup: std::collections::BTreeMap<String, locust_core::runtime_setup::RuntimeSetup>,
     pub setup_for: Option<(Option<String>, Vec<String>)>,
-    pub setup_job: Latest<std::collections::BTreeMap<String, locust_core::runtime_setup::RuntimeSetup>>,
+    pub setup_receipt_for: Option<(Option<String>, Vec<String>)>,
+    pub setup_job: Latest<((Option<String>, Vec<String>), std::collections::BTreeMap<String, locust_core::runtime_setup::RuntimeSetup>)>,
     /// "OWN COPIES": the project folder's teammate copies, and what a Remove came back with.
     pub own_copies: Option<crate::own_copies::OwnCopies>,
     pub check_command: TextEdit,
@@ -270,6 +273,7 @@ pub(super) fn keep_update_service(from: &mut State, to: &mut State) {
     to.update = std::mem::take(&mut from.update);
     to.update_service = from.update_service.take();
     to.update_making = std::mem::take(&mut from.update_making);
+    to.update_jobs = std::mem::take(&mut from.update_jobs);
     to.by_hand = std::mem::take(&mut from.by_hand);
     to.io = std::mem::take(&mut from.io);
     to.install_pending=from.install_pending;
@@ -1414,6 +1418,9 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
         if now.0 == Some(SettingsPageId::App) {
             request_door_read(s);
             crate::chat_apps_section::reload(s);
+        }
+        if now.0 == Some(SettingsPageId::Memory) {
+            crate::people_panel::refresh_memories(s);
         }
     }
     s.settings_panel.landed = now;

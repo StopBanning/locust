@@ -118,47 +118,25 @@ pub(super) fn save(s: &mut State) -> bool {
     if !inst_changed && !route_changed {
         return false;
     }
-    // A draft cannot overwrite settings that were changed or removed while it was open.
-    let live = match locust_core::groups::load_groups(&store) {
-        Ok(list) => list.groups.into_iter().find(|group| group.group_id == gid),
-        Err(err) => {
-            s.group_settings.error = Some(err);
+    use locust_core::groups::GroupSettingsSave;
+    match org::save_group_settings(&store, &mut s.org, &gid,
+        &s.group_settings.saved_instructions, &s.group_settings.saved_route,
+        inst_changed.then_some(trimmed.as_str()), route_changed.then(|| s.group_settings.route.clone())) {
+        Ok(GroupSettingsSave::Saved(saved)) => {
+            s.group_settings.saved_instructions = saved.instructions;
+            s.group_settings.saved_route = saved.route;
+        }
+        Ok(GroupSettingsSave::Changed(live)) => {
+            // What was not edited here follows the newer settings. Saving
+            // again is deliberate consent to replace those now-seen fields.
+            if !inst_changed { s.group_settings.draft.replace_text(&live.instructions); }
+            if !route_changed { s.group_settings.route = live.route.clone(); }
+            s.group_settings.saved_instructions = live.instructions;
+            s.group_settings.saved_route = live.route;
+            s.group_settings.error = Some("Project settings changed somewhere else. What you changed is still here: save again to put it in place of the newer settings.".into());
             return false;
         }
-    };
-    let Some(live) = live else {
-        s.group_settings.error = Some("This project was removed, so nothing was saved. Your words are still here to copy.".into());
-        return false;
-    };
-    if (inst_changed && live.instructions.trim() != s.group_settings.saved_instructions.trim())
-        || (route_changed && live.route != s.group_settings.saved_route)
-    {
-        // What was not edited here follows the newer settings, so saving again cannot put the old ones back.
-        if !inst_changed {
-            s.group_settings.draft.replace_text(&live.instructions);
-        }
-        if !route_changed {
-            s.group_settings.route = live.route.clone();
-        }
-        s.group_settings.saved_instructions = live.instructions;
-        s.group_settings.saved_route = live.route;
-        s.group_settings.error = Some("Project settings changed somewhere else. What you changed is still here: save again to put it in place of the newer settings.".into());
-        return false;
-    }
-    if inst_changed {
-        if let Err(err) = org::set_group_instructions(&store, &mut s.org, &gid, &trimmed) {
-            s.group_settings.error = Some(err);
-            return false;
-        }
-        s.group_settings.saved_instructions = trimmed;
-    }
-    if route_changed {
-        let next_route = s.group_settings.route.clone();
-        if let Err(err) = org::set_group_route(&store, &mut s.org, &gid, next_route.clone()) {
-            s.group_settings.error = Some(err);
-            return false;
-        }
-        s.group_settings.saved_route = next_route;
+        Err(err) => { s.group_settings.error = Some(err); return false; }
     }
     close(s);
     true
@@ -955,6 +933,26 @@ mod tests {
         let kept = org::load_org(&store);
         assert_eq!(kept.groups[0].instructions, "Newer instructions.");
         assert!(kept.groups[0].route.is_none(), "neither draft field was written");
+    }
+
+    #[test]
+    fn job256_s6_a_refused_combined_save_keeps_both_original_fields() {
+        let (_dir, mut s, gid) = trading();
+        let store = s.data.clone().unwrap();
+        org::set_group_instructions(&store, &mut s.org, &gid, "The old words.").unwrap();
+        open(&mut s, &gid);
+        s.group_settings.draft.replace_text("The new words.");
+        // Simulate a refused route receipt without an account or runtime launch.
+        let mut route = current(); route.mode = "unknown-mode".into();
+        s.group_settings.route = Some(route);
+        let mut rt = Box::new(rendered(s, |s, _| view(s, &Palette::new(true))));
+        press(&mut rt, "group-settings-save");
+        assert!(rt.state.group_settings.open);
+        assert!(rt.state.group_settings.error.is_some());
+        assert_eq!(rt.state.group_settings.draft.text, "The new words.");
+        let saved = org::load_org(&store);
+        assert_eq!(saved.groups[0].instructions, "The old words.");
+        assert!(saved.groups[0].route.is_none());
     }
 
     #[test]

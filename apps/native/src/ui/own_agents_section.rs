@@ -44,6 +44,8 @@ pub(crate) struct Card {
     job: Latest<Done>,
     #[cfg(test)]
     test_scratch: Option<fn() -> std::io::Result<std::path::PathBuf>>,
+    #[cfg(test)]
+    before_remove_for_test: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Default for Card {
@@ -61,6 +63,8 @@ impl Default for Card {
             job: Latest::default(),
             #[cfg(test)]
             test_scratch: None,
+            #[cfg(test)]
+            before_remove_for_test: None,
         }
     }
 }
@@ -237,7 +241,6 @@ fn remove(s: &mut State, drawn: &AcpAgent, tx: &Tx) {
         disarm_remove(s, &drawn.id);
         return;
     }
-    let id = drawn.id.as_str();
     let now = tx.input_time().unwrap_or_else(std::time::Instant::now);
     match &s.own_agents.armed {
         Some((armed, at)) if armed == drawn => {
@@ -254,7 +257,9 @@ fn remove(s: &mut State, drawn: &AcpAgent, tx: &Tx) {
                 }
                 // AcpAgentsSettings.tsx:57–61 leaves the list alone if the write fails, and says nothing; the reason
                 // is said here.
-                match store.remove(id) {
+                #[cfg(test)]
+                if let Some(done) = s.own_agents.before_remove_for_test.take() { done(); }
+                match store.remove_checked(drawn) {
                     Ok(agents) => {
                         s.own_agents.agents = Some(agents);
                         models_changed(s);

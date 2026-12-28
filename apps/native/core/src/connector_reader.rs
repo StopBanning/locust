@@ -179,6 +179,13 @@ impl Reader {
         Self::view(&held)
     }
 
+    /// A settings read may show the last confirmed list, never a fabricated empty list.
+    pub fn refresh_checked(&self) -> Option<Vec<Connector>> {
+        self.refresh();
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.known.then(|| Self::view(&held))
+    }
+
     /// index.ts:5075–5082, shared/ipc.ts:1905–1924. One shared reader,
     /// with a successful receipt required before empty means empty.
     /// The raw location of a local command, or a URL's own sign-in or query, can hold a credential: such a row says

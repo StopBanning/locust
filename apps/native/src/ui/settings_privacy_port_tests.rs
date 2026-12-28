@@ -579,3 +579,24 @@ fn both_privacy_chevrons_turn_over_the_css_transition() {
         assert_eq!(angle(&rt, other), 0.0, "only the opened one turns");
     }
 }
+
+#[test]
+fn job256_a2_a_real_unreadable_trash_never_says_nothing_deleted() {
+    let root = std::env::temp_dir().join(format!("locust-trash-unknown-{}", locust_core::invariants::unique_nanos()));
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let unreadable = dir.join(locust_core::trash::TRASH_DIR);
+    std::fs::write(&unreadable, b"not a directory").unwrap();
+    let rt = Box::new(fixture(true, FontSmoothing::Off, |s| {
+        s.data = Some(store.clone());
+        crate::trash_section::reload(s);
+    }));
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some(locust_core::trash::ERR_READ));
+    let text = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
+    assert!(!text.contains("Nothing deleted."), "an unreadable store is not empty");
+    assert!(rt.find("trash-empty-action").is_none());
+    assert_eq!(std::fs::read(&unreadable).unwrap(), b"not a directory");
+    drop(rt);
+    let _ = std::fs::remove_dir_all(root);
+}
