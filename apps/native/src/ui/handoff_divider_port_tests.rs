@@ -120,8 +120,12 @@ fn meta(mission_id: &str, runtime: &str, model: &str) -> ledger::Metadata {
 fn switch(from: (&str, &str), to: (&str, &str), tweak: impl FnOnce(&mut ledger::Metadata)) -> (ledger::Metadata, ledger::Metadata) {
     let mut after = meta("m2", to.0, to.1);
     after.continues_reason = Some("route-switch".into());
+    // As Locust records every switch: a checkpoint, and how many actions it left in doubt.
+    after.checkpoint_epoch = Some(1);
     tweak(&mut after);
-    (meta("m1", from.0, from.1), after)
+    let mut before = meta("m1", from.0, from.1);
+    before.checkpoint_unsettled.insert(1, 0);
+    (before, after)
 }
 
 type Rt = rune::Runtime<(ledger::Metadata, ledger::Metadata)>;
