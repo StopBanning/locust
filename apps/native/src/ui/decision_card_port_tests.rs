@@ -217,6 +217,15 @@ fn a_decision_option_leaves_a_half_written_message_and_its_file_in_the_box() {
     assert!(rt.state.composer_note.is_some(), "it says why nothing went");
     assert_eq!(rt.state.draft.text, "half a thought");
     assert_eq!(rt.state.attached, ["mine.md"]);
+
+fn job253_rejected_decision_press_keeps_the_unrelated_message_already_in_the_box() {
+    let mut rt = window(asked(), true);
+    rt.state.draft.replace_text("My unrelated unsent message");
+    press(&mut rt, "decision-option-1");
+    assert!(rt.state.composer_note.is_some(), "the mounted press reached the route refusal");
+    assert!(rt.state.flight.is_none(), "no turn was admitted");
+    assert_eq!(rt.state.draft.text, "My unrelated unsent message",
+        "a decision answers its own question; it never owns the contents of the box");
 }
 
 #[test]
