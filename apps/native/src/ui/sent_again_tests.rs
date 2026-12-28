@@ -361,7 +361,7 @@ fn offers_the_next_model_on_the_failure_card() {
     press(&mut rt, "next-model-action");
     let s = &rt.state;
     assert_eq!(s.picks.get("tm_codec").map(|p| (p.runtime.as_deref(), p.model.as_str())), Some((Some("opencode"), "opencode/longcat-2.5-preview-free")));
-    assert_eq!(s.draft.text, "Summarize the turns");
+    assert_eq!(s.draft.text, "Summarize the turns\n\nhalf a thought", "what was being written is still there, below");
     assert!(s.flight.is_none() && !s.sending.is_pending());
     // A paid model, or one with no other free model listed, offers no next model.
     let paid = json!({ "kind": "unknown", "message": "OpenCode ended.", "process": { "stderr": RATE_LIMITED } });

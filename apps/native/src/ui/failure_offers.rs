@@ -43,11 +43,17 @@ pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
 }
 
 /// Switch to the next model: the teammate's next turn goes there, and the person's words go back in the chat box, to
-/// send there (App.tsx `changeRoute` and `setHandBack`). Nothing is sent without the person.
+/// send there (App.tsx `changeRoute` and `setHandBack`). What is already being written there stays, below them; Electron
+/// writes over it. Nothing is sent without the person.
 fn switch_model(s: &mut State, teammate: &str, runtime: &str, model: &str, prompt: &str) {
     s.picks.insert(teammate.to_owned(), TurnPick { runtime: Some(runtime.to_owned()), model: model.to_owned(), effort: None, account: None });
     if !prompt.is_empty() {
-        s.draft.replace_text(prompt);
+        if s.draft.text.trim().is_empty() {
+            s.draft.replace_text(prompt);
+        } else if !s.draft.text.starts_with(prompt) {
+            let both = format!("{prompt}\n\n{}", s.draft.text);
+            s.draft.replace_text(&both);
+        }
         s.draft.focused = true;
     }
 }
