@@ -171,6 +171,13 @@ pub fn sign_in_code_of(text: &str) -> Option<SignInCode> {
     Some(SignInCode { code: code?, url: GITHUB_DEVICE_PAGE.into() })
 }
 
+/// The status was not confirmed; the card must offer a retry, not a
+/// fresh sign-in. Keep the existing generic protocol words for callers
+/// which consume the core account result directly.
+pub fn status_check_unconfirmed(account: &GithubAccount) -> bool {
+    matches!(account, GithubAccount::Unknown { message } if message == STATUS_UNKNOWN)
+}
+
 /// What the card says, in a line.
 pub fn account_line(account: &GithubAccount) -> String {
     match account {

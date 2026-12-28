@@ -148,7 +148,14 @@ fn github_action(failed: &'static str, work: impl FnOnce() -> Answer) -> Answer 
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(Answer::ActionFailed(failed))
 }
 
+fn needs_sign_in(card: &Card) -> bool {
+    matches!(card.account, Some(GithubAccount::SignedOut | GithubAccount::Expired { .. }))
+}
+
 fn sign_in(s: &mut State) {
+    if !needs_sign_in(&s.github) || s.github_job.is_pending() || s.github.signing_in || s.github.installing || s.github.updating {
+        return;
+    }
     let code_inbox = Arc::new(Mutex::new(None));
     s.github.code_inbox = code_inbox.clone();
     let stop = Arc::new(AtomicBool::new(false));
@@ -272,7 +279,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     } else if card.updating {
         "Updating the GitHub CLI. Your computer may ask you to allow it.".to_owned()
     } else {
-        card.account.as_ref().map(account_line).unwrap_or_else(|| "Asking the GitHub CLI.".to_owned())
+        card.account.as_ref().map(|account| {
+            if locust_core::github_account::status_check_unconfirmed(account) {
+                "GitHub could not be reached to confirm your sign-in. Check again.".into()
+            } else { account_line(account) }
+        }).unwrap_or_else(|| "Asking the GitHub CLI.".to_owned())
     };
     // shell.css:8433–8438: the actions stay at the end, wrapping at the smaller pane widths.
     let mut actions = row().gap(l.t.px("space-2")).center_y().flex_wrap().justify_end().shrink().min_w(0.0).key("github-actions");
@@ -281,7 +292,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .child(button(&l, "Install the GitHub CLI", "github-install", true, false).on_press(|s: &mut State| install(s, false)))
             .child(button(&l, "Get it from GitHub", "github-get-it", false, false).on_press(|s: &mut State| open(s, GITHUB_CLI_PAGE)));
     }
-    if !busy && matches!(card.account, Some(GithubAccount::SignedOut | GithubAccount::Expired { .. } | GithubAccount::Unknown { .. })) {
+    if !busy && needs_sign_in(card) {
         actions = actions.child(button(&l, "Sign in with GitHub", "github-sign-in", true, true).on_press(sign_in));
     }
     if !busy && let Some(GithubAccount::SignedIn { login, .. }) = &card.account {
@@ -995,4 +1006,54 @@ mod parity_geometry {
         let _ = finish.send(());
         assert!(woke && shown, "the code must wake and appear before the login completes");
     }
+    struct OfflineHost;
+    impl locust_core::github_account::Gh for OfflineHost {
+        fn run_gh(&self, args: &[&str]) -> locust_core::github_account::GhAnswer {
+            if args.starts_with(&["auth","status"]) {
+                return locust_core::github_account::GhAnswer::code(0, r#"{"hosts":{"github.com":[{"state":"timeout","active":true,"login":"fixture"}]}}"#);
+            }
+            locust_core::github_account::GhAnswer::code(1, "")
+        }
+        fn start_login(&self, _: &[&str]) -> Box<dyn locust_core::github_account::Login> { panic!("a refused status is not a new sign-in") }
+        fn run_installer(&self, _: &str, _: &[&str]) -> locust_core::github_account::GhAnswer { panic!("no installer") }
+        fn exists(&self, _: &str) -> bool { false }
+        fn platform(&self) -> &'static str { "darwin" }
+    }
+
+    #[test]
+    fn job256_f1110_offline_check_again_never_offers_a_new_sign_in() {
+        let mut rt = Box::new(draw(Card { account: Some(GithubAccount::SignedOut),
+            test_account: Some(Arc::new(Account::new(Arc::new(OfflineHost)))), ..Card::default() }, true, 590.0));
+        let (send, wake) = std::sync::mpsc::channel();
+        rt.state.github_job.set_waker(Arc::new(move || { let _ = send.send(()); }));
+        press(&mut rt, "github-check-again");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while rt.state.github_job.is_pending() {
+            rt.update(|s,_| { poll(s); });
+            if !rt.state.github_job.is_pending() { break; }
+            wake.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("the fake status answers");
+        }
+        rt.update(|s,_| { poll(s); }); rt.frame(0.0);
+        assert_eq!(node(&rt, "github-line").text.as_deref(), Some("GitHub could not be reached to confirm your sign-in. Check again."));
+        assert!(rt.find("github-sign-in").is_none(), "not a confirmed expired sign-in");
+        assert!(rt.find("github-check-again").is_some());
+        rt.update(|s,_| s.github.account = Some(GithubAccount::Expired { login: Some("fixture".into()) }));
+        rt.frame(0.0);
+        assert_eq!(node(&rt,"github-line").text.as_deref(), Some("The sign-in for fixture no longer works. Sign in again."));
+        assert!(rt.find("github-sign-in").is_some(), "a confirmed refusal retains the sign-in action");
+    }
+
+    #[test]
+    fn job256_f1110_an_old_sign_in_press_cannot_start_after_the_account_becomes_unknown() {
+        let mut rt = Box::new(draw(Card { account: Some(GithubAccount::SignedOut),
+            test_account: Some(Arc::new(Account::new(Arc::new(OfflineHost)))), ..Card::default() }, true, 590.0));
+        let (x,y) = rt.find("github-sign-in").unwrap();
+        rt.pointer_down(x,y);
+        rt.state.github.account = Some(locust_core::github_account::account_of(
+            r#"{"hosts":{"github.com":[{"state":"timeout","active":true,"login":"fixture"}]}}"#));
+        rt.pointer_up(x,y); rt.frame(0.0);
+        assert!(!rt.state.github.signing_in && !rt.state.github_job.is_pending());
+        assert!(rt.find("github-sign-in").is_none());
+    }
+
 }

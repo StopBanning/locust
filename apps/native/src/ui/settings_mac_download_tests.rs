@@ -180,3 +180,45 @@ fn settings_mac_download_failure_stays_failed_and_never_offers_install() {
     assert_eq!(words(&rt), "The update could not be downloaded. Locust will try again at its next check.");
     assert!(!d._directory.0.join(".Locust-update.app").exists());
 }
+
+#[test]
+fn job256_f1209_mac_release_reader_has_no_beta_lane_control() {
+    let d = mac_download(false);
+    let rt = Box::new(window(d.svc.clone()));
+    assert!(rt.find("settings-update-beta-builds").is_none(), "the Mac release reader does not select a beta lane");
+    assert!(rt.find("settings-update-check").is_some(), "checking for a release still works");
+    assert_eq!(d.feed_calls.load(Ordering::SeqCst), 0, "showing the page did not ask for releases");
+}
+
+#[test]
+fn job256_f1209_an_old_beta_press_cannot_write_or_look_on_an_updater_without_lanes() {
+    let d = mac_download(false);
+    let (ordinary, _host) = fake(false, false);
+    let mut rt = Box::new(window(ordinary));
+    let (x,y) = rt.find("settings-update-beta-builds").expect("the lane-capable stand-in still has its switch");
+    rt.pointer_down(x,y);
+    rt.state.settings_panel.update = d.svc.state();
+    rt.state.settings_panel.update_service = Some(d.svc.clone());
+    rt.pointer_up(x,y); rt.frame(0.016);
+    assert!(rt.state.settings_panel.update_jobs.lane.is_none(), "the old press must not schedule a lane change");
+    assert!(rt.find("settings-update-beta-builds").is_none());
+    assert!(!d.svc.state().every_build);
+    assert_eq!(d.feed_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn job256_f1209_a_queued_beta_choice_cannot_migrate_to_an_updater_without_lanes() {
+    let d = mac_download(false);
+    let (ordinary, host) = fake(false, false);
+    let mut rt = Box::new(window(ordinary));
+    press(&mut rt, "settings-update-check"); rt.frame(0.016);
+    host.active.recv().expect("the older check is held");
+    press(&mut rt, "settings-update-beta-builds"); rt.frame(0.016);
+    assert_eq!(rt.state.settings_panel.update_jobs.next_lane, Some(true));
+    rt.state.settings_panel.update = d.svc.state();
+    rt.state.settings_panel.update_service = Some(d.svc.clone());
+    host.finish.send(()).unwrap();
+    rt.update(wait_for_work); frame(&mut rt);
+    assert_eq!(d.feed_calls.load(Ordering::SeqCst),0,"a stale choice never looks at the new non-lane feed");
+    assert!(!d.svc.state().every_build);
+}

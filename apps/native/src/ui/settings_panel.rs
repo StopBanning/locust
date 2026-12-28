@@ -1296,7 +1296,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
         .child(components::section_more(s, &l, "updates"))
         .child(controls);
 
-    if phase != AppUpdatePhase::Unsupported {
+    if settings_updates_job::beta_offered(&s.settings_panel) {
         let every_build = update.every_build;
         section = section.child(components::setting_row(
             "settings-update-beta-row",

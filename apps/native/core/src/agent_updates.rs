@@ -507,6 +507,11 @@ impl State {
 /// Everything the service does to the world, so none of it is done in a test.
 pub trait Effects: Send + Sync {
     fn discover(&self) -> Vec<Discovered>;
+    /// Read the command's installed version again after a successful
+    /// installer exit. Unknown is not the requested version.
+    fn installed_version(&self, runtime: &str) -> Option<String> {
+        self.discover().into_iter().find(|d| d.id == runtime)?.version
+    }
     /// npm's global folder (`npm root -g`); None when there is no npm to ask.
     fn npm_root(&self) -> Option<String>;
     /// Where a link really points, or None when it cannot be read.
@@ -543,6 +548,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 const UNEXPECTED_STOP: &str = "The update stopped unexpectedly; whether it finished is unknown.";
+const INSTALL_NOT_CONFIRMED: &str = "The installer finished, but";
+const UNCONFIRMED_RETRY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// This result survives restart with the attempt's actual time. If the
+/// time cannot be read, do not infer that another automatic install is due.
+fn wait_after_unconfirmed_install(status: &Status, version: &str, now: i64) -> bool {
+    matches!(status, Status::Failed { version: tried, what, at }
+        if tried == version && what.starts_with(INSTALL_NOT_CONFIRMED)
+            && parse_ms(at).and_then(|at| now.checked_sub(at)).is_none_or(|age| age < UNCONFIRMED_RETRY_MS))
+}
+
 
 pub struct Updates {
     fx: Box<dyn Effects>,
@@ -675,16 +691,26 @@ impl Updates {
             },
             Err(_) => Err(UNEXPECTED_STOP.into()),
         };
+        // npm's exit does not prove what the command on PATH will run.
+        // The actual version is read on this same worker before publishing.
+        let observed = if outcome.is_ok() {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.fx.installed_version(&agent.id))).ok().flatten()
+        } else { None };
         *lock(&self.current) = None;
         let at = iso(self.fx.now());
-        let ok = outcome.is_ok();
-        let status = match outcome {
-            Ok(()) => Status::Updated { from: agent.installed.clone(), to: version.to_owned(), at },
-            Err(what) => Status::Failed { version: version.to_owned(), what, at },
+        let status = match (outcome, observed.as_deref()) {
+            (Ok(()), Some(installed)) if compare_versions(installed, version) != std::cmp::Ordering::Less =>
+                Status::Updated { from: agent.installed.clone(), to: installed.to_owned(), at },
+            (Ok(()), Some(installed)) =>
+                Status::Failed { version: version.to_owned(), what: format!("{INSTALL_NOT_CONFIRMED} this computer still reports {installed}."), at },
+            (Ok(()), None) =>
+                Status::Failed { version: version.to_owned(), what: format!("{INSTALL_NOT_CONFIRMED} the installed version could not be read."), at },
+            (Err(what), _) => Status::Failed { version: version.to_owned(), what, at },
         };
+        let changed = observed.as_ref().is_some_and(|v| v != &agent.installed);
         let view = View {
             runtime: agent.id.clone(),
-            installed: if ok { version.to_owned() } else { agent.installed.clone() },
+            installed: observed.unwrap_or_else(|| agent.installed.clone()),
             latest: Some(version.to_owned()),
             status: status.clone(),
         };
@@ -693,7 +719,7 @@ impl Updates {
         state.last.insert(agent.id.clone(), status);
         self.keep(state);
         guard.recorded = true;
-        if ok {
+        if changed {
             self.updated.store(true, Ordering::SeqCst);
             self.fx.updated(&agent.id);
         }
@@ -739,8 +765,8 @@ impl Updates {
             match verdict {
                 Decided::Update(version) => {
                     if let Some(failed @ Status::Failed { version: v, what, .. }) = state.last.get(&agent.id)
-                        && v == &version
-                        && what.as_str() == UNEXPECTED_STOP
+                        && ((v == &version && what.as_str() == UNEXPECTED_STOP)
+                            || wait_after_unconfirmed_install(failed, &version, self.fx.now()))
                     {
                         next.push(View {
                             runtime: agent.id.clone(),
@@ -945,6 +971,13 @@ impl Machine {
 }
 
 impl Effects for Machine {
+    fn installed_version(&self, runtime: &str) -> Option<String> {
+        if cfg!(test) { return None; }
+        let found = crate::agents::discover_one_now(runtime)?;
+        let version = found.version.as_deref()?;
+        crate::invariants::regex(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?").find(version).map(|m| m.as_str().to_owned())
+    }
+
     fn discover(&self) -> Vec<Discovered> {
         if cfg!(test) {
             return vec![];

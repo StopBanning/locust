@@ -410,3 +410,45 @@ fn render_job151_fallback_evidence() {
     ]));
     assert!(out.is_file(), "fallback capture was not written: {out:?}");
 }
+
+#[test]
+fn job256_c202_reload_keeps_active_and_other_conversations_drafts_with_their_files() {
+    let Some(_store) = isolated_store("window_fallback::tests::job256_c202_reload_keeps_active_and_other_conversations_drafts_with_their_files") else { return; };
+    let mut rt = Box::new(window());
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        super::super::setup_presentation(s, Arc::new(|| {}), false);
+        // An empty profile's first Conversation has no selected teammate.
+        // Home is the real mounted, addressed draft even before discovery.
+        crate::pages::show(s, crate::pages::Page::Home);
+    });
+    let active = rt.state.drafts.current().expect("Home has its own draft owner");
+    assert_ne!(active, "mission-parked-fixture");
+    rt.update(|s, _| {
+        s.draft.replace_text("The active draft");
+        s.attached = vec!["active-fixture.txt".into()];
+        s.drafts.fill_at("mission-parked-fixture", "Another draft".into(), vec!["other-fixture.txt".into()]);
+        s.window_fallback.fail_next.set(true);
+    });
+    rt.frame(0.0);
+    let (x,y) = rt.find("window-reload").expect("Reload button");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.0);
+    assert!(rt.find("window-failed").is_none());
+    // Recovery may have mounted a different page. Visit the original box
+    // through the same owner switch as a real conversation selection.
+    rt.update(|s,_| {
+        let previous = s.drafts.current();
+        crate::composer_wiring::switch_draft_box(s, previous, Some(active.clone()));
+    });
+    assert_eq!(rt.state.draft.text, "The active draft");
+    assert_eq!(rt.state.attached, ["active-fixture.txt"]);
+    rt.update(|s,_| crate::composer_wiring::switch_draft_box(s, Some(active.clone()), Some("mission-parked-fixture".into())));
+    assert_eq!(rt.state.draft.text, "Another draft");
+    assert_eq!(rt.state.attached, ["other-fixture.txt"]);
+    rt.update(|s,_| crate::composer_wiring::switch_draft_box(s, Some("mission-parked-fixture".into()), Some(active.clone())));
+    assert_eq!(rt.state.draft.text, "The active draft");
+    assert_eq!(rt.state.attached, ["active-fixture.txt"]);
+}

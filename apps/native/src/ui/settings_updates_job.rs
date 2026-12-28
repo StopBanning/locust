@@ -74,10 +74,15 @@ fn take_lane(service: Service, file: Option<PathBuf>, every_build: bool, wake: O
 
 /// Beta builds remains selectable (Screens.tsx:3663–3675); don't block the frame on the updater's
 /// lock while a check owns it. Replacing a previously queued lane keeps the latest desired value.
+pub(super) fn beta_offered(p: &super::Panel) -> bool {
+    p.update.phase != AppUpdatePhase::Unsupported
+        && p.update_service.as_ref().is_none_or(Service::supports_update_lanes)
+}
+
 pub(super) fn choose_lane(s: &mut State, _: &mut Tx) {
     if !showing(s) { return; }
     let p = &mut s.settings_panel;
-    if p.update_installing || p.install_pending || p.update.phase == AppUpdatePhase::Unsupported {
+    if p.update_installing || p.install_pending || !beta_offered(p) {
         return;
     }
     let next = !p.update.every_build;
@@ -151,7 +156,9 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
         if jobs.check.is_none() && jobs.lane.is_none()
             && let Some(next) = jobs.next_lane.take()
         {
-            jobs.lane = Some(take_lane(svc.clone(), lane_file(s.data.as_ref()), next, jobs.waker.clone()));
+            if svc.supports_update_lanes() {
+                jobs.lane = Some(take_lane(svc.clone(), lane_file(s.data.as_ref()), next, jobs.waker.clone()));
+            }
         }
     }
     if jobs.check.is_none() && jobs.lane.is_none() && on_general && (p.update.phase == AppUpdatePhase::Downloading
