@@ -68,15 +68,18 @@ function phoneFixture(source) {
   const conversations = ['a', 'b'].map(id => ({ missionId: id, title: id, agent: 'Made-up teammate', phase: 'completed' }));
   const turns = Object.fromEntries(conversations.map(c => [c.missionId, [{ ...c, asked: 'Local question', answer: 'Local answer' }]]));
   const reads = [];
-  let answerSend = null;
+  let answerSend = null, changed;
   const transport = {
     paired: () => true, problem: () => '',
     off: false, offline() { return this.off; },
-    start() {},
+    start(onChange) { changed = onChange; },
     api(path, body) {
       reads.push({ path, body });
       if (path === '/api/state') return Promise.resolve({ conversations: conversations.slice(), waiting: [], scout: [] });
-      if (path.startsWith('/api/turns?id=')) return Promise.resolve({ turns: turns[decodeURIComponent(path.split('=')[1])].slice() });
+      if (path.startsWith('/api/turns?id=')) {
+        if (this.off) return Promise.reject(new Error('Local read unavailable'));
+        return Promise.resolve({ turns: turns[decodeURIComponent(path.split('=')[1])].slice() });
+      }
       if (path === '/api/send') return new Promise(resolve => { assert.equal(answerSend, null); answerSend = resolve; });
       throw Error('Unexpected local fixture request');
     }
@@ -96,7 +99,7 @@ function phoneFixture(source) {
   };
   const back = async () => { root.querySelector('.back').fire('click'); await flush(); };
   return { document, root, transport, page, turns, conversations, reads, box, send, submit, input, open, back, flush,
-    resolveSend: answer => { assert(answerSend); const resolve = answerSend; answerSend = null; resolve(answer); } };
+    reset: () => changed(true), resolveSend: answer => { assert(answerSend); const resolve = answerSend; answerSend = null; resolve(answer); } };
 }
 
 async function typingSurvivesRefresh(source) {
@@ -121,4 +124,84 @@ async function typingSurvivesRefresh(source) {
   f.turns.a[0] = { ...f.turns.a[0], phase: 'completed' };
   f.page.refresh(); await f.flush();
   assert.equal(f.send().disabled, false);
+}
+
+async function draftsFollowTheirConversations(source) {
+  const f = phoneFixture(source);
+  f.page.refresh(); await f.flush();
+  await f.open('a');
+  f.input('First conversation draft\nsecond line');
+  await f.back();
+  await f.open('b');
+  assert.equal(f.box().value, '', 'a different conversation starts with its own words');
+  f.input('Second conversation draft');
+  await f.back();
+  await f.open('a');
+  assert.equal(f.box().value, 'First conversation draft\nsecond line', 'Back did not discard the first draft');
+  // A real turns receipt moves this conversation on to its next turn.
+  f.turns.a.push({ ...f.turns.a[0], missionId: 'a-next' });
+  f.turns['a-next'] = f.turns.a;
+  f.conversations[0].missionId = 'a-next';
+  f.page.refresh(); await f.flush();
+  assert.equal(f.box().value, 'First conversation draft\nsecond line');
+  await f.back();
+  f.transport.off = true;
+  await f.open('a');
+  assert.equal(f.box().value, 'First conversation draft\nsecond line', 'the observed new tip keeps its draft without a fresh turns answer');
+  f.transport.off = false;
+  await f.back(); await f.open('b');
+  assert.equal(f.box().value, 'Second conversation draft');
+  // The newest id may also have changed while the phone was elsewhere.
+  // Its actual returned chain, not the title, joins the existing draft.
+  f.turns.a.push({ ...f.turns.a[0], missionId: 'a-third' });
+  f.turns['a-third'] = f.turns.a;
+  f.conversations[0].missionId = 'a-third';
+  await f.back(); await f.open('a');
+  assert.equal(f.box().value, 'First conversation draft\nsecond line', 'a newly opened tip finds a known draft through its exact returned chain');
+}
+
+async function sendReceiptOwnsItsDraft(source) {
+  const f = phoneFixture(source);
+  f.page.refresh(); await f.flush();
+  await f.open('a'); f.input('One local message');
+  f.submit();
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1);
+  await f.back(); await f.open('b');
+  f.input('A new local draft');
+  await f.back(); await f.open('a');
+  assert.equal(f.box().value, 'One local message', 'until the receipt, the original words are held');
+  assert.equal(f.send().disabled, true, 'reopening does not make a second pending submission possible');
+  f.submit();
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1, 'the form itself refuses while that receipt is pending');
+  f.input('A newer edit of the first draft');
+  await f.back(); await f.open('b');
+  f.resolveSend({ ok: true }); await f.flush();
+  assert.equal(f.box().value, 'A new local draft', 'a receipt cannot clear the other draft');
+  await f.back(); await f.open('a');
+  assert.equal(f.box().value, 'A newer edit of the first draft', 'a receipt cannot clear newer edits');
+  assert.equal(f.send().disabled, false);
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1);
+  // A genuine success with no edits must clear the original box only,
+  // even while another conversation is the one on screen.
+  f.input('A separate local message'); f.submit();
+  await f.back(); await f.open('b');
+  f.input('Keep these other words');
+  f.resolveSend({ ok: true }); await f.flush();
+  assert.equal(f.box().value, 'Keep these other words');
+  await f.back(); await f.open('a');
+  assert.equal(f.box().value, '', 'the actual receipt clears its unchanged original draft');
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 2);
+}
+
+async function newPairingCannotInheritDrafts(source) {
+  const f = phoneFixture(source);
+  f.page.refresh(); await f.flush();
+  await f.open('a'); f.input('Old pairing draft');
+  f.submit();
+  f.reset(); await f.flush();
+  await f.open('a');
+  assert.equal(f.box().value, '', 'even the same id belongs to a different pairing');
+  f.input('New pairing draft');
+  f.resolveSend({ ok: true }); await f.flush();
+  assert.equal(f.box().value, 'New pairing draft');
 }

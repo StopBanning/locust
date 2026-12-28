@@ -773,8 +773,50 @@ const UI: &str = r####"
   var openTitle = '';
   var state = null;
   var timer = null;
-  var draft = '';
+  // A draft follows only addresses that an actual turns read has joined.
+  // The draft object, not whichever box is visible, owns the receipt.
+  var drafts = new Map();
+  var draft = null;
+  var visit = 0;
+  var pairingVisit = 0;
   var composer = null;
+  function draftFor(id) {
+    if (!drafts.has(id)) drafts.set(id, { words: '', edited: 0, pending: false });
+    return drafts.get(id);
+  }
+  function enterConversation(c) {
+    visit += 1;
+    open = c.missionId;
+    openTitle = c.title;
+    draft = draftFor(open);
+    composer = null;
+    turns = null;
+    render();
+    refresh();
+  }
+  function leaveConversation() {
+    visit += 1;
+    open = null;
+    turns = null;
+    draft = null;
+    render();
+    refresh();
+  }
+  function followDraft(asked, rows) {
+    var ids = [asked].concat(rows.map(function (turn) { return turn.missionId; }));
+    // An untouched new address can acquire a known earlier draft only from
+    // this confirmed chain. Never replace a different edited/pending draft.
+    var known = new Set(ids.map(function (id) { return drafts.get(id); }).filter(function (one) {
+      return one && (one.words !== '' || one.pending);
+    }));
+    if (!draft.words && !draft.pending && !(composer && composer.composing) && known.size === 1) {
+      draft = known.values().next().value;
+    }
+    ids.forEach(function (id) {
+      var other = drafts.get(id);
+      if (!other || (!other.words && !other.pending)) drafts.set(id, draft);
+    });
+  }
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -906,7 +948,7 @@ const UI: &str = r####"
     if (conversations.length === 0) { convos.append(el('div', { class: 'empty', text: 'No conversations yet. Start one in Locust on your computer.' })); return convos; }
     var list = el('ul');
     conversations.forEach(function (c) {
-      list.append(el('li', null, [el('button', { class: 'convo', type: 'button', on: { click: function () { open = c.missionId; openTitle = c.title; draft = ''; turns = null; render(); refresh(); } } }, [
+      list.append(el('li', null, [el('button', { class: 'convo', type: 'button', on: { click: function () { enterConversation(c); } } }, [
         el('span', { class: 'title', text: c.title }),
         el('span', { class: 'meta', 'data-running': !kept && c.phase === 'running', text: kept ? c.agent + ' · ' + when(c.at) : c.agent + ' · ' + phaseWords(c.phase) + ' · ' + when(c.at) }),
         c.snippet ? el('span', { class: 'snippet', text: plainOf(c.snippet) }) : null
@@ -1050,7 +1092,7 @@ const UI: &str = r####"
     if (waiting) list.append(waiting);
     main.append(list);
     var running = !off && turns !== null && turns.length > 0 && turns[turns.length - 1].phase === 'running';
-    var head = header(openTitle, function () { open = null; turns = null; render(); refresh(); });
+    var head = header(openTitle, leaveConversation);
     // A read updates the conversation around the box, not the box itself.
     // In particular, moving a focused textarea even briefly interrupts IME.
     if (composer && root.children[2] === composer.form) {
@@ -1061,41 +1103,65 @@ const UI: &str = r####"
       root.replaceChildren(head, main, composer.form);
       composer.resize();
     }
+    if (composer.draft !== draft) {
+      composer.draft = draft;
+      composer.box.value = draft.words;
+      composer.resize();
+    }
     composer.off = off;
     composer.running = running;
     composer.controls();
   }
   function makeComposer() {
     var box = el('textarea', { rows: '1', 'aria-label': 'Message' });
-    box.value = draft;
+    box.value = draft.words;
     var send = el('button', { type: 'submit' });
-    var one = { box: box, send: send, form: null, off: false, running: false, pending: false };
+    var one = { box: box, send: send, form: null, off: false, running: false, composing: false, draft: draft, pairing: pairingVisit };
     one.resize = function () { box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px'; };
     one.controls = function () {
       box.placeholder = one.running ? 'Wait for this turn to finish' : one.off ? 'Leave a message for later' : 'Send the next message';
       send.textContent = one.off ? 'Leave' : 'Send';
-      send.disabled = one.running || one.pending;
+      send.disabled = one.running || one.draft.pending;
     };
-    box.addEventListener('input', function () { draft = box.value; one.resize(); });
-    function finished() { one.pending = false; one.controls(); }
-    function failed(e) { finished(); if (e.message !== 'unpaired') toast(e.message); }
-    function emptied() { draft = ''; box.value = ''; one.resize(); finished(); }
+    box.addEventListener('input', function () { one.draft.words = box.value; one.draft.edited += 1; one.resize(); });
+    box.addEventListener('compositionstart', function () { one.composing = true; });
+    box.addEventListener('compositionend', function () { one.composing = false; });
+    function finished(sentDraft, edited, accepted) {
+      sentDraft.pending = false;
+      if (accepted && sentDraft.edited === edited) {
+        sentDraft.words = '';
+        if (composer && composer.draft === sentDraft) {
+          composer.box.value = ''; composer.resize();
+        }
+      }
+      if (composer && composer.draft === sentDraft) composer.controls();
+    }
     one.form = el('form', { class: 'compose', on: { submit: function (event) {
       event.preventDefault();
-      if (one.pending || one.running) return;
+      if (one.draft.pending || one.running || one.composing) return;
       var text = box.value.trim(); if (!text) return;
+      var sentDraft = one.draft, edited = sentDraft.edited;
+      function failed(e) {
+        finished(sentDraft, edited, false);
+        if (one.pairing === pairingVisit && e.message !== 'unpaired') toast(e.message);
+      }
       // The computer off (0.837): the message waits at the relay, sealed, and Locust sends it when it is back.
       if (one.off) {
         if (text.length > 8000) { toast('That message is too long to wait. Keep it under 8,000 characters.'); return; }
-        one.pending = true; one.controls();
-        transport.leave(open, openTitle, text).then(function () { emptied(); toast('Waiting for your computer.'); render(); }, failed);
+        sentDraft.pending = true; one.controls();
+        transport.leave(open, openTitle, text).then(function () {
+          finished(sentDraft, edited, true);
+          if (one.pairing === pairingVisit) { toast('Waiting for your computer.'); render(); }
+        }, failed);
         return;
       }
       if (!turns || turns.length === 0) return;
-      one.pending = true; one.controls();
+      sentDraft.pending = true; one.controls();
       transport.api('/api/send', { missionId: turns[turns.length - 1].missionId, text: text }).then(function (r) {
-        if (!r.ok) { finished(); toast(r.message || 'Locust could not send that.'); return; }
-        emptied(); toast('Sent.'); refresh();
+        finished(sentDraft, edited, r.ok);
+        if (one.pairing !== pairingVisit) return;
+        if (!r.ok) { toast(r.message || 'Locust could not send that.'); return; }
+        toast('Sent.'); refresh();
       }).catch(failed);
     } } }, [box, send]);
     return one;
@@ -1107,12 +1173,13 @@ const UI: &str = r####"
   function refresh() {
     clearTimeout(timer);
     if (!transport.paired()) return;
-    var asked = open;
+    var asked = open, askedVisit = visit;
     var work = asked
       ? transport.api('/api/turns?id=' + encodeURIComponent(asked)).then(function (r) {
-          if (open !== asked) return;
+          if (open !== asked || visit !== askedVisit) return;
           var before = turns === null ? 0 : turns.length;
           turns = r.turns;
+          followDraft(asked, turns);
           // A message sent from here starts a newer turn: follow it.
           if (turns.length > 0) open = turns[turns.length - 1].missionId;
           if (transport.keepTurns) transport.keepTurns([asked, open], turns);
@@ -1120,29 +1187,36 @@ const UI: &str = r####"
           render();
           if (turns.length !== before || atEnd) window.scrollTo(0, document.body.scrollHeight);
         })
-      : transport.api('/api/state').then(function (r) { state = r; if (transport.keepState) transport.keepState(r); render(); });
+      : transport.api('/api/state').then(function (r) {
+          if (visit !== askedVisit) return;
+          state = r; if (transport.keepState) transport.keepState(r); render();
+        });
     work.catch(function (e) {
-      if (e.message === 'unpaired') return;
+      if (visit !== askedVisit || e.message === 'unpaired') return;
       // Seen again, the line is still opening: what was on screen stays until it answers (0.827).
       if (e.message === 'Reaching Locust…') return;
       if (!asked) { state = null; render(); }
       // The computer went off with a conversation open: it shows as the phone last saw it, with a way to leave a message.
       else if (open === asked && turns !== null && transport.offline && transport.offline()) { turns = null; render(); }
     }).then(function () {
-      if (transport.paired() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
+      if (visit === askedVisit && transport.paired() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
     });
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') refresh(); });
   // A tapped alert (PHONE_SERVICE_WORKER) opens the list, where what it was about waits.
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (event) {
-    if (event.data && event.data.locust === 'alert') { open = null; turns = null; render(); refresh(); }
+    if (event.data && event.data.locust === 'alert') leaveConversation();
   });
   render();
   transport.onSent = function (count) {
     toast(count === 1 ? 'Your computer is back, and Locust sent the message you left.' : 'Your computer is back, and Locust sent the ' + count + ' messages you left.');
   };
   transport.start(function (reset) {
-    if (reset) { open = null; turns = null; state = null; }
+    if (reset) {
+      visit += 1; pairingVisit += 1;
+      open = null; turns = null; state = null; draft = null; composer = null;
+      drafts.clear();
+    }
     render(); refresh();
   });
 "####;

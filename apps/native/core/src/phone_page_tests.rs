@@ -373,3 +373,18 @@ fn phone_ui_case(name: &str) {
 fn job255_f2304_periodic_reads_do_not_replace_the_focused_message_box() {
     phone_ui_case("typingSurvivesRefresh");
 }
+
+#[test]
+fn job255_f2306_back_and_known_new_turn_keep_each_conversations_draft() {
+    phone_ui_case("draftsFollowTheirConversations");
+}
+
+#[test]
+fn job255_f2306_late_send_receipt_never_clears_other_or_newer_draft_words() {
+    phone_ui_case("sendReceiptOwnsItsDraft");
+}
+
+#[test]
+fn job255_f2306_new_pairing_never_inherits_an_old_draft_or_receipt() {
+    phone_ui_case("newPairingCannotInheritDrafts");
+}
