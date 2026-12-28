@@ -7,7 +7,7 @@
 //! into a backup folder readable by `profile_backup::read_backup`.
 
 use crate::profile_backup::{
-    BACKUP_MANIFEST, BACKUP_SCHEMA, BackupCounts, LEFT_OUT, carried_files, carries, count_profile,
+    BACKUP_MANIFEST, BACKUP_SCHEMA, BackupCounts, LEFT_OUT, carried_files, carries, count_profile, leads_out,
 };
 use crate::relay_crypto::{
     aes_gcm_decrypt, aes_gcm_encrypt, fill_random, from_base64url, hkdf_sha256, hmac_sha256,
@@ -560,7 +560,7 @@ pub fn syncable(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or("");
     carries(path)
         && !LEFT_OUT.iter().any(|(k, _)| *k == first)
-        && !path.split('/').any(|p| p == ".." || p.is_empty())
+        && !leads_out(path, cfg!(windows))
 }
 
 fn read_state(profile: &Path, account: u64, room: &str) -> Option<SyncState> {
@@ -594,7 +594,12 @@ pub fn push_profile(profile: &Path, opts: &PushOptions<'_>) -> SyncPushed {
     let mut sent = 0usize;
     let mut bytes = 0usize;
 
-    for rel in carried_files(profile).into_iter().filter(|p| syncable(p)) {
+    let carried = match carried_files(profile) {
+        Ok(carried) => carried,
+        // Left out, every conversation in it would go from the synced copy.
+        Err(error) => return SyncPushed::Err { reason: format!("Your Locust could not be read, so nothing was synced: {error}") },
+    };
+    for rel in carried.into_iter().filter(|p| syncable(p)) {
         let mut full = profile.to_path_buf();
         for part in rel.split('/') {
             full.push(part);

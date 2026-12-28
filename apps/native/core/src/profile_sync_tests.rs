@@ -715,4 +715,11 @@ fn a_file_that_cannot_be_read_just_now_stays_in_the_synced_copy() {
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(matches!(res, SyncPushed::Err { .. }));
     assert_eq!(relay.held.lock().unwrap().len(), before);
+    // Nor are the conversations of a folder that will not open.
+    let shut = profile.0.join("mission-ledger");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let res = push_profile(&profile.0, &opts);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(res, SyncPushed::Err { ref reason } if reason.contains("mission-ledger")), "{res:?}");
+    assert_eq!(relay.held.lock().unwrap().len(), before);
 }

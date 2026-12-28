@@ -331,18 +331,21 @@ pub fn count_profile(root: &Path) -> BackupCounts {
     }
 }
 
-/// Every file under `folder/base`, relative to `folder`, with forward slashes; the never-copied left out.
-pub fn files_under(folder: &Path, base: &str) -> Vec<String> {
+/// Every file under `folder/base`, relative to `folder`, with forward slashes; the never-copied left out. A folder that
+/// is not there holds nothing; one that is there and cannot be read is an error, never an empty one.
+pub fn files_under(folder: &Path, base: &str) -> io::Result<Vec<String>> {
     let dir = if base.is_empty() {
         folder.to_path_buf()
     } else {
         folder.join(base)
     };
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io::Error::new(e.kind(), format!("{base}: {e}"))),
     };
     let mut found = Vec::new();
-    let mut sorted: Vec<_> = entries.filter_map(Result::ok).collect();
+    let mut sorted = entries.collect::<io::Result<Vec<_>>>()?;
     sorted.sort_by_key(|e| e.file_name());
     for entry in sorted {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -359,20 +362,23 @@ pub fn files_under(folder: &Path, base: &str) -> Vec<String> {
         if rel == OLD_UNDO_COPIES {
             continue;
         }
-        let Ok(ft) = entry.file_type() else {
-            continue;
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            // Gone since the folder was read.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
         if ft.is_dir() {
-            found.extend(files_under(folder, &rel));
+            found.extend(files_under(folder, &rel)?);
         } else if ft.is_file() {
             found.push(rel);
         }
     }
-    found
+    Ok(found)
 }
 
 /// The profile files a backup carries, relative to the profile, that exist.
-pub fn carried_files(profile: &Path) -> Vec<String> {
+pub fn carried_files(profile: &Path) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
     for name in BACKED_UP_FILES {
         if profile.join(name).is_file() {
@@ -380,9 +386,9 @@ pub fn carried_files(profile: &Path) -> Vec<String> {
         }
     }
     for name in BACKED_UP_FOLDERS {
-        files.extend(files_under(profile, name));
+        files.extend(files_under(profile, name)?);
     }
-    files
+    Ok(files)
 }
 
 /// `Locust backup 2026-10-04 2015`, the person's own clock: a folder name they will read.
@@ -398,6 +404,16 @@ pub fn write_backup(
     app_version: &str,
     now: DateTime<Local>,
 ) -> Result<BackupWritten, String> {
+    write_backup_with_copy(profile, parent, app_version, now, |from, to| fs::copy(from, to).map(|_| ()))
+}
+
+fn write_backup_with_copy(
+    profile: &Path,
+    parent: &Path,
+    app_version: &str,
+    now: DateTime<Local>,
+    mut copy: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<BackupWritten, String> {
     if !parent.exists() {
         return Err("That folder could not be found.".into());
     }
@@ -412,7 +428,7 @@ pub fn write_backup(
     let result: io::Result<BackupWritten> = (|| {
         let mut entries = Vec::new();
         let mut bytes = 0u64;
-        for rel in carried_files(profile) {
+        for rel in carried_files(profile)? {
             let mut from = profile.to_path_buf();
             let mut to = folder.join("profile");
             for part in rel.split('/') {
@@ -422,7 +438,12 @@ pub fn write_backup(
             if let Some(dir) = to.parent() {
                 fs::create_dir_all(dir)?;
             }
-            fs::copy(&from, &to)?;
+            match copy(&from, &to) {
+                Ok(()) => {}
+                // A conversation deleted since the list was made is not in this backup, as it is not in a sync.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !from.exists() => continue,
+                Err(e) => return Err(e),
+            }
             // Read back from the COPY: the manifest vouches for what is in the backup, not what was meant to be.
             let size = fs::metadata(&to)?.len();
             let digest = sha256_file(&to)?;
@@ -460,7 +481,11 @@ pub fn write_backup(
         })
     })();
 
-    result.map_err(|e| format!("The backup could not be written: {e}"))
+    result.map_err(|e| {
+        // Ours alone: it was not there when this backup began. Left behind, it would refuse the next try by its name.
+        let _ = fs::remove_dir_all(&folder);
+        format!("The backup could not be written: {e}")
+    })
 }
 
 /// Compare two `major.minor.patch` versions; a part that is not a number counts as 0.
@@ -485,6 +510,12 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
         }
     }
     Ordering::Equal
+}
+
+/// Whether a path in a manifest leads out of the folder it is read into. On Windows `\` and `:` inside a name lead to
+/// another place too; elsewhere they are letters in a file's own name.
+pub(crate) fn leads_out(path: &str, windows: bool) -> bool {
+    path.split('/').any(|part| part == ".." || part.is_empty() || (windows && part.contains(['\\', ':'])))
 }
 
 /// Whether a path in a manifest is one a backup carries: a named file, or under a named folder.
@@ -532,7 +563,7 @@ pub fn read_backup(folder: &Path, app_version: &str) -> Result<BackupReading, St
             let shown = item.get("path").map(ToString::to_string).unwrap_or_else(|| "undefined".into());
             return Err(format!("The backup names a file it should not carry: {shown}."));
         };
-        if named.split('/').any(|p| p == ".." || p.is_empty()) || !carries(named) {
+        if leads_out(named, cfg!(windows)) || !carries(named) {
             return Err(format!("The backup names a file it should not carry: {named}."));
         }
         let mut path = folder.join("profile");
@@ -1073,6 +1104,56 @@ mod tests {
         assert!(!paths.iter().any(|p| p.starts_with("mission-ledger/checkpoints")), "{paths:?}");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conversations_that_cannot_be_read_stop_a_backup_and_leave_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = make_profile(&["Wren"]);
+        let parent = temp_dir("locust-backup-to");
+        let shut = root.join("mission-ledger");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = write_backup(&root, &parent, "0.614.0", at());
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.unwrap_err().starts_with("The backup could not be written: mission-ledger"));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+        // The same minute's name is free again.
+        assert_eq!(write_backup(&root, &parent, "0.614.0", at()).unwrap().counts.conversations, 2);
+        for dir in [&root, &parent] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_conversation_deleted_while_a_backup_runs_is_left_out_of_it() {
+        let root = make_profile(&["Wren"]);
+        let parent = temp_dir("locust-backup-to");
+        let gone = root.join("mission-ledger/mission_b.jsonl");
+        let written = write_backup_with_copy(&root, &parent, "0.614.0", at(), |from, to| {
+            let _ = fs::remove_file(&gone);
+            fs::copy(from, to).map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(written.counts.conversations, 1);
+        assert!(read_backup(&written.folder, "0.614.0").unwrap().manifest.files.iter().all(|f| !f.path.contains("mission_b")));
+        // Any other failure is still one, and its half a backup goes.
+        let other = temp_dir("locust-backup-to");
+        assert!(write_backup_with_copy(&root, &other, "0.614.0", at(), |_, _| Err(io::Error::other("the disk is full"))).is_err());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        for dir in [&root, &parent, &other] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_name_that_leads_out_of_the_folder_on_windows_is_refused_there() {
+        for path in ["mission-ledger/..\\..\\x.cmd", "mission-ledger/C:\\x.cmd", "skill-library/a:b"] {
+            assert!(leads_out(path, true), "{path}");
+            assert!(!leads_out(path, false), "{path} is only a name elsewhere");
+        }
+        assert!(leads_out("mission-ledger/../x", false) && leads_out("mission-ledger//x", false));
+        assert!(!leads_out("mission-ledger/mission_a.jsonl", true));
     }
 
     #[test]
