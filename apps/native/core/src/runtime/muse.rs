@@ -156,7 +156,15 @@ impl Muse {
         command: &mut Command,
         prompt_file: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let mut child = super::process::spawn_runtime(command, Stdio::null(), Stdio::piped())?;
+        let mut child = match super::process::spawn_runtime(command, Stdio::null(), Stdio::piped()) {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(path) = &prompt_file {
+                    forget_prompt(path);
+                }
+                return Err(error);
+            }
+        };
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(&child);
@@ -368,9 +376,17 @@ impl Runtime for Muse {
 impl Drop for Muse {
     fn drop(&mut self) {
         if let Some(path) = self.prompt_file.take() {
-            let _ = std::fs::remove_file(path);
+            forget_prompt(&path);
         }
         self.control.close_and_reap(&mut self.child);
+    }
+}
+
+/// Remove the prompt `prepare_prompt_file` wrote and the folder it made for it, which is removed only when empty.
+fn forget_prompt(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir(dir);
     }
 }
 
