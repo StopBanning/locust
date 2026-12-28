@@ -343,7 +343,8 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
                 "muse",
                 &args,
                 None,
-            )?;
+            )
+            .inspect_err(|_| crate::runtime::muse::forget_prompt(&prompt_file))?;
             eprintln!("Ledger: {}", writer.path.display());
             let mut runtime = match Muse::spawn_with_prompt_file(&mut command, Some(prompt_file)) {
                 Ok(r) => r,

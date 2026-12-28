@@ -383,7 +383,7 @@ impl Drop for Muse {
 }
 
 /// Remove the prompt `prepare_prompt_file` wrote and the folder it made for it, which is removed only when empty.
-fn forget_prompt(path: &Path) {
+pub(crate) fn forget_prompt(path: &Path) {
     let _ = std::fs::remove_file(path);
     if let Some(dir) = path.parent() {
         let _ = std::fs::remove_dir(dir);
