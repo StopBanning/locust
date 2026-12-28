@@ -3628,6 +3628,8 @@ mod tests {
                     "merged":self.merged.load(Ordering::Acquire),
                     "head":{"ref":locust_core::scout_away::AWAY_BRANCH,"repo":{"full_name":"acme/app"}},
                     "base":{"ref":"main","repo":{"full_name":"acme/app"}}})
+            } else if joined == "api repos/acme/app/git/ref/heads/main" {
+                serde_json::json!({"ref":"refs/heads/main","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
             } else if joined.contains("/git/ref/heads") {
                 return Ok("commit0".into());
             } else if joined.contains("/git/commits/") {

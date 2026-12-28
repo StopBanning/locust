@@ -1434,8 +1434,19 @@ impl ScoutAway {
 
     fn default_contents(&self, held: &SavedAway) -> (Option<String>, Option<String>) {
         let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
+        // Resolve the branch once. Comparing two independently moving branch
+        // reads could combine files which never existed together.
+        let ref_name = format!("refs/heads/{}", held.branch);
+        let api = format!("repos/{}/git/ref/heads/{}", held.repo, held.branch);
+        let Some(reference) = self.deps.gh.run(&["api", &api], &folder, None).ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return (None, None); };
+        if reference["ref"].as_str() != Some(ref_name.as_str()) || reference["object"]["type"] != "commit" {
+            return (None, None);
+        }
+        let Some(commit) = reference["object"]["sha"].as_str().filter(|sha|
+            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) else { return (None, None); };
         let read = |path: &str| {
-            let api = format!("repos/{}/contents/{path}?ref={}", held.repo, held.branch);
+            let api = format!("repos/{}/contents/{path}?ref={commit}", held.repo);
             self.deps
                 .gh
                 .run(&["api", &api, "-H", "Accept: application/vnd.github.raw"], &folder, None)

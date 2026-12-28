@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const REPO: &str = "fixture/example";
 const ROOM: &str = "made-up-room";
 const SCRIPT: &str = "// fixture program\n";
+const DEFAULT_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 struct Temp(PathBuf);
 impl Temp {
@@ -36,6 +37,8 @@ struct GhState {
     fail_pr_creation: bool,
     existing_pr: Option<Value>,
     on_default: Option<(String, String)>,
+    split_default: bool,
+    bad_default_ref: Option<&'static str>,
     workflow_state: Option<String>,
     workflow_path: Option<String>,
     carried_script: Option<String>,
@@ -63,8 +66,25 @@ impl ScoutAwayGh for Gh {
             return Ok(json!({"nameWithOwner":REPO,"visibility":"PUBLIC","defaultBranchRef":{"name":"main"},"viewerPermission":"ADMIN"}).to_string());
         }
         if line == "api user --jq .login" { return Ok("fixture".into()); }
+        if line == format!("api repos/{REPO}/git/ref/heads/main") {
+            let (name, kind, sha) = match st.bad_default_ref {
+                Some("name") => ("refs/heads/another", "commit", DEFAULT_COMMIT),
+                Some("type") => ("refs/heads/main", "blob", DEFAULT_COMMIT),
+                Some("sha") => ("refs/heads/main", "commit", "main"),
+                _ => ("refs/heads/main", "commit", DEFAULT_COMMIT),
+            };
+            return Ok(json!({"ref":name,"object":{"type":kind,"sha":sha}}).to_string());
+        }
         if line.contains("/contents/") {
             let Some((workflow, script)) = &st.on_default else { return Err("not on default".into()); };
+            // A moving branch can answer the proposed file on each request
+            // even though no single commit has them both.
+            if st.split_default {
+                if line.contains("?ref=main") {
+                    return Ok(if line.contains(AWAY_WORKFLOW_PATH) { away_workflow(1) } else { SCRIPT.into() });
+                }
+                if !line.contains(&format!("?ref={DEFAULT_COMMIT}")) { return Err("unknown commit".into()); }
+            }
             if line.contains(AWAY_WORKFLOW_PATH) {
                 return Ok(if args.contains(&"--jq") {"existing-sha".into()} else {workflow.clone()});
             }
@@ -333,4 +353,32 @@ fn f1903_a_known_closed_unmerged_pr_is_done_but_an_active_merged_one_is_not() {
         assert_eq!(st.closes_pr, 1);
         assert_eq!(st.disables, 0, "do not add a new mutation from an uncertain PR closure");
     }
+}
+
+#[test]
+fn f1901_two_files_from_different_default_commits_do_not_confirm_setup() {
+    let dir = Temp::new();
+    let gh = Arc::new(Mutex::new(GhState::default()));
+    let away = owner(&dir, gh.clone());
+    assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+    {
+        let mut st = gh.lock().unwrap();
+        st.workflow_state = Some("active".into());
+        st.on_default = Some((away_workflow(1), "// other script".into()));
+        st.split_default = true;
+    }
+    assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }),
+        "the old workflow and a newer script from different commits are not one receipt");
+    {
+        let mut st = gh.lock().unwrap();
+        st.split_default = false;
+        st.on_default = Some((away_workflow(1), SCRIPT.into()));
+    }
+    for bad in ["name", "type", "sha"] {
+        gh.lock().unwrap().bad_default_ref = Some(bad);
+        assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "{bad}");
+    }
+    gh.lock().unwrap().bad_default_ref = None;
+    assert!(matches!(away.status(true), ScoutAwayStatus::On { .. }));
+    assert_eq!(gh.lock().unwrap().enables, 0);
 }

@@ -399,13 +399,18 @@ impl ScoutAwayGh for FakeGh {
             return if st.on_main.is_some() { Ok(json!({"path": AWAY_WORKFLOW_PATH, "state": "active"}).to_string()) }
                 else { Err("Not merged".into()) };
         }
-        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=main")) {
+        if line == format!("api repos/{REPO}/git/ref/heads/main") {
+            return Ok(json!({"ref":"refs/heads/main","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}).to_string());
+        }
+        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=main"))
+            || line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) {
             let Some((wf, _)) = &st.on_main else {
                 return Err("HTTP 404".into());
             };
             return Ok(if line.contains("--jq") { "sha\n".into() } else { wf.clone() });
         }
-        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_SCRIPT_PATH}?ref=main")) {
+        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_SCRIPT_PATH}?ref=main"))
+            || line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_SCRIPT_PATH}?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) {
             let Some((_, sc)) = &st.on_main else {
                 return Err("HTTP 404".into());
             };
