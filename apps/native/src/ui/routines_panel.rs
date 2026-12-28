@@ -1561,33 +1561,42 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 if let Some(reason) = save_refusal(s) { s.routines.error = reason; return; }
                 let mut entry = s.routines.entry.clone();
                 entry["name"] = json!(s.routines.fields[0].text);
-                entry["steps"] = json!(
-                    s.routines
-                        .steps
-                        .iter()
-                        .map(|e| e.text.clone())
-                        .collect::<Vec<_>>()
-                );
+                // Blank steps are dropped, each with its own hand-off (RoutineDialog's `kept`).
+                let kept: Vec<usize> = s.routines.steps.iter().enumerate()
+                    .filter(|(_, step)| !step.text.trim().is_empty()).map(|(at, _)| at).collect();
+                entry["steps"] = json!(kept.iter().map(|at| s.routines.steps[*at].text.clone()).collect::<Vec<String>>());
                 entry["schedule"] = schedule_for_save(&s.routines);
                 // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
                 if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
                     entry["mode"] = json!(mode);
                 }
                 // A new routine takes the route of the teammate just named: what the editor opened on is only for one who
-                // has none yet (App.tsx:6955 `named ?? dialog.route`).
+                // has none yet (App.tsx:6955 `named ?? dialog.route`). Their mode comes with it only where it does what
+                // the editor SHOWS: "Only read" is never saved as a mode that changes files.
+                let picked = s.teammates.iter().find(|t| entry["teammateId"] == t.id.as_str() && t.runtime.is_some());
                 if entry["routineId"].as_str().is_none_or(str::is_empty)
-                    && s.teammates.iter().any(|t| entry["teammateId"] == t.id.as_str() && t.runtime.is_some())
+                    && let Some(mate) = picked
                     && let Some(new) = entry.as_object_mut()
                 {
                     new.remove("route");
+                    let theirs_reads = matches!(mate.runs_in.as_str(), "ask" | "plan");
+                    let mode = match s.routines.reads_only {
+                        // Said even when it is their own: the saved team file may hold a newer mode than this window.
+                        Some(true) if theirs_reads => Some(mate.runs_in.as_str()),
+                        shown => mode_to_save(shown, Some(theirs_reads)),
+                    };
+                    match mode {
+                        Some(mode) => { new.insert("mode".into(), json!(mode)); }
+                        None => { new.remove("mode"); }
+                    }
                 }
-                // Who takes each step, lined up with the steps as they now are.
-                let count = entry["steps"].as_array().map_or(0, Vec::len);
-                let mut hand_offs = entry["handOffs"].as_array().cloned().unwrap_or_default();
-                hand_offs.resize(count, json!({}));
-                entry["handOffs"] = json!(hand_offs);
-                entry["inCopy"] = json!(entry["inCopy"] == true);
-                if entry.get("untilCheck").is_none() {
+                // Who takes each step, lined up with the steps that are kept.
+                let hand_offs = entry["handOffs"].as_array().cloned().unwrap_or_default();
+                entry["handOffs"] = json!(kept.iter().map(|at| hand_offs.get(*at).cloned().unwrap_or_else(|| json!({}))).collect::<Vec<Value>>());
+                // Only reading has no copy and no goal, whatever was chosen before it: the editor no longer shows them.
+                let reads = s.routines.reads_only == Some(true);
+                entry["inCopy"] = json!(!reads && entry["inCopy"] == true);
+                if reads || entry.get("untilCheck").is_none() {
                     entry["untilCheck"] = Value::Null;
                 }
                 let inputs_val = serialize_input_rows(&s.routines.input_rows);

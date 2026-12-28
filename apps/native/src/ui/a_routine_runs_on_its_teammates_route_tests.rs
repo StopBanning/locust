@@ -147,3 +147,74 @@ fn a_new_routine_opens_on_its_teammates_route_and_keeps_only_read() {
     let saved = crate::routines::list(&store).unwrap()["routines"][0].clone();
     assert_eq!(saved["route"], json!({"runtime": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "mode": "ask"}));
 }
+
+/// A finished conversation nobody owned, which ran on Cursor in Ask.
+fn read_in_ask(id: &str) -> Option<Saved> {
+    read(id).map(|saved| Saved { route: Some(json!({"runtime": "cursor", "model": "composer-2.5-fast", "mode": "ask"})), ..saved })
+}
+
+/// Saves the conversation `m1` as a routine for Scout, whose mode this window knows as `window` and the team file as
+/// `disk`, and answers the route that was saved.
+fn saved_for_scout(read_saved: fn(&str) -> Option<Saved>, window: &str, disk: &str) -> Value {
+    let (_root, store) = store();
+    let mut team = locust_core::people::team(&store).unwrap();
+    for mate in team["teammates"].as_array_mut().unwrap() {
+        if mate["teammateId"] == "scout" { mate["route"]["mode"] = json!(disk); }
+    }
+    std::fs::write(store.root().join("teammates.json"), team.to_string()).unwrap();
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    for mate in s.teammates.iter_mut().filter(|mate| mate.id == "scout") {
+        (mate.runtime, mate.model) = (Some("opencode".into()), Some("opencode/deepseek-v4.1-flash-free".into()));
+        mate.runs_in = window.to_owned();
+    }
+    s.data = Some(store.clone());
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
+    s.recent = vec![ConversationRow { id: "m1".into(), teammate: "Cursor".into(), title: "Tidy the notes".into(), started_by: "ledger".into(),
+        state: "completed".into(), updated: "2026-09-21T04:00:00.000Z".into() }];
+    s.routines.read_saved = read_saved;
+    save_conversation(&mut s, "m1");
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.016);
+    press(&mut rt, "routine-runner-scout");
+    press(&mut rt, "routine-save");
+    rt.update(|s, _| wait_for_write_test(s));
+    assert_eq!(rt.state.routines.error, "", "saved");
+    crate::routines::list(&store).unwrap()["routines"][0]["route"].clone()
+}
+
+/// The editor opened on "Only read"; picking a teammate who works in Edit must not turn that into a run that changes files.
+#[test]
+fn only_read_stays_only_read_whoever_is_picked() {
+    let route = |mode: &str| json!({"runtime": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "mode": mode});
+    assert_eq!(saved_for_scout(read_in_ask, "accept-edits", "accept-edits"), route("ask"));
+    // The team file moved on to Auto after this window read it.
+    assert_eq!(saved_for_scout(read_in_ask, "ask", "auto"), route("ask"));
+    // And the other way round: "Change files" on a teammate who only reads.
+    assert_eq!(saved_for_scout(read, "ask", "ask"), route("accept-edits"));
+}
+
+/// RoutineDialog.tsx:182-186 and 216: Only read has no copy and no goal, and a blank step goes with its hand-off.
+#[test]
+fn only_read_drops_the_copy_and_the_goal_and_blank_steps_go_with_their_hand_offs() {
+    let (_root, store) = store();
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    s.data = Some(store.clone());
+    crate::pages::show(&mut s, crate::pages::Page::Routines);
+    edit(&mut s, json!({"name": "Three steps", "steps": ["One", "", "Three"], "teammateId": "scout", "learnedFrom": [],
+        "route": {"runtime": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "mode": "accept-edits"},
+        "handOffs": [{}, {}, {"teammateId": "codec"}], "inCopy": true, "untilCheck": {"tries": 3}}));
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.016);
+    press(&mut rt, "routine-may-read");
+    press(&mut rt, "routine-save");
+    rt.update(|s, _| wait_for_write_test(s));
+    assert_eq!(rt.state.routines.error, "", "saved");
+    let saved = crate::routines::list(&store).unwrap()["routines"][0].clone();
+    assert_eq!(saved["steps"], json!(["One", "Three"]));
+    assert_eq!(saved["handOffs"], json!([{}, {"teammateId": "codec"}]));
+    assert_eq!(saved["route"]["mode"], "ask");
+    assert_ne!(saved["inCopy"], true, "a run that only reads has no copy");
+    assert!(saved["untilCheck"].is_null(), "and no goal");
+}
