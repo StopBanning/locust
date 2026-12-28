@@ -1430,6 +1430,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(app.join("version")).unwrap(), "old");
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// macOS can still hold the image a moment after the update was taken from it: it is let go of on a later try.
+    #[test]
+    fn an_image_macos_does_not_let_go_of_at_once_is_let_go_on_a_later_try() {
+        let mut h = setup(&image_sha(), None, Vec::new());
+        let options = Arc::get_mut(&mut h.updater.options).expect("the harness holds the only options");
+        let inner = options.run.clone().unwrap();
+        let tries = Arc::new(AtomicUsize::new(0));
+        let tries_cb = Arc::clone(&tries);
+        options.run = Some(Arc::new(move |command, args| {
+            if command == "hdiutil" && args.first() == Some(&"detach") && tries_cb.fetch_add(1, Ordering::SeqCst) == 0 {
+                return CommandOutput { code: Some(16), output: "hdiutil: couldn't unmount: Resource busy".into() };
+            }
+            inner(command, args)
+        }));
+        let result = h.updater.check_for_updates().unwrap().unwrap();
+        assert_eq!(result.download_result, Some(Ok(())));
+        assert_eq!(tries.load(Ordering::SeqCst), 2, "the image was let go of once it could be");
+    }
 }
 
 #[cfg(test)]

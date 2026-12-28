@@ -8,7 +8,7 @@ use super::*;
 use crate::look::controls::{self, Look, Tone};
 use crate::scout_cards;
 use chrono::FixedOffset;
-use locust_core::scout::log::{look_lines, look_name};
+use locust_core::scout::log::{look_lines, look_name_local};
 use locust_core::scout::types::{
     MAX_SCOUT_GOAL, MAX_SCOUT_NOTE, MAX_SCOUT_NOTES, SCOUT_BRIEF_HOURS, SCOUT_EVERY_MINUTES,
     SCOUT_FIXES_PER_DAY, ScoutChange, ScoutFixSettingsPatch, ScoutState, ScoutWatchesPatch,
@@ -259,7 +259,7 @@ fn toggle_line_note(
     scout_subline(l, col().gap(1.0).child(scout_heading(l, heading)).child(note), sw)
 }
 
-fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
+fn scout_saw_section(s: &State, l: &Look) -> El {
     let mut sec = col().w_full().gap(1.0).key("scout-saw")
         .child(scout_heading(l, SCOUT_SAW_HEADING))
         .child(scout_note(l, SCOUT_SAW_LEDE));
@@ -346,7 +346,7 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
             for (idx, entry) in entries.iter().take(shown).enumerate() {
                 let mut item = col().w_full().gap(2.0).px(6.0).py(4.0)
                     .key(format!("scout-saw-entry-{idx}")).role("listitem")
-                    .child(text(look_name(entry, tz)).key(format!("scout-log-date-{idx}"))
+                    .child(text(look_name_local(entry)).key(format!("scout-log-date-{idx}"))
                         .font(type_::COMPOSER_CHIP.features("'tnum' 1").lh(type_::COMPOSER_CHIP.size * type_::LEADING))
                         .color(l.c("text-secondary")));
                 if idx > 0 {
@@ -774,7 +774,7 @@ pub(super) fn section_at(
     root = root.child(scout_text_subline(&l, notes_col));
 
     // 3. What Scout saw (read lazily on press)
-    root = root.child(scout_text_subline(&l, scout_saw_section(s, &l, *now.offset())));
+    root = root.child(scout_text_subline(&l, scout_saw_section(s, &l)));
 
     // 4. Watches (GitHub, Your /locust comments, Teammates, Folder check)
     let watches = st.settings.watches;

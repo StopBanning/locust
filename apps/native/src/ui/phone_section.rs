@@ -93,6 +93,8 @@ pub(crate) struct PhoneAnywhereLink {
     read_again: bool,
     #[cfg(test)]
     wifi_host: Option<Arc<PhoneHost>>,
+    #[cfg(test)]
+    wifi_platform_available: Option<bool>,
     settings_failure: Option<&'static str>,
     away: Option<Arc<ScoutAway>>,
     away_status: Option<ScoutAwayStatus>,
@@ -1159,18 +1161,48 @@ fn scout_away_policy() -> Option<String> {
 }
 
 fn scout_away_time_zone() -> String {
+    #[cfg(windows)]
+    return scout_away_time_zone_with(
+        std::env::var("TZ").ok(),
+        || iana_time_zone::get_timezone().ok(),
+        || None,
+        || None,
+    );
+    #[cfg(not(windows))]
+    scout_away_time_zone_with(
+        std::env::var("TZ").ok(),
+        || None,
+        || std::fs::read_to_string("/etc/timezone").ok(),
+        || std::fs::read_link("/etc/localtime").ok(),
+    )
+}
+
+// Separate reading the platform from choosing its identifier. No platform
+// authority is necessary to exercise this selection with a held stand-in.
+fn scout_away_time_zone_with(
+    explicit: Option<String>,
+    platform: impl FnOnce() -> Option<String>,
+    timezone_file: impl FnOnce() -> Option<String>,
+    localtime_link: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> String {
     fn zone(s: &str) -> Option<&str> {
         let s = s.trim();
         (!s.is_empty() && !s.starts_with('/') && s.len() <= 100
             && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))).then_some(s)
     }
-    if let Some(tz) = std::env::var("TZ").ok().as_deref().and_then(zone) {
+    if let Some(tz) = explicit.as_deref().and_then(zone) {
         return tz.to_owned();
     }
-    if let Some(tz) = std::fs::read_to_string("/etc/timezone").ok().as_deref().and_then(zone) {
+    // Windows returns an IANA identifier directly, not a registry display
+    // name or an offset guessed to belong to a region. The remote workflow's
+    // existing config permits at most 64 characters for this identifier.
+    if let Some(tz) = platform().as_deref().and_then(zone).filter(|tz| tz.len() <= 64) {
         return tz.to_owned();
     }
-    std::fs::read_link("/etc/localtime").ok().and_then(|p| {
+    if let Some(tz) = timezone_file().as_deref().and_then(zone) {
+        return tz.to_owned();
+    }
+    localtime_link().and_then(|p| {
         zone(p.to_str()?.split_once("zoneinfo/")?.1).map(str::to_owned)
     }).unwrap_or_else(|| "UTC".into())
 }
@@ -1784,8 +1816,20 @@ fn wifi_host(s: &State) -> Option<Arc<PhoneHost>> {
     { let _ = s; HOST.get().cloned() }
 }
 
+fn wifi_refusal(s: &State) -> Option<&'static str> {
+    #[cfg(test)]
+    let available = s.phone_anywhere_link.wifi_platform_available.unwrap_or(true);
+    #[cfg(not(test))]
+    let available = { let _ = s; cfg!(unix) };
+    locust_core::phone_server::wifi_platform_refusal(available)
+}
+
 fn set_mode(s: &mut State, mode: PhoneMode) {
     if s.phone_anywhere_link.phone_busy() { return; }
+    if mode == PhoneMode::Wifi && let Some(why) = wifi_refusal(s) {
+        s.phone_anywhere_link.settings_failure = Some(why);
+        return;
+    }
     s.phone_anywhere_link.settings_failure = None;
     // Do not turn off Wi-Fi if the replacement cannot be opened at all.
     if mode == PhoneMode::Anywhere && s.phone_anywhere_link.live.is_none() {
@@ -1881,6 +1925,7 @@ pub(crate) fn open() {
         listener: Arc::new(TcpPhoneListener),
         refusal: Arc::new(|| {
             locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone")
+                .or_else(|| locust_core::phone_server::wifi_platform_refusal(cfg!(unix)).map(str::to_owned))
         }),
         addresses: Arc::new(|| phone_addresses(&interfaces())),
         port: PHONE_PORT,
@@ -1954,6 +1999,10 @@ fn new_code(s: &mut State) {
 
 fn pick_way(s: &mut State, wifi: bool) {
     if s.phone_anywhere_link.phone_busy() { return; }
+    if wifi && let Some(why) = wifi_refusal(s) {
+        s.phone_anywhere_link.settings_failure = Some(why);
+        return;
+    }
     let mode = current_mode(s);
     if mode == PhoneMode::Off {
         s.phone_picked_wifi = wifi;
@@ -3586,6 +3635,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn job255_away_timezone_uses_the_platforms_iana_zone_when_tz_is_absent() {
+        for id in ["America/Los_Angeles", "Asia/Kolkata", "Australia/Lord_Howe"] {
+            let asked = std::cell::Cell::new(0);
+            let tz = scout_away_time_zone_with(None, || {
+                asked.set(asked.get()+1);
+                Some(id.into())
+            }, || None, || None);
+            assert_eq!(asked.get(),1,"the platform resolver was asked");
+            assert_eq!(tz,id,"keep the IANA id, not a fixed UTC offset");
+        }
+        assert_eq!(scout_away_time_zone_with(Some("Europe/Paris".into()),
+            || panic!("valid explicit TZ wins"), || panic!("must not read file"), || panic!("must not read link")),
+            "Europe/Paris");
+        let tz = scout_away_time_zone_with(Some("/invalid".into()),||Some("Asia/Kathmandu".into()),
+            ||None,||None);
+        assert_eq!(tz,"Asia/Kathmandu");
+    }
+
+    #[test]
+    fn job255_away_timezone_preserves_the_old_unix_fallbacks_and_rejects_invalid_os_answers() {
+        assert_eq!(scout_away_time_zone_with(None,||None,||Some(" Europe/Paris\n".into()),
+            ||panic!("the first valid file wins")),"Europe/Paris");
+        assert_eq!(scout_away_time_zone_with(None,||None,||None,
+            ||Some("/usr/share/zoneinfo/America/Chicago".into())),"America/Chicago");
+        for bad in [None,Some("".into()),Some("/tmp/not-a-zone".into()),Some("Eastern Standard Time".into()),Some("x".repeat(65))] {
+            assert_eq!(scout_away_time_zone_with(None,||bad,||None,||None),"UTC");
+        }
+    }
+
     #[derive(Default)]
     struct ScoutGithubFake {
         calls: Mutex<Vec<(Vec<String>, Option<String>)>>,
@@ -3607,6 +3686,10 @@ mod tests {
                     "viewerPermission":if self.non_admin.load(Ordering::Acquire) { "WRITE" } else { "ADMIN" }})
             } else if joined.contains("api user") {
                 return Ok("person".into());
+            } else if joined.contains("/actions/workflows/locust-scout.yml") {
+                if self.merged.load(Ordering::Acquire) {
+                    serde_json::json!({"path":locust_core::scout_away::AWAY_WORKFLOW_PATH,"state":"active"})
+                } else { return Err("Not merged".into()); }
             } else if joined.contains("/contents/") {
                 if self.merged.load(Ordering::Acquire) {
                     let text = if joined.contains("yml") {
@@ -3616,7 +3699,16 @@ mod tests {
                 }
                 return Err("Not merged".into());
             } else if joined.contains("/pulls/12") {
-                return Ok(if self.closed.load(Ordering::Acquire) { "closed" } else { "open" }.into());
+                if joined.ends_with("--jq .state") {
+                    return Ok(if self.closed.load(Ordering::Acquire) { "closed" } else { "open" }.into());
+                }
+                serde_json::json!({"number":12,"html_url":"https://github.com/acme/app/pull/12",
+                    "state":if self.closed.load(Ordering::Acquire) { "closed" } else { "open" },
+                    "merged":self.merged.load(Ordering::Acquire),
+                    "head":{"ref":locust_core::scout_away::AWAY_BRANCH,"repo":{"full_name":"acme/app"}},
+                    "base":{"ref":"main","repo":{"full_name":"acme/app"}}})
+            } else if joined == "api repos/acme/app/git/ref/heads/main" {
+                serde_json::json!({"ref":"refs/heads/main","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
             } else if joined.contains("/git/ref/heads") {
                 return Ok("commit0".into());
             } else if joined.contains("/git/commits/") {
@@ -5302,6 +5394,44 @@ mod tests {
         click_key(&mut rt2, "phone-way-wifi");
         assert!(!rt2.state.phone_anywhere_link.is_live(), "switching to Wi-Fi should drop PhoneAnywhere");
         assert_eq!(rt2.state.phone_anywhere.as_ref().map(|a| a.enabled), Some(false));
+    }
+
+    #[test]
+    fn unavailable_wifi_does_not_turn_off_an_existing_anywhere_link() {
+        let (_root, store) = temp_store("unsupported-wifi");
+        let relay = FakeRelay::new();
+        let connector = relay.connector();
+        let mut rt = Box::new(headless_window(store, move |link| {
+            link.wifi_platform_available = Some(false);
+            link.set_test_relay(connector, "https://relay.test", None);
+        }));
+        click_key(&mut rt, "phone-way-wifi");
+        assert!(!rt.state.phone_picked_wifi);
+        assert!(all_text(&rt.elements()).contains("Only on this Wi-Fi is not available on this system yet."));
+        // A previously selected Wi-Fi mode still reaches the actual switch road.
+        rt.update(|s, _| {
+            s.phone_picked_wifi = true;
+            // A prior chooser refusal must not satisfy the switch's own receipt.
+            s.phone_anywhere_link.settings_failure = None;
+        });
+        rt.frame(0.0);
+        // The old drawn warning can animate out; it is no longer the held receipt.
+        assert!(rt.state.phone_anywhere_link.settings_failure.is_none());
+        assert!(rt.accessibility_action("phone-switch", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert_eq!(rt.state.phone_anywhere_link.settings_failure, Some("Only on this Wi-Fi is not available on this system yet."));
+        assert!(!rt.state.phone_anywhere.as_ref().is_some_and(|a| a.enabled));
+        assert!(!rt.state.phone_anywhere_link.phone_busy());
+        assert!(all_text(&rt.elements()).contains("Only on this Wi-Fi is not available on this system yet."));
+        rt.update(|s, _| s.phone_picked_wifi = false);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        click_key(&mut rt, "phone-way-wifi");
+        assert!(rt.state.phone_anywhere.as_ref().is_some_and(|a| a.enabled));
+        assert!(rt.state.phone_anywhere_link.is_live());
+        assert_eq!(sent(&relay, "reset"), 0);
+        assert!(!rt.state.phone_anywhere_link.phone_busy());
+        assert!(all_text(&rt.elements()).contains("Only on this Wi-Fi is not available on this system yet."));
     }
 
     // The real host's command can be held without waiting on the window

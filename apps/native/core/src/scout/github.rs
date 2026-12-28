@@ -74,6 +74,32 @@ pub fn github_unread_why(error: &GhError) -> ScoutGithubUnread {
     ScoutGithubUnread::Unreadable
 }
 
+/// A complete list may have no rows, but an unreadable row is not an empty
+/// observation. Keep the permissive parsers used by other callers unchanged.
+fn complete_list<T>(raw: String, parse: fn(&str) -> Vec<T>) -> Option<Vec<T>> {
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let count = value.as_array()?.len();
+    let parsed = parse(&raw);
+    (parsed.len() == count).then_some(parsed)
+}
+
+/// Runs intentionally discard pending work, PR events and older runs of a
+/// workflow. Check their receipt before those deliberate filters.
+fn complete_runs(raw: String) -> Option<Vec<BranchRun>> {
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    for run in value.as_array()? {
+        let row = run.as_object()?;
+        let status = row.get("status")?.as_str().filter(|s| !s.is_empty())?;
+        if matches!(row.get("event").and_then(serde_json::Value::as_str), Some("pull_request" | "pull_request_target"))
+            || status != "completed" {
+            continue;
+        }
+        row.get("databaseId")?.as_u64()?;
+        row.get("url")?.as_str().filter(|url| url.starts_with("https://github.com/"))?;
+    }
+    Some(branch_runs_of(&raw))
+}
+
 /// Reads open PRs, review requests, default-branch workflow runs (excluding `AWAY_WORKFLOW_NAME`),
 /// and recent open issues from `folder` using `gh`.
 pub fn read_scout_github<F>(
@@ -110,8 +136,15 @@ where
             return None;
         }
     };
+    // A later failure cannot prove that this known GitHub folder has no news.
+    // Keep the previous observation instead of settling this look as quiet.
+    let mut missed = || {
+        if let Some(cb) = unread.as_deref_mut() { cb(ScoutGithubUnread::Unreadable); }
+        None
+    };
+    let Some(mine) = complete_list(mine, pull_requests_of) else { return missed(); };
     let review_query = format!("review-requested:{who}");
-    let reviews = gh(
+    let Some(reviews) = gh(
         &[
             "pr",
             "list",
@@ -126,8 +159,8 @@ where
         ],
         folder,
     )
-    .unwrap_or_else(|_| "[]".to_owned());
-    let branch_name = gh(
+    .ok().and_then(|raw| complete_list(raw, reviews_asked_of)) else { return missed(); };
+    let Ok(branch_name) = gh(
         &[
             "repo",
             "view",
@@ -138,11 +171,10 @@ where
         ],
         folder,
     )
-    .unwrap_or_default()
-    .trim()
-    .to_owned();
+    else { return missed(); };
+    let branch_name = branch_name.trim().to_owned();
     let branch = if regex(r"^[\w./-]{1,200}$").is_match(&branch_name) {
-        let runs_json = gh(
+        let Some(runs) = gh(
             &[
                 "run",
                 "list",
@@ -151,13 +183,12 @@ where
                 "--limit",
                 "30",
                 "--json",
-                "databaseId,conclusion,status,workflowName,url",
+                "databaseId,conclusion,status,workflowName,url,event",
             ],
             folder,
         )
-        .unwrap_or_else(|_| "[]".to_owned());
-        let runs = branch_runs_of(&runs_json)
-            .into_iter()
+        .ok().and_then(complete_runs) else { return missed(); };
+        let runs = runs.into_iter()
             .filter(|run| run.workflow != AWAY_WORKFLOW_NAME)
             .collect();
         Some(ScoutGithubBranch {
@@ -165,9 +196,9 @@ where
             runs,
         })
     } else {
-        None
+        return missed();
     };
-    let issues_json = gh(
+    let issues = match gh(
         &[
             "issue",
             "list",
@@ -180,11 +211,24 @@ where
         ],
         folder,
     )
-    .unwrap_or_else(|_| "[]".to_owned());
+    {
+        Ok(out) => match complete_list(out, issues_of) {
+            Some(issues) => issues,
+            None => return missed(),
+        },
+        Err(_) => {
+            // A repository with issues deliberately disabled has no issue news.
+            // A failed read of the setting itself proves nothing.
+            match gh(&["repo", "view", "--json", "hasIssuesEnabled", "--jq", ".hasIssuesEnabled"], folder) {
+                Ok(setting) if setting.trim() == "false" => Vec::new(),
+                _ => return missed(),
+            }
+        }
+    };
     Some(ScoutGithub {
-        prs: pull_requests_of(&mine),
-        reviews: reviews_asked_of(&reviews),
+        prs: mine,
+        reviews,
         branch,
-        issues: issues_of(&issues_json),
+        issues,
     })
 }

@@ -478,6 +478,67 @@ fn job248_scout_log_landed(rt:&mut rune::Runtime<State>,wake:&std::sync::mpsc::R
     rt.invalidate();rt.frame(0.016);
 }
 
+// F1914: Electron shared/scout-log.ts:158–167 names each instant in its
+// own historical local offset. Mount the real Settings log, including the
+// lazy read and its second page, without changing the test program's TZ.
+#[cfg(unix)]
+#[test]
+fn job255_the_mounted_scout_log_names_both_sides_of_the_clock_change() {
+    const TEST: &str = "scout_setting::scout_setting_port_tests::job255_the_mounted_scout_log_names_both_sides_of_the_clock_change";
+    if std::env::var_os("LOCUST_JOB255_SCOUT_UI_TIME_CHILD").is_none() {
+        let result=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",TEST,"--nocapture"])
+            .env("TZ","America/New_York").env("LOCUST_JOB255_SCOUT_UI_TIME_CHILD","1")
+            .output().unwrap();
+        let output=String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && output.contains("running 1 test"),"{output}{}",String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    job255_scout_log_clock_change();
+}
+
+#[cfg(unix)]
+#[inline(never)]
+fn job255_scout_log_clock_change() {
+    static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let root=Job247ScoutProfile(std::env::temp_dir().join(format!("locust-job255-scout-clock-{}-{}",
+        std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
+    let store=crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    std::fs::write(store.root().join("scout.json"),serde_json::json!({"settings":{
+        "on":true,"teammateId":"tm_fixture","everyMinutes":10,
+        "watches":{"comments":false,"github":false,"teammates":false,"check":false}
+    }}).to_string()).unwrap();
+    let mut entries=Vec::new();
+    for i in 0..31 {
+        let at=match i {0=>"2026-10-31T16:00:00Z".into(),30=>"2026-11-01T17:00:00Z".into(),
+            _=>format!("2026-11-01T16:{i:02}:00Z")};
+        entries.push(serde_json::json!({"at":at,"looks":1,"raised":[],"aside":[],"off":[]}));
+    }
+    std::fs::write(store.root().join(locust_core::scout::store::SCOUT_LOG_FILE),
+        serde_json::to_string(&entries).unwrap()).unwrap();
+    let (mut rt,_timer,wake)=job247_scout_window(&store);
+    rt.state.scout.host.as_ref().unwrap().deps.set_held_hook(std::sync::Arc::new(|_|Ok(vec![])));
+    assert!(rt.state.scout.log.is_none(),"the log is read on Show");
+    job247_scout_press(&mut rt,"scout-saw-open");
+    job248_scout_log_landed(&mut rt,&wake);
+    assert!(rt.find("scout-log-date-30").is_none(),"the older look is on page two");
+    job255_scout_visible_date(&mut rt,"scout-log-date-0","The look at Sun Nov 1, 12:00 PM");
+    rt.update(|_,tx|tx.scroll_key_to("scout-saw-more",0.0));rt.frame(0.016);
+    click_key(&mut rt,"scout-saw-more");
+    job255_scout_visible_date(&mut rt,"scout-log-date-30","The look at Sat Oct 31, 12:00 PM");
+}
+
+#[cfg(unix)]
+#[inline(never)]
+fn job255_scout_visible_date(rt:&mut rune::Runtime<State>,key:&str,want:&str) {
+    rt.update(|_,tx|tx.scroll_into_view(key));
+    for _ in 0..10 {rt.frame(0.05);}
+    let shown=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).expect("mounted look date");
+    assert!(shown.visible[2]>0.0&&shown.visible[3]>0.0,"{} is drawn in the scrolled log",key);
+    assert_eq!(shown.text.as_deref(),Some(want));
+}
+
 // ScoutSetting.tsx:289–312,321–362,133–149. Real saved config and a
 // real read of the kept look log; Look now's work itself is an explicit
 // stand-in so no provider/command/network is started.

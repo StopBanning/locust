@@ -30,7 +30,7 @@ use super::fix::{
 };
 use super::folder::folder_mark_of;
 use super::github::{GhError, ScoutGithub, ScoutGithubUnread, read_scout_github};
-use super::log::scout_log_brief;
+use super::log::{local_log_time, scout_log_brief_in};
 use super::scheduler::ScoutScheduler;
 use super::store::{ScoutFiles, load_log_with, read_kept_with};
 use super::types::{FailedTurn, FolderCheckResult, ScoutCard, ScoutState, WaitingCard};
@@ -863,6 +863,10 @@ impl ScoutDeps for ScoutHostDeps {
         }
     }
 
+    fn log_time(&self, at: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
+        local_log_time(at)
+    }
+
     fn github(&self) -> Result<Option<ScoutGithub>, ScoutGithubUnread> {
         let Some(folder) = self.workspace_folder() else {
             return Ok(None);
@@ -1447,7 +1451,7 @@ pub fn asking_scout_slot(store: &Store, teammate_id: &str, started_by: Option<&V
         return None;
     }
     let (entries, _) = load_log_with(&files, |p| std::fs::read_to_string(p));
-    let brief = scout_log_brief(&entries, &[], now);
+    let brief = scout_log_brief_in(&entries, &[], now, &local_log_time);
     Some(SlotOrigin {
         key: format!("scout-chat:{teammate_id}"),
         instructions: Some(brief),

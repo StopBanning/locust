@@ -359,3 +359,78 @@ fn a_difference_between_two_pages_is_said_by_its_line() {
     assert_eq!(first_difference("a\nb\nc", "a\nB\nc").unwrap(), "line 2\n  Rust's:     \"b\"\n  Electron's: \"B\"");
     assert_eq!(first_difference("a", "a\n").unwrap(), "line 2\n  Rust's:     (the page has ended)\n  Electron's: \"\"");
 }
+
+/// The page's own controls run in a local DOM and transport stand-in.
+/// Both served variants include this exact UI; byte parity is checked separately.
+fn phone_ui_case(name: &str) {
+    let source = format!("{PHONE_ANSWER}{UI}");
+    let fixture = include_str!("phone_page_ui_fixture.js");
+    let script = format!("{fixture}\n{name}({}).catch(why => {{ console.error(why); process.exitCode = 1; }});", serde_json::to_string(&source).unwrap());
+    node(&script);
+}
+
+#[test]
+fn job255_f2304_periodic_reads_do_not_replace_the_focused_message_box() {
+    phone_ui_case("typingSurvivesRefresh");
+}
+
+#[test]
+fn job255_f2306_back_and_known_new_turn_keep_each_conversations_draft() {
+    phone_ui_case("draftsFollowTheirConversations");
+}
+
+#[test]
+fn job255_f2306_late_send_receipt_never_clears_other_or_newer_draft_words() {
+    phone_ui_case("sendReceiptOwnsItsDraft");
+}
+
+#[test]
+fn job255_f2306_new_pairing_never_inherits_an_old_draft_or_receipt() {
+    phone_ui_case("newPairingCannotInheritDrafts");
+}
+
+#[test]
+fn job255_f2307_a_confirmed_held_note_cannot_offer_send_again_when_cleanup_is_unknown() {
+    phone_ui_case("confirmedHeldNoteDoesNotOfferAnotherSend");
+}
+
+#[test]
+fn job255_f2307_an_unconfirmed_held_note_stays_held_in_the_mounted_page() {
+    phone_ui_case("uncertainHeldNoteStaysHeldHere");
+}
+
+#[test]
+fn job255_f2307_old_pairing_note_receipt_cannot_remove_the_new_pairing_note() {
+    phone_ui_case("oldHeldNoteReceiptCannotRemoveNewPairing");
+}
+
+#[test]
+fn job255_f2307_a_definite_held_note_refusal_still_offers_the_normal_action() {
+    phone_ui_case("definiteHeldNoteRefusalCanBeOfferedAgain");
+}
+
+#[test]
+fn job255_f2306_detached_composer_has_no_current_visit_or_pairing_authority() {
+    phone_ui_case("staleComposerDoesNotSubmitOrEditAnotherVisit");
+}
+
+#[test]
+fn job255_f2307_detached_note_card_has_no_current_visit_or_pairing_authority() {
+    phone_ui_case("staleHeldNoteCardCannotActAfterItsVisitOrPairing");
+}
+
+#[test]
+fn job255_f2307_old_discard_receipt_cannot_speak_for_a_new_pairing() {
+    phone_ui_case("discardReceiptCannotSpeakForNewPairing");
+}
+
+
+#[test]
+fn job255_f2304_an_older_read_never_reverts_the_current_composer_or_arms_a_second_timer() {
+    phone_ui_case("overlappingReadsCannotRevertTheCurrentComposer");
+}
+
+#[test]
+fn job255_f2304_an_older_list_success_or_refusal_never_replaces_the_latest_list() {
+    phone_ui_case("overlappingListReadsLeaveOnlyTheLatestReceipt");
+}
