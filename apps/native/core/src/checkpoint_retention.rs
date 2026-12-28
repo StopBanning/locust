@@ -294,9 +294,18 @@ pub(super) fn claim_exists(store:&Store,dir:&Path,id:&str)->io::Result<bool>{
 pub(super) fn claim(store:&Store,dir:&Path,id:&str)->io::Result<()>{
     use std::io::Write;
     let claims=dir.join("claims");
-    let mut file=store.create_new_file_in(&claims,&format!("{}.json",valid_id(id)?))?;
+    let name=format!("{}.json",valid_id(id)?);
+    #[cfg(windows)]
+    store.write_new_file_in(&claims,&name,|file|{
+        file.write_all(b"Undo started; do not retry")?;
+        file.sync_all()
+    })?;
+    #[cfg(not(windows))]
+    {
+    let mut file=store.create_new_file_in(&claims,&name)?;
     file.write_all(b"Undo started; do not retry")?;
     file.sync_all()?;
+    }
     sync_dir(&claims)?;
     sync_dir(dir)?;
     #[cfg(test)] pause_at("undo-claimed");

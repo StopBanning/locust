@@ -305,3 +305,19 @@ fn a_handed_file_that_copies_says_copied_on_its_own_button() {
     assert_eq!(help(&rt, "handed-file-copy-r1-0").as_deref(), Some("Copied"), "the pressed file's button says so");
     assert_eq!(help(&rt, "handed-file-copy-r1-1").as_deref(), Some("Copy"), "its neighbour gets no receipt");
 }
+
+#[cfg(unix)]
+#[test]
+fn job250_handed_copy_follows_a_link_inside_and_refuses_one_that_leads_out(){
+    let base=Base::new();
+    let own=base.write("project/docs/notes.txt","inside");
+    let root=base.0.join("project");
+    let away=base.write("elsewhere/notes.txt","not this project's");
+    std::os::unix::fs::symlink(root.join("docs"),root.join("alias")).unwrap();
+    std::os::unix::fs::symlink(base.0.join("elsewhere"),root.join("out")).unwrap();
+    assert_eq!(press_copy(Some(&root),&[],"out/notes.txt").as_deref(),Some(LINKED_OUT_WORDS));
+    assert_eq!(press_copy(Some(&root),&[],"alias/notes.txt"),None);
+    assert_eq!(std::fs::read_to_string(away).unwrap(),"not this project's");
+    assert_eq!(press_copy(Some(&root),&[],"docs/notes.txt"),None);
+    assert_eq!(std::fs::read_to_string(own).unwrap(),"inside");
+}

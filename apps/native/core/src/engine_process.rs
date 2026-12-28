@@ -54,6 +54,36 @@ mod cloud_wire;
 
 pub const SOCKET: &str = "engine.sock";
 pub const LOCK: &str = "engine.lock";
+/// The Windows window is the engine until a separate local transport is
+/// available. Keep the *same* profile lock for its whole process lifetime.
+/// This is a checked file handle rather than a second window/PID lock.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub struct LocalOwnerGate(std::sync::Mutex<Option<(PathBuf, crate::shared_write::Locked)>>);
+
+#[cfg(any(windows, test))]
+impl LocalOwnerGate {
+    pub fn claim(&self, store: &crate::store::Store) -> Result<(), String> {
+        let mut held = crate::invariants::lock(&self.0);
+        if let Some((root, _lease)) = held.as_ref() {
+            return if root == store.root() { Ok(()) } else {
+                Err("Locust's engine profile changed. Nothing was started.".into())
+            };
+        }
+        // shared_write's checked lock opener anchors the handle at Store's
+        // resolved native folder, and never removes or truncates an existing lock.
+        let file = crate::shared_write::open(store, LOCK.strip_suffix(".lock").expect("lock suffix"))
+            .map_err(|why| format!("The engine's lock could not be opened: {why}"))?;
+        let lease = match file.try_lock() {
+            Ok(()) => crate::shared_write::Locked::new(file),
+            Err(std::fs::TryLockError::WouldBlock) => return Err("Another Locust engine is already running.".into()),
+            Err(why) => return Err(format!("The engine's lock could not be taken: {why}")),
+        };
+        *held = Some((store.root().to_path_buf(), lease));
+        Ok(())
+    }
+}
+
 /// Long enough for a shutdown to write every turn's ending (`native::shutdown_in_background` allows 8 s).
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 /// How long the engine keeps a quiet connection open: longer than a client keeps one ([`KEPT_FOR`]), so it is always the
@@ -2106,3 +2136,9 @@ mod job222_room_owner_wire_tests{
         }
     }
 }
+
+// The same local-owner admission used by the Windows window, exercised by
+// two real processes on either platform. No engine/provider is launched.
+#[cfg(test)]
+#[path = "engine_local_owner_tests.rs"]
+mod local_owner_tests;

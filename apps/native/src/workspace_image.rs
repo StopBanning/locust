@@ -69,26 +69,11 @@ pub fn workspace_image(requested: &str, folder: &Path, roots: &[PathBuf]) -> Res
     if !crate::file_menu::contains(folder, &wanted) {
         return Err("Outside the workspace.");
     }
-    // Said as missing, not as unreadable (1 Dec 2026): a reply's link to a render it never made says why on hover.
-    // Asked only of a path the check above already allowed, so it tells nothing about anywhere else.
-    if disk(|| std::fs::symlink_metadata(&wanted)).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
-        return Err("No such file.");
-    }
-    let (Ok(real_folder), Ok(real)) = (disk(|| folder.canonicalize()), disk(|| wanted.canonicalize())) else {
-        return Err("Could not be read.");
-    };
-    let real_roots: Vec<PathBuf> = roots.iter().filter_map(|root| disk(|| root.canonicalize()).ok()).collect();
-    if !real_roots.iter().any(|root| crate::file_menu::contains(root, &real_folder)) || !crate::file_menu::contains(&real_folder, &real) {
-        return Err("Outside the workspace.");
-    }
-    let Ok(measured) = disk(|| std::fs::metadata(&real)) else { return Err("Could not be read.") };
-    if !measured.is_file() {
-        return Err("Not a file.");
-    }
-    if measured.len() > MAX_PREVIEW_BYTES {
-        return Err("Too large to preview.");
-    }
-    Ok(real)
+    // The folder must itself be one of the known ones on disk, and the picture inside that folder, not only inside them.
+    if !disk(||crate::file_menu::inside_on_disk(folder,roots)) { return Err("Outside the workspace."); }
+    let checked=disk(||locust_core::file_authority::rooted_file(&wanted,&[folder.to_path_buf()]))
+        .map_err(picture_refusal)?;
+    checked_picture(checked)
 }
 
 /// A picture a finished reply links to (1 Dec 2026, Electron's `readWorkspaceImage` with its `named` lookup): one
@@ -103,22 +88,25 @@ pub fn reply_picture(requested: &str, folder: &Path, named: impl FnOnce(&Path) -
     let crate::file_menu::RevealDecision::Ok { path, named: true } = crate::file_menu::decide_teammate_file(&wanted.to_string_lossy(), &[folder.to_path_buf()], named) else {
         return inside;
     };
-    // A link beside the named file that leads somewhere else is not the file the teammate named.
-    if !crate::file_menu::inside_on_disk(&path, &crate::file_menu::read_roots(&path, true, &[])) {
-        return Err("Outside the workspace.");
+    let roots=crate::file_menu::read_roots(&path,true,&[]);
+    let checked=disk(||locust_core::file_authority::rooted_file(&path,&roots)).map_err(picture_refusal)?;
+    checked_picture(checked)
+}
+
+fn picture_refusal(why:locust_core::file_authority::ReadRefusal)->&'static str {
+    use locust_core::file_authority::ReadRefusal::*;
+    match why {
+        Outside|LinkedOut=>"Outside the workspace.",
+        Missing=>"No such file.",
+        NotFile=>"Not a file.",
+        TooLarge(_)=>"Too large to preview.",
     }
-    let measured = match std::fs::metadata(&path) {
-        Ok(measured) => measured,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err("No such file."),
-        Err(_) => return Err("Could not be read."),
-    };
-    if !measured.is_file() {
-        return Err("Not a file.");
-    }
-    if measured.len() > MAX_PREVIEW_BYTES {
-        return Err("Too large to preview.");
-    }
-    path.canonicalize().map_err(|_| "Could not be read.")
+}
+fn checked_picture(checked:locust_core::file_authority::RootedFile)->Result<PathBuf,&'static str>{
+    let measured=disk(||checked.file.metadata()).map_err(|_|"Could not be read.")?;
+    if !measured.is_file(){return Err("Not a file.");}
+    if measured.len()>MAX_PREVIEW_BYTES{return Err("Too large to preview.");}
+    Ok(checked.path)
 }
 
 #[cfg(test)]

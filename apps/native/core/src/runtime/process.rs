@@ -188,13 +188,18 @@ impl Process {
     pub fn stop(&mut self) -> bool {
         let _g = crate::invariants::gate(&self.lock);
         self.closed.store(true, Ordering::Relaxed);
-        if self.reaped {
-            return true;
-        }
-        signal(&self.child).force();
-        let _ = self.child.kill();
-        self.reaped = confirm_owned_exit(&mut self.child, Duration::from_secs(1));
-        self.reaped
+        let budget=if self.reaped {
+            // The root no longer belongs to the signal capability. Query,
+            // but don't signal it again or spend another Drop grace period.
+            Duration::ZERO
+        } else {
+            signal(&self.child).force();
+            let _ = self.child.kill();
+            Duration::from_secs(1)
+        };
+        let result=await_owned_tree(&mut self.child,budget);
+        self.reaped|=result.root.is_some();
+        result.confirmed
     }
 }
 impl Drop for Process {
@@ -317,6 +322,14 @@ impl Control {
     pub fn interrupt(&self, child: &OwnedChild) {
         let target=signal(child);
         self.signal_if_live(child.id(), |_|target.interrupt());
+    }
+
+    /// The same wait that closes the signal/watchdog capability on reap also
+    /// proves the owned tree, not merely the root. Never use a numeric PID to
+    /// send a signal after this wait.
+    pub(super) fn await_tree(&self, child:&mut OwnedChild, budget:Duration)->TreeExit {
+        let pid=child.id();
+        await_tree(budget,||self.try_wait(child),||group_empty(pid))
     }
 
     pub fn force(&self, child: &OwnedChild) {
@@ -489,10 +502,117 @@ pub(crate) fn startup_exit_unconfirmed(error:&io::Error)->bool{
     error.get_ref().is_some_and(|e|e.is::<StartupExitUnconfirmed>())
 }
 
-pub(crate) fn confirm_owned_exit(child:&mut OwnedChild,timeout:Duration)->bool{
-    #[cfg(not(windows))]
-    {confirm_exit(child,timeout)}
+/// Proof of the last observed root exit, kept separately from whole-tree
+/// confirmation. A root reaped while another member remains must never be
+/// signalled again.
+pub(super) struct TreeExit {
+    pub root:Option<ExitStatus>,
+    pub confirmed:bool,
+}
+pub(super) const TERMINAL_CONFIRM_BUDGET:Duration=Duration::from_millis(100);
+
+#[cfg(test)]
+thread_local! {
+    static TREE_QUERY_REFUSED: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+#[cfg(test)]
+pub(super) fn refuse_tree_query_for_test(refuse:bool) {
+    TREE_QUERY_REFUSED.with(|v|v.set(refuse));
+}
+
+fn group_empty(pid:u32)->io::Result<bool>{
+    #[cfg(test)]
+    if TREE_QUERY_REFUSED.with(std::cell::Cell::get){return Err(io::Error::other("fixture tree query refused"));}
     #[cfg(windows)]
+    {
+        // OwnedChild::try_wait has already queried its actual held Job
+        // Object and will not return Some while the job has members.
+        let _=pid;
+        Ok(true)
+    }
+    #[cfg(unix)]
+    {
+        // Query, never signal. ESRCH is the only absence proof. A group that
+        // contains only zombies still exists; report unknown rather than
+        // treating an unobserved process exit as confirmed.
+        let group=i32::try_from(pid).ok().filter(|p|*p>0)
+            .ok_or_else(||io::Error::other("Invalid owned process group"))?;
+        if unsafe{libc::kill(-group,0)}==0{return Ok(false);}
+        group_query_error(io::Error::last_os_error())
+    }
+    #[cfg(not(any(unix,windows)))]
+    {let _=pid;Err(io::Error::other("Owned process tree cannot be queried on this platform"))}
+}
+
+#[cfg(unix)]
+fn group_query_error(error:io::Error)->io::Result<bool>{
+    if error.raw_os_error()==Some(libc::ESRCH){Ok(true)}else{Err(error)}
+}
+
+#[cfg(all(test,unix))]
+#[test]
+fn job250_process_group_query_distinguishes_absence_and_permission_failure(){
+    assert!(group_query_error(io::Error::from_raw_os_error(libc::ESRCH)).unwrap());
+    assert!(group_query_error(io::Error::from_raw_os_error(libc::EPERM)).is_err());
+}
+
+#[cfg(all(test,unix))]
+pub(super) fn actual_group_empty_for_test(pid:u32)->io::Result<bool>{group_empty(pid)}
+
+/// Check at least once, even at a spent deadline. A refusal is an immediate
+/// unknown answer, not an empty group. Sleeps consume the original budget.
+fn await_tree(
+    budget:Duration,
+    mut root:impl FnMut()->io::Result<Option<ExitStatus>>,
+    mut empty:impl FnMut()->io::Result<bool>,
+)->TreeExit{
+    let until=Instant::now()+budget;
+    let mut result=TreeExit{root:None,confirmed:false};
+    loop{
+        match root(){
+            Ok(Some(status))=> {
+                result.root=Some(status);
+                match empty(){
+                    Ok(true)=>{result.confirmed=true;return result;}
+                    Ok(false)=>{}
+                    Err(_)=>return result,
+                }
+            }
+            Ok(None)=>{}
+            Err(_)=>return result,
+        }
+        let remaining=until.saturating_duration_since(Instant::now());
+        if remaining.is_zero(){return result;}
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
+#[cfg(all(test,any(unix,windows)))]
+#[test]
+fn job250_tree_confirmation_requires_root_and_a_known_empty_tree(){
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    let root=||Ok(Some(ExitStatus::from_raw(0)));
+    assert!(await_tree(Duration::ZERO,root,||Ok(true)).confirmed);
+    let members=await_tree(Duration::ZERO,root,||Ok(false));
+    assert!(members.root.is_some()&&!members.confirmed);
+    let refused=await_tree(Duration::ZERO,root,||Err(io::Error::other("query refused")));
+    assert!(refused.root.is_some()&&!refused.confirmed);
+    assert!(!await_tree(Duration::ZERO,||Ok(None),||Ok(true)).confirmed);
+    assert!(!await_tree(Duration::ZERO,||Err(io::Error::other("root unknown")),||Ok(true)).confirmed);
+}
+
+/// ACP owns a different lifecycle lock; it calls this only after closing
+/// that lock's watchdog. Do not close or transfer the child capability.
+pub(super) fn await_owned_tree(child:&mut OwnedChild,budget:Duration)->TreeExit{
+    let pid=child.id();
+    await_tree(budget,||child.try_wait(),||group_empty(pid))
+}
+
+#[cfg(windows)]
+pub(crate) fn confirm_owned_exit(child:&mut OwnedChild,timeout:Duration)->bool{
     {let until=Instant::now()+timeout;
         loop{
             match child.try_wait(){

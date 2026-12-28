@@ -120,3 +120,18 @@ fn a_reply_picture_inside_the_folder_or_named_by_a_teammate_is_drawn() {
     assert_eq!(reply_picture(&f.root.join("gone.png").to_string_lossy(), &f.folder, |_| true), Err("No such file."));
     assert_eq!(reply_picture("//server/share/a.png", &f.folder, |_| panic!("a share is never looked up")), Err("Not a local image."));
 }
+
+#[cfg(unix)]
+#[test]
+fn job250_a_picture_through_a_link_must_still_be_in_the_conversations_own_folder(){
+    let f=folders();
+    std::fs::create_dir_all(f.folder.join("real")).unwrap();
+    std::fs::write(f.folder.join("real/chart.png"),"made-up picture bytes").unwrap();
+    std::fs::create_dir_all(f.root.join("elsewhere")).unwrap();
+    std::fs::write(f.root.join("elsewhere/chart.png"),"another project's").unwrap();
+    std::os::unix::fs::symlink(f.folder.join("real"),f.folder.join("alias")).unwrap();
+    std::os::unix::fs::symlink(f.root.join("elsewhere"),f.folder.join("out")).unwrap();
+    assert_eq!(workspace_image("alias/chart.png",&f.folder,std::slice::from_ref(&f.root)),Ok(f.folder.join("real/chart.png").canonicalize().unwrap()));
+    assert_eq!(workspace_image("out/chart.png",&f.folder,std::slice::from_ref(&f.root)),Err("Outside the workspace."));
+    assert_eq!(reply_picture("out/chart.png",&f.folder,|_|panic!("a link cannot gain named-file authority")),Err("Outside the workspace."));
+}

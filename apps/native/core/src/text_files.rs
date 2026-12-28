@@ -114,7 +114,7 @@ pub fn read_for_copy_checked(requested:&str,file:&std::path::Path,roots:&[std::p
         return Err(ONLY_TEXT_CAN_BE_COPIED.into());
     }
     if !is_viewable_text(requested){return Err(NOT_OPENED.into());}
-    crate::file_authority::checked_read(&file.to_string_lossy(),roots,|_|false)
+    crate::file_authority::checked_read_rooted(file,roots)
         .and_then(|f|f.bytes(MAX_TEXT_BYTES))
         .map(|b|String::from_utf8_lossy(&b).into_owned())
         .map_err(|e|match e{

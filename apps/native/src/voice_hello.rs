@@ -97,7 +97,10 @@ impl Devices for Desk<'_> {
         let said = self.said.clone();
         let worker = thread::Builder::new()
             .name("talk-hello".into())
-            .spawn(move || say(&hello, &input, &said))
+            .spawn(move || {
+                locust_core::live_sound::thread_comes_first();
+                say(&hello, &input, &said)
+            })
             .map_err(|_| CANNOT_START)?;
         *lock(&self.mic) = Some(worker.thread().clone());
         Ok(Box::new(Saying { said: self.said.clone(), worker: Some(worker) }))

@@ -388,16 +388,25 @@ fn the_skills_a_teammate_keeps_are_listed_with_a_ghost_remove() {
 #[test]
 fn the_skills_note_says_when_they_wait_and_no_skills_shows_nothing() {
     let any = SKILL_RUNTIMES_TS.split("SKILL_RUNTIME_ANY = '").nth(1).map(|r| r.split('\'').next().unwrap().to_owned());
-    let (_root, s) = with_skill("gemini", "account-default");
-    let words = texts(&draw(s)).join("\n");
+    // Each scene owns a large State and Runtime. Keep those locals off
+    // the calling stack so the three scenes never reserve three copies.
+    #[inline(never)]
+    fn skill_words(runtime: &str, model: &str) -> Vec<String> {
+        let (_root, s) = with_skill(runtime, model);
+        texts(&draw(s))
+    }
+    #[inline(never)]
+    fn no_skill_words() -> Vec<String> {
+        let (_root, store) = store_with(&wren());
+        let mut s = state(Some(wren()));
+        s.data = Some(store);
+        texts(&draw(s))
+    }
+    let words = skill_words("gemini", "account-default").join("\n");
     let want = format!("Only a {} run is handed these", any.as_deref().unwrap_or(locust_core::skill_runtimes::SKILL_RUNTIME_ANY));
     assert!(words.contains(&want), "{want} in {words}");
-    let (_root, s) = with_skill("codex", "gpt-6");
-    assert!(texts(&draw(s)).join("\n").contains("A run loads one only when the work matches"));
-    let (_root, store) = store_with(&wren());
-    let mut s = state(Some(wren()));
-    s.data = Some(store);
-    assert!(!texts(&draw(s)).iter().any(|t| t == "Skills"));
+    assert!(skill_words("codex", "gpt-6").join("\n").contains("A run loads one only when the work matches"));
+    assert!(!no_skill_words().iter().any(|t| t == "Skills"));
 }
 
 #[test]

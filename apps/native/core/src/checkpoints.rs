@@ -18,14 +18,14 @@ mod retention;
 #[path="checkpoint_stat_cache.rs"]
 mod stat_cache;
 
-const MAX_FILE: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 10 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 300 * 1024 * 1024;
 type Files = BTreeMap<String, String>;
 type Active = BTreeMap<PathBuf, Vec<Arc<AtomicBool>>>;
 static ACTIVE: OnceLock<Mutex<Active>> = OnceLock::new();
 static UNDO: Mutex<()> = Mutex::new(());
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn base(store: &Store, workspace: &Path) -> io::Result<PathBuf> {
@@ -939,7 +939,13 @@ pub(crate) fn undo_here_checked(store:&Store,workspace:&Path,id:&str)->io::Resul
     undo_impl(store,workspace,id,true)
 }
 fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>{
+    #[cfg(windows)]
+    let workspace_authority=crate::store_windows::WorkspaceUndo::open(store,workspace)?;
+    #[cfg(windows)]
+    let workspace=workspace_authority.root();
+    #[cfg(not(windows))]
     let canonical = workspace.canonicalize()?;
+    #[cfg(not(windows))]
     let workspace = canonical.as_path();
     let _lock = UNDO
         .lock()
@@ -972,6 +978,8 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
             "This turn shared its folder with another run.",
         ));
     }
+    #[cfg(windows)]
+    validate_undo_record(&value,workspace)?;
     let before: Files = serde_json::from_value(value["before"].clone())?;
     let after: Files = serde_json::from_value(value["after"].clone())?;
     // Claim before any filesystem mutation: an interrupted Undo is never retried.
@@ -980,6 +988,8 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
     let mut left = vec![];
     for p in changed(&value) {
         let result = (|| -> io::Result<()> {
+            #[cfg(not(windows))]
+            {
             let full = safe(workspace, &p)?;
             store.check(&full)?;
             let current = match bytes(&full) {
@@ -994,9 +1004,19 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
                     "changed since the turn"
                 }));
             }
+            }
             let content = before
                 .get(&p)
                 .map(|was| {
+                    #[cfg(windows)]
+                    let content={
+                        let mut file=crate::store_windows::open_import_source(store,&dir.join("blobs"),was,false)?;
+                        let mut bytes=Vec::new();
+                        (&mut *file).take(MAX_FILE+1).read_to_end(&mut bytes)?;
+                        if bytes.len() as u64>MAX_FILE{return Err(io::Error::other("file too large"));}
+                        bytes
+                    };
+                    #[cfg(not(windows))]
                     let content = fs::read(dir.join("blobs").join(was))?;
                     if hash(&content) != *was {
                         return Err(io::Error::other("kept bytes are damaged"));
@@ -1004,11 +1024,20 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
                     Ok(content)
                 })
                 .transpose()?;
+            #[cfg(windows)]
+            workspace_authority.restore(&p,after.get(&p),content.as_deref())?;
+            #[cfg(not(windows))]
             restore(workspace, &p, after.get(&p), content.as_deref())?;
             Ok(())
         })();
         match result {
-            Ok(()) => restored.push(p),
+            Ok(()) => {
+                restored.push(p);
+                #[cfg(all(windows,test))]
+                retention::pause_at("job250-undo-file-written");
+            }
+            #[cfg(windows)]
+            Err(e) if e.get_ref().is_some_and(|source|source.is::<crate::store_windows::WorkspaceUndoUncertain>())=>return Err(e),
             Err(e) => left.push(json!({"path":p,"why":e.to_string()})),
         }
     }
@@ -1103,7 +1132,22 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
             Ok(state)=>state,
             Err(why)=>{plan.cannot.push((format!("a reply ({id})"),why.to_string()));continue;}
         };
-        if state.receipt.is_some(){undone.push(id);continue;}
+        if let Some(receipt)=state.receipt{
+            // A Windows partial Undo is a real receipt but is not a
+            // proof that all of this turn's changes are back. Never let
+            // an all-or-none put-back skip the remaining files as done.
+            #[cfg(windows)]
+            if let Some(left)=receipt["leftAlone"].as_array().filter(|rows|!rows.is_empty()){
+                plan.cannot.extend(left.iter().map(|row|(
+                    row["path"].as_str().unwrap_or(id).to_owned(),
+                    row["why"].as_str().unwrap_or("the previous Undo left this file alone").to_owned()
+                )));
+                continue;
+            }
+            #[cfg(not(windows))]
+            let _=receipt;
+            undone.push(id);continue;
+        }
         if state.claimed{plan.cannot.push((format!("a reply ({id})"),retention::CLAIMED.into()));continue;}
         let Some(value)=state.record else{
             plan.cannot.push((format!("a reply ({id})"),"no record of what it changed was kept".into()));
@@ -1155,6 +1199,12 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
         }
     }
     plan.files = plan.steps.iter().map(|s| s.path.clone()).collect();
+    // Tell the person at the preview, not only after they confirm. The
+    // Windows single-turn partial road is not an all-or-none restore.
+    #[cfg(windows)]
+    if !plan.files.is_empty(){
+        plan.cannot.extend(plan.files.iter().cloned().map(|p|(p,"Safe Undo cannot put back all these files on Windows.".to_owned())));
+    }
     // One already undone keeps its own claim and receipt: a second claim is refused, and nothing would go back.
     for id in turns.iter().filter(|id| !undone.contains(id)) {
         let own: Vec<String> = plan.steps.iter().map(|s| s.path.clone()).filter(|p| changed_by(&dir, id, p)).collect();
@@ -1194,6 +1244,12 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
     let words = |held: &[(String, String)]| held.iter().map(|(path, why)| json!({"path": path, "why": why})).collect::<Vec<_>>();
     if !plan.cannot.is_empty() {
         return Ok(json!({"putBack": [], "leftAlone": words(&plan.cannot), "heldBack": plan.files}));
+    }
+    // Windows supports a partial single-turn Undo, not the rollback
+    // required for an all-or-none multi-turn put-back. Do not claim or
+    // change a file on this road until exact replacement can be proved.
+    if cfg!(windows) && !plan.files.is_empty(){
+        return Err(io::Error::other("Safe Undo cannot put back all these files on Windows."));
     }
     // A multi-turn put-back is an Undo too. A crash after any write may
     // leave an unknown result, so claim all its exact turns first.

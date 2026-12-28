@@ -789,6 +789,18 @@ impl Claude {
     fn settle(&mut self, message: &str) -> Event {
         records::wait_for_stderr(&self.stderr, std::time::Duration::from_secs(2));
         let (stderr, stderr_truncated) = crate::invariants::lock(&self.stderr).text(&self.prompt);
+        // Local Stop's terminal word is not a root-only wait result. Keep a
+        // previous grace-timeout receipt unknown, and never interpret a
+        // remote transport process as proof of a remote turn's ending.
+        if self.cloud.is_none() && (self.stopping.is_some() || self.user_stopped || self.cancelled() || self.exited) {
+            let result=self.control.await_tree(&mut self.child,super::process::TERMINAL_CONFIRM_BUDGET);
+            if let Some(status)=result.root {
+                self.exited=true;
+                self.exit_code=status.code();
+                self.close_stdin();
+            }
+            self.normal.evidence.termination_unconfirmed|=!result.confirmed;
+        }
         let e = &mut self.normal.evidence;
         e.exit_code = self.exit_code;
         e.stderr = stderr;

@@ -10,6 +10,8 @@
 # crate alone is built without optimisation (core and Rune keep theirs, and the job builds the shipping app fully
 # optimised before this): measured on GitHub's Mac, four such parts took 76 minutes in all, with at most 4 GB in the
 # compiler. MAC_TESTS_OPT=3 builds the window's tests as the release does.
+# The tests that listen to a live line (voice_hw::rtc) need the machine to keep up with real time, so they run by
+# themselves, one at a time, after the rest of their program.
 # Every program runs even when one before it failed, so one run names every failure.
 set -euo pipefail
 
@@ -41,7 +43,8 @@ cargo test "${rest[@]}" --no-fail-fast || status=$?
 cargo test --workspace "${features[@]}" --doc || status=$?
 for program in "$kept"/out/*; do
   echo "mac-tests: running $(basename "$program")"
-  python3 scripts/isolated-test-runner.py "$program" || status=$?
+  python3 scripts/isolated-test-runner.py "$program" --skip voice_hw::rtc:: || status=$?
+  python3 scripts/isolated-test-runner.py "$program" voice_hw::rtc:: --test-threads 1 || status=$?
 done
 if [ "$status" -ne 0 ]; then
   echo "mac-tests: FAILED (exit $status); the tests' names are under failures: above"

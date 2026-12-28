@@ -135,13 +135,32 @@ pub(crate) fn open_beneath(_dir: &File, _path: &Path) -> std::io::Result<File> {
         "Page previews are unavailable on this platform.",
     ))
 }
+/// The caller's current page root still has to be a local directory.
+/// Unix preserves the system's chosen-root spelling (e.g. /tmp on macOS).
+/// Windows never asks about a path beyond a root reparse point.
+fn approved_page_root(folder:&Path)->std::io::Result<PathBuf>{
+    #[cfg(windows)]
+    {crate::store_windows::open_preview_root(folder).and_then(|held|crate::store_windows::preview_final_path(&held))}
+    #[cfg(not(windows))]
+    {folder.canonicalize()}
+}
 impl Pages {
     pub fn url_for(&mut self, path: &Path, workspace: Option<&Path>) -> Result<String, String> {
         if !is_page_path(path) {
             return Err("Only a web page (.html) opens as a page.".into());
         }
         let workspace = workspace.ok_or("No conversation folder.")?;
-        let canonical = workspace.canonicalize().map_err(|_| "No conversation folder.")?;
+        #[cfg(not(windows))]
+        let canonical = approved_page_root(workspace).map_err(|_| "No conversation folder.")?;
+        #[cfg(windows)]
+        let (canonical,base)={
+            // Even a selected root can have been replaced. Establish it
+            // through C3's local held-directory walk, not a canonicalization
+            // that might follow a newly inserted network reparse point.
+            let base=crate::store_windows::open_preview_root(workspace).map_err(|_|"No conversation folder.")?;
+            let canonical=crate::store_windows::preview_final_path(&base).map_err(|_|"No conversation folder.")?;
+            (canonical,base)
+        };
         // The chosen folder can itself have a system spelling such as /tmp on a Mac.
         // Below that root, neither a symlink nor a parent component is authority.
         let relative = if path.is_absolute() {
@@ -154,9 +173,6 @@ impl Pages {
         #[cfg(not(windows))]
         let base = open_beneath(&File::open("/").map_err(|_| "No conversation folder.")?,
             canonical.strip_prefix("/").map_err(|_| "No conversation folder.")?)
-            .map_err(|_| "No conversation folder.")?;
-        #[cfg(windows)]
-        let base = crate::store_windows::open_preview_root(&canonical)
             .map_err(|_| "No conversation folder.")?;
         let mut relative = relative.to_path_buf();
         if let Err(why) = open_beneath(&base, &relative) {
@@ -221,7 +237,7 @@ impl Pages {
     pub(crate) fn belongs_to(&self, address: &str, folder: &Path) -> bool {
         let Some(url) = Url::parse(address).ok().filter(|u| local_origin(u)) else { return false; };
         let Some(root) = url.host_str().and_then(|host| self.roots.get(host)) else { return false; };
-        root.still_here() && folder.canonicalize().is_ok_and(|folder| root.path.starts_with(folder))
+        root.still_here() && approved_page_root(folder).is_ok_and(|folder| root.path.starts_with(folder))
     }
     pub fn read_in(&self, address: &str, allowed_roots: &[&Path]) -> Response {
         let Ok(u) = Url::parse(address) else {
@@ -236,7 +252,7 @@ impl Pages {
         if !root.still_here()
             || !allowed_roots
                 .iter()
-                .filter_map(|p| p.canonicalize().ok())
+                .filter_map(|p| approved_page_root(p).ok())
                 .any(|p| root.path.starts_with(p))
         {
             return refused(403, "Outside the page's folder.");
@@ -318,7 +334,7 @@ pub(crate) struct MountedPage {
 
 impl MountedPage {
     pub(crate) fn open(path: &Path, folder: &Path) -> Result<Self, String> {
-        let workspace = folder.canonicalize().map_err(|_| "No conversation folder.")?;
+        let workspace = approved_page_root(folder).map_err(|_| "No conversation folder.")?;
         let mut pages = Pages::default();
         let address = pages.url_for(path, Some(folder))?;
         Ok(Self { pages, address, workspace })

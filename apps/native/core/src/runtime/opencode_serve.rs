@@ -378,6 +378,15 @@ impl Serve {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed) || self.cloud_closing() || crate::run_cli::interrupted()
     }
+    #[cfg(test)]
+    pub(super) fn terminal_peer_for_test(&mut self,command:&mut Command) {
+        self.process=Some(Process::spawn(command).unwrap());
+    }
+    #[cfg(test)]
+    pub(super) fn expire_stop_for_test(&mut self) {
+        self.stop().unwrap();
+        self.stopping=Some(Instant::now()-Duration::from_millis(1500));
+    }
     fn finish(&mut self, reason: Option<&str>) {
         if self.ended {
             return;

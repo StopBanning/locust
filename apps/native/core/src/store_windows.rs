@@ -138,6 +138,23 @@ fn final_name_for(file:&File,flags:u32)->io::Result<PathBuf>{
     Ok(PathBuf::from(OsString::from_wide(&text[..len as usize])))
 }
 fn final_name(file:&File)->io::Result<PathBuf>{final_name_for(file,0)}
+/// Actual held name, never a pathname canonicalization of a reply request.
+pub(crate) fn preview_final_path(file:&File)->io::Result<PathBuf>{
+    final_name(file)
+}
+pub(crate) fn preview_path_matches(expected:&Path,actual:&Path)->bool{
+    let same=preview_local_spelling(expected).ok().zip(preview_local_spelling(actual).ok());
+    same.as_ref().and_then(|(a,b)|ordinal_same(a.to_str()?,b.to_str()?))==Some(true)
+}
+/// A name already held by a checked caller may have the DOS verbatim
+/// spelling. Convert only the local drive form; never resolve a UNC/device.
+pub(crate) fn preview_local_spelling(actual:&Path)->io::Result<PathBuf>{
+    let (drive,parts)=parse(actual)?;
+    let mut path=PathBuf::from(format!("{}:\\",drive as char));
+    for name in parts{path.push(name);}
+    Ok(path)
+}
+
 fn real_volume_root(file:&File)->io::Result<()> {
     // A drive letter can be SUBST to a protected subdirectory. The GUID
     // spelling of an actual volume root has no additional components.
@@ -159,9 +176,23 @@ fn parse(path:&Path)->io::Result<(u8,Vec<OsString>)>{
     }
     Ok((drive.to_ascii_uppercase(),names))
 }
-struct LocalMemory(*mut c_void);
+pub(crate) struct LocalMemory(*mut c_void);
+impl LocalMemory { pub(crate) fn as_ptr(&self)->*mut c_void { self.0 } }
 impl Drop for LocalMemory{fn drop(&mut self){if !self.0.is_null(){unsafe{LocalFree(self.0);}}}}
 fn private_descriptor()->io::Result<LocalMemory>{
+    private_descriptor_for("", "FA")
+}
+// For a pipe, a client may read/write bytes, never create additional pipe
+// instances. For the random config directory, inherit the owner's file ACE.
+pub(crate) fn permission_pipe_descriptor()->io::Result<LocalMemory>{
+    // CreateFileW asks for FILE_READ_ATTRIBUTES (0x80) beside whatever it is given: without it here, only an
+    // administrator's program could open the pipe.
+    private_descriptor_for("", "0x00120083")
+}
+pub(crate) fn permission_directory_descriptor()->io::Result<LocalMemory>{
+    private_descriptor_for("OICI", "FA")
+}
+fn private_descriptor_for(inherit:&str, owner_rights:&str)->io::Result<LocalMemory>{
     // Current process user SID, never an account name or inherited public DACL.
     let mut token=ptr::null_mut();
     os(unsafe{OpenProcessToken(GetCurrentProcess(),8,&mut token)})?;
@@ -182,7 +213,7 @@ fn private_descriptor()->io::Result<LocalMemory>{
     if len==256{return Err(refused());}
     let sid=String::from_utf16(unsafe{std::slice::from_raw_parts(sid_text,len)}).map_err(|_|refused())?;
     if !sid.starts_with("S-1-")||!sid.chars().all(|c|c=='S'||c=='-'||c.is_ascii_digit()){return Err(refused());}
-    let sddl=terminated(OsStr::new(&format!("O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})")));
+    let sddl=terminated(OsStr::new(&format!("O:{sid}D:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA)(A;{inherit};{owner_rights};;;{sid})")));
     let mut descriptor=ptr::null_mut();
     os(unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut descriptor,ptr::null_mut())})?;
     Ok(LocalMemory(descriptor))
@@ -400,7 +431,7 @@ thread_local!{
 #[cfg(test)]
 pub(crate) fn before_create_for_test(f:impl FnOnce()+'static){BEFORE_CREATE.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
-fn after_published_for_test(f:impl FnOnce()->io::Result<()>+'static){AFTER_PUBLISHED.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
+pub(crate) fn after_published_for_test(f:impl FnOnce()->io::Result<()>+'static){AFTER_PUBLISHED.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
 pub(crate) fn before_retry_for_test(f:impl FnOnce()+'static){BEFORE_RETRY.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
@@ -472,6 +503,147 @@ pub(crate) fn open_import_source(store:&Store,dir:&Path,name:&str,publish:bool)-
     let id=checked_kind(&file,false)?;
     if id.volume!=chain.held[0].1.volume{return Err(refused());}
     Ok(Held{file,chain:Some(chain),protected,id:Some(id),temporary:publish.then(||OsString::from(name)),published:std::sync::atomic::AtomicBool::new(false)})
+}
+
+#[cfg(test)]
+thread_local!{
+    static BEFORE_UNDO_PUBLISH:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
+    static BEFORE_UNDO_DELETE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
+}
+#[cfg(test)]
+pub(crate) fn before_undo_publish_for_test(f:impl FnOnce()+'static){
+    BEFORE_UNDO_PUBLISH.with(|slot|*slot.borrow_mut()=Some(Box::new(f)));
+}
+#[cfg(test)]
+pub(crate) fn before_undo_delete_for_test(f:impl FnOnce()+'static){
+    BEFORE_UNDO_DELETE.with(|slot|*slot.borrow_mut()=Some(Box::new(f)));
+}
+
+/// A workspace selected by the checked checkpoint owner, not a grant
+/// to write Store's profile. Hold the original ordinary directory chain
+/// throughout Undo; every file's parent must still descend from it.
+pub(crate) struct WorkspaceUndo {
+    root:PathBuf,
+    chain:Chain,
+    forbidden:Vec<Identity>,
+    reserved:Vec<Reservation>,
+    protected:Vec<Chain>,
+}
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceUndoUncertain;
+impl std::fmt::Display for WorkspaceUndoUncertain{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        f.write_str("Undo was started but its answer was not confirmed. Check the files before asking again.")
+    }
+}
+impl std::error::Error for WorkspaceUndoUncertain{}
+fn undo_uncertain()->io::Error{io::Error::other(WorkspaceUndoUncertain)}
+
+impl WorkspaceUndo {
+    pub(crate) fn open(store:&Store,workspace:&Path)->io::Result<Self>{
+        // Keep protected app data out even when the selected workspace is
+        // an ancestor of a profile. A pre-open canonicalize of workspace
+        // would hide a junction; walk the original spelling first.
+        let (mut forbidden,reserved,mut protected)=protected(store,workspace)?;
+        let profile=walk(store.root(),false,&[],&[])?;
+        forbidden.push(checked_kind(profile.top(),true)?);
+        protected.push(profile);
+        let chain=walk(workspace,false,&forbidden,&reserved)?;
+        let root=final_name(chain.top())?;
+        Ok(Self{root,chain,forbidden,reserved,protected})
+    }
+    pub(crate) fn root(&self)->&Path{&self.root}
+    fn parent(&self,relative:&str)->io::Result<(Chain,OsString)>{
+        let path=Path::new(relative);
+        if relative.is_empty()||path.components().any(|c|!matches!(c,Component::Normal(n) if valid_leaf(n))){
+            return Err(io::Error::other("outside this folder"));
+        }
+        self.chain.verify()?;
+        for p in &self.protected{p.verify()?;}
+        let full=self.root.join(path);
+        let leaf=full.file_name().ok_or_else(refused)?.to_os_string();
+        let chain=walk(full.parent().ok_or_else(refused)?,false,&self.forbidden,&self.reserved)?;
+        let depth=self.chain.held.len()-1;
+        if chain.held.get(depth).map(|(_,id)|*id)!=Some(self.chain.held[depth].1){return Err(refused());}
+        chain.check_leaf(&leaf)?;
+        Ok((chain,leaf))
+    }
+
+    /// Missing destinations use an exclusive, synced ordinary sibling and
+    /// a handle-relative NO-REPLACE publication. Deletion is by the exact
+    /// unchanged held file. An existing edited destination cannot safely
+    /// be replaced by ordinary rename on Windows: dropping its held handle
+    /// to permit replacement would lose compare-and-swap authority.
+    pub(crate) fn restore(&self,relative:&str,expected:Option<&String>,content:Option<&[u8]>)->io::Result<()>{
+        use std::io::{Read,Write};
+        let (chain,name)=self.parent(relative)?;
+        let current=match open_relative(Some(chain.top()),&name,READ_ATTR|READ_DATA|READ_CONTROL|DELETE,
+            SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
+            Ok(mut file)=>{
+                let id=checked_kind(&file,false)?;
+                if id.volume!=chain.held[0].1.volume{return Err(refused());}
+                let actual=final_name(&file)?;
+                if ordinal_same(actual.file_name().and_then(OsStr::to_str).ok_or_else(refused)?,name.to_str().ok_or_else(refused)?)!=Some(true){return Err(refused());}
+                let mut bytes=Vec::new();
+                (&mut file).take(crate::checkpoints::MAX_FILE+1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64>crate::checkpoints::MAX_FILE{return Err(io::Error::other("file too large"));}
+                if expected!=Some(&crate::checkpoints::hash(&bytes)){return Err(io::Error::other("changed since the turn"));}
+                Some((file,id))
+            }
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{
+                if expected.is_some(){return Err(io::Error::other("removed since the turn"));}
+                None
+            }
+            Err(e)=>return Err(e),
+        };
+        if let Some((file,id))=current{
+            if content.is_some(){
+                return Err(io::Error::other("Safe Undo cannot replace an existing file on Windows."));
+            }
+            // A checked parent does not alone establish the identity of a
+            // leaf. Recheck the named file while still denying ordinary
+            // write/delete opens, and remove by the original file handle.
+            chain.verify()?;
+            let named=open_relative(Some(chain.top()),&name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,
+                FILE_OPEN,OPEN_REPARSE,false)?;
+            if checked_kind(&named,false)?!=id{return Err(refused());}
+            drop(named);
+            #[cfg(test)]
+            BEFORE_UNDO_DELETE.with(|slot|if let Some(f)=slot.borrow_mut().take(){f();});
+            let delete:u8=1;
+            os(unsafe{SetFileInformationByHandle(handle(&file),FILE_DISPOSITION_INFO,(&delete as *const u8).cast(),1)})?;
+            drop(file);
+            // An unconfirmed postcondition is not a refused deletion.
+            // Preserve the turn claim rather than write a false receipt.
+            return match open_relative(Some(chain.top()),&name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,
+                FILE_OPEN,OPEN_REPARSE,false){
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),
+                _=>Err(undo_uncertain()),
+            };
+        }
+        let Some(content)=content else{return Ok(());};
+        let temp=OsString::from(format!(".locust-undo-{}.part",crate::native::uuid_v4()?));
+        chain.check_leaf(&temp)?;
+        chain.verify()?;
+        // Unlike profile files, ordinary workspace files inherit the
+        // folder's permissions. No private-data ACL is imposed on them.
+        let file=open_relative(Some(chain.top()),&temp,READ_ATTR|READ_CONTROL|WRITE_DATA|APPEND_DATA|DELETE,
+            SHARE_READ,FILE_CREATE,NON_DIRECTORY|OPEN_REPARSE,false)?;
+        let id=checked_kind(&file,false)?;
+        if id.volume!=chain.held[0].1.volume{return Err(refused());}
+        let mut staged=Held{file,chain:Some(chain),protected:vec![],id:Some(id),temporary:Some(temp),published:std::sync::atomic::AtomicBool::new(false)};
+        let result=staged.write_all(content).and_then(|()|staged.sync_all()).and_then(|()|{
+            #[cfg(test)]
+            BEFORE_UNDO_PUBLISH.with(|slot|if let Some(f)=slot.borrow_mut().take(){f();});
+            publish(&staged,&name,false)
+        });
+        if result.is_err(){
+            if staged.published.load(std::sync::atomic::Ordering::Acquire){return Err(undo_uncertain());}
+            cleanup(&staged);
+        }
+        result
+    }
 }
 
 pub(crate) fn open_lock(store:&Store,dir:&Path,name:&str)->io::Result<Held>{

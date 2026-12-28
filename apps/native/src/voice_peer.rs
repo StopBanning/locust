@@ -277,6 +277,7 @@ impl AudioPeer for Peer {
         let worker = thread::Builder::new()
             .name("talk-audio".into())
             .spawn(move || {
+                locust_core::live_sound::thread_comes_first();
                 let _over = Over { link: opening.link.clone(), connected };
                 relay(&mut opening, &stop, &muted);
                 drop(streams);

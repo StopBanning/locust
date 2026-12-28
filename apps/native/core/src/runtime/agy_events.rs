@@ -148,6 +148,7 @@ struct Held {
 }
 
 pub struct AgyNormalizer {
+    pub(super) termination_unconfirmed: bool,
     /// The line being read, sanitized, for its events' evidence (Electron's evidenceFor); cleared at finish.
     raw: Option<(Value, bool)>,
     /// The type of the record being read (its `type` or `event`), for a diagnostic's evidence.
@@ -182,6 +183,7 @@ pub struct AgyNormalizer {
 impl Default for AgyNormalizer {
     fn default() -> Self {
         Self {
+            termination_unconfirmed: false,
             raw: None,
             kind: None,
             result_raw: None,
@@ -233,9 +235,8 @@ impl AgyNormalizer {
             "signal": null, "stderr": text(&self.stderr.0, 16384), "stderrTruncated": self.stderr.1,
             "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
-            // Electron passes the runner's own word, true only when stopping the process could not be confirmed; a run that
-            // failed is not that, and these drivers confirm every stop they make.
-            "terminationUnconfirmed": false,
+            // The owned driver supplies observed whole-tree termination evidence.
+            "terminationUnconfirmed": self.termination_unconfirmed,
             "startedAt": crate::ledger_write::now(), "finishedAt": crate::ledger_write::now()
         })
     }

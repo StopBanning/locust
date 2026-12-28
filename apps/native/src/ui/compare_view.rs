@@ -5455,23 +5455,27 @@ impl ColumnFiles {
     }
 
     fn file_at(&self, root: &Path, path: &str) -> Result<PathBuf, ColumnFileRefusal> {
-        let wanted = self.folder().unwrap_or(root).join(path);
-        match wanted.canonicalize() {
-            Ok(resolved) if resolved.is_file() && resolved.starts_with(root) => Ok(resolved),
-            // Only a missing file in a retained, authorized worktree gets the ordinary reader refusal.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound
-                && (crate::file_menu::contains(root, &wanted)
-                    || self.folder().is_some_and(|folder| crate::file_menu::contains(folder, &wanted))) => Err(ColumnFileRefusal::Missing),
-            _ => Err(ColumnFileRefusal::Outside),
+        let folder=self.folder().unwrap_or(root);
+        let wanted=folder.join(path);
+        use locust_core::file_authority::{checked_regular_file,ReadRefusal};
+        match checked_regular_file(&wanted,&[folder.to_path_buf(),root.to_path_buf()]) {
+            Ok(resolved) if resolved.starts_with(root)=>Ok(resolved),
+            Err(ReadRefusal::Missing)=>Err(ColumnFileRefusal::Missing),
+            _=>Err(ColumnFileRefusal::Outside),
         }
     }
 
-    pub(super) fn file_for_copy(&self, s: &State, path: &str) -> Result<PathBuf, Option<&'static str>> {
+    pub(super) fn file_for_copy_with_root(&self, s: &State, path: &str) -> Result<(PathBuf,PathBuf), Option<&'static str>> {
         let root = self.current_folder(s).ok_or(None)?;
-        self.file_at(&root, path).map_err(|why| match why {
+        self.file_at(&root, path).map(|file|(file,root)).map_err(|why| match why {
             ColumnFileRefusal::Missing => Some(locust_core::text_files::NOT_THERE),
             ColumnFileRefusal::Outside => None,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_for_copy(&self,s:&State,path:&str)->Result<PathBuf,Option<&'static str>>{
+        self.file_for_copy_with_root(s,path).map(|(file,_)|file)
     }
 
     pub(super) fn open(&self, s: &mut State, path: &str) {

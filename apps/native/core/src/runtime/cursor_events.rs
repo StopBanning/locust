@@ -241,6 +241,7 @@ struct OpenTool {
 
 #[derive(Default)]
 pub struct CursorNormalizer {
+    pub(super) termination_unconfirmed: bool,
     /// The line being read, sanitized, for its events' evidence (Electron's evidenceFor); cleared at finish.
     raw: Option<(Value, bool)>,
     /// The type of the record being read (its `type` or `event`), for a diagnostic's evidence.
@@ -296,9 +297,8 @@ impl CursorNormalizer {
             "outputLimitExceeded": self.output_limit_exceeded,
             "oversizedRecordsDropped": self.oversized_dropped,
             "forcedTerminationAttempted": cancelled,
-            // Electron passes the runner's own word, true only when stopping the process could not be confirmed; a run that
-            // failed is not that, and these drivers confirm every stop they make.
-            "terminationUnconfirmed": false,
+            // The owned driver supplies observed whole-tree termination evidence.
+            "terminationUnconfirmed": self.termination_unconfirmed,
             "startedAt": crate::ledger_write::now(),
             "finishedAt": crate::ledger_write::now()
         })
