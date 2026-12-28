@@ -68,7 +68,10 @@ fn three_hundred_rewritten_files_cost_two_git_diffs_not_three_hundred() {
 #[test]
 fn each_file_gets_the_patch_its_own_diff_gives() {
     let (t, git) = repo("each");
-    let names = ["plain.txt", "with space.txt", "ünïcødé.txt", "sub/dir/deep.rs", "staged.txt", "gone.txt", "picture.bin", "tab\there.txt", "quote\"d.txt"];
+    // NTFS disallows tab and double-quote in names; DEL still forces
+    // Git's escaped-name path and a single quote is legal.
+    let odd = if cfg!(windows) { ["del\u{007f}here.txt", "quote'd.txt"] } else { ["tab\there.txt", "quote\"d.txt"] };
+    let names = ["plain.txt", "with space.txt", "ünïcødé.txt", "sub/dir/deep.rs", "staged.txt", "gone.txt", "picture.bin", odd[0], odd[1]];
     for name in names {
         let path = t.0.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -78,7 +81,7 @@ fn each_file_gets_the_patch_its_own_diff_gives() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "first"]);
     let (patches, changed, _, _) = observe(&t.0, || {
-        for name in ["plain.txt", "with space.txt", "ünïcødé.txt", "sub/dir/deep.rs", "tab\there.txt", "quote\"d.txt"] {
+        for name in ["plain.txt", "with space.txt", "ünïcødé.txt", "sub/dir/deep.rs", odd[0], odd[1]] {
             std::fs::write(t.0.join(name), format!("first line of {name}\nsecond, changed\nthird\n")).unwrap();
         }
         std::fs::write(t.0.join("staged.txt"), "first line of staged.txt\nstaged only\n").unwrap();
