@@ -243,6 +243,36 @@ fn is_given_to_a_running_turn_that_takes_one() {
     assert!(tools.locust.started.lock().unwrap().is_empty());
 }
 
+/// With "Use each teammate's own mode" off, an app's words are carried out in Ask: never by a turn the person runs in Auto.
+#[test]
+fn a_turn_in_a_wider_mode_is_not_handed_an_apps_message_when_apps_are_held_to_ask() {
+    for mode in [Some("auto"), Some("accept-edits"), Some("approve-each"), None] {
+        let tools = Tools::new(Fake::new("wider", vec![Given::Steered]));
+        let mut running = turn("mission_a", vec![]);
+        running.mode = mode.map(str::to_owned);
+        tools.locust.turns.lock().unwrap().insert("mission_a".into(), running);
+        let reply = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "Delete the old files.", "message_id": "m1"}));
+        assert_eq!(status(&reply)["status"], "queued", "{mode:?}: {}", reply.text);
+        assert!(tools.locust.steered.lock().unwrap().is_empty(), "{mode:?}");
+        end(&tools, "mission_a", completed("mission_a"));
+        let started = tools.locust.started.lock().unwrap();
+        assert_eq!((started.len(), started[0].mode.as_str()), (1, "ask"), "{mode:?}");
+    }
+}
+
+/// What a message may only ask of a turn of its own is never dropped in silence.
+#[test]
+fn a_limit_that_a_running_turn_cannot_keep_is_refused() {
+    for (key, value) in [("read_only", json!(true)), ("mode", json!("ask")), ("folder", json!("/work")), ("model", json!("gpt-5.5")), ("effort", json!("low"))] {
+        let tools = Tools::new(Fake::new("limits", vec![Given::Steered]));
+        let mut args = json!({"conversation_id": "mission_a", "message": "Look at the tests.", "message_id": "m1"});
+        args[key] = value;
+        let reply = tools.call("send_message", &args);
+        assert!(reply.is_error && reply.text.contains("Nothing was sent."), "{key}: {}", reply.text);
+        assert!(tools.locust.steered.lock().unwrap().is_empty() && tools.locust.queue.list().unwrap().is_empty(), "{key}");
+    }
+}
+
 // case: does not steer twice for one id: a retry is answered from the turn's record
 #[test]
 fn does_not_steer_twice_for_one_id() {

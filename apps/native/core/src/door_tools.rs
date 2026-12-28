@@ -1855,7 +1855,16 @@ impl<L: Locust> Tools<L> {
                 }
             }
         }
-        match self.locust.steer_message(&turn.mission_id, message, &message_id) {
+        // A running turn keeps the mode, folder and model it was started with, and a waiting message has no room for
+        // others: said now, or a message sent as read-only would be carried out in Auto.
+        if args["read_only"] == true || ["mode", "folder", "model", "effort"].iter().any(|key| !args[*key].is_null()) {
+            return ToolResult::refused("It is working, and a mode, folder, model, effort or read_only can only go with a message that starts a turn. Send it again once read_reply shows this turn has finished, or leave them out. Nothing was sent.");
+        }
+        // With "Use each teammate's own mode" off, what an app says is carried out in Ask. A turn the person runs in a
+        // wider mode is not handed it: it waits, and starts as its own turn in Ask.
+        let held_to_ask = !self.locust.own_mode() && !turn.mode.as_deref().is_some_and(|mode| READ_ONLY.contains(&mode));
+        let given = if held_to_ask { crate::mid_turn::Given::Refused } else { self.locust.steer_message(&turn.mission_id, message, &message_id) };
+        match given {
             crate::mid_turn::Given::Steered | crate::mid_turn::Given::Already => return Self::steered_reply(&message_id),
             crate::mid_turn::Given::Refused => {}
             crate::mid_turn::Given::Unknown => {
