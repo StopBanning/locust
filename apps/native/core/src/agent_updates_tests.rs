@@ -259,7 +259,8 @@ impl Effects for Arc<Fake> {
     }
     fn latest(&self, _: &str) -> Option<Release> {
         self.calls.lock().unwrap().latest += 1;
-        Some(self.latest.clone())
+        // No version at all is npm not answering.
+        (!self.latest.version.is_empty()).then(|| self.latest.clone())
     }
     fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
         self.held.clone()
@@ -461,6 +462,34 @@ fn says_when_an_update_failed_and_keeps_saying_it() {
 }
 
 #[test]
+fn a_look_nobody_answered_is_made_again_at_the_next_tick() {
+    let (u, f) = run(Setup { latest: Some(Release { version: String::new(), published_at: None }), ..setup() });
+    u.tick();
+    assert_eq!(u.state().checked_at, None, "nothing was heard, so nothing was checked");
+    u.tick();
+    assert_eq!(f.calls.lock().unwrap().latest, 2);
+}
+
+#[test]
+fn a_failed_update_is_not_said_once_that_version_is_installed_another_way() {
+    let failed = Status::Failed { version: "0.156.1".into(), what: "npm could not replace the files.".into(), at: "2026-09-24T11:00:00.000Z".into() };
+    let saved = Saved { checked_at: Some(now() - HOUR), latest: [("@openai/codex".to_owned(), released("0.156.1", 40))].into(), last: [("codex".to_owned(), failed)].into(), ..nothing_saved() };
+    let fake = Arc::new(Fake {
+        saved: Mutex::new(Some(saved)),
+        in_use: false,
+        latest: released("0.156.1", 40),
+        install_ok: true,
+        discovered: Discovered { version: Some("0.156.1".into()), ..codex() },
+        held: None,
+        calls: Mutex::new(Calls::default()),
+        gate: Mutex::new(None),
+    });
+    let u = Updates::new(Box::new(fake));
+    u.tick();
+    assert_eq!(first(&u), Status::Current);
+}
+
+#[test]
 fn a_past_update_is_said_again_until_something_newer_is_out() {
     // 0.156.1 landed last time; discovery now reports it, and npm's newest is the same: the row keeps saying so.
     let last = Status::Updated { from: "0.153.0".into(), to: "0.156.1".into(), at: "2026-09-24T11:00:00.000Z".into() };
@@ -589,18 +618,41 @@ fn npms_answer_is_the_latest_tag_and_the_time_it_went_out() {
 // folder on its command line, is found in the real process table's bytes.
 #[test]
 fn the_in_use_check_finds_a_process_whose_path_has_a_non_ascii_letter() {
-    let folder = format!("{}/locust-in-use-caf\u{e9}-check", std::env::temp_dir().display());
-    let mut child = std::process::Command::new("/bin/sh").args(["-c", "sleep 15; true", &format!("{folder}/agent.js")]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    // Read here, not by the real effect, which refuses to run in a test.
-    let table = std::process::Command::new("ps").args(["-eo", "command"]).output().unwrap().stdout;
-    let found = processes_using_bytes(&folder, &table);
-    let found_loud = processes_using_bytes(&folder.to_uppercase(), &table);
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("locust-in-use-caf\u{e9}-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let arg = folder.join("agent.js");
+    let folder = folder.to_str().unwrap();
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "sleep 15; true", arg.to_str().unwrap()]);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("python3");
+        command.args(["-c", "import sys; sys.stdin.read()", arg.to_str().unwrap()]);
+        command
+    };
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    #[cfg(not(windows))]
+    let platform = "darwin";
+    #[cfg(windows)]
+    let platform = "win32";
+    // Read the real local process table using exactly the production platform
+    // probe command, not a synthetic table or a live provider effect.
+    let (program, args, _) = in_use_command_for(platform, &|n| std::env::var(n).ok(), &|p| std::path::Path::new(p).exists());
+    let table = std::process::Command::new(program).args(args).output();
     let _ = child.kill();
     let _ = child.wait();
+    let table = table.unwrap();
+    assert!(table.status.success(), "{:?}", table.stderr);
+    let table = table.stdout;
+    let found = processes_using_for(platform, folder, &table);
+    let found_loud = processes_using_for(platform, &folder.to_uppercase(), &table);
     assert!(found, "the process with {folder} on its command line is in use");
     assert!(found_loud, "case does not matter");
-    assert!(!processes_using_bytes(&format!("{folder}-nobody"), &table));
+    assert!(!processes_using_for(platform, &format!("{folder}-nobody"), &table));
 }
 
 #[test]
@@ -619,6 +671,10 @@ fn the_real_effects_refuse_to_run_in_a_test() {
     let saved = Saved { automatic: false, chosen: true, ..nothing_saved() };
     m.save(&saved);
     assert_eq!(m.load(), Some(saved));
+    // Nothing else is left beside it, and a file that is there but cannot be read never turns updates back on.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::write(dir.join(FILE), "").unwrap();
+    assert!(m.load().is_some_and(|saved| !saved.automatic && saved.chosen));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -657,6 +713,8 @@ fn a_runtimes_row_offers_update_when_the_download_is_the_persons_to_start_not_fo
     assert!(!offers_update(Some(&waiting_view(Why::TooNew))));
     assert!(!offers_update(Some(&view(Status::Updating { version: "0.156.1".into() }))));
     assert!(!offers_update(Some(&view(Status::Current))));
+    // One that failed is offered again: "stopped unexpectedly" is never tried again on its own.
+    assert!(offers_update(Some(&view(Status::Failed { version: "0.156.1".into(), what: UNEXPECTED_STOP.into(), at: "2026-09-24T11:05:00".into() }))));
     assert!(!offers_update(None));
 }
 
@@ -1151,4 +1209,21 @@ fn windows_in_use_asks_powershell_with_utf8_normalizes_slashes_and_fails_closed(
     assert!(in_use_from("win32", folder, Err("powershell exited 1")).is_err());
     assert!(in_use_from("win32", folder, Ok(b"   \r\n")).is_err());
     assert!(in_use_from("darwin", "/opt/homebrew/lib/node_modules/@openai/codex", Ok(b"")).is_err());
+}
+
+/// What the window's update holds is seen by whatever process starts the turns, and let go with it.
+#[test]
+fn an_agent_being_replaced_is_seen_from_its_lock_and_only_while_it_is_held() {
+    let root = std::env::temp_dir().join(format!("locust-updates-lock-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    assert!(!being_replaced(&store, "codex"));
+    assert!(!store.root().join("runtime-updating-codex.lock").exists(), "asking leaves nothing behind");
+    let held = hold_replacing(store.root(), "codex").unwrap();
+    assert!(being_replaced(&store, "codex"));
+    assert!(!being_replaced(&store, "copilot"), "another agent is not held back by it");
+    drop(held);
+    assert!(!being_replaced(&store, "codex"));
+    let _ = std::fs::remove_dir_all(&root);
 }

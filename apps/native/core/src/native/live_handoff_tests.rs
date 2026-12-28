@@ -196,3 +196,25 @@ fn live_handoff_settled_read_checks_the_terminal_missions_exact_run_and_the_chec
     fs::write(&path, snapshot.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
     assert!(crate::ledger::read_settled_handoff(&path, &source).is_err(), "a foreign terminal receipt cannot settle this writer");
 }
+
+/// Its work is in the cloud's copy of the folder: another agent would begin again here, in the folder itself.
+#[test]
+fn a_turn_on_a_cloud_computer_is_not_stopped_to_be_handed_over() {
+    let t = Temp::new();
+    let _installed = hooks::install(t.store(), fake("success"));
+    let (at_start, let_start) = pause_source();
+    let source = start(&t).conversation_id;
+    at_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    let path = t.store().write_path(&source).unwrap();
+    let whole = std::fs::read_to_string(&path).unwrap();
+    let (first, rest) = whole.split_once('\n').unwrap();
+    let mut first: Value = serde_json::from_str(first).unwrap();
+    first["metadata"]["cloudComputer"] = json!(true);
+    let marked = format!("{first}\n{rest}");
+    std::fs::write(&path, marked).unwrap();
+    assert_eq!(crate::engine_api::InProcess.handoff(request(&source)).unwrap_err(), super::super::live_handoff::ON_THE_CLOUD);
+    assert!(!with_running(|m| m[&source].load(Ordering::Acquire)), "it goes on");
+    std::fs::write(&path, whole).unwrap();
+    let_start.send(()).unwrap();
+    finished(&source);
+}

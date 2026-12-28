@@ -130,7 +130,7 @@ fn confirm_from_settings_keeps_every_unshown_turn_and_the_trashed_turns_owner() 
     assert_eq!(unbounded_preview.deleted, ["mission_1", "mission_later"]);
     crate::backup_section::confirm_retention(&mut s);
     crate::backup_section::finish_privacy_test_work(&mut s);
-    assert!(matches!(&s.settings_panel.privacy.retention, RetentionUiState::Done(words) if words == "Deleted 1 turn."));
+    assert!(matches!(&s.settings_panel.privacy.retention, RetentionUiState::Done(words) if words == "Moved 1 turn to the Trash."));
     assert!(unshown.is_file(), "Confirm has to pass the preview's exact ids");
     assert!(!shown.exists());
     assert!(p.history.join(".trash/mission_1.jsonl").is_file());
@@ -222,7 +222,7 @@ fn deleting_old_turns_and_restoring_ask_what_is_running_at_the_press() {
         crate::backup_section::finish_privacy_test_work(&mut s);
         assert!(path.is_file(), "{fresh:?}: the turn is still being written");
         match (&fresh, &s.settings_panel.privacy.retention) {
-            (Ok(_), RetentionUiState::Done(words)) => assert_eq!(words, "Deleted 0 turns."),
+            (Ok(_), RetentionUiState::Done(words)) => assert_eq!(words, "Moved 0 turns to the Trash."),
             (Err(_), RetentionUiState::Error(why)) => assert_eq!(why, "The missions could not be pruned."),
             (_, other) => panic!("{fresh:?}: {other:?}"),
         }

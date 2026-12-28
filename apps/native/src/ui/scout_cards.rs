@@ -83,6 +83,8 @@ pub(super) struct Panel {
     pub notes_resize: TextEdit,
     pub goal_pending: Option<String>,
     pub notes_draft: Option<TextEdit>,
+    /// The saved notes as they were when this draft was begun.
+    pub notes_opened: Option<String>,
     pub notes_pending: Option<String>,
     #[cfg(test)]
     pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
@@ -145,6 +147,7 @@ impl Default for Panel {
             notes_resize: scout_textarea_resize(),
             goal_pending: None,
             notes_draft: None,
+            notes_opened: None,
             notes_pending: None,
             #[cfg(test)]
             notes_work_for_test: None,
@@ -631,8 +634,9 @@ pub(super) fn save_notes(s: &mut State, text: String) {
     let Some(host) = ensure_host(s) else { return };
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
+    let opened = s.scout.notes_opened.clone();
     s.scout.action_job.request((), move |()| {
-        match host.scout.save_notes_checked(&text){
+        match host.scout.save_edited_notes(&text, opened.as_deref()){
             Ok(state)=>ActionOutcome::State(state),Err(_)=>ActionOutcome::SettingFailed,
         }
     });
@@ -684,6 +688,13 @@ pub(super) fn dismiss_cards(s: &mut State, card_ids: Vec<String>, how: Option<Sc
     }
 }
 
+const SENT_NOT_NOTED: &str = "Sent, but Scout could not note it, so its answer will not come back as a card.";
+
+/// Its ask went out though the card is still here, so it offers no second Send.
+fn sent_not_noted(panel: &Panel, card: &ScoutCard) -> bool {
+    panel.post_errors.get(&card.card_id).is_some_and(|why| why == SENT_NOT_NOTED)
+}
+
 pub(super) fn sent_comment(
     s: &mut State,
     card_id: String,
@@ -691,8 +702,16 @@ pub(super) fn sent_comment(
     teammate_id: String,
 ) {
     if let Some(host) = ensure_host(s) {
-        let st = host.scout.sent_comment(&card_id, &mission_id, &teammate_id);
-        s.scout.state = Some(st);
+        match host.scout.sent_comment(&card_id, &mission_id, &teammate_id) {
+            Ok(st) => {
+                s.scout.post_errors.remove(&card_id);
+                s.scout.state = Some(st);
+            }
+            // It went out, so it is never sent again from here: the card stays and says what will be missing.
+            Err(_) => {
+                s.scout.post_errors.insert(card_id, SENT_NOT_NOTED.to_owned());
+            }
+        }
     } else if let Some(st) = &mut s.scout.state {
         st.cards.retain(|c| c.card_id != card_id);
     }
@@ -1317,6 +1336,13 @@ fn render_card(
             );
         }
         box_el = box_el.child(post_box);
+    } else if let Some(err) = panel.post_errors.get(&card.card_id) {
+        box_el = box_el.child(
+            text(err.clone())
+                .font(type_::BODY_INHERITED)
+                .color(l.c("text-primary"))
+                .wrap(),
+        );
     }
 
     let mut actions = row().w_full().gap(l.t.px("space-3")).center_y().flex_wrap();
@@ -1355,6 +1381,7 @@ fn render_card(
         actions = actions.child(post_btn).child(edit_btn);
     }
     if view::card_shows_draft(card)
+        && !sent_not_noted(panel, card)
         && let Some(draft) = card.fact.draft.clone()
     {
         let send_label = format!("Send to {}", draft.name);
@@ -1606,6 +1633,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
 
     let mut actions = Vec::new();
     if view::card_shows_draft(card)
+        && !sent_not_noted(&s.scout, card)
         && let Some(draft) = &card.fact.draft
     {
         let send_label = format!("Send to {}", draft.name);
@@ -3584,6 +3612,36 @@ pub(super) mod tests {
         assert!(updated_words.contains("Post it on #212"));
     }
 
+    #[test]
+    fn an_ask_that_was_sent_but_could_not_be_noted_says_so_on_its_card() {
+        let root = std::env::temp_dir().join(format!("scout-not-noted-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("scout.json", &serde_json::json!({"settings":{"on":false},"cards":[
+            {"cardId":"c_ask","at":"2026-12-20T12:00:00Z","key":"comment-ask:fixture","urgency":"now","said":"You asked on #2",
+             "draft":{"teammateId":"tm_fixture","name":"Ada","message":"Made-up ask."},
+             "commentAsk":{"id":"7","repository":"acme/app","number":2,"url":"https://github.com/acme/app/issues/2","message":"Made-up ask."}}
+        ]})).unwrap();
+        let mut s = base_state(true);
+        s.demo = true;
+        s.data = Some(store.clone());
+        let host = ensure_host(&mut s).unwrap();
+        let mut state = host.scout.state_checked().unwrap();
+        state.settings.on = true;
+        s.scout.state = Some(state);
+        std::fs::write(store.root().join("scout.json"), b"damaged").unwrap();
+        sent_comment(&mut s, "c_ask".into(), "m_fixture".into(), "tm_fixture".into());
+        let rt = render_state(s, home_sec_el);
+        let words = collect_rt_text(&rt);
+        assert!(words.contains("You asked on #2"), "{words}");
+        assert!(words.contains(SENT_NOT_NOTED), "{words}");
+        assert!(rt.find("scout-send-c_ask").is_none(), "it went out once, so it is not offered again");
+        assert!(rt.find("scout-draft-c_ask").is_none());
+        assert!(rt.find("scout-dismiss-c_ask").is_some());
+        drop(rt);
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // case: says when posted or failed and never offers Post again
     #[test]
     fn comment_answer_post_card_says_when_posted_or_failed_and_never_offers_post_again() {
@@ -3630,5 +3688,17 @@ pub(super) mod tests {
         assert!(!w2.contains("Post it on #212"));
         assert!(!w2.contains("Change it first"));
         assert!(rt2.find("scout-post-send-c_failed").is_none());
+    }
+
+    // An ask that went out but could not be noted offers no Send on the board either: a press there would send it twice.
+    #[test]
+    fn the_board_offers_no_send_for_an_ask_that_went_out_but_could_not_be_noted() {
+        let mut s = board_test_state(vec![board_wait_card_now(true)], false);
+        s.scout.post_errors.insert("card_now".into(), SENT_NOT_NOTED.to_owned());
+        let rt = render_state(s, draw_board_dark);
+        assert!(collect_rt_text(&rt).contains("Atlas has waited 25 minutes for your OK."), "the card stays");
+        assert!(rt.find("board-scout-send-card_now").is_none(), "it went out once, so it is not offered again");
+        assert!(rt.find("board-scout-change-card_now").is_none());
+        assert!(rt.find("board-scout-dismiss-card_now").is_some());
     }
 }

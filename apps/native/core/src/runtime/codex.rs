@@ -67,6 +67,8 @@ pub struct Codex {
     input: SyncSender<Vec<u8>>,
     control: Arc<Control>,
     lines: Receiver<io::Result<Wire>>,
+    /// The run loop is waiting for the person to answer a card, and takes no lines meanwhile.
+    at_a_card: Arc<AtomicBool>,
     normal: Normalizer,
     compact_limit_override: bool,
     queued: VecDeque<Event>,
@@ -139,14 +141,18 @@ enum Queued {
 /// Hand a line to the run loop. With the queue full the reader waits for room, and the server's pipe fills behind it,
 /// so the server waits: as long as the loop takes lines, since each one taken makes room. A line that finds none in
 /// `STALLED_WITHIN` means the loop took nothing all that while: it is not draining, and the run is stopped rather than
-/// leave a gap in its record.
-fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>) -> Queued {
-    let since = Instant::now();
+/// leave a gap in its record. While the person decides on a card nothing is taken, and that is no stall: the server
+/// waits on its pipe until the card is answered.
+fn queue(tx: &SyncSender<io::Result<Wire>>, mut value: io::Result<Wire>, at_a_card: &AtomicBool) -> Queued {
+    let mut since = Instant::now();
     loop {
         match tx.try_send(value) {
             Ok(()) => return Queued::Taken,
             Err(mpsc::TrySendError::Disconnected(_)) => return Queued::Gone,
             Err(mpsc::TrySendError::Full(back)) => value = back,
+        }
+        if at_a_card.load(Ordering::Acquire) {
+            since = Instant::now();
         }
         if since.elapsed() >= STALLED_WITHIN {
             return Queued::Stalled;
@@ -169,7 +175,11 @@ impl Codex {
         let remote = cloud.is_some();
         let compact_limit_override = command.get_args().any(|arg|
             arg.to_str().is_some_and(|arg| arg.starts_with("model_auto_compact_token_limit=")));
-        let mut child = super::process::spawn(command, Stdio::piped(), if remote { Stdio::null() } else { Stdio::piped() })?;
+        let mut child = if remote {
+            super::process::spawn(command,Stdio::piped(),Stdio::null())?
+        } else {
+            super::process::spawn_runtime(command,Stdio::piped(),Stdio::piped())?
+        };
         let (stderr, stderr_reader) = if remote {
             // gh/ssh may print credentials or sign-in addresses to stderr. Do not retain them.
             (Arc::new(Mutex::new(String::new())), None)
@@ -214,6 +224,8 @@ impl Codex {
             .expect("spawn configured this pipe and it has not been taken");
         let (tx, lines) = mpsc::sync_channel(MAX_QUEUED_RECORDS);
         let reader_control = control.clone();
+        let at_a_card = Arc::new(AtomicBool::new(false));
+        let person_decides = at_a_card.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             loop {
@@ -255,7 +267,7 @@ impl Codex {
                         channel.release(mission);
                     }
                 }
-                match queue(&tx, value) {
+                match queue(&tx, value, &person_decides) {
                     Queued::Taken => {}
                     Queued::Stalled => {
                         reader_control.fail(OVERFLOW_MESSAGE);
@@ -276,6 +288,7 @@ impl Codex {
             input,
             control,
             lines,
+            at_a_card,
             normal: Normalizer::default(),
             compact_limit_override,
             queued: VecDeque::new(),
@@ -536,10 +549,18 @@ impl Codex {
             let params = v["params"].clone();
             let result = match method_owned.as_str() {
                 "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                    self.answer_approval(&method_owned, &params, wire_id.clone())?
+                    self.at_a_card.store(true, Ordering::Release);
+                    let answer = self.answer_approval(&method_owned, &params, wire_id.clone());
+                    self.at_a_card.store(false, Ordering::Release);
+                    answer?
                 }
                 // A question is answered, in any mode: it authorizes nothing (question-answers.test.ts).
-                "item/tool/requestUserInput" => self.answer_question(&method_owned, &params, wire_id.clone())?,
+                "item/tool/requestUserInput" => {
+                    self.at_a_card.store(true, Ordering::Release);
+                    let answer = self.answer_question(&method_owned, &params, wire_id.clone());
+                    self.at_a_card.store(false, Ordering::Release);
+                    answer?
+                }
                 // The legacy requests are never put on a card; their refusal is their own shape (0.172 schema).
                 "execCommandApproval" | "applyPatchApproval" => crate::approval::codex_legacy_refusal(),
                 // Anything else is refused in its own shape (codexRefusalFor): an elicitation declined, a permissions
@@ -627,6 +648,13 @@ impl Codex {
             ));
             return Ok(crate::approval::codex_refusal());
         }
+        // Codex names no folder with a file change. Without the turn's own, a rule about a folder ("never change
+        // package.json here") reads as about somewhere else and is passed over.
+        let mut placed = params.clone();
+        if placed.is_object() && placed["cwd"].is_null() && !self.folder.is_empty() {
+            placed["cwd"] = json!(self.folder);
+        }
+        let params = &placed;
         let channel = self
             .approvals
             .clone()
@@ -877,6 +905,10 @@ impl Runtime for Codex {
         self.approvals = turn.approvals.clone();
         self.mission_id = turn.mission_id.clone();
         self.run_id = turn.run_id.clone();
+        // Keep the original in the approval/file authority. The protocol cwd
+        // is the checked ordinary child spelling, not a new filesystem root.
+        let child_cwd = if self.cloud.is_some() { turn.folder.to_string_lossy().into_owned() }
+            else { crate::child_paths::text(&turn.folder)? };
         self.folder = turn.folder.to_string_lossy().into_owned();
         self.mode = turn.mode;
         self.request(
@@ -887,7 +919,9 @@ impl Runtime for Codex {
         // The run's skills, before the thread starts so its first turn lists them (codex-app-server-run.ts). Refused,
         // the turn runs without them.
         if !self.sealed && self.cloud.is_none() {
-            let roots = crate::skills::roots(&turn.mission_id);
+            let roots = crate::skills::roots(&turn.mission_id).iter()
+                .map(|root| crate::child_paths::text(std::path::Path::new(root)))
+                .collect::<io::Result<Vec<_>>>()?;
             if !roots.is_empty() {
                 let _ = self.request("skills/extraRoots/set", json!({"extraRoots": roots}));
             }
@@ -897,7 +931,7 @@ impl Runtime for Codex {
         // read-only is Codex's sandbox, and a program outside it may write. The other modes keep their Codex as it is.
         let mut config = if policy.sandbox == "read-only" {
             // A refused read is said in Codex's own words, which tell whether updating it would help; a stop is a stop.
-            let (settings, failure) = match self.request("config/read", json!({"cwd":turn.folder})) {
+            let (settings, failure) = match self.request("config/read", json!({"cwd":child_cwd})) {
                 Ok(read) => (read["config"].clone(), None),
                 Err(_) if self.cancelled() => return Err(err("Interrupted before the turn started")),
                 Err(refused) => (Value::Null, Some(refused.to_string())),
@@ -935,7 +969,7 @@ impl Runtime for Codex {
         let config = if config.as_object().is_some_and(|c| c.is_empty()) { None } else { Some(config) };
         let result = match &turn.resume {
             None => {
-                let mut params = json!({"cwd":turn.folder,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
+                let mut params = json!({"cwd":child_cwd,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
                 if let Some(config) = &config {
                     params["config"] = config.clone();
                 }
@@ -945,7 +979,7 @@ impl Runtime for Codex {
                 self.request("thread/start", params)?
             }
             Some(prior) => {
-                let mut params = json!({"threadId":prior,"excludeTurns":true,"cwd":turn.folder,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
+                let mut params = json!({"threadId":prior,"excludeTurns":true,"cwd":child_cwd,"sandbox":policy.sandbox,"approvalPolicy":policy.approval_policy});
                 if let Some(config) = &config {
                     params["config"] = config.clone();
                 }
@@ -1427,6 +1461,49 @@ mod tests {
         }
         assert_eq!(runtime.control.failure(), None);
         assert!(said.iter().enumerate().all(|(i, n)| *n == i.to_string()), "every line, in order");
+    }
+    #[test]
+    fn a_person_who_takes_a_while_over_a_card_does_not_stop_the_run() {
+        let lines = MAX_QUEUED_RECORDS + 300;
+        let mut command = Command::new("python3");
+        command.args([
+            "-c",
+            &format!("import json, sys\nprint(json.dumps({{'id':9,'method':'item/fileChange/requestApproval','params':{{'threadId':'t1','itemId':'i1'}}}}))\nfor i in range({lines}):\n    sys.stdout.write(json.dumps({{'method':'item/agentMessage/delta','params':{{'itemId':'m1','delta':str(i) + ' '}}}}) + '\\n')\nsys.stdout.flush()\nsys.stdin.readline()\nsys.stdin.readline()"),
+        ]);
+        let mut runtime = Codex::spawn(&mut command).unwrap();
+        let channel = Channel::new();
+        runtime.normal.thread = Some("t1".into());
+        runtime.mode = Mode::ApproveEach;
+        runtime.approvals = Some(channel.clone());
+        let decider = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                if let Some(card) = channel.waiting().first() {
+                    std::thread::sleep(STALLED_WITHIN + Duration::from_secs(1));
+                    channel
+                        .decide(crate::approval::Answer::Decision {
+                            approval_id: card.approval_id.clone(),
+                            decision: crate::approval::Decision::ApproveOnce,
+                            reason: None,
+                        })
+                        .unwrap();
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let mut said = 0;
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while said < lines {
+            assert!(Instant::now() < deadline, "timed out after {said} lines");
+            if let Some(ev) = runtime.next_event().unwrap() {
+                assert_ne!(ev.kind, "run.failed", "stopped after {said} lines: {:?}", ev.payload);
+                said += usize::from(ev.kind == "message.delta");
+            }
+        }
+        assert!(decider.join().unwrap(), "the card was asked");
+        assert_eq!(runtime.control.failure(), None);
     }
     #[test]
     fn burst_one_over_cap_ends_the_run_with_electrons_words() {

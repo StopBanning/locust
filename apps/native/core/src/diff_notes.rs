@@ -135,8 +135,9 @@ fn sent_note(row: &str) -> Option<SentDiffNote> {
     // The text follows the last ": " that comes after the place and any quoted code.
     let (head, text) = match rest.find('`') {
         Some(open) => {
-            let close = open + 1 + rest[open + 1..].find('`')?;
-            let after = rest[close + 1..].strip_prefix(": ")?;
+            // Code has backticks of its own: the one that closes it is the first with ": " after it.
+            let close = open + 1 + rest[open + 1..].find("`: ")?;
+            let after = &rest[close + 3..];
             (format!("{}`{}`", &rest[..open], &rest[open + 1..close]), after.to_owned())
         }
         None => {
@@ -178,10 +179,10 @@ pub fn split_diff_notes(text: &str) -> (String, Vec<SentDiffNote>) {
         if rows.is_empty() || !rows.iter().all(|r| r.starts_with("- ")) {
             continue;
         }
-        let notes: Vec<SentDiffNote> = rows.iter().filter_map(|r| sent_note(r.trim())).collect();
-        if notes.is_empty() {
+        // One that cannot be read back leaves the message as it was sent, rather than going missing from it.
+        let Some(notes) = rows.iter().map(|r| sent_note(r.trim())).collect::<Option<Vec<SentDiffNote>>>() else {
             continue;
-        }
+        };
         return (text[..at].trim_end().to_owned(), notes);
     }
     (text.to_owned(), Vec::new())
@@ -211,10 +212,12 @@ pub fn note_outcome(note: &SentDiffNote, edited: &[File]) -> NoteOutcome {
         out
     };
     let wanted = key(&note.path);
-    let Some(file) = edited.iter().find(|f| {
+    // The very file first, then one whose path ends the same way: `src/index.ts` is not the `index.ts` beside it.
+    let same_end = |f: &&File| {
         let have = key(&f.path);
-        have == wanted || have.ends_with(&format!("/{wanted}")) || wanted.ends_with(&format!("/{have}"))
-    }) else {
+        have.ends_with(&format!("/{wanted}")) || wanted.ends_with(&format!("/{have}"))
+    };
+    let Some(file) = edited.iter().find(|f| key(&f.path) == wanted).or_else(|| edited.iter().find(same_end)) else {
         return NoteOutcome::Untouched;
     };
     if file.status == "DELETED" {

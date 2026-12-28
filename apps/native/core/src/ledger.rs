@@ -914,7 +914,7 @@ fn decode_value(mut value: Value) -> Option<Record> {
             }
             let check = value.get("check")?;
             let command = check.get("command")?.as_str()?;
-            if command.is_empty() || command.len() > 500 {
+            if command.is_empty() || command.encode_utf16().count() > 500 {
                 return None;
             }
             crate::edit_check::EditCheckOutcome::parse(check.get("outcome")?.as_str()?)?;
@@ -1335,6 +1335,11 @@ fn parse_peer_link(record: &Value) -> Option<PeerLink> {
 }
 
 impl Transcript {
+    /// How the turn ended, or None while it has not.
+    pub(crate) fn run_end(&self) -> Option<RunEnd> {
+        RunEnd::latest(self.events.values())
+    }
+
     pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
         self.signal_rail.get_or_init(|| crate::signal_rail::build_from(self.events.values(), self.running))
     }
@@ -1898,6 +1903,8 @@ impl Transcript {
                     } else if code == "host.check_fix"
                         || code == "host.relay_ended"
                         || code == "host.named_project"
+                        // Two teammates at work in one folder: the person is told, not only the record.
+                        || code == "host.shared_workspace"
                         || code == crate::checkpoints::PRE_FLIGHT_NOTE
                         // A message given mid-turn whose answer never came, said where it was given (review 13 Dec, E1).
                         || code == crate::mid_turn::UNCONFIRMED_CODE
@@ -2057,7 +2064,7 @@ impl Transcript {
         // Reorder only the projection; keep the person's prompt first and the ledger untouched.
         if let Some(at) = items.iter().position(|item| matches!(item, Item::Plan { .. })) {
             let plan = items.remove(at);
-            let before_work = items.iter().position(|item| !matches!(item, Item::User(_)))
+            let before_work = items.iter().position(|item| !matches!(item, Item::User(_) | Item::CheckFix { .. }))
                 .unwrap_or(items.len());
             items.insert(before_work, plan);
         }
@@ -2178,7 +2185,7 @@ impl Transcript {
             });
         }
         self.recovery =
-            crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()));
+            crate::recovery::offer(phase, &self.checkpoints, usize::from(self.error.is_some()) + self.issues.len());
         self.signal_rail.take();
         self.cost = crate::relay::mission_cost_from_borrowed_events(self.events.values());
         self.refresh_live();
@@ -2221,8 +2228,9 @@ pub fn read_transcript(path: impl AsRef<Path>) -> Transcript {
     let mut transcript = Transcript::default();
     match read_ledger(path.as_ref()) {
         Ok(read) => {
-            transcript.apply(read.records.into_iter().filter_map(decode_value).collect());
+            // First what was wrong with it: whether the turn may be resumed is worked out as its records are applied.
             transcript.issues = read.issues;
+            transcript.apply(read.records.into_iter().filter_map(decode_value).collect());
         }
         Err(error) => transcript.error = Some(error.kind()),
     }
@@ -3577,11 +3585,12 @@ impl Session {
             snapshot.next_model = crate::failure_words::offers_next_model(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model_down = crate::failure_words::offers_next_model_down(reader.transcript.events.values(), snapshot.running);
             snapshot.sign_in = crate::failure_words::offers_sign_in(reader.transcript.events.values(), snapshot.running);
-            snapshot.damaged = reader.transcript.error.is_some();
-            snapshot.recovery = if snapshot.running {
-                None
-            } else {
-                reader.transcript.recovery.clone()
+            // The live reader steps over a bad line and goes on, so the line is what says the record is damaged.
+            snapshot.damaged = reader.transcript.error.is_some() || reader.tail.lines.invalid;
+            snapshot.recovery = match reader.transcript.recovery.clone() {
+                _ if snapshot.running => None,
+                Some(crate::recovery::Offer::Resume { note, .. }) if snapshot.damaged => Some(crate::recovery::unvouched(&note)),
+                offer => offer,
             };
             snapshot.recovery_checkpoint_label = match &snapshot.recovery {
                 Some(crate::recovery::Offer::Resume { epoch, .. }) => {
@@ -4799,16 +4808,16 @@ mod tests {
     #[test]
     fn a_turn_whose_engine_is_gone_reads_as_stopped_at_once() {
         // E5: the engine process that ran it died, so its ledger has no ending and was written just now.
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let dead = child.id();
-        child.wait().unwrap();
-        let temp = Temp::new();
-        let gone = format!("mission_native_{dead}_1");
+        let mut child=crate::process_identity::tests::HeldPeer::new();
+        let gone=child.mission();
+        child.release();
+        let temp=Temp::new();
         write(&temp.path(&gone), &[created(&gone, "Prompt"), delta(1, "Partial", "append", false)]);
         let snapshot = Session::new(temp.0.clone(), gone.clone()).poll().unwrap();
         assert!(!snapshot.running, "its engine is gone, so it is not running, though it was written just now");
-        // A turn of a process that is still there (launchd, pid 1) reads as running.
-        let alive = "mission_native_1_2".to_string();
+        // A turn of an actual process that is still there reads as running.
+        let child=crate::process_identity::tests::HeldPeer::new();
+        let alive=child.mission();
         write(&temp.path(&alive), &[created(&alive, "Prompt"), delta(1, "Partial", "append", false)]);
         assert!(Session::new(temp.0.clone(), alive).poll().unwrap().running);
     }
@@ -4916,9 +4925,27 @@ mod tests {
         assert_eq!(session.poll().unwrap().tip, "child");
     }
 
+    // Open the real directory for a timestamp-only fixture edit. Win32
+    // needs backup semantics for directory handles, plus WRITE_ATTRIBUTES
+    // for SetFileTime. The same directory is changed, not a fake probe.
+    fn mark_folder(dir:&Path, at:SystemTime) {
+        #[cfg(windows)]
+        let file={
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).access_mode(0x180)
+                .custom_flags(0x02000000).open(dir).unwrap()
+        };
+        #[cfg(not(windows))]
+        let file=fs::File::open(dir).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(fs::metadata(dir).unwrap().modified().unwrap(),at,"the fixture's actual directory stamp");
+    }
     /// Sets a folder's last change back, as if its last file had been made a while ago.
     fn age_folder(dir: &Path, by: Duration) {
-        fs::File::open(dir).unwrap().set_modified(SystemTime::now() - by).unwrap();
+        // NTFS stamps are 100 ns; use a representable exact value here so
+        // the positive timestamp assertion does not depend on rounding.
+        let secs=(SystemTime::now()-by).duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        mark_folder(dir,SystemTime::UNIX_EPOCH+Duration::from_secs(secs));
     }
 
     #[test]
@@ -4983,7 +5010,7 @@ mod tests {
         fs::remove_file(temp.path("root")).unwrap();
         // Hold the folder stamp unchanged: the missing-file clause itself,
         // not the new directory mtime, must cause the probe to ask again.
-        fs::File::open(&temp.0).unwrap().set_modified(folder_time).unwrap();
+        mark_folder(&temp.0,folder_time);
         assert!(probe.changed_on_disk(), "a missing file asks for a real reread, never an empty snapshot");
         assert_eq!(probe.changed_on_disk(), session.changed_on_disk());
     }
@@ -5013,7 +5040,7 @@ mod tests {
         assert_eq!(session.scans, 2, "the folder changed just before the scan, so it is listed again");
         // A whole-second time is read as a coarse clock: 1.5 s after it is still within its granule.
         let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() - 60);
-        fs::File::open(&temp.0).unwrap().set_modified(whole).unwrap();
+        mark_folder(&temp.0,whole);
         session.folders_seen = vec![Some(whole)];
         session.scan_began = Some(whole + Duration::from_millis(1500));
         assert!(!session.folders_unchanged());

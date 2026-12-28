@@ -459,6 +459,16 @@ fn start(s: &mut State, drawn: &Drawn) -> Result<u64, String> {
     opened.map(|()| tab)
 }
 
+/// Drop only mounted cards whose exact copy directory is being retired.
+pub(super) fn close_copy_pages(s: &mut State, roots: &[PathBuf]) {
+    let Some(host) = &s.page_cards.host else { return };
+    let closed = crate::invariants::lock(host).close_pages_in_roots(roots);
+    let keys: Vec<_> = s.page_cards.cards.iter().filter_map(|(key, card)| {
+        matches!(card.shown, Shown::Running(tab) if closed.contains(&tab)).then_some(key.clone())
+    }).collect();
+    for key in keys { let_go(s, &key); }
+}
+
 fn let_go(s: &mut State, key: &str) {
     let Some(card) = s.page_cards.cards.remove(key) else { return };
     if let (Shown::Running(tab), Some(host)) = (card.shown, &s.page_cards.host) {

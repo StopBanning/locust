@@ -445,7 +445,11 @@ fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retr
         let child=comparisons.get(&row.reruns[0]).unwrap().unwrap();
         assert!(!child.settled);
         assert!(child.judge.is_none());
-        assert!(engine.stops.lock().unwrap().is_empty());
+        // What it had begun is told to stop, and nothing else is.
+        let begun:Vec<String>=child.slots.iter().flat_map(|c|c.mission_ids.iter().cloned()).collect();
+        let stops=engine.stops.lock().unwrap().clone();
+        assert!(stops.iter().all(|id|begun.contains(id)),"{stops:?} of {begun:?}");
+        assert_eq!(stops.is_empty(),unknown_send,"{stops:?}");
         if unknown_send{
             assert_eq!(engine.sends.lock().unwrap().len(),4);
             assert!(matches!(locust_core::compare::begin_operation(&store,&child.compare_id),Err(e) if e==locust_core::compare::UNKNOWN_COMPARISON));
@@ -502,7 +506,8 @@ fn job225_deliberate_rerun_recovers_only_its_ended_linked_copy_before_a_new_batc
     assert_eq!(job219_desk_answer(&relay,&browser,"stop-old").unwrap()["ok"],true);
     release.send(()).unwrap();
     pump_until(&mut rt,"unconfirmed stop returns the batch's operation",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
-    assert_eq!(*engine.stops.lock().unwrap(),vec![mission.clone()]);
+    // Its end was never confirmed, so it is told once more as the batch lets go. No other run is.
+    assert_eq!(*engine.stops.lock().unwrap(),vec![mission.clone(),mission.clone()]);
     let comparisons=CompareStore::from_store(&store).unwrap();
     let child=comparisons.get(&origin).unwrap().unwrap().reruns[0].clone();
     let copy=locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&child,CompareSlotId::A));

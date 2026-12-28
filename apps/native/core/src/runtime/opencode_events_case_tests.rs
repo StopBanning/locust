@@ -384,6 +384,15 @@ fn still_puts_the_confined_workspace_refusal_first_which_says_more() {
 }
 
 #[test]
+fn an_answer_cut_at_the_models_length_limit_says_so() {
+    let cut = [started(), said("Half of"), stopped("length")];
+    assert!(failed_message(&run(&cut)).contains("length limit"));
+    // Only the last step's end counts.
+    let went_on = [started(), stopped("length"), started(), stopped("tool-calls")];
+    assert!(!failed_message(&run(&went_on)).contains("length limit"));
+}
+
+#[test]
 fn leaves_an_ordinary_non_zero_exit_saying_what_it_always_said() {
     assert!(failed_message(&run_ending(&[], exit(2)).1).contains("without a step that reported it had stopped"));
 }

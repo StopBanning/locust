@@ -56,6 +56,8 @@ pub fn tagged_prompt(message: &str, from_name: Option<&str>, answer: Option<&str
 pub struct Tagged {
     pub started: Vec<String>,
     pub refused: Vec<(String, String)>,
+    /// The engine never said whether these began: neither sent nor refused.
+    pub unsure: Vec<String>,
 }
 
 impl Tagged {
@@ -67,6 +69,9 @@ impl Tagged {
         }
         for (name, why) in &self.refused {
             parts.push(format!("Not sent to {name}: {why}"));
+        }
+        for name in &self.unsure {
+            parts.push(format!("Locust could not tell whether {name} got it. Look at {name}'s conversation before tagging them again."));
         }
         (!parts.is_empty()).then(|| parts.join(" "))
     }
@@ -93,6 +98,7 @@ pub fn send_tagged(
             Err(why) if crate::native::is_room_teammate_busy_error(&why) => {
                 out.refused.push((name.clone(), format!("{name} is busy. Tag them again when they are free.")));
             }
+            Err(why) if crate::desk_actions::unknown(&why) => out.unsure.push(name),
             Err(why) => out.refused.push((name, why)),
         }
     }

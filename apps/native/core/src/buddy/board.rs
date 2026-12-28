@@ -34,7 +34,7 @@ pub struct Ask {
     pub what: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     pub source: Source,
     pub id: String,
@@ -54,6 +54,8 @@ pub struct Session {
     pub last_said: Option<String>,
     pub error: Option<String>,
     pub pid: Option<i32>,
+    pub process_birth: Option<u64>,
+    pub process_visit: u64,
     pub transcript: Option<PathBuf>,
     /// When the last hook event from this session arrived: a transcript written with it is explained by it.
     pub heard_ms: u64,
@@ -130,6 +132,7 @@ struct Entry {
 #[derive(Debug, Default)]
 pub struct Board {
     entries: Vec<Entry>,
+    next_process_visit: u64,
 }
 
 impl Board {
@@ -157,6 +160,8 @@ impl Board {
                 last_said: None,
                 error: None,
                 pid: None,
+                process_birth: None,
+                process_visit: 0,
                 transcript: None,
                 heard_ms: now_ms,
                 desk: Desk::default(),
@@ -164,6 +169,15 @@ impl Board {
             over: false,
         });
         self.entries.len() - 1
+    }
+
+    pub(super) fn note_birth(&mut self,key:&Key,pid:i32,visit:u64,birth:u64){
+        if let Some(i)=self.position(key){
+            let session=&mut self.entries[i].session;
+            if session.pid==Some(pid)&&session.process_visit==visit&&session.process_birth.is_none(){
+                session.process_birth=Some(birth);
+            }
+        }
     }
 
     pub fn apply(&mut self, change: Change, now_ms: u64) -> Option<Pop> {
@@ -192,6 +206,10 @@ impl Board {
             return None;
         }
         let i = self.index_or_create(&key, now_ms);
+        if matches!(change,Change::Seen{pid:Some(_),..}){
+            self.next_process_visit=self.next_process_visit.checked_add(1).expect("buddy process visit exhausted");
+        }
+        let process_visit=self.next_process_visit;
         let entry = &mut self.entries[i];
         let session = &mut entry.session;
         let set_state = |session: &mut Session, state: BuddyState| {
@@ -207,6 +225,10 @@ impl Board {
                     session.folder = folder;
                 }
                 if pid.is_some() {
+                    // A newly heard explicit hook identifies the current session;
+                    // discard a process receipt requested before it, even in the same millisecond.
+                    session.process_birth=None;
+                    session.process_visit=process_visit;
                     session.pid = pid;
                 }
                 if transcript.is_some() {

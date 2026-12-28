@@ -111,6 +111,12 @@ pub(crate) fn ledger_turn<T>(path: &std::path::Path, work: impl FnOnce() -> T) -
     })
 }
 
+#[cfg(test)]
+pub(crate) fn ledger_waiting_for_test(path: &std::path::Path) -> u64 {
+    let key = ledger_key(path);
+    crate::invariants::lock(&GATES.by_ledger).get(&key).map_or(0, |(gate, _)| gate.waiting())
+}
+
 /// The turn of a writer outside this file that reads a ledger's tail and appends after it without naming the ledger
 /// (`approval_record_note::append_approval_record`; the 13 Dec review's D5 found it was the one that did not): it
 /// waits for every ledger's writers and they wait for it, so it is one at a time with whichever file it writes.
@@ -127,9 +133,19 @@ pub(crate) fn run_end_of(path: &std::path::Path) -> io::Result<Option<Option<&'s
     ledger_turn(path, || Ok(known_tail(path)?.map(|tail| tail.state.run_end)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every sync this thread makes fails (a test's drive that has gone away).
+    static SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// One sync of a ledger, counted.
 fn sync_ledger(file: &File, path: &std::path::Path) -> io::Result<()> {
     counts::note_sync(path);
+    #[cfg(test)]
+    if SYNC_FAILS.with(std::cell::Cell::get) {
+        return Err(io::Error::other("The drive did not answer."));
+    }
     file.sync_all()
 }
 
@@ -413,6 +429,13 @@ fn write_after(path: &std::path::Path, tail: Tail, records: Vec<Value>) -> io::R
         serde_json::to_writer(&mut bytes, record)?;
         sizes.push(bytes.len() - start);
         bytes.push(b'\n');
+    }
+    // Asked before a byte is written: the reader stops at a record too long for it, and reads nothing at all of a
+    // ledger past its limit, so writing either would cost the person the turn that is already there.
+    if sizes.iter().any(|size| *size > crate::ledger::MAX_RECORD_BYTES)
+        || tail.len + bytes.len() as u64 > crate::ledger::MAX_LEDGER_BYTES
+    {
+        return Err(io::Error::other("The mission ledger is at its size limit."));
     }
     let written = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut file| {
         file.write_all(&bytes)?;
@@ -964,6 +987,8 @@ pub struct LedgerWriter {
     bytes: u64,
     /// A teammate's keys given to this run: their values are taken out of every record before it is written.
     keys: Vec<crate::teammate_keys::RunKey>,
+    /// Streamed words that end like the start of a key: held until what follows shows whether it is one.
+    unsure: Vec<(crate::runtime::Event, String)>,
     /// Called once, the first time the runtime is seen to begin (`began`): what waits on the run being live.
     on_began: Vec<Box<dyn FnOnce() + Send>>,
 }
@@ -1253,6 +1278,7 @@ impl LedgerWriter {
             tail_end: Vec::new(),
             bytes: 0,
             keys: Vec::new(),
+            unsure: Vec::new(),
             on_began: Vec::new(),
         };
         writer.line(record)?;
@@ -1350,12 +1376,50 @@ impl LedgerWriter {
         self.unsynced.synced.fetch_max(written, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
+    /// The events with a key's value taken out of streamed words too: it arrives in pieces, and no piece holds it whole.
+    /// Words that could be the start of one wait for the next piece; anything else that happens lets them go.
+    fn with_whole_keys(&mut self, events: &[crate::runtime::Event]) -> Vec<crate::runtime::Event> {
+        let mut out = Vec::new();
+        for one in events {
+            let words = (one.kind == "message.delta" && one.payload["operation"] == "append").then(|| one.payload["text"].as_str()).flatten();
+            let Some(words) = words else {
+                out.extend(self.let_go_of_unsure());
+                out.push(one.clone());
+                continue;
+            };
+            let same = |held: &crate::runtime::Event| held.payload["itemId"] == one.payload["itemId"];
+            let before = self.unsure.iter().position(|(held, _)| same(held)).map(|at| self.unsure.remove(at).1).unwrap_or_default();
+            let mut words = crate::teammate_keys::without_key_values(&format!("{before}{words}"), &self.keys);
+            if one.payload["final"] != true {
+                let held = words.split_off(words.len() - crate::teammate_keys::could_become_a_key(&words, &self.keys));
+                if !held.is_empty() {
+                    self.unsure.push((one.clone(), held));
+                }
+            }
+            if !words.is_empty() || one.payload["final"] == true {
+                let mut one = one.clone();
+                one.payload["text"] = json!(words);
+                out.push(one);
+            }
+        }
+        out
+    }
+    fn let_go_of_unsure(&mut self) -> Vec<crate::runtime::Event> {
+        std::mem::take(&mut self.unsure).into_iter().map(|(mut event, held)| {
+            event.payload["text"] = json!(held);
+            event
+        }).collect()
+    }
     pub fn append(
         &mut self,
         kind: &str,
         payload: Value,
         thread: Option<&str>,
     ) -> io::Result<Value> {
+        if !self.unsure.is_empty() {
+            let held = self.let_go_of_unsure();
+            self.write_all(&held)?;
+        }
         let seq = self.sequence + 1;
         let ledger = self.ledger_seq;
         let at = now();
@@ -1386,6 +1450,13 @@ impl LedgerWriter {
     /// A streamed batch (mission-store `appendEvents`): each event its own record, as `append` makes it, and all of
     /// them in one write and one sync, so the batch is on disk whole before anything shows it.
     pub fn append_all(&mut self, events: &[crate::runtime::Event]) -> io::Result<Vec<Value>> {
+        if self.keys.is_empty() {
+            return self.write_all(events);
+        }
+        let events = self.with_whole_keys(events);
+        if events.is_empty() { Ok(Vec::new()) } else { self.write_all(&events) }
+    }
+    fn write_all(&mut self, events: &[crate::runtime::Event]) -> io::Result<Vec<Value>> {
         let (first_seq, first_ledger) = (self.sequence, self.ledger_seq);
         let mut written = Vec::new();
         let mut records = Vec::new();
@@ -1497,9 +1568,35 @@ struct Unsynced {
     written: std::sync::atomic::AtomicU64,
     synced: std::sync::atomic::AtomicU64,
     queued: std::sync::atomic::AtomicBool,
+    /// Syncs that failed one after another.
+    failed: std::sync::atomic::AtomicU32,
 }
 
+/// Failed syncs in a row after which a ledger is left until its next write asks again: about half a minute.
+const SYNC_TRIES: u32 = 30;
+
 impl Unsynced {
+    /// Sync everything written before now, and say whether the ledger is to be looked at again in `SYNC_WITHIN`.
+    fn sync(&self, file: &File, path: &std::path::Path) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Let a write after this point queue itself again, then sync everything written before it.
+        self.queued.store(false, SeqCst);
+        let written = self.written.load(SeqCst);
+        if written > self.synced.load(SeqCst) {
+            match sync_ledger(file, path) {
+                Ok(()) => {
+                    self.synced.fetch_max(written, SeqCst);
+                    self.failed.store(0, SeqCst);
+                }
+                Err(error) => {
+                    self.failed.fetch_add(1, SeqCst);
+                    eprintln!("A turn's record was not synced to the drive: {error}");
+                }
+            }
+        }
+        // A write that landed while it synced, and found it still queued, waits for the next round.
+        self.waits() && self.failed.load(SeqCst) < SYNC_TRIES
+    }
     fn waits(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.written.load(SeqCst) > self.synced.load(SeqCst)
@@ -1543,7 +1640,6 @@ fn sync_later(file: &std::sync::Arc<File>, path: &std::path::Path, unsynced: &st
 
 impl Flusher {
     fn run(&'static self) {
-        use std::sync::atomic::Ordering::SeqCst;
         let mut due = crate::invariants::lock(&self.due);
         loop {
             let now = std::time::Instant::now();
@@ -1558,19 +1654,7 @@ impl Flusher {
             }
             drop(due);
             for (_, file, path, unsynced) in ready {
-                // Let a write after this point queue itself again, then sync everything written before it.
-                unsynced.queued.store(false, SeqCst);
-                let written = unsynced.written.load(SeqCst);
-                if written > unsynced.synced.load(SeqCst) {
-                    match sync_ledger(&file, &path) {
-                        Ok(()) => {
-                            unsynced.synced.fetch_max(written, SeqCst);
-                        }
-                        Err(error) => eprintln!("A turn's record was not synced to the drive: {error}"),
-                    }
-                }
-                // A write that landed while it synced, and found it still queued, waits for the next round.
-                if unsynced.waits() {
+                if unsynced.sync(&file, &path) {
                     sync_later(&file, &path, &unsynced);
                 }
             }

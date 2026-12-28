@@ -87,6 +87,14 @@ pub fn ordinary(path:&Path)->io::Result<PathBuf>{
     }
 }
 
+/// For words only, never for a file operation or an authority comparison.
+pub fn shown(value:&str)->String {
+    #[cfg(windows)]
+    { ordinary_windows(value).unwrap_or_else(|_|value.to_owned()) }
+    #[cfg(not(windows))]
+    { value.to_owned() }
+}
+
 pub fn text(path:&Path)->io::Result<String>{
     let candidate=ordinary(path)?;
     #[cfg(windows)]
@@ -112,6 +120,27 @@ mod tests{
         assert!(ordinary_windows(&format!(r"\\?\C:\{}","x".repeat(257))).is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn job251_the_cursor_and_muse_launch_arguments_name_the_ordinary_checked_workspace() {
+        use std::{fs,sync::atomic::{AtomicU64,Ordering}};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let folder=std::env::temp_dir().join(format!("job251-cli-cwd-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&folder).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _guard=Temp(folder.clone());
+        let root=folder.canonicalize().unwrap();
+        assert!(root.to_string_lossy().starts_with(r"\\?\"));
+        let mode=crate::approval::Mode::Ask;
+        let cursor=crate::runtime::cursor::print_args(&root,mode,None,None,None).unwrap();
+        let muse=crate::runtime::muse::exec_args(&root,mode,None,None,None).unwrap();
+        for args in [&cursor,&muse] {
+            let at=args.iter().position(|arg|arg=="--workspace").unwrap();
+            assert_eq!(&args[at+1],folder.to_str().unwrap());
+        }
+        assert_eq!(folder.canonicalize().unwrap(),root);
+    }
     #[cfg(windows)]
     #[test]
     fn job250_child_path_does_not_replace_an_unrepresentable_windows_name(){
@@ -151,6 +180,8 @@ mod tests{
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         run(&["init","-q","-b","main"]);
+        // This witness tests byte-for-byte checkout, not the host Git user config.
+        run(&["config","core.autocrlf","false"]);
         fs::write(repo.join("fixture"),b"one\n").unwrap();
         run(&["add","fixture"]);
         run(&["-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","one"]);

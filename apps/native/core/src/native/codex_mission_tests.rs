@@ -539,6 +539,23 @@ fn another_runtimes_conversation_is_continued_from_a_checkpoint_with_the_reply_a
     assert_eq!(thread_request(&t)["method"], "thread/start");
 }
 
+/// A turn in which the person answered a card has a line of its own for that. It is not damage.
+#[test]
+fn a_turn_with_an_answered_card_can_be_carried_to_another_agent() {
+    use std::io::Write;
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), None);
+    let prior = earlier(&t, json!({"runtime": "claude"}), &[session_named("thread-prior")]);
+    let add = |line: &str| writeln!(fs::OpenOptions::new().append(true).open(&prior).unwrap(), "{line}").unwrap();
+    let next = records(&prior).len() + 1;
+    add(&json!({"schemaVersion": 27, "recordType": "mission.approval", "ledgerSequence": next, "occurredAt": "2026-11-13T00:00:00.000Z",
+        "approval": {"approvalId": "a1", "kind": "command", "asked": "Run ls?", "answer": "allowed", "by": "card",
+                     "askedAt": "2026-11-13T00:00:00.000Z", "occurredAt": "2026-11-13T00:00:00.000Z"}}).to_string());
+    assert!(!turn_records("mission_prior").unwrap().incomplete);
+    add("{\"schemaVersion\": 27, \"recordTy");
+    assert!(turn_records("mission_prior").unwrap().incomplete, "a broken line still counts");
+}
+
 #[test]
 fn an_ordinary_reply_on_the_same_runtime_is_no_switch() {
     let t = Temp::new();
@@ -1072,7 +1089,10 @@ fn a_codex_thread_gets_locusts_command_guard_for_its_folder_and_none_when_codex_
     assert_eq!(guard["bypass_hook_trust"], true);
     let hook = &guard["hooks"]["PreToolUse"][0];
     assert_eq!((&hook["matcher"], &hook["hooks"][0]["type"], &hook["hooks"][0]["timeout"]), (&json!("Bash"), &json!("command"), &json!(15)));
+    #[cfg(not(windows))]
     assert!(hook["hooks"][0]["command"].as_str().unwrap().ends_with(" --command-guard"));
+    #[cfg(windows)]
+    assert!(hook["hooks"][0]["command"].as_str().unwrap().ends_with(" '--command-guard'"));
     // Another hook Codex would load: no guard, and so no bypass either.
     fs::write(home.join("hooks.json"), r#"{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "theirs"}]}]}}"#).unwrap();
     assert_eq!(crate::command_guard::codex_config_for_home(&folder, Some(&home)), None);
@@ -1212,7 +1232,10 @@ fn on(t: &Temp, runtime: &str, mode: &str, prompt: &str) -> Send {
     mine
 }
 
-// case: runs a read-only Cursor mission where the sandbox is real, and asks for it
+// case: runs a read-only Cursor mission where the sandbox is real, and asks for it.
+// Electron codex-mission.test.ts:1449-1450, 1569-1587 separate the
+// Windows case, which cannot accept the sandbox flag. Both are tested.
+#[cfg(not(windows))]
 #[test]
 fn a_read_only_cursor_mission_runs_under_its_own_command_where_the_sandbox_is_real() {
     let args = crate::runtime::cursor::print_args(Path::new("/workspace"), Mode::Ask, None, None, None).unwrap();
@@ -1220,6 +1243,18 @@ fn a_read_only_cursor_mission_runs_under_its_own_command_where_the_sandbox_is_re
         assert!(args.iter().any(|a| a == flag), "{i} {flag}: {args:?}");
     }
     assert!(args.windows(2).any(|w| w == ["--mode", "ask"]) && args.windows(2).any(|w| w == ["--sandbox", "enabled"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--force"), "{args:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_cursor_mission_uses_ask_without_the_unavailable_windows_sandbox() {
+    let args = crate::runtime::cursor::print_args(Path::new("C:\\workspace"), Mode::Ask, None, None, None).unwrap();
+    for (i, flag) in ["--print", "--trust", "--mode", "ask"].iter().enumerate() {
+        assert!(args.iter().any(|a| a == flag), "{i} {flag}: {args:?}");
+    }
+    assert!(args.windows(2).any(|w| w == ["--mode", "ask"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--sandbox"), "{args:?}");
     assert!(!args.iter().any(|a| a == "--force"), "{args:?}");
 }
 
@@ -1260,7 +1295,9 @@ fn a_copilot_teammate_is_sent_the_effort_it_was_given() {
 #[test]
 fn every_copilot_run_gets_locusts_command_guard_as_a_plugin_and_no_other_runtime_that_plugin() {
     let t = Temp::new();
-    let plugin = t.0.join("native/guard/copilot-command-guard").to_string_lossy().into_owned();
+    // Electron's plugin path is an ordinary native path.join, not a
+    // mixed separator or verbatim profile name.
+    let plugin = t.0.join("native").join("guard").join("copilot-command-guard").to_string_lossy().into_owned();
     {
         let _hook = hooks::install(t.store(), argv_fake(&t, "copilot", &[], false));
         let started = send(on(&t, "copilot", "ask", "Say hi.")).unwrap();
@@ -1539,7 +1576,7 @@ fn a_write_capable_turn_records_observed_edit_for_a_file_modified_on_disk_withou
     // two-teammates-hear-about-each-others-edits: what the run changed is kept for another teammate's next brief here.
     let who = codex(&t).id;
     assert!(!who.is_empty());
-    let folder = t.0.join("work").to_string_lossy().into_owned();
+    let folder = t.0.join("work").canonicalize().unwrap().to_string_lossy().into_owned();
     crate::recent_edits::record(&folder, "tm_other_hand", "Other Hand", &["unreported.txt".to_owned()]);
     let note = crate::recent_edits::overlap_for(&folder, &who).unwrap_or_default();
     assert!(note.contains("- Other Hand changed unreported.txt (last"), "{note}");

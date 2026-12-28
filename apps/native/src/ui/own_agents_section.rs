@@ -24,7 +24,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 pub(crate) enum Done {
     Tested(Result<AcpAgentAnswer, String>),
     Rejected(&'static str),
-    Added { name: String, saved: Result<Vec<AcpAgent>, String> },
+    Added { name: String, command_line: String, saved: Result<Vec<AcpAgent>, String> },
 }
 
 pub(crate) struct Card {
@@ -34,6 +34,8 @@ pub(crate) struct Card {
     command_line: TextEdit,
     busy: bool,
     show_answer: bool,
+    /// The answer came while another page was up: it and the form wait to be seen.
+    unseen: bool,
     more_hover: bool,
     /// What the last Test or Add said, and whether it went well.
     said: Option<(String, bool)>,
@@ -52,6 +54,7 @@ impl Default for Card {
             command_line: command_edit(),
             busy: false,
             show_answer: false,
+            unseen: false,
             more_hover: false,
             said: None,
             armed: None,
@@ -71,16 +74,18 @@ fn reset_form(card: &mut Card) {
     card.command_line = command_edit();
 }
 
-/// Unmount a page's local form, but do not cancel something the person already sent to the store.
+/// Unmount a page's local form, but do not cancel something the person already sent to the store. Until its answer has
+/// been seen, what was typed for it and what it said stay (Electron forgets both).
 pub(super) fn leave(s: &mut State) {
     let card = &mut s.own_agents;
     card.agents = None;
     card.armed = None;
-    card.said = None;
-    card.show_answer = false;
     card.more_hover = false;
-    if !card.name.text.is_empty() || !card.command_line.text.is_empty() {
-        reset_form(card);
+    if !card.busy && !card.unseen {
+        card.said = None;
+        if !card.name.text.is_empty() || !card.command_line.text.is_empty() {
+            reset_form(card);
+        }
     }
     if s.settings_panel.folds.is_open("acp-agents") {
         s.settings_panel.folds.toggle("acp-agents");
@@ -122,7 +127,7 @@ fn meta(agent: &AcpAgent) -> String {
         })
     });
     let models = agent.answer.as_ref().and_then(|a| a.model_option.as_ref()).map_or(0, |o| o.models.len());
-    format!("{}{} \u{b7} {models} models", agent.command_line, who.unwrap_or_default())
+    format!("{}{} \u{b7} {models} model{}", agent.command_line, who.unwrap_or_default(), if models == 1 { "" } else { "s" })
 }
 
 /// Whether the section is on screen: the AI agents page is shown, and a search draws the whole page (Screens.tsx:2831,
@@ -138,8 +143,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if let Some(done) = s.own_agents.job.take() {
         s.own_agents.busy = false;
         let mounted = shown(s);
-        let show_answer = mounted && s.own_agents.show_answer;
-        s.own_agents.show_answer = false;
+        let show_answer = std::mem::take(&mut s.own_agents.show_answer);
+        s.own_agents.unseen = show_answer && !mounted;
         if let Done::Added { saved: Ok(agents), .. } = &done {
             models_changed(s);
             if mounted {
@@ -158,17 +163,25 @@ pub(crate) fn poll(s: &mut State) -> bool {
                         .into_iter().any(|start| why.starts_with(start));
                     s.own_agents.said = Some((if persistence_failed { ADD_FAILED.to_owned() } else { why }, false));
                 }
-                Done::Added { name, saved: Ok(_) } => {
+                Done::Added { name, command_line, saved: Ok(_) } => {
                     s.own_agents.said = Some((format!("{name} is in every teammate's model list, in a group of its own. It runs in Approve each."), true));
-                    reset_form(&mut s.own_agents);
+                    // Another agent typed while this one was tried stays.
+                    if s.own_agents.name.text.trim() == name && s.own_agents.command_line.text.trim() == command_line {
+                        reset_form(&mut s.own_agents);
+                    }
                 }
             }
         }
         changed = true;
     }
+    if shown(s) { s.own_agents.unseen = false; }
     if shown(s) && s.own_agents.agents.is_none() {
-        if let Some(agents) = store(s).and_then(|store| store.list().ok()) {
-            s.own_agents.agents = Some(agents);
+        if let Some(listed) = store(s).map(|store| store.list()) {
+            // A list that does not read is not an empty one: no agents are shown, and the card says why.
+            s.own_agents.agents = Some(listed.unwrap_or_else(|why| {
+                s.own_agents.said = Some((why, false));
+                Vec::new()
+            }));
             changed = true;
         }
     } else if !shown(s) {
@@ -213,7 +226,7 @@ fn add(s: &mut State) {
     }
     run(s, ADD_FAILED, move |store| {
         let saved = store.save(&name, &command_line);
-        Done::Added { name, saved }
+        Done::Added { name, command_line, saved }
     });
 }
 
@@ -234,14 +247,19 @@ fn remove(s: &mut State, drawn: &AcpAgent, tx: &Tx) {
             s.own_agents.armed = None;
             if let Some(store) = store(s) {
                 // Do not confirm against a different saved row with the same slug.
-                if !store.list().is_ok_and(|agents| agents.contains(drawn)) {
-                    s.own_agents.agents = None;
-                    return;
+                match store.list() {
+                    Ok(agents) if agents.contains(drawn) => {}
+                    Ok(_) => { s.own_agents.agents = None; return; }
+                    Err(why) => { s.own_agents.said = Some((why, false)); return; }
                 }
-                // AcpAgentsSettings.tsx:57–61 leaves the list and Test/Add status alone if the write fails.
-                if let Ok(agents) = store.remove(id) {
-                    s.own_agents.agents = Some(agents);
-                    models_changed(s);
+                // AcpAgentsSettings.tsx:57–61 leaves the list alone if the write fails, and says nothing; the reason
+                // is said here.
+                match store.remove(id) {
+                    Ok(agents) => {
+                        s.own_agents.agents = Some(agents);
+                        models_changed(s);
+                    }
+                    Err(why) => s.own_agents.said = Some((why, false)),
                 }
             }
         }

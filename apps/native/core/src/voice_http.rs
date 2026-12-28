@@ -25,44 +25,67 @@ impl TranscriptionTransport for UreqTranscriptionTransport {
         if request.cancel.load(Ordering::Acquire) {
             return Err(());
         }
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout(Duration::from_secs(request.timeout_seconds))
-            .max_idle_connections(0)
-            .build();
-        let content_type = format!("multipart/form-data; boundary={}", request.multipart_boundary);
-        let outcome = agent
-            .post(request.url)
-            .set("Authorization", &request.authorization)
-            .set("Content-Type", &content_type)
-            .send_bytes(&request.body);
-        let response = match outcome {
-            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-            Err(ureq::Error::Transport(_)) => return Err(()),
-        };
-        let status = response.status();
-        // Refuse all redirects even if the client returns the 3xx status directly.
-        if (300..400).contains(&status) {
+        // The request waits on a thread of its own: a cancelled one is let go of at once, as aborting it does in
+        // Electron, or the next recording is refused after it was spoken.
+        let TranscriptionRequest { url, authorization, multipart_boundary, body, timeout_seconds, cancel } = request;
+        let (send, answer) = std::sync::mpsc::channel();
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let theirs = stopped.clone();
+        std::thread::Builder::new().name("voice-typing".into()).spawn(move || {
+            let _ = send.send(post(url, &authorization, &multipart_boundary, &body, timeout_seconds, &theirs));
+        }).map_err(|_| ())?;
+        loop {
+            match answer.recv_timeout(Duration::from_millis(25)) {
+                Ok(answer) => return answer,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(()),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if cancel.load(Ordering::Acquire) => {
+                    stopped.store(true, Ordering::Release);
+                    return Err(());
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
+fn post(url: &str, authorization: &str, boundary: &str, body_sent: &[u8], seconds: u64, stopped: &std::sync::atomic::AtomicBool) -> Result<(u16, Vec<u8>), ()> {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(seconds))
+        .max_idle_connections(0)
+        .build();
+    let content_type = format!("multipart/form-data; boundary={}", boundary);
+    let outcome = agent
+        .post(url)
+        .set("Authorization", authorization)
+        .set("Content-Type", &content_type)
+        .send_bytes(body_sent);
+    let response = match outcome {
+        Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+        Err(ureq::Error::Transport(_)) => return Err(()),
+    };
+    let status = response.status();
+    // Refuse all redirects even if the client returns the 3xx status directly.
+    if (300..400).contains(&status) {
+        return Err(());
+    }
+    let mut reader = response.into_reader();
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        if stopped.load(Ordering::Acquire) {
             return Err(());
         }
-        let mut reader = response.into_reader();
-        let mut body = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            if request.cancel.load(Ordering::Acquire) {
-                return Err(());
-            }
-            let read = reader.read(&mut chunk).map_err(|_| ())?;
-            if read == 0 {
-                break;
-            }
-            if body.len().saturating_add(read) > MAX_RESPONSE_BYTES {
-                return Err(());
-            }
-            body.extend_from_slice(&chunk[..read]);
+        let read = reader.read(&mut chunk).map_err(|_| ())?;
+        if read == 0 {
+            break;
         }
-        Ok((status, body))
+        if body.len().saturating_add(read) > MAX_RESPONSE_BYTES {
+            return Err(());
+        }
+        body.extend_from_slice(&chunk[..read]);
     }
+    Ok((status, body))
 }
 
 #[cfg(test)]
@@ -279,4 +302,31 @@ mod tests {
         assert!(result.is_err());
         assert!(listener.accept().is_err());
     }
+
+    #[test]
+    fn a_cancelled_request_is_let_go_of_while_the_server_still_holds_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url: &'static str = Box::leak(format!("http://{addr}/v1/audio/transcriptions").into_boxed_str());
+        let cancel = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let work = scope.spawn(|| {
+                UreqTranscriptionTransport::new().send(TranscriptionRequest {
+                    url,
+                    authorization: "Bearer synthetic-token".into(),
+                    multipart_boundary: "locust-b".into(),
+                    body: b"wav".to_vec(),
+                    timeout_seconds: 60,
+                    cancel: &cancel,
+                })
+            });
+            // Taken, and never answered while the test runs.
+            let (_held, _) = listener.accept().unwrap();
+            cancel.store(true, Ordering::Release);
+            let since = std::time::Instant::now();
+            assert!(work.join().unwrap().is_err());
+            assert!(since.elapsed() < Duration::from_secs(20), "it waited for the server");
+        });
+    }
+
 }

@@ -387,12 +387,10 @@ fn stops_at_the_turn_limit_and_the_time_limit_and_says_why_a_turn_that_changes_n
             folder: folder_bg,
         })
     });
-    for _ in 0..200 {
-        if !slow_deps.started.lock().unwrap().is_empty() && slow_sched.pending_count() > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // Moved on before the timer is there, the clock never rings and the turn never ends.
+    crate::load_waits::wait_for("the slow turn and its timer", || {
+        !slow_deps.started.lock().unwrap().is_empty() && slow_sched.pending_count() > 0
+    });
     slow_sched.advance_ms(SCOUT_FIX_MS);
     let slow_outcome = handle.join().unwrap();
     assert_eq!(
@@ -499,6 +497,8 @@ struct PendingFixOutcome {
     discarded: Mutex<Vec<String>>,
     apply_result: Mutex<FixApplyResult>,
     apply_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
+    refuse_apply: Mutex<Option<String>>,
+    not_ready: Mutex<Option<String>>,
     outcome: Mutex<Option<ScoutFixOutcome>>,
     cv: Condvar,
 }
@@ -510,6 +510,8 @@ impl PendingFixOutcome {
             stops: Mutex::new(Vec::new()),
             discarded: Mutex::new(Vec::new()),
             apply_hook: Mutex::new(None),
+            refuse_apply: Mutex::new(None),
+            not_ready: Mutex::new(None),
             apply_result: Mutex::new(FixApplyResult::Brought(vec!["answer.txt".into()])),
             outcome: Mutex::new(None),
             cv: Condvar::new(),
@@ -532,6 +534,7 @@ struct CardHarnessDeps {
     check_passes: Mutex<bool>,
     mark: Mutex<u32>,
     teammates: Mutex<HashSet<String>>,
+    project: Mutex<Option<String>>,
     fix_ctrl: Arc<PendingFixOutcome>,
 }
 
@@ -601,6 +604,9 @@ impl ScoutDeps for CardHarnessDeps {
     fn has_check_support(&self) -> bool {
         true
     }
+    fn workspace_id(&self) -> Option<String> {
+        self.project.lock().unwrap().clone()
+    }
     fn has_fixes(&self) -> bool {
         true
     }
@@ -616,9 +622,13 @@ impl ScoutDeps for CardHarnessDeps {
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         self.fix_ctrl.apply_result.lock().unwrap().clone()
     }
+    fn fix_ready_to_apply(&self,_id:&str,_folder:&Path)->Result<(),String>{
+        self.fix_ctrl.not_ready.lock().unwrap().clone().map_or(Ok(()),Err)
+    }
     fn fix_apply_in(&self,id:&str,_folder:&Path)->Result<FixApplyResult,String>{
         let hook=self.fix_ctrl.apply_hook.lock().unwrap().take();
         if let Some(hook)=hook{hook();}
+        if let Some(why)=self.fix_ctrl.refuse_apply.lock().unwrap().take(){return Err(why);}
         Ok(self.fix_apply(id))
     }
     fn fix_discard(&self, fix_id: &str) {
@@ -642,6 +652,7 @@ fn scout_harness() -> (TempDir, Arc<CardHarnessDeps>, Arc<Scout>) {
         check_passes: Mutex::new(false),
         mark: Mutex::new(1),
         teammates: Mutex::new(HashSet::new()),
+        project: Mutex::new(None),
         fix_ctrl: Arc::new(PendingFixOutcome::new()),
     });
     let sched = FakeScheduler::new(1_000_000);
@@ -658,13 +669,7 @@ fn check_card(scout: &Scout) -> Option<super::types::ScoutCard> {
 }
 
 fn wait_until(pred: impl Fn() -> bool) {
-    for _ in 0..200 {
-        if pred() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("condition not reached in time");
+    crate::load_waits::wait_for("what the test waits for", pred);
 }
 
 fn route() -> ScoutRoute {
@@ -962,12 +967,9 @@ fn one_fix_at_a_time_and_a_stop_ends_the_one_under_way_with_its_reason() {
     let first = input(&folder);
     let fixes_bg = fixes.clone();
     let handle = std::thread::spawn(move || fixes_bg.prepare(&first));
-    for _ in 0..400 {
-        if !deps.started.lock().unwrap().is_empty() && sched.pending_count() > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    crate::load_waits::wait_for("the first fix and its timer", || {
+        !deps.started.lock().unwrap().is_empty() && sched.pending_count() > 0
+    });
     assert!(fixes.busy());
     assert_eq!(fixes.prepare(&input(&folder)), ScoutFixOutcome::Unfixed { why: "Scout is preparing another fix.".into(), mission_id: None });
     assert_eq!(deps.started.lock().unwrap().len(), 1, "the second fix started nothing");
@@ -1081,6 +1083,7 @@ fn a_panicking_fix_prepare_clears_busy_slot_and_marks_the_card_unfixed() {
         check_passes: Mutex::new(false),
         mark: Mutex::new(1),
         teammates: Mutex::new(HashSet::new()),
+        project: Mutex::new(None),
         fix_ctrl: Arc::new(PendingFixOutcome::new()),
     });
     let deps = Arc::new(PanickingFirstPrepare {
@@ -1139,10 +1142,14 @@ fn job223_checked_scout_fix_keeps_only_the_recorded_canonical_folder(){
     assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
     #[cfg(unix)]{
         fs::remove_file(first.join("answer.txt")).unwrap();std::os::unix::fs::symlink(second.join("answer.txt"),first.join("answer.txt")).unwrap();
+        let why=copies.ready_to_keep(&id,&first).unwrap_err();
+        assert!(why.contains("a link outside the checked folder"),"{why}");
         assert!(copies.keep_in(&id,&first).is_err());
         assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
         fs::remove_file(first.join("answer.txt")).unwrap();fs::write(first.join("answer.txt"),"old").unwrap();
     }
+    copies.ready_to_keep(&id,&first).unwrap();
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"old","asking writes nothing");
     assert_eq!(copies.keep_in(&id,&first).unwrap(),crate::routine_copy::BringIn::Brought(vec!["answer.txt".into()]));
     assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"new");
 }
@@ -1180,6 +1187,88 @@ fn job223_checked_scout_copy_refuses_a_second_apply_before_the_first_write(){
     }));
     assert_eq!(fixes.apply_in(&id,&project).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
     assert_eq!(fs::read_to_string(project.join("answer.txt")).unwrap(),"new");
+}
+
+// Another fix being thrown away holds the copies for a moment. Nothing was touched, so the next press applies.
+#[test]
+fn a_fix_refused_because_the_copies_were_busy_can_be_applied_at_the_next_press() {
+    let (top, deps, scout) = scout_harness();
+    let seed = serde_json::json!({"settings":{"on":false},"cards":[{"cardId":"card-ready","at":"2026-10-23T11:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture","fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"}}]});
+    fs::write(&deps.file, seed.to_string()).unwrap();
+    *deps.fix_ctrl.refuse_apply.lock().unwrap() = Some(super::fix::COPIES_BUSY.to_owned());
+    assert_eq!(scout.apply_fix_checked("card-ready", top.path()).unwrap_err(), super::fix::COPIES_BUSY);
+    let applied = scout.apply_fix_checked("card-ready", top.path()).unwrap();
+    assert!(matches!(applied.cards[0].fix, Some(ScoutFix::Applied { .. })));
+}
+
+// A fix that goes through a linked folder is refused before anything is written, so every press gives that reason and
+// none of them says it may already have been applied.
+#[test]
+fn a_fix_refused_before_anything_is_written_gives_the_same_reason_at_every_press() {
+    let (top, deps, scout) = scout_harness();
+    let seed = serde_json::json!({"settings":{"on":false},"cards":[{"cardId":"card-ready","at":"2026-10-23T11:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture","fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"}}]});
+    fs::write(&deps.file, seed.to_string()).unwrap();
+    let linked = "The fix named a link outside the checked folder. Nothing was changed.";
+    *deps.fix_ctrl.not_ready.lock().unwrap() = Some(linked.to_owned());
+    *deps.fix_ctrl.refuse_apply.lock().unwrap() = Some(linked.to_owned());
+    for _ in 0..2 {
+        assert_eq!(scout.apply_fix_checked("card-ready", top.path()).unwrap_err(), linked);
+    }
+}
+
+// The check failed in one project and another is open now: its command must not run there, and what the other
+// project's check says must not take the first one's card away.
+#[test]
+fn prepare_again_never_repairs_the_project_that_is_open_for_another_projects_card() {
+    let (_top, deps, scout) = scout_harness();
+    *deps.project.lock().unwrap() = Some("ws_a".into());
+    scout.turn_on(Some(&route()));
+    // Nobody is picked yet, so the card is held and offers Prepare again.
+    scout.set(&ScoutChange {
+        watches: Some(ScoutWatchesPatch { check: Some(true), ..Default::default() }),
+        fixes: Some(ScoutFixSettingsPatch { on: Some(true), ..Default::default() }),
+        ..Default::default()
+    });
+    scout.look();
+    let first = check_card(&scout).unwrap();
+    assert!(matches!(first.fix, Some(ScoutFix::Held { .. })));
+    scout.set(&ScoutChange {
+        fixes: Some(ScoutFixSettingsPatch { teammate_id: Some(Some("tm_wren".into())), per_day: Some(5), ..Default::default() }),
+        ..Default::default()
+    });
+    let elsewhere = Some(ScoutFix::Held {
+        why: "This check failed in another project. Open that project, then press Prepare again.".into(),
+    });
+    let fix_of = |card_id: &str| scout.state().cards.into_iter().find(|c| c.card_id == card_id).and_then(|c| c.fix);
+
+    *deps.project.lock().unwrap() = Some("ws_b".into());
+    scout.fix_again(&first.card_id);
+    assert_eq!(fix_of(&first.card_id), elsewhere);
+    assert!(deps.fix_ctrl.prepared.lock().unwrap().is_empty());
+
+    // The other project's check fails too. It gets a card of its own, and the first card still belongs to its project.
+    scout.set(&ScoutChange {
+        fixes: Some(ScoutFixSettingsPatch { on: Some(false), ..Default::default() }),
+        ..Default::default()
+    });
+    *deps.mark.lock().unwrap() += 1;
+    scout.look();
+    let failing = scout.state().cards.iter().filter(|c| c.fact.key.ends_with(":fails")).count();
+    assert_eq!(failing, 2);
+    scout.set(&ScoutChange {
+        fixes: Some(ScoutFixSettingsPatch { on: Some(true), ..Default::default() }),
+        ..Default::default()
+    });
+    scout.fix_again(&first.card_id);
+    assert_eq!(fix_of(&first.card_id), elsewhere);
+    assert!(deps.fix_ctrl.prepared.lock().unwrap().is_empty());
+
+    // Back in its own project, it is prepared.
+    *deps.project.lock().unwrap() = Some("ws_a".into());
+    scout.fix_again(&first.card_id);
+    wait_until(|| deps.fix_ctrl.prepared.lock().unwrap().len() == 1);
+    deps.fix_ctrl.finish(ScoutFixOutcome::Unfixed { why: "Fixture.".into(), mission_id: None });
+    wait_until(|| matches!(fix_of(&first.card_id), Some(ScoutFix::Unfixed { .. })));
 }
 
 // The exact checked browser Apply road is called with a ready copy. A

@@ -56,8 +56,8 @@ pub const WHAT_LOCUST_CAN_STOP: &[StopRow] = &[
     StopRow {
         runtime: "claude",
         reach: StopReach::EachAction,
-        asks: "In Approve each action: every file change and command, before it runs. In Edit, a command it does not run on its own say, and a change to a file outside this folder.",
-        without: "Reading files, in every mode. In Edit, changes to files in this folder and the commands Claude Code runs on its own say. In Auto, everything. Your account\u{2019}s connectors are not loaded here, so none is called. In every mode, Locust refuses one kind of command without asking: one that ends a browser, Locust or another AI agent that no teammate started, by name or by its id, which would end yours too.",
+        asks: "In Approve each action: every file change, command and connector call, before it runs. In Ask and Plan, every connector call. In Edit, a connector call the teammate was not given (or every one, when \u{201c}Ask before every connector call\u{201d} is on), a command it does not run on its own say, and a change to a file outside this folder.",
+        without: "Reading files, in every mode. In Edit, changes to files in this folder and the commands Claude Code runs on its own say. In Auto, everything. Your account\u{2019}s connectors are loaded only for a teammate you gave one. In every mode, Locust refuses one kind of command without asking: one that ends a browser, Locust or another AI agent that no teammate started, by name or by its id, which would end yours too.",
         always: Some(KEPT_BY_LOCUST),
     },
     StopRow {

@@ -1324,12 +1324,9 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
             begin_delete(s, store, vec![(None, keys)]);
             Ok(())
         }
-        action if action.starts_with("snooze:") => org::settle_mission(
-            &store,
-            &mut s.org,
-            mission_id,
-            Some(Some(action[7..].into())),
-        ),
+        action if action.starts_with("snooze:") => {
+            org::settle_mission(&store, &mut s.org, mission_id, Some(Some(action[7..].into())))
+        }
         action if action.starts_with("group:") => {
             let gid = (action.len() > 6).then_some(&action[6..]);
             let keys = row
@@ -1425,8 +1422,8 @@ pub(super) fn begin_delete(s: &mut State, store: crate::store::Store, groups: Ve
 fn apply_deleted(s: &mut State, store: &crate::store::Store, deleted: &[String]) -> Result<(), String> {
     if deleted.is_empty() { return Ok(()); }
     let ids: Vec<_> = deleted.iter().map(String::as_str).collect();
-    // The small pin/settled settings write uses the window's CURRENT
-    // organisation, not a snapshot which can overwrite a later rename.
+    // The small pin/settled settings write is made to what the file says
+    // now, not to a snapshot which can overwrite a later rename.
     let cleared = org::clear_org_for_deleted(store, &mut s.org, &ids);
     let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
     if shown.is_some_and(|id| deleted.contains(id)) { s.ledger = None; }

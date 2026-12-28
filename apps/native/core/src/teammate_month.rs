@@ -43,12 +43,18 @@ pub fn month_spend_line(spend: Option<&Spend>, limit: Option<f64>) -> Option<Mon
     })
 }
 pub fn parsed_limit(text: &str) -> Result<Option<f64>, &'static str> {
-    let text = text
-        .trim()
-        .strip_prefix('$')
-        .unwrap_or(text.trim())
-        .replace(',', "");
     let text = text.trim();
+    let text = text.strip_prefix('$').unwrap_or(text).trim();
+    // A comma parts thousands and nothing else: "5,50" is five and a half in half of Europe, never 550.
+    let mut groups = text.split('.').next().unwrap_or("").split(',');
+    let first = groups.next().unwrap_or("");
+    let mut thousands = groups.peekable();
+    if thousands.peek().is_some() && ((first.is_empty() || first.len() > 3) || thousands.any(|group| group.len() != 3))
+        || text.split_once('.').is_some_and(|(_, cents)| cents.contains(','))
+    {
+        return Err("Enter a monthly limit between $0.01 and $100,000, or leave it empty.");
+    }
+    let text = text.replace(',', "");
     if text.is_empty() {
         return Ok(None);
     }
@@ -218,7 +224,7 @@ mod tests {
     }
     #[test]
     fn refuses_what_is_not_an_amount_rather_than_saving_a_limit_nobody_meant() {
-        for bad in ["0", "-5", "five", "1e3", "5$", "100001"] {
+        for bad in ["0", "-5", "five", "1e3", "5$", "100001", "5,50", "1,00", ",500", "10,0000", "5.5,0"] {
             assert!(parsed_limit(bad).is_err(), "{bad}");
         }
     }

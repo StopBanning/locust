@@ -66,7 +66,8 @@ pub fn never_served(path: &Path) -> bool {
         .components()
         .filter_map(|c| {
             if let Component::Normal(p) = c {
-                Some(p.to_string_lossy().to_lowercase())
+                // A Mac disk reads the long s and its joined forms as s and st, and lower case leaves them alone.
+                Some(p.to_string_lossy().to_lowercase().replace('ſ', "s").replace(['ﬅ', 'ﬆ'], "st"))
             } else {
                 None
             }
@@ -206,6 +207,19 @@ impl Pages {
             .push(&file_name.to_string_lossy());
         Ok(u.to_string())
     }
+    /// Close capabilities rooted in one of the exact copies the window
+    /// is about to retire. This only compares already-held directory names;
+    /// it does not open a path or grant authority to the kept project.
+    pub(crate) fn revoke_in_roots(&mut self, copies: &[PathBuf]) -> bool {
+        let previous = self.roots.len();
+        self.roots.retain(|_, root| !copies.iter().any(|copy| {
+            #[cfg(windows)]
+            { root.path.ancestors().any(|parent| crate::store_windows::preview_path_matches(parent, copy)) }
+            #[cfg(not(windows))]
+            { root.path.starts_with(copy) }
+        }));
+        self.roots.len() != previous
+    }
     pub fn read(&self, address: &str, workspace: Option<&Path>) -> Response {
         match workspace {
             Some(w) => self.read_in(address, &[w]),
@@ -338,6 +352,10 @@ impl MountedPage {
         let mut pages = Pages::default();
         let address = pages.url_for(path, Some(folder))?;
         Ok(Self { pages, address, workspace })
+    }
+    /// Called immediately before closing the owning tab.
+    pub(crate) fn revoke_in_roots(&mut self, copies: &[PathBuf]) -> bool {
+        self.pages.revoke_in_roots(copies)
     }
     pub(crate) fn address(&self) -> &str { &self.address }
     pub(crate) fn owns(&self, address: &str) -> bool {

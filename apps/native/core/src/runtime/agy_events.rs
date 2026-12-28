@@ -178,6 +178,7 @@ pub struct AgyNormalizer {
     reread_tokens: f64,
     /// What agy said on stderr, kept for the run's end (the process runner's `stderr`), and whether it was cut.
     stderr: (String, bool),
+    output_limit_exceeded: bool,
 }
 
 impl Default for AgyNormalizer {
@@ -208,6 +209,7 @@ impl Default for AgyNormalizer {
             rereads: 0,
             reread_tokens: 0.0,
             stderr: (String::new(), false),
+            output_limit_exceeded: false,
         }
     }
 }
@@ -216,6 +218,10 @@ impl AgyNormalizer {
     /// What agy said on stderr, the person's words already taken out, for the run's end to carry.
     pub fn keep_stderr(&mut self, said: String, truncated: bool) {
         self.stderr = (said, truncated);
+    }
+    /// Locust stopped the run because it sent more than Locust takes in (a line past 8 MiB, or a full queue).
+    pub fn note_output_limit_exceeded(&mut self) {
+        self.output_limit_exceeded = true;
     }
     pub fn with_sandbox(mut self, sandbox: &str) -> Self {
         self.sandbox = sandbox.into();
@@ -233,7 +239,7 @@ impl AgyNormalizer {
         json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
             "signal": null, "stderr": text(&self.stderr.0, 16384), "stderrTruncated": self.stderr.1,
-            "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
+            "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": self.output_limit_exceeded,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
             // The owned driver supplies observed whole-tree termination evidence.
             "terminationUnconfirmed": self.termination_unconfirmed,
@@ -354,7 +360,9 @@ impl AgyNormalizer {
                 json!({"kind":"quota-exhausted","message":q,"evidence":super::events::evidence_of("result", self.result_raw.as_ref())}),
             ));
         }
-        let message = if lost {
+        let message = if self.output_limit_exceeded {
+            "Antigravity sent more than Locust could record, so the run was stopped rather than leave a gap in its record.".into()
+        } else if lost {
             "Antigravity CLI does not have this conversation: it began in the Antigravity app. Send it again and it starts fresh, with the conversation so far.".into()
         } else if self.status.is_none() {
             "Antigravity ended without a record saying the run had finished.".into()

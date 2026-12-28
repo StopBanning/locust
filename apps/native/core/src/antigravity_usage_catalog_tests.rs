@@ -333,6 +333,7 @@ fn sources(run_usage: fn(&str, &[String], &HashMap<String, String>) -> Option<St
         usage_wait: crate::antigravity_usage::default_catalog_wait(),
         usage_kept: Box::leak(Box::default()),
         installed: |_| false,
+        held: || None,
         apple: || false,
     }
 }
@@ -448,4 +449,37 @@ fn the_catalog_read_carries_each_agents_list_and_what_is_installed() {
     assert!(listed.copilot, "copilot is installed");
     assert!(!listed.muse, "muse is not");
     assert!(listed.apple, "Apple's model answers");
+}
+
+/// What the last sweep settled of one agent.
+fn swept(id: &str, ready: bool) -> crate::agents::Found {
+    crate::agents::Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None, auth: crate::agents::Auth::Unknown, ready,
+        status: if ready { crate::agents::Probe::Ready } else { crate::agents::Probe::Unknown },
+        unsupported_note: None, through_cli: false, checking: false,
+    }
+}
+
+/// A Claude or a Cursor that is signed out is never asked for its list, so the list without it is whole, and kept.
+#[test]
+fn an_agent_that_is_signed_out_does_not_make_the_list_incomplete() {
+    let installed = |name: &str| matches!(name, "claude" | "cursor-agent");
+    let out = CatalogSources { installed, held: || Some(vec![swept("claude", false), swept("cursor", false)]), ..sources(|_, _, _| None) };
+    assert!(!read_listed_from(&out).1);
+    // Ready, or not yet known, and listing nothing: the list is not the list.
+    let ready = CatalogSources { installed, held: || Some(vec![swept("claude", true), swept("cursor", false)]), ..sources(|_, _, _| None) };
+    assert!(read_listed_from(&ready).1);
+    let unknown = CatalogSources { installed, ..sources(|_, _, _| None) };
+    assert!(read_listed_from(&unknown).1);
+}
+
+/// A Codex or an Antigravity that is ready and did not answer in time is asked again, not left out for ten minutes.
+#[test]
+fn a_ready_codex_or_antigravity_that_listed_nothing_is_asked_again() {
+    let codex = CatalogSources { held: || Some(vec![swept("codex", true)]), ..sources(|_, _, _| None) };
+    assert!(read_listed_from(&codex).1);
+    let agy = CatalogSources { agy: |_| None, held: || Some(vec![swept("antigravity", true)]), ..sources(|_, _, _| None) };
+    assert!(read_listed_from(&agy).1);
+    let signed_out = CatalogSources { held: || Some(vec![swept("codex", false)]), ..sources(|_, _, _| None) };
+    assert!(!read_listed_from(&signed_out).1);
 }

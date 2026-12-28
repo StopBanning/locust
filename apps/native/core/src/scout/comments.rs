@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::DateTime;
 use regex::Regex;
@@ -164,7 +165,8 @@ fn login_re() -> &'static Regex {
 }
 
 fn repo_re() -> &'static Regex {
-    regex(r"^[A-Za-z0-9_-]+/[A-Za-z0-9_][\w.-]*$")
+    // A name may begin with a dot (`acme/.github`), but is never only dots.
+    regex(r"^[A-Za-z0-9_-]+/\.?[A-Za-z0-9_-][\w.-]*$")
 }
 
 fn trigger_re() -> &'static Regex {
@@ -179,9 +181,38 @@ fn comment_url_tail_re() -> &'static Regex {
     regex(r"#issuecomment-\d+$")
 }
 
-/// One cached signed-in `gh` login per window, and one since-bounded comments list call per look.
+/// The teammate an ask begins with, and the words after the name. A name can be more than one word, can follow an
+/// `@`, and can end in a comma or a colon; "Ada Lovelace" is found before "Ada".
+pub(super) fn named_first<'a, 't>(raw: &'a str, team: &'t [ScoutTeammate]) -> Option<(&'t ScoutTeammate, &'a str)> {
+    let bare = raw.strip_prefix('@').unwrap_or(raw);
+    let mut found: Option<(&'t ScoutTeammate, &'a str)> = None;
+    for mate in team {
+        let name = mate.name.trim();
+        let Some(head) = bare.get(..name.len()) else {
+            continue;
+        };
+        let rest = &bare[name.len()..];
+        let ends = rest
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == ',' || c == ':');
+        if !name.is_empty()
+            && ends
+            && head.eq_ignore_ascii_case(name)
+            && found.is_none_or(|(longest, _)| longest.name.trim().len() < name.len())
+        {
+            found = Some((mate, rest.trim_start_matches([',', ':']).trim()));
+        }
+    }
+    found
+}
+
+/// How long the signed-in `gh` login is trusted: another account can be signed in while Locust is open.
+const LOGIN_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// One signed-in `gh` login, read again after ten minutes, and one since-bounded comments list call per look.
 pub struct CommentReader {
-    login: Mutex<Option<String>>,
+    login: Mutex<Option<(String, Instant)>>, // and until when
 }
 
 impl Default for CommentReader {
@@ -194,6 +225,14 @@ impl CommentReader {
     pub fn new() -> Self {
         Self {
             login: Mutex::new(None),
+        }
+    }
+
+    /// As if ten minutes had passed since the login was read.
+    #[cfg(test)]
+    pub(super) fn forget_login_for_test(&self) {
+        if let Some((_, until)) = self.login.lock().unwrap().as_mut() {
+            *until = Instant::now();
         }
     }
 
@@ -214,7 +253,7 @@ impl CommentReader {
         };
         let own = {
             let cached = self.login.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(login) = cached {
+            if let Some((login, _)) = cached.filter(|(_, until)| Instant::now() < *until) {
                 login
             } else {
                 let Ok(raw) = gh(&["api", "user", "--jq", ".login"], folder) else {
@@ -224,7 +263,7 @@ impl CommentReader {
                 if !login_re().is_match(&trimmed) {
                     return none();
                 }
-                *self.login.lock().unwrap_or_else(|e| e.into_inner()) = Some(trimmed.clone());
+                *self.login.lock().unwrap_or_else(|e| e.into_inner()) = Some((trimmed.clone(), Instant::now() + LOGIN_KEPT));
                 trimmed
             }
         };
@@ -247,9 +286,21 @@ impl CommentReader {
                 page: 1,
                 seen: Vec::new(),
             });
+        // GitHub dates comments by its own clock. Read five minutes further back than the last read, so one is not
+        // passed over when this computer's clock runs fast; `seen` keeps it from being raised twice.
+        let read_at = |iso: &str| {
+            DateTime::parse_from_rfc3339(iso)
+                .ok()
+                .map(|d| d.with_timezone(&chrono::Utc))
+        };
+        let Some(enabled) = read_at(&watch.enabled_at) else {
+            return none();
+        };
+        let asked = read_at(&before.since)
+            .map_or(enabled, |since| (since - chrono::Duration::minutes(5)).max(enabled));
         let list_endpoint = format!(
             "repos/{repository}/issues/comments?since={}&per_page=100&page={}&sort=created&direction=asc",
-            encode_uri_component(&before.since),
+            encode_uri_component(&asked.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             before.page
         );
         let Ok(rows_text) = gh(&["api", &list_endpoint], folder) else {
@@ -259,12 +310,8 @@ impl CommentReader {
             return none();
         };
 
-        let enabled_ms = DateTime::parse_from_rfc3339(&watch.enabled_at)
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(i64::MAX);
-        let since_ms = DateTime::parse_from_rfc3339(&before.since)
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(i64::MAX);
+        // Never before the moment this was turned on.
+        let asked_ms = asked.timestamp_millis();
 
         let mut seen_list = before.seen.clone();
         let mut seen_set: HashSet<String> = seen_list.iter().cloned().collect();
@@ -306,7 +353,7 @@ impl CommentReader {
                 continue;
             };
             let created_ms = created_dt.timestamp_millis();
-            if created_ms < enabled_ms || created_ms < since_ms {
+            if created_ms < asked_ms {
                 continue;
             }
             if seen_set.insert(id_str.clone()) {
@@ -319,17 +366,8 @@ impl CommentReader {
                 continue;
             };
             let raw = body[m.end()..].trim();
-            let first = raw.split_whitespace().next().unwrap_or("");
-            let named = (!first.is_empty())
-                .then(|| {
-                    team.iter()
-                        .find(|mate| mate.name.eq_ignore_ascii_case(first))
-                })
-                .flatten();
-            let task = match named {
-                Some(_) => raw[first.len()..].trim(),
-                None => raw,
-            };
+            let named = named_first(raw, team);
+            let task = named.map_or(raw, |(_, rest)| rest);
             if task.is_empty() {
                 continue;
             }
@@ -368,29 +406,30 @@ impl CommentReader {
             };
             let comment_count = issue.get("comments").and_then(Value::as_u64).unwrap_or(0);
             let comments_page = ((comment_count.saturating_add(99)) / 100).max(1);
-            let Ok(recent_text) = gh(
-                &[
-                    "api",
-                    &format!(
-                        "repos/{repository}/issues/{number_text}/comments?per_page=100&page={comments_page}"
-                    ),
-                ],
-                folder,
-            ) else {
-                return none();
-            };
-            let recent_mapped: Vec<Value> = match serde_json::from_str::<Value>(&recent_text) {
-                Ok(Value::Array(arr)) => arr
-                    .into_iter()
-                    .map(|c| {
+            // The last page of a long thread can hold one or two comments: read the page before it too, so the
+            // brief has the last three.
+            let last_page_thin = comments_page > 1 && matches!(comment_count % 100, 1 | 2);
+            let first_page = if last_page_thin { comments_page - 1 } else { comments_page };
+            let mut recent_mapped: Vec<Value> = Vec::new();
+            for page in first_page..=comments_page {
+                let Ok(recent_text) = gh(
+                    &[
+                        "api",
+                        &format!("repos/{repository}/issues/{number_text}/comments?per_page=100&page={page}"),
+                    ],
+                    folder,
+                ) else {
+                    return none();
+                };
+                if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&recent_text) {
+                    recent_mapped.extend(arr.into_iter().map(|c| {
                         json!({
                             "author": c["user"]["login"].clone(),
                             "body": c["body"].clone(),
                         })
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
+                    }));
+                }
+            }
             let view_json = json!({
                 "title": issue["title"].clone(),
                 "body": issue["body"].clone(),
@@ -411,7 +450,7 @@ impl CommentReader {
                     number,
                     url: url.to_owned(),
                     message,
-                    named_teammate_id: named.map(|m| m.teammate_id.clone()),
+                    named_teammate_id: named.map(|(mate, _)| mate.teammate_id.clone()),
                 },
                 &viewed.title,
                 task,

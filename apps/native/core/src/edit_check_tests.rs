@@ -149,6 +149,22 @@ fn edit_check_keeps_whole_failure_and_before_for_fix() {
     assert_eq!(before, vec!["FAIL a.test.ts", "FAIL b.test.ts"]);
 }
 
+#[test]
+fn a_failure_is_compared_with_the_last_check_that_finished() {
+    let ec = EditCheck::new();
+    let failed = CheckRun { exit_code: Some(1), output: "FAIL a.test.ts\n".into(), timed_out: false, error: None };
+    let mut run = scripted(vec![
+        failed.clone(),
+        CheckRun { exit_code: None, output: "starting\n".into(), timed_out: true, error: None },
+        failed,
+    ]);
+    let mut after = || ec.after(Path::new("/tmp/work"), None, None, |_| Some("true".into()), |_| {}, &mut run).unwrap();
+    assert_eq!(after().outcome, EditCheckOutcome::Failed);
+    assert_eq!(after().outcome, EditCheckOutcome::TimedOut);
+    let third = after();
+    assert!(third.unchanged && third.new_lines.is_empty(), "{third:?}");
+}
+
 // case: keeps each folder to itself
 #[test]
 fn edit_check_keeps_each_folder_to_itself() {
@@ -288,12 +304,12 @@ fn says_it_could_not_run_rather_than_throwing() {
 #[test]
 fn runs_it_in_the_folder_through_the_shell_and_reports_its_exit_and_output() {
     let dir = TempDir::new("edit-check");
-    let passed = run_check_command("pwd", &dir.0, 10_000);
+    let passed = run_check_command(if cfg!(windows) { "cd" } else { "pwd" }, &dir.0, 10_000);
     assert_eq!(passed.exit_code, Some(0));
     let folder_name = dir.0.file_name().unwrap().to_string_lossy().to_lowercase();
     assert!(passed.output.to_lowercase().contains(&folder_name));
     // Through the shell: a redirect and an exit are the shell's own.
-    let failed = run_check_command("echo BAD >&2; exit 3", &dir.0, 10_000);
+    let failed = run_check_command(if cfg!(windows) { "echo BAD 1>&2 & exit /b 3" } else { "echo BAD >&2; exit 3" }, &dir.0, 10_000);
     assert_eq!(failed.exit_code, Some(3));
     assert!(failed.output.contains("BAD"));
     assert!(!failed.timed_out);
@@ -903,4 +919,77 @@ fn a_retried_turn_is_not_evicted_early_from_sent_by_an_earlier_start_error() {
         |_, _, _| {},
     );
     assert_eq!(started, 1, "a retried turn must not lose its sent guard early and start a duplicate fix");
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_check_descendant_peer(){
+    if std::env::var_os("LOCUST_JOB252_CHECK_PEER").is_none(){return;}
+    let pid=std::process::id();
+    let birth=crate::process_identity::observe(pid).birth().expect("this actual peer is held");
+    std::fs::write("peer-ready",format!("{pid} {birth}")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    std::fs::write("peer-finished","did not stop").unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_timed_check_ends_the_actual_descendant_that_keeps_its_pipe_open(){
+    let dir=TempDir::new("job252-check-tree");
+    std::fs::copy(std::env::current_exe().unwrap(),dir.0.join("peer.exe")).unwrap();
+    CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.set(None));
+    let start=std::time::Instant::now();
+    let result=run_check_command("set LOCUST_JOB252_CHECK_PEER=1&& peer.exe --exact edit_check::tests::job252_check_descendant_peer --nocapture",&dir.0.canonicalize().unwrap(),2_000);
+    assert_eq!(CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.get()),Some(true),"the held job must be empty before the owner's Drop can clean it up");
+    assert!(result.timed_out,"actual shell and child exceeded the deadline: {result:?}");
+    let ready=std::fs::read_to_string(dir.0.join("peer-ready")).expect("descendant actually ran");
+    let (pid,birth)=ready.split_once(' ').unwrap();
+    assert!(crate::process_identity::observe(pid.parse().unwrap()).gone(Some(birth.parse().unwrap())),"the shell stopped but its child did not");
+    assert!(!dir.0.join("peer-finished").exists());
+    assert!(start.elapsed()<std::time::Duration::from_secs(8),"{:?}",start.elapsed());
+}
+
+#[test]
+fn job252_a_reader_with_no_close_does_not_hold_the_check_forever(){
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+    let (release,held)=std::sync::mpsc::channel::<()>();
+    let (entered,ready)=std::sync::mpsc::channel::<()>();
+    let completed=Arc::new(AtomicBool::new(false));
+    let seen=completed.clone();
+    let reader=std::thread::spawn(move||{
+        entered.send(()).unwrap();
+        // Safety bound only: a planted unbounded join must return red, not
+        // hang the test process. The ordinary road returns before this gate.
+        let _=held.recv_timeout(std::time::Duration::from_secs(8));
+        seen.store(true,Ordering::Release);
+    });
+    ready.recv().unwrap();
+    let drained=finish_readers_bounded(vec![reader]);
+    let ended_before_release=completed.load(Ordering::Acquire);
+    let _=release.send(());
+    assert!(!drained,"an unclosed pipe is not a drained pipe");
+    assert!(!ended_before_release,"the drain returned only after the held reader ended");
+
+    let completed=Arc::new(AtomicBool::new(false));
+    let seen=completed.clone();
+    let reader=std::thread::spawn(move||seen.store(true,Ordering::Release));
+    assert!(finish_readers_bounded(vec![reader]),"an actual finished pipe is drained");
+    assert!(completed.load(Ordering::Acquire));
+}
+
+// A check that leaves something running (`npm start &`) once never came back, and its conversation never ended.
+#[cfg(unix)]
+#[test]
+fn a_check_that_leaves_something_running_is_over_when_the_check_is() {
+    let began = std::time::Instant::now();
+    let ran = run_check_command("echo fine; sleep 60 & echo $!", &std::env::temp_dir(), 30_000);
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+    assert_eq!((ran.exit_code, ran.timed_out, ran.error.clone()), (Some(0), false, None));
+    let left: i32 = ran.output.lines().last().unwrap().parse().unwrap();
+    assert!(ran.output.starts_with("fine\n"));
+    let gone = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        unsafe { libc::kill(left, 0) != 0 }
+    });
+    assert!(gone, "what it left running ends with it");
 }

@@ -28,7 +28,12 @@ with open(started, 'a') as f:
 if n < len(deaths):
     if os.environ.get('LOCUST_LATE_WORDS') == '1':
         # Words that reach the pipe just after the exit does: a child of its own holds stderr and says them late.
-        if os.fork() == 0:
+        if os.name == 'nt':
+            import subprocess
+            subprocess.Popen([sys.executable, '-c',
+                "import sys,time; time.sleep(0.2); sys.stderr.write(sys.argv[1]); sys.stderr.flush()",
+                deaths[n]], stdin=subprocess.DEVNULL)
+        elif os.fork() == 0:
             time.sleep(0.2)
             sys.stderr.write(deaths[n]); sys.stderr.flush()
             os._exit(0)

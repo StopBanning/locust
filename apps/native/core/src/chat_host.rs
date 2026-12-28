@@ -156,7 +156,10 @@ fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
         waiting: Arc::new(|| {
             native::waiting_approvals()
                 .into_iter()
-                .map(|r| (r, None))
+                .map(|r| {
+                    let who = native::approvals_channel().teammate_for(&r.mission_id);
+                    (r, who)
+                })
                 .collect()
         }),
         decide: Arc::new(|answer| match answer {
@@ -270,6 +273,8 @@ fn read_mission(mission_id: &str) -> Option<ChatMission> {
         "running"
     } else if snap.failed {
         "failed"
+    } else if snap.run_end() == Some(crate::ledger::RunEnd::Cancelled) {
+        "cancelled"
     } else {
         "completed"
     };
@@ -277,8 +282,9 @@ fn read_mission(mission_id: &str) -> Option<ChatMission> {
         mission_id: mission_id.to_owned(),
         phase: phase.to_owned(),
         events,
-        started_by_kind: None,
-        continues_from_mission_id: None,
+        // A turn carried on, or sent to fix a check, is told of in the chat its first turn came from.
+        started_by_kind: snap.metadata.as_ref().and_then(|m| m.started_by_kind.clone()),
+        continues_from_mission_id: snap.metadata.as_ref().and_then(|m| m.parent.clone()),
         host_failure_message: None,
     })
 }
@@ -289,7 +295,8 @@ fn is_mission_live(mission_id: &str) -> bool {
         .map(|d| d.join(format!("{mission_id}.jsonl")))
         .filter(|p| p.exists())
         .map(|p| crate::ledger::read_transcript(&p))
-        .is_some_and(|snap| snap.running)
+        // A record a crash cut short never says it ended, and its turn is over.
+        .is_some_and(|snap| snap.running && !native::orphaned(mission_id))
 }
 
 /// The one owner of a data folder's chat apps: held while the returned lock is kept, refused to everyone else until then.
@@ -401,6 +408,13 @@ struct CardHook {
 impl CardHook {
     fn new(links: Vec<Arc<ChatLink>>, alerts: Arc<PhoneAlerts>) -> Self {
         Self { links, alerts, seen: HashMap::new(), leaving: HashMap::new() }
+    }
+
+    /// A chat the organization turned off starts again when it is allowed.
+    fn start_allowed(&self) {
+        for link in &self.links {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.start_if_allowed()));
+        }
     }
 
     fn tick(
@@ -535,12 +549,19 @@ fn chat_alerts_owned(
     let quiet=inputs.clone();
     let night=inputs.clone();
     PhoneAlerts::new(PhoneAlertsOptions {
-        send: Arc::new(move |merged: &PhoneAlert, parts: &[PhoneAlert]| {
-            if phone.queue(merged) && OWNER_EPOCH.get().is_some() {
+        send: Arc::new(move |_: &PhoneAlert, parts: &[PhoneAlert]| {
+            // An alert may have waited to be merged: a card answered meanwhile buzzes nobody.
+            let open = waiting();
+            let still: Vec<PhoneAlert> = parts
+                .iter()
+                .filter(|part| part.approval_id.as_deref().is_none_or(|id| open.iter().any(|card| card.approval_id == id)))
+                .cloned()
+                .collect();
+            if !still.is_empty() && phone.queue(&crate::phone_alerts::merged_alert(&still)) && OWNER_EPOCH.get().is_some() {
                 CHANGES.fetch_add(1, Ordering::Relaxed);
                 crate::engine_api::changed();
             }
-            if let Some(said) = chat_alert_of(parts, &waiting()) {
+            if let Some(said) = chat_alert_of(&still, &open) {
                 for link in &links {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         link.alert(said.clone());
@@ -567,6 +588,7 @@ fn watch_loop(
     interval: std::time::Duration,
 ) {
     while !stop.is_stopped() {
+        hook.start_allowed();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ch = channel();
             watch_once(&mut hook, &ch, ledger_dir, team, live);

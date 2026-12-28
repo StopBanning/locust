@@ -104,6 +104,11 @@ impl AllowIo for MemIo {
         self.made.lock().unwrap().remove(&norm(path));
         Ok(())
     }
+
+    /// Every project is there, but one named "away".
+    fn is_dir(&self, path: &Path) -> bool {
+        !norm(path).ends_with("away")
+    }
 }
 
 struct MemHoldStore {
@@ -418,11 +423,17 @@ fn names_the_file_how_it_looked_before_and_the_rules_this_locust_added_given_bac
     let keeper = CursorConnectorKeeper::new(fs.clone(), Some(store.clone()));
     let grant = keeper.allow(Path::new("C:/work"), &["robinhood-local"]);
     assert_eq!(grant.added, vec!["Mcp(robinhood-local:*)"]);
+    // Persisted keys are native path spellings, while MemIo's lookup
+    // normalizes slash differences; verify the complete actual receipt.
+    #[cfg(not(windows))]
+    const STORED_FILE:&str=FILE;
+    #[cfg(windows)]
+    const STORED_FILE:&str=r"C:/work\.cursor/cli.json";
     assert_eq!(
         stored(&store),
         json!({
             "version": 1,
-            "folders": { FILE: {
+            "folders": { STORED_FILE: {
                 "original": { "createdFile": true, "createdDir": true, "hadPermissions": false, "hadAllow": false, "hadDeny": false },
                 "rules": ["Mcp(robinhood-local:*)"]
             } }
@@ -885,4 +896,27 @@ fn job225_released_connector_grants_leave_no_dead_folder_lock() {
         assert!(Arc::ptr_eq(&held, &keeper.inner.lock_for(&held_path)));
     }
     assert_eq!(keeper.inner.path_locks.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn rules_that_could_not_be_taken_back_out_stay_written_down_until_they_are() {
+    let fs = MemIo::new(&[], &[]);
+    let store = MemHoldStore::new(None);
+    let earlier = CursorConnectorKeeper::new(fs.clone(), Some(store.clone()));
+    std::mem::forget(earlier.allow(Path::new("C:/away"), &["robinhood-local"]));
+    let file = "C:/away/.cursor/cli.json";
+    let kept = fs.held.lock().unwrap().remove(file).expect("the rule was written");
+
+    // The drive with the project on it is not here.
+    let next = CursorConnectorKeeper::new(fs.clone(), Some(store.clone()));
+    assert!(next.recover().is_empty());
+    // Another project's run writes the record again: the one that waits is still in it.
+    next.allow(Path::new("C:/work"), &["other"]).release();
+    assert_eq!(stored(&store)["folders"][file]["rules"], json!(["Mcp(robinhood-local:*)"]));
+
+    fs.held.lock().unwrap().insert(file.to_owned(), kept);
+    let back = CursorConnectorKeeper::new(fs.clone(), Some(store.clone()));
+    assert_eq!(back.recover(), vec![PathBuf::from(file)]);
+    assert!(!fs.held.lock().unwrap().contains_key(file));
+    assert_eq!(stored(&store)["folders"], json!({}));
 }

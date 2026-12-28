@@ -81,14 +81,14 @@ fn adding_and_renaming_an_account_use_the_current_in_place_form() {
     assert_eq!(logins.load(Ordering::Relaxed), 0, "Add does not sign in");
     let rename = format!("account-rename-{}", &account.id[8..16]);
     press(&mut rt, &rename);
-    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Work renamed"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).edit_name.replace_text("Work renamed"));
     rt.frame(0.02);
     held_press(&mut rt, "account-save-name", |s| s.agent_accounts.form_mut(Agent::Codex).editing = None);
     assert!(!rt.state.agent_accounts.busy(Agent::Codex), "the stale press must not queue a host operation");
     assert_eq!(service.list().unwrap()[0].name, "Work");
     rt.frame(0.1);
     press(&mut rt, &rename);
-    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).name.replace_text("Work renamed"));
+    rt.update(|s, _| s.agent_accounts.form_mut(Agent::Codex).edit_name.replace_text("Work renamed"));
     rt.frame(0.02);
     press(&mut rt, "account-save-name");
     assert_eq!(service.list().unwrap()[0].name, "Work renamed");
@@ -129,6 +129,21 @@ fn deletion_cannot_cross_to_another_account_confirmation() {
     assert_eq!(service.list().unwrap(), [first, second]);
     assert!(rt.state.agent_accounts.form(Agent::Codex).removing.is_none(), "Keep closes the current question only");
 
+}
+
+// A sign-in that ends while the question is open changes the account's record: Delete still means this account.
+#[test]
+fn delete_still_works_when_the_account_changed_under_the_question() {
+    let (mut rt, store, _, _) = fixture();
+    let account = store.add("codex", "Work").unwrap();
+    rt.update(|s, _| reload(s));
+    rt.frame(0.02);
+    press(&mut rt, &format!("account-remove-{}", &account.id[8..16]));
+    store.rename(&account.id, "Studio").unwrap();
+    rt.update(|s, _| reload(s));
+    for _ in 0..12 { rt.frame(0.02); }
+    press(&mut rt, "account-delete");
+    assert!(store.list().unwrap().is_empty(), "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
 }
 
 #[test]

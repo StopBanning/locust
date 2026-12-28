@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 pub const WORKROOM_SCHEMA_VERSION: u64 = 1;
 /// The share cap (peer-share's MAX_SHARE_TEXT_LENGTH), in UTF-16 units as Electron counts.
@@ -262,12 +261,12 @@ fn read_file(path: &Path) -> Parsed {
     Parsed { snapshot: Snapshot { messages, deliveries, issues }, next_sequence: expected, byte_length: text.len() as u64, valid_byte_length: valid }
 }
 
+/// One write at a time (Electron's serialize), under a lock beside the file: every run opens the workroom for itself, and
+/// so does a second Locust.
 pub struct Workroom {
     root: PathBuf,
     now: Box<dyn Fn() -> String + Send + Sync>,
     create_id: Box<dyn Fn() -> String + Send + Sync>,
-    /// One write at a time (Electron's serialize).
-    serial: Mutex<()>,
 }
 
 impl Workroom {
@@ -280,7 +279,7 @@ impl Workroom {
     }
 
     pub fn with(root: &Path, now: Box<dyn Fn() -> String + Send + Sync>, create_id: Box<dyn Fn() -> String + Send + Sync>) -> Self {
-        Self { root: root.to_path_buf(), now, create_id, serial: Mutex::new(()) }
+        Self { root: root.to_path_buf(), now, create_id }
     }
 
     /// The workroom kept in a native data folder.
@@ -350,7 +349,7 @@ impl Workroom {
     /// Post one message from a teammate's run to another teammate. The same words from the same run to the same
     /// teammate are posted once (A2.2): a retry or a block written twice must not deliver twice.
     pub fn post(&self, from: &Party, from_mission: &str, to: &Party, text: &str, observed: Option<&[String]>) -> Result<Message, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = crate::shared_write::hold(&self.root, FILE_NAME)?;
         if !is_safe_id(&from.teammate_id) || !is_workroom_name(&from.name) || !is_safe_id(from_mission) {
             return Err("Workroom sender is invalid".into());
         }
@@ -400,7 +399,7 @@ impl Workroom {
 
     /// What waits for a teammate, oldest first, at most `limit` (after any asked for by id), and how many more wait.
     pub fn unread(&self, teammate_id: &str, limit: usize, include: &[String]) -> Result<Unread, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = crate::shared_write::hold(&self.root, FILE_NAME)?;
         if !is_safe_id(teammate_id) {
             return Err("Teammate id is invalid".into());
         }
@@ -419,7 +418,7 @@ impl Workroom {
 
     /// The messages went into this mission's prompt; recorded in the channel, so "unread" is derived from the file.
     pub fn mark_delivered(&self, message_ids: &[String], mission_id: &str) -> Result<(), String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = crate::shared_write::hold(&self.root, FILE_NAME)?;
         if !is_safe_id(mission_id) {
             return Err("Mission id is invalid".into());
         }
@@ -463,7 +462,6 @@ impl Workroom {
     }
 
     pub fn read(&self) -> Snapshot {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         read_file(&self.path()).snapshot
     }
 }

@@ -130,12 +130,20 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
 
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
+        // As written: `cmd` reads its own quoting, not the one a program's arguments are given in.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/D /S /C \"{command}\""));
+        #[cfg(not(windows))]
         c.args(["/C", command]);
         c
     } else {
         let mut c = Command::new("sh");
         c.args(["-c", command]);
         c
+    };
+    let cwd=match crate::child_paths::ordinary(cwd) {
+        Ok(path)=>path,
+        Err(e)=>return CheckRun{exit_code:None,output:String::new(),timed_out:false,error:Some(e.to_string())},
     };
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
@@ -148,7 +156,11 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
         cmd.process_group(0);
     }
 
-    let mut child = match cmd.spawn() {
+    #[cfg(windows)]
+    let launched=crate::runtime::process::spawn(&mut cmd,Stdio::null(),Stdio::piped());
+    #[cfg(not(windows))]
+    let launched=cmd.spawn();
+    let mut child = match launched {
         Ok(c) => c,
         Err(e) => {
             return CheckRun {
@@ -183,16 +195,17 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     timed_out = true;
-                    kill_process_tree(&mut child);
-                    let _ = child.wait();
+                    stop_check_tree(&mut child);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                for r in readers {
-                    let _ = r.join();
-                }
+                // A failed wait is not an answer that the child or its
+                // holders of the output pipes have exited.
+                #[cfg(windows)]
+                stop_check_tree(&mut child);
+                finish_readers(readers, &mut child);
                 let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
                 return CheckRun {
                     exit_code: None,
@@ -204,15 +217,13 @@ pub fn run_check_command(command: &str, cwd: &Path, timeout_ms: u64) -> CheckRun
         }
     }
 
-    for r in readers {
-        let _ = r.join();
-    }
+    let drained=finish_readers(readers, &mut child);
     let output = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
     CheckRun {
         exit_code,
         output,
         timed_out,
-        error: None,
+        error: (!drained&&!timed_out).then(||"The check's output did not close.".into()),
     }
 }
 
@@ -237,17 +248,59 @@ fn spawn_bounded_reader(
     })
 }
 
-fn kill_process_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
+#[cfg(all(test,windows))]
+thread_local! {
+    static CHECK_TREE_ENDED_BEFORE_DROP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn stop_check_tree(child:&mut crate::runtime::process::OwnedChild) {
+    #[cfg(windows)]
     {
-        let pid = child.id() as libc::pid_t;
-        if pid > 0 {
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
-        }
+        // The job was assigned before the shell could start a worker. No
+        // numeric PID lookup and no root-only wait.
+        let _=child.kill();
+        let _confirmed=crate::runtime::process::confirm_owned_exit(child,Duration::from_secs(1));
+        #[cfg(test)]
+        CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.set(Some(_confirmed)));
     }
-    let _ = child.kill();
+    #[cfg(not(windows))]
+    {
+        #[cfg(unix)]
+        {
+            let pid=child.id() as libc::pid_t;
+            if pid>0 {unsafe{libc::killpg(pid,libc::SIGKILL);}}
+        }
+        let _=child.kill();
+        let _=child.wait();
+    }
+}
+
+// A Windows pipe can still be held by a process we could not confirm
+// ended. The worker must not join that pipe forever after its deadline.
+// Elsewhere what holds it is something the check left running (`npm start &`):
+// it is of the check, and ends with it.
+fn finish_readers(readers:Vec<std::thread::JoinHandle<()>>,_child:&mut crate::runtime::process::OwnedChild)->bool{
+    #[cfg(unix)]
+    if !readers_end_within(&readers,Duration::from_secs(1)) {
+        let group=_child.id() as libc::pid_t;
+        if group>0 {unsafe{libc::killpg(group,libc::SIGKILL);}}
+    }
+    finish_readers_bounded(readers)
+}
+
+fn readers_end_within(readers:&[std::thread::JoinHandle<()>],limit:Duration)->bool{
+    let until=Instant::now()+limit;
+    while readers.iter().any(|r|!r.is_finished())&&Instant::now()<until{
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    readers.iter().all(|r|r.is_finished())
+}
+
+fn finish_readers_bounded(readers:Vec<std::thread::JoinHandle<()>>)->bool{
+    readers_end_within(&readers,Duration::from_secs(1));
+    let drained=readers.iter().all(|r|r.is_finished());
+    for r in readers{if r.is_finished(){let _=r.join();}}
+    drained
 }
 
 fn encode_uri(input: &str) -> String {
@@ -491,7 +544,10 @@ impl EditCheck {
         let before = {
             let mut guard = self.state.lock().unwrap();
             let prev = guard.last.get(&cwd_key).cloned();
-            guard.last.insert(cwd_key.clone(), lines.iter().cloned().collect());
+            // A check that did not finish says nothing of what fails, so the last one that did is kept.
+            if result.error.is_none() && !result.timed_out {
+                guard.last.insert(cwd_key.clone(), lines.iter().cloned().collect());
+            }
             prev
         };
         let first = before.is_none();

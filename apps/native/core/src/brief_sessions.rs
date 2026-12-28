@@ -24,8 +24,9 @@ const MAX_KEYS: usize = 400;
 pub const BRIEF_SESSIONS_FILE: &str = "brief-sessions.json";
 
 /// Said above a memory list sent again to a session that holds an earlier one (0.418).
-pub const MEMORY_LIST_REPLACES: &str = "The list of what is remembered below replaces the one you were given earlier in this conversation. A memory on the earlier list that is not on this one was changed or forgotten by the person: do not use it or quote it.";
+pub const MEMORY_LIST_REPLACES: &str = "The list of what is remembered below replaces the one you were given earlier in this conversation. A memory on the earlier list that is not on this one was changed or forgotten by the person, or is not about what they ask now: do not use it or quote it.";
 pub const ABOUT_YOU_REPLACES: &str = "The note below replaces the one about the person you were given earlier in this conversation.";
+pub const WHOLE_BRIEF_REPLACES: &str = "The standing instructions below replace the ones you were given earlier in this conversation. Whatever was in those and is not here was taken out by the person: do not use it or quote it.";
 pub(crate) const ABOUT_YOU_HEADING: &str = "About the person you work for, in their own words:";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,20 +70,17 @@ pub fn brief_plan(resumes: bool, compacted: bool, earlier: Option<&BriefRecord>)
     BriefPlan { already_given: Some(earlier.given.iter().cloned().collect()), turns }
 }
 
-/// What the session holds after this turn: what it held, and what this brief stands on, newest last, so the bound
-/// drops what no brief has used longest. `held` is in no order of its own, so it is sorted to keep the file stable.
-pub fn brief_held(already_given: Option<&HashSet<String>>, given: &[String]) -> Vec<String> {
+/// What the session goes by after this turn: what this brief stands on, and nothing it stood on before. A list that was
+/// replaced and is then the old one again has to be said again, or the session stays with the one between.
+pub fn brief_held(given: &[String]) -> Vec<String> {
     let mut now: Vec<String> = Vec::new();
     for key in given {
         if !now.contains(key) {
             now.push(key.clone());
         }
     }
-    let mut kept: Vec<String> = already_given.into_iter().flatten().filter(|k| !now.contains(k)).cloned().collect();
-    kept.sort();
-    kept.extend(now);
-    let skip = kept.len().saturating_sub(MAX_KEYS);
-    kept.split_off(skip)
+    let skip = now.len().saturating_sub(MAX_KEYS);
+    now.split_off(skip)
 }
 
 /// The line a resumed turn gets in place of what its session already holds. It names the block tags the brief
@@ -127,6 +125,14 @@ pub fn standing_for(
     // Nothing held yet is a first brief, said whole rather than behind a line claiming an earlier one.
     if fresh.len() == paragraphs.len() {
         return (standing.to_vec(), given);
+    }
+    // Something it was given is gone and nothing stands in its place (a deleted note, memory turned off): "they still
+    // hold" would be wrong about it, and only the whole brief says what does.
+    let gone = held.iter().filter(|key| !given.contains(key)).count();
+    if gone > fresh.len() {
+        let mut sections = vec![WHOLE_BRIEF_REPLACES.to_owned()];
+        sections.extend(standing.iter().cloned());
+        return (sections, given);
     }
     let mut sections = vec![still_holds_line(&joined, identity)];
     sections.extend(fresh.into_iter().map(|p| {

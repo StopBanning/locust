@@ -3,7 +3,8 @@
 use std::ffi::OsStr;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Identity { pub(crate) volume:u64, pub(crate) id:[u8;16] }
 
 pub(crate) fn known_id(id:Identity)->bool {id.id!=[0;16]}
@@ -43,6 +44,13 @@ pub(crate) fn reservation_step(names:&[String],expected:Option<Identity>,found:I
 }
 pub(crate) fn same_target(before:Option<Identity>,after:Option<Identity>)->bool{before==after}
 
+// A one-component FILE_OPEN under an already held checked directory
+// returns STATUS_OBJECT_NAME_NOT_FOUND as Win32 ERROR_FILE_NOT_FOUND.
+// A path error, inaccessible object, reparse refusal or other unknown
+// is not evidence of an absent ordinary child.
+pub(crate) fn known_missing_preview_child(raw:Option<i32>)->bool{raw==Some(2)}
+
+
 // Only called after the operating system reported a successful rename.
 // Any later failure describes an unconfirmed receipt, not a refused move.
 pub(crate) fn confirm_publication(inspect:impl FnOnce()->std::io::Result<bool>)->std::io::Result<()>{
@@ -50,6 +58,21 @@ pub(crate) fn confirm_publication(inspect:impl FnOnce()->std::io::Result<bool>)-
         Ok(true)=>Ok(()),
         Ok(false)|Err(_)=>Err(std::io::Error::other("The data replacement could not be confirmed. Nothing was retried.")),
     }
+}
+
+/// The only intermediate bytes a sequential overwrite from offset zero
+/// can leave on process death: its written prefix and the old suffix; or
+/// a prefix extending beyond the old end. An arbitrary intervening edit
+/// is not evidence that the journal wrote it.
+pub(crate) fn possible_interrupted_overwrite(current:&[u8],old:&[u8],wanted:&[u8])->bool{
+    if current==wanted{return true;}
+    if current.len()>old.len(){
+        return wanted.starts_with(current);
+    }
+    if current.len()!=old.len(){return false;}
+    let prefix=current.iter().zip(wanted).take_while(|(a,b)|a==b).count();
+    let required=current.iter().zip(old).rposition(|(a,b)|a!=b).map_or(0,|i|i+1);
+    required<=prefix
 }
 
 // Electron replace-file.ts:13–25. Retry only the final rename of the
@@ -73,6 +96,30 @@ pub(crate) fn retry_publish(
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn job251_interrupted_overwrite_recognizes_only_a_possible_sequential_write(){
+        let old=b"0123456789";
+        let wanted=b"abcdefghijklm";
+        for n in 0..=wanted.len(){
+            let mut observed=old.to_vec();
+            if observed.len()<n{observed.resize(n,0);}
+            observed[..n].copy_from_slice(&wanted[..n]);
+            assert!(possible_interrupted_overwrite(&observed,old,wanted),"prefix {n}");
+        }
+        assert!(possible_interrupted_overwrite(b"abc3456789",old,b"abc"));
+        assert!(possible_interrupted_overwrite(b"abc",old,b"abc"));
+        for observed in [b"unrelated".as_slice(),b"abcX456789",b"a1c3456789",b"abcdef",b"abcdefghijklmX"]{
+            assert!(!possible_interrupted_overwrite(observed,old,wanted));
+        }
+    }
+    #[test]
+    fn job252_only_the_exact_missing_name_status_proves_an_absent_child(){
+        assert!(known_missing_preview_child(Some(2)));
+        for raw in [None,Some(3),Some(5),Some(32),Some(4390),Some(4395),Some(1920),Some(0)]{
+            assert!(!known_missing_preview_child(raw),"{raw:?}");
+        }
+    }
+
     #[test]
     fn job249_reported_success_with_an_unreadable_receipt_is_never_a_refusal_or_confirmation(){
         use std::io;

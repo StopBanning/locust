@@ -222,6 +222,7 @@ pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, 
         confidence: input.lesson.confidence,
     };
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
+    let _others = crate::shared_write::hold(store.root(), "tune-lessons")?;
     let mut lessons = read_lessons(store)?;
     lessons.push(entry.clone());
     lessons = cap_per_teammate(lessons);
@@ -236,6 +237,7 @@ pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, 
 
 pub fn remove(store: &Store, lesson_id: &str) -> Result<bool, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
+    let _others = crate::shared_write::hold(store.root(), "tune-lessons")?;
     let mut lessons = read_lessons(store)?;
     let before = lessons.len();
     lessons.retain(|l| l.lesson_id != lesson_id);
@@ -248,6 +250,7 @@ pub fn remove(store: &Store, lesson_id: &str) -> Result<bool, String> {
 
 pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<usize, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
+    let _others = crate::shared_write::hold(store.root(), "tune-lessons")?;
     let mut lessons = read_lessons(store)?;
     let before = lessons.len();
     lessons.retain(|l| l.teammate_id != teammate_id);
@@ -404,5 +407,18 @@ mod tests {
         let disk = std::fs::read_to_string(store.root().join(FILE_NAME)).unwrap();
         assert!(!disk.contains("\"verdict\""), "{disk}");
         assert_eq!(list(&store, Some("tm_codec")).len(), 2);
+    }
+
+    #[test]
+    fn a_change_waits_for_another_program_that_is_saving_the_lessons() {
+        let (_tmp, store) = test_store("held");
+        let held = crate::shared_write::hold(store.root(), "tune-lessons").unwrap();
+        std::thread::scope(|scope| {
+            let change = scope.spawn(|| remove(&store, "tln_none"));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert!(!change.is_finished(), "it read and wrote over the other's save");
+            drop(held);
+            assert_eq!(change.join().unwrap(), Ok(false));
+        });
     }
 }

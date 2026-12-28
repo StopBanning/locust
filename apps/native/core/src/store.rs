@@ -118,6 +118,13 @@ pub struct QueueDispatchLease {
     _lock: crate::shared_write::Locked,
 }
 
+/// The most of a data file that is read. The references file keeps two short lines for every turn there ever was, and
+/// a send that cannot read it is refused: at the other files' limit that came after some eleven thousand turns. The
+/// teammates file keeps one line for every turn, whose it was, and every send reads it too.
+pub(crate) fn most_bytes(name: &str) -> u64 {
+    if matches!(name, "conversation-references.json" | "teammates.json") { 64 << 20 } else { 2 << 20 }
+}
+
 impl Store {
     pub fn local() -> io::Result<Self> {
         let (root, electron) = local_folders(|name| std::env::var_os(name), crate::engine::default_data_folder())
@@ -326,7 +333,7 @@ impl Store {
         // over an old name. That must share the transaction gate too. A plain read must never wait
         // for it, including from paint: if busy, the next ordinary read can recover the file.
         let _repair = if !locked && is_empty() && matches!(
-            name, "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json" | "terminal-imports.json"
+            name, "folders.json" | "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json" | "terminal-imports.json"
         ) {
             Some(crate::shared_write::try_lock(self, name)?)
         } else {
@@ -341,7 +348,7 @@ impl Store {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => empty.to_string().into_bytes(),
                 Err(e) => return Err(e.to_string()),
             };
-            if body.len() > 2 * 1024 * 1024 {
+            if body.len() as u64 > most_bytes(name) {
                 return Err("Data file is too large".into());
             }
             let _: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
@@ -382,10 +389,10 @@ impl Store {
         let mut text = String::new();
         std::fs::File::open(path)
             .map_err(|e| e.to_string())?
-            .take(2 * 1024 * 1024 + 1)
+            .take(most_bytes(name) + 1)
             .read_to_string(&mut text)
             .map_err(|e| e.to_string())?;
-        if text.len() > 2 * 1024 * 1024 {
+        if text.len() as u64 > most_bytes(name) {
             return Err("Data file is too large".into());
         }
         serde_json::from_str(&text).map_err(|e| e.to_string())

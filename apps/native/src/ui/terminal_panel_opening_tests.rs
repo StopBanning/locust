@@ -69,6 +69,12 @@ fn drawing_the_panel_asks_for_the_computers_shells_once() {
     }
     assert_eq!(SHELL_LISTS.with(std::cell::Cell::get) - before, 1);
     assert!(rt.find("terminal-new").is_some());
+    // Nor is it asked again by the first press of +, on the frame.
+    let ready = set_waker(&mut rt.state);
+    rt.state.terminal.test_open = Some(Arc::new(|_, _| Err("Refused for the test.".into())));
+    press(&mut rt, "terminal-new");
+    assert_eq!(SHELL_LISTS.with(std::cell::Cell::get) - before, 1);
+    receive(&mut rt, &ready);
 }
 
 // case: TerminalPanel.tsx:41–54,69,76–81,98: the first request opens on a worker, keeps both controls disabled and names the wait.

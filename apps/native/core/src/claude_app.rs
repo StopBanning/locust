@@ -325,19 +325,65 @@ pub fn connection_words(connection: &Connection) -> String {
     }
 }
 
-/// Whether the Claude app is running, on a Mac (Electron asks `application "Claude" is running`). The system cannot
-/// say when it started, so a running app answers Some(None).
+/// When the Claude app started, from `ps -axo etime=,comm=`: None when it is not in the table, Some(None) when its row
+/// cannot be read.
+fn started_in(table: &str, now_ms: i64) -> Option<Option<i64>> {
+    let row = table.lines().map(str::trim).find(|line| line.ends_with("/Claude.app/Contents/MacOS/Claude"))?;
+    // "[days-][hours:]minutes:seconds"
+    let took = row.split_whitespace().next().unwrap_or("");
+    let (days, clock) = took.split_once('-').unwrap_or(("0", took));
+    let mut seconds = 0i64;
+    for part in clock.split(':') {
+        let Ok(part) = part.parse::<i64>() else { return Some(None) };
+        seconds = seconds * 60 + part;
+    }
+    let Ok(days) = days.parse::<i64>() else { return Some(None) };
+    Some(Some(now_ms - (days * 86_400 + seconds) * 1000))
+}
+
+/// When the Claude app started, on a Mac: a Claude the person has quit and opened again themselves has read what
+/// Locust changed, and needs no restart. Some(None) when the system does not answer.
 pub fn mac_started_at() -> Option<Option<i64>> {
-    let out = std::process::Command::new("osascript").args(["-e", "application \"Claude\" is running"]).output().ok()?;
-    (String::from_utf8_lossy(&out.stdout).trim() == "true").then_some(None)
+    match std::process::Command::new("/bin/ps").args(["-axo", "etime=,comm="]).output() {
+        Ok(out) if out.status.success() => started_in(&String::from_utf8_lossy(&out.stdout), chrono::Utc::now().timestamp_millis()),
+        _ => Some(None),
+    }
+}
+
+/// How long the Claude app has to quit: it may ask the person something first.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Quit, wait until it is gone, and open it again. Opened while it is still there, the old one only comes forward,
+/// with the old settings.
+fn relaunch(
+    quit: impl FnOnce() -> Result<(), String>,
+    open_now: impl Fn() -> bool,
+    open: impl FnOnce() -> Result<(), String>,
+    wait: std::time::Duration,
+) -> Result<(), String> {
+    quit()?;
+    let until = std::time::Instant::now() + wait;
+    while open_now() {
+        if std::time::Instant::now() >= until {
+            return Err("The Claude app is still open.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250).min(wait));
+    }
+    open()
 }
 
 /// Quit the Claude app and open it again, on a Mac.
 pub fn mac_relaunch() -> Result<(), String> {
-    std::process::Command::new("osascript").args(["-e", "tell application \"Claude\" to quit"]).status().map_err(|e| e.to_string())?;
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    std::process::Command::new("open").args(["-a", "Claude"]).status().map_err(|e| e.to_string())?;
-    Ok(())
+    let run = |program: &str, args: &[&str]| -> Result<(), String> {
+        let out = std::process::Command::new(program).args(args).output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+    };
+    relaunch(
+        || run("osascript", &["-e", "tell application \"Claude\" to quit"]),
+        || mac_started_at().is_some(),
+        || run("open", &["-a", "Claude"]),
+        QUIT_WAIT,
+    )
 }
 
 #[cfg(test)]

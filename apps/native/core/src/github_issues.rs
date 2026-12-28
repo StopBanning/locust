@@ -260,21 +260,20 @@ pub fn issue_age(created_at: &str, now_ms: i64) -> String {
     if months < 12 {
         return plural(months, "month");
     }
-    plural(days / 365, "year")
+    plural((days / 365).max(1), "year")
 }
 
 /// A picture URL Locust may fetch: GitHub's own attachment hosts, and nothing else.
 pub fn allowed_image_url(raw: &str) -> Option<String> {
-    let rest = raw.strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') || authority.is_empty() {
+    // Judged as the address that will be asked for: `https://evil.example\.githubusercontent.com` is not GitHub's.
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
-    let host = authority.split(':').next().unwrap_or("").to_lowercase();
-    let path = &rest[authority.len()..];
-    let attachment = host == "github.com" && path.starts_with("/user-attachments/");
+    let host = url.host_str()?;
+    let attachment = host == "github.com" && url.path().starts_with("/user-attachments/");
     let content = host == "githubusercontent.com" || host.ends_with(".githubusercontent.com");
-    (attachment || content).then(|| raw.to_owned())
+    (attachment || content).then(|| url.to_string())
 }
 
 /// Picture addresses in the issue's own text, GitHub's hosts only, at most a handful, in the order they appear.
@@ -303,7 +302,8 @@ pub fn issue_image_urls(texts: &[&str]) -> Vec<String> {
             from = start;
         }
         // <img src="https://...">
-        let lower = text.to_lowercase();
+        // The same length as the text, whatever letters are in it.
+        let lower = text.to_ascii_lowercase();
         let mut from = 0;
         while let Some(at) = lower[from..].find("<img") {
             let tag_start = from + at;

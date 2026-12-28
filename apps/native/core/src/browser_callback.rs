@@ -79,7 +79,7 @@ impl Wire {
 // No reader runs concurrently on this connection during a page action. Peek only for EOF: the
 // approval answer is still consumed by the framed reader. A peer that closes while the window is
 // evaluating a page cancels the existing Evaluate command before it can be used again.
-fn closed(fd: RawFd) -> bool {
+pub(super) fn closed(fd: RawFd) -> bool {
     let mut byte = 0u8;
     let n = unsafe { libc::recv(fd, (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
     if n == 0 { return true; }
@@ -201,7 +201,11 @@ fn saved_profile(store: &Store, host: &Shared, teammate: &str) -> Result<Profile
     Ok(profile)
 }
 
-fn serve(mut wire: Wire, store: &Store, host: &Shared, stopping: &AtomicBool) {
+fn serve(wire: Wire, store: &Store, host: &Shared, stopping: &AtomicBool) {
+    serve_with_clock(wire, store, host, stopping, &Instant::now)
+}
+
+fn serve_with_clock(mut wire: Wire, store: &Store, host: &Shared, stopping: &AtomicBool, now: &dyn Fn() -> Instant) {
     let fd = wire.fd();
     let cancel = || stopping.load(Ordering::Acquire) || closed(fd);
     let start_deadline = Instant::now() + OPEN_WAIT;
@@ -221,8 +225,8 @@ fn serve(mut wire: Wire, store: &Store, host: &Shared, stopping: &AtomicBool) {
         if wire.wait(None).is_err() { return; }
         let Ok(request) = wire.read(MAX_REQUEST, &cancel) else { return };
         if request["op"] != "call" { return; }
-        let deadline = Instant::now() + Duration::from_secs(300);
-        let cancelled = || cancel() || Instant::now() >= deadline;
+        let budget = super::CallBudget::new(now);
+        let cancelled = || cancel() || budget.expired();
         let name = request["name"].as_str().unwrap_or_default();
         let args = &request["arguments"];
         let wire_cell = RefCell::new(&mut wire);
@@ -230,13 +234,13 @@ fn serve(mut wire: Wire, store: &Store, host: &Shared, stopping: &AtomicBool) {
             Err("This teammate's browser sign-ins changed. Nothing was changed.".to_owned())
         } else {
             super::execute_for_run(host, &profile, teammate, name, args, Some(&folder),
-                &|title, detail| {
+                &|title, detail| budget.approval(|| {
                     let mut w = wire_cell.borrow_mut();
                     w.write(&json!({"ask":{"title":title,"detail":detail}}), MAX_REPLY)?;
                     w.wait(Some(TICK)).map_err(|_| LOST.to_owned())?;
                     let reply = w.read(MAX_REQUEST, &cancelled)?;
                     reply["answer"].as_bool().ok_or_else(|| LOST.to_owned())
-                }, &cancelled)
+                }), &cancelled)
         };
         drop(wire_cell);
         if cancelled() { return; }

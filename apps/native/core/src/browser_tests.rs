@@ -91,8 +91,9 @@ fn workspace_paths_and_symlinks_cannot_escape() {
             .unwrap()
             .to_file_path()
             .unwrap(),
-        inside.canonicalize().unwrap()
+        crate::child_paths::ordinary(&inside.canonicalize().unwrap()).unwrap()
     );
+    assert_eq!(resolve("./index.html", Some(&workspace)).unwrap().to_file_path().unwrap().canonicalize().unwrap(), inside.canonicalize().unwrap());
     assert_eq!(
         resolve("index.html?q=1#part", Some(&workspace))
             .unwrap()
@@ -109,6 +110,25 @@ fn workspace_paths_and_symlinks_cannot_escape() {
         assert!(resolve("./escape-dir/not-yet.html", Some(&workspace)).is_err());
     }
 }
+#[test]
+fn navigation_loads_the_requested_local_page_section() {
+    let t = Temp::new();
+    fs::write(t.0.join("index.html"), "<h1 id='part'>Section</h1>").unwrap();
+    let mut h = Host { places: Some(Default::default()), workspace: Some(t.0.clone()), ..Default::default() };
+    let id = h.add(Profile(None)).unwrap();
+    for person in [true, false] {
+        h.navigate(id, "./index.html?q=one%20two#part", person).unwrap();
+        let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("no load") };
+        let url = url::Url::parse(&address).unwrap();
+        assert_eq!(url.scheme(), "locust-page");
+        assert_eq!(url.query(), Some("q=one%20two"));
+        assert_eq!(url.fragment(), Some("part"));
+        assert!(h.load_matches(id, &address));
+        let mount = h.preview_mount(id).unwrap();
+        assert_eq!(h.read_preview(id, mount, &address).status, 200);
+    }
+}
+
 #[test]
 fn tabs_close_select_and_keep_page_on_refusal() {
     let mut h = Host::default();
@@ -677,9 +697,8 @@ fn a_scrolling_page_wakes_the_window_once_and_only_while_it_is_watched() {
 
 #[test]
 fn a_page_is_told_from_one_whose_files_have_changed() {
-    let folder = std::env::temp_dir().join(format!("locust-page-changed-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let folder = folder.canonicalize().unwrap();
+    let fixture = Temp::new();
+    let folder = fixture.0.canonicalize().unwrap();
     std::fs::write(folder.join("index.html"), "one").unwrap();
     let mut h = Host { places: Some(Default::default()), workspace: Some(folder.clone()), ..Default::default() };
     let page = h.add(Profile(None)).unwrap();
@@ -708,7 +727,10 @@ fn a_page_is_told_from_one_whose_files_have_changed() {
     h.tabs[0].read.clear();
     h.page_reads(page, &url, &url);
     assert!(h.tabs[0].read.is_empty());
-    std::fs::remove_dir_all(&folder).unwrap();
+    // Windows deliberately holds the mounted root so it cannot be renamed/deleted.
+    // Drop the host and its capabilities before removing the fixture.
+    drop(h);
+    drop(fixture);
 }
 
 /// Both mounted card pages remain live, each with its own exact folder, even as another page is opened.
@@ -898,4 +920,127 @@ fn webview_late_load_and_history_cannot_use_a_replacement_mount_or_revoke_it() {
     assert!(!h.load_matches(tab, &second), "an expired history entry cannot be loaded again");
     assert!(!h.preview_response_allowed(tab, None, &second), "an ordinary view has no local grant");
     assert!(!h.observed_page_url(tab, None, &second), "an ordinary view cannot show an expired local history entry");
+}
+
+/// The page script on a page made of plain objects: `page` makes `e`, the element the ref names, and says what happened.
+fn on_a_page(page: &str, args: serde_json::Value) -> (serde_json::Value, Vec<String>) {
+    let probe = dom(json!({"action": "probe", "ref": "@e1"}));
+    let script = format!(r#"
+        const did = [];
+        const make = (tagName, more = {{}}) => ({{ tagName, isConnected: true, type: '', attrs: {{}}, options: [], form: null, parent: null,
+            getAttribute(n) {{ return this.attrs[n] ?? null }}, hasAttribute(n) {{ return n in this.attrs }}, focus() {{}},
+            closest(list) {{ for (let at = this; at; at = at.parent) if (list.toUpperCase().split(',').includes(at.tagName)) return at; return null }},
+            dispatchEvent(ev) {{ did.push(ev.type + (ev.key ? ':' + ev.key : '')); return !(ev.cancelable && this.takes) }},
+            click() {{ did.push('click ' + tagName) }}, ...more }});
+        globalThis.Event = class {{ constructor(type, o) {{ Object.assign(this, o, {{ type }}) }} }};
+        globalThis.KeyboardEvent = globalThis.Event;
+        globalThis.document = {{ getElementById: () => null }};
+        const form = {{ action: 'https://a.example/', requestSubmit() {{ did.push('submit') }} }};
+        {page}
+        globalThis.__locustRefs = [e];
+        const meta = JSON.parse({probe});
+        const args = {args};
+        args.expected = meta;
+        let failed = null;
+        try {{ {act} }} catch (why) {{ failed = why.message }}
+        console.log(JSON.stringify({{ meta, did, failed, value: e.value ?? null }}));
+    "#, act = include_str!("browser_dom.js").replace("ARGUMENT", "args"));
+    let out = std::process::Command::new("node").arg("-e").arg(script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let did = said["did"].as_array().unwrap().iter().map(|one| one.as_str().unwrap().to_owned()).collect();
+    (said, did)
+}
+
+// A chat box that sends from its own key handler says so; submitting its form as well would send the message twice.
+#[test]
+fn enter_a_page_handles_itself_is_not_also_a_submit() {
+    let press = |key: &str| json!({"action": "press", "ref": "@e1", "key": key});
+    let (_, did) = on_a_page("const e = make('TEXTAREA', { form, takes: true });", press("Enter"));
+    assert_eq!(did, ["keydown:Enter", "keyup:Enter"]);
+    // One that leaves it to the browser is submitted once, whichever name the key was given.
+    for key in ["Enter", "Return", "enter"] {
+        let (_, did) = on_a_page("const e = make('INPUT', { form, type: 'text' });", press(key));
+        assert_eq!(did, ["keydown:Enter", "submit", "keyup:Enter"], "{key}");
+    }
+    let (_, did) = on_a_page("const e = make('BUTTON', { form, type: 'button' });", press("Enter"));
+    assert_eq!(did, ["keydown:Enter", "click BUTTON", "keyup:Enter"], "a plain button in a form never submits it");
+}
+
+// Enter on "Delete account" does what a click on it does, so it asks what a click asks.
+#[test]
+fn enter_on_a_button_asks_what_a_click_on_it_asks() {
+    let none = std::collections::HashSet::new();
+    let here = "https://a.example/settings";
+    let asks = |action: &str, element: serde_json::Value, key: &str| crate::browser::actions::gate(action, &element, key, here, &none).map(|(kind, title, _)| (kind, title));
+    let button = json!({"tag": "button", "role": "button", "name": "Delete account", "type": "button"});
+    assert_eq!(asks("press", button.clone(), "Enter"), asks("click", button.clone(), ""));
+    assert_eq!(asks("press", button.clone(), " return "), Some(("submit", "Submit \"Delete account\" on a.example?".to_owned())));
+    assert_eq!(asks("press", button, "Tab"), None);
+    let away = json!({"tag": "a", "role": "link", "name": "More", "href": "https://b.example/"});
+    assert_eq!(asks("press", away, "Enter").map(|(kind, _)| kind), Some("leave-origin"));
+}
+
+#[test]
+fn a_list_is_chosen_from_by_what_it_shows_and_never_blanked() {
+    let page = "const e = make('SELECT', { value: 'US', options: [{ value: 'US', text: 'United States' }, { value: 'CA', text: ' Canada ' }] });";
+    let choose = |value: &str| on_a_page(page, json!({"action": "select", "ref": "@e1", "value": value}));
+    for shown in ["CA", "Canada"] {
+        let (said, did) = choose(shown);
+        assert_eq!((said["value"].as_str(), did), (Some("CA"), vec!["input".to_owned(), "change".to_owned()]));
+    }
+    let (said, did) = choose("Kanada");
+    assert_eq!((said["value"].as_str(), did.len()), (Some("US"), 0));
+    assert_eq!(said["failed"], "That option is not in this list. Nothing was changed.");
+}
+
+// The picture inside a submit button is that button.
+#[test]
+fn what_is_inside_a_button_asks_as_the_button_does() {
+    let page = "const button = make('BUTTON', { form, type: 'submit', innerText: '' }); const e = make('SPAN', { attrs: { role: 'img', 'aria-label': 'Continue' }, parent: button });";
+    let (said, _) = on_a_page(page, json!({"action": "click", "ref": "@e1"}));
+    assert_eq!((&said["meta"]["tag"], &said["meta"]["submit"], &said["meta"]["name"]), (&json!("button"), &json!(true), &json!("Continue")));
+    assert!(crate::browser::actions::gate("click", &said["meta"], "", "https://a.example/", &Default::default()).is_some());
+}
+
+#[test]
+fn a_running_teammates_local_page_uses_its_own_folder_with_another_project_shown() {
+    let t = Temp::new();
+    let run = t.0.join("running-project");
+    let shown = t.0.join("shown-project");
+    fs::create_dir(&run).unwrap();
+    fs::create_dir(&shown).unwrap();
+    fs::write(run.join("index.html"), b"the running project").unwrap();
+    fs::write(shown.join("index.html"), b"the shown project").unwrap();
+    let host = host();
+    let profile = Profile(Some("codec".into()));
+    let id = {
+        let mut h = crate::invariants::lock(&host);
+        h.workspace = Some(shown.clone());
+        h.add(profile.clone()).unwrap()
+    };
+    let result = execute_for_run(&host, &profile, "codec", "browser_open",
+        &json!({"url":"index.html","tab_id":format!("tab_{id}")}), Some(&run),
+        &|_, _| panic!("the already authorized local project needs no web approval"), &|| false).unwrap();
+    assert_eq!(url::Url::parse(result["opened"].as_str().unwrap()).unwrap().to_file_path().unwrap()
+        .canonicalize().unwrap(), run.join("index.html").canonicalize().unwrap());
+    let mut h = crate::invariants::lock(&host);
+    let Some(Command::Load(mount)) = h.tabs[0].commands.pop_front() else { panic!("missing local mount") };
+    assert_eq!(h.read_preview(id, &mount, &mount).body, b"the running project");
+    assert!(h.preview_belongs_to(id, &mount, &run));
+    assert!(!h.preview_belongs_to(id, &mount, &shown));
+    assert_eq!(h.workspace.as_deref(), Some(shown.as_path()));
+    let other = crate::child_paths::ordinary(&shown.join("index.html").canonicalize().unwrap()).unwrap();
+    let other = url::Url::from_file_path(other).unwrap().to_string();
+    drop(h);
+    assert!(execute_for_run(&host, &profile, "codec", "browser_open",
+        &json!({"url":other,"tab_id":format!("tab_{id}")}), Some(&run),
+        &|_, _| panic!("a different local project cannot ask its way into the mount"), &|| false).is_err());
+    let mut h = crate::invariants::lock(&host);
+    assert!(h.tabs[0].commands.is_empty());
+    assert_eq!(h.read_preview(id, &mount, &mount).body, b"the running project");
+    h.navigate(id, "index.html", true).unwrap();
+    let Some(Command::Load(person_mount)) = h.tabs[0].commands.pop_front() else { panic!("missing chooser mount") };
+    assert_eq!(h.read_preview(id, &person_mount, &person_mount).body, b"the shown project");
+    assert!(!h.preview_belongs_to(id, &person_mount, &run));
 }

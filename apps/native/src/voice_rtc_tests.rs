@@ -128,6 +128,21 @@ fn step(sound: &[f32]) -> f32 {
     sound.windows(2).map(|two| (two[1] - two[0]).abs()).fold(0.0, f32::max)
 }
 
+/// The three threads a call's sound passes through. Started like any other they wait behind a build, and nothing but the
+/// ear would tell: read where each begins.
+#[test]
+fn each_thread_a_calls_sound_passes_through_asks_to_go_first() {
+    for (file, begins) in [
+        (include_str!("voice_peer.rs"), ".name(\"talk-audio\".into())"),
+        (include_str!("voice_hello.rs"), ".name(\"talk-hello\".into())"),
+        (include_str!("voice_rtc.rs"), "fn run(mut self) {"),
+    ] {
+        let (_, after) = file.split_once(begins).unwrap_or_else(|| panic!("{begins} moved"));
+        let first = after.lines().skip(1).map(str::trim).find(|line| !line.starts_with(".spawn(")).unwrap_or_default();
+        assert_eq!(first, "locust_core::live_sound::thread_comes_first();", "{begins}");
+    }
+}
+
 /// Both ends speak for `frames`, each at its own pitch, or not at all; what each heard.
 fn talk(mut ends: [&mut RtcTransport; 2], pitches: [Option<f32>; 2], frames: usize) -> [Vec<f32>; 2] {
     // As the thread that carries a call's sound does (voice_peer.rs).
@@ -304,7 +319,10 @@ fn a_line_that_comes_back_in_time_keeps_the_call_and_its_sound() {
     wire.dead.store(false, Ordering::Release);
     let [at_near, at_far] = talk([&mut near, &mut far], [Some(440.0), Some(660.0)], 150);
     assert_eq!(near.link(), CallLink::Connected);
-    assert_eq!((pitch(&at_near[96_000..]), pitch(&at_far[96_000..])), (660.0, 440.0));
+    let heard = (pitch(&at_near[96_000..]), pitch(&at_far[96_000..]));
+    if heard != (660.0, 440.0) {
+        wrong(&format!("the sound after the line came back: heard {heard:?}"));
+    }
 }
 
 /// Electron's three, on Electron's own times and with no clock to wait for: the line in, what is said out.

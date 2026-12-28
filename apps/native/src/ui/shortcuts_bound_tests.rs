@@ -95,6 +95,34 @@ fn ctrl_5_opens_memory() {
     assert!(drawn(&rt, "memory-about"), "the Memory screen is what the window draws");
 }
 
+/// The + button's own way: from any screen, onto the empty box. A pressed notification still waiting for its row does
+/// not then take the person away again.
+#[test]
+fn ctrl_n_shows_the_new_conversation_and_stays_there() {
+    let mut rt = window();
+    accel(&mut rt, '3');
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
+    rt.state.open_when_listed = Some(("not-listed-yet".into(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
+    accel(&mut rt, 'n');
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(rt.state.open_when_listed, None);
+}
+
+/// @ lists the folder the message would run in: a teammate's own, else the open project, which most use.
+#[test]
+fn at_lists_the_open_project_for_a_teammate_with_no_folder_of_its_own() {
+    let mut rt = window();
+    let here = |rt: &Runtime<State>| crate::mention_folder(&rt.state).map(|at| at.to_string_lossy().into_owned());
+    rt.state.home.folder_path = Some("/work/project".into());
+    crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    assert_eq!(here(&rt).as_deref(), Some("/work/project"));
+    rt.state.teammates[0].folder = Some("/work/own".into());
+    assert_eq!(here(&rt).as_deref(), Some("/work/own"));
+    crate::pages::show(&mut rt.state, crate::pages::Page::Home);
+    assert_eq!(here(&rt).as_deref(), Some("/work/project"), "Home's message is nobody's");
+}
+
 #[test]
 fn ctrl_backtick_opens_and_closes_the_terminal() {
     let mut rt = window();

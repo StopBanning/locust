@@ -230,6 +230,7 @@ pub(super) fn refresh(s: &mut State) {
     let make = s.cloud.make.clone();
     let reads = s.cloud.reads.clone();
     let inbox = s.cloud.inbox.clone();
+    let wake = s.send_waker.clone();
     std::thread::spawn(move || {
         let claude = match &make {
             Some(make) => make(&store, reads),
@@ -250,6 +251,8 @@ pub(super) fn refresh(s: &mut State) {
             .collect();
         let answer = Answer::Where { sessions: claude.list(&here), environment: claude.environment(&here), folder: here, place, folders };
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
+        // The window sleeps until something wakes it.
+        if let Some(wake) = wake { wake(); }
     });
 }
 
@@ -275,6 +278,10 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= tick_watches(s, now_ms);
+    // Each watch's next read is a timer of its own: nothing else wakes an idle window for it.
+    if let Some(next) = s.cloud.rows.values().filter_map(|row| row.watch.as_ref()?.next_wake()).min() {
+        tx.wake_after(Duration::from_millis(next.saturating_sub(now_ms).max(1)));
+    }
     if s.cloud.on && (teammate(s).map(|mate| mate.id.clone()) != s.cloud.on_for || !claude_picked(s)) {
         s.cloud.on = false;
         changed = true;
@@ -521,6 +528,7 @@ fn watch_stopped(stop: WatchStop) -> &'static str {
 fn off_thread(s: &State, job: impl FnOnce(&ClaudeCloud<'static>) -> Option<Answer> + Send + 'static) {
     let Some(store) = s.data.clone() else { return };
     let (make, reads, inbox) = (s.cloud.make.clone(), s.cloud.reads.clone(), s.cloud.inbox.clone());
+    let wake = s.send_waker.clone();
     std::thread::spawn(move || {
         let claude = match &make {
             Some(make) => make(&store, reads),
@@ -528,6 +536,7 @@ fn off_thread(s: &State, job: impl FnOnce(&ClaudeCloud<'static>) -> Option<Answe
         };
         if let Some(answer) = job(&claude) {
             inbox.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
+            if let Some(wake) = wake { wake(); }
         }
     });
 }

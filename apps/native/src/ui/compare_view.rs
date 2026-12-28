@@ -398,8 +398,9 @@ pub(super) struct CompareState {
     kept_write_gate: Option<Box<dyn FnOnce() + Send>>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
-    /// The column whose answer was just copied, and when: its tool shows the check for 1.6s (CompareView.tsx:284-288).
-    pub(super) copied: Option<(CompareSlotId, std::time::Instant)>,
+    /// The comparison and column whose answer was just copied, and when: its tool shows the check for 1.6s
+    /// (CompareView.tsx:284-288).
+    pub(super) copied: Option<(String, CompareSlotId, std::time::Instant)>,
 }
 
 pub(super) fn runtime_display_name(runtime: &str) -> &'static str {
@@ -542,9 +543,13 @@ pub(super) fn effort_aria_label(
     models: &[locust_core::engine::Models],
 ) -> Option<String> {
     let effort = slot_effort(pick, models)?;
-    let (base, fast) = locust_core::effort_levels::split_effort(&effort.level);
-    Some(format!("Effort for model {}: {}{}", slot_letter(slot_index), locust_core::effort_levels::effort_name(base),
-        if fast { ", fast" } else { "" }))
+    Some(format!("Effort for model {}: {}", slot_letter(slot_index), effort_words(&effort.level)))
+}
+
+/// A level as the person reads it: "Extra high, fast" for `xhigh-fast`.
+fn effort_words(level: &str) -> String {
+    let (base, fast) = locust_core::effort_levels::split_effort(level);
+    format!("{}{}", locust_core::effort_levels::effort_name(base), if fast { ", fast" } else { "" })
 }
 
 fn available_choices(s: &State) -> Vec<ModelChoice> {
@@ -841,8 +846,7 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
                 account: p.account.clone(),
                 effort: level.clone().filter(|level| p.effort.is_some() || level_in_id(p).as_ref() != Some(level)),
                 label: match level {
-                    Some(level) => Some(format!("{} · {}", label.unwrap_or_else(|| p.model.clone()),
-                        locust_core::effort_levels::effort_name(&level))),
+                    Some(level) => Some(format!("{} · {}", label.unwrap_or_else(|| p.model.clone()), effort_words(&level))),
                     None => label,
                 },
                 mode: column_mode(changes, &p.runtime),
@@ -1355,10 +1359,34 @@ fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
     });
 }
 
+fn keep_pending_for(s: &State, profile: &Path, cmp_id: &str) -> bool {
+    s.compare.file_request.as_ref().is_some_and(|request|
+        request.store.root() == profile && request.compare.as_deref() == Some(cmp_id)
+        && matches!(request.action, FileAction::Keep(_)))
+}
+
+/// Electron keeps the answer first, then discards its temporary copies
+/// (main/index.ts:8104–8109, pinned 3f8b2e0b2). Close this window's mounted
+/// copy pages before the worker runs: Windows' checked page directory
+/// handles prevent deletion. No new authority and no change to the Keep
+/// receipt if another process still holds a copy.
+fn close_keep_copy_pages(s: &mut State, store: &crate::store::Store, cmp_id: &str) {
+    if !cmp_id.strip_prefix("cmp_").is_some_and(|id|
+        (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric())) { return; }
+    if !s.compare.compares.iter().any(|cmp| cmp.compare_id == cmp_id && cmp.kept.is_none() && copies(cmp)) { return; }
+    let root = compare_root(store);
+    let roots = [CompareSlotId::A, CompareSlotId::B, CompareSlotId::C].map(|slot|
+        root.join(locust_core::compare::compare_tree_id(cmp_id, slot)));
+    crate::browser_panel::close_copy_pages(s, &roots);
+    crate::file_view_page::close_copy_pages(s, &roots);
+    crate::page_card_ui::close_copy_pages(s, &roots);
+}
+
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     if s.compare.active_id.as_deref() != Some(cmp_id) || file_work_busy(s) { return }
     let Some(store) = s.data.clone() else { return };
     let folder = active_folder(s);
+    let project = s.home.folder_path.as_deref().filter(|path| !path.is_empty()).map(PathBuf::from);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
@@ -1366,6 +1394,7 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
         compare: Some(cmp_id.to_owned()),
         action: FileAction::Keep(slot),
     });
+    close_keep_copy_pages(s, &store, cmp_id);
     // Electron App.tsx:5183–5202 awaits the other columns' Stop answers before
     // main/index.ts:8117–8145 brings in, keeps and discards. Neither the press nor
     // the result poll runs that work.
@@ -1375,8 +1404,21 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     s.compare.file_work.request((store, folder, cmp_id.to_owned(), slot), move |(store, folder, cmp_id, slot)| {
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
+        let folder = folder_asked_in(&store, &cmp_id, folder, project);
         keep_files(store, folder, &cmp_id, slot, initial)
     });
+}
+
+/// The folder a Keep writes into: the selected teammate's own, unless the comparison was asked in the project that is
+/// open. Without this, "Open that folder, then keep it" could never be followed beside a teammate with its own folder.
+fn folder_asked_in(
+    store: &crate::store::Store, cmp_id: &str, folder: Option<PathBuf>, project: Option<PathBuf>,
+) -> Option<PathBuf> {
+    use locust_core::desk_compare::not_another_project;
+    let cmp = locust_core::compare::CompareStore::from_store(store).and_then(|kept| kept.get(cmp_id));
+    let Ok(Some(cmp)) = cmp else { return folder };
+    let asked_in = |place: &Option<PathBuf>| place.is_some() && not_another_project(store, place.as_deref(), &cmp).is_ok();
+    if !asked_in(&folder) && asked_in(&project) { project } else { folder }
 }
 
 fn keep_files(
@@ -1405,6 +1447,10 @@ fn keep_files_with_engine(
     if from_desk {
         folder=Some(locust_core::desk_compare::checked_project(&store,folder.as_deref(),&cmp)?);
         for col in &cmp.slots{locust_core::desk_compare::checked_copy(&store,&cmp,col)?;}
+    } else if keep_needs_bring_in(&cmp) {
+        // The folder on screen is not the comparison's when it was opened from the history: its files belong where they
+        // were asked for.
+        locust_core::desk_compare::not_another_project(&store,folder.as_deref(),&cmp)?;
     }
     // App.tsx:5190–5196, at 3f8b2e0b2: only the other columns' named,
     // active runs. Await each request, even a refusal, before touching the
@@ -1564,11 +1610,18 @@ fn carry_kept_route(s: &mut State, cmp: &Compare, slot: CompareSlotId) {
     let carried = route_after_keep(&column.route.runtime, &column.route.model, column.route.effort.as_deref(), &agents);
     let own = s.teammates.iter().find(|t| t.id == teammate_id).and_then(|t| t.runtime.clone());
     let runtime = (own.as_deref() != Some(carried.runtime.as_str())).then_some(carried.runtime);
-    s.picks.insert(teammate_id, TurnPick { model: carried.model, effort: carried.effort, runtime, account: None });
+    // The account it ran on as well, or another plan would pay for the next message. None on the column is this
+    // computer's own sign-in, which a pick says as `Some(None)`; a plain None would be the teammate's.
+    let account = Some(column.route.account.clone());
+    s.picks.insert(teammate_id, TurnPick { model: carried.model, effort: carried.effort, runtime, account });
 }
 
 fn snapshot_final_text(snap: &ledger::Snapshot) -> String {
-    for item in snap.items.iter().rev() {
+    final_text(&snap.items)
+}
+
+fn final_text(items: &[ledger::Item]) -> String {
+    for item in items.iter().rev() {
         if let ledger::Item::Assistant { text, .. } = item {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
@@ -2356,6 +2409,7 @@ fn request_compares(s: &mut State, recover: bool) {
                         receipt_problems: Default::default(),
                         recovery_live: Some(RecoveryOwner{initial:live.into_iter().collect(),fresh}), engine:None, waker:Default::default(),
                     });
+                    host.tidy_kept_at_startup();
                     CompareReruns::new(cmp_store.clone(), host).settle_leftover();
                 }
                 // Unknown ownership is not permission to remove copies.
@@ -2627,7 +2681,8 @@ fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,fol
 fn return_comparison_ask(s: &mut State, draft_key: &Option<String>, words: &str, files: &[String], tags: &[String], why: &str) {
     if let Some(key) = draft_key {
         crate::send_away::return_draft(s, &crate::send_away::Origin {
-            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec())
+            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec()),
+            carried: Default::default(),
         }, why);
     }
     if crate::composer_wiring::conversation_draft_key(s) == *draft_key {
@@ -2864,6 +2919,7 @@ pub(super) fn column_html_pages(snap: &ledger::Snapshot) -> Vec<String> {
 pub(super) fn preview_column_page(s: &mut State, slot: CompareSlotId, requested: &str) {
     let Some(store) = s.data.as_ref() else { return };
     let Some(cmp_id) = s.compare.active_id.as_deref() else { return };
+    if keep_pending_for(s, store.root(), cmp_id) { return; }
     let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == cmp_id) else {
         return;
     };
@@ -2946,6 +3002,85 @@ impl NativeRerunsHost {
             }
         }
         let _=remove_compare_copies(&compare.compare_id,&copy_root);
+    }
+    /// A successful Keep remains successful even when a page in a
+    /// different process held its old copy through cleanup. Startup is
+    /// the next chance to remove those already-retired directories, not
+    /// a new Keep or permission to delete by a loose name prefix.
+    fn tidy_kept_at_startup(&self){
+        use std::io::ErrorKind;
+        // Only the app's own managed root is covered by this fallback.
+        // A custom root or reparse point is not a new deletion authority.
+        let root=compare_root(&self.store);
+        if root!=self.store.root().join("compare"){return;}
+        let plain=|meta:&std::fs::Metadata|{
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes()&0x400!=0{return false;}
+            }
+            !meta.file_type().is_symlink()
+        };
+        let plain_dir=|path:&Path|{
+            let Ok(meta)=std::fs::symlink_metadata(path) else{return false;};
+            meta.is_dir()&&plain(&meta)&&self.store.check(path).ok().as_deref()==Some(path)
+        };
+        if !plain_dir(&root){return;}
+        let Ok(list)=self.cmp_store.list() else{return;};
+        let Some(owner)=&self.recovery_live else{return;};
+        for listed in list.into_iter().filter(|cmp|cmp.kept.is_some()&&copies(cmp)&&cmp.rerun_of.is_none()){
+            let Ok(_operation)=locust_core::compare::begin_operation(&self.store,&listed.compare_id) else{continue;};
+            let Ok(Some(cmp))=self.cmp_store.get(&listed.compare_id) else{continue;};
+            if cmp.kept.is_none()||!copies(&cmp)||cmp.rerun_of.is_some(){continue;}
+            let ids:Vec<_>=cmp.slots.iter().flat_map(|col|col.mission_ids.iter().chain(&col.retried))
+                .chain(cmp.judge.as_ref().into_iter().flat_map(|judge|judge.mission_ids.iter().chain(&judge.panel_mission_ids))).collect();
+            // Never use the earlier presentation or initial startup list
+            // as new authority to remove a directory.
+            let Ok(live)=(owner.fresh)() else{continue;};
+            if live.iter().any(|id|ids.iter().any(|recorded|
+                recorded.as_str()==id.strip_prefix("pending:").unwrap_or(id))){continue;}
+            for col in &cmp.slots{
+                if col.mission_ids.is_empty(){continue;}
+                let name=locust_core::compare::compare_tree_id(&cmp.compare_id,col.slot);
+                let copy=root.join(&name);
+                // An already-removed path is not evidence authorizing
+                // removal of a different path or a manifest on its own.
+                match std::fs::symlink_metadata(&copy){
+                    Err(e) if e.kind()==ErrorKind::NotFound=>continue,
+                    Ok(_)=>{},
+                    Err(_)=>continue,
+                }
+                if !plain_dir(&copy)||locust_core::desk_compare::checked_copy(&self.store,&cmp,col).is_err(){continue;}
+                if cmp.changes_in==Some(ChangesIn::Copy){
+                    // The ordinary cleanup accepts a comparison prefix.
+                    // Here the existing checked exact slot is the complete
+                    // authority. Do not sweep names that merely resemble it.
+                    if std::fs::remove_dir_all(&copy).is_ok(){
+                        let manifest=root.join(format!("{name}.manifest.json"));
+                        if std::fs::symlink_metadata(&manifest).is_ok_and(|m|m.is_file()&&plain(&m))
+                            && self.store.check(&manifest).ok().as_deref()==Some(manifest.as_path()){
+                            let _=std::fs::remove_file(manifest);
+                        }
+                    }
+                }else{
+                    // Worktree cleanup has an additional project and git
+                    // ownership proof. Never infer the project from a
+                    // leftover directory's .git file.
+                    let Some(mission)=col.mission_ids.last() else{continue;};
+                    let Ok(snap)=locust_core::desk_compare::snapshot(&self.store,mission) else{continue;};
+                    let Some(workspace)=snap.turn_metas.iter().find(|meta|meta.mission_id==*mission).and_then(|meta|meta.workspace_id.as_deref()) else{continue;};
+                    let Ok(Some(project))=locust_core::folders::path_of(&self.store,workspace) else{continue;};
+                    let Ok(project)=locust_core::desk_compare::checked_project(&self.store,Some(Path::new(&project)),&cmp) else{continue;};
+                    let Ok(porcelain)=locust_core::changes::git(&project,&["worktree","list","--porcelain"]) else{continue;};
+                    // A missing or unreadable registration must not
+                    // authorize pruning any branches or other worktrees.
+                    let branch=locust_core::worktrees::recorded_branch_of(&porcelain,&copy);
+                    if branch==format!("locust/{name}"){
+                        discard_compare_worktrees(&project,&cmp.compare_id,&[col.slot],&root);
+                    }
+                }
+            }
+        }
     }
     /// Startup and a deliberate Run again share the same checked child
     /// recovery. Holding the parent's operation for the latter does not
@@ -3245,7 +3380,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     // The copy receipt's check stands for its hold, then goes: its press asked a wake for the end, and this poll is
     // where that wake lands. Without this the check stayed until something else rebuilt the window.
-    let receipt_ended = s.compare.copied.is_some_and(|(_, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
+    let receipt_ended = s.compare.copied.as_ref().is_some_and(|(_, _, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
     if receipt_ended {
         s.compare.copied = None;
     }
@@ -4185,8 +4320,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
     } else if composer_target(s).is_some_and(|target| {
         // App.tsx:10996–11040 always passes Cloud. OpenCode is the exception here:
         // Electron routes it to a Codespace which the Native composer cannot launch.
-        target.pick(s).and_then(|pick| pick.runtime.as_deref())
-            .or(target.teammate.runtime.as_deref()).unwrap_or_else(|| default_composer_runtime(s)) != "opencode"
+        crate::thread_view::route_on_the_chip(s, &target).0 != "opencode"
     }) {
         const REFUSAL: &str = "Cloud runs on Codex, Claude or OpenCode: pick one of their models first.";
         // Composer.tsx:2438,2458–2463,2483: aria-disabled in Electron still
@@ -4758,7 +4892,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
         // The Copy tool (CompareView.tsx:378-388; `.lc-compare__tool`, shell.css): 24 square, radius 6, a 14px glyph in
         // muted, the hover surface; dimmed to 0.4 with nothing to copy.
-        let copied_now = s.compare.copied.is_some_and(|(c, at)| c == slot.slot && at.elapsed() < crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
+        let copied_now = s.compare.copied.as_ref().is_some_and(|(id, c, at)| *id == cmp.compare_id && *c == slot.slot && at.elapsed() < crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
         let nothing = ans.is_empty();
         let mut copy_tool = row()
             .key(format!("compare-copy-{letter}"))
@@ -4781,9 +4915,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             let answer = ans.clone();
             let slot_id = slot.slot;
+            let compare_id = cmp.compare_id.clone();
             copy_tool = copy_tool.focusable(true).hover(l.c("hover-surface")).on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 tx.copy(answer.clone());
-                s.compare.copied = Some((slot_id, std::time::Instant::now()));
+                s.compare.copied = Some((compare_id.clone(), slot_id, std::time::Instant::now()));
                 tx.wake_after(crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
             });
         }
@@ -5605,6 +5740,7 @@ impl PageOwner {
 
     pub(super) fn current(&self, s: &State) -> bool {
         pages::is(s, pages::Page::Compare)
+            && !(self.copied && !self.kept && keep_pending_for(s, &self.profile, &self.compare))
             && s.compare.active_id.as_deref() == Some(self.compare.as_str())
             && !s.compare.focused.as_ref().is_some_and(|(id, slot)| id == &self.compare && *slot != self.slot)
             && s.compare.snapshots.get(&self.mission).is_some_and(|snap| !snap.running)
@@ -5663,6 +5799,14 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                 any = true;
                 reply = reply.child(text(format!("Its copy was removed when you kept {kept_name}, so the page it made is no longer on this computer. What it said about it is below."))
                     .key(format!("{key}/copy-gone")).font(crate::look::type_::BODY).color(crate::look::controls::Look::of(p).c("text-muted")).w_full().wrap_anywhere());
+                column.pinned_page = Some(path);
+            } else if copies(cmp) && cmp.kept.is_none()
+                && s.data.as_ref().is_some_and(|store| keep_pending_for(s, store.root(), &cmp.compare_id))
+                && crate::page_card_ui::comparison_here(s)
+            {
+                // The pressed Keep closed this copy's page, not a folder
+                // refusal. Keep the original file's fold while the worker
+                // owns the copies; a failed Keep may draw it again.
                 column.pinned_page = Some(path);
             } else if crate::page_card_ui::comparison_here(s) {
                 let l = crate::look::controls::Look::of(p);
@@ -5901,6 +6045,9 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
             menu.query = outcome.query;
             menu.typed = Some(now);
             s.compare.judge_menu = outcome.open.then(|| menu.clone());
+        } else if open && !outcome.open {
+            // Tab: the list closes and the key goes on to move the focus.
+            s.compare.judge_menu = None;
         }
         outcome.prevent
     });
@@ -6280,9 +6427,8 @@ fn use_tune_skill(
             "{tm_name} no longer runs on an agent that takes skills, so a skill would not reach it. The teammate is unchanged."
         ));
     }
-    locust_core::teammate_skills::add(store, teammate_id, skill, Some(compare_id))
-        .map(|_| ())
-        .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())
+    // Its refusals are written for the person: too many skills, or a list that will not read.
+    locust_core::teammate_skills::add(store, teammate_id, skill, Some(compare_id)).map(|_| ())
 }
 
 fn tune_side_busy(s: &State) -> bool {
@@ -6291,7 +6437,7 @@ fn tune_side_busy(s: &State) -> bool {
 
 fn start_tune_admission(
     s: &mut State, store: crate::store::Store, cmp: &Compare, combine: bool,
-    prompt: impl FnOnce(&crate::store::Store) -> String + Send + 'static,
+    prompt: impl FnOnce(&crate::store::Store) -> Result<String, String> + Send + 'static,
 ) {
     if tune_side_busy(s) { return }
     let Some(tm_id) = cmp.teammate_id.as_deref() else { return };
@@ -6304,13 +6450,14 @@ fn start_tune_admission(
     let job = s.compare.file_work.sibling().own_workers();
     job.request((store, cmp.clone(), tm, route, folder), move |(store, cmp, tm, route, folder)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Reads only: a kept run that has not finished is said before anything about the teammate (main/index.ts:5639).
+            let prompt = prompt(&store)?;
             let tm_id = cmp.teammate_id.as_deref().ok_or("This teammate could not be read. Nothing was started.")?;
             check_teammate_route_matches_tune(&store, &cmp, tm_id)?;
             // The visible lesson may have been saved elsewhere between paint and press.
             if !combine && locust_core::tune_lesson_store::list(&store, Some(tm_id)).iter().any(|lesson| lesson.compare_id == cmp.compare_id) {
                 return Err(locust_core::tune::TUNE_LESSON_FALLBACK.into());
             }
-            let prompt = prompt(&store);
             let model = (route.model != "account-default").then(|| route.model.clone());
             let started = locust_core::engine_api::api().send(
                 native::Send { teammate: tm, conversation: None, prompt, model, effort: route.effort.clone() },
@@ -6335,7 +6482,84 @@ pub(super) fn start_tune_combine(s: &mut State, cmp: &Compare) {
         return;
     };
     let ask = cmp.prompt.clone();
-    start_tune_admission(s, store, cmp, true, move |_| locust_core::tune::tune_combine_prompt(&ask, &setups));
+    start_tune_admission(s, store, cmp, true, move |_| Ok(locust_core::tune::tune_combine_prompt(&ask, &setups)));
+}
+
+const KEPT_RUN_UNFINISHED: &str = "Wait for the kept run to finish first. Nothing was started.";
+
+/// One run's own record, from this profile's ledgers or Electron's; none when it is in neither or cannot be read.
+fn recorded_run(store: &crate::store::Store, id: &str) -> Option<ledger::Transcript> {
+    if !ledger::safe_id(id) { return None; }
+    let leaf = format!("{id}.jsonl");
+    let own = store.ledger_dir().ok()?.join(&leaf);
+    let path = if own.exists() { own } else { store.electron().join("mission-ledger").join(&leaf) };
+    let run = ledger::read_transcript(path);
+    (run.error.is_none() && run.metadata.is_some()).then_some(run)
+}
+
+/// What a column changed, from its own record: its copy is gone once a column is kept (tune-lessons.ts
+/// `columnChangesSummary`). `brought` are the files a Keep put into the project.
+fn recorded_changes(run: &ledger::Transcript, brought: &[String]) -> String {
+    fn add(items: &[ledger::Item], folder: Option<&str>, said: &mut Vec<String>) {
+        use locust_core::activity_entries::{net_entries, unreported};
+        let mut lines: Vec<String> = net_entries(items, folder)
+            .into_iter()
+            .map(|(_, entry)| {
+                let path: String = locust_core::path_words::relative_path(&entry.file.path, folder).chars().take(120).collect();
+                match entry.row_counts() {
+                    Some((added, removed)) => format!("{path} (+{added} -{removed})"),
+                    None => path,
+                }
+            })
+            .collect();
+        for item in items {
+            let ledger::Item::Tool { status, detail, .. } = item else { continue };
+            if *status != ledger::Status::Failed && let Some((what, true, _)) = unreported(item) {
+                lines.push(what.trim().chars().take(160).collect());
+            }
+            add(&detail.children, folder, said);
+        }
+        for line in lines {
+            if !line.is_empty() && !said.contains(&line) { said.push(line); }
+        }
+    }
+    let mut said = Vec::new();
+    add(&run.items, run.metadata.as_ref().and_then(|meta| meta.cwd.as_deref()), &mut said);
+    for path in brought {
+        if !said.iter().any(|line| line == path || line.starts_with(&format!("{path} ("))) { said.push(path.clone()); }
+    }
+    if said.is_empty() { return "no file changes".to_owned(); }
+    said.truncate(20);
+    said.join(", ")
+}
+
+/// The three setups as the lesson's prompt quotes them, each run read from its own record: a kept conversation opened
+/// from the sidebar has none of them on screen, and Keep has cleaned their copies up (main/index.ts:5637-5660).
+fn tune_note_setups(
+    store: &crate::store::Store, cmp: &Compare, measured: &[locust_core::tune::TuneMeasured],
+) -> Result<Vec<locust_core::tune::TuneLessonSetup>, String> {
+    let kept = cmp.kept.as_ref().ok_or(KEPT_RUN_UNFINISHED)?;
+    let mut setups = Vec::new();
+    for slot in &cmp.slots {
+        let run = slot.mission_ids.last().and_then(|id| recorded_run(store, id));
+        if slot.slot == kept.slot && run.as_ref().is_none_or(|run| run.running) {
+            return Err(KEPT_RUN_UNFINISHED.into());
+        }
+        let brought = kept.brought.as_deref().filter(|_| slot.slot == kept.slot).unwrap_or_default();
+        setups.push(locust_core::tune::TuneLessonSetup {
+            setup: locust_core::compare::setup_name(slot),
+            instructions: slot.route.instructions.clone().unwrap_or_default(),
+            why: slot.route.why.clone(),
+            skill: slot.route.skill.clone(),
+            answer: run.as_ref().map(|run| final_text(&run.items)).unwrap_or_default(),
+            changes: cmp.changes.then(|| match &run {
+                Some(run) => recorded_changes(run, brought),
+                None => "its record could not be read, so its file changes are not known".to_owned(),
+            }),
+            measured: measured.iter().find(|m| m.slot == slot.slot).cloned(),
+        });
+    }
+    Ok(setups)
 }
 
 pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
@@ -6343,16 +6567,11 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
     let Some(store) = s.data.clone() else { return };
     let Some(tm_id) = cmp.teammate_id.as_deref() else { return };
     let Some(kept) = cmp.kept.as_ref().map(|k| k.slot) else { return };
-    // The lesson reads the kept run's answer: never one still being written (Electron's handler).
-    let kept_done = cmp
-        .slots
-        .iter()
-        .find(|slot| slot.slot == kept)
-        .and_then(|slot| slot.mission_ids.last())
-        .and_then(|id| s.compare.snapshots.get(id))
-        .is_some_and(|snap| !snap.running);
-    if !kept_done {
-        s.compare.tune_note_error = Some("Wait for the kept run to finish first. Nothing was started.".into());
+    // The lesson reads the kept run's answer: never one still being written (Electron's handler). What this window has
+    // seen of it can say so at once; without that, its record is asked in the worker.
+    let kept_run = cmp.slots.iter().find(|slot| slot.slot == kept).and_then(|slot| slot.mission_ids.last());
+    if kept_run.is_none_or(|id| s.compare.snapshots.get(id).is_some_and(|snap| snap.running)) {
+        s.compare.tune_note_error = Some(KEPT_RUN_UNFINISHED.into());
         return;
     }
     // A TUNE, MEASURED (0.811): each setup's record over every run, as its benchmark shows it, when it was run again.
@@ -6362,34 +6581,6 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
     } else {
         Vec::new()
     };
-    let setups: Vec<locust_core::tune::TuneLessonSetup> = cmp
-        .slots
-        .iter()
-        .map(|slot| {
-            let answer = slot
-                .mission_ids
-                .last()
-                .and_then(|id| s.compare.snapshots.get(id))
-                .map(|snap| snapshot_final_text(snap).trim().to_owned())
-                .unwrap_or_default();
-            let changes = cmp.changes.then(|| {
-                s.compare
-                    .changes_lines
-                    .get(&(cmp.compare_id.clone(), slot.slot))
-                    .cloned()
-                    .unwrap_or_else(|| "no file changes".to_owned())
-            });
-            locust_core::tune::TuneLessonSetup {
-                setup: locust_core::compare::setup_name(slot),
-                instructions: slot.route.instructions.clone().unwrap_or_default(),
-                why: slot.route.why.clone(),
-                skill: slot.route.skill.clone(),
-                answer,
-                changes,
-                measured: measured.iter().find(|m| m.slot == slot.slot).cloned(),
-            }
-        })
-        .collect();
     let kept_column = cmp.slots.iter().find(|c| c.slot == kept);
     let kept_name = kept_column.map(locust_core::compare::setup_name).unwrap_or_else(|| format!("Column {}", kept.upper()));
     // Electron: the kept setup's words are the teammate's already (Use was pressed), Current aside.
@@ -6397,12 +6588,14 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
     let tm_id = tm_id.to_owned();
     let ask = cmp.prompt.clone();
     let changed_files = cmp.changes;
+    let tuned = cmp.clone();
     start_tune_admission(s, store, cmp, false, move |store| {
+        let setups = tune_note_setups(store, &tuned, &measured)?;
         let saved = crate::tune_teammate::read_teammate_saved(store, &tm_id).map(|t| t.1).unwrap_or_default();
         let used_instructions = kept_name != "Current" && kept_instructions.as_deref() == Some(saved.as_str());
-        locust_core::tune::tune_lesson_prompt(&locust_core::tune::TuneLessonPromptInput {
+        Ok(locust_core::tune::tune_lesson_prompt(&locust_core::tune::TuneLessonPromptInput {
             ask, setups, kept: kept_name, used_instructions, changed_files,
-        })
+        }))
     });
 }
 
@@ -8063,6 +8256,69 @@ mod compare_startup_recovery_job217_tests {
         recover_after_join(&mut s);
         assert!(!s.compare.startup_recovery, "a later team read is not another start");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // A held page in a prior window may have kept an ordinary comparison
+    // directory from being removed. The startup owner must remove only
+    // the checked, already-kept, non-running copy, never land it again.
+    #[test]
+    fn job254_startup_retires_only_proven_kept_copy_directories_after_owner_check() {
+        let root=std::env::temp_dir().join(format!("kept-copy-recovery-{}",locust_core::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let rows=locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let project=root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("notes.txt"),"person kept these bytes").unwrap();
+        let fixture=|mission:&str,kept:bool,proved:bool|{
+            let cmp=rows.create(CreateCompareInput{
+                teammate_id:None,prompt:"Compare fixture".into(),
+                routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("codex","b")],
+                changes:true,changes_in:Some(ChangesIn::Copy),blind:false,base:None,rerun_of:None,
+            }).unwrap();
+            let copy=compare_root(&store).join(locust_core::compare::compare_tree_id(&cmp.compare_id,CompareSlotId::A));
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("notes.txt"),"left-over copy, not the project bytes").unwrap();
+            let cwd=if proved{copy.as_path()}else{project.as_path()};
+            let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,mission,"Question","a","fixture","codex",&[],None,
+                &serde_json::json!({"cwd":cwd,"workspaceId":locust_core::people::workspace_id(&project)})).unwrap();
+            writer.append("run.completed",serde_json::json!({"process":{"exitCode":0}}),None).unwrap();
+            drop(writer);
+            rows.add_turn(&cmp.compare_id,CompareSlotId::A,mission).unwrap();
+            if kept {rows.keep(&cmp.compare_id,CompareSlotId::A,Some(vec!["notes.txt".into()])).unwrap();}
+            (cmp.compare_id,copy)
+        };
+        let good=fixture("m_kept_cleanup",true,true);
+        let live=fixture("m_kept_live",true,true);
+        let wrong=fixture("m_kept_wrong_copy",true,false);
+        let open=fixture("m_unkept_copy",false,true);
+        let unrelated=compare_root(&store).join(format!("{}-unrelated",good.0));
+        std::fs::create_dir_all(&unrelated).unwrap();
+        std::fs::write(unrelated.join("notes.txt"),"not a column copy").unwrap();
+        let build=||{let mut s=Box::new(State::default());s.data=Some(store.clone());s};
+        // Even when the initial read answered, a failed fresh ownership
+        // query on this worker cannot become permission to remove copies.
+        let calls=std::sync::atomic::AtomicUsize::new(0);
+        let mut s=build();
+        s.compare.startup_live_read=Some(Box::new(move||{
+            if calls.fetch_add(1,Ordering::SeqCst)==0{Ok(vec![])}else{Err("Engine unavailable".into())}
+        }));
+        recover_once_joined(&mut s);
+        recover_after_join(&mut s);
+        wait_for_compares(&mut s);
+        assert!(good.1.is_dir(),"fresh owner was unknown");
+        drop(s);
+        let mut s=build();
+        s.compare.startup_live_read=Some(Box::new(||Ok(vec!["m_kept_live".into()])));
+        recover_once_joined(&mut s);
+        recover_after_join(&mut s);
+        wait_for_compares(&mut s);
+        assert!(!good.1.exists(),"the ordinary kept comparison's exact leftover was removed at start");
+        assert!(live.1.is_dir()&&wrong.1.is_dir()&&open.1.is_dir());
+        assert_eq!(std::fs::read_to_string(unrelated.join("notes.txt")).unwrap(),"not a column copy");
+        assert_eq!(std::fs::read_to_string(project.join("notes.txt")).unwrap(),"person kept these bytes");
+        assert!(rows.get(&good.0).unwrap().unwrap().kept.is_some(),"the original successful Keep remains true");
+        drop(s);
+        let _=std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -23,13 +23,13 @@ struct Source {
     folder:PathBuf,
 }
 fn records(store:&Store,mission:&str)->Result<native::TurnRecords,String>{
-    let (path,read)=recorded_ledger(store,mission)?;
+    let (path,read)=readable_ledger(store,mission)?;
     let metadata=read.records[0]["metadata"].clone();
     // A native or Electron cloud receipt does not authorize a local send.
     locally_recorded(store,mission)?;
     let events=read.records.iter().filter_map(|r|r.get("event").cloned()).collect();
     let checkpoints=read.records.iter().filter(|r|r["recordType"]=="mission.checkpoint").count();
-    Ok(native::TurnRecords{path,metadata,events,checkpoints,incomplete:false})
+    Ok(native::TurnRecords{path,metadata,events,checkpoints,incomplete:!read.issues.is_empty()})
 }
 fn source(store:&Store,chosen:&Path,roster:&[crate::engine::Teammate],mission:&str)->Result<Source,String>{
     let prior=records(store,mission)?;

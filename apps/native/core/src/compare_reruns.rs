@@ -206,8 +206,16 @@ impl CompareReruns {
                     run_once(&store,&*host,&batches,&origin_clone,run,times,_origin_operation.is_some())
                 })) {
                     Ok(Ok(()))=>{},
-                    Ok(Err(why))=>{host.problem(&origin_clone.compare_id,&why);break;},
-                    Err(_)=>{host.problem(&origin_clone.compare_id,crate::compare::UNKNOWN_COMPARISON);break;},
+                    Ok(Err(why))=>{
+                        host.problem(&origin_clone.compare_id,&why);
+                        stop_what_started(&store,&*host,&batches,&origin_clone.compare_id);
+                        break;
+                    },
+                    Err(_)=>{
+                        host.problem(&origin_clone.compare_id,crate::compare::UNKNOWN_COMPARISON);
+                        stop_what_started(&store,&*host,&batches,&origin_clone.compare_id);
+                        break;
+                    },
                 }
             }
         });
@@ -327,6 +335,24 @@ fn wait_for_checks_done(batches: &Batches, origin_id: &str, deadline: Instant) -
     }
 }
 
+/// A run that could not go on: whatever it had begun is stopped, since nothing follows it any more and its models
+/// would go on answering, and costing, for nobody.
+fn stop_what_started(store:&CompareStore,host:&dyn CompareRerunsHost,batches:&Batches,origin_id:&str){
+    let begun=batches.map.lock().unwrap_or_else(|e|e.into_inner())
+        .get(origin_id).and_then(|b|b.progress.compare_id.clone());
+    let Some(id)=begun else{return};
+    let Ok(Some(run))=store.get(&id) else{return};
+    let ids:Vec<String>=run.slots.iter().flat_map(|c|c.mission_ids.iter()).cloned()
+        .chain(run.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned())
+        .collect();
+    // Without an answer to which are running, each is told to stop: one that is over is left as it is.
+    let live=host.live_checked(&ids).unwrap_or(ids);
+    for id in &live{let _=host.stop_checked(id);}
+}
+
+/// How long a stopped turn has to end before its copy is left alone.
+const STOP_WAIT: Duration = Duration::from_secs(60);
+
 fn settled(
     host: &dyn CompareRerunsHost,
     batches: &Arc<Batches>,
@@ -335,20 +361,21 @@ fn settled(
     deadline: Instant,
 ) -> Result<bool,String> {
     let poll = Duration::from_millis(host.poll_ms().max(1));
-    let mut stop_sent=false;
+    let mut stop_sent:Option<Instant>=None;
     loop {
         let running=host.live_checked(&ids()?)?;
-        if running.is_empty(){return Ok(!stop_sent);}
+        if running.is_empty(){return Ok(stop_sent.is_none());}
         let stopping=is_stopped(batches,origin_id)||Instant::now()>=deadline;
-        if stopping && !stop_sent{
+        if stopping && stop_sent.is_none(){
             for id in &running{host.stop_checked(id)?;}
-            stop_sent=true;
+            stop_sent=Some(Instant::now());
             continue;
         }
-        if stop_sent {
+        if let Some(sent)=stop_sent {
             // Never remove a copy whose exact child may still write in it.
             // Recheck after Stop; an unanswered fresh read keeps the copy.
-            let remaining=deadline.checked_duration_since(Instant::now()).unwrap_or_default();
+            // A run stopped by its own limit has no time left on that clock, so it gets this wait.
+            let remaining=deadline.max(sent+STOP_WAIT).checked_duration_since(Instant::now()).unwrap_or_default();
             if remaining.is_zero(){return Err(crate::compare::UNKNOWN_COMPARISON.into());}
             std::thread::sleep(poll.min(remaining));
         }else{wait_settled_step(batches,origin_id,poll,deadline);}
@@ -513,6 +540,14 @@ mod tests {
         fail_first: bool,
         slow_panel: bool,
         retried_attempt_still_live: std::sync::atomic::AtomicBool,
+        /// The second column cannot start: the first is answering when the start fails.
+        second_column_fails: std::sync::atomic::AtomicBool,
+        /// Looks a stopped turn is still seen running for.
+        stop_takes_looks: std::sync::atomic::AtomicUsize,
+        stopping: Mutex<HashMap<String, usize>>,
+        /// 0 is the usual limit.
+        timeout_ms: std::sync::atomic::AtomicU64,
+        problems: Mutex<Vec<String>>,
     }
 
     impl FakeHost {
@@ -599,6 +634,12 @@ mod tests {
                     self.live.lock().unwrap().remove(mission_id);
                 }
             }
+            if let Some(left) = self.stopping.lock().unwrap().get_mut(mission_id) {
+                *left = left.saturating_sub(1);
+                if *left == 0 {
+                    self.live.lock().unwrap().remove(mission_id);
+                }
+            }
             self.live.lock().unwrap().contains(mission_id)
         }
 
@@ -626,7 +667,39 @@ mod tests {
 
         fn stop_mission(&self, mission_id: &str) {
             self.calls.lock().unwrap().push(format!("stop:{mission_id}"));
-            self.live.lock().unwrap().remove(mission_id);
+            let looks = self.stop_takes_looks.load(std::sync::atomic::Ordering::Acquire);
+            if looks > 0 {
+                self.stopping.lock().unwrap().insert(mission_id.to_owned(), looks);
+            } else {
+                self.live.lock().unwrap().remove(mission_id);
+            }
+        }
+
+        fn begin_checked(
+            &self,
+            compare: &Compare,
+            _operation: Option<&mut CompareOperation>,
+            _stopped: &dyn Fn() -> bool,
+        ) -> Result<(), String> {
+            if self.second_column_fails.load(std::sync::atomic::Ordering::Acquire) {
+                let id = format!("mission_{}", self.next_id());
+                self.store.add_turn(&compare.compare_id, CompareSlotId::A, &id).unwrap();
+                self.live.lock().unwrap().insert(id);
+                return Err("That column's copy could not be read.".into());
+            }
+            self.begin(compare);
+            Ok(())
+        }
+
+        fn problem(&self, _origin: &str, why: &str) {
+            self.problems.lock().unwrap().push(why.to_owned());
+        }
+
+        fn run_timeout_ms(&self) -> u64 {
+            match self.timeout_ms.load(std::sync::atomic::Ordering::Acquire) {
+                0 => 45 * 60_000,
+                ms => ms,
+            }
         }
 
         fn tidy(&self, compare: &Compare) {
@@ -721,6 +794,11 @@ mod tests {
                 fail_first,
                 slow_panel,
                 retried_attempt_still_live: Default::default(),
+                second_column_fails: Default::default(),
+                stop_takes_looks: Default::default(),
+                stopping: Default::default(),
+                timeout_ms: Default::default(),
+                problems: Default::default(),
             });
             let reruns = CompareReruns::new(store.clone(), host.clone());
             Self {
@@ -820,6 +898,37 @@ mod tests {
         let calls = s.host.calls.lock().unwrap();
         assert!(calls.iter().any(|c| c.starts_with("judge:")));
         assert!(!calls.iter().any(|c| c.starts_with("tidy:")));
+    }
+
+    #[test]
+    fn a_run_that_fails_while_starting_stops_the_column_it_had_begun() {
+        let s = Setup::new(true, None, false, false, Vec::new(), false);
+        s.host.second_column_fails.store(true, std::sync::atomic::Ordering::Release);
+        s.reruns.start(&s.origin.compare_id, 3, false).unwrap();
+        s.finished();
+        let calls = s.host.calls.lock().unwrap();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("stop:")).collect::<Vec<_>>(), ["stop:mission_1"]);
+        assert!(s.host.live.lock().unwrap().is_empty(), "nobody follows that column any more");
+        assert!(!calls.iter().any(|c| c.starts_with("tidy:")), "its copy is kept");
+        assert_eq!(*s.host.problems.lock().unwrap(), ["That column's copy could not be read."]);
+    }
+
+    #[test]
+    fn a_run_stopped_at_its_time_limit_is_waited_for_and_the_next_one_begins() {
+        let s = Setup::new(true, None, true, false, Vec::new(), false);
+        s.host.stop_takes_looks.store(3, std::sync::atomic::Ordering::Release);
+        s.host.timeout_ms.store(1, std::sync::atomic::Ordering::Release);
+        s.reruns.start(&s.origin.compare_id, 3, false).unwrap();
+        s.finished();
+        let origin = s.store.get(&s.origin.compare_id).unwrap().unwrap();
+        assert_eq!(origin.reruns.len(), 3);
+        for id in &origin.reruns {
+            assert!(s.store.get(id).unwrap().unwrap().settled);
+        }
+        assert!(s.host.problems.lock().unwrap().is_empty());
+        let calls = s.host.calls.lock().unwrap();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("tidy:")).count(), 3);
+        assert!(!calls.iter().any(|c| c.starts_with("judge:")), "a run cut short is not judged");
     }
 
     #[test]

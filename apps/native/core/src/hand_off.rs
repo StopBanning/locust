@@ -111,9 +111,9 @@ pub fn verdict_of(reply: Option<&str>) -> Option<Verdict> {
     let reply = reply?;
     let fence = regex::Regex::new(r"^\s*(```|~~~)").ok()?;
     let edges = regex::Regex::new(r"^[\s>*_`#-]+|[\s*_`]+$").ok()?;
-    let verdict = regex::Regex::new(r"(?i)^VERDICT:\s*(.*)$").ok()?;
+    let verdict = regex::Regex::new(r"(?i)^VERDICT[*_`]*:\s*(.*)$").ok()?;
     let approved = regex::Regex::new(r"(?i)^APPROVED[.!]?$").ok()?;
-    let needed = regex::Regex::new(r"(?i)^CHANGES NEEDED\b\s*(?:[-—–:]+\s*)?(.*)$").ok()?;
+    let needed = regex::Regex::new(r"(?i)^CHANGES NEEDED\b[\s*_`]*(?:[-—–:]+\s*)?(.*)$").ok()?;
     let mut fenced = false;
     let mut lines: Vec<String> = Vec::new();
     for line in reply.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
@@ -125,8 +125,10 @@ pub fn verdict_of(reply: Option<&str>) -> Option<Verdict> {
     }
     for line in lines.iter().rev() {
         let Some(found) = verdict.captures(line) else { continue };
-        let said = found.get(1).map_or("", |m| m.as_str()).trim();
-        if approved.is_match(said) {
+        // Marks around the word or the colon are how a model writes it, not what it says.
+        let said = edges.replace_all(found.get(1).map_or("", |m| m.as_str()), "").into_owned();
+        let said = said.trim();
+        if approved.is_match(&said.replace(['*', '_', '`'], "")) {
             return Some(Verdict::Approved);
         }
         if let Some(n) = needed.captures(said) {
@@ -192,6 +194,17 @@ mod tests {
         assert_eq!(verdict_of(Some("VERDICT: NOT APPROVED")), c("NOT APPROVED"));
         assert_eq!(verdict_of(Some("End with this:\n```\nVERDICT: APPROVED\n```\nI have not decided.")), None);
         assert_eq!(verdict_of(Some("VERDICT: CHANGES NEEDED -- tests\n```\nVERDICT: APPROVED\n```")), c("tests"));
+    }
+
+    #[test]
+    fn a_verdict_in_bold_says_what_it_says_plain() {
+        for bold in ["**VERDICT:** APPROVED", "VERDICT: **APPROVED**", "**VERDICT**: APPROVED", "VERDICT: **APPROVED**.", "**VERDICT:** `APPROVED`"] {
+            assert_eq!(verdict_of(Some(bold)), Some(Verdict::Approved), "{bold}");
+        }
+        for bold in ["VERDICT: **CHANGES NEEDED** -- rename my_file", "**VERDICT**: CHANGES NEEDED -- rename my_file"] {
+            assert_eq!(verdict_of(Some(bold)), Some(Verdict::ChangesNeeded("rename my_file".into())), "{bold}");
+        }
+        assert_eq!(verdict_of(Some("VERDICT: **APPROVED**, but the tests fail")), Some(Verdict::ChangesNeeded("APPROVED**, but the tests fail".into())));
     }
 
     #[test]

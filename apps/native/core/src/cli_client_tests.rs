@@ -422,11 +422,49 @@ fn cancels_an_uncertain_turn_when_reading_its_reply_fails() {
 // case: does not silently duplicate text that an agent rewrote
 #[test]
 fn does_not_silently_duplicate_text_that_an_agent_rewrote() {
-    let mut stream = TextStream::new(|_: &str| Ok(()));
+    let printed = Mutex::new(Vec::<String>::new());
+    let mut stream = TextStream::new(|text: &str| {
+        printed.lock().unwrap().push(text.to_owned());
+        Ok(())
+    });
     let text = |sequence, operation: &str, text: &str| CliText { sequence, item_id: "a".into(), operation: operation.into(), text: text.into() };
     stream.accept(&text(1, "append", "old")).unwrap();
-    let revised = stream.accept(&text(2, "replace", "new")).unwrap_err();
-    assert!(revised.0.contains("revised"), "{revised}");
+    stream.accept(&text(2, "replace", "new")).unwrap();
+    stream.accept(&text(3, "replace", "newer")).unwrap();
+    drop(stream);
+    assert_eq!(*printed.lock().unwrap(), ["old", "\n[The agent rewrote this part. The corrected answer is in Locust.]\n"]);
+}
+
+/// OpenCode blanks a finished step's words when it compacts: the turn is followed to its end, not cancelled.
+#[test]
+fn follows_a_turn_whose_agent_takes_back_a_part_to_its_end() {
+    let polls = AtomicUsize::new(0);
+    let app = fake_app(
+        move |name, _| {
+            if name != "cli/poll" {
+                return ok();
+            }
+            let poll = polls.fetch_add(1, Ordering::SeqCst) + 1;
+            let (item, operation, text) = [("a", "append", "Looking."), ("a", "replace", ""), ("b", "append", " Done.")][poll.min(3) - 1];
+            Answer::Json(json!({
+                "turn": {"requestId": "p", "phase": if poll < 3 { "running" } else { "completed" }},
+                "events": [{"sequence": poll, "itemId": item, "operation": operation, "text": text}],
+                "cursor": poll,
+                "approvals": []
+            }))
+        },
+        2_000,
+    );
+    let printed = Mutex::new(String::new());
+    let mut stream = TextStream::new(|text: &str| {
+        printed.lock().unwrap().push_str(text);
+        Ok(())
+    });
+    let ended = app.client.prompt(&session(), "Look", None, &mut |event: &CliText| stream.accept(event), None, Duration::from_millis(1));
+    assert_eq!(ended, Ok(Ended::EndTurn));
+    drop(stream);
+    assert_eq!(*printed.lock().unwrap(), "Looking. Done.");
+    assert!(!app.names().iter().any(|name| name == "cli/cancel"), "{:?}", app.names());
 }
 
 fn command(args: &[&str]) -> (i32, String, String) {

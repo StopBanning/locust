@@ -330,6 +330,21 @@ fn read_reply_says_working_waiting_or_the_answer_with_warnings_after_it() {
     assert_eq!(done.structured.as_ref().unwrap()["status"], "done");
 }
 
+#[test]
+fn f509_a_closing_remote_reader_stops_waiting_without_stopping_the_turn() {
+    let fake = Fake { finish_after: Some(u64::MAX), ..Fake::default() };
+    fake.turns.lock().unwrap().insert("m9".into(), turn("m9", true, vec![]));
+    fake.live.lock().unwrap().insert("m9".into());
+    let tools = Tools::new(fake);
+    let result = tools.call_cancellable("read_reply", &json!({"conversation_id": "m9", "wait_seconds": 20}),
+        &|| *tools.locust.pauses.lock().unwrap() == 0);
+    assert_eq!(*tools.locust.pauses.lock().unwrap(), 1, "closing is seen after the first waiting step");
+    assert!(result.is_error);
+    assert!(result.text.contains("Locust stopped waiting"));
+    assert!(tools.locust.live.lock().unwrap().contains("m9"), "the read did not stop the teammate");
+    assert!(tools.locust.started.lock().unwrap().is_empty());
+}
+
 // Electron's an-app-hears-why-a-turn-stopped-short.test.ts, through the same tool call the app uses.
 fn reply_note(level: &str, message: &str) -> Value {
     ev("adapter.diagnostic", json!({"level": level, "code": "x", "message": message, "terminal": false}))

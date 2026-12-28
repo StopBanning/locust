@@ -59,7 +59,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
         s.inspector_open = !s.inspector_open;
         if s.inspector_open {
             s.inspector_artifact_refusal = None;
-            s.review = None;
+            crate::review_changes::leave(s);
             crate::changes_panel::close(s);
             s.terminal.open = false;
         }

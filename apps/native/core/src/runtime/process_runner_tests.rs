@@ -29,7 +29,7 @@ fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "locust-runner-{name}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        crate::invariants::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -226,6 +226,11 @@ fn forces_termination_after_the_cancellation_grace_period_and_never_retries() {
     );
     let mut runtime = started(&script, Limits { cancellation_grace: Duration::from_millis(200), ..Limits::default() });
     std::thread::sleep(Duration::from_millis(300));
+    // Windows' initial job termination is already forceful, as Electron's
+    // taskkill /F is. Refuse that foreground write only so the actual
+    // watchdog must send the delayed force, without changing the receipt.
+    #[cfg(windows)]
+    let _foreground_refused=super::super::process_windows::refuse_this_threads_termination();
     runtime.stop().unwrap();
     let events = run_out(&mut runtime);
     assert_eq!(last(&events).kind, "run.cancelled");
@@ -367,12 +372,36 @@ fn a_failed_start_is_never_an_unhandled_rejection_and_names_the_systems_code() {
 fn sanitizes_asynchronous_launch_errors_and_does_not_retry() {
     // case: sanitizes asynchronous launch errors and does not retry
     let dir = scratch("launch");
-    let program = dir.join(format!("launch failed while handling {PROMPT}"));
+    // Windows must reach CreateProcess with an actual .exe-shaped invalid
+    // file, not the executable-name search's missing-extension refusal.
+    #[cfg(windows)]
+    let program=dir.join(format!("launch failed while handling {PROMPT}.exe"));
+    #[cfg(not(windows))]
+    let program=dir.join(format!("launch failed while handling {PROMPT}"));
     std::fs::write(&program, "not a program").unwrap();
     let Err(error) = Claude::spawn_with(&mut Command::new(&program), Limits::default()) else { panic!("started") };
+    #[cfg(not(windows))]
     assert_eq!(error.to_string(), "Runtime process failed to start (EACCES)");
+    #[cfg(windows)]
+    assert_eq!(error.to_string(),"Runtime process failed to start (EFTYPE)");
     assert!(!format!("{error:?}").contains(PROMPT));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn job252_malformed_windows_executable_reports_its_safe_raw_error_code() {
+    // Trial 8 showed UNKNOWN but did not preserve the raw OS error. Keep
+    // this separate from the existing real driver's non-retry witness.
+    // Only print the number, never its path or the original error string.
+    let dir=scratch("raw-launch");
+    let program=dir.join(format!("launch failed while handling {PROMPT}.exe"));
+    std::fs::write(&program,"not a program").unwrap();
+    let error=super::super::process::spawn(&mut Command::new(&program),
+        std::process::Stdio::piped(),std::process::Stdio::piped()).unwrap_err();
+    let raw=error.raw_os_error();
+    let _=std::fs::remove_dir_all(dir);
+    assert_eq!(raw.map(super::windows_launch_code),Some("EFTYPE"),"numeric Windows launch error: {raw:?}");
 }
 
 #[test]
@@ -394,6 +423,8 @@ fn marks_stdin_delivery_failure_without_treating_it_as_user_cancellation() {
     )
     .unwrap();
     std::thread::sleep(Duration::from_millis(400));
+    #[cfg(windows)]
+    let _foreground_refused=super::super::process_windows::refuse_this_threads_termination();
     // Large enough that no pipe buffer takes it for a reader that is gone.
     let _ = runtime.start(&turn(&"p".repeat(1024 * 1024), std::env::temp_dir()));
     let events = run_out(&mut runtime);
@@ -459,7 +490,7 @@ fn sends_the_prompt_as_a_user_turn_and_keeps_input_open_for_the_running_turn() {
     let dir = scratch("stream");
     let seen = dir.join("lines");
     let script = format!(
-        "import sys\nfirst=sys.stdin.readline()\nprint('{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}',flush=True)\nprint('{{\"type\":\"assistant\",\"message\":{{\"content\":[]}}}}',flush=True)\nsecond=sys.stdin.readline()\nopen({:?},'w').write(first+second)\nprint({RESULT:?},flush=True)",
+        "import sys\nfirst=sys.stdin.buffer.readline()\nprint('{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}',flush=True)\nprint('{{\"type\":\"assistant\",\"message\":{{\"content\":[]}}}}',flush=True)\nsecond=sys.stdin.buffer.readline()\nopen({:?},'wb').write(first+second)\nprint({RESULT:?},flush=True)",
         seen.to_string_lossy()
     );
     let mut runtime = started(&script, Limits::default());
@@ -637,4 +668,60 @@ fn a_steer_after_the_result_arrives_but_before_it_is_read_is_refused_and_never_w
     assert_eq!(last(&events).kind, "run.completed");
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), "eof:", "nothing was written after the result");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job251_windows_launch_codes_match_node_words_without_the_os_message(){
+    use super::windows_launch_code;
+    for (code,expected) in [(2,"ENOENT"),(3,"ENOENT"),(15,"ENOENT"),(123,"ENOENT"),
+        (126,"ENOENT"),(161,"ENOENT"),(267,"ENOENT"),(5,"EPERM"),(1314,"EPERM"),
+        (193,"EFTYPE"),(87,"EINVAL"),(4,"EMFILE"),(8,"ENOMEM"),(14,"ENOMEM"),
+        (111,"ENAMETOOLONG"),(206,"ENAMETOOLONG"),(999_999,"UNKNOWN")]{
+        assert_eq!(windows_launch_code(code),expected,"system code {code}");
+    }
+    for (code,expected) in [(3,"Codex CLI could not be started: its program was not found. It may have been moved or uninstalled; Settings can install it again."),
+        (5,"Codex CLI could not be started: this computer did not allow its program to run."),
+        (193,"Codex CLI could not be started.")]{
+        let reason=format!("Runtime process failed to start ({})",windows_launch_code(code));
+        assert_eq!(crate::failure_words::transport_sentence("codex",None,&reason),expected);
+    }
+    let raw=std::io::Error::other("made-up start refused");
+    let uncertain=super::super::process::startup_error(raw,false);
+    assert!(super::super::process::startup_exit_unconfirmed(&super::owned_launch_error(uncertain)));
+}
+
+#[test]
+fn job251_actual_runtime_launches_name_the_missing_program_without_paths(){
+    let dir=scratch("job251-missing");
+    let missing=dir.join("made-up-missing-folder").join("missing.exe");
+    // Match actual driver spawns, not an error manufactured by the test.
+    macro_rules! actual{
+        ($driver:ty)=>{
+            match <$driver>::spawn(&mut Command::new(&missing)){
+                Ok(_)=>panic!("unexpected runtime"),
+                Err(e)=>{
+                    assert_eq!(e.kind(),std::io::ErrorKind::NotFound);
+                    assert_eq!(e.to_string(),"Runtime process failed to start (ENOENT)");
+                    assert!(!format!("{e:?}").contains("made-up-missing-folder"));
+                }
+            }
+        }
+    }
+    actual!(super::super::codex::Codex);
+    actual!(super::super::claude::Claude);
+    actual!(super::super::cursor::Cursor);
+    actual!(super::super::copilot::PrintCopilot);
+    actual!(super::super::antigravity::Antigravity);
+    actual!(super::super::muse::Muse);
+    actual!(super::super::acp::Acp);
+    actual!(super::super::apple::Apple);
+    let mut serve=super::super::opencode_serve::Serve::new(Command::new(&missing),std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    serve.start(&turn("Made-up launch witness",dir.clone())).unwrap();
+    let mut last=None;
+    while let Some(e)=serve.next_event().unwrap(){last=Some(e);}
+    let failure=last.expect("local serve wrote its failed start");
+    assert_eq!(failure.kind,"run.failed");
+    assert_eq!(failure.payload["message"],"Runtime process failed to start (ENOENT)");
+
+    let _=std::fs::remove_dir_all(dir);
 }

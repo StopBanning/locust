@@ -191,10 +191,17 @@ fn a_connector_added_through_the_form_is_kept_by_every_agent_chosen_and_each_rea
     }
     assert!(words(&rt).iter().any(|w| w == "Those agents have it from their next turn."), "{:?}", words(&rt));
 
-    // Added again, each agent's own `mcp get` finds it: every row says it had one, and none is given a second.
+    // Added again while their rows still stand, nobody is asked: Undo is how to change it.
     let adds = |kept: &Kept| kept.given.lock().unwrap().values().map(HashMap::len).sum::<usize>();
     let before = adds(&kept);
     fill(&mut rt);
+    assert!(words(&rt).iter().any(|w| w == "They already have it. Press Undo first to change it."), "{:?}", words(&rt));
+    assert_eq!(state_of(&rt, "claude").as_deref(), Some("Added"));
+    // In another window, which knows of no earlier press, each agent's own `mcp get` finds it: every row says it had
+    // one, and none is given a second.
+    rt.update(|s, _| s.connectors.add.results = None);
+    click(&mut rt, "add-connector-add");
+    until(&mut rt, |s| s.connectors.add.busy.is_none() && s.connectors.add.results.is_some());
     for agent in ["claude", "codex", "copilot"] {
         assert_eq!(state_of(&rt, agent).as_deref(), Some("Had one"), "{agent}");
     }

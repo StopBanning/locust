@@ -1205,9 +1205,11 @@ fn handoffs_section(mission: &Value, missions: &[Value]) -> String {
     }
 }
 
-fn asked_section(mission: &Value, teammate: &str) -> (&'static str, String) {
+fn asked_section(mission: &Value, teammate: &str, pieces_replaced: &mut usize) -> (&'static str, String) {
     let meta = &mission["metadata"];
-    let prompt = meta.get("prompt").and_then(Value::as_str).unwrap_or("");
+    // Before it is quoted: a private key runs over several lines, and "> " in front of each would hide it.
+    let prompt = scrubbed(meta.get("prompt").and_then(Value::as_str).unwrap_or(""), pieces_replaced);
+    let prompt = prompt.as_str();
     let by = meta.get("startedBy");
     let by_kind = by.and_then(|v| v.get("kind")).and_then(Value::as_str);
     let host = |origin: String| {
@@ -1305,8 +1307,8 @@ fn turn_section(
         .unwrap_or(&[]);
     let calls = calls_in(events);
     let meta = &mission["metadata"];
-    let (asked_heading, asked_body) = asked_section(mission, teammate);
-    let said = said_in(events);
+    let (asked_heading, asked_body) = asked_section(mission, teammate, pieces_replaced);
+    let said = scrubbed(&said_in(events), pieces_replaced);
     let other = other_calls_section(&calls);
     let created_at = meta.get("createdAt").and_then(Value::as_str).unwrap_or("");
     let last_updated_at = mission
@@ -1412,7 +1414,9 @@ pub fn mission_record_markdown(source: &RecordSource<'_>) -> String {
         .iter()
         .enumerate()
         .map(|(at, mission)| {
-            turn_section(mission, at, missions, teammate, &mut pieces_replaced)
+            // The whole turn once more: what goes into one later cannot be missed, and what is replaced is not found again.
+            let turn = turn_section(mission, at, missions, teammate, &mut pieces_replaced);
+            scrubbed(&turn, &mut pieces_replaced)
         })
         .collect();
 
@@ -1952,8 +1956,11 @@ fn write_exclusive_raw_json(
             .open(&candidate)
         {
             Ok(mut file) => {
-                file.write_all(raw_json.as_bytes())
-                    .map_err(|e| e.to_string())?;
+                if let Err(e) = file.write_all(raw_json.as_bytes()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(e.to_string());
+                }
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1979,12 +1986,17 @@ pub fn write_record_files(
     };
     let raw_payload =
         include_raw.then(|| raw_record_json(&prepared.missions, locust_version, &prepared.saved_at));
-    std::fs::write(&safe_target, &prepared.markdown).map_err(|e| e.to_string())?;
-    let raw_path = if let Some(raw_json) = raw_payload {
-        Some(write_exclusive_raw_json(&safe_target, &raw_json, store)?)
-    } else {
-        None
+    // The raw file first: it never replaces one, so it can be taken back when the record itself is not written.
+    let raw_path = match raw_payload {
+        Some(raw_json) => Some(write_exclusive_raw_json(&safe_target, &raw_json, store)?),
+        None => None,
     };
+    if let Err(e) = std::fs::write(&safe_target, &prepared.markdown) {
+        if let Some(raw) = &raw_path {
+            let _ = std::fs::remove_file(raw);
+        }
+        return Err(e.to_string());
+    }
     Ok((safe_target, raw_path))
 }
 
@@ -2899,6 +2911,48 @@ mod tests {
             missing_parent: None,
         });
         assert!(markdown.contains("- **Secret-shaped text:** 1 piece replaced in this file. The raw record keeps the original."));
+    }
+
+    #[test]
+    fn keeps_keys_out_of_what_was_asked_said_and_run() {
+        let key = |n: usize| format!("{}-ant-abcdefghijklmnopqrs{n}", "sk");
+        let private = format!("-----BEGIN {} KEY-----\nMIIEow\n-----END {} KEY-----", "PRIVATE", "PRIVATE");
+        let mut turns = turns_holding("ok", PLAIN_DIFF);
+        turns[0]["metadata"]["prompt"] = json!(format!("Use {} and\n{private}", key(1)));
+        turns[0]["events"].as_array_mut().unwrap().push(json!({
+            "type": "message.delta",
+            "payload": { "itemId": "said-key", "text": format!("I used {}", key(2)) },
+        }));
+        turns[0]["approvals"] = json!([{
+            "kind": "command", "asked": format!("deploy --token {}", key(3)), "askedAt": iso(1, 0),
+            "occurredAt": iso(2, 0), "answer": "denied", "by": "person",
+        }]);
+        let markdown = mission_record_markdown(&RecordSource {
+            missions: &turns,
+            teammate: Some("Wren"),
+            folder: Some("C:\\work\\locust"),
+            locust_version: "0.590.0",
+            saved_at: SAVED_AT,
+            missing_parent: None,
+        });
+        for n in 1..=3 {
+            assert!(!markdown.contains(&key(n)), "key {n}");
+        }
+        assert!(!markdown.contains("-----BEGIN"));
+        assert_eq!(markdown.matches(SECRET_SHAPED_TEXT_REMOVED).count(), 4);
+        assert!(markdown.contains("- **Secret-shaped text:** 4 pieces replaced in this file."));
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_leaves_no_raw_file_behind() {
+        let folder = std::env::temp_dir().join(format!("locust-record-{}", crate::invariants::unique_nanos()));
+        // A folder stands where the record should go.
+        let target = folder.join("record.md");
+        std::fs::create_dir_all(&target).unwrap();
+        let prepared = PreparedRecord { suggested_file_name: "record.md".into(), markdown: "# Record".into(), missions: turns_holding("ok", PLAIN_DIFF), saved_at: SAVED_AT.into() };
+        assert!(write_record_files(&target, &prepared, true, "0.1.0", None).is_err());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     // case: keeps the original in the raw record, and warns that it does

@@ -389,3 +389,27 @@ fn job250_kilo_unknown_listener_and_startup_exit_are_not_confirmed_or_retried(){
         else {assert_eq!(super::super::acp::EXIT_CONFIRMED.with(std::cell::Cell::get),Some(true));}
     }
 }
+
+#[test]
+fn a_stop_before_kilo_started_is_a_stop_and_no_error() {
+    let temp = Temp::new();
+    let mut rt = Kilo::spawn(&mut Command::new("never-started")).unwrap().with_cancel(Arc::new(AtomicBool::new(true)));
+    rt.start(&Turn {
+        prompt: "Stop".into(),
+        folder: temp.0.clone(),
+        model: None,
+        effort: None,
+        resume: None,
+        mode: Mode::Ask,
+        approvals: None,
+        mission_id: "kilo_stop".into(),
+        run_id: "run_kilo_stop".into(),
+    })
+    .unwrap();
+    let mut kinds = vec![];
+    while let Some(event) = rt.next_event().unwrap() {
+        kinds.push(event.kind);
+    }
+    assert!(!kinds.iter().any(|kind| kind == "adapter.diagnostic"), "{kinds:?}");
+    assert_eq!(kinds.last().map(String::as_str), Some("run.cancelled"));
+}

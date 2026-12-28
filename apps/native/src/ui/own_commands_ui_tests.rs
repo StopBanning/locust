@@ -230,6 +230,19 @@ fn choosing_a_command_lets_go_of_what_was_attached_to_the_message_being_written(
     assert!(s.attached.is_empty(), "{:?}", s.attached);
 }
 
+/// Words typed while a chosen command is still being expanded stay, under what the command says.
+#[test]
+fn words_typed_while_a_command_is_prepared_are_kept_below_it() {
+    let (dir, mut s) = state();
+    write(&dir.0.join("electron/commands/ship.md"), "Ship it.\n");
+    read_now(&mut s);
+    s.draft.replace_text("/ship");
+    super::choose(&mut s, "ship", Source::Global, "");
+    s.draft.replace_text("/ship and tell Wren");
+    read_now(&mut s);
+    assert_eq!(s.draft.text, "Ship it.\n\nand tell Wren");
+}
+
 // App.tsx applyOwnCommand: `setSelectedTeammateId(mate.teammateId)` for the teammate the file names. For the one already
 // on screen that is no change at all: the mode picked in the box stays, and no menu is closed.
 #[test]
@@ -385,4 +398,55 @@ fn a_hand_back_from_an_own_command_refocuses_the_real_composer() {
     assert!(nothing_sent(&rt.state));
     rt.key(KeyEvent::from(Key::Text("Next".into()))); rt.frame(0.016);
     assert_eq!(rt.state.draft.text, "Check the notes.\nNext");
+}
+
+fn mate(id: &str, name: &str) -> Teammate {
+    Teammate { id: id.into(), name: name.into(), role: "Code".into(), runtime: Some("claude".into()), model: None, account: None,
+        busy: false, runs_in: "ask".into(), folder: None }
+}
+
+// App.tsx:8505-8519 applyOwnCommand: the teammate is chosen, then the prompt is handed to the box.
+#[test]
+fn a_command_naming_another_teammate_puts_its_prompt_in_their_box() {
+    let (dir, mut s) = state();
+    write(&dir.0.join("electron/commands/ship.md"), "---\nteammate: Wren\n---\nShip it.\n");
+    s.teammates.push(mate("tm_pip", "Pip"));
+    s.teammates.push(mate("tm_wren", "Wren"));
+    s.selected = 0;
+    s.conversations.insert("tm_pip".into(), Conversation::default());
+    s.conversations.insert("tm_wren".into(), Conversation::default());
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    read_now(&mut s);
+    s.draft.replace_text("/ship");
+    super::choose(&mut s, "ship", Source::Global, "");
+    read_now(&mut s);
+    assert_eq!(selected_conversation(&s).map(|(t, _)| t.id.clone()).as_deref(), Some("tm_wren"));
+    assert_eq!(s.draft.text, "Ship it.\n");
+    select_teammate(&mut s, "tm_pip", &mut Tx::default());
+    assert_eq!(s.draft.text, "", "Pip's box is not left holding Wren's prompt");
+}
+
+#[test]
+fn a_commands_mode_is_the_mode_of_the_screen_it_was_chosen_on() {
+    let (dir, mut s) = state();
+    write(&dir.0.join("electron/commands/look.md"), "---\nmode: plan\n---\nLook first.\n");
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    read_now(&mut s);
+    super::choose(&mut s, "look", Source::Global, "");
+    read_now(&mut s);
+    assert_eq!(s.draft.text, "Look first.\n");
+    assert_eq!(composer_mode_for(&s, crate::pages::Page::Home), Some("plan"));
+}
+
+#[test]
+fn a_command_that_cannot_be_used_says_why() {
+    let (dir, mut s) = state();
+    let file = dir.0.join("electron/commands/ship.md");
+    write(&file, "Ship it.\n");
+    read_now(&mut s);
+    std::fs::remove_file(&file).unwrap();
+    super::choose(&mut s, "ship", Source::Global, "");
+    read_now(&mut s);
+    assert_eq!(s.draft.text, "");
+    assert!(s.composer_note.as_deref().is_some_and(|why| !why.is_empty()));
 }

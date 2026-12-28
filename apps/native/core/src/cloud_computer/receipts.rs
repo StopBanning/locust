@@ -12,7 +12,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX: u64 = 4 * 1024 * 1024;
-const UNREADABLE: &str =
+pub(crate) const UNREADABLE: &str =
     "The cloud computer receipts could not be read. No new computer was started.";
 pub(super) const UNWRITABLE: &str = "The cloud computer receipts could not be saved.";
 pub(super) const PENDING: &str = "An earlier cloud computer start has no confirmed receipt. Check your existing computers before starting another.";

@@ -50,16 +50,23 @@ fn failed_settings_read_retains_the_pair_and_draws_electrons_status_sentence() {
 }
 
 #[test]
-fn failed_remove_keeps_the_pair_and_draws_electrons_change_sentence() {
+fn failed_remove_keeps_the_pair_says_it_may_not_have_changed_and_reads_it_again() {
     let mut rt = window(|s| {
         s.chat_apps.discord = paired(PAIRED);
         s.chat_apps.change_for_test = Some(|_, _| None);
+        s.chat_apps.read_for_test = Some(std::sync::Arc::new(|app| {
+            (app == ChatAppId::Discord).then(|| paired(REPLACEMENT))
+        }));
     });
     press(&mut rt, "chat-app-remove-discord");
     let failure = element(&rt, "chat-app-failure-discord");
     assert_eq!(failure.role, "status");
-    assert_eq!(failure.text.as_deref(), Some("This setting could not be changed. It is unchanged."));
+    assert_eq!(failure.text.as_deref(), Some("This setting may not have been changed. Check what it says now."));
     assert_eq!(rt.state.chat_apps.discord, paired(PAIRED));
+    assert!(rt.state.chat_apps.reading.is_some(), "a lost answer is not taken for no change");
+    finish_read_test(&mut rt.state);
+    assert_eq!(rt.state.chat_apps.discord, paired(REPLACEMENT));
+    assert_eq!(rt.state.chat_apps.failures.get(&ChatAppId::Discord), Some(&CHANGE_FAILED));
 }
 
 #[test]
@@ -156,12 +163,11 @@ fn remove_asks_the_host_again_and_a_refusal_removes_nothing() {
     // ChatAppsSettings.tsx:56-66 -- the main process stays the authority on a change; a Settings snapshot never is.
     // When the host says no now (policy turned managed, or the host went away after the snapshot), every change is
     // refused: nothing is removed, renewed, connected or switched.
-    let mut s = State::default();
-    s.chat_apps.discord = paired(PAIRED);
-    for change in [Change::Remove, Change::Pair, Change::Alerts(false)] {
-        assert_eq!(execute_change_with(&mut s, ChatAppId::Discord, change, false), None, "{change:?} went ahead");
+    for app in APPS {
+        for change in [Change::Remove, Change::Pair, Change::Alerts(false)] {
+            assert_eq!(run_change_with(app, change, paired(PAIRED), None, false), None, "{change:?} went ahead");
+        }
     }
-    assert_eq!(s.chat_apps.discord, paired(PAIRED));
 }
 
 #[test]

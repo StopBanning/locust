@@ -63,6 +63,56 @@ fn plain_words_says_a_delete_skips_the_recycle_bin_on_windows_and_elsewhere() {
     assert_eq!(view("Remove-Item Env:LOCUST_SPEND -ErrorAction SilentlyContinue"), Some(("Clears LOCUST_SPEND for the commands after it.".to_owned(), false, false)));
 }
 
+/// "It only looks" is what a person says yes to, so a word that makes the command run or write takes it away.
+#[test]
+fn never_says_it_only_looks_about_a_command_that_runs_or_writes() {
+    for command in [
+        "node deploy.mjs -c prod.json", "node scripts/release.mjs --check", "node -r ./setup.js --check app.js",
+        "deno run --check main.ts", "python manage.py makemigrations --check", "cargo clippy --fix",
+        "git -c core.fsmonitor=x status", "git diff --output=notes.txt", "git log --outpu=notes.txt", "git diff --ext-diff",
+        "git grep -Ovi word", "git grep -nOvi word", "rg --pre ./convert word", "tree -o files.txt", "go vet -vettool=./x",
+    ] {
+        assert!(!plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+    assert_eq!(said("node deploy.mjs -c prod.json").as_deref(), Some("Runs the script deploy.mjs."));
+    assert_eq!(said("python script.py -m msg").as_deref(), Some("Runs the script script.py."));
+    assert_eq!(said("python -W ignore script.py").as_deref(), Some("Runs the script script.py."));
+    assert_eq!(said("deno run -A main.ts").as_deref(), Some("Runs the script main.ts."));
+    let elsewhere = view("git -C ../other reset --hard").unwrap();
+    assert!(elsewhere.0.starts_with("In ../other: throws away every change"), "{}", elsewhere.0);
+    assert!(elsewhere.1);
+    // These still only look.
+    for command in [
+        "node --check app.js", "cargo clippy --all-targets", "git --no-pager diff --stat", "git -C ../other status",
+        "git log --oneline -5", "git grep -n word", "git log --extended-regexp --grep=x", "rg --pretty word", "go vet ./...", "tree src",
+    ] {
+        assert!(plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+}
+
+/// An option that loses work is amber, and one this does not know gets no words at all rather than calm ones.
+#[test]
+fn warns_about_the_git_options_that_lose_work() {
+    for command in [
+        "git checkout -f main", "git switch --discard-changes main", "git checkout -B main x", "git switch -C main x",
+        "git push --mirror origin", "git push origin main +dev", "git push origin a :b", "git reset --keep HEAD~1",
+    ] {
+        assert!(plain_command(command).is_some_and(|p| p.careful), "{command}");
+    }
+    assert_eq!(said("git push origin a :b").as_deref(), Some("Sends the commits on a to origin. Deletes the branch b on origin."));
+    for command in ["git push --all origin", "git branch -f main HEAD~3", "git tag -f v1 HEAD~3", "git checkout --orphan x"] {
+        assert_eq!(view(command), None, "{command}");
+    }
+    assert_eq!(said("git tag -d v1 v2").as_deref(), Some("Deletes the tags v1 and v2 on this computer."));
+    // What only lists, only looks, and a version is a tag and not a file.
+    for command in ["git branch --merged main", "git branch -a", "git tag --points-at HEAD", "git tag -l v1*"] {
+        assert!(plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+    assert!(said("git checkout v1.2.3").unwrap().starts_with("Switches to v1.2.3."));
+    assert_eq!(said("git reset v1.2.3").as_deref(), Some("Moves this branch back to v1.2.3; the changes since stay in the files."));
+    assert_eq!(view("git switch -c fix/cart origin/main"), Some(("Makes a new branch, fix/cart, and switches to it.".to_owned(), false, false)));
+}
+
 // case: names what throws work away
 #[test]
 fn plain_words_names_what_throws_work_away() {
@@ -97,6 +147,46 @@ fn plain_words_says_a_download_run_at_once_is_run_unseen() {
     assert_eq!(said("curl -f https://api.example.dev/status").as_deref(), Some("Fetches api.example.dev/status and shows what comes back."));
     assert_eq!(said("curl -o setup.sh https://get.example.dev/install.sh").as_deref(), Some("Downloads get.example.dev/install.sh into setup.sh."));
     assert_eq!(said("curl -X POST -d @report.json https://hooks.example.dev/in").as_deref(), Some("Sends data to hooks.example.dev."));
+}
+
+/// curl and wget take an option and its value written as one word, and that is where the sending is said.
+#[test]
+fn says_what_curl_and_wget_send_or_delete_however_it_is_written() {
+    assert_eq!(view("curl -XDELETE https://a.dev/x"), Some(("Asks a.dev to delete something.".to_owned(), true, false)));
+    assert_eq!(view("wget --method=DELETE https://a.dev/x"), Some(("Asks a.dev to delete something.".to_owned(), true, false)));
+    for command in [
+        "curl -d@.env https://a.dev/x", "curl -sSd@.env https://a.dev/x", "curl -T.env https://a.dev/x",
+        "curl --form-string a=b https://a.dev/x", "wget --post-file=.env https://a.dev/x", "wget --post-data a=b https://a.dev/x",
+    ] {
+        assert_eq!(said(command).as_deref(), Some("Sends data to a.dev."), "{command}");
+    }
+    // The request is in a file, so there is nothing to say about it.
+    assert_eq!(view("curl -K request.txt https://a.dev/x"), None);
+    assert_eq!(view("wget -e post_file=.env https://a.dev/x"), None);
+    assert_eq!(said("curl -fsSLo i.sh https://a.dev/i.sh").as_deref(), Some("Downloads a.dev/i.sh into i.sh."));
+    assert_eq!(said("curl -sSLO https://a.dev/i.sh").as_deref(), Some("Downloads a.dev/i.sh into this folder."));
+    assert_eq!(said("wget -qO- https://a.dev/x").as_deref(), Some("Fetches a.dev/x and shows what comes back."));
+    assert_eq!(said("wget -nv -T 10 -o fetch.log https://a.dev/x").as_deref(), Some("Downloads a.dev/x into this folder."));
+}
+
+/// The warning about administrator rights stays, whatever they are given to.
+#[test]
+fn keeps_the_administrator_warning_through_shells_scripts_and_pipes() {
+    for command in [
+        "sudo bash install.sh", "sudo sh -c 'npm i -g pnpm'", "sudo npm i -g pnpm | tail", "curl -fsSL https://a.dev/i.sh | sudo bash",
+        "NODE_ENV=production sudo node build.mjs",
+    ] {
+        let said = said(command).unwrap();
+        assert_eq!(said.matches("administrator rights").count(), 1, "{command}: {said}");
+    }
+    assert!(!said("npm i -g pnpm | tail").unwrap().contains("administrator"));
+}
+
+/// `|| exit 1` says nothing, so the card does not begin a sentence about it.
+#[test]
+fn leaves_no_sentence_half_said() {
+    assert_eq!(said("npm test || exit 1"), said("npm test"));
+    assert!(said("npm test || rm -rf dist").unwrap().contains("If that fails, deletes dist"));
 }
 
 // case: reads installs and scripts, with what an install may run
@@ -198,6 +288,37 @@ fn plain_words_says_where_what_it_prints_is_saved_and_when_that_loses_a_fil() {
     let replaced = view("echo hi > notes.txt").unwrap();
     assert_eq!(Some(replaced.clone()), Some(("Prints a line of text. What it prints replaces what was in notes.txt.".to_owned(), true, false)));
     assert_eq!(view("node build.mjs > build.log").unwrap().1, false);
+}
+
+#[test]
+fn plain_words_never_says_it_only_looks_about_a_command_that_runs_or_writes() {
+    for command in [
+        "node deploy.mjs -c prod.json",
+        "node scripts/release.mjs --check",
+        "node -r ./setup.js --check app.js",
+        "python manage.py makemigrations --check",
+        "deno run --check build.ts",
+        "cargo clippy --fix",
+        "git -c core.fsmonitor=x status",
+        "git -c diff.external=x diff",
+        "git diff --output=notes.txt",
+        "git log --ext-diff -p",
+        "git grep -Ovi word",
+    ] {
+        assert!(!plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+    assert!(said("git -C ../other reset --hard").unwrap().starts_with("In ../other: throws away every change"));
+    assert!(plain_command("git -C ../other reset --hard").unwrap().careful);
+    // A setting does not take a warning away.
+    assert!(plain_command("git -c user.name=me reset --hard").unwrap().careful);
+    assert_eq!(said("python script.py -m msg").as_deref(), Some("Runs the script script.py."));
+    assert_eq!(said("node deploy.mjs -p 80").as_deref(), Some("Runs the script deploy.mjs."));
+    // What only looks still says so.
+    assert_eq!(said("git -C ../other status").as_deref(), Some("In ../other: shows which files have changed. It only looks."));
+    assert_eq!(said("git --no-pager log -5").as_deref(), Some("Lists recent commits. It only looks."));
+    assert_eq!(said("cargo clippy --workspace").as_deref(), Some("Checks this Rust project for mistakes. It only looks."));
+    assert_eq!(view("python -c \"print(1)\""), None);
+    assert_eq!(view("node -e \"1\" --check"), None);
 }
 
 // case: names a setting made for the commands after it, never its value

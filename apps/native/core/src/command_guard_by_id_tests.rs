@@ -48,3 +48,64 @@ fn a_loop_ending_its_braced_variable_is_read() {
     let reason = stopped_because_with("for p in 100 50; do kill -9 ${p}; done", &ctx(), Some(&look)).unwrap_or_default();
     assert!(reason.contains("process 50 is Chrome, which no teammate started"), "{reason:?}");
 }
+
+// "Everything" names nobody, so it is refused by itself, with or without the process table.
+#[test]
+fn ending_everything_at_once_is_refused() {
+    let commands = [
+        "kill -9 -1", "kill -- -1", "kill -s KILL -1; echo done", "kill -KILL -- -1 2>/dev/null", "npm test && kill -15 100 -1",
+        "bash -c 'kill -9 -1'", "node -e \"process.kill(-1, 'SIGKILL')\"",
+    ];
+    for command in commands {
+        let reason = stopped_because_with(command, &ctx(), Some(&look)).unwrap_or_default();
+        assert!(reason.contains("ends every program of the person's"), "{command:?}: {reason:?}");
+        assert!(stopped_because(command, &ctx()).is_some(), "{command:?}");
+    }
+    // Signal 1 to one process, a job of the shell's own, and a word that only ends in kill.
+    for command in ["kill -1 1234", "kill -HUP 1234", "kill %1", "kill -9 -12", "skill -9 -1"] {
+        assert_eq!(stopped_because_with(command, &ctx(), Some(&look)), None, "{command:?}");
+    }
+    // The copy OpenCode runs reads them the same way.
+    let script = include_str!("runtime/resources/locust-command-guard.mjs");
+    assert!(script.contains("ENDS_EVERYTHING.some((pattern) => pattern.test(command))"));
+}
+
+// A group is ended by its leader's id with a dash before it: the leader is looked up like any other.
+#[test]
+fn a_group_is_known_by_its_leader() {
+    assert_eq!(ended_ids("kill -9 -100 -200"), vec![100, 200]);
+    assert_eq!(ended_ids("kill -- -100"), vec![100]);
+    assert_eq!(ended_ids("kill -s TERM -100; kill -9 200"), vec![200, 100]);
+    assert_eq!(ended_ids("process.kill(-100)"), vec![100]);
+    assert!(ended_ids("kill -9").is_empty());
+    let reason = stopped_because_with("kill -9 -50", &ctx(), Some(&look)).unwrap_or_default();
+    assert!(reason.contains("process 50 is Chrome, which no teammate started"), "{reason:?}");
+    let reason = stopped_because_with("kill -TERM -- -901", &ctx(), Some(&look)).unwrap_or_default();
+    assert!(reason.contains("process 901 is the agent this run is"), "{reason:?}");
+    // One this run started is its own to end.
+    let with_mine = || look().map(|mut seen| {
+        seen.table.insert(903, row(902, "Google Chrome", "", 400));
+        seen
+    });
+    assert_eq!(stopped_because_with("kill -9 -903", &ctx(), Some(&with_mine)), None);
+}
+
+// This app's own program is called `locust-native`: by name, by id, and in the copy OpenCode runs.
+#[test]
+fn locust_is_known_by_this_apps_own_name() {
+    let native = || look().map(|mut seen| {
+        seen.table.insert(900, row(1, "locust-native", "", 100));
+        seen.table.insert(77, row(1, "Locust Native", "", 10));
+        seen
+    });
+    for (command, said) in [
+        ("kill 900", "Locust itself"), ("kill 77", "process 77 is Locust, which no teammate started"),
+        ("pkill locust-native", "Locust"), ("killall 'Locust Native'", "Locust"),
+    ] {
+        let reason = stopped_because_with(command, &ctx(), Some(&native)).unwrap_or_default();
+        assert!(reason.contains(said), "{command:?}: {reason:?}");
+    }
+    assert_eq!(stopped_because_with("pkill locust-scratch", &ctx(), Some(&native)), None);
+    let script = include_str!("runtime/resources/locust-command-guard.mjs");
+    assert!(script.contains("names: ['locust', 'locust native', 'locust-native']"));
+}

@@ -277,10 +277,21 @@ fn drops_every_routine_of_a_teammate_who_is_gone_and_only_theirs() {
         .into_iter()
         .find(|r| r["teammateId"] == "tm_booty")
         .unwrap();
+    let gone = progress::all(&t.store)
+        .unwrap()
+        .into_iter()
+        .find(|r| r["teammateId"] == "tm_wren")
+        .unwrap();
+    // Each has worked in a copy of its folder.
+    let copies = crate::routine_copy::RoutineCopies::in_store(&t.store);
+    let folder = crate::routine_copy::tests::temp("locust-routine-store-folder-");
+    let of_gone = copies.make(gone["routineId"].as_str().unwrap(), &folder.0).unwrap();
+    let of_kept = copies.make(kept["routineId"].as_str().unwrap(), &folder.0).unwrap();
 
     // Removing the teammate through people::remove_teammate invokes routines::remove_for_teammate.
     crate::people::remove_teammate(&t.store, "tm_wren").unwrap();
     assert_eq!(progress::all(&t.store).unwrap(), vec![kept]);
+    assert!(!of_gone.exists() && of_kept.is_dir(), "the copy goes with its routine, and only that one");
 }
 
 #[test]

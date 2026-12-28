@@ -172,6 +172,11 @@ pub fn save_with_receipt(store: &Store, mut r: Value) -> Result<Value, String> {
         }
         let next_inputs = crate::routine_inputs::parse_inputs_array(next_inputs)
             .ok_or_else(|| "Routine inputs are invalid".to_string())?;
+        // A new time counts from now, as a resumed one does: one that already passed was never this routine's to run
+        // or to miss.
+        if r.get("schedule").is_some_and(|s| !s.is_null() && *s != rows[at]["schedule"]) {
+            rows[at]["resumedAt"] = json!(now());
+        }
         // Editor changes only these fields; never accept replacement progress or reset run counts.
         for key in ["name", "steps", "schedule"] {
             if r.get(key).is_none() { continue; }
@@ -355,10 +360,20 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), Strin
     let _guard = crate::shared_write::lock(store, "routines.json")?;
     let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
+    let gone: Vec<String> = rows
+        .iter()
+        .filter(|r| r["teammateId"] == teammate_id)
+        .filter_map(|r| r["routineId"].as_str().map(str::to_owned))
+        .collect();
     let before = rows.len();
     rows.retain(|r| r["teammateId"] != teammate_id);
     if rows.len() != before {
         store.save_json("routines.json", &file)?;
+    }
+    drop(_guard);
+    // As when one routine is removed: its copy goes with it, and deletion is best effort.
+    for id in gone {
+        let _ = crate::routine_copy::RoutineCopies::in_store(store).discard(&id);
     }
     Ok(())
 }

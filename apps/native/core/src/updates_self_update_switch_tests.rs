@@ -97,9 +97,9 @@ fn switched_on_with_a_feed_the_self_updater_takes_no_feeds_place() {
 }
 
 #[test]
-fn a_copy_the_self_updater_cannot_replace_stays_on_no_feed() {
+fn a_copy_the_self_updater_cannot_replace_says_so_and_not_that_there_are_no_updates() {
     let (live, quit) = idle();
     let service = app_update_service(Some("https://feed.test/r.json"), |_| None::<MacUpdater>, "0.516.0", live, quit);
     assert_eq!(service.state().phase, AppUpdatePhase::Unsupported);
-    assert_eq!(service.state().held_back, Some(HeldBack::NoFeed));
+    assert_eq!(service.state().held_back, Some(HeldBack::Copy));
 }

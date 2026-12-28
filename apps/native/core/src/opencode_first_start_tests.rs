@@ -259,3 +259,32 @@ fn after_discovery_runs_the_set_up_in_the_background() {
 fn launch_some() -> Option<SetupLaunch> {
     Some(launch())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_set_up_that_complains_at_length_is_not_held_up() {
+    let ran = run_bounded(SetupCommand {
+        purpose: "readiness",
+        executable_path: "/bin/sh".into(),
+        args: vec!["-c".into(), "head -c 200000 /dev/zero >&2; echo ok".into()],
+        timeout: Duration::from_secs(20),
+        env: BTreeMap::new(),
+    })
+    .unwrap();
+    assert_eq!((ran.exit_code, ran.timed_out, ran.stdout.trim()), (Some(0), false, "ok"));
+}
+
+#[test]
+fn the_set_up_goes_into_the_folder_a_run_reads() {
+    let dir = std::env::temp_dir().join(format!("locust-first-start-{}", crate::invariants::unique_nanos()));
+    let store = crate::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let mut run = std::process::Command::new("opencode");
+    crate::runtime::opencode_config::configure_with_seal(&mut run, crate::approval::Mode::Ask, &store, false, false).unwrap();
+    let (env, folder) = as_a_run_has_it(&store).unwrap();
+    for key in crate::runtime::opencode_config::HOME_KEYS {
+        let given = run.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v).unwrap();
+        assert_eq!(given.to_str(), Some(env[key].as_str()), "{key}");
+    }
+    assert_eq!(folder, Path::new(&env["XDG_CONFIG_HOME"]).join("opencode"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

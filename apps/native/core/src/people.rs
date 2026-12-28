@@ -197,7 +197,8 @@ fn remove_from(file: &mut Value, id: &str, by: &Value) -> Result<(), String> {
     let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
     let at = rows.iter().position(|m| m["memoryId"] == id).ok_or("That memory no longer exists.")?;
     let gone = rows.remove(at);
-    rows.retain(|m| m["replaces"] != id && m["forgets"] != id);
+    // Every suggestion about it goes with it, a merge that named it among others too.
+    rows.retain(|m| m["replaces"] != id && m["forgets"] != id && !m["merges"].as_array().is_some_and(|all| all.iter().any(|one| one == id)));
     hold(file, vec![gone], by);
     Ok(())
 }
@@ -290,7 +291,8 @@ pub fn taken_name<'a>(name: &str, taken: &'a [&str]) -> Option<&'a str> {
 
 pub const MAX_TEAMMATES: usize = 64;
 pub const MAX_CONNECTORS: usize = 16;
-pub const MAX_MISSION_OWNERS: usize = 5_000;
+/// Every turn there ever was has one, so this is far past what a person reaches (teammate-store.ts stops at 5,000).
+pub const MAX_MISSION_OWNERS: usize = 200_000;
 const CHATGPT_VOICES: [&str; 9] = [
     "juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove",
 ];
@@ -459,6 +461,46 @@ pub fn save_teammate(store: &Store, entry: Value) -> Result<(), String> {
 pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
     let _lock = hold_writes_for(store)?;
     save_teammate_id_locked(store, entry)
+}
+
+/// The teammate form's save: only what was changed since `opened`, the record the form opened on, is written onto the
+/// record as it is saved now. The rest may have been changed meanwhile, and is not put back.
+pub fn save_teammate_edit(store: &Store, opened: &Value, entry: &Value) -> Result<String, String> {
+    // An empty box and a field the record never had say the same.
+    fn plain(value: &Value) -> Value {
+        match value {
+            Value::String(words) if words.is_empty() => Value::Null,
+            Value::Object(fields) => Value::Object(
+                fields.iter().map(|(key, value)| (key.clone(), plain(value))).filter(|(_, value)| !value.is_null()).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let _lock = hold_writes_for(store)?;
+    let file = team_locked(store)?;
+    let mut now = file["teammates"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["teammateId"] == entry["teammateId"]))
+        .cloned()
+        .ok_or("Unknown teammate")?;
+    let keys: std::collections::BTreeSet<String> =
+        [opened, entry].into_iter().filter_map(Value::as_object).flat_map(|fields| fields.keys().cloned()).collect();
+    for key in keys {
+        if plain(&opened[key.as_str()]) == plain(&entry[key.as_str()]) {
+            continue;
+        }
+        match entry.get(key.as_str()) {
+            Some(value) => now[key.as_str()] = value.clone(),
+            // A voice left out is carried from the record; only a null says it was taken away.
+            None if key == "voice" => now["voice"] = Value::Null,
+            None => {
+                if let Some(fields) = now.as_object_mut() {
+                    fields.remove(key.as_str());
+                }
+            }
+        }
+    }
+    save_teammate_id_locked(store, now)
 }
 
 fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, String> {
@@ -1275,41 +1317,155 @@ fn native_team_kept(store: &Store) -> Option<std::sync::Arc<Value>> {
     (file["schemaVersion"] == 1 && file["teammates"].is_array()).then_some(file)
 }
 
-/// A JSON file parsed once and kept while it is unchanged (the same length and modified time: a save or a write changes
-/// the time). The sidebar asks a conversation's owner for every row it draws, and the window draws every frame while a
-/// turn's orb moves, so reading the file each time made each frame tens of milliseconds (speed-1 row 5).
+/// A JSON file parsed once and kept while its file identity, change
+/// time, size and modification time agree. A restored write time alone
+/// must not keep a stale owner. The sidebar asks for each drawn row:
+/// unchanged rows perform a stat (Windows: a metadata handle), not a
+/// fresh JSON read or Store::check.
 fn kept_json(path: &Path) -> Option<std::sync::Arc<Value>> {
     kept_json_if(path, || true)
 }
 
-/// [`kept_json`], reading the file again only when `allowed` agrees; a kept file is handed back without asking it.
-fn kept_json_if(path: &Path, allowed: impl FnOnce() -> bool) -> Option<std::sync::Arc<Value>> {
-    type Kept = std::collections::HashMap<std::path::PathBuf, ((u64, std::time::SystemTime), std::sync::Arc<Value>)>;
-    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 2 * 1024 * 1024 {
-        return None;
-    }
-    let stamp = (meta.len(), meta.modified().ok()?);
-    if let Some((was, file)) = crate::invariants::lock(&KEPT).as_ref().and_then(|kept| kept.get(path)) {
-        if *was == stamp {
-            return Some(file.clone());
-        }
-    }
-    if !allowed() {
-        return None;
-    }
+const MAX_KEPT_JSON: u64 = 64 << 20;
+
+#[derive(PartialEq, Eq)]
+struct OwnerStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: (crate::store_windows_rules::Identity, i64),
+}
+
+#[cfg(unix)]
+fn owner_unix_stamp(meta: &std::fs::Metadata) -> Option<OwnerStamp> {
     #[cfg(test)]
-    KEPT_READS.with(|n| n.set(n.get() + 1));
-    let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok()?);
-    crate::invariants::lock(&KEPT).get_or_insert_with(Default::default).insert(path.to_owned(), (stamp, file.clone()));
-    Some(file)
+    if KEPT_UNKNOWN.with(std::cell::Cell::get) { return None; }
+    use std::os::unix::fs::MetadataExt;
+    Some(OwnerStamp {
+        len: meta.len(), modified: meta.modified().ok()?,
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+fn owner_opened_stamp(file: &std::fs::File, meta: &std::fs::Metadata) -> Option<OwnerStamp> {
+    #[cfg(test)]
+    if KEPT_UNKNOWN.with(std::cell::Cell::get) { return None; }
+    #[cfg(unix)]
+    { let _ = file; owner_unix_stamp(meta) }
+    #[cfg(windows)]
+    { Some(OwnerStamp {
+        len: meta.len(), modified: meta.modified().ok()?,
+        identity: crate::store_windows::file_cache_identity(file).ok()?,
+    }) }
+    #[cfg(not(any(unix, windows)))]
+    { let _ = (file, meta); None }
+}
+
+fn owner_path_stamp(path: &Path) -> Option<(u64, Option<OwnerStamp>)> {
+    #[cfg(unix)]
+    {
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() { return None; }
+        Some((meta.len(), owner_unix_stamp(&meta)))
+    }
+    #[cfg(not(unix))]
+    {
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_READ_ATTRIBUTES alone. An unchanged row need not open
+            // the roster for reading its contents at all, nor hold up a
+            // writer's replacement (share read, write and delete).
+            std::fs::OpenOptions::new().access_mode(0x80).share_mode(7).open(path).ok()?
+        };
+        #[cfg(not(windows))]
+        let file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() { return None; }
+        Some((meta.len(), owner_opened_stamp(&file, &meta)))
+    }
+}
+
+/// The cache is only a presentation shortcut. Unknown or changing
+/// metadata cannot publish a memo; read at most the existing 2 MiB
+/// bound from the same descriptor used to establish the stamp.
+fn kept_json_if(path: &Path, mut allowed: impl FnMut() -> bool) -> Option<std::sync::Arc<Value>> {
+    use std::io::Read;
+    type Kept = std::collections::HashMap<std::path::PathBuf, (OwnerStamp, std::sync::Arc<Value>)>;
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    // Up to three complete observations, not three waits. Only known
+    // changes while reading cause another attempt; unreadability is never
+    // treated as an empty record or permission to publish a stale answer.
+    for _ in 0..3 {
+        let (len, observed) = owner_path_stamp(path)?;
+        if len > MAX_KEPT_JSON { return None; }
+        if let Some(stamp) = observed.as_ref()
+            && let Some((was, file)) = crate::invariants::lock(&KEPT).as_ref().and_then(|kept| kept.get(path))
+            && was == stamp
+        { return Some(file.clone()); }
+        if !allowed() { return None; }
+        #[cfg(test)]
+        KEPT_BEFORE_OPEN.with(|hook| { let f = hook.borrow_mut().take(); if let Some(f) = f { f(); } });
+        let mut opened = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if observed.is_some() && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let before = opened.metadata().ok()?;
+        if !before.is_file() || before.len() > MAX_KEPT_JSON { return None; }
+        let stamp = owner_opened_stamp(&opened, &before);
+        if observed.is_some() && observed != stamp {
+            // A known replacement is not absence. Ask the same pathname again;
+            // an unobservable opened file still cannot certify an answer.
+            if stamp.is_some() { continue; }
+            return None;
+        }
+        #[cfg(test)]
+        KEPT_READS.with(|n| n.set(n.get() + 1));
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut opened).take(MAX_KEPT_JSON + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_KEPT_JSON { return None; }
+        #[cfg(test)]
+        KEPT_AFTER_BYTES.with(|hook| { let f = hook.borrow_mut().take(); if let Some(f) = f { f(); } });
+        let after = owner_opened_stamp(&opened, &opened.metadata().ok()?);
+        #[cfg(test)]
+        let after = if KEPT_AFTER_STAMP_UNKNOWN.with(|slot| slot.replace(false)) {
+            None
+        } else {
+            after
+        };
+        if stamp.is_some() && stamp != after {
+            if after.is_some() { continue; }
+            return None;
+        }
+        let file = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).ok()?);
+        if let Some(stamp) = stamp {
+            #[cfg(test)]
+            KEPT_BEFORE_MEMO.with(|hook| { let f = hook.borrow_mut().take(); if let Some(f) = f { f(); } });
+            // A replaced path cannot publish the previous descriptor's row.
+            match owner_path_stamp(path) {
+                Some((_, Some(current))) if current == stamp => {},
+                Some((_, Some(_))) => continue,
+                _ => return None,
+            }
+            crate::invariants::lock(&KEPT).get_or_insert_with(Default::default).insert(path.to_owned(), (stamp, file.clone()));
+        }
+        return Some(file);
+    }
+    None
 }
 
 #[cfg(test)]
 thread_local! {
     /// Files [`kept_json`] read from disk on this thread (a test's own count).
     static KEPT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static KEPT_UNKNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static KEPT_BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static KEPT_AFTER_BYTES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static KEPT_AFTER_STAMP_UNKNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static KEPT_BEFORE_MEMO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Native teammates files [`native_team_kept`] checked on this thread.
     static KEPT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1345,8 +1501,9 @@ pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, Ha
             Err(_) => return Err(UNREADABLE.into()),
         };
         let mut bytes = Vec::new();
-        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
-        if bytes.len() > 2 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        let most = crate::store::most_bytes("teammates.json");
+        file.take(most + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+        if bytes.len() as u64 > most { return Err(UNREADABLE.into()); }
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
         if value["schemaVersion"] != 1 || !value["teammates"].is_array()
             || value.get("missionOwners").is_some_and(|m| !m.is_object())
@@ -1475,6 +1632,31 @@ pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> R
     if let Some(list) = suggestions {
         let list = crate::about_you::suggestions(&json!(list));
         put("aboutYouSuggestions", (!list.is_empty()).then(|| json!(list)));
+    }
+    store.save_json("teammates.json", &file)
+}
+/// One suggested line for About you answered: judged on what is saved now, not on what a window last read. The line goes
+/// to the end of the saved note when it is taken; every other line still waits. One already answered changes nothing.
+pub fn answer_about_you(store: &Store, id: &str, add: bool) -> Result<(), String> {
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
+    let mut waiting = crate::about_you::suggestions(&file["settings"]["aboutYouSuggestions"]);
+    let Some(at) = waiting.iter().position(|row| row["id"] == id) else {
+        return Ok(());
+    };
+    let answered = waiting.remove(at);
+    if add {
+        let saved = file["settings"]["aboutYou"].as_str().unwrap_or("");
+        let note = crate::about_you::with_suggestion(saved, answered["text"].as_str().unwrap_or(""));
+        if let Some(kind) = secret_kind(&note) {
+            return Err(about_you_secret_refusal(kind));
+        }
+        file["settings"]["aboutYou"] = json!(note);
+    }
+    if !waiting.is_empty() {
+        file["settings"]["aboutYouSuggestions"] = json!(waiting);
+    } else if let Some(settings) = file["settings"].as_object_mut() {
+        settings.remove("aboutYouSuggestions");
     }
     store.save_json("teammates.json", &file)
 }
@@ -2726,7 +2908,11 @@ fn workspace_sections(
         .filter(|s| !s.is_empty());
     let memory_off = file["settings"]["memoryMode"] == "off";
     let workspace_brief = crate::teammate_setup::read_workspace_brief_text(folder, runtime);
-    let mut sections = folder_sentences(workspace_brief.as_ref(), stands_apart, &folder.display().to_string());
+    // Only the model-facing sentence uses the ordinary path. All memory,
+    // workspace and LOCUST.md lookups above/below keep the original folder.
+    let named = if cloud || stands_apart { folder.display().to_string() }
+        else { crate::child_paths::text(folder).map_err(|e| e.to_string())? };
+    let mut sections = folder_sentences(workspace_brief.as_ref(), stands_apart, &named);
     if let Some((group_name, group_instructions)) = group
         && let Some(section) = crate::groups::group_section(group_name, group_instructions)
     {
@@ -2762,7 +2948,8 @@ fn workspace_sections(
         // The brief names the file only when it is there and says what the store says (write_brief_memory_file).
         let named_file = (!cloud && crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text))
             .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
-        let workspace_name = (!cloud).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
+        // A copy of its own is not the folder it was made from, so that folder is not named to it (index.ts:2344).
+        let workspace_name = (!cloud && !stands_apart).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
         let ask_first = file["settings"]["memoryMode"] == "ask";
         let similarity = recalled.and_then(|r| r.for_rows(&applicable));
         sections.push(memory_section_by(
@@ -3069,6 +3256,8 @@ pub fn record_reply_changes(
                     proposal["memoryId"] = json!(id("mem")?);
                     proposal["status"] = json!("proposed");
                     proposal["forgets"] = target["memoryId"].clone();
+                    // What it would forget, as it was: a memory corrected since is not forgotten by an old suggestion.
+                    proposal["basis"] = json!(fingerprint(std::slice::from_ref(&target)));
                     proposal["by"] = by.clone();
                     proposal["createdAt"] = json!(now());
                     match mission {
@@ -3974,6 +4163,43 @@ mod tests {
         assert!(live.contains("- applies (this folder, by the person,"));
         assert!(live.ends_with("\n\nrun"));
     }
+    #[test]
+    fn a_run_in_its_own_copy_is_not_told_the_project_folders_name() {
+        let (dir, store) = fixture();
+        let (folder, copy) = (dir.0.join("shop-of-mine"), dir.0.join("copy"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        save_teammate(&store, person("Codec")).unwrap();
+        let who = team(&store).unwrap()["teammates"][0]["teammateId"].as_str().unwrap().to_owned();
+        let told = |stands_in: Option<&Path>| workspace_sections(&store, &who, &folder, None, None, None, None, stands_in, None, false).unwrap().join("\n\n");
+        assert!(told(None).contains("What is remembered for the folder \"shop-of-mine\""));
+        let apart = told(Some(&copy));
+        assert!(apart.contains("What is remembered for this project and everywhere:"), "{apart}");
+        assert!(!apart.contains("shop-of-mine"), "{apart}");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn job251_a_canonical_folder_is_named_ordinary_in_the_real_model_brief() {
+        let (dir, store) = fixture();
+        let folder = dir.0.join("workspace");
+        std::fs::create_dir(&folder).unwrap();
+        let canonical = folder.canonicalize().unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?"));
+        save_teammate(&store, person("Codec")).unwrap();
+        let roster = team(&store).unwrap();
+        let who = roster["teammates"][0]["teammateId"].as_str().unwrap();
+        let expected = format!(r#"You are working in the folder "{}"."#, folder.display());
+        let words = brief(&store, who, &canonical, "Count the files.").unwrap();
+        assert!(words.contains(&expected), "{words}");
+        assert!(!words.contains(r"\\?"));
+        std::fs::write(canonical.join("LOCUST.md"), "Read first.").unwrap();
+        let words = brief(&store, who, &canonical, "Count the files.").unwrap();
+        assert!(words.contains(&format!(r#"Instructions for the folder "{}""#, folder.display())));
+        assert!(words.contains("Read first."));
+        assert!(!words.contains(r"\\?"));
+        assert_eq!(folder.canonicalize().unwrap(),canonical);
+    }
+
     #[test]
     fn secret_refusal_words_match_electron() {
         let (_dir, store) = fixture();

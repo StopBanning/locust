@@ -136,6 +136,26 @@ fn job250_a_picture_through_a_link_must_still_be_in_the_conversations_own_folder
     assert_eq!(reply_picture("out/chart.png",&f.folder,|_|panic!("a link cannot gain named-file authority")),Err("Outside the workspace."));
 }
 
+#[cfg(windows)]
+#[test]
+fn job251_the_decoded_drive_url_reads_only_the_checked_picture_under_the_chosen_folder() {
+    let f=folders();
+    // The parser accepts portable words, but this actual read has a real
+    // drive letter and the exact known project root. No network fixture.
+    let root=locust_core::child_paths::ordinary(&f.folder).unwrap();
+    assert!(root.is_absolute());
+    let url=url::Url::from_file_path(root.join("chart.png")).unwrap();
+    let request=locust_core::reply_pictures::local_image_path(url.as_str()).unwrap();
+    assert!(request.contains("/chart.png"),"{request}");
+    let found=reply_picture(&request,&root,|_|panic!("inside needs no named proof")).unwrap();
+    assert_eq!(found,f.folder.join("chart.png"));
+    assert_eq!(std::fs::read(found).unwrap(),b"folder-image");
+    let outside=locust_core::child_paths::ordinary(&f.root.join("private.png")).unwrap();
+    let url=url::Url::from_file_path(outside).unwrap();
+    let request=locust_core::reply_pictures::local_image_path(url.as_str()).unwrap();
+    assert_eq!(reply_picture(&request,&root,|_|false),Err("Outside the workspace."));
+}
+
 /// The conversation's own folder can be the link: it is inside a known folder by name, and leads out of all of them.
 #[cfg(unix)]
 #[test]

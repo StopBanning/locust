@@ -52,6 +52,20 @@ fn says_its_branch_what_github_does_not_have_yet_and_uncommitted_work() {
     );
 }
 
+// A branch nobody pushed has no upstream to count from, and is exactly the one GitHub does not have.
+#[test]
+fn a_branch_never_pushed_counts_what_github_does_not_have() {
+    let git = |args: &[&str], _cwd: &Path| -> Result<Ran, String> {
+        Ok(match args {
+            ["rev-list", "--count", "@{u}..HEAD"] => ran("", 128, "fatal: no upstream configured"),
+            ["rev-list", ..] => ran("3\n", 0, ""),
+            ["rev-parse", ..] => ran("new-idea\n", 0, ""),
+            _ => ran("", 0, ""),
+        })
+    };
+    assert_eq!(folder_on_github(Path::new("/w"), &git).unpushed, Some(3));
+}
+
 #[test]
 // case: has no upstream, or no remote, said as unknown rather than guessed
 fn has_no_upstream_or_no_remote_said_as_unknown_rather_than_guessed() {

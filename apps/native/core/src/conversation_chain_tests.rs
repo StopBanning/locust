@@ -64,10 +64,23 @@ fn stops_where_a_turn_is_gone_and_where_a_read_fails_without_guessing() {
 fn does_not_loop_on_a_cycle_and_does_not_walk_forever() {
     let cycle = ledger(&[("a", Some("b")), ("b", Some("a"))]);
     assert_eq!(keys_before(&cycle.1, Some("a")), ids(&["a", "b"]));
-    let names: Vec<(String, String)> = (0..200).map(|i| (format!("m{i}"), format!("m{}", i + 1))).collect();
+    let names: Vec<(String, String)> = (0..600).map(|i| (format!("m{i}"), format!("m{}", i + 1))).collect();
     let deep: Vec<(&str, Option<&str>)> = names.iter().map(|(a, b)| (a.as_str(), Some(b.as_str()))).collect();
     let deep = ledger(&deep);
     assert_eq!(keys_before(&deep.1, Some("m0")).len(), MAX_CHAIN_HOPS);
+}
+
+// A long turn in Chinese, Japanese or Cyrillic: the part that is read ends inside a letter more often than not.
+#[test]
+fn a_long_record_is_followed_whatever_letter_the_window_ends_in() {
+    let made = ledger(&[("m2", Some("m1")), ("m1", None)]);
+    let path = made.1.ledger_dir().unwrap().join("m2.jsonl");
+    let first = std::fs::read_to_string(&path).unwrap();
+    for shift in 0..3 {
+        let record = json!({"recordType": "mission.event", "text": format!("{}{}", "x".repeat(shift), "\u{4f60}".repeat(60_000))});
+        std::fs::write(&path, format!("{}\n{record}\n", first.trim_end())).unwrap();
+        assert_eq!(with_isolated_parents_cache(|| keys_before(&made.1, Some("m2"))), ids(&["m2", "m1"]), "{shift}");
+    }
 }
 
 // ---- the group a conversation is briefed by ----

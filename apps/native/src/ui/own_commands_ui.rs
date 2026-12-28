@@ -105,6 +105,8 @@ pub(super) struct Ask {
     pub args: String,
     pub lines: Vec<String>,
     pub target: Option<composer::DraftTarget>,
+    /// What the box said when the command was chosen.
+    pub at_press: String,
     pub context: Option<Context>,
 }
 
@@ -115,6 +117,7 @@ pub(super) struct Chosen {
     pub source: Source,
     pub args: String,
     target: composer::DraftTarget,
+    at_press: String,
     context: Context,
 }
 
@@ -128,7 +131,7 @@ pub(super) fn menu_rows(s: &State) -> Vec<composer::SlashCommand> {
 pub(super) fn choose(s: &mut State, name: &str, source: Source, args: &str) {
     let Some(context) = context(s) else { return };
     let Some(target) = composer_wiring::capture_draft_key(s) else { return };
-    let chosen = Chosen { name: name.to_owned(), source, args: args.to_owned(), target, context: context.clone() };
+    let chosen = Chosen { name: name.to_owned(), source, args: args.to_owned(), target, at_press: s.draft.text.clone(), context: context.clone() };
     s.own_commands_expand_job.request((context, chosen), |(context, chosen)| {
         let answer = own_commands::expand_here(&context.profile, context.folder().as_deref(), &chosen.name, chosen.source, &chosen.args);
         (chosen, answer)
@@ -140,7 +143,7 @@ pub(super) fn choose(s: &mut State, name: &str, source: Source, args: &str) {
 pub(super) fn allow_ask(s: &mut State) {
     let Some(ask) = s.own_commands.ask.clone() else { return };
     let (Some(target), Some(context)) = (ask.target, ask.context) else { return };
-    let chosen = Chosen { name: ask.name, source: ask.source, args: ask.args, target, context: context.clone() };
+    let chosen = Chosen { name: ask.name, source: ask.source, args: ask.args, target, at_press: ask.at_press, context: context.clone() };
     s.own_commands_expand_job.request((context, chosen), |(context, chosen)| {
         let folder = context.folder();
         let answer = match own_commands::allow(&context.profile, folder.as_deref()) {
@@ -156,13 +159,16 @@ pub(super) fn not_now(s: &mut State) {
     s.own_commands.ask = None;
 }
 
-/// An expanded command lands (App.tsx's `.then`): a refusal changes nothing, as Electron's `if (!answer.ok) return`; the
-/// folder's lines wait on the card; a prompt goes into the box.
+/// An expanded command lands (App.tsx's `.then`): a refusal changes nothing in the box and says why under it (Electron
+/// says nothing); the folder's lines wait on the card; a prompt goes into the box.
 fn landed(s: &mut State, tx: &mut Tx, chosen: Chosen, answer: Expanded) {
     match answer {
-        Expanded::Refused(_) => {}
-        Expanded::Ask(lines) => s.own_commands.ask = Some(Ask { name: chosen.name, source: chosen.source, args: chosen.args, lines, target: Some(chosen.target), context: Some(chosen.context) }),
-        Expanded::Text { text, mode, teammate } => apply(s, tx, &chosen.target, text, mode, teammate),
+        Expanded::Refused(why) => s.composer_note = Some(why),
+        Expanded::Ask(lines) => s.own_commands.ask = Some(Ask { name: chosen.name, source: chosen.source, args: chosen.args, lines, target: Some(chosen.target), at_press: chosen.at_press, context: Some(chosen.context) }),
+        Expanded::Text { text, mode, teammate } => {
+            let text = composer_wiring::with_words_typed_since(s, &chosen.target, &chosen.at_press, text);
+            apply(s, tx, &chosen.target, text, mode, teammate);
+        }
     }
 }
 
@@ -170,17 +176,24 @@ fn landed(s: &mut State, tx: &mut Tx, chosen: Chosen, answer: Expanded) {
 /// first, as choosing Auto does), the teammate it names when there is one by that name, and the prompt into the box
 /// with nothing attached. Nothing is sent.
 fn apply(s: &mut State, tx: &mut Tx, target: &composer::DraftTarget, text: String, mode: Option<&'static str>, teammate: Option<String>) {
-    let on_screen = composer_wiring::fill_draft(s, target, text, Vec::new());
     s.own_commands.ask = None;
-    if !on_screen { return; }
-    if let Some(name) = teammate {
-        let mate = s.teammates.iter().find(|one| one.name.to_lowercase() == name.to_lowercase()).map(|one| one.id.clone());
-        let current = selected_conversation(s).map(|(t, _)| t.id.clone());
-        if let Some(id) = mate
-            && current.as_deref() != Some(id.as_str())
-        {
-            select_teammate(s, &id, tx);
-        }
+    let now = composer_wiring::capture_draft_key(s);
+    let on_screen = now.is_some_and(|now| composer_wiring::resolve_draft_key(s, &now) == composer_wiring::resolve_draft_key(s, target));
+    let current = selected_conversation(s).map(|(t, _)| t.id.clone());
+    let other = teammate.filter(|_| on_screen)
+        .and_then(|name| s.teammates.iter().find(|one| one.name.to_lowercase() == name.to_lowercase()).map(|one| one.id.clone()))
+        .filter(|id| current.as_deref() != Some(id.as_str()));
+    if let Some(id) = other {
+        // The teammate first, then the words: changing teammate puts this box away as it is, all but the command itself.
+        if s.draft.text.trim_start().starts_with('/') { s.draft.clear(); }
+        select_teammate(s, &id, tx);
+        // A draft already waiting in that teammate's box is the person's, and stays below.
+        let words = composer::Drafts::restored_text(&text, &s.draft.text);
+        let files = s.attached.clone();
+        let Some(theirs) = composer_wiring::capture_draft_key(s) else { return };
+        composer_wiring::fill_draft(s, &theirs, words, files);
+    } else if !composer_wiring::fill_draft(s, target, text, Vec::new()) {
+        return;
     }
     if let Some(mode) = mode
         && locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), mode)
@@ -188,9 +201,9 @@ fn apply(s: &mut State, tx: &mut Tx, target: &composer::DraftTarget, text: Strin
         if mode == "auto" {
             enable_auto_mode(s);
         }
-        s.composer_mode = Some(mode.to_owned());
+        // Of the screen on view: Home and the Board keep a mode of their own.
+        pick_composer_mode(s, mode.to_owned());
     }
-
 }
 
 /// Settings' Auto switch turned on, as App.tsx does before a command's Auto mode (`writeWorkspaceSettings`).

@@ -202,7 +202,7 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
     // anchor is visible as starting; no mission ledger has been created.
     let anchor = job.conversation.clone().unwrap_or_else(|| id.clone());
     let flag = Arc::new(AtomicBool::new(false));
-    let registered = register_turn(&id, &anchor, &job.teammate, &source, &runtime, None, None, None, &flag, None, true).map_err(refused)?;
+    let registered = register_turn(&id, &anchor, &job.teammate, &source, &runtime, None, None, None, &flag, None, true, None).map_err(refused)?;
     // Re-read the tip after acquiring the shared anchor: another completed
     // turn between the first read and registration is not ours to resume.
     if let Some(conversation) = &job.conversation {
@@ -290,6 +290,8 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
     let turn = Turn { prompt, folder: remote, model, effort, resume, mode, approvals: Some(channel.clone()), mission_id: id.clone(), run_id: format!("run_{id}") };
     let mission = id.clone();
     let receipt_store = store.clone();
+    let (who, asked) = (job.teammate.id.clone(), job.prompt.clone());
+    let sharing = (runtime.clone(), mode.sandbox().to_owned(), turn.model.clone(), origin.started_by.clone());
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
     std::thread::Builder::new().name("native-cloud-turn".into()).spawn(move || {
@@ -367,6 +369,10 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
         let reported = prepared.report_end(ended).is_ok();
         let settling = (ended && reported).then(|| Settling::begin(&mission));
         drop(writer);
+        // Read before the slot is released, as a local turn's is, so a follow-up already knows what was kept.
+        let shared = if ended {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass_on_what_it_said(&store, &who, &source, &mission, &asked, sharing))).ok().flatten()
+        } else { None };
         drop(registered);
         // Release the native run slot at the real terminal. The service
         // retains its task scope while the changes are read, so a follow-up
@@ -382,6 +388,13 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
             crate::approval_record_note::on_run_ended(&store, &mission);
             crate::scout::host::on_run_ended(&store, &mission);
             crate::chat_host::on_run_ended(&mission);
+            if let Some((sharing, relayed)) = shared {
+                #[cfg(test)]
+                if let Some(hook) = crate::invariants::lock(&hooks::ON_SHARED).take() && let Ok(ledger) = store.write_path(&mission) {
+                    hook(&sharing, &relayed, &ledger);
+                }
+                relay().on_shared(&sharing, &relayed);
+            }
             // The outside app queue has no cloud route in its request yet;
             // do not start its follow-up on the local computer silently.
             let peer = crate::people::peer_roster_entry(&store, &job.teammate.id);
@@ -395,6 +408,76 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
     }).map_err(|_| uncertain())?;
     if origin.as_runtime_command { let _ = crate::github_issues::remember_admitted(&receipt_store, &id, origin.issue.as_ref(), previous.as_deref()); }
     Ok(Started { conversation_id: anchor, mode: mode.as_str().into(), turn: Some(id) })
+}
+
+type Shared = (crate::relay::SharingMission, Vec<crate::relay::RelayedMessage>);
+
+/// What a cloud turn's answer asked Locust to keep or to tell a teammate, done as a local turn's is: its brief says it
+/// can. The folder it worked in is a copy, so what it shares names no changed files.
+fn pass_on_what_it_said(store: &Store, who: &str, folder: &Path, mission: &str, asked: &str,
+    (runtime, sandbox, model, started_by): (String, String, Option<String>, Option<Value>)) -> Option<Shared> {
+    let path = store.write_path(mission).ok()?;
+    let transcript = ledger::read_transcript(&path);
+    let stopped = |item: &ledger::Item| matches!(item, ledger::Item::Note { text, .. } if text == "Stopped");
+    if transcript.failed || transcript.running || transcript.items.iter().any(stopped) {
+        return None;
+    }
+    let reply = transcript.items.iter().rev().find_map(|item| match item {
+        ledger::Item::Assistant { text, .. } => Some(text.clone()),
+        _ => None,
+    })?;
+    match crate::people::record_reply_changes(store, who, folder, &reply, Some(mission), Some(asked)) {
+        Ok((said, changed)) => {
+            for (line, level) in said {
+                push_relay_notice(mission, &line, level);
+            }
+            push_memory_changed(changed);
+        }
+        Err(why) => push_relay_notice(mission, &why, "warning"),
+    }
+    let (posted, relayed, notices) = crate::people::share_reply_for_relay(store, who, mission, &reply, None);
+    if !posted.is_empty() {
+        let links: Vec<(&str, &str, &str, &str)> = posted.iter()
+            .map(|m| ("posted", m.message_id.as_str(), m.to.teammate_id.as_str(), m.posted_at.as_str())).collect();
+        if let Err(error) = crate::ledger_write::append_peer_links(&path, &links) {
+            eprintln!("Teammate share links were not recorded: {error}");
+        }
+    }
+    for said in notices {
+        push_relay_notice(mission, &said, "warning");
+    }
+    let peer = crate::people::peer_roster_entry(store, who)?;
+    (!relayed.is_empty()).then(|| (crate::relay::SharingMission {
+        run_id: format!("run_{mission}"), mission_id: mission.to_owned(), runtime, sandbox, model, peer, relay: None,
+        started_by: started_by.as_ref().and_then(crate::relay::MissionStarter::from_json),
+    }, relayed))
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_cloud_turn_shares_and_remembers_is_handled_as_a_local_turns_is() {
+    let root = std::env::temp_dir().join(format!("cloud-shares-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let mate = |id: &str, name: &str| json!({"teammateId": id, "name": name, "role": "Builds", "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}});
+    store.save_json("teammates.json", &json!({"schemaVersion": 1, "teammates": [mate("tm_wren", "Wren"), mate("tm_atlas", "Atlas")],
+        "missionOwners": {}, "settings": {"relay": true, "memoryMode": "auto"}})).unwrap();
+    let turn = |id: &str, end: &str| {
+        let mut w = LedgerWriter::create_runtime(&store, id, "Look at the build.", "synthetic-model", "codex", "codex", &[], None).unwrap();
+        w.append("run.started", json!({}), None).unwrap();
+        w.append("message.delta", json!({"itemId": "a", "operation": "append", "final": true,
+            "text": "Done.\n<locust-share to=\"Atlas\">The build runs with pnpm check.</locust-share>\n\n<locust-memory>\nremember :: The build uses pnpm.\n</locust-memory>"}), None).unwrap();
+        w.append(end, json!({}), None).unwrap();
+        drop(w);
+        pass_on_what_it_said(&store, "tm_wren", &root, id, "Look at the build.", ("codex".into(), "read-only".into(), None, None))
+    };
+    assert!(turn("mission_failed", "run.failed").is_none(), "a turn that failed hands on nothing");
+    let (sharing, relayed) = turn("mission_cloud", "run.completed").expect("the relay is handed what it shared");
+    assert_eq!((sharing.mission_id.as_str(), sharing.peer.teammate_id.as_str()), ("mission_cloud", "tm_wren"));
+    assert_eq!(relayed.iter().map(|m| (m.to_name.as_str(), m.text.as_str())).collect::<Vec<_>>(), [("Atlas", "The build runs with pnpm check.")]);
+    let kept = crate::people::memories(&store).unwrap();
+    assert!(kept.to_string().contains("The build uses pnpm."), "{kept}");
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[cfg(test)]

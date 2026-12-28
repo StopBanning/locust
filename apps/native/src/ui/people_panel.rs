@@ -114,8 +114,12 @@ pub(super) struct Panel {
     /// 0 teammates, 1 memory, 2 saved approvals
     pub tab: u8,
     pub entry: Value,
+    /// The record the form opened on, as it was saved: Save writes only what differs from it.
+    opened: Value,
     pub fields: Vec<TextEdit>,
     pub note: TextEdit,
+    /// The saved About you the box was last filled with: anything else in it is a draft.
+    note_shown: String,
     pub memory: TextEdit,
     pub editing: Option<String>,
     lesson_teammate: Option<String>,
@@ -249,6 +253,8 @@ pub(super) fn open_new(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
+    // What went wrong before this form opened is not about it. A team that cannot be read still says so.
+    s.people_panel.error.clear();
     reload(s);
     edit(s, None);
     s.people_panel.removing = None;
@@ -256,6 +262,7 @@ pub(super) fn open_new(s: &mut State) {
 
 /// App.tsx:10090–10093: the first Home teammate opens the create dialog without leaving Home.
 pub(super) fn open_home_new(s: &mut State) {
+    s.people_panel.error.clear();
     reload(s);
     edit(s, None);
     s.people_panel.removing = None;
@@ -291,7 +298,10 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
+    s.people_panel.error.clear();
     reload(s);
+    // Removed meanwhile, in the other app say: an empty form here would make a new teammate at Save.
+    if !s.people_panel.team["teammates"].as_array().is_some_and(|entries| entries.iter().any(|e| e["teammateId"] == id)) { return; }
     edit(s, Some(id));
     s.people_panel.removing = None;
 }
@@ -385,6 +395,11 @@ fn request_read(s: &mut State, kind: ReadKind) {
         TeamActivity { scope, kind, routine_revision, rule_revision, team_revision, note_at_press, answer }
     });
 }
+/// What the month is added up from, each turn on whoever ran it.
+fn month_turns(store: &crate::store::Store) -> Result<Vec<locust_core::usage::UsageTurn>, String> {
+    let owners = people::team(store).map_or(Value::Null, |team| team["missionOwners"].clone());
+    locust_core::usage_ledger::usage_turns_owned(store, &owners, false)
+}
 fn read_profile(store: &crate::store::Store, kind: ReadKind, folder: Option<&str>) -> ReadAnswer {
     read_profile_with_team(store, kind, folder, None)
 }
@@ -392,10 +407,10 @@ fn read_profile_with_team(store: &crate::store::Store, kind: ReadKind, folder: O
     let mut answer = ReadAnswer { month: None, roster: None, profile: None, memories: None };
     match kind {
         ReadKind::Memory => answer.memories = Some(people::memories(store)),
-        ReadKind::Spend => answer.month = Some(locust_core::usage_ledger::usage_turns(store)),
+        ReadKind::Spend => answer.month = Some(month_turns(store)),
         ReadKind::Month => {
             answer.roster = people::team(store).ok().map(|team| roster_activity(store, &team));
-            answer.month = Some(locust_core::usage_ledger::usage_turns(store));
+            answer.month = Some(month_turns(store));
         }
         ReadKind::Full => {
             answer.profile = Some((|| {
@@ -410,7 +425,7 @@ fn read_profile_with_team(store: &crate::store::Store, kind: ReadKind, folder: O
                     rules: crate::approval_rule_store::list(store),
                 })
             })());
-            answer.month = Some(locust_core::usage_ledger::usage_turns(store));
+            answer.month = Some(month_turns(store));
         }
     }
     answer
@@ -452,15 +467,16 @@ fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
     if let Some(profile) = answer.profile {
         match profile {
             Ok(profile) => {
+                // Never erase the note the person has started typing, before the read or while it was held.
+                if panel.note.text == receipt.note_at_press {
+                    let saved = if same_team { saved_note(&profile.team) } else { saved_note(&panel.team) };
+                    show_saved_note(panel, &saved);
+                }
                 if same_team {
                     panel.team_revision = panel.team_revision.wrapping_add(1);
                     panel.team = profile.team;
                 }
                 panel.memory_mode = panel.team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
-                // Never erase the note the person has started typing while the read was held.
-                if panel.note.text == receipt.note_at_press {
-                    panel.note = field(panel.team["settings"]["aboutYou"].as_str().unwrap_or(""));
-                }
                 panel.changed_since = profile.changed_since;
                 panel.memories = profile.memories;
                 panel.error.clear();
@@ -497,6 +513,22 @@ fn month_spend(s: &State, id: &str) -> Option<locust_core::spend::Spend> {
     let month = locust_core::spend::month_of(&chrono::Local::now().to_rfc3339())?;
     locust_core::teammate_month::spend_for_month(&s.people_panel.month_turns, &month, |conversation| s.people_panel.team["missionOwners"][conversation] == id)
 }
+fn saved_note(team: &Value) -> String {
+    team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned()
+}
+/// Words in the About you box that are not saved yet: neither what the box was filled with nor what the known team holds.
+/// (The team can be known before the box is ever filled, so an empty box is not taken for a note being cleared.)
+fn note_is_a_draft(panel: &Panel) -> bool {
+    let words = panel.note.text.trim();
+    words != panel.note_shown.trim() && words != saved_note(&panel.team).trim()
+}
+/// The About you box follows the saved note, and a draft stays as it is typed. Asked before the known team is replaced.
+fn show_saved_note(panel: &mut Panel, saved: &str) {
+    if !note_is_a_draft(panel) || panel.note.text.trim() == saved.trim() {
+        panel.note = field(saved);
+    }
+    panel.note_shown = saved.to_owned();
+}
 fn reload(s: &mut State) {
     s.people_panel.month_job.cancel();
     s.people_panel.read_kind = None;
@@ -515,7 +547,7 @@ fn reload(s: &mut State) {
     match result {
         Ok((team, memories)) => {
             s.people_panel.memory_mode = team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
-            s.people_panel.note = field(team["settings"]["aboutYou"].as_str().unwrap_or(""));
+            show_saved_note(&mut s.people_panel, &saved_note(&team));
             (s.people_panel.roster_owners, s.people_panel.last_runs) =
                 s.data.as_ref().map_or_else(Default::default, |store| roster_activity(store, &team));
             s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
@@ -562,6 +594,9 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
         let taken: Vec<&str> = s.people_panel.team["teammates"].as_array().into_iter().flatten().filter_map(|t| t["hue"].as_str()).collect();
         entry["hue"] = json!(people::fresh_hue(&taken));
     }
+    // The keys field is drawn for the teammate being edited; a new one has no id to keep keys under yet.
+    s.people_panel.editing = entry["teammateId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+    s.people_panel.opened = entry.clone();
     // The look is generated, then owned: whatever the preview shows at Create or Save is what is saved.
     entry["avatar"] = crate::look_picker::opening_avatar(&entry, id.is_none());
     s.people_panel.fields = [
@@ -755,8 +790,8 @@ fn reset_saved_folder(s: &mut State, id: &str) {
         .and_then(|store| people::set_folder(store, id, None)).map(|_| ());
     if result.is_ok() {
         set_form_folder(s, None);
-        if let Some(entry) = s.people_panel.entry.as_object_mut() {
-            entry.remove("folder");
+        for record in [&mut s.people_panel.entry, &mut s.people_panel.opened] {
+            if let Some(fields) = record.as_object_mut() { fields.remove("folder"); }
         }
     }
     done(s, result);
@@ -912,6 +947,21 @@ fn form_name_clash(s: &State) -> Option<String> {
     people::taken_name(panel.fields.first()?.text.as_str(), &taken).map(str::to_owned)
 }
 
+/// Create, or Save: an edit writes what was changed in the form, not the record as the form found it.
+fn save_entry(panel: &Panel, store: &locust_core::store::Store, mut entry: Value) -> Result<String, String> {
+    if entry["teammateId"].as_str().unwrap_or("").is_empty() {
+        return people::save_teammate_id(store, entry);
+    }
+    // Reading the route into the form fills in what it left unsaid, which is no change of it. A pick is (pick_model).
+    // An agent the record names in a way that does not read is: what the form shows takes its place, or no edit of this
+    // teammate could ever be saved.
+    let opened = &panel.opened["route"];
+    if !panel.route_changed && (opened.is_null() || locust_core::native::route_reads(opened)) {
+        entry["route"] = opened.clone();
+    }
+    people::save_teammate_edit(store, &panel.opened, &entry)
+}
+
 fn save(s: &mut State) {
     if form_name_clash(s).is_some() { return; }
     let Some(entry) = build_entry_from_form(s) else {
@@ -921,8 +971,8 @@ fn save(s: &mut State) {
         .data
         .as_ref()
         .ok_or("Native data folder could not be determined.".into())
-        .and_then(|store| people::save_teammate(store, entry));
-    done(s, result);
+        .and_then(|store| save_entry(&s.people_panel, store, entry));
+    done(s, result.map(|_| ()));
     if s.people_panel.error.is_empty() {
         close_form(s);
     }
@@ -937,7 +987,7 @@ fn save_and_interview(s: &mut State, tx: &mut Tx) {
         .data
         .as_ref()
         .ok_or("Native data folder could not be determined.".into())
-        .and_then(|store| people::save_teammate_id(store, entry));
+        .and_then(|store| save_entry(&s.people_panel, store, entry));
     let teammate_id = match saved {
         Ok(id) => {
             done(s, Ok(()));
@@ -1002,6 +1052,9 @@ fn memory_done(s: &mut State, result: Result<(), String>) {
     s.people_panel.memory_error = result.as_ref().err().cloned();
     if result.is_ok() {
         done(s, result);
+    } else {
+        // A refusal may still have changed the list: a suggestion gone stale is dropped as it is refused.
+        refresh_memories(s);
     }
 }
 /// The same verdict a card gets, with one hypothetical context per command-rule scope.
@@ -1484,10 +1537,12 @@ fn set_teammate_connectors(s: &mut State, id: &str, names: Vec<String>) {
     let result = s.data.as_ref().ok_or("Native data folder could not be determined.".into())
         .and_then(|store| people::set_connectors(store, id, &json!(names)));
     if result.is_ok() {
-        if names.is_empty() {
-            if let Some(entry) = s.people_panel.entry.as_object_mut() { entry.remove("connectors"); }
-        } else {
-            s.people_panel.entry["connectors"] = json!(names);
+        for record in [&mut s.people_panel.entry, &mut s.people_panel.opened] {
+            if names.is_empty() {
+                if let Some(fields) = record.as_object_mut() { fields.remove("connectors"); }
+            } else {
+                record["connectors"] = json!(names);
+            }
         }
     }
     done(s, result.map(|_| ()));
@@ -1504,7 +1559,9 @@ fn set_own_browser(s: &mut State, id: &str, on: bool) {
     });
     if result.is_ok() {
         if !on { crate::browser_panel::forget_sign_ins(s, id); }
-        if on { s.people_panel.entry["ownBrowser"] = json!(true); } else if let Some(obj) = s.people_panel.entry.as_object_mut() { obj.remove("ownBrowser"); }
+        for record in [&mut s.people_panel.entry, &mut s.people_panel.opened] {
+            if on { record["ownBrowser"] = json!(true); } else if let Some(fields) = record.as_object_mut() { fields.remove("ownBrowser"); }
+        }
     }
     done(s, result);
 }
@@ -1513,6 +1570,7 @@ fn close_form(s: &mut State) {
     s.people_panel.voice_preview.reset();
     s.people_panel.form_open = false;
     s.people_panel.model_open = false;
+    s.people_panel.editing = None;
 }
 
 /// The dialog over the app shell: the screen's own dim (`--lc-overlay-scrim` and its blur, `.lc-scrim`,
@@ -2079,7 +2137,13 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
     );
     let who = if name_now.is_empty() { "This teammate" } else { name_now };
     out = out.child(if invalid {
-        text("Enter an amount like 5 or 12.50, or leave it empty for no limit.".to_owned()).key("team-limit-hint").font(l.ty.body).color(l.c("amber-text")).w_full().wrap()
+        // Under an organization's maximum an empty box is not allowed, so it is not offered.
+        let how = if org_cap.is_some() {
+            "Enter an amount like 5 or 12.50, at or below your organization's maximum."
+        } else {
+            "Enter an amount like 5 or 12.50, or leave it empty for no limit."
+        };
+        text(how.to_owned()).key("team-limit-hint").font(l.ty.body).color(l.c("amber-text")).w_full().wrap()
     } else {
         field_hint(l, locust_core::teammate_month::limit_hint(who, spent.as_ref(), !creating)).key("team-limit-hint")
     });
@@ -2179,13 +2243,15 @@ fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) ->
                 .center_y()
                 .child(text(locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do)).font(l.ty.body).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap())
                 .child(crate::look::controls::ghost_button(l, "Remove").key(format!("team-lesson-remove-{}", lesson.lesson_id)).on_press(move |s: &mut State| {
-                    if let Some(st) = s.data.as_ref() {
-                        if locust_core::tune_lesson_store::remove(st, &lid).is_ok() {
-                            let panel = &mut s.people_panel;
-                            panel.lesson_job.cancel();
-                            panel.lesson_worker = Default::default();
-                            panel.lessons.value.retain(|lesson| lesson.lesson_id != lid);
-                        }
+                    let removed = s.data.as_ref().is_some_and(|store| locust_core::tune_lesson_store::remove(store, &lid).is_ok());
+                    let panel = &mut s.people_panel;
+                    if removed {
+                        panel.lesson_job.cancel();
+                        panel.lesson_worker = Default::default();
+                        panel.lessons.value.retain(|lesson| lesson.lesson_id != lid);
+                        panel.error.clear();
+                    } else {
+                        panel.error = "That lesson could not be removed. It is still here.".into();
                     }
                     refresh_edit_lessons(s);
                     reload(s);
@@ -2561,7 +2627,11 @@ struct RemoveAnswer {
 /// Shared worker entry for the Team and context menu. Capture the full
 /// profile reload on the same worker after the once-accepted removal.
 pub(crate) fn request_remove(s:&mut State,id:&str) {
-    if s.people_panel.remove_action.is_some() || !s.teammates.iter().any(|mate|mate.id==id) {return;}
+    if !s.teammates.iter().any(|mate|mate.id==id) {return;}
+    if let Some(running)=&s.people_panel.remove_action {
+        if running.id!=id {remove_refused(s,team_is_shown(s),"Another teammate is still being removed. Try again in a moment.".into());}
+        return;
+    }
     let (Some(store),Some(scope))=(s.data.clone(),ReadScope::current(s)) else {remove_refused(s,team_is_shown(s),"No native data folder".into());return;};
     let team_revision=s.people_panel.team_revision;
     let routine_revision=s.routines.read_revision;
@@ -2707,7 +2777,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             }))
         .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}")).help("Edit teammate").key(format!("team-edit-{id}"))
             .on_press(move |s: &mut State| {
-                if team_has(s, &edit_id) { s.people_panel.removing = None; edit(s, Some(&edit_id)); }
+                if team_has(s, &edit_id) { s.people_panel.removing = None; s.people_panel.error.clear(); edit(s, Some(&edit_id)); }
             }));
     let remove_button = if panel.remove_action.is_some() {
         team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).disabled(true).hit()
@@ -2947,10 +3017,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
 /// unless the person is part-way through writing it.
 pub(super) fn settings_changed_elsewhere(s: &mut State, settings: &Value) {
     let panel = &mut s.people_panel;
-    let note = |settings: &Value| settings["aboutYou"].as_str().unwrap_or("").to_owned();
-    if panel.note.text == note(&panel.team["settings"]) {
-        panel.note = field(&note(settings));
-    }
+    show_saved_note(panel, settings["aboutYou"].as_str().unwrap_or(""));
     panel.memory_mode = settings["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
     if panel.team.is_object() {
         panel.team["settings"] = settings.clone();
@@ -2964,8 +3031,7 @@ pub(super) fn focus_settings_changed(s:&mut State,patch:&Value){
     let panel=&mut s.people_panel;
     let Some(fields)=patch.as_object().filter(|fields|!fields.is_empty()) else{return;};
     if let Some(note)=fields.get("aboutYou").and_then(Value::as_str){
-        let saved=panel.team["settings"]["aboutYou"].as_str().unwrap_or("");
-        if panel.note.text==saved{panel.note=field(note);}
+        show_saved_note(panel,note);
     }
     if let Some(mode)=fields.get("memoryMode").and_then(Value::as_str){
         panel.memory_mode=mode.to_owned();
@@ -3280,7 +3346,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
             })),
     );
 
-    let folder_name = s.home.folder_path.as_deref().and_then(|f| f.trim_end_matches('/').rsplit('/').next()).unwrap_or("no folder").to_owned();
+    let folder_name = s.home.folder_path.as_deref().and_then(|f| f.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()).unwrap_or("no folder").to_owned();
     let mut here_card = card("memory-here").child(heading(format!("This folder · {folder_name}")));
     let kept_here = tidy_kept_here(s);
     if tidy_available(s, kept_here) {
@@ -3611,11 +3677,12 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
             // MemoryScreen.tsx:400–403: once answered, this suggestion is no longer in the list.
             let Some(line) = all.iter().find(|r| r["id"] == id).and_then(|r| r["text"].as_str()) else { return };
             let line = line.to_owned();
-            let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
-            let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
-            let text_now = if add { locust_core::about_you::with_suggestion(&saved, &line) } else { saved };
-            let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
+            let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::answer_about_you(store, id.as_str().unwrap_or(""), add));
             if result.is_ok(){
+                // A note half written in the box gets the line too: saving it later must not take the line out again.
+                if add && note_is_a_draft(&s.people_panel) {
+                    s.people_panel.note = field(&locust_core::about_you::with_suggestion(&s.people_panel.note.text, &line));
+                }
                 crate::settings_panel::local_focus_choice(s,"aboutYou");
                 crate::settings_panel::local_focus_choice(s,"aboutYouSuggestions");
             }
@@ -4146,7 +4213,11 @@ fn write_share_card(path: &std::path::Path, picture: &ShareCardPicture,
         let png = std::fs::read(&untagged).map_err(|_| ())?;
         let png = locust_core::png_text::with_text_chunk(&png, locust_core::team_card::TEAM_CARD_KEYWORD, &picture.payload.to_string())
             .map_err(|_| ())?;
-        std::fs::write(path, png).map_err(|_| ())
+        // Whole or not at all: a card already there is replaced only by a finished one.
+        let beside = path.with_file_name(format!(".locust-card-{}-{}.tmp", std::process::id(), locust_core::invariants::unique_nanos()));
+        std::fs::write(&beside, png).and_then(|()| std::fs::rename(&beside, path)).map_err(|_| {
+            let _ = std::fs::remove_file(&beside);
+        })
     })()
 }
 
@@ -4262,7 +4333,10 @@ pub(super) fn import_team_from_image(s: &mut State, tx: &mut Tx) {
         let (Some(store),Some(scope)) = (store,scope) else { return };
         // A chooser issued for a different data folder or project must not
         // write there on behalf of the newly shown project.
-        if ReadScope::current(s).as_ref() != Some(&scope) { return; }
+        if ReadScope::current(s).as_ref() != Some(&scope) {
+            s.people_panel.team_notice = Some("The project changed while you were choosing, so no one was added. Choose the image again.".into());
+            return;
+        }
         let team_revision = s.people_panel.team_revision;
         let routine_revision = s.routines.read_revision;
         let rule_revision = s.people_panel.rule_removals.revision;
@@ -4366,7 +4440,10 @@ pub(super) fn wait_for_team_import_test(s:&mut State) {
 fn team_notice_words(res: &locust_core::team_card::TeamCardImportResult) -> Option<String> {
     if res.added.is_empty() && res.skipped.is_empty() { return None; }
     let added = if res.added.is_empty() { "No one was added.".to_owned() } else { format!("Added {} from the team card.", res.added.join(", ")) };
-    let skipped = if res.skipped.is_empty() { String::new() } else {
+    let skipped = if res.skipped.is_empty() { String::new() } else if res.skipped_why.len() == res.skipped.len() {
+        res.skipped.iter().zip(&res.skipped_why)
+            .map(|(who, why)| format!(" {who} could not be added: {}.", why.trim_end_matches('.'))).collect()
+    } else {
         format!(" {} could not be added: the card's details for them did not read.", res.skipped.join(", "))
     };
     let instructed = if res.instructed.is_empty() { String::new() } else {
@@ -4858,6 +4935,14 @@ mod renderer_folder_tests {
         rt.frame(0.); rt
     }
     fn texts(rt: &rune::Runtime<State>) -> String { rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n") }
+    #[test]
+    fn editing_a_teammate_who_is_gone_opens_no_empty_form() {
+        let mut s = form(None, true, "auto");
+        s.people_panel.form_open = false;
+        open_edit(&mut s, "tm_gone");
+        assert!(!s.people_panel.form_open);
+        assert!(crate::pages::is(&s, crate::pages::Page::Team));
+    }
     // case: is named in the dialog, and reads as the project folder when it has none
     #[test]
     fn is_named_in_the_dialog_and_reads_as_the_project_folder_when_it_has_none() {

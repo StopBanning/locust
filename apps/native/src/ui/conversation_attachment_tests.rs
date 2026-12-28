@@ -132,6 +132,7 @@ fn returned_file_and_newer_files_appear_once_on_arrival() {
     visit(&mut rt, B);
     rt.update(|s,_| crate::send_away::return_draft(s, &crate::send_away::Origin {
         draft_key: CA.into(), queue_key: None, words: "the words".into(), files: Some(vec!["sent.md".into(), "second.md".into()]),
+        carried: Default::default(),
     }, "The send did not start."));
     shows(&rt, "", &[]);
     visit(&mut rt, A);
@@ -553,6 +554,7 @@ fn job237_b_notes_only_and_many_files_share_one_wrapping_tray() {
     rt.update(|s, _| s.attached.clear());
     rt.settle_all();
     rt.frame(0.0);
+    assert_eq!(node(&rt, "composer-attachments").label.as_deref(), Some("Notes on changes attached"), "no files are not counted");
     let tray = node(&rt, "composer-attachments").rect;
     let tile = node(&rt, "diff-notes-tile").rect;
     let shell = node(&rt, "composer-box").rect;
@@ -600,4 +602,79 @@ fn job250_actual_composer_drafts_follow_recent_conversation_keys() {
     shows(&rt,"Second draft",&[]);
     click(&mut rt,&format!("conversation-open-{CA}"));
     shows(&rt,"First draft please",&[]);
+}
+
+/// Up in one conversation, then Down in another: Down belongs to the walk through sent messages begun in the first.
+#[test]
+fn walking_sent_messages_does_not_follow_into_another_conversations_draft() {
+    let mut rt = window(Some(CA), "", &[]);
+    visit(&mut rt, B);
+    rt.update(|s, _| s.draft.replace_text("B's draft"));
+    visit(&mut rt, A);
+    let press = |rt: &mut rune::Runtime<State>, key: Key| rt.update(|s, tx| { composer_input_key(s, &key.into(), tx); });
+    rt.update(|s, _| s.sent_history = vec!["An old message".into()]);
+    press(&mut rt, Key::Up);
+    assert_eq!(rt.state.draft.text, "An old message");
+    visit(&mut rt, B);
+    press(&mut rt, Key::Down);
+    shows(&rt, "B's draft", &[]);
+}
+
+/// A window on A's conversation, whose first message can be edited, with half a message and a file in the box.
+fn half_a_thought() -> rune::Runtime<State> {
+    let mut rt = window(Some(CA), "Half a thought", &["half.md"]);
+    rt.update(|s, _| {
+        let mut header = s.teammates.iter().find(|t| t.id == A).unwrap().clone();
+        header.folder = None;
+        s.ledger = Some(LedgerPane {
+            cold_tip: None, header,
+            conversation: Conversation { conversation_id: Some(CA.into()), turns: Vec::new() },
+            items: Vec::new(), dir: Default::default(), worker: None,
+            snapshot: ledger::Snapshot {
+                turn_metas: vec![ledger::Metadata { mission_id: CA.into(), ..Default::default() }],
+                tip: CA.into(), ..Default::default()
+            },
+            due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
+        crate::edit_message::start(s, CA.into(), "The first message".into());
+        assert_eq!(s.draft.text, "The first message");
+        assert!(s.attached.is_empty(), "the file is not the edit's");
+    });
+    rt
+}
+
+#[test]
+fn cancelling_an_edit_gives_back_the_message_that_was_being_written() {
+    let mut rt = half_a_thought();
+    rt.update(|s, _| {
+        // The pencil again: what was set aside is still the person's own message.
+        crate::edit_message::start(s, CA.into(), "The first message".into());
+        crate::edit_message::cancel(s);
+    });
+    assert!(rt.state.edit.editing.is_none());
+    assert_eq!((rt.state.draft.text.as_str(), rt.state.attached.as_slice()), ("Half a thought", ["half.md".to_owned()].as_slice()));
+}
+
+#[test]
+fn an_edit_that_went_gives_back_the_message_that_was_being_written() {
+    let mut rt = half_a_thought();
+    rt.update(|s, _| {
+        s.draft.clear();
+        s.edit.sending = true;
+        crate::edit_message::sent(s, "started");
+    });
+    assert!(rt.state.edit.rewound.is_some());
+    assert_eq!((rt.state.draft.text.as_str(), rt.state.attached.as_slice()), ("Half a thought", ["half.md".to_owned()].as_slice()));
+}
+
+#[test]
+fn leaving_an_edit_says_it_was_let_go_and_keeps_both_messages() {
+    let mut rt = half_a_thought();
+    visit(&mut rt, B);
+    rt.update(|s, _| assert!(crate::edit_message::poll(s)));
+    shows(&rt, "", &[]);
+    visit(&mut rt, A);
+    assert_eq!(rt.state.draft.text, "Half a thought\n\nThe first message");
+    assert_eq!(rt.state.attached, ["half.md"]);
+    assert!(rt.state.draft_return_note.as_deref().is_some_and(|why| why.contains("the edit was let go")));
 }

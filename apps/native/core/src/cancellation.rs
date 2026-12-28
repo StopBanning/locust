@@ -50,11 +50,26 @@ pub fn summary_with_planned(items: &[Item], runtime: &str, workspace: Option<&st
         }
         into.push(shown(name));
     };
-    // What the teammate had in hand: a helper's calls are under its own row.
-    let tools: Vec<(&Status, String)> = items
-        .iter()
+    // What the teammate had in hand, and what its helpers had: their calls are under the helper's own row, and are just
+    // as half-done. A helper that was still working and named no call of its own stands for itself.
+    fn with_helpers<'a>(items: &'a [Item], into: &mut Vec<&'a Item>) {
+        for item in items {
+            if let Item::Tool { detail, status, .. } = item && detail.helper {
+                if detail.children.is_empty() && matches!(status, Status::Running) {
+                    into.push(item);
+                }
+                with_helpers(&detail.children, into);
+            } else {
+                into.push(item);
+            }
+        }
+    }
+    let mut every = Vec::new();
+    with_helpers(items, &mut every);
+    let tools: Vec<(&Status, String)> = every
+        .into_iter()
         .filter_map(|item| match item {
-            Item::Tool { status, summary, name, detail } if !detail.helper => {
+            Item::Tool { status, summary, name, detail } => {
                 // The stopped receipt names the recorded command, not the
                 // title the activity row used (missionView.ts:4565–4583).
                 let recorded = if crate::command_outcomes::is_shell(name) && !detail.arguments.is_empty() {
@@ -145,6 +160,20 @@ mod tests {
         let items = vec![tool("/work/app", Status::Done), tool("app", Status::Done), tool(".", Status::Done), tool("/work/app/notes.txt", Status::Done), tool("notes.txt", Status::Done), tool("/work/app/src/app", Status::Done)];
         let s = summary(&items, "codex", Some("/work/app"));
         assert_eq!(s.settled, vec!["notes.txt".to_owned(), "src/app".to_owned()]);
+    }
+
+    // A helper wrote files and was running a command: "nothing is half-done" was said of it.
+    #[test]
+    fn what_a_helper_did_and_was_doing_counts() {
+        let helper = |children: Vec<Item>, status| Item::Tool { name: "Task".into(), status, summary: "Look around".into(),
+            detail: Box::new(ToolDetail { helper: true, children, ..Default::default() }) };
+        let inner = helper(vec![tool("npm test", Status::Running)], Status::Running);
+        let s = summary(&[helper(vec![tool("a.txt", Status::Done), inner], Status::Running)], "claude", None);
+        assert_eq!((s.settled.clone(), s.interrupted.clone()), (vec!["a.txt".to_owned()], vec!["npm test".to_owned()]));
+        let quiet = summary(&[helper(vec![], Status::Running)], "claude", None);
+        assert_eq!(quiet.interrupted, ["Look around"]);
+        assert!(!stopped_before_any_tool(&quiet));
+        assert!(stopped_before_any_tool(&summary(&[helper(vec![], Status::Done)], "claude", None)));
     }
 
     #[test]

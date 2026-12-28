@@ -20,6 +20,9 @@ impl SecretBox for FakeSecretBox {
         true
     }
     fn seal(&self, text: &str) -> Result<String, String> {
+        if text == "tok_unsealable" {
+            return Err("the keychain is locked".into());
+        }
         let hex: String = text.bytes().map(|b| format!("{:02x}", b ^ 0x5a)).collect();
         Ok(format!("sealed:{hex}"))
     }
@@ -1140,4 +1143,157 @@ fn job249_c0_card_entropy_failure_never_posts_or_claims_and_can_recover() {
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["cards"].as_array().unwrap().iter()
         .filter(|c| c["approvalId"] == "appr_entropy").count(), 1);
+}
+
+#[test]
+fn each_who_is_this_for_sends_the_message_it_asked_about() {
+    let h = make_harness("held-two", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "30", Some("one"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "31", Some("two"), now));
+    let asked: Vec<ChatSendExtra> = {
+        let sent = h.app.transport.sent.lock().unwrap();
+        sent.iter().filter(|m| m.text == "Who is this for?").map(|m| m.extra.clone()).collect()
+    };
+    assert_eq!(asked.len(), 2);
+    let press = |data: &str| {
+        h.link.handle_press(ChatPress {
+            from: "user_1".into(),
+            place: "chat_1".into(),
+            message: "100".into(),
+            data: data.into(),
+            answer: Arc::new(|_| {}),
+        })
+    };
+    press(&asked[0].buttons[1][0].data);
+    press(&asked[1].buttons[0][0].data);
+    assert_eq!(
+        h.started.lock().unwrap().as_slice(),
+        &[("t_wren".into(), "one".into(), None), ("t_ada".into(), "two".into(), None)]
+    );
+    // Pressed again, a message that was sent is not sent twice.
+    press(&asked[0].buttons[1][0].data);
+    assert_eq!(h.started.lock().unwrap().len(), 2);
+}
+
+fn question_request(question: &str, options: usize) -> Request {
+    Request {
+        kind: Kind::Question,
+        questions: vec![Question {
+            id: "q1".into(),
+            header: None,
+            question: question.into(),
+            options: (1..=options).map(|n| QuestionOption { label: format!("Choice {n}"), description: None }).collect(),
+            is_other: false,
+            is_secret: false,
+        }],
+        ..approval_request("appr_question", "m_1")
+    }
+}
+
+#[test]
+fn a_question_too_long_for_one_message_is_cut_and_says_how_much_more_there_is() {
+    let h = make_harness("long-question", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "50", Some("/ada check"), now));
+    h.link.card_raised(&question_request(&"why ".repeat(1_250), 2), Some("Ada"));
+    let sent = h.app.transport.sent.lock().unwrap().last().unwrap().clone();
+    assert!(sent.text.starts_with("*Ada is asking you*\nwhy why"), "{}", sent.text);
+    assert!(sent.text.encode_utf16().count() <= 4_000, "the chat app would refuse it");
+    assert!(sent.text.contains("more characters are in Locust on your computer."));
+    assert_eq!(sent.extra.buttons.len(), 2);
+}
+
+#[test]
+fn a_question_with_more_choices_than_buttons_says_how_many_are_left_out() {
+    let h = make_harness("many-choices", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "50", Some("/ada check"), now));
+    h.link.card_raised(&question_request("Which one?", 12), Some("Ada"));
+    let sent = h.app.transport.sent.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent.extra.buttons.len(), 8);
+    assert!(sent.text.contains("4 more to choose from in Locust on your computer."), "{}", sent.text);
+}
+
+#[test]
+fn a_long_command_is_answered_within_what_the_app_takes_and_its_turn_gets_all_of_it() {
+    let h = make_harness("long-command", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    let said = Arc::new(Mutex::new(Vec::<String>::new()));
+    let asked = "word ".repeat(1_000).trim_end().to_owned();
+    let mut message = incoming("user_1", "chat_1", "50", Some(&asked), now);
+    message.command = Some(ParsedCommand { command: "ada".into(), rest: asked.clone() });
+    let kept = said.clone();
+    message.respond = Some(Arc::new(move |text, _| {
+        kept.lock().unwrap().push(text.to_owned());
+        Some("900".into())
+    }));
+    h.link.handle_message(message);
+    assert_eq!(h.started.lock().unwrap().as_slice(), &[("t_ada".into(), asked, None)]);
+    let said = said.lock().unwrap();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("*To Ada*: word word"), "{}", said[0]);
+    assert!(said[0].encode_utf16().count() <= 4_000, "the chat app would refuse it");
+    assert!(said[0].ends_with("_The whole message was sent._"), "{}", said[0]);
+}
+
+#[test]
+fn a_new_token_that_cannot_be_kept_leaves_the_working_bot_connected() {
+    let h = make_harness("token-not-kept", two_mates());
+    pair_chat(&h);
+    let works = |settings: &ChatAppSettings| {
+        assert_eq!(settings.message.as_deref(), Some("The token could not be kept on this computer. Nothing changed."));
+        assert!(settings.connected && settings.bot.is_some() && settings.chat.is_some(), "{settings:?}");
+        let before = h.app.transport.sent.lock().unwrap().len();
+        let now = h.clock.load(Ordering::SeqCst);
+        h.link.handle_message(incoming("user_1", "chat_1", &format!("after-{before}"), Some("/who"), now));
+        assert_eq!(h.app.transport.sent.lock().unwrap().len(), before + 1, "it still answers");
+    };
+    works(&h.link.set_token(TokenInput::Single("tok_unsealable".into())));
+    assert!(!h.app.transport.stopped.load(Ordering::SeqCst), "the bot was never stopped");
+
+    let path = h.dir.join("fake-chat.json");
+    let backup = h.dir.join("backup");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap(); // atomic file replacement must fail
+    let settings = h.link.set_token(TokenInput::Single("tok_next".into()));
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
+    works(&settings);
+}
+
+#[test]
+fn chat_starts_again_when_the_organization_allows_it_again() {
+    let h = make_harness("allowed-again", two_mates());
+    pair_chat(&h);
+    h.link.dispose();
+    let again = make_harness("allowed-again-next", two_mates());
+    std::fs::copy(h.dir.join("fake-chat.json"), again.dir.join("fake-chat.json")).unwrap();
+    *again.refusal.lock().unwrap() = Some("Disabled by org.".into());
+    again.link.load();
+    again.link.start_if_allowed();
+    assert!(!again.link.settings().connected, "still turned off");
+    *again.refusal.lock().unwrap() = None;
+    again.link.start_if_allowed();
+    assert!(again.link.settings().connected);
+}
+
+#[test]
+fn waiting_says_so_when_every_card_is_already_in_the_chat() {
+    let h = make_harness("waiting-above", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    let req = approval_request("appr_above", "m_9");
+    h.waiting.lock().unwrap().push((req, Some("t_ada".into())));
+    h.link.handle_message(incoming("user_1", "chat_1", "60", Some("/waiting"), now));
+    let cards = || h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("*Ada needs your approval*")).count();
+    assert_eq!(cards(), 1);
+    h.link.handle_message(incoming("user_1", "chat_1", "61", Some("/waiting"), now));
+    assert_eq!(cards(), 1, "not a second card");
+    let last = h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
+    assert_eq!(last, "Everything waiting on you is already above. Answer it on its card.");
 }

@@ -232,6 +232,7 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
     // own draft are captured here, not read again from a different box.
     let origin = crate::send_away::Origin {
         draft_key, queue_key: None, words: typed.to_owned(), files: Some(std::mem::take(&mut s.attached)),
+        carried: Default::default(),
     };
     s.background_runs.start = Some(BackgroundStart { origin });
     s.background_runs.waiting.push_back(BackgroundWork::Start(request));

@@ -74,6 +74,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
+    finish_remove_test(&mut rt.state);
     finish_list_test(&mut rt.state);
     rt.invalidate();settle(rt);
 }
@@ -443,6 +444,53 @@ fn job216_adding_an_own_model_holds_the_submit_while_its_save_waits() {
 }
 
 #[test]
+fn a_test_answer_is_not_shown_for_a_model_typed_since() {
+    let (_dir, mut rt, _id, rx) = window(false);
+    type_probe(&mut rt);
+    press(&mut rt, "own-model-test-draft");
+    rt.update(|s, _| s.own_models.model.replace_text("another-model"));
+    answer(&mut rt, &rx);
+    assert_eq!(rt.state.own_models.said, None, "the answer was about the model before");
+    assert!(!rt.state.own_models.chat_only, "and does not set this one to chat only");
+    assert_eq!(rt.state.own_models.model.text, "another-model");
+}
+
+#[test]
+fn words_typed_while_a_model_is_added_stay() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    type_probe(&mut rt);
+    rt.update(|s, _| s.own_models.name.replace_text("One model"));
+    settle(&mut rt);
+    let (finish, held) = mpsc::channel();
+    rt.state.own_models.add_gate = Some(Box::new(move || held.recv_timeout(Duration::from_secs(30)).unwrap()));
+    press(&mut rt, "own-model-add");
+    rt.update(|s, _| s.own_models.name.replace_text("The next one"));
+    finish.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        assert!(std::time::Instant::now() < deadline);
+        let _ = wake.recv_timeout(Duration::from_millis(20));
+    }
+    assert_eq!(rt.state.own_models.name.text, "The next one");
+    assert!(rt.state.own_models.model.text.is_empty(), "what was added goes");
+}
+
+#[test]
+fn a_sign_in_inside_a_models_address_is_not_on_screen() {
+    let (_dir, mut rt, id, _rx) = window(false);
+    rt.update(|s, _| {
+        let kept = s.own_models.models.iter_mut().find(|model| model.own_id == id).unwrap();
+        kept.base_url = "https://me:secret@llm.example.com:8080/v1".into();
+    });
+    settle(&mut rt);
+    let shown: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(shown.iter().any(|text| text.contains("llm.example.com:8080")), "{shown:?}");
+    assert!(!shown.iter().any(|text| text.contains("secret")), "{shown:?}");
+}
+
+#[test]
 fn job216_own_model_receipt_does_not_clear_another_profiles_form() {
     let (_dir, rt, _id, wake) = window(false);
     let mut rt = Box::new(rt);
@@ -638,4 +686,23 @@ fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_wi
     drop(fresh);
     let (after, _) = job247_model_window(&data);
     assert!(after.find(&remove).is_none());
+}
+
+#[test]
+fn job253_unsubmitted_model_key_does_not_survive_page_unmount() {
+    let (_dir, mut rt, _, _) = window(false);
+    rt.update(|s, _| {
+        crate::pages::show(s, crate::pages::Page::Settings);
+        s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("models");
+    });
+    settle(&mut rt);
+    press(&mut rt, "own-model-key");
+    rt.paste("synthetic-fixture-only"); // public-guard: allow
+    settle(&mut rt);
+    assert!(!rt.state.own_models.key.text.is_empty());
+    press(&mut rt, "settings-nav-app");
+    assert!(rt.find("own-model-key").is_none());
+    press(&mut rt, "settings-nav-models");
+    assert!(rt.find("own-model-key").is_some());
+    assert!(rt.state.own_models.key.text.is_empty(), "the new mounted form inherits an abandoned secret");
 }

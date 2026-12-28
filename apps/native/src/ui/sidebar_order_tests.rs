@@ -278,7 +278,7 @@ fn job216_a_missing_import_is_empty_but_an_unreadable_import_is_unknown() {
         assert_eq!(answer,merged);
     }
     let mut oversized = br#"{"schemaVersion":1,"teammates":[],"missionOwners":{}}"#.to_vec();
-    oversized.resize(2 * 1024 * 1024 + 1,b' ');
+    oversized.resize((64 << 20) + 1,b' ');
     std::fs::write(&path,oversized).unwrap();
     assert_eq!(crate::recent_owner_answer(Some(&store),merged.clone()),(merged.clone(),false));
     std::fs::remove_file(&path).unwrap();

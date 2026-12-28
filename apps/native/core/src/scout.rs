@@ -77,6 +77,7 @@ pub const MAX_FALLBACKS: usize = 2;
 const WEEK_DAYS: i64 = 7;
 const STALE_WEEK_DAYS: i64 = 14;
 const OFF_SAYS: &str = "Scout was turned off, so these cards stay in Locust’s words.";
+const PUSHED_OUT: &str = "Newer cards took this one's place, so the fix stopped.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScoutTeammate {
@@ -183,6 +184,10 @@ pub trait ScoutDeps: Send + Sync {
     fn has_check_support(&self) -> bool {
         false
     }
+    /// The project the folder check runs in, and a fix is made from.
+    fn workspace_id(&self) -> Option<String> {
+        None
+    }
     fn folder_busy(&self) -> bool {
         false
     }
@@ -211,6 +216,9 @@ pub trait ScoutDeps: Send + Sync {
     /// Refuse a definitely wrong folder before admitting Apply. The
     /// actual copy writer verifies the same authority again at write time.
     fn fix_check_folder(&self,_fix_id:&str,_folder:&std::path::Path)->Result<(),String>{Ok(())}
+    /// Whether Apply would be refused before it writes anything. It compares the whole copy, so it is
+    /// asked before Scout's file is held.
+    fn fix_ready_to_apply(&self,_fix_id:&str,_folder:&std::path::Path)->Result<(),String>{Ok(())}
     /// Apply only to the folder named by this checked action.
     fn fix_apply_in(&self,_fix_id:&str,_folder:&std::path::Path)->Result<FixApplyResult,String>{
         Err("The fix's folder could not be checked.".into())
@@ -352,6 +360,8 @@ struct GatherResult {
     next_comments: Option<CommentWatch>,
     repeated: Vec<String>,
     aside: Vec<ScoutLogAside>,
+    /// The failed turns this look read, by conversation: let go only once the look is saved.
+    failed_read: Vec<String>,
 }
 
 pub struct Scout {
@@ -485,6 +495,23 @@ fn recover_unanswered_posts(kept:&mut Kept) {
             post.failed=Some(POST_UNCONFIRMED.into());
         }
     }
+}
+
+/// The phone uses the same exact retained look ids as Scout's view, not
+/// the broad `scout` origin kind (which also describes its fix turns).
+/// Missing owner receipt falls back to Electron; unreadable is unknown.
+pub(crate) fn phone_look_ids(store: &crate::store::Store) -> Result<Vec<String>, String> {
+    const REFUSED: &str = "Scout's saved looks could not be read.";
+    for path in [store.root().join(SCOUT_FILE), store.electron().join(SCOUT_FILE)] {
+        let Some(record) = self::store::checked_receipt(&path, 8 * 1024 * 1024).map_err(|_| REFUSED)? else { continue; };
+        if !record.is_object() { return Err(REFUSED.into()); }
+        let Some(ids) = record.get("lookIds") else { return Ok(Vec::new()); };
+        let rows = ids.as_array().ok_or(REFUSED)?;
+        if rows.iter().any(|row| !row.as_str().is_some_and(|id| !id.is_empty())) { return Err(REFUSED.into()); }
+        return Ok(rows.iter().skip(rows.len().saturating_sub(MAX_LOOK_IDS))
+            .map(|row| row.as_str().unwrap().to_owned()).collect());
+    }
+    Ok(Vec::new())
 }
 
 impl Scout {
@@ -776,10 +803,9 @@ impl Scout {
             }
             let at = iso_string(self.deps.now());
             let scout_id = latest.settings.teammate_id.as_deref();
-            let team: Vec<ScoutTeammate> = self
-                .deps
-                .team()
-                .unwrap_or_default()
+            // Without the team a name in the comment means nothing, and the ask would go to somebody else.
+            let Ok(team) = self.deps.team() else { return };
+            let team: Vec<ScoutTeammate> = team
                 .into_iter()
                 .filter(|m| Some(m.teammate_id.as_str()) != scout_id)
                 .collect();
@@ -892,6 +918,14 @@ impl Scout {
             && !(scheduled && in_quiet_hours(k.settings.quiet,now)))
     }
 
+    fn failed_told(&self, missions: &[String]) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .failed_since
+            .retain(|f| !missions.contains(&f.mission_id));
+    }
+
     fn gather(&self, from: &Kept, look_stamp: &str) -> GatherResult {
         let mut facts = Vec::new();
         let mut aside = Vec::new();
@@ -906,6 +940,7 @@ impl Scout {
 
         if from.settings.watches.check && self.deps.has_check_support() && !self.deps.folder_busy()
         {
+            let workspace = self.deps.workspace_id();
             let mark = self.deps.folder_mark();
             if let Some(m) = &mark
                 && mark.as_deref() != from.folder_mark.as_deref()
@@ -913,13 +948,16 @@ impl Scout {
                 && let Some(result) = self.deps.run_check()
                 && !self.deps.folder_busy()
             {
-                let before = from.last_check.as_ref().map(|c| c.passed);
-                facts.extend(check_facts(before, &result, m));
+                // Another project's check says nothing about this one's.
+                let before = from
+                    .last_check
+                    .as_ref()
+                    .and_then(|c| c.of(workspace.as_deref()))
+                    .map(|c| c.passed);
+                let told = check_facts(before, &result, m);
+                last_check = Some(LastCheck::after(from.last_check.as_ref(), workspace, &result, &told));
+                facts.extend(told);
                 folder_mark = Some(m.clone());
-                last_check = Some(LastCheck {
-                    passed: result.passed,
-                    command: Some(result.command),
-                });
             }
             check_stale = mark.is_some() && mark != folder_mark;
         }
@@ -955,8 +993,9 @@ impl Scout {
         }
 
         let recent_failed: Vec<FailedTurn> = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut st.failed_since)
+            // Kept until this look is saved: one that stops half way, or cannot be saved, has told nobody.
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.failed_since.clone()
         };
         if from.settings.watches.teammates {
             let waiting = self.deps.waiting().unwrap_or_default();
@@ -986,16 +1025,18 @@ impl Scout {
                 .or(latest_comments)
                 .unwrap_or_else(|| CommentWatch::at(look_stamp));
             let scout_id = from.settings.teammate_id.as_deref();
-            let team: Vec<ScoutTeammate> = self
-                .deps
-                .team()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|m| Some(m.teammate_id.as_str()) != scout_id)
-                .collect();
-            let res = self.deps.read_comments(&base, &team, look_stamp);
-            facts.extend(res.facts);
-            next_comments = Some(res.watch);
+            // Without the team a name in the comment means nothing: leave the comments for the next look.
+            if let Ok(team) = self.deps.team() {
+                let team: Vec<ScoutTeammate> = team
+                    .into_iter()
+                    .filter(|m| Some(m.teammate_id.as_str()) != scout_id)
+                    .collect();
+                let res = self.deps.read_comments(&base, &team, look_stamp);
+                facts.extend(res.facts);
+                next_comments = Some(res.watch);
+            } else {
+                next_comments = Some(base);
+            }
         } else {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_comments.clear();
@@ -1030,6 +1071,7 @@ impl Scout {
             next_comments,
             repeated,
             aside,
+            failed_read: recent_failed.iter().map(|f| f.mission_id.clone()).collect(),
         }
     }
 
@@ -1051,11 +1093,9 @@ impl Scout {
             .clone()
             .unwrap_or_else(|| iso_string(at - ChronoDuration::hours(24)));
         let ran = self.deps.brief_facts(&since, &from.look_ids);
-        let waiting = if from.settings.watches.teammates {
-            self.deps.waiting().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let waiting = if from.settings.watches.teammates { self.deps.waiting().ok() } else { None };
+        let waiting_unread = waiting.is_none();
+        let waiting = waiting.unwrap_or_default();
         let counts = |key: &str| !key.starts_with("brief:") && !key.starts_with("waiting:");
         let others: Vec<&ScoutCard> = from
             .cards
@@ -1132,6 +1172,7 @@ impl Scout {
                     }
                 })
                 .collect(),
+            waiting_unread,
             finished: ran.as_ref().map_or(0, |r| r.finished),
             failed: ran.as_ref().map_or(0, |r| r.failed),
             more: ran.as_ref().is_some_and(|r| r.more),
@@ -1269,8 +1310,15 @@ impl Scout {
         let brief_due = from.settings.brief_at.is_some_and(|h| at.hour() >= h)
             && from.last_brief_day.as_deref() != Some(&day)
             && !in_quiet_hours(from.settings.quiet, at);
+        // A check that turned in this project leaves another project's card, and the fix ready on it, alone.
+        let checked_in = gathered.last_check.as_ref().and_then(|c| c.workspace.clone());
         let outdated = |card: &ScoutCard| -> bool {
-            (check_turned && card.fact.key.starts_with("check:"))
+            (check_turned
+                && card.fact.key.starts_with("check:")
+                && from
+                    .last_check
+                    .as_ref()
+                    .is_none_or(|last| last.made(checked_in.as_deref(), &card.fact.key)))
                 || (brief_due && card.fact.key.starts_with("brief:"))
                 || (week_due && card.fact.key.starts_with("week:"))
         };
@@ -1370,6 +1418,7 @@ impl Scout {
                 Ok(next)
             },false);
             let Ok(quiet)=quiet else{return self.state();};
+            self.failed_told(&gathered.failed_read);
             write_log(&[]);
             return quiet;
         }
@@ -1431,6 +1480,7 @@ impl Scout {
             Some(gate)
         };
         let mut outdated_cards=Vec::new();
+        let mut pushed_out=Vec::new();
         let next_prs = gathered.prs;
         let next_mark = gathered.folder_mark;
         let next_check = gathered.last_check;
@@ -1459,6 +1509,7 @@ impl Scout {
                 .collect();
             let new_cards:Vec<_>=cards.iter().filter(|c|!latest.seen.contains(&c.fact.key)).cloned().collect();
             next.cards = with_new_cards(&filtered_existing, &new_cards);
+            pushed_out = Self::pushed_out(latest, &filtered_existing, &next.cards);
             next.seen.extend(new_cards.iter().map(|c| c.fact.key.clone()));
             if next.seen.len() > MAX_SCOUT_SEEN {
                 let start = next.seen.len() - MAX_SCOUT_SEEN;
@@ -1487,7 +1538,9 @@ impl Scout {
             Ok(next)
         },false);
         let Ok(state)=state else{return self.state();};
+        self.failed_told(&gathered.failed_read);
         self.let_go_of(&outdated_cards,"The check passes again, so the fix stopped.");
+        self.let_go_of(&pushed_out,PUSHED_OUT);
         drop(action);
         let cards:Vec<_>=cards.into_iter().filter(|c|state.cards.iter().any(|saved|saved.card_id==c.card_id)).collect();
         let facts_for_log:Vec<_>=facts_for_log.into_iter().filter(|f|cards.iter().any(|c|c.fact.key==f.key)).collect();
@@ -1662,13 +1715,29 @@ impl Scout {
     }
 
     fn arm_answer_wait(self: &Arc<Self>, mission_id: &str) {
-        if self.disposed.load(Ordering::SeqCst) { return; }
         let Some(deadline) = self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.get(mission_id)
-            .filter(|look| look.expires_handle.is_none()).map(|look| look.deadline_ms) else { return };
-        let weak = Arc::downgrade(self);
-        let id = mission_id.to_owned();
+            .map(|look| look.deadline_ms) else { return };
         let delay = (deadline.saturating_sub(self.deps.now().timestamp_millis()).max(0) as u64)
             .min(self.deps.answer_wait_ms());
+        self.arm_answer_wait_in(mission_id, delay);
+    }
+
+    /// A look whose end could not be saved is still waiting: hold it again, and try once more in a minute.
+    fn hold_again(self: &Arc<Self>, mission_id: &str, look: PendingLook, owned: bool) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if owned { st.owned_looks.insert(mission_id.to_owned()); }
+            st.pending.insert(mission_id.to_owned(), PendingLook { expires_handle: None, ..look });
+        }
+        self.arm_answer_wait_in(mission_id, 60_000);
+    }
+
+    fn arm_answer_wait_in(self: &Arc<Self>, mission_id: &str, delay: u64) {
+        if self.disposed.load(Ordering::SeqCst) { return; }
+        if !self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.get(mission_id)
+            .is_some_and(|look| look.expires_handle.is_none()) { return; }
+        let weak = Arc::downgrade(self);
+        let id = mission_id.to_owned();
         let handle = self.scheduler.later(delay, Box::new(move || {
             if let Some(me) = weak.upgrade() && !me.catch_up(&id) {
                 me.gave_up(&id, "Scout’s model took too long to answer.");
@@ -1776,23 +1845,28 @@ impl Scout {
     }
 
     fn gave_up(self: &Arc<Self>, mission_id: &str, why: &str) {
-        let removed = {
+        let (owned,removed) = {
             let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
-            st.owned_looks.remove(mission_id);
-            st.pending.remove(mission_id)
+            (st.owned_looks.remove(mission_id),st.pending.remove(mission_id))
         };
         let Some(local)=removed else{return;};
         if let Some(h)=local.expires_handle{self.scheduler.cancel(h);}
         let mut receipt=None;
+        let mut settled=false;
         let claimed=self.try_mutate(|latest|{
             let mut next=latest.clone();
             let Some(look)=next.pending_looks.get_mut(mission_id).filter(|r|!r.retrying)else{
+                settled=true;
                 return Err("Scout's look was already settled or its replacement is unconfirmed.".into());
             };
             receipt=Some(look.clone());
             look.retrying=true;
             Ok(next)
         },true);
+        if claimed.is_err()&&!settled{
+            self.hold_again(mission_id,local,owned);
+            return;
+        }
         let (Ok(state),Some(look))=(claimed,receipt)else{return;};
         if !look.stop_requested{self.deps.stop(&look.run_id);}
         let next=if !self.disposed.load(Ordering::SeqCst)&&!look.stop_requested
@@ -1843,11 +1917,17 @@ impl Scout {
     fn settle_receipts(
         &self, card_ids: &[String], answers: Option<&HashMap<usize, ScoutAnswer>>, why: Option<&str>, missions: &[&str],
     ) -> ScoutState {
-        self.mutate(|from| {
+        self.try_settle_receipts(card_ids, answers, why, missions).unwrap_or_else(|_| self.state())
+    }
+
+    fn try_settle_receipts(
+        &self, card_ids: &[String], answers: Option<&HashMap<usize, ScoutAnswer>>, why: Option<&str>, missions: &[&str],
+    ) -> Result<ScoutState, String> {
+        self.try_mutate(|from| {
             let mut next = from.clone();
             if !missions.is_empty()&&!missions.iter().any(|id|from.pending_looks.get(*id)
                 .is_some_and(|r|answers.is_none()||!r.retrying)){
-                return next;
+                return Ok(next);
             }
             for id in missions { next.pending_looks.remove(*id); }
             next.cards = from
@@ -1879,8 +1959,8 @@ impl Scout {
                 })
                 .collect();
             next.model_said = why.map(str::to_owned);
-            next
-        })
+            Ok(next)
+        }, false)
     }
 
     fn ended(self: &Arc<Self>, mission_id: &str) {
@@ -1898,10 +1978,9 @@ impl Scout {
                 self.gave_up(mission_id, &why);
             }
             AnswerResult::Text(text) => {
-                let removed = {
+                let (owned, removed) = {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.owned_looks.remove(mission_id);
-                    st.pending.remove(mission_id)
+                    (st.owned_looks.remove(mission_id), st.pending.remove(mission_id))
                 };
                 let Some(look) = removed else { return };
                 if let Some(h) = look.expires_handle {
@@ -1916,7 +1995,10 @@ impl Scout {
                     })
                     .collect();
                 let parsed = scout_answers(&text, look.card_ids.len(), &answer_team);
-                let _ = self.settle_receipt(&look.card_ids, Some(&parsed), None, Some(mission_id));
+                if self.try_settle_receipts(&look.card_ids, Some(&parsed), None, &[mission_id]).is_err() {
+                    self.hold_again(mission_id, look, owned);
+                    return;
+                }
                 if let Some(note) = scout_note_of(&text) {
                     let day = scout_day(self.deps.now());
                     self.mutate(|latest| {
@@ -2054,6 +2136,7 @@ impl Scout {
             .filter_map(|l| l.brief_day.as_ref())
             .max()
             .cloned();
+        let mut pushed_out = Vec::new();
         let state = self.mutate_away_saved(|latest| {
             let seen: HashSet<&str> = latest.seen.iter().map(String::as_str).collect();
             let fresh: Vec<&(String, crate::scout_away::AwayFinding, String)> = newest
@@ -2092,6 +2175,7 @@ impl Scout {
                 next.cards
             };
             next.cards = with_new_cards(&existing, &cards);
+            pushed_out = Self::pushed_out(latest, &existing, &next.cards);
             for letter in &looks {
                 for key in &letter.told {
                     if !next.seen.iter().any(|s| s == key) {
@@ -2115,9 +2199,14 @@ impl Scout {
                 && next.last_brief_day.as_deref().is_none_or(|d| day.as_str() > d)
             {
                 next.last_brief_day = Some(day.clone());
+                // The next brief counts from this one, not from the last one written here.
+                if let Some(look) = looks.iter().rev().find(|l| l.brief_day.as_ref() == Some(day)) {
+                    next.last_brief_at = Some(look.at.clone());
+                }
             }
             next
         })?;
+        self.let_go_of(&pushed_out, PUSHED_OUT);
         for letter in &looks {
             let at = chrono::DateTime::parse_from_rfc3339(&letter.at)
                 .unwrap_or_else(|_| self.deps.now());
@@ -2378,6 +2467,16 @@ impl Scout {
         })
     }
 
+    /// Older cards a save pushed past the most that are kept. One whose Apply is not confirmed keeps its copy.
+    fn pushed_out(latest: &Kept, before: &[ScoutCard], after: &[ScoutCard]) -> Vec<ScoutCard> {
+        before
+            .iter()
+            .filter(|c| !after.iter().any(|kept| kept.card_id == c.card_id))
+            .filter(|c| !c.fix.as_ref().and_then(ScoutFix::fix_id).is_some_and(|id| latest.apply_attempts.contains(id)))
+            .cloned()
+            .collect()
+    }
+
     fn let_go_of(&self, cards: &[ScoutCard], why: &str) {
         for card in cards {
             let Some(fix_id) = card.fix.as_ref().and_then(ScoutFix::fix_id) else {
@@ -2429,7 +2528,25 @@ impl Scout {
         {
             return;
         }
-        let Some(last_check) = from.last_check.as_ref().filter(|c| !c.passed) else {
+        let Some(card) = card else {
+            return;
+        };
+        let Some(kept_check) = from.last_check.as_ref() else {
+            return;
+        };
+        // The fix is made from the project that is open now, with its check's command: the card has to be its own.
+        let project = self.deps.workspace_id();
+        if !kept_check.made(project.as_deref(), &card.fact.key) {
+            self.fix_of(
+                card_id,
+                Some(ScoutFix::Held {
+                    why: "This check failed in another project. Open that project, then press Prepare again.".into(),
+                }),
+                None,
+            );
+            return;
+        }
+        let Some(last_check) = kept_check.of(project.as_deref()).filter(|c| !c.passed) else {
             return;
         };
         let Some(command) = last_check.command.clone() else {
@@ -2628,6 +2745,14 @@ impl Scout {
     pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
         self.state_checked()?;
         let _action=self.checked_fix_action()?;
+        // A refusal that comes before any writing must not leave a reservation: the next press would then
+        // say the fix may already have been applied.
+        if let Some(kept)=self.current_for_work()
+            && let Some(ScoutFix::Ready{fix_id,..})=kept.cards.iter().find(|c|c.card_id==card_id).and_then(|c|c.fix.as_ref())
+            && !kept.apply_attempts.contains(fix_id)
+        {
+            self.deps.fix_ready_to_apply(fix_id,folder)?;
+        }
         self.apply_fix_with(card_id,|id|self.deps.fix_check_folder(id,folder),|id|self.deps.fix_apply_in(id,folder))
     }
 
@@ -2651,7 +2776,20 @@ impl Scout {
             Ok(next)
         },true)?;
         let Some((fix_id,name,mission_id))=target else{return Ok(state);};
-        let brought = bring(&fix_id)?;
+        let brought = match bring(&fix_id) {
+            Ok(brought) => brought,
+            Err(why) => {
+                // Refused before the copy was opened: nothing was written, so this press was no attempt.
+                if why == self::fix::COPIES_BUSY {
+                    self.try_mutate(|latest| {
+                        let mut next = latest.clone();
+                        next.apply_attempts.remove(&fix_id);
+                        Ok(next)
+                    }, true)?;
+                }
+                return Err(why);
+            }
+        };
         let applied_id = fix_id.clone();
         // Special cases (`scout.ts:1102, 1104, 1106`): map BringIn variants onto applied/stale/unfixed.
         let next_fix = match brought {
@@ -2791,13 +2929,27 @@ impl Scout {
         if let Some(before)=before{self.settings_effects(before,state)}else{Ok(state)}
     }
 
-    fn notes_kept(latest:&Kept, text:&str)->Kept {
+    /// `opened` is what the editor showed when the person began. A note Scout added since was never in front of
+    /// them, so saving does not take it away.
+    fn notes_kept(latest:&Kept, text:&str, opened:Option<&str>)->Kept {
         let mut next=latest.clone();
         next.notes=notes_from(text);
+        if let Some(opened)=opened {
+            let shown=notes_from(opened);
+            for note in &latest.notes {
+                if !notes_from(note).iter().all(|line|shown.contains(line)||next.notes.contains(line)) {
+                    next.notes.push(note.clone());
+                }
+            }
+            if next.notes.len()>MAX_SCOUT_NOTES {
+                let start=next.notes.len()-MAX_SCOUT_NOTES;
+                next.notes.drain(..start);
+            }
+        }
         next
     }
     pub fn save_notes(&self, text: &str) -> ScoutState {
-        self.mutate(|latest| Self::notes_kept(latest,text))
+        self.mutate(|latest| Self::notes_kept(latest,text,None))
     }
 
     /// Browser and Settings writes share the existing kept state and file
@@ -2836,8 +2988,12 @@ impl Scout {
     }
 
     pub fn save_notes_checked(&self,text:&str)->Result<ScoutState,String>{
+        self.save_edited_notes(text,None)
+    }
+
+    pub fn save_edited_notes(&self,text:&str,opened:Option<&str>)->Result<ScoutState,String>{
         self.state_checked()?;
-        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
+        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text,opened)),true)
     }
 
     fn pending_event(&self,mission_id:&str,kept:&Kept)->bool{
@@ -2858,24 +3014,26 @@ impl Scout {
         if self.pending_event(mission_id,&kept){self.gave_up(mission_id,why);}
     }
 
+    /// The ask on this card was sent as `mission_id`, whose answer comes back as a card. An error means that could
+    /// not be saved, so it will not.
     pub fn sent_comment(
         &self,
         card_id: &str,
         mission_id: &str,
         teammate_id: &str,
-    ) -> ScoutState {
+    ) -> Result<ScoutState, String> {
         let team = self.deps.team().unwrap_or_default();
         let name = team
             .into_iter()
             .find(|m| m.teammate_id == teammate_id)
             .map(|m| m.name)
             .unwrap_or_else(|| "Your teammate".to_owned());
-        let state = self.mutate(|latest| {
+        let state = self.try_mutate(|latest| {
             let Some(card) = latest.cards.iter().find(|c| c.card_id == card_id) else {
-                return latest.clone();
+                return Ok(latest.clone());
             };
             let Some(ask) = card.fact.comment_ask.clone() else {
-                return latest.clone();
+                return Ok(latest.clone());
             };
             let mut next = latest.clone();
             next.cards.retain(|c| c.card_id != card_id);
@@ -2892,15 +3050,16 @@ impl Scout {
                     .map(|d| scout_day(d.with_timezone(&tz)))
                     .unwrap_or_default();
                 if card_day >= week.from {
+                    // A comment's ask is not counted among the week's raised cards, so it is not among the sent ones.
                     if let Some(watch) = watch_of_key(&card.fact.key) {
                         week.watch_mut(watch).used += 1;
+                        week.sent += 1;
                     }
-                    week.sent += 1;
                 }
             }
-            next
-        });
-        self.answer_comment(mission_id).unwrap_or(state)
+            Ok(next)
+        }, true)?;
+        Ok(self.answer_comment(mission_id).unwrap_or(state))
     }
 
     pub fn answer_comment(&self, mission_id: &str) -> Option<ScoutState> {
@@ -2916,12 +3075,14 @@ impl Scout {
         };
         let at = self.deps.now();
         let card = card_of(fact.clone(), new_card_id(), at, false);
+        let mut pushed_out=Vec::new();
         let state=self.try_mutate(|latest|{
             let mut next=latest.clone();
             if latest.comment_turns.get(mission_id)!=Some(&turn){return Ok(next);}
             next.comment_turns.remove(mission_id);
             if !next.seen.contains(&fact.key) {
                 next.cards = with_new_cards(&next.cards, std::slice::from_ref(&card));
+                pushed_out = Self::pushed_out(latest, &latest.cards, &next.cards);
                 next.seen.push(fact.key.clone());
                 if next.seen.len() > MAX_SCOUT_SEEN {
                     let start = next.seen.len() - MAX_SCOUT_SEEN;
@@ -2930,6 +3091,7 @@ impl Scout {
             }
             Ok(next)
         },false).ok()?;
+        self.let_go_of(&pushed_out,PUSHED_OUT);
         let was_raised=state.cards.iter().any(|c|c.card_id==card.card_id);
         if was_raised {
             if state.settings.notify

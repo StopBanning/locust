@@ -2,12 +2,29 @@
 
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Origin {
     pub(super) draft_key: String,
     pub(super) queue_key: Option<String>,
     pub(super) words: String,
     // A queue or a card may send a different message without owning the box's chips.
     pub(super) files: Option<Vec<String>>,
+    pub(super) carried: Carried,
+}
+
+/// What a press took from beside the words, so that a refusal gives it all back. Electron clears these only once the
+/// start is accepted.
+#[derive(Clone, Default)]
+pub(super) struct Carried {
+    pub(super) notes: Vec<locust_core::diff_notes::DiffNote>,
+    /// Whose notes they are, which is not always the box they were sent from.
+    pub(super) notes_of: Option<String>,
+    pub(super) points: Vec<page_points_ui::Part>,
+    /// The page the model was picked on (None: the conversation), the teammate it was picked for, and the pick.
+    pub(super) pick: Option<(Option<pages::Page>, String, TurnPick)>,
+    pub(super) left_out: Vec<String>,
+    /// The reference ids this start was given.
+    pub(super) references: Vec<String>,
 }
 
 /// One press of Send. Electron gives each its own key (App.tsx:5771 `pending:N`) and its run remembers its own mode.
@@ -23,6 +40,8 @@ pub(super) struct Start {
     named_project: Option<crate::named_project_send::Move>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
+    /// The row it was pressed on keeps its words.
+    words_stay: bool,
 }
 
 /// Whether a send that left the screen was for this teammate and is still starting.
@@ -116,8 +135,17 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
         cloud: None,
         named_project: None,
         named: None,
+        words_stay: false,
     };
 }
+
+/// The send that just began came from a row that still shows its words (Send again, Run it again, Accept edits). Refused,
+/// they stay there: the box holds the person's next message, not this one.
+pub(super) fn words_stay_where_pressed(s: &mut State) { s.send_start.words_stay = true; }
+
+pub(super) fn starts(s: &State) -> u64 { s.send_starts }
+
+pub(super) fn words_stayed(s: &State) -> bool { s.send_start.words_stay }
 
 pub(super) fn set_named_project(s:&mut State, moved:Option<crate::named_project_send::Move>){
     s.send_start.named_project=moved;
@@ -296,6 +324,7 @@ pub(super) fn detach(s: &mut State) -> bool {
     // Latest may already have an answer (not pending) that has not yet been polled.
     // Move that slot intact instead of cancelling or superseding its request.
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
+    let words_stay = words_stayed(s);
     s.detached_sends.push(Detached {
         origin,
         start: std::mem::take(&mut s.send_start),
@@ -306,7 +335,7 @@ pub(super) fn detach(s: &mut State) -> bool {
         queued: s.queue_in_flight.take(),
         originals: std::mem::take(&mut s.queue_originals),
         scout: s.scout.in_flight_comment_card.take(),
-        from_card: s.decision_press.take().is_some(),
+        from_card: s.decision_press.take().is_some() || words_stay,
     });
     true
 }
@@ -367,7 +396,6 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     s.page_visit = s.page_visit.wrapping_add(1);
     // A start on screen is left like any other conversation, and gets a row of its own.
     crate::detach(s);
-    if let Some(key) = &previous { s.diff_notes.put(key); }
     s.own_turn = None;
     s.picks.remove(&teammate);
     s.model_menu = None;
@@ -393,7 +421,6 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     set_status(s, &teammate, "Sending…", StatusTone::Muted);
     if s.stop_when_named.is_some() { s.status = "Stopping…".into(); }
     switch_recent_draft(s, previous);
-    s.diff_notes.switch(conversation_draft_key(s));
     tx.scroll_to_bottom("messages");
     true
 }
@@ -441,13 +468,14 @@ pub(super) fn poll(s: &mut State) -> bool {
                 }
                 issue_list::reload_on_receipt(s);
                 let first_turn = send.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none());
+                if first_turn { reference_chips::sent(s, &send.origin.draft_key, &send.origin.carried.references); }
                 if let Some(flight) = send.flight.take().filter(|flight| flight.conversation_id.is_none()) {
                     let admitted = AdmittedRow { conversation: started.conversation_id.clone(),
                         turn: turn_of(&started), flight, attempt: send.start.attempt };
                     if !admitted.listed_in(&s.recent) { s.send_admitted_rows.push(admitted); }
                 }
                 if let Some((card, teammate, _)) = send.scout.take() {
-                    scout_cards::sent_comment(s, card, started.conversation_id.clone(), teammate);
+                    scout_cards::sent_comment(s, card, turn_of(&started), teammate);
                 }
                 if let Some(key) = &send.origin.queue_key {
                     move_queue(s, key, &started.conversation_id, false, cloud_mission);
@@ -462,7 +490,8 @@ pub(super) fn poll(s: &mut State) -> bool {
                 thread_view::forget_run_folders();
                 let unconfirmed = unconfirmed(&error);
                 let named_project=send.start.named_project.take();
-                let was_named_project=named_project.is_some();
+                // A cloud send and one into a named project keep their own.
+                let kept_elsewhere = named_project.is_some() || send.start.cloud.is_some() || send.from_card;
                 if let Some(moved)=named_project {
                     crate::named_project_send::land_move(s,&moved,Some(&error));
                     if unconfirmed {crate::named_project_send::hold_unknown(s,moved,&send.origin);}
@@ -479,11 +508,14 @@ pub(super) fn poll(s: &mut State) -> bool {
                 queue_refused(s, &send.origin, unconfirmed);
                 let key = &send.origin.draft_key;
                 if unconfirmed {
-                    remember_unconfirmed_stop(s, send.window_send_id.take(), send.stop_when_named.take().is_some());
+                    // A follow-up has no mark for the sidebar; its record still carries the press's own id.
+                    let mark = send.window_send_id.take().or_else(|| send.start.phase_id.clone());
+                    remember_unconfirmed_stop(s, mark, send.stop_when_named.take().is_some());
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
+                    if !held && !kept_elsewhere { hold_unanswered(s, &send.origin); }
                 } else if !held && !send.from_card {
-                    return_draft_with_merge(s, &send.origin, &error, send.start.cloud.is_some()||was_named_project);
+                    return_draft(s, &send.origin, &error);
                 } else {
                     s.send_refusals.insert(key.clone(), error.clone());
                 }
@@ -550,7 +582,7 @@ impl AwayStop {
 }
 
 /// The turn a start made. A host that does not say names only the conversation, which is its first turn.
-fn turn_of(started: &Started) -> String {
+pub(super) fn turn_of(started: &Started) -> String {
     started.turn.clone().unwrap_or_else(|| started.conversation_id.clone())
 }
 
@@ -710,28 +742,88 @@ pub(super) fn stop_pressed_again(s: &mut State) {
     s.away_stops.retain(|stop| stop.turn != pane.snapshot.tip);
 }
 
+/// A message from the box whose send was never answered. It may be running, so it is never sent again or put back by
+/// itself; the box it was written in offers it.
+pub(super) struct Unanswered {
+    id: u128,
+    pub(super) origin: Origin,
+}
+
+fn hold_unanswered(s: &mut State, origin: &Origin) {
+    // A queued row and a card still have their own words.
+    if origin.files.is_none() { return; }
+    s.unanswered.push(Unanswered { id: locust_core::invariants::unique_nanos(), origin: origin.clone() });
+}
+
+/// The start on screen was never answered.
+pub(super) fn hold_unanswered_on_screen(s: &mut State, origin: &Origin) {
+    if s.send_start.cloud.is_none() && s.send_start.named_project.is_none() && s.decision_press.is_none() && !words_stayed(s) {
+        hold_unanswered(s, origin);
+    }
+}
+
+pub(super) fn unanswered_here(s: &State) -> Option<(&Origin, u128)> {
+    let key = conversation_draft_key(s)?;
+    s.unanswered.iter().find(|one| one.origin.draft_key == key).map(|one| (&one.origin, one.id))
+}
+
+/// Discard, or the first half of putting it back.
+pub(super) fn forget_unanswered(s: &mut State, id: u128) -> Option<Origin> {
+    let at = s.unanswered.iter().position(|one| one.id == id)?;
+    let origin = s.unanswered.remove(at).origin;
+    s.send_refusals.remove(&origin.draft_key);
+    Some(origin)
+}
+
+pub(super) fn put_back_unanswered(s: &mut State, tx: &mut Tx, id: u128) {
+    if unanswered_here(s).is_none_or(|(_, here)| here != id) { return; }
+    let Some(origin) = forget_unanswered(s, id) else { return };
+    give_back_carried(s, &origin, true);
+    let together = composer::Drafts::restored_text(&origin.words, &s.draft.text);
+    s.draft.replace_text(together);
+    let mut files = origin.files.unwrap_or_default();
+    composer::drafts::add_unique_files(&mut files, std::mem::take(&mut s.attached));
+    s.attached = files;
+    s.draft.focused = true;
+    tx.focus_key("composer");
+}
+
 pub(super) const RETURNED_ELSEWHERE: &str =
     "Your last message was not sent. It is back in the box of the conversation you wrote it in.";
 
-/// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
-pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
-    let merge = s.send_start.cloud.is_some()||s.send_start.named_project.is_some();
-    return_draft_with_merge(s, origin, why, merge);
+/// The one-time pick a refused send took: the next press runs on what the person chose, not the teammate's usual.
+pub(super) fn give_back_pick(s: &mut State, origin: &Origin, here: bool) {
+    let Some((page, teammate, pick)) = origin.carried.pick.clone() else { return };
+    let from_home = page.is_some() && teammate == LEDGER_TARGET;
+    if let Some(page) = page {
+        s.page_picks.entry((page, teammate.clone())).or_insert_with(|| pick.clone());
+    }
+    // Nobody's box goes back to Home, where the page's own pick is the one read.
+    if here && !from_home { s.picks.entry(teammate).or_insert(pick); }
 }
 
-fn return_draft_with_merge(s: &mut State, origin: &Origin, why: &str, merge: bool) {
+fn give_back_carried(s: &mut State, origin: &Origin, here: bool) {
+    let carried = origin.carried.clone();
+    s.diff_notes.give_back(carried.notes_of, carried.notes);
+    page_points_ui::put_back(s, carried.points);
+    if here && s.left_out_by_you.is_empty() { s.left_out_by_you = carried.left_out; }
+    give_back_pick(s, origin, here);
+}
+
+/// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
+pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
     // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
     let later_start = on_a_starting_row(s, &origin.draft_key);
-    if !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
+    let here = !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key);
+    give_back_carried(s, origin, here);
+    if here {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
-        // The live box gets the same attachment list that was cleared on Send.
+        // The files cleared on Send, before the ones attached since. Electron drops those (Composer.tsx:1324).
         if let Some(files) = &origin.files {
-            if merge {
-                let mut original = files.clone();
-                composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
-                s.attached = original;
-            } else { s.attached.clone_from(files); }
+            let mut original = files.clone();
+            composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
+            s.attached = original;
         }
         s.draft_return_note = Some(why.to_owned());
     } else {

@@ -290,11 +290,20 @@ impl Account {
     }
 
     /// One sign-in at a time; `on_code` hears the code once gh prints it.
-    pub fn sign_in(&self, mut on_code: impl FnMut(SignInCode)) -> SignInResult {
+    pub fn sign_in(&self, on_code: impl FnMut(SignInCode)) -> SignInResult {
+        self.sign_in_unless(&AtomicBool::new(false), on_code)
+    }
+
+    /// The same, for an attempt the person may stop before it has begun: `stop` is that one attempt's, set before
+    /// [`Self::cancel`] is asked. It is read under the lock `cancel` takes, so a stop lands on one side or the other.
+    pub fn sign_in_unless(&self, stop: &AtomicBool, mut on_code: impl FnMut(SignInCode)) -> SignInResult {
         let login = {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if running.is_some() {
                 return SignInResult::Refused("A GitHub sign-in is already waiting. Finish it on GitHub, or stop it.".into());
+            }
+            if stop.load(Ordering::SeqCst) {
+                return SignInResult::Refused("Sign-in stopped.".into());
             }
             let login = Arc::new(Mutex::new(self.gh.start_login(&["auth", "login", "--web", "--hostname", "github.com", "--git-protocol", "https", "--skip-ssh-key"])));
             *running = Some(login.clone());
@@ -457,7 +466,7 @@ fn quiet(command: &mut std::process::Command) -> &mut std::process::Command {
     command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1")
 }
 
-pub(crate) fn real_gh_command() -> String {
+pub fn real_gh_command() -> String {
     let path = std::env::var("PATH").unwrap_or_default();
     gh_command(RealGh.platform(), &path, std::env::var("ProgramFiles").ok().as_deref(), std::env::var("LOCALAPPDATA").ok().as_deref(), &|p| Path::new(p).exists())
 }

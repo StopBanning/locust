@@ -15,7 +15,10 @@ const BLOCK: &str = r"<locust-share\s+([^<>]{1,200}?)\s*>([\s\S]*?)</locust-shar
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareBlock {
+    /// The recipient without the role the roster prints after a name.
     pub to: String,
+    /// `to=` as it was written: a name can itself end in brackets ("Wren (2)").
+    pub as_written: String,
     pub text: String,
     /// `when="later"`: telling, not asking; the message waits for the recipient's next run.
     pub defer: bool,
@@ -27,7 +30,7 @@ pub struct ShareBlock {
 
 /// One attribute of an open tag, in either quoting style, any order.
 fn attributes_of(open: &str) -> std::collections::HashMap<String, String> {
-    crate::static_regex!(r#"(?i)([a-z-]{1,20})=(?:"([^"<>\n]{0,60})"|'([^'<>\n]{0,60})')"#)
+    crate::static_regex!(r#"(?i)([a-z-]{1,20})=(?:"([^"<>\n]{0,200})"|'([^'<>\n]{0,200})')"#)
         .captures_iter(open)
         .map(|c| (c[1].to_ascii_lowercase(), c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str()).to_owned()))
         .collect()
@@ -46,7 +49,8 @@ pub fn parse_share_blocks(text: &str) -> Vec<ShareBlock> {
         .filter_map(|(start, _, _)| {
             let c = block.captures_at(text, start)?;
             let attributes = attributes_of(&c[1]);
-            let to = without_role(attributes.get("to").map_or("", String::as_str));
+            let as_written = attributes.get("to").map_or("", String::as_str).trim().to_owned();
+            let to = without_role(&as_written);
             let body = c[2].trim().to_owned();
             if to.is_empty() || body.is_empty() {
                 return None;
@@ -54,7 +58,7 @@ pub fn parse_share_blocks(text: &str) -> Vec<ShareBlock> {
             // Exactly one word means it: `when="soon"` gets the ordinary treatment.
             let when = attributes.get("when").map(|w| w.trim().to_ascii_lowercase()).unwrap_or_default();
             let wants_answer = attributes.get("wants").is_some_and(|w| w.trim().eq_ignore_ascii_case("answer")) || body.trim_end().ends_with('?');
-            Some(ShareBlock { to, text: body, defer: when == "later", urgent: when == "now", wants_answer })
+            Some(ShareBlock { to, as_written, text: body, defer: when == "later", urgent: when == "now", wants_answer })
         })
         .collect()
 }
@@ -62,7 +66,7 @@ pub fn parse_share_blocks(text: &str) -> Vec<ShareBlock> {
 /// The transcript without its share blocks: what was shared shows in the peer card, never twice.
 pub fn strip_share_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, crate::static_regex!(BLOCK));
-    crate::static_regex!(r"\n{3,}").replace_all(&stripped, "\n\n").trim_end().to_owned()
+    crate::protocol_tags::squeeze_blank_lines(&stripped).trim_end().to_owned()
 }
 
 /// A received message quoted into another agent's prompt cannot carry a block the recipient could echo back and have
@@ -95,7 +99,7 @@ mod tests {
 
     const BODY: &str = "Watch the to= attribute.";
     fn plain(to: &str) -> ShareBlock {
-        ShareBlock { to: to.into(), text: BODY.into(), defer: false, urgent: false, wants_answer: false }
+        ShareBlock { to: to.into(), as_written: to.into(), text: BODY.into(), defer: false, urgent: false, wants_answer: false }
     }
 
     // case: apps/desktop/src/main/an-fyi-need-not-page-a-model.test.ts:29
@@ -148,8 +152,16 @@ mod tests {
     fn reads_the_ordinary_one_single_quotes_and_the_roster_line_as_printed() {
         assert_eq!(parse_share_blocks(&format!("<locust-share to=\"Gem\">{BODY}</locust-share>")), vec![plain("Gem")]);
         assert_eq!(parse_share_blocks(&format!("<locust-share to='Gem'>{BODY}</locust-share>")), vec![plain("Gem")]);
-        assert_eq!(parse_share_blocks(&format!("<locust-share to=\"Gem (Custom)\">{BODY}</locust-share>")), vec![plain("Gem")]);
-        assert_eq!(parse_share_blocks(&format!("<locust-share to='Wren (Code & Migrations)'>{BODY}</locust-share>")), vec![plain("Wren")]);
+        assert_eq!(parse_share_blocks(&format!("<locust-share to=\"Gem (Custom)\">{BODY}</locust-share>")), vec![ShareBlock { as_written: "Gem (Custom)".into(), ..plain("Gem") }]);
+        assert_eq!(parse_share_blocks(&format!("<locust-share to='Wren (Code & Migrations)'>{BODY}</locust-share>")), vec![ShareBlock { as_written: "Wren (Code & Migrations)".into(), ..plain("Wren") }]);
+    }
+
+    // The team list prints a teammate named after an agent at more than sixty characters.
+    #[test]
+    fn reads_the_longest_line_the_roster_prints() {
+        let listed = "Codex (Code & Migrations; a teammate here, not the Codex CLI program)";
+        assert!(listed.len() > 60);
+        assert_eq!(parse_share_blocks(&format!("<locust-share to=\"{listed}\">{BODY}</locust-share>")), vec![ShareBlock { as_written: listed.into(), ..plain("Codex") }]);
     }
 
     #[test]

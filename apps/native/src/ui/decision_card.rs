@@ -130,8 +130,11 @@ fn answer_decision(s: &mut State, option: &DecisionOption, tx: &mut Tx) {
     s.decision_refusal = None;
     let card = current_decision(s).map(|d| d.source);
     let reply = protocol_tags::decision_reply(option);
-    s.draft.replace_text(reply);
-    submit_composer(s, tx, false);
+    if let Some(left) = send_beside_the_box(s, tx, reply)
+        && s.draft.text.is_empty() && s.attached.is_empty()
+    {
+        s.draft.replace_text(left);
+    }
     // Only a send that went is the card's to answer for (its flight stays up until the window polls its result); one
     // the composer held never left.
     if let (Some(card), Some(sent_as)) = (card, flight_identity(s)) {
@@ -163,22 +166,18 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let digit = ('1'..='9').contains(&ch);
     if s.draft.focused
         || s.find_query.focused
-        || s.palette_query.focused
         || crate::approval_card::typing_reason(s)
         || s.sidebar_query.focused
         || s.rename_id.is_some()
         || s.palette_open
         || s.find_open
-        || crate::pages::is(s, crate::pages::Page::Settings)
-        || crate::pages::is(s, crate::pages::Page::Team)
+        // The keys are the card's while it is on screen (DecisionCard.tsx listens while mounted).
+        || !crate::pages::is(s, crate::pages::Page::Conversation)
         || s.usage_panel.open
         || s.keyboard_sheet.open
         || s.save_record.open
         || s.import_dialog.open
         || s.home.splash_open
-        || crate::pages::is(s, crate::pages::Page::Boot)
-        || crate::pages::is(s, crate::pages::Page::Board)
-        || crate::pages::is(s, crate::pages::Page::Home)
         || s.pending_approvals.first().is_some()
     {
         return false;

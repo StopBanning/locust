@@ -431,7 +431,11 @@ impl BrowserDelegate {
             if !finished {
                 let _ = std::fs::remove_file(&waiting);
             } else if let Err(why) = rules::keep_download(&waiting, &chosen) {
-                crate::invariants::lock(&host).say(format!("That file was not saved: {why}"));
+                crate::invariants::lock(&host).say(if waiting.exists() {
+                    format!("That file was not saved: {why}. The download itself is whole, at {}", waiting.display())
+                } else {
+                    format!("That file was not saved: {why}")
+                });
             }
         });
     }

@@ -80,6 +80,7 @@ struct FakeComputers {
     open_code_version: RefCell<Option<String>>,
     find_failure: RefCell<Option<CloudComputerError>>,
     make_failure: RefCell<Option<CloudComputerError>>,
+    settle_failures: std::cell::Cell<usize>,
 }
 
 impl FakeComputers {
@@ -95,6 +96,7 @@ impl FakeComputers {
             open_code_version: RefCell::new(None),
             find_failure: RefCell::new(None),
             make_failure: RefCell::new(None),
+            settle_failures: std::cell::Cell::new(0),
         }
     }
 }
@@ -198,6 +200,10 @@ impl CloudComputers for FakeComputers {
             SettleTarget::PullRequest => "settle:pull-request".into(),
             SettleTarget::Here => "settle".into(),
         });
+        if self.settle_failures.get() > 0 {
+            self.settle_failures.set(self.settle_failures.get() - 1);
+            return Err("Your cloud computer did not answer.".into());
+        }
         Ok(SETTLED.into())
     }
 
@@ -1028,6 +1034,62 @@ fn patch_and_startup_recovery_use_the_saved_mission_receipt() {
     });
 }
 
+fn begin(turns: &CloudTurns<'_, FakeComputers>, folder: &Path, mission_id: &str, follows: Option<&str>) {
+    let ready = turns.prepare(PrepareInput {
+        mission_id, folder, follows, open_code_version: Some("1.18.27"), agent: None, set_up: false,
+    }, &mut |_| {});
+    assert!(matches!(ready, CloudPrepared::Ok { .. }));
+}
+
+// GitHub has the pull request, and only the copy's own last step failed: pressing again finishes that step.
+#[test]
+fn a_second_press_after_the_last_step_failed_does_not_open_a_second_pull_request() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, _told, _applied| {
+        begin(turns, folder, "mission_1", None);
+        turns.settled("mission_1");
+        computers.settle_failures.set(1);
+        assert!(matches!(turns.pull_request("mission_1", "Add a greeting file"), CloudPullRequestAction::Err { .. }));
+        match turns.pull_request("mission_1", "Add a greeting file") {
+            CloudPullRequestAction::Ok { turn, .. } => {
+                assert_eq!(turn.state, CloudTurnState::Pr);
+                assert_eq!(turn.pull_request.expect("pr").number, 7);
+            }
+            CloudPullRequestAction::Err { message } => panic!("expected ok, got {message}"),
+        }
+        let calls = computers.calls.borrow();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("push:")).count(), 1);
+        assert_eq!(calls.iter().filter(|c| c.starts_with("open:")).count(), 1);
+    });
+}
+
+#[test]
+fn a_second_press_after_the_last_step_failed_does_not_bring_the_change_in_twice() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, _told, applied| {
+        begin(turns, folder, "mission_1", None);
+        turns.settled("mission_1");
+        computers.settle_failures.set(1);
+        assert!(matches!(turns.apply("mission_1"), CloudTurnAction::Err { .. }));
+        match turns.apply("mission_1") {
+            CloudTurnAction::Ok { turn } => assert_eq!(turn.state, CloudTurnState::Home),
+            CloudTurnAction::Err { message } => panic!("expected ok, got {message}"),
+        }
+        assert_eq!(applied.borrow().iter().filter(|c| c.starts_with("apply --binary")).count(), 1);
+    });
+}
+
+#[test]
+fn a_follow_up_read_after_a_restart_takes_the_earlier_cards_offer_away() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, _computers, _told, _applied| {
+        begin(turns, folder, "mission_1", None);
+        turns.settled("mission_1");
+        begin(turns, folder, "mission_2", Some("mission_1"));
+        turns.settle_leftover();
+        let list = turns.turns(&["mission_1", "mission_2"]);
+        assert_eq!(list[0].state, CloudTurnState::Carried);
+        assert_eq!(list[1].state, CloudTurnState::There);
+    });
+}
+
 #[test]
 fn a_new_cloud_copy_after_restart_never_reuses_the_old_process_first_name() {
     with_world(FakeOptions::with_existing("Available"), |folder, turns, _, _, _| {
@@ -1147,4 +1209,25 @@ fn job223_f_cloud_read_refuses_a_replaced_receipts_parent_after_check(){
         fs::rename(&dir,&old).unwrap();
         std::os::unix::fs::symlink(&elsewhere,&dir).unwrap();
     }).is_err());
+}
+
+/// The folder is one inside its repository, and the turn changed a file above it: the whole change comes home, or none.
+#[test]
+fn a_change_comes_home_whole_in_a_folder_inside_a_repository() {
+    let spot = TempDir::new("locust-cloud-whole");
+    let real = |args: &[&str], cwd: &Path| {
+        let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
+        Ok(Ran { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into() })
+    };
+    let shop = spot.path.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    assert_eq!(real(&["init", "-q"], &spot.path).map(|ran| ran.code), Ok::<_, String>(0));
+    let added = |path: &str| format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+new\n");
+    super::apply_here(&shop, format!("{}{}", added("above.txt"), added("shop/inside.txt")).as_bytes(), &real).unwrap();
+    assert!(spot.path.join("above.txt").is_file() && shop.join("inside.txt").is_file());
+    // Text that is not UTF-8 comes home as the bytes it is.
+    let mut latin = b"diff --git a/latin.txt b/latin.txt\nnew file mode 100644\n--- /dev/null\n+++ b/latin.txt\n@@ -0,0 +1 @@\n+caf".to_vec();
+    latin.extend_from_slice(b"\xe9\n");
+    super::apply_here(&shop, &latin, &real).unwrap();
+    assert_eq!(fs::read(spot.path.join("latin.txt")).unwrap(), b"caf\xe9\n");
 }

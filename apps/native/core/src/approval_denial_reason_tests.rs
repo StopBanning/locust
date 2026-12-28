@@ -125,6 +125,28 @@ fn on_opencode_the_reason_rides_the_reject_itself_and_nothing_is_steered() {
     assert_eq!(channel.take_denied_saying("run_1"), vec![]);
 }
 
+/// OpenCode 2 is asked over ACP, whose reject has no room for words: the reason goes to the run as its next input.
+#[test]
+fn on_opencode_2_the_reason_is_kept_for_the_run_to_be_told() {
+    let _rules = crate::native::hooks::no_saved_rules();
+    let channel = Channel::new();
+    let ch = channel.clone();
+    let asked = json!({"toolCall": {"toolCallId": "t", "title": "rm -rf build", "kind": "execute", "rawInput": {"command": "rm -rf build"}}});
+    let asking = std::thread::spawn(move || ch.ask_acp_runtime("opencode", "run_1", "mission_1", &asked, "/work", &|| false));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let card = loop {
+        if let Some(card) = channel.waiting().first().cloned() {
+            break card;
+        }
+        assert!(Instant::now() < deadline, "no card was raised");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    channel.decide(deny(&card.approval_id, Some("use the build script instead"))).unwrap();
+    assert!(!asking.join().unwrap().unwrap());
+    let kept = channel.take_denied_saying_for_mission("mission_1");
+    assert_eq!(kept.iter().map(|d| d.reason.as_str()).collect::<Vec<_>>(), ["use the build script instead"]);
+}
+
 // case: without a reason: a plain reject everywhere, and nothing steered
 #[test]
 fn without_a_reason_a_plain_reject_everywhere_and_nothing_steered() {

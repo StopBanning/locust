@@ -307,3 +307,35 @@ fn the_stops_own_wake_is_dropped_unserved() {
     });
     assert!(served.is_empty(), "the stop's own wake is not a caller: {served:?}");
 }
+
+/// Its first `accept` fails, as one can when the computer is short of handles; the next brings a caller.
+struct FailsOnce {
+    tries: std::sync::atomic::AtomicUsize,
+}
+
+impl super::Accepts for FailsOnce {
+    type Connection = usize;
+    fn accept_one(&self) -> std::io::Result<usize> {
+        match self.tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Err(std::io::Error::other("too many open files")),
+            n => Ok(n),
+        }
+    }
+    fn place(&self) -> String {
+        format!("fails-once-{:p}", self)
+    }
+}
+
+// The permission bridge listens this way: one failed connection must not deny every later question of the turn.
+#[test]
+fn a_failed_accept_does_not_end_a_listener_that_pauses() {
+    let listener = FailsOnce { tries: Default::default() };
+    let served = std::cell::RefCell::new(Vec::new());
+    super::accept_until_stopped(
+        &listener,
+        || !served.borrow().is_empty(),
+        super::OnError::Pause(std::time::Duration::from_millis(1)),
+        |c| served.borrow_mut().push(c),
+    );
+    assert_eq!(served.into_inner(), [1]);
+}

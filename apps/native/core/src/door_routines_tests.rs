@@ -94,8 +94,8 @@ impl Locust for Routined {
     fn carry_on(&self, _: &str, _: &str, _: Option<&str>, _: &crate::carry_on::CarryOnAlso) -> Result<(String, Option<String>), String> {
         Err("no".into())
     }
-    fn routines(&self) -> Option<Vec<Value>> {
-        Some(self.saved.clone())
+    fn routines(&self) -> Result<Vec<Value>, String> {
+        Ok(self.saved.clone())
     }
     fn run_routine(&self, routine_id: &str, values: Option<&Value>) -> Result<String, String> {
         if let Some(why) = self.refuses {
@@ -243,6 +243,16 @@ fn passes_the_runners_own_refusal_through_unchanged() {
     assert_eq!(t.call("run_routine", &json!({"routine": "rt_review"})), ToolResult::refused(why));
     // Refused is not started: its status is not this server's to read.
     assert!(t.call("routine_status", &json!({"routine": "rt_review"})).text.starts_with("This server has not started that routine"));
+}
+
+/// The runner took the request and its answer was lost: it may be running, so its status is looked up, never denied.
+#[test]
+fn a_routine_whose_start_was_not_confirmed_can_be_looked_up() {
+    let why = crate::door_routines::UNKNOWN;
+    let t = Tools::new(Routined { saved: vec![routine(json!({}))], refuses: Some(why), ..Default::default() });
+    assert_eq!(t.call("run_routine", &json!({"routine": "rt_review"})), ToolResult::refused(why));
+    t.locust.steps.lock().unwrap().push(("rt_review".into(), 1, 2, "mission_r1".into()));
+    assert_eq!(t.call("routine_status", &json!({"routine": "rt_review"})), ToolResult::ok("Still working: step 1 of 2."));
 }
 
 // case: other apps run routines through the routine card's own path (0.704) > reads status only for routines this server started: the step, a waiting card, then the last step's answer

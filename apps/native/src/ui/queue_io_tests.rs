@@ -110,6 +110,68 @@ fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     assert!(rt.state.draft.text.is_empty());
 }
 
+fn a_note(text: &str) -> locust_core::diff_notes::DiffNote {
+    locust_core::diff_notes::DiffNote {
+        key: format!("app.ts:add::{text}"), path: "app.ts".into(), line: Some(1), kind: '+', code: String::new(), text: text.into(),
+    }
+}
+
+// Electron Composer.tsx:1255: notes on the changes are a message by themselves, and one sent during a turn carries them.
+#[test]
+fn notes_alone_are_queued_behind_the_running_turn_and_sent_when_none_runs() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_here(&mut s);
+    let (release, writing) = pause_write(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| {
+        s.diff_notes.waiting = vec![a_note("Read it from PORT.")];
+        assert!(can_queue(s));
+        submit_composer(s, tx, false);
+    });
+    writing.recv_timeout(WAIT).expect("the notes were not queued");
+    // One left while the first is being saved is for the next message.
+    rt.update(|s, _| s.diff_notes.waiting.push(a_note("And log it.")));
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    let words = "Notes on your changes (1):\n- app.ts, line 1: Read it from PORT.";
+    assert_eq!(pairs(&disk.rows()), [("run_one", words)]);
+    assert_eq!(rt.state.diff_notes.waiting, [a_note("And log it.")]);
+
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    let told = heard(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| {
+        s.diff_notes.waiting = vec![a_note("Read it from PORT.")];
+        assert!(send_blocked_now(s).is_none());
+        submit_composer(s, tx, false);
+    });
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (Some("run_one".into()), words.into()));
+    assert!(rt.state.diff_notes.waiting.is_empty());
+}
+
+// The saved queue holds 8,000 characters a message: said at once, where "try again" could never work.
+#[test]
+fn a_message_too_long_for_the_queue_says_so_and_stays_in_the_box() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_here(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    let long = "a".repeat(8_001);
+    rt.update(|s, _| {
+        s.draft.replace_text(&long);
+        enqueue(s, long.clone(), Vec::new(), long.clone(), true, false, (None, Vec::new()));
+    });
+    assert!(rt.state.composer_note.as_deref().is_some_and(|note| note.contains("8,000 characters at most")));
+    assert!(rt.state.queue_error.is_none());
+    assert_eq!(rt.state.draft.text, long);
+    assert!(disk.rows().is_empty() && rt.state.queue_io.deferred.is_empty());
+}
+
 fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
     let (release, wait) = mpsc::channel();
     let (started, writing) = mpsc::channel();
@@ -142,6 +204,74 @@ fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
     assert_eq!(pairs(&rt.state.queue_rows), [("run_one", "New words.")]);
     assert!(rt.state.draft.text.is_empty());
     assert!(rt.find("queued").is_some());
+}
+
+/// Words typed while a message is being saved to the queue are the next message: the queued ones leave the box.
+#[test]
+fn what_is_typed_while_a_message_is_being_queued_is_all_that_stays_in_the_box() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_here(&mut s);
+    s.attached = vec!["first.txt".into()];
+    let (release, writing) = pause_write(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    writing.recv_timeout(WAIT).expect("the message was not being saved");
+    rt.update(|s, _| {
+        s.draft.replace_text("New words. And more");
+        s.attached.push("second.txt".into());
+    });
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&rt.state.queue_rows), [("run_one", "New words.")]);
+    assert_eq!(rt.state.queue_rows[0].attachments, ["first.txt"]);
+    assert_eq!(rt.state.draft.text, "And more");
+    assert_eq!(rt.state.attached, ["second.txt"]);
+}
+
+/// Typing while a queued message is taken off the list does not hold it back, and the typing stays.
+#[test]
+fn a_queued_message_goes_while_the_next_one_is_being_typed() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let mut s = disk.state();
+    let (release, writing) = pause_write(&mut s);
+    let dispatch = refuse(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_send(&mut rt);
+    writing.recv_timeout(WAIT).expect("removal was requested");
+    rt.update(|s, _| s.draft.replace_text("My next thought"));
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert_eq!(dispatch.recv_timeout(WAIT).expect("the queued message goes"), ("run_one".into(), "First words.".into()));
+    assert_eq!(rt.state.draft.text, "My next thought");
+}
+
+/// A press that cannot send says why and is over. A wait that passes by itself keeps it.
+#[test]
+fn send_now_that_cannot_send_says_why_and_does_not_fire_later() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let mut s = disk.state();
+    s.route_can_run = false;
+    let dispatch = refuse(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| press_queue_send(s, tx, "run_one", "one", false));
+    assert!(rt.state.queue_send_now.is_none());
+    assert!(rt.state.composer_note.as_deref().is_some_and(|why| why.contains("mode cannot run")), "{:?}", rt.state.composer_note);
+    // The team list is being read again: this one settles by itself.
+    let (settle, settled) = mpsc::channel::<()>();
+    rt.update(|s, _| {
+        s.route_can_run = true;
+        s.composer_note = None;
+        s.team.request(settled, |settled| { let _ = settled.recv_timeout(WAIT); Err("Fixture team list".into()) });
+    });
+    rt.update(|s, tx| press_queue_send(s, tx, "run_one", "one", false));
+    assert!(rt.state.queue_send_now.is_some(), "it goes once the list is read");
+    assert!(rt.state.composer_note.is_none() && !rt.state.queue_io.writing());
+    assert!(dispatch.try_recv().is_err());
+    drop(settle);
 }
 
 // case: Another queued Send waits while the first Send is still being acknowledged.
@@ -436,6 +566,43 @@ fn press_edit(rt: &mut Runtime<State>) {
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.016);
+}
+
+/// Edit on a queued message while another is being written: both are in the box.
+#[test]
+fn edit_puts_the_queued_message_before_what_is_already_in_the_box() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"Old queued words.","attachments":["old.txt"]}]));
+    let mut s = disk.state();
+    s.draft.replace_text("Working draft.");
+    s.attached = vec!["working.txt".into()];
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_edit(&mut rt);
+    land(&mut rt, &ready);
+    assert_eq!(rt.state.draft.text, "Old queued words.\n\nWorking draft.");
+    assert_eq!(rt.state.attached, ["old.txt", "working.txt"]);
+    assert!(rt.state.off_the_queue && rt.state.queue_rows.is_empty());
+}
+
+/// A message the running turn would not take goes back to the queue. When that write fails its words are still shown.
+#[test]
+fn a_message_the_turn_refused_is_still_shown_when_it_cannot_be_saved_again() {
+    let disk = Disk::new(json!([
+        {"id":"one","key":"run_one","text":"Given to the turn."},
+        {"id":"other","key":"run_other","text":"Keep these."}
+    ]));
+    let mut s = disk.state();
+    s.queue_io.write_hook = Some(Arc::new(|_, _| Err("Fixture disk is full".into())));
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    // As `steer_row` leaves it: the row is off the list while the turn is asked.
+    let given = rt.state.queue_rows.remove(0);
+    rt.update(|s, _| steer_returned(s, vec![given], locust_core::mid_turn::Given::Refused));
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&rt.state.queue_rows), [("run_one", "Given to the turn."), ("run_other", "Keep these.")]);
+    assert_eq!(rt.state.queue_rows[0].held.as_deref(), Some(QUEUED_SEND_NOT_ACKNOWLEDGED));
+    assert!(rt.state.queue_rows[1].held.is_none());
+    assert!(rt.state.queue_error.is_some());
 }
 
 /// The put-back is a second write. When it fails, the window still holds every row, so the next one saves them all.
@@ -829,4 +996,50 @@ fn job250_busy_queue_edit_clear_requeue_and_discard_survive_a_fresh_window() {
     no_pending(&mut fresh,&ready);
     assert!(fresh.find("queued").is_none());
     assert_eq!(pairs(&disk.rows()),[("run_other","Other words.")]);
+}
+
+// An Add acknowledgement owns the page-point note which was in the queued
+// packet, not text typed into the same point while the write was held.
+#[test]
+fn job253_queued_point_note_edited_during_add_survives_its_receipt() {
+    #[inline(never)]
+    fn mount(disk: &Disk) -> (Box<Runtime<State>>, mpsc::Receiver<()>, mpsc::Sender<()>, mpsc::Receiver<()>) {
+        let mut s = disk.state();
+        busy_here(&mut s);
+        let (release, writing) = pause_write(&mut s);
+        let (rt, ready) = job222_window(s);
+        (rt, ready, release, writing)
+    }
+    let disk = Disk::new(json!([]));
+    let (mut rt, ready, release, writing) = mount(&disk);
+    job222_land(&mut rt, &ready);
+    let point = locust_core::browser_point::read_browser_point(&json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("made-up picker answer").point;
+    rt.update(move |s, _| crate::page_points_ui::take_answer(s, locust_core::browser_point::PointAnswer::Picked { point, png: None }));
+    rt.frame(0.016);
+    let (x, y) = rt.find("point-1/note").expect("the point note editor");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("First note");
+    rt.frame(0.016);
+    type_and_queue(&mut rt);
+    writing.recv_timeout(WAIT).expect("the real Queue press started its saved write");
+    assert!(disk.rows().is_empty());
+    assert!(rt.find("point-1/note").is_some(), "the unacknowledged draft is still drawn");
+    assert!(rt.accessibility_action("point-1/note", rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value("Another note".into()))), "the mounted text box accepts the edit");
+    rt.frame(0.016);
+    let newer = rt.state.page_points.notes["point-1"].text.clone();
+    assert_eq!(newer, "Another note");
+    release.send(()).unwrap();
+    job222_land(&mut rt, &ready);
+    let saved = disk.rows();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].text.contains("First note"));
+    assert!(!saved[0].text.contains("Another note"));
+    assert_eq!(rt.state.page_points.notes.get("point-1").map(|e| e.text.as_str()), Some(newer.as_str()),
+        "the accepted packet must not erase a newer note");
 }

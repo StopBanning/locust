@@ -345,3 +345,18 @@ fn active_days_the_busiest_day_and_nothing_counted_twice() {
     assert_eq!(busiest.turns, 2);
     assert_eq!(summary.days.iter().map(|d| d.turns).sum::<u64>(), 3);
 }
+
+#[test]
+fn a_free_turn_is_counted_as_free_however_its_model_says_so() {
+    let turns: Vec<UsageTurn> = ["kilo/kilo-auto/free", "openrouter/x:free", "opencode/space-bunny-free", "opencode/freedom"]
+        .iter()
+        .map(|model| {
+            let mut turn = sample_turn(day_iso(0, 12));
+            turn.runtime = "kilo".into();
+            turn.model = (*model).into();
+            turn.plan = false;
+            turn
+        })
+        .collect();
+    assert_eq!(usage_summary(&turns, UsageRange::Days30, fixed_now()).pay.free_turns, 3);
+}

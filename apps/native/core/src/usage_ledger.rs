@@ -9,7 +9,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// As long as a ledger may grow (`MAX_LEDGER_BYTES`): one that is read everywhere else must not lose its cost here.
+const MAX_FILE: u64 = crate::ledger::MAX_LEDGER_BYTES;
 const MAX_HOPS: usize = 10_000;
 
 fn safe_id(id: &str) -> bool {
@@ -66,17 +67,22 @@ pub(crate) const USAGE_WINDOW_WORDS: &[&str] = &["mission.created", ".usage_wind
 /// mission, never whole ledgers (speed-4: whole ledgers held 2.4 GB at launch on about 600 MB of them).
 pub(crate) fn ledger_lines_with(path: &Path, words: &[&str]) -> Option<Vec<Value>> {
     let file = fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    file.take(MAX_FILE + 1).read_to_string(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_FILE {
-        return None;
+    let mut reader = BufReader::new(file.take(MAX_FILE + 1));
+    let (mut line, mut total, mut kept) = (String::new(), 0, Vec::new());
+    loop {
+        line.clear();
+        let size = reader.read_line(&mut line).ok()?;
+        if size == 0 {
+            return Some(kept);
+        }
+        total += size as u64;
+        if total > MAX_FILE {
+            return None;
+        }
+        if words.iter().any(|word| line.contains(word)) {
+            kept.extend(serde_json::from_str::<Value>(line.trim()).ok());
+        }
     }
-    Some(
-        buf.lines()
-            .filter(|line| words.iter().any(|word| line.contains(word)))
-            .filter_map(|line| serde_json::from_str(line.trim()).ok())
-            .collect(),
-    )
 }
 
 #[cfg(test)]
@@ -328,6 +334,19 @@ fn readable_file(path: &Path, root: &Path, links: Links) -> Result<fs::File,Stri
     }
     #[cfg(test)]
     BEFORE_USAGE_OPEN.with(|slot| if let Some(hook) = slot.borrow_mut().take() { hook(); });
+    // Windows already has checked NTFS traversal for a selected local
+    // file. Use the returned held descriptor directly, rather than
+    // opening a path then asking the Unix-only opened_here about it.
+    #[cfg(windows)]
+    if links == Links::Refused {
+        let expected = root.join(path.file_name().ok_or(USAGE_READ_FAIL)?);
+        let checked = crate::file_authority::rooted_file(&expected, &[root.to_owned()])
+            .map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        if !checked.file.metadata().map_err(fail)?.is_file() {
+            return Err(USAGE_READ_FAIL.into());
+        }
+        return Ok(checked.file);
+    }
     let file = options.open(path).map_err(fail)?;
     if !file.metadata().map_err(fail)?.is_file() { return Err(USAGE_READ_FAIL.into()); }
     if links == Links::Refused {
@@ -342,6 +361,22 @@ fn readable_file(path: &Path, root: &Path, links: Links) -> Result<fs::File,Stri
 #[cfg(test)]
 thread_local! {
     static BEFORE_USAGE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+}
+
+/// The turns a teammate's month is added up from, each named as `owners` (`missionOwners`) knows it: by itself, whoever
+/// its conversation began with (Electron's `spendByTeammate`), else, for one that was never given to anybody, by its
+/// conversation's first turn. `readable`: an error when even one record cannot be read whole (`usage_turns_readable`).
+pub fn usage_turns_owned(store: &Store, owners: &Value, readable: bool) -> Result<Vec<UsageTurn>, String> {
+    let missions = if readable { readable_usage(store, Links::Followed)? } else { collect_usage_missions(store)? };
+    let reads: Vec<TurnRead> = missions.iter().filter_map(|(id, records)| usage_turn_of(id, records)).collect();
+    let own: Vec<Option<String>> = reads.iter().map(|r| owners[&r.mission_id].is_string().then(|| r.mission_id.clone())).collect();
+    let mut turns = resolve_conversations(reads);
+    for (turn, own) in turns.iter_mut().zip(own) {
+        if let Some(own) = own {
+            turn.conversation = own;
+        }
+    }
+    Ok(turns)
 }
 
 /// Paired Team spend, like Electron mission-history.ts spendByTeammate:
@@ -727,10 +762,30 @@ mod tests {
         write_mission(&dir, "m", &[created("codex", "gpt"), completed(5)]);
         let path = dir.join("m.jsonl");
         assert_eq!(usage_turns(&store).unwrap().len(), 1, "under the cap the turn is read");
-        // A sparse tail of zero bytes takes the file just past the cap without writing 8 MB.
+        // A sparse tail of zero bytes takes the file just past the cap without writing it out.
         fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_FILE + 1).unwrap();
         assert!(usage_turn_lines(&path).is_none());
         assert!(usage_turns(&store).unwrap().is_empty(), "a file over MAX_FILE must be skipped");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A conversation handed to another teammate: what each of its turns cost is on whoever ran it.
+    #[test]
+    fn a_turn_costs_whoever_ran_it_not_whoever_the_conversation_began_with() {
+        let root = std::env::temp_dir().join(format!("usage-owned-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let dir = store.root().join("mission-ledger");
+        let follows = |before: &str| json!({"recordType":"mission.created","metadata":{"runtime":"claude","model":"m","continuesFrom":{"missionId":before}}});
+        write_mission(&dir, "m_first", &[created("codex", "gpt"), completed(1)]);
+        write_mission(&dir, "m_handed", &[follows("m_first"), completed(2)]);
+        write_mission(&dir, "m_unowned", &[follows("m_handed"), completed(3)]);
+        let owners = json!({"m_first": "tm_atlas", "m_handed": "tm_wren"});
+        for readable in [false, true] {
+            let mut turns: Vec<_> = usage_turns_owned(&store, &owners, readable).unwrap().into_iter().map(|t| (t.input_tokens, t.conversation)).collect();
+            turns.sort();
+            assert_eq!(turns, [(Some(1), "m_first".to_owned()), (Some(2), "m_handed".to_owned()), (Some(3), "m_first".to_owned())]);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

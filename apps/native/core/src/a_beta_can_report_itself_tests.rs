@@ -220,7 +220,8 @@ fn the_first_line_names_build_platform_and_packaging() {
     with_hook(|| begin(&d.0, "0.138.0", true));
     let first = log(&d.0);
     assert!(first.contains(" start: Locust 0.138.0"), "{first}");
-    assert!(first.contains(std::env::consts::OS.replace("macos", "darwin").as_str()), "{first}");
+    let platform=match std::env::consts::OS {"macos"=>"darwin","windows"=>"win32",other=>other};
+    assert!(first.contains(platform), "{first}");
     assert!(first.contains("packaged"), "{first}");
 }
 

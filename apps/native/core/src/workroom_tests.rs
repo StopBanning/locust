@@ -253,3 +253,22 @@ fn a_file_changed_by_another_writer_between_reading_and_appending_is_refused_not
     assert!(post_from_atlas(&w, "through a link", "mission_a1").is_err());
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap().lines().count(), 1);
 }
+
+// Every run opens the workroom for itself: two that finish together must not cost either its message.
+#[test]
+fn runs_that_finish_together_each_leave_their_message() {
+    let s = scratch();
+    std::thread::scope(|all| {
+        for run in 0..8 {
+            let root = &s.0;
+            all.spawn(move || {
+                for word in 0..5 {
+                    let ids = Box::new(move || format!("id{run}_{word}"));
+                    let w = Workroom::with(root, Box::new(|| NOW.to_owned()), ids);
+                    post_from_atlas(&w, &format!("{run} {word}"), &format!("mission_{run}")).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(workroom_at(&s.0).unread("tm_wren", 100, &[]).unwrap().messages.len(), 40);
+}

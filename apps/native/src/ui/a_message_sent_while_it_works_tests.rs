@@ -204,6 +204,41 @@ fn an_apps_queued_message_is_read_from_its_file_and_discard_takes_it_out() {
     drop(scene);
 }
 
+/// Only messages that go together are counted as one: a second one with a file is sent by itself afterwards.
+#[test]
+fn a_queue_says_sent_as_one_only_of_the_messages_that_are() {
+    for (file, said) in [(None, "2 messages, sent as one · Sends when Ash finishes"), (Some("notes.md"), "Sends when Ash finishes")] {
+        let (_scene, mut s) = scene(false, Some("First this."));
+        s.queue_rows.push(queued_row("q2", "Then this.", file.into_iter().map(str::to_owned).collect()));
+        let rt = window(s);
+        assert!(drawn(&rt, said).is_some(), "{said}");
+    }
+}
+
+/// Gone from the file before the press: it is not said to be discarded, for it may have been sent.
+#[test]
+fn discarding_an_apps_message_that_has_already_gone_says_so() {
+    let (_scene, mut s) = scene(false, None);
+    s.app_queued = vec![locust_core::app_queue::Row {
+        id: "r1".into(), conversation_id: CONVERSATION.into(), text: "Then run the tests.".into(), message_id: "m1".into(),
+        queued_at: "2026-12-01T00:00:00.000Z".into(), held: None,
+    }];
+    assert!(!discard_app_queued(&mut s, "r1"));
+    assert!(s.app_queued.is_empty());
+    assert!(s.composer_note.as_deref().is_some_and(|note| note.contains("already left the queue")));
+}
+
+/// A pasted picture with nowhere to go is not dropped without a word.
+#[test]
+fn a_pasted_picture_that_cannot_be_saved_says_so() {
+    let (_scene, mut s) = scene(false, None);
+    let dir = s.data.as_ref().unwrap().attachments_dir().unwrap();
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, "a file where the folder goes").unwrap();
+    assert!(save_pasted_image(&mut s, b"png").is_none());
+    assert_eq!(s.composer_note.as_deref(), Some("That picture could not be saved, so it was not attached."));
+}
+
 /// Send now (App.tsx@3dd0bca:11202-11216): off the queue first, then given to the running turn as the person's.
 #[test]
 fn send_now_takes_it_off_the_queue_and_gives_it_to_the_running_turn() {

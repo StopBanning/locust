@@ -56,10 +56,10 @@
   const kindOf = (node) => {
     const type = (node.getAttribute('type') || '').toLowerCase()
     const auto = (node.getAttribute('autocomplete') || '').toLowerCase()
-    const blob = [type, auto, node.getAttribute('name') || '', node.getAttribute('id') || '', node.getAttribute('placeholder') || '', node.getAttribute('aria-label') || ''].join(' ')
+    const blob = [type, auto, node.getAttribute('name') || '', node.getAttribute('id') || '', node.getAttribute('placeholder') || '', node.getAttribute('aria-label') || ''].join(' ').toLowerCase()
     if (type === 'password' || /password|passcode|passphrase/.test(blob)) return 'password'
     if (auto === 'one-time-code' || /one-time-code|\botp\b|verification/.test(blob)) return 'one-time-code'
-    if (/cc-number|cc-csc|cc-exp|\bcvv\b|\bcvc\b/.test(blob)) return 'payment'
+    if (/cc[-_ ]?(number|csc|exp|cvc)|\b(cvv|cvc|csc)\b|card[-_ ]*(number|no\b|num\b)|(credit|debit)[-_ ]?card|security[-_ ]?code|\biban\b/.test(blob)) return 'payment'
     return null
   }
   const sensitiveKind = (el) => {

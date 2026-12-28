@@ -59,8 +59,9 @@ fn refreshes_a_copy_only_when_its_document_changed() {
     std::fs::write(here.0.join("report.docx"), REPORT).unwrap();
     office_words_section(&here.0);
     let copy = here.0.join(OFFICE_WORDS_DIR).join("report.docx.md");
+    let kept_at = std::fs::metadata(&copy).unwrap().modified().unwrap();
     std::fs::write(&copy, "stale words").unwrap();
-    touch(&copy, 60);
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(kept_at).unwrap();
     office_words_section(&here.0);
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "stale words");
     touch(&here.0.join("report.docx"), 120);
@@ -130,4 +131,42 @@ fn keeps_its_copies_out_of_a_repositorys_commits() {
     assert!(office_words_section(&here.0).is_some());
     let exclude = std::fs::read_to_string(here.0.join(".git").join("info").join("exclude")).unwrap_or_default();
     assert!(exclude.lines().any(|line| line.trim_end_matches('/').trim_start_matches('/') == ".locust"), "{exclude}");
+}
+
+// An earlier version put back over a document is older than the copy of the one it replaced.
+#[test]
+fn an_older_document_put_in_its_place_is_read_again() {
+    let here = project();
+    let document = here.0.join("report.docx");
+    std::fs::write(&document, REPORT).unwrap();
+    office_words_section(&here.0);
+    let copy = here.0.join(OFFICE_WORDS_DIR).join("report.docx.md");
+    let kept_at = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    std::fs::write(&copy, "the later version").unwrap();
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(kept_at).unwrap();
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    std::fs::File::options().write(true).open(&document).unwrap().set_modified(earlier).unwrap();
+    office_words_section(&here.0);
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("# Quarterly Report"));
+}
+
+// A folder from somebody else can hold a link where the copy goes: what it leads to is never written.
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_copy_goes_is_never_written_through() {
+    let (here, elsewhere) = (project(), project());
+    let theirs = elsewhere.0.join("profile");
+    std::fs::write(&theirs, "the person's own").unwrap();
+    std::fs::File::options().write(true).open(&theirs).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    std::fs::write(here.0.join("report.docx"), REPORT).unwrap();
+    let copies = here.0.join(OFFICE_WORDS_DIR);
+    std::fs::create_dir_all(&copies).unwrap();
+    std::os::unix::fs::symlink(&theirs, copies.join("report.docx.md")).unwrap();
+    assert_eq!(office_words_section(&here.0), None);
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's own");
+    // Nor through a link one folder up.
+    std::fs::remove_dir_all(&copies).unwrap();
+    std::os::unix::fs::symlink(&elsewhere.0, &copies).unwrap();
+    assert_eq!(office_words_section(&here.0), None);
+    assert!(!elsewhere.0.join("report.docx.md").exists());
 }

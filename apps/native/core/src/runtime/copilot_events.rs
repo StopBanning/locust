@@ -159,7 +159,8 @@ pub struct CopilotNormalizer {
     pub saw_result: bool,
     count: usize,
     open_tools: HashMap<String, (String, Option<String>)>,
-    open_reasoning: HashSet<String>,
+    /// Each open thought, with what it has said so far.
+    open_reasoning: HashMap<String, String>,
     reasoning_ordinals: HashMap<String, String>,
     unknown: HashSet<String>,
     started_run: bool,
@@ -169,6 +170,7 @@ pub struct CopilotNormalizer {
     delivered_length: HashMap<String, usize>,
     host_session: Option<String>,
     stderr: String,
+    output_limit_exceeded: bool,
 }
 
 impl CopilotNormalizer {
@@ -176,6 +178,10 @@ impl CopilotNormalizer {
         self.host_session = session.clone();
         self.thread = session;
         self
+    }
+    /// Locust stopped the run because it sent more than Locust takes in (a line past 8 MiB, or a full queue).
+    pub fn note_output_limit_exceeded(&mut self) {
+        self.output_limit_exceeded = true;
     }
     pub fn set_stderr(&mut self, stderr: &str) {
         self.stderr = stderr.to_owned();
@@ -192,7 +198,7 @@ impl CopilotNormalizer {
         json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
             "signal": null, "stderr": text(&self.stderr, 16384), "stderrTruncated": false,
-            "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
+            "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": self.output_limit_exceeded,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
             // The owned driver supplies observed whole-tree termination evidence.
             "terminationUnconfirmed": self.termination_unconfirmed,
@@ -255,7 +261,9 @@ impl CopilotNormalizer {
             return self.event("run.failed", p);
         }
         if !self.saw_result || exit_code != Some(0) {
-            let message = if self.saw_result {
+            let message = if self.output_limit_exceeded {
+                "Copilot sent more than Locust could record, so the run was stopped rather than leave a gap in its record.".into()
+            } else if self.saw_result {
                 format!(
                     "Copilot CLI exited with code {}.",
                     exit_code
@@ -404,19 +412,28 @@ impl CopilotNormalizer {
         }
         if type_name == "assistant.reasoning_delta" {
             let rid = self.reasoning_key(s(data, "reasoningId"));
-            if !self.open_reasoning.insert(rid.clone()) {
+            if let Some(said) = self.open_reasoning.get_mut(&rid) {
+                said.push_str(s(data, "deltaContent"));
                 return vec![];
             }
+            self.open_reasoning.insert(rid.clone(), s(data, "deltaContent").to_owned());
             return vec![self.event("step.started", json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence}))];
         }
         if type_name == "assistant.reasoning" {
             let rid = self.reasoning_key(s(data, "reasoningId"));
             let was = self.open_reasoning.remove(&rid);
             let mut out = Vec::new();
-            if !was {
+            if was.is_none() {
                 out.push(self.event("step.started", json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence})));
             }
-            out.push(self.event("step.completed", json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence})));
+            let mut done = json!({"stepKind":"reasoning","itemId":format!("reasoning_{rid}"),"evidence":evidence});
+            // The whole thought when Copilot gives it, else the pieces it sent.
+            let whole = s(data, "content");
+            let said = text(if whole.trim().is_empty() { was.as_deref().unwrap_or_default() } else { whole }.trim(), 16384);
+            if !said.is_empty() {
+                done["message"] = json!(said);
+            }
+            out.push(self.event("step.completed", done));
             return out;
         }
         if matches!(

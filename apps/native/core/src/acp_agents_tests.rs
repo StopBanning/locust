@@ -312,6 +312,21 @@ fn says_so_when_the_program_is_not_an_agent_at_all() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_agent_that_leaves_something_holding_its_error_pipe_is_still_answered_for() {
+    let launch = AcpExecutableLaunch { command_name: "sh".into(), executable_path: "/bin/sh".into(), prefix_args: Vec::new(), env: BTreeMap::new() };
+    let begun = std::time::Instant::now();
+    let said = test_acp_agent(
+        &AcpLaunch { launch, args: vec!["-c".into(), "sleep 60 >/dev/null & exit 1".into()] },
+        None,
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(said.starts_with("It stopped without answering."), "{said}");
+    assert!(begun.elapsed() < Duration::from_secs(40), "{:?}", begun.elapsed());
+}
+
 // case: is kept only when it answered, under a name of its own, and found again for a run
 #[test]
 fn is_kept_only_when_it_answered_under_a_name_of_its_own_and_found_again_for_a_run() {
@@ -398,4 +413,33 @@ fn reads_electrons_list_until_it_has_its_own_and_the_first_change_keeps_what_ele
     assert_eq!(names(read_saved_agents(&native)), vec!["Goose"], "the native file starts from Electron's list");
     assert_eq!(std::fs::read_to_string(&electron_file).unwrap(), saved.to_string(), "Electron's file is never written");
     assert_eq!(names(agents.list().unwrap()), vec!["Goose"], "native's own file is read once it has one");
+}
+
+// A list that does not read is not an empty one: the next Add or Remove once wrote over all of it.
+#[test]
+fn a_list_that_does_not_read_is_never_written_over() {
+    let at = TempDir::new("damaged");
+    let line = format!("python3 \"{}\"", write_stub(&at.0).display());
+    let store = AcpAgentsStore::new(at.0.clone(), |_| Some(python_launch()));
+    std::fs::write(at.0.join(ACP_AGENTS_FILE), "{\"agents\":[{\"id\":").unwrap();
+    let said = "The list of your own agents could not be read, so nothing was changed.";
+    assert_eq!(store.save("Mine", &line).unwrap_err(), said);
+    assert_eq!(store.remove("mine").unwrap_err(), said);
+    assert_eq!(std::fs::read_to_string(at.0.join(ACP_AGENTS_FILE)).unwrap(), "{\"agents\":[{\"id\":");
+}
+
+// An agent removed in another window while one is being tested stays removed.
+#[test]
+fn a_change_made_while_an_agent_is_tested_is_kept() {
+    let at = TempDir::new("meanwhile");
+    let line = format!("python3 \"{}\"", write_stub(&at.0).display());
+    let open = || AcpAgentsStore::new(at.0.clone(), |_| Some(python_launch()));
+    let first = open().save("First", &line).unwrap()[0].id.clone();
+    let root = at.0.clone();
+    let slow = AcpAgentsStore::new(at.0.clone(), move |_| {
+        AcpAgentsStore::new(root.clone(), |_| Some(python_launch())).remove(&first).unwrap();
+        Some(python_launch())
+    });
+    let names: Vec<String> = slow.save("Second", &line).unwrap().into_iter().map(|agent| agent.name).collect();
+    assert_eq!(names, ["Second"]);
 }

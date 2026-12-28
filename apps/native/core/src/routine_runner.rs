@@ -360,6 +360,9 @@ pub fn fill_inputs(routine: &Value) -> Result<Value, String> {
 
 /// "2 files changed in its copy, waiting for you under Routines ..." (`waitingWords`).
 fn waiting_words(staged: &Value) -> String {
+    if let Some(why) = staged["unread"].as_str() {
+        return format!("What it changed in its copy could not be read ({why}); the copy is kept as it is");
+    }
     let count = staged["changed"].as_array().map_or(0, Vec::len) + staged["deleted"].as_array().map_or(0, Vec::len);
     let (s, them) = if count == 1 { ("", "it") } else { ("s", "them") };
     format!("{count} file{s} changed in its copy, waiting for you under Routines: Keep writes {them} into the folder, Discard throws {them} away")
@@ -500,6 +503,8 @@ impl Inner {
     }
 
     fn hold(&mut self, routine: &Value, execution: &Value, reason: &str, can_continue: bool, settled: bool, waits: bool) -> Result<(), String> {
+        // A checker's answer can be longer than a receipt keeps, and a hold that cannot be saved leaves the run undecided.
+        let reason = hand_off::head16(reason, crate::routines::progress::MAX_REASON);
         if execution["status"] == "held" && execution["reason"] == reason && execution.get("canContinue") == Some(&json!(can_continue)) {
             return Ok(());
         }
@@ -529,7 +534,10 @@ impl Inner {
             None => (false, format!("{name}, the checker, gave no verdict")),
             Some(Verdict::ChangesNeeded(changes)) => {
                 let trimmed = changes.trim_end_matches(|c: char| c == '.' || c == '!' || c.is_whitespace());
-                let said = if changes.is_empty() { String::new() } else { format!(": {trimmed}") };
+                // Cut here, not by the hold, so what follows it is still said.
+                let short = hand_off::head16(trimmed, 3_000);
+                let more = if short.len() < trimmed.len() { "\u{2026}" } else { "" };
+                let said = if changes.is_empty() { String::new() } else { format!(": {short}{more}") };
                 (false, format!("{name}, the checker, asked for changes{said}"))
             }
         }
@@ -541,11 +549,34 @@ impl Inner {
         let mut staged = None;
         let in_copy = execution["inCopy"] == true;
         if in_copy && let Some(copies) = self.host.copies() {
-            if let (Ok(changes), Some(folder)) = (copies.changes(routine_id), copies.source(routine_id))
-                && changes.changed.len() + changes.deleted.len() > 0
-            {
-                staged = Some(json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
-                    "folder": folder.to_string_lossy(), "changed": changes.changed, "deleted": changes.deleted}));
+            let read = copies.changes(routine_id).and_then(|changes| {
+                if changes.changed.len() + changes.deleted.len() == 0 {
+                    return Ok(None);
+                }
+                let folder = copies.source(routine_id).ok_or("Where this copy came from is not recorded.")?;
+                Ok(Some((changes, folder)))
+            });
+            // What it did cannot be read: that is not "it did nothing", and its copy is the only place the work is.
+            if let Err(why) = &read && copies.path(routine_id).is_ok_and(|copy| copy.exists()) {
+                let routine = self.routines.get(routine_id)?.ok_or("That routine is no longer here.")?;
+                let why = why.trim_end_matches('.');
+                let reason = format!("The run finished, but what it changed in its copy could not be read: {why}. The copy is kept as it is.");
+                self.hold(&routine, execution, &reason, false, true, false)?;
+                return Ok(Some(json!({"unread": why})));
+            }
+            if let Ok(Some((changes, folder))) = read {
+                let count = changes.changed.len() + changes.deleted.len();
+                let left = json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
+                    "folder": folder.to_string_lossy(), "changed": changes.changed, "deleted": changes.deleted});
+                // More than the store keeps: the store would refuse the whole run, on every look from now on.
+                if !crate::routines::progress::valid_staged(&left) {
+                    let routine = self.routines.get(routine_id)?.ok_or("That routine is no longer here.")?;
+                    let why = format!("it changed {count} files, more than Locust can list");
+                    let reason = format!("The run finished, but {why}. The copy is kept as it is.");
+                    self.hold(&routine, execution, &reason, false, true, false)?;
+                    return Ok(Some(json!({"unread": why})));
+                }
+                staged = Some(left);
             }
         }
         self.routines.record_run(routine_id, text(&execution["attemptId"]), staged.clone(), failed)?;
@@ -560,51 +591,76 @@ impl Inner {
     // Policy (c): ask. A missing receipt is not proof of no side effects, so an attempt that cannot be confirmed is
     // held for the person on its card. Reconciliation is retried; the dispatch never is.
     fn reconcile(&mut self) -> Result<(), String> {
+        match self.reconcile_each()?.into_iter().next() {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    /// Every routine, each on its own: one that cannot be brought up to date is named with its reason, and stops no
+    /// other from starting, going on or being put down.
+    fn reconcile_each(&mut self) -> Result<Vec<(String, String)>, String> {
+        let mut failed = Vec::new();
         for routine in self.routines.list()? {
-            let id = text(&routine["routineId"]).to_owned();
-            let Some(execution) = execution_of(&routine) else { continue };
-            if execution["status"] == "abandoned" || self.active.iter().any(|p| p.routine_id == id) {
-                continue;
+            if let Err(why) = self.reconcile_one(&routine) {
+                failed.push((text(&routine["routineId"]).to_owned(), why));
             }
-            // A refusal the dispatch already explained is not re-decided (`settledAtDispatch`).
-            if execution["status"] == "held" && execution["settledAtDispatch"] == true {
-                continue;
+        }
+        Ok(failed)
+    }
+
+    /// Before a routine is started or decided on: only its own trouble is a reason not to.
+    fn reconcile_for(&mut self, routine_id: &str) -> Result<(), String> {
+        match self.reconcile_each()?.into_iter().find(|(id, _)| id == routine_id) {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    fn reconcile_one(&mut self, routine: &Value) -> Result<(), String> {
+        let id = text(&routine["routineId"]).to_owned();
+        let Some(execution) = execution_of(routine) else { return Ok(()) };
+        if execution["status"] == "abandoned" || self.active.iter().any(|p| p.routine_id == id) {
+            return Ok(());
+        }
+        // A refusal the dispatch already explained is not re-decided (`settledAtDispatch`).
+        if execution["status"] == "held" && execution["settledAtDispatch"] == true {
+            return Ok(());
+        }
+        let home = text(&routine["teammateId"]).to_owned();
+        if execution["workspaceId"] != self.host.workspace_id(&home).as_str() {
+            self.hold(routine, &execution, "Open the original workspace to reconcile this attempt. Nothing will be replayed.", false, false, false)?;
+            return Ok(());
+        }
+        let mission = execution["missionId"].as_str().map(str::to_owned);
+        // A mission that is STILL RUNNING is not a mission to review.
+        if mission.as_deref().is_some_and(|m| self.host.is_live(m)) {
+            return Ok(());
+        }
+        let phase = mission.as_deref().and_then(|m| self.host.phase_of(m));
+        let question = mission.as_deref().is_none_or(|m| self.host.asked_a_question(m).unwrap_or(true));
+        let confirmed = phase == Some(Phase::Completed) && !question;
+        let step = execution["step"].as_u64().unwrap_or(1);
+        let verdict = match &mission {
+            Some(m) if confirmed && checks(hand_offs(&execution), step) => {
+                Some(self.checker_said(m, &owner_of(&home, hand_offs(&execution), step)))
             }
-            let home = text(&routine["teammateId"]).to_owned();
-            if execution["workspaceId"] != self.host.workspace_id(&home).as_str() {
-                self.hold(&routine, &execution, "Open the original workspace to reconcile this attempt. Nothing will be replayed.", false, false, false)?;
-                continue;
-            }
-            let mission = execution["missionId"].as_str().map(str::to_owned);
-            // A mission that is STILL RUNNING is not a mission to review.
-            if mission.as_deref().is_some_and(|m| self.host.is_live(m)) {
-                continue;
-            }
-            let phase = mission.as_deref().and_then(|m| self.host.phase_of(m));
-            let question = mission.as_deref().is_none_or(|m| self.host.asked_a_question(m).unwrap_or(true));
-            let confirmed = phase == Some(Phase::Completed) && !question;
-            let step = execution["step"].as_u64().unwrap_or(1);
-            let verdict = match &mission {
-                Some(m) if confirmed && checks(hand_offs(&execution), step) => {
-                    Some(self.checker_said(m, &owner_of(&home, hand_offs(&execution), step)))
-                }
-                _ => None,
-            };
-            if let Some((false, why)) = verdict {
-                self.hold(&routine, &execution, &format!("{why}. The run does not count as done. Review the work, then run the routine again."), false, true, false)?;
-            } else if confirmed && execution["step"] == execution["of"] {
-                self.complete(&id, &execution, None)?;
+            _ => None,
+        };
+        if let Some((false, why)) = verdict {
+            self.hold(routine, &execution, &format!("{why}. The run does not count as done. Review the work, then run the routine again."), false, true, false)?;
+        } else if confirmed && execution["step"] == execution["of"] {
+            self.complete(&id, &execution, None)?;
+        } else {
+            let reason = if confirmed {
+                "The saved step completed. Review the remaining steps before continuing.".to_owned()
+            } else if mission.is_none() {
+                "Dispatch outcome is uncertain: the app stopped before saving a mission receipt. Review external work; nothing will be replayed.".to_owned()
             } else {
-                let reason = if confirmed {
-                    "The saved step completed. Review the remaining steps before continuing.".to_owned()
-                } else if mission.is_none() {
-                    "Dispatch outcome is uncertain: the app stopped before saving a mission receipt. Review external work; nothing will be replayed.".to_owned()
-                } else {
-                    let asked = if question && phase == Some(Phase::Completed) { ", but it asked a question or its answer could not be checked" } else { "" };
-                    format!("Review required: {}{asked}. Nothing will be replayed.", phase_words(phase))
-                };
-                self.hold(&routine, &execution, &reason, confirmed, false, false)?;
-            }
+                let asked = if question && phase == Some(Phase::Completed) { ", but it asked a question or its answer could not be checked" } else { "" };
+                format!("Review required: {}{asked}. Nothing will be replayed.", phase_words(phase))
+            };
+            self.hold(routine, &execution, &reason, confirmed, false, false)?;
         }
         Ok(())
     }
@@ -827,7 +883,7 @@ impl Inner {
     }
 
     fn recover(&mut self, request: &RecoveryRequest) -> Answer<()> {
-        self.reconcile()?;
+        self.reconcile_for(&request.routine_id)?;
         let routine = self.routines.get(&request.routine_id)?;
         let execution = routine.as_ref().and_then(execution_of);
         let (Some(routine), Some(execution)) = (routine, execution) else {
@@ -904,7 +960,7 @@ impl Inner {
         given: Option<&Value>,
         folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
     ) -> Answer<Begun> {
-        self.reconcile()?;
+        self.reconcile_for(routine_id)?;
         let Some(stored) = self.routines.get(routine_id)? else {
             return Ok(Err("That routine no longer exists.".into()));
         };
@@ -1162,21 +1218,27 @@ impl Inner {
     }
 
     fn ended(&mut self) -> Result<(), String> {
+        let mut failed = None;
         // An end callback can fail on a transient disk error: retried here rather than left stuck in RAM.
         for progress in self.active.clone() {
             if self.host.is_live(&progress.mission_id) {
                 continue;
             }
             if self.host.phase_of(&progress.mission_id).is_some() {
-                self.on_run_ended(&progress.mission_id)?;
+                if let Err(why) = self.on_run_ended(&progress.mission_id) {
+                    failed.get_or_insert(why);
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn tick(&mut self, now: DateTime<Utc>) -> Result<Vec<String>, String> {
-        self.ended()?;
-        self.reconcile()?;
+        // Said to the window once the round is done: what one routine could not write is no reason for another to wait.
+        let mut failed = self.ended().err();
+        if let Err(why) = self.reconcile() {
+            failed.get_or_insert(why);
+        }
         let mut started = Vec::new();
         let local = now.with_timezone(&chrono::Local);
         for routine in self.routines.list().unwrap_or_default() {
@@ -1221,8 +1283,12 @@ impl Inner {
                 if let Some(slot) = crate::routines::schedule::base(&routine)
                     .and_then(|base| crate::routines::schedule::missed(schedule, base, opened, local))
                 {
-                    self.routines.record_miss(&id, &iso(slot.with_timezone(&Utc)), &iso(now))?;
-                    self.changed();
+                    match self.routines.record_miss(&id, &iso(slot.with_timezone(&Utc)), &iso(now)) {
+                        Ok(()) => self.changed(),
+                        Err(why) => {
+                            failed.get_or_insert(why);
+                        }
+                    }
                     continue;
                 }
             }
@@ -1242,7 +1308,14 @@ impl Inner {
             } else {
                 None
             };
-            match self.run(&id, arrival.as_ref())? {
+            let answer = match self.run(&id, arrival.as_ref()) {
+                Ok(answer) => answer,
+                Err(why) => {
+                    failed.get_or_insert(why);
+                    continue;
+                }
+            };
+            match answer {
                 Ok(_) => {
                     started.push(id.clone());
                     if kind == "files" {
@@ -1268,7 +1341,7 @@ impl Inner {
                 }
             }
         }
-        Ok(started)
+        failed.map_or(Ok(started), Err)
     }
 }
 

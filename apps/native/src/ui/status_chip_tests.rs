@@ -50,6 +50,20 @@ fn is_a_chip_you_can_change_where_the_thread_has_a_box_naming_its_row_0_733() {
 }
 
 #[test]
+fn a_status_picked_while_writing_goes_below_the_words_already_there() {
+    let mut s = State::default();
+    s.draft.replace_text("half a message");
+    status_pressed(&mut s, &chip_link(), true, body_key(TABLE));
+    let mut rt = drawn(s, true);
+    let (x, y) = rt.find("status-change-green").expect("Done");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert_eq!(rt.state.draft.text,
+        "half a message\n\nMark \"Billing rename\" as Done in the tracker, and say what that changes.");
+}
+
+#[test]
 fn where_there_is_no_box_the_chip_is_the_plain_chip_it_was() {
     let mut s = State::default();
     status_pressed(&mut s, &chip_link(), false, body_key(TABLE));

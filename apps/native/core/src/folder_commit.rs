@@ -24,6 +24,51 @@ const NOT_LOCUST: [&str; 3] = ["--", ".", ":(exclude).locust"];
 pub const CHECKPOINT_MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 const SLOW_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How long a program that has ended is still listened to: one that a hook left running keeps the pipe open for good.
+const AFTER_ITS_END: Duration = Duration::from_secs(2);
+#[cfg(test)]
+thread_local! { static COMMIT_LIMIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(SLOW_TIMEOUT) }; }
+fn commit_limit() -> Duration {
+    #[cfg(test)]
+    { COMMIT_LIMIT.get() }
+    #[cfg(not(test))]
+    { SLOW_TIMEOUT }
+}
+
+/// A pipe read on a thread of its own, and what of it has come so far.
+struct Heard { so_far: std::sync::Arc<Mutex<Vec<u8>>>, reader: std::thread::JoinHandle<std::io::Result<()>> }
+impl Heard {
+    fn start(mut pipe: impl Read + Send + 'static, limit: usize) -> Self {
+        let so_far = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let kept = so_far.clone();
+        let reader = std::thread::spawn(move || {
+            let mut piece = [0; 64 * 1024];
+            loop {
+                let n = match pipe.read(&mut piece) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                };
+                let mut kept = crate::invariants::lock(&kept);
+                let room = limit.saturating_sub(kept.len());
+                kept.extend_from_slice(&piece[..n.min(room)]);
+                if n >= room { return Ok(()); }
+            }
+        });
+        Self { so_far, reader }
+    }
+    /// All of it, or, when something else still holds the pipe at `until`, what came.
+    fn finish(self, until: Instant) -> Result<Vec<u8>, String> {
+        while !self.reader.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if self.reader.is_finished() {
+            self.reader.join().map_err(|_| "output reader failed")?.map_err(|e| e.to_string())?;
+        }
+        Ok(std::mem::take(&mut *crate::invariants::lock(&self.so_far)))
+    }
+}
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_GIT_OUTPUT: usize = 64 * 1024 * 1024;
 
@@ -289,7 +334,9 @@ fn private_path(path: &str) -> bool {
     // A default Mac or Windows volume may see these as the same directory.
     // Reserve the spelling on a case-sensitive Mac too: never guess the
     // volume's case mode from a string. Linux preserves its distinct names.
-    first == ".locust" || (cfg!(any(windows,target_os="macos")) && first.eq_ignore_ascii_case(".locust"))
+    // A Mac disk reads the long s and its joined forms as s and st too.
+    first == ".locust" || (cfg!(any(windows,target_os="macos"))
+        && first.replace('ſ', "s").replace(['ﬅ', 'ﬆ'], "st").eq_ignore_ascii_case(".locust"))
 }
 
 fn valid_commit_name(name:&str)->bool {
@@ -360,15 +407,8 @@ fn run_io(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_n
         let mut pipe = child.stdin.take().ok_or("No input pipe")?;
         Some(std::thread::spawn(move || pipe.write_all(&input)))
     } else { None };
-    let out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let limit = MAX_GIT_OUTPUT + usize::from(complete_names);
-        stdout.take(limit as u64).read_to_end(&mut b).map(|_| b)
-    });
-    let err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        stderr.take(1024 * 1024).read_to_end(&mut b).map(|_| b)
-    });
+    let out = Heard::start(stdout, MAX_GIT_OUTPUT + usize::from(complete_names));
+    let err = Heard::start(stderr, 1024 * 1024);
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -387,8 +427,9 @@ fn run_io(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_n
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    let output = out.join().map_err(|_| "output reader failed")?.map_err(|e| e.to_string())?;
-    let error = err.join().map_err(|_| "error reader failed")?.map_err(|e| e.to_string())?;
+    let until = Instant::now() + AFTER_ITS_END;
+    let output = out.finish(until)?;
+    let error = err.finish(until)?;
     let written = if let Some(job)=writer {
         job.join().map_err(|_| "input writer failed".to_owned())?.map_err(|e|e.to_string())
     } else { Ok(()) };
@@ -474,6 +515,7 @@ fn git_paths(folder: &Path, args: &[&str], paths:&[String], timeout:Duration, pr
 }
 
 
+#[cfg(not(windows))]
 fn norm(path: &str) -> String {
     let joined = path.replace('\\', "/");
     let mut out = String::new();
@@ -485,13 +527,41 @@ fn norm(path: &str) -> String {
     out.trim_end_matches('/').to_lowercase()
 }
 
+// Git reports an ordinary DOS name; Rust's checked Windows folder
+// spelling may be verbatim. Compare the two existing filesystem names
+// after resolution, not their printed forms. Unknown is never permission
+// to take the repository's contents from a nested folder.
+#[cfg(any(windows, test))]
+fn same_existing_top(folder: &Path, reported: &Path) -> bool {
+    if !reported.is_absolute() { return false; }
+    match (folder.canonicalize(), reported.canonicalize()) {
+        (Ok(here), Ok(top)) => here == top,
+        _ => false,
+    }
+}
+
 fn is_top(folder: &Path) -> bool {
     if git(folder, &["rev-parse", "--is-inside-work-tree"]).map(|s| s.trim().to_owned()).as_deref() != Ok("true") {
         return false;
     }
     let top = git(folder, &["rev-parse", "--show-toplevel"]).map(|s| s.trim().to_owned()).unwrap_or_default();
-    let here = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
-    !top.is_empty() && norm(&top) == norm(&here.to_string_lossy())
+    #[cfg(windows)]
+    { same_existing_top(folder, Path::new(&top)) }
+    #[cfg(not(windows))]
+    {
+        let here = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+        !top.is_empty() && norm(&top) == norm(&here.to_string_lossy())
+    }
+}
+
+/// The same names under the same letters: a file shown as changed and deleted since is not the one that was seen.
+fn same_letters(left: &[ChangedFile], right: &[ChangedFile]) -> bool {
+    let by_path = |files: &[ChangedFile]| {
+        let mut files = files.to_vec();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    };
+    by_path(left) == by_path(right)
 }
 
 fn same_files(left: &[String], right: &[String]) -> bool {
@@ -677,16 +747,24 @@ impl FolderCommits {
     /// Commit what was shown, then push or open a pull request if asked (`commit`). `shown` binds the commit to the
     /// list the person saw: a file that changed or appeared since is not taken unseen.
     pub fn commit(&self, folder: &Path, message: &str, then: Then, shown: Option<&[String]>, fixes: Option<u32>) -> CommitResult {
+        self.commit_seen(folder, message, then, fixes, |now| {
+            shown.is_none_or(|shown| same_files(shown, &now.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
+        })
+    }
+
+    /// `commit`, bound to each file's letter too, for a list that showed them (the commit panel).
+    pub fn commit_shown(&self, folder: &Path, message: &str, then: Then, shown: &[ChangedFile], fixes: Option<u32>) -> CommitResult {
+        self.commit_seen(folder, message, then, fixes, |now| same_letters(shown, now))
+    }
+
+    fn commit_seen(&self, folder: &Path, message: &str, then: Then, fixes: Option<u32>, seen: impl Fn(&[ChangedFile]) -> bool) -> CommitResult {
         let mut stage_paths=Vec::new();
         let (branch_now, files_now, remote) = match self.changes_for_commit(folder,&mut stage_paths) {
             FolderChanges::Changes { branch, files, remote } => (branch, files, remote),
             FolderChanges::None(_) => return CommitResult::Refused("There is nothing to commit in this folder now.".into()),
             FolderChanges::Blocked { why, .. } => return CommitResult::Refused(blocked_sentence(why).into()),
         };
-        let paths: Vec<String> = files_now.iter().map(|f| f.path.clone()).collect();
-        if let Some(shown) = shown
-            && !same_files(shown, &paths)
-        {
+        if !seen(&files_now) {
             return CommitResult::Refused(
                 "The folder changed since this was opened, so nothing was committed. Look at the list again, then commit.".into(),
             );
@@ -741,6 +819,8 @@ impl FolderCommits {
         };
         let mut left_out: Vec<String> = Vec::new();
         let mut staged: Option<String> = None;
+        let head = || git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|sha| sha.trim().to_owned());
+        let head_before = head();
         let attempt = (|| -> Result<(), String> {
             // Already staged under .locust/: taken off the index, never committed.
             let staged_names = git_names(folder,&["diff","--cached","--no-renames","--name-only","-z"])?;
@@ -764,9 +844,16 @@ impl FolderCommits {
                 git_paths(folder,&["reset","-q"],&left_out,LOCAL_TIMEOUT,false)?;
             }
             staged = Some(git(folder, &["write-tree"])?.trim().to_owned());
-            git_with(folder, &["commit", "-q", "-m", text], SLOW_TIMEOUT)?;
+            git_with(folder, &["commit", "-q", "-m", text], commit_limit())?;
             Ok(())
         })();
+        // Stopped, or failed, after the commit was made (a hook that runs after it took too long): it is there, and
+        // taking its branch away would lose it.
+        let made = || head().is_some_and(|now| {
+            Some(&now) != head_before.as_ref()
+                && git(folder, &["rev-parse", "--verify", "-q", "HEAD^"]).ok().map(|sha| sha.trim().to_owned()) == head_before
+        });
+        let attempt = if attempt.is_err() && staged.is_some() && made() { Ok(()) } else { attempt };
         if let Err(said) = attempt {
             // Put back only if the index is still what Locust staged: a person who staged something else while a
             // slow hook ran keeps it, and is told.
@@ -782,6 +869,12 @@ impl FolderCommits {
                 "git does not know your name and email yet, so it cannot make the commit as you. Set them with git config user.name and user.email, then commit again.".to_owned()
             } else if lower.contains("nothing to commit") || lower.contains("nothing added to commit") {
                 "There was nothing left to commit.".to_owned()
+            } else if staged.is_none() {
+                format!("git could not take these files: {}", or_no_reason(&said))
+            } else if lower.contains("failed to sign") || lower.contains("failed to write commit object") {
+                format!("git could not sign the commit: {}", or_no_reason(&said))
+            } else if lower.contains("took longer than") {
+                "The commit took too long and was stopped, so nothing was committed.".to_owned()
             } else {
                 format!("Your commit hooks refused the commit: {}", said.trim_start_matches("git commit:").trim_start())
             };

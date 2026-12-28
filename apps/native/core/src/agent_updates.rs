@@ -706,13 +706,17 @@ impl Updates {
         // Look, if due.
         if state.checked_at.is_none_or(|at| self.fx.now() - at >= CHECK_EVERY_MS) {
             let mut latest = state.latest.clone();
+            // A look nobody answered was not a look: it is made again at the next tick, not in six hours.
+            let mut heard = agents.is_empty();
             for agent in &agents {
                 if let Some(release) = self.fx.latest(&agent.package) {
+                    heard = true;
                     latest.insert(agent.package.clone(), release);
                 }
             }
             let held = self.fx.held_versions();
-            state = Saved { checked_at: Some(self.fx.now()), latest, held: held.or(state.held.clone()), ..state };
+            let checked_at = if heard { Some(self.fx.now()) } else { state.checked_at };
+            state = Saved { checked_at, latest, held: held.or(state.held.clone()), ..state };
             self.keep(state.clone());
         }
         let mut next: Vec<View> = vec![];
@@ -753,6 +757,12 @@ impl Updates {
                 Decided::Say(status) => {
                     // A past update is still worth saying until something newer is out.
                     let status = match (&status, state.last.get(&agent.id)) {
+                        // A failed one is not, once that version is here by another way.
+                        (Status::Current, Some(Status::Failed { version, .. }))
+                            if compare_versions(&agent.installed, version) != std::cmp::Ordering::Less =>
+                        {
+                            Status::Current
+                        }
                         (Status::Current, Some(last)) => last.clone(),
                         _ => status,
                     };
@@ -814,6 +824,32 @@ impl Updates {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.fx.changed()));
         self.state()
     }
+}
+
+// ---- an agent's files being replaced, as every Locust process sees it ----
+
+/// The lock held while an agent's files are replaced. The window runs the update and the engine process starts the
+/// turns, so memory cannot tell one what the other does; a lock lets go by itself if its holder dies.
+fn replacing(runtime: &str) -> String {
+    format!("runtime-updating-{runtime}")
+}
+
+/// Hold an agent as being replaced until this is dropped.
+fn hold_replacing(folder: &std::path::Path, runtime: &str) -> Result<crate::shared_write::Locked, String> {
+    crate::shared_write::hold(folder, &replacing(runtime)).map_err(|_| "Another Locust is updating it now.".to_string())
+}
+
+/// Whether some Locust process is replacing this agent's files now: a turn must not start on it.
+pub fn being_replaced(store: &crate::store::Store, runtime: &str) -> bool {
+    KEPT_CURRENT.contains(&runtime)
+        && store.root().join(format!("{}.lock", replacing(runtime))).exists()
+        && crate::shared_write::open(store, &replacing(runtime)).is_ok_and(|file| match file.try_lock() {
+            Ok(()) => {
+                drop(crate::shared_write::Locked::new(file));
+                false
+            }
+            Err(error) => matches!(error, std::fs::TryLockError::WouldBlock),
+        })
 }
 
 // ---- the real effects ----
@@ -973,16 +1009,29 @@ impl Effects for Machine {
         if cfg!(test) {
             return Err("no install runs in a test".into());
         }
+        let folder = self.file.parent().ok_or("Locust's own folder could not be found.")?;
+        let _replacing = hold_replacing(folder, runtime)?;
         let name = crate::agents::known().find(|(id, _)| *id == runtime).map_or(runtime, |(_, n)| n);
         crate::agent_install::for_this_machine().install(runtime, name, Some(version), &mut |_| {}).map_err(|f| f.what)
     }
 
     fn load(&self) -> Option<Saved> {
-        saved_updates_from(&serde_json::from_slice(&std::fs::read(&self.file).ok()?).ok()?)
+        let bytes = match std::fs::read(&self.file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            read => read.unwrap_or_default(),
+        };
+        let saved = serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| saved_updates_from(&value));
+        // There but unreadable: the person may have turned updates off, and one they refused is the worse mistake.
+        Some(saved.unwrap_or_else(|| Saved { automatic: false, chosen: true, ..nothing_saved() }))
     }
 
     fn save(&self, saved: &Saved) {
-        let _ = std::fs::write(&self.file, saved.to_json().to_string());
+        // Beside it, then into its place: a write cut short never leaves half a file, which would forget the switch.
+        let whole = self.file.with_extension(format!("json.{}.tmp", crate::invariants::unique_nanos()));
+        let written = std::fs::write(&whole, saved.to_json().to_string()).and_then(|()| std::fs::rename(&whole, &self.file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&whole);
+        }
     }
 
     fn updated(&self, _runtime: &str) {}
@@ -1023,9 +1072,14 @@ pub fn update_line(view: Option<&View>, now: chrono::DateTime<chrono::Local>) ->
     })
 }
 
-/// Whether a row offers Update: a newer version is out and waiting on the person, or on nothing using it.
+/// Whether a row offers Update: a newer version is out and waiting on the person, or on nothing using it, or the last
+/// try failed and can be made again.
 pub fn offers_update(view: Option<&View>) -> bool {
-    view.is_some_and(|v| matches!(&v.status, Status::Waiting { why, .. } if *why != Why::TooNew))
+    view.is_some_and(|v| match &v.status {
+        Status::Waiting { why, .. } => *why != Why::TooNew,
+        Status::Failed { .. } => true,
+        _ => false,
+    })
 }
 
 /// The switch's own sentence, saying what an update costs either way.

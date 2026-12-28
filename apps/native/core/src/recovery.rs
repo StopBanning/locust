@@ -36,9 +36,7 @@ pub fn offer(phase: &str, points: &[Value], issues: usize) -> Option<Offer> {
             Some("safe" | "approval-required")
         )
     {
-        return Some(Offer::Refused(format!(
-            "{reason} Continuing from a record the app cannot vouch for would build on work it cannot describe."
-        )));
+        return Some(unvouched(reason));
     }
     Some(Offer::Resume {
         epoch: p["epoch"].as_u64().unwrap_or(0),
@@ -54,6 +52,12 @@ pub fn offer(phase: &str, points: &[Value], issues: usize) -> Option<Offer> {
             Vec::new()
         },
     })
+}
+/// The refusal for a turn whose record cannot be vouched for, after `reason`.
+pub(crate) fn unvouched(reason: &str) -> Offer {
+    Offer::Refused(format!(
+        "{reason} Continuing from a record the app cannot vouch for would build on work it cannot describe."
+    ))
 }
 /// ResumeCard.tsx: the control a Resume offer shows, in Electron's words: "Resume from checkpoint", or "Resume anyway"
 /// when an action never reported back (the caution beside it, `RESUME_CAUTION`). A refusal has none.

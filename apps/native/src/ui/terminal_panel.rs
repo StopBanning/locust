@@ -289,6 +289,7 @@ fn add(s: &mut State) {
 
 /// TerminalPanel.tsx:41–54 captures the conversation at the press; the host resolves its folder off the frame.
 fn add_shell(s: &mut State, id: Option<&str>) {
+    s.terminal.menu = false;
     if s.terminal.open_job.is_some() {
         return;
     }
@@ -297,7 +298,8 @@ fn add_shell(s: &mut State, id: Option<&str>) {
         return;
     }
     if s.terminal.shells.is_empty() {
-        s.terminal.shells = login_shells();
+        // What the panel drew already asked for, unless that found none.
+        s.terminal.shells = s.terminal.drawn_shells.get().filter(|known| !known.is_empty()).cloned().unwrap_or_else(login_shells);
     }
     let shell = match id {
         Some(id) => s.terminal.shells.iter().find(|one| one.id == id),
@@ -453,6 +455,7 @@ pub(super) fn toggle_open(s: &mut State) {
         return;
     }
     s.terminal.open = !s.terminal.open;
+    s.terminal.menu = false;
     close_competing_panes(s);
     if s.terminal.open && !s.terminal.mounted {
         s.terminal.mounted = true;
@@ -470,7 +473,7 @@ pub(super) fn close_competing_panes(s: &mut State) {
     }
     crate::changes_panel::close(s);
     s.inspector_open = false;
-    s.review = None;
+    crate::review_changes::leave(s);
     s.beside = None;
     crate::reply_actions::cancel_file_open(s);
     s.file_view = None;
@@ -752,6 +755,14 @@ pub(super) fn carry(s:&mut State,prompt:String)->String {
     for (index,_) in &blocks {s.terminal.commands[*index].carried=true;}
     with_carry(prompt,blocks)
 }
+/// Keep every command's output from the message about to go, which is not the person's own next one. They stay in their
+/// places: a running command is found by its position.
+pub(super) fn hold_carried(s: &mut State) -> Vec<bool> {
+    s.terminal.commands.iter_mut().map(|entry| std::mem::replace(&mut entry.carried, true)).collect()
+}
+pub(super) fn release_carried(s: &mut State, held: Vec<bool>) {
+    for (entry, carried) in s.terminal.commands.iter_mut().zip(held) { entry.carried = carried; }
+}
 /// .lc-commandlog uses the regular width token even in Electron's compact shell.
 pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
     if !s.terminal.commands.is_empty() || s.own_commands.ask.is_some() {
@@ -998,9 +1009,32 @@ fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Opti
     }
     out
 }
+/// The words between two cells of the screen, either way round, each row on its own line.
+fn selected_words(screen: &vt100::Screen, a: usize, b: usize) -> String {
+    let cols = screen.size().1.get() as usize;
+    let mut out = String::new();
+    for pos in a.min(b)..=a.max(b) {
+        if pos > a.min(b) && pos % cols == 0 {
+            out.push('\n');
+        }
+        if let Some(c) = screen.cell((pos / cols) as u16, (pos % cols) as u16) {
+            // The second half of a wide letter: the letter is already there.
+            if c.is_wide_continuation() {
+                continue;
+            }
+            out.push_str(if c.contents().is_empty() { " " } else { c.contents() });
+        }
+    }
+    out
+}
+
 fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     // Ctrl+` is the window's, to close the terminal it is typing in; the shell never sees it.
     if is_toggle_key(event) {
+        return false;
+    }
+    // Nor the Escape that puts the shell menu away (main.rs `on_key`).
+    if s.terminal.menu && event.key == Key::Escape {
         return false;
     }
     let Some(t) = s.terminal.tabs.get_mut(s.terminal.active) else {
@@ -1010,29 +1044,7 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     // chord goes on to the shell (Ctrl+C, an interrupt, off macOS).
     if event.is_command('c') && !event.mods.alt && s.terminal.selection.is_some() {
         let parser = crate::invariants::lock(&t.screen);
-        let screen = parser.screen();
-        let (_, cols) = screen.size();
-        let words = if let Some((a, b)) = s.terminal.selection {
-            let mut out = String::new();
-            for pos in a.min(b)..=a.max(b) {
-                if pos > a.min(b) && pos % cols.get() as usize == 0 {
-                    out.push('\n');
-                }
-                if let Some(c) = screen.cell(
-                    (pos / cols.get() as usize) as u16,
-                    (pos % cols.get() as usize) as u16,
-                ) {
-                    out.push_str(if c.contents().is_empty() {
-                        " "
-                    } else {
-                        c.contents()
-                    });
-                }
-            }
-            out
-        } else {
-            String::new()
-        };
+        let words = s.terminal.selection.map(|(a, b)| selected_words(parser.screen(), a, b)).unwrap_or_default();
         tx.copy_with_status(words, |s: &mut State, written, _| {
             if !written {
                 s.terminal.error = Some(COPY_FAILED.into());
@@ -1242,7 +1254,7 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
     }
     head = head.child(
         head_action(&l, &crate::look::icons::CLOSE, "terminal-hide", "Hide terminal", "Hide terminal (shells keep running)", false)
-            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.open = false; }),
+            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.menu = false; s.terminal.open = false; }),
     );
     // `.lc-terminal__tabs`: a strip that scrolls sideways, a hairline under it; each tab and its close at 8 of padding.
     let mut tabs = row().key("terminal-tabs").w_full().scroll_x().border_sides([0., 0., 1., 0.], l.c("border-hairline"))
@@ -1253,6 +1265,8 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
         let leaf = t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
         let on = i == s.terminal.active;
         let words = format!("{shell} · {leaf}");
+        // The tab itself, not its place: one before it may have closed since this was drawn.
+        let pressed = t.screen.clone();
         let tab = row()
             .key(format!("terminal-tab-{i}"))
             .padding(8.)
@@ -1265,6 +1279,7 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| {
+                let Some(i) = s.terminal.tabs.iter().position(|tab| std::sync::Arc::ptr_eq(&tab.screen, &pressed)) else { return };
                 if s.terminal.active != i && let Some(old) = s.terminal.tabs.get(s.terminal.active) {
                     crate::invariants::lock(&old.screen).clear_announcement();
                 }
@@ -1420,7 +1435,12 @@ fn shell_menu(l: &crate::look::controls::Look, shells: &[Shell]) -> El {
         .fill(l.c("bg-raised"))
         .raise()
         .role("menu")
-        .label("Shells");
+        .label("Shells")
+        .on_press_outside(|s: &mut State, target, _| {
+            // The arrow opens and closes it by itself.
+            if target.is_some_and(|path| path.split('/').any(|part| part == "terminal-shells")) { return; }
+            s.terminal.menu = false;
+        });
     for shadow in l.t.shadows("shadow-dropdown") {
         menu = menu.box_shadow(shadow);
     }
@@ -1546,7 +1566,10 @@ pub(super) fn shown_terminal(s: &State) -> Option<TerminalOffer> {
     let runtime = latest.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty());
     let model = latest.map(|m| m.model.as_str()).filter(|m| !m.is_empty());
     let name = selected_conversation(s).map(|(t, _)| t.name.clone());
-    terminal_offer(runtime, model, mission_id, turn_running(s), name.as_deref(), false)
+    // Antigravity's own window has no session to open; its CLI has.
+    let antigravity_cli = s.settings_panel.agents.as_ref()
+        .is_some_and(|agents| agents.iter().any(|found| found.id == "antigravity" && found.through_cli));
+    terminal_offer(runtime, model, mission_id, turn_running(s), name.as_deref(), antigravity_cli)
 }
 
 /// Open in terminal, from the More actions menu: the conversation's session resumed in its runtime's own interface.

@@ -112,6 +112,23 @@ fn copies_a_project_file_a_folder_of_its_own_lacks_and_names_the_copy() {
     assert_eq!(read(&p.own.join(".git/info/exclude")), "# mine\n.locust/\n");
 }
 
+/// A pasted file and a project file of one name go to a folder that has neither: each keeps its own words.
+#[test]
+fn a_pasted_file_and_a_project_file_of_one_name_are_two_files() {
+    for listed in [[".locust/attachments/report.txt", "docs/report.txt"], ["docs/report.txt", ".locust/attachments/report.txt"]] {
+        let p = project();
+        write(&p.root.join(".locust/attachments/report.txt"), "pasted");
+        write(&p.root.join("docs/report.txt"), "from the project");
+        let sent = attachments_for_run_with(&with_attachments("Compare.", &files(&listed)), &p.root, &p.own, |_, _, _| None);
+        let named = split_attachments(&sent).1;
+        let words = |at: &str| if at.starts_with("docs/") { "from the project" } else { "pasted" };
+        assert_eq!(named.len(), 2);
+        for (path, listed) in named.iter().zip(listed) {
+            assert_eq!(read(&p.own.join(path)), words(listed), "{listed}");
+        }
+    }
+}
+
 // case: never reads outside the project for a path that climbs out of it
 #[test]
 fn never_reads_outside_the_project_for_a_path_that_climbs_out_of_it() {
@@ -210,7 +227,13 @@ fn only_a_file_the_person_picked_is_copied_in_and_a_refused_start_leaves_nothing
     let p = project();
     let secret = p.outer.join("secret.txt").to_string_lossy().into_owned();
     let inside = p.root.join("NOTES.md").to_string_lossy().into_owned();
-    let odd = p.outer.join("two\nlines.txt").to_string_lossy().into_owned();
+    // Win32 cannot create U+000A in a filename. DEL is legal on NTFS and
+    // still takes attachment_preamble's identical JSON-quoted branch.
+    #[cfg(windows)]
+    let odd_name = "two\u{007f}lines.txt";
+    #[cfg(not(windows))]
+    let odd_name = "two\nlines.txt";
+    let odd = p.outer.join(odd_name).to_string_lossy().into_owned();
     std::fs::write(&odd, "odd").unwrap();
     let copy = p.root.join(".locust/attachments/secret.txt");
     let prompt = with_attachments("Read these.", &[secret.clone(), inside.clone(), "src/app.ts".into()]);
@@ -245,4 +268,19 @@ fn only_a_file_the_person_picked_is_copied_in_and_a_refused_start_leaves_nothing
     assert!(PickedCopies::place(&with_attachments("Read these.", &both), &both, &p.root).is_err());
     assert!(!copy.exists());
     assert_eq!(read(&p.outer.join("secret.txt")), "secret");
+}
+
+/// The person's own ignore list holds a name in an older alphabet: the line is added and nothing of theirs is lost.
+#[test]
+fn an_ignore_list_that_is_not_plain_text_keeps_every_rule_of_the_persons() {
+    let p = project();
+    let exclude = p.root.join(".git").join("info").join("exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    let theirs = b"secrets.env\ncaf\xe9.txt\nlast".to_vec();
+    std::fs::write(&exclude, &theirs).unwrap();
+    keep_out_of_git(&p.root);
+    let after = std::fs::read(&exclude).unwrap();
+    assert_eq!(after, [theirs.as_slice(), b"\n.locust/\n"].concat());
+    keep_out_of_git(&p.root);
+    assert_eq!(std::fs::read(&exclude).unwrap(), after);
 }

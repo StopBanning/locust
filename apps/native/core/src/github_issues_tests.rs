@@ -89,6 +89,7 @@ fn says_how_old_an_issue_is() {
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-19T12:00:00Z").unwrap().timestamp_millis();
     assert_eq!(issue_age("2026-10-19T11:00:00Z", now), "1 hour ago");
     assert_eq!(issue_age("2026-10-17T12:00:00Z", now), "2 days ago");
+    assert_eq!(issue_age("2025-10-22T12:00:00Z", now), "1 year ago", "362 days is twelve months, and not yet 365 days");
     assert_eq!(issue_age("not a date", now), "");
 }
 
@@ -282,4 +283,17 @@ fn job221_browser_issues_refuse_unreadable_and_wrong_repository_and_return_exact
         json!({"title":"Fixture","url":"https://github.com/other/project/issues/5","body":"","comments":[],"labels":[]}).to_string()
     });
     assert!(desk_issues(&wrong_repository,expected,Some(5),|_|panic!("other repository")).is_err());
+}
+
+// Judged as the address that will be asked for, not as it is written.
+#[test]
+fn a_picture_from_anywhere_else_is_never_fetched_however_it_is_written() {
+    for bad in [r"https://evil.example\.githubusercontent.com/a.png", "https://evil.example\\@github.com/user-attachments/a", "https://a:b@github.com/user-attachments/a", "http://github.com/user-attachments/a"] {
+        assert_eq!(allowed_image_url(bad), None, "{bad}");
+    }
+    let good = "https://private-user-images.githubusercontent.com/1/a.png?jwt=x";
+    assert_eq!(allowed_image_url(good).as_deref(), Some(good));
+    // A capital that is longer in small letters, before the picture, neither loses it nor cuts a letter in half.
+    let text = "\u{130}\u{130}\u{130} <img src=\"https://github.com/user-attachments/assets/1\">";
+    assert_eq!(issue_image_urls(&[text]), ["https://github.com/user-attachments/assets/1"]);
 }

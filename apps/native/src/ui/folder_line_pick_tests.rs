@@ -143,3 +143,18 @@ fn a_brief_pasted_into_a_teammates_new_conversation_stays_on_that_page() {
     let after = profile.dir("after").canonicalize().unwrap();
     assert_eq!(open_folder(&s).map(|p| PathBuf::from(p).canonicalize().unwrap()), Some(after));
 }
+
+#[test]
+fn a_line_still_being_typed_opens_no_folder_on_its_way() {
+    let (profile, mut s) = Profile::create(false);
+    let before = open_folder(&s);
+    let line = format!("Folder: {}", profile.dir("after").display());
+    for end in ["Folder: /".len(), line.len()] {
+        s.draft.replace_text(&line[..end]);
+        assert!(!poll(&mut s, &mut Tx::default()), "{}", &line[..end]);
+        assert_eq!(open_folder(&s), before);
+    }
+    s.draft.replace_text(format!("{line}\n"));
+    assert!(poll(&mut s, &mut Tx::default()));
+    assert_ne!(open_folder(&s), before);
+}

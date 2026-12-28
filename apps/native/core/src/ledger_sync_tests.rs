@@ -154,3 +154,59 @@ fn a_writer_syncs_what_waits_as_it_lets_go() {
     drop(w);
     assert!(counts::syncs(&path) > before, "text that waited was not synced as the writer let go");
 }
+
+fn said(w: &LedgerWriter) -> Vec<String> {
+    std::fs::read_to_string(&w.path).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|r| r["event"]["type"] == "message.delta")
+        .map(|r| r["event"]["payload"]["text"].as_str().unwrap().to_owned()).collect()
+}
+fn words(item: &str, text: &str) -> Event {
+    event("message.delta", json!({"itemId": item, "operation": "append", "text": text}))
+}
+
+/// A streamed answer brings a key's value in pieces, and no piece holds it whole.
+#[test]
+fn a_key_streamed_in_pieces_is_taken_out_and_no_other_word_is_lost() {
+    let (_t, mut w) = writer("key-pieces");
+    w.take_out(vec![crate::teammate_keys::RunKey { name: "WEATHER".into(), value: "zq81-long-value".into() }]);
+    w.append_all(&[event("run.started", json!({}))]).unwrap();
+    w.append_all(&[words("a", "It is zq8")]).unwrap();
+    w.append_all(&[words("a", "1-long"), words("b", "zq is a word")]).unwrap();
+    w.append_all(&[words("a", "-value, there. zq")]).unwrap();
+    w.append_all(&[tool("tool.completed", 1)]).unwrap();
+    let all = said(&w);
+    assert!(!std::fs::read_to_string(&w.path).unwrap().contains("long"), "{all:?}");
+    assert_eq!(all.concat(), "It is zq is a word[key WEATHER], there. zq");
+}
+
+/// Words held back at the very end are written before how the turn ended.
+#[test]
+fn words_held_back_are_written_before_the_ending() {
+    let (_t, mut w) = writer("key-ending");
+    w.take_out(vec![crate::teammate_keys::RunKey { name: "WEATHER".into(), value: "zq81-long-value".into() }]);
+    w.append_all(&[event("run.started", json!({})), words("a", "Ends in zq8")]).unwrap();
+    assert_eq!(said(&w), ["Ends in "]);
+    w.append("run.completed", json!({}), None).unwrap();
+    assert_eq!(said(&w).concat(), "Ends in zq8");
+    let text = std::fs::read_to_string(&w.path).unwrap();
+    assert!(text.lines().last().unwrap().contains("run.completed"), "{text}");
+}
+
+/// A drive that has gone away is not asked once a second for ever: the ledger is left after a while, and the next
+/// write asks again.
+#[test]
+fn a_sync_that_keeps_failing_is_left_until_the_next_write() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (_t, w) = writer("failing");
+    let file = std::fs::OpenOptions::new().append(true).open(&w.path).unwrap();
+    let unsynced = Unsynced::default();
+    unsynced.written.store(1, SeqCst);
+    SYNC_FAILS.with(|fails| fails.set(true));
+    let tries = (1..=1_000).find(|_| !unsynced.sync(&file, &w.path));
+    SYNC_FAILS.with(|fails| fails.set(false));
+    assert_eq!(tries, Some(30));
+    // Written to again with the drive back, everything reaches it, and a later failure is given its full time again.
+    unsynced.written.store(2, SeqCst);
+    assert!(!unsynced.sync(&file, &w.path), "nothing waits");
+    assert_eq!((unsynced.synced.load(SeqCst), unsynced.failed.load(SeqCst)), (2, 0));
+}

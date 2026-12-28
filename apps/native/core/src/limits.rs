@@ -70,7 +70,13 @@ pub fn limited_runtimes_from_at(missions: &[Vec<Value>], now_ms: i64) -> HashMap
             let (relevant, said) = if kind == "route.limit_detected"
                 && payload.get("kind").and_then(Value::as_str) == Some("quota-exhausted")
             {
-                (true, payload.get("message").and_then(Value::as_str).map(str::to_owned))
+                (true, payload.get("message").and_then(Value::as_str).map(|said| match payload["resetsAt"].as_str() {
+                    // Codex's message names a clock time; its moment is beside it, and is said as the others say theirs.
+                    Some(at) if reset_millis(said).is_none() => {
+                        format!("{}, resets {at}", said.split(", resets ").next().unwrap_or(said))
+                    }
+                    _ => said.to_owned(),
+                }))
             } else if kind == "run.completed" {
                 (true, None)
             } else {
@@ -150,12 +156,41 @@ pub fn recorded_limits_at(store: &Store, now_ms: i64) -> HashMap<String, String>
 
 /// Read both ledgers, lifting Antigravity when a cached live `/usage` reading shows quota left.
 pub fn limited_runtimes_at(store: &Store, now_ms: i64) -> HashMap<String, String> {
-    let mut limited = recorded_limits_at(store, now_ms);
-    if let Some(reading) = crate::antigravity_usage::cached_usage_text() {
-        let readings = HashMap::from([("antigravity".to_owned(), reading)]);
-        lift_limits_from_readings(&mut limited, &readings);
+    let missions = crate::usage_ledger::missions_with(store, LIMIT_WORDS);
+    limited_with_reading_at(&missions, crate::antigravity_usage::cached_usage_text(), now_ms)
+}
+
+/// The recorded limits, less Antigravity's when `reading` shows quota left and was taken after the limit was hit: one
+/// from before it says nothing of it.
+fn limited_with_reading_at(missions: &[Vec<Value>], reading: Option<String>, now_ms: i64) -> HashMap<String, String> {
+    let mut limited = limited_runtimes_from_at(missions, now_ms);
+    if let Some(reading) = reading
+        && reading_is_newer(&reading, latest_limit_at(missions, "antigravity"))
+    {
+        lift_limits_from_readings(&mut limited, &HashMap::from([("antigravity".to_owned(), reading)]));
     }
     limited
+}
+
+fn event_time(text: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(text.trim()).ok()
+}
+
+/// When `runtime` last said a limit was reached.
+fn latest_limit_at(missions: &[Vec<Value>], runtime: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    missions
+        .iter()
+        .flatten()
+        .map(|record| &record["event"])
+        .filter(|event| event["type"] == "route.limit_detected" && event["sourceAdapter"] == runtime)
+        .filter_map(|event| event["occurredAt"].as_str().and_then(event_time))
+        .max()
+}
+
+/// Whether a reading ("... as of <when>") is from after `limit`. One that does not say when is not taken for newer.
+fn reading_is_newer(reading: &str, limit: Option<chrono::DateTime<chrono::FixedOffset>>) -> bool {
+    let Some(limit) = limit else { return true };
+    reading.rsplit_once(" as of ").and_then(|(_, when)| event_time(when)).is_some_and(|read| read > limit)
 }
 
 /// Read limited runtimes right now from both the native and Electron mission ledgers.

@@ -120,7 +120,9 @@ fn job220_history_fence_never_offers_a_stale_devices_buffer_or_overflow_as_succe
     assert_eq!(page.history("new","mission-history:list",&history).unwrap(),vec![update(2)]);
     page.take(Some("new"));
     for n in 0..=PENDING_ITEMS{assert!(page.event(update(n+1)).is_none());}
-    assert!(page.history("new","mission-history:list",&history).is_err());
+    // The record is still read. No word held before the gap is offered as if nothing were missing, and none after it.
+    assert!(page.history("new","mission-history:list",&history).unwrap().is_empty());
+    assert!(page.event(update(PENDING_ITEMS+2)).is_none());
     page.take(None);
     assert!(page.event(update(3)).is_none());
 }
@@ -169,7 +171,27 @@ fn job220_pending_history_is_byte_bounded_as_well_as_item_bounded(){
             "missionId":"m_live","runId":"run_m_live","sequence":seq,"type":"message.delta","payload":{"text":text}}})).is_none());
     }
     let empty=DeskValue::Json(json!({"ok":true,"data":{"missions":[]}}));
-    assert!(page.history("browser","mission-history:list",&empty).is_err());
+    assert!(page.history("browser","mission-history:list",&empty).unwrap().is_empty());
+    assert!(page.lost,"what was held is let go of, not handed on");
+}
+
+#[test]
+fn one_busy_conversation_nobody_opened_never_stops_the_other_live_replies(){
+    let mut page=Delivery::default();page.take(Some("browser"));
+    let update=|id:&str,seq:u64|json!({"kind":"event","missionId":id,"runId":format!("run_{id}"),"event":{
+        "missionId":id,"runId":format!("run_{id}"),"sequence":seq,"type":"message.delta","payload":{"text":"one"}}});
+    let list=DeskValue::Json(json!({"ok":true,"data":{"missions":[
+        {"missionId":"m_open","eventCount":0,"digest":"known","events":[]},{"missionId":"m_row","eventCount":0,"events":[]}]}}));
+    assert!(page.history("browser","mission-history:list",&list).unwrap().is_empty());
+    let held=PENDING_ITEMS as u64+1;
+    for seq in 1..=held{assert!(page.event(update("m_row",seq)).is_none());}
+    assert_eq!(page.event(update("m_open",1)),Some(update("m_open",1)));
+    // Words let go of are not skipped over: a read from before them does not open that conversation's feed.
+    let whole=|count:u64|DeskValue::Json(json!({"ok":true,"data":{"mission":{"missionId":"m_row","eventCount":count,"digest":"known","events":[]}}}));
+    assert!(page.history("browser","mission-history:read",&whole(held-1)).unwrap().is_empty());
+    assert!(page.event(update("m_row",held+1)).is_none());
+    assert_eq!(page.history("browser","mission-history:read",&whole(held)).unwrap(),vec![update("m_row",held+1)]);
+    assert_eq!(page.event(update("m_row",held+2)),Some(update("m_row",held+2)));
 }
 
 fn host_with_history(handler:crate::desk_host::DeskHandler,tell:impl Fn(&str,&[crate::desk_host::DeskTell])->bool+Send+Sync+'static)->crate::desk_host::DeskHost{
@@ -260,7 +282,7 @@ fn job220_old_history_worker_cannot_move_a_same_pairings_fresh_page_cut(){
 }
 
 #[test]
-fn job220_full_or_failed_live_delivery_requires_a_fresh_history_instead_of_replaying(){
+fn job220_full_or_failed_live_delivery_still_reads_the_record_and_never_replays(){
     use crate::desk_host::DeskTell;
     let sent=Arc::new(Mutex::new(Vec::new()));let copy=sent.clone();
     let fail=Arc::new(AtomicBool::new(false));let bad=fail.clone();
@@ -273,7 +295,9 @@ fn job220_full_or_failed_live_delivery_requires_a_fresh_history_instead_of_repla
     host.flush();
     assert!(event_sequence(&sent.lock().unwrap()).is_empty(),"a partial live batch is not a recovery ledger");
     host.handle("browser",&[call("after-overflow")]);host.flush();
-    assert!(sent.lock().unwrap().iter().any(|t|matches!(t,DeskTell::ResErr{id,..} if id=="after-overflow")));
+    // The record was never at fault: it is answered, with no live word added to it.
+    assert!(sent.lock().unwrap().iter().any(|t|matches!(t,DeskTell::ResOk{id,..} if id=="after-overflow")));
+    assert!(event_sequence(&sent.lock().unwrap()).is_empty());
     let restarted=take(&host,"fresh");
     host.handle("browser",&[call("fresh-history")]);host.flush();
     fail.store(true,Ordering::Release);
@@ -283,7 +307,7 @@ fn job220_full_or_failed_live_delivery_requires_a_fresh_history_instead_of_repla
     host.handle("browser",&[call("after-send-failed")]);host.flush();
     let all=sent.lock().unwrap();
     assert_eq!(event_sequence(&all),[1],"only the failed attempt, never a replay or later fragment");
-    assert!(all.iter().any(|t|matches!(t,DeskTell::ResErr{id,..} if id=="after-send-failed")));
+    assert!(all.iter().any(|t|matches!(t,DeskTell::ResOk{id,..} if id=="after-send-failed")));
 }
 
 #[test]

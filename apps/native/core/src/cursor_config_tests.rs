@@ -75,6 +75,25 @@ fn is_put_back_when_the_run_ends_and_everything_else_in_the_file_comes_back_exac
     assert!(fs::read_to_string(&f.kept).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_private_file_stays_private_and_a_link_stays_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("private");
+    let real = f.dir.join("elsewhere.json");
+    fs::write(&real, "{}").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &f.file).unwrap();
+    f.write(&merged(&[sign_in(), grok()], Some(1)));
+    let g = f.guard();
+    g.before("composer-2.5");
+    f.write(&merged(&[sign_in(), composer()], Some(1)));
+    g.after();
+    assert_eq!(f.config(), merged(&[sign_in(), grok()], Some(1)));
+    assert!(fs::symlink_metadata(&f.file).unwrap().file_type().is_symlink());
+    assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
 #[test]
 fn never_keeps_the_sign_in_anywhere_of_its_own_even_mid_run() {
     let f = Fixture::new("signin");
@@ -235,4 +254,33 @@ fn no_cursor_cli_no_warm_up() {
     }
     assert_eq!(lookups.load(Ordering::SeqCst), 1);
     assert_eq!(warms.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_overlapping_run_whose_model_cursor_never_saved_does_not_hide_the_first_ones() {
+    let f = Fixture::new("overlap-unsaved");
+    f.write(&merged(&[sign_in(), grok()], None));
+    let g = f.guard();
+    g.before("composer-2.5");
+    f.write(&merged(&[sign_in(), composer()], None));
+    g.before("gpt-6-sol");
+    g.after();
+    g.after();
+    assert_eq!(f.config(), merged(&[sign_in(), grok()], None));
+}
+
+#[test]
+fn what_could_not_be_put_back_is_kept_and_not_taken_for_the_persons_choice() {
+    let f = Fixture::new("unreadable");
+    f.write(&merged(&[sign_in(), grok()], None));
+    let g = f.guard();
+    g.before("composer-2.5");
+    fs::write(&f.file, "{ half a fi").unwrap();
+    g.after();
+    assert!(f.kept.exists(), "the person's own model is still written down");
+    f.write(&merged(&[sign_in(), composer()], None));
+    g.before("composer-2.5");
+    g.after();
+    assert_eq!(f.config(), merged(&[sign_in(), grok()], None));
+    assert!(!f.kept.exists());
 }

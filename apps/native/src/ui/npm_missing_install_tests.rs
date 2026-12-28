@@ -88,6 +88,19 @@ fn an_install_npm_cannot_run_starts_nothing_and_says_why() {
     assert!(words(&rt).contains("npm install -g @github/copilot"), "the line is still there to run by hand: {}", words(&rt));
 }
 
+// Node.js was put in by hand: the answer from before it is not kept until a restart.
+#[test]
+fn check_again_and_the_node_page_both_ask_npm_again() {
+    let mut rt = window(Some(false));
+    press(&mut rt, "agents-check-again");
+    assert_eq!(NPM_STAND_IN.with(|c| c.get()), None, "Check again drops what npm said");
+    let mut rt = window(Some(false));
+    press(&mut rt, "agents-get-nodejs");
+    assert_eq!(rt.state.opened_links, [locust_core::published_links::NODE_LINK]);
+    assert!(rt.state.agents_install.vendor_visit == VendorVisit::Opened, "coming back from its page asks everything again");
+    NPM_STAND_IN.with(|c| c.set(None));
+}
+
 #[test]
 fn with_npm_there_or_never_asked_install_runs_and_its_end_asks_npm_again() {
     for npm in [Some(true), None] {

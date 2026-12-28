@@ -418,12 +418,37 @@ fn errno_name(code: i32) -> Option<&'static str> {
             _ => return None,
         })
     }
-    #[cfg(not(unix))]
-    {
-        let _ = code;
-        None
+    #[cfg(windows)]
+    {Some(windows_launch_code(code))}
+    #[cfg(not(any(unix,windows)))]
+    {let _=code;None}
+}
+
+/// Names that Node/libuv exposes on the Windows spawn path. This is its
+/// Windows system error translation, not a Unix errno integer table.
+#[cfg(any(windows,test))]
+fn windows_launch_code(code:i32)->&'static str{
+    match code{
+        // FILE_NOT_FOUND, PATH_NOT_FOUND, INVALID_DRIVE, INVALID_NAME,
+        // MOD_NOT_FOUND, BAD_PATHNAME, DIRECTORY.
+        2|3|15|123|126|161|267=>"ENOENT",
+        // ACCESS_DENIED, PRIVILEGE_NOT_HELD.
+        5|1314=>"EPERM",
+        193=>"EFTYPE", // BAD_EXE_FORMAT
+        87=>"EINVAL",
+        4=>"EMFILE",
+        8|14=>"ENOMEM",
+        111|206=>"ENAMETOOLONG",
+        _=>"UNKNOWN",
     }
 }
+
+/// A real launch that might already have begun remains uncertain. Never
+/// discard the marker that prevents a fallback or repeat.
+pub(super) fn owned_launch_error(error:std::io::Error)->std::io::Error{
+    if super::process::startup_exit_unconfirmed(&error){error}else{launch_error(&error)}
+}
+
 
 /// requestTermination's clock: SIGINT first, SIGKILL after the grace period, and a run whose close never comes is
 /// settled as unconfirmed once the confirmation window is over. A driver asks `due` on each poll.
@@ -579,7 +604,11 @@ mod planted_executable_tests {
                 let mut c = Command::new(&cmd);
                 c.current_dir(&project).env("PATH", &trusted).env("PATHEXT", ".CMD")
                     .env_remove("NoDefaultCurrentDirectoryInExePath")
-                    .args(["/d", "/c", "git --version"]);
+                    .args(["/d", "/c"]);
+                // cmd parses the command tail in its own grammar, not the
+                // normal Windows argv quoting of a single string argument.
+                use std::os::windows::process::CommandExt;
+                c.raw_arg("git --version");
                 if guard {
                     let (k,v) = cwd_search_switch(true).unwrap();
                     c.env(k,v);

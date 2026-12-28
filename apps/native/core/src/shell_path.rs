@@ -94,12 +94,7 @@ fn run_login_shell(chosen: &str, args: &[&str], budget: Duration) -> Option<Stri
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut said = String::new();
-        let _ = (&mut stdout).take(1024 * 1024).read_to_string(&mut said);
-        said
-    });
+    let said = Said::of(child.stdout.take()?);
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -112,7 +107,45 @@ fn run_login_shell(chosen: &str, args: &[&str], budget: Duration) -> Option<Stri
             }
         }
     }
-    reader.join().ok()
+    Some(said.until(start + budget, |said| between_markers(said).is_some()))
+}
+
+/// What a program has said so far, read on a thread of its own. The pipe can outlive the program: a start-up file that
+/// leaves something running in the background (`some-helper &`) hands it the pipe, and waiting for the pipe to close
+/// waited for as long as that helper lived. Locust then never opened.
+struct Said {
+    so_far: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    over: std::sync::mpsc::Receiver<()>,
+}
+
+impl Said {
+    fn of(mut from: impl Read + Send + 'static) -> Self {
+        let so_far = std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default();
+        let (done, over) = std::sync::mpsc::channel();
+        let kept = so_far.clone();
+        std::thread::spawn(move || {
+            let mut piece = [0; 4096];
+            while let Ok(read @ 1..) = from.read(&mut piece) {
+                let mut kept = crate::invariants::lock(&kept);
+                if kept.len() < 1024 * 1024 {
+                    kept.extend_from_slice(&piece[..read]);
+                }
+            }
+            let _ = done.send(());
+        });
+        Self { so_far, over }
+    }
+
+    /// All of it once the pipe closes, or what there is as soon as it is `enough`, or at the latest at `end`.
+    fn until(&self, end: Instant, enough: impl Fn(&str) -> bool) -> String {
+        loop {
+            let closed = !matches!(self.over.recv_timeout(Duration::from_millis(5)), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            let said = String::from_utf8_lossy(&crate::invariants::lock(&self.so_far)).into_owned();
+            if closed || enough(&said) || Instant::now() >= end {
+                return said;
+            }
+        }
+    }
 }
 
 /// The PATH Locust should run with (shellPath): the shell's first, then what the app was given, then the usual install
@@ -214,12 +247,7 @@ pub fn ask_npm_prefix_within(path: Option<&std::ffi::OsStr>, budget: Duration) -
         command.process_group(0);
     }
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let mut stdout = child.stdout.take().ok_or("npm gave no output")?;
-    let reader = std::thread::spawn(move || {
-        let mut said = String::new();
-        let _ = (&mut stdout).take(1024 * 1024).read_to_string(&mut said);
-        said
-    });
+    let said = Said::of(child.stdout.take().ok_or("npm gave no output")?);
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -238,7 +266,7 @@ pub fn ask_npm_prefix_within(path: Option<&std::ffi::OsStr>, budget: Duration) -
             }
         }
     };
-    let said = reader.join().map_err(|_| "npm's output could not be read")?;
+    let said = said.until(start + budget, |said| said.trim_start().contains('\n'));
     if status.success() { Ok(said) } else { Err(format!("npm exited {:?}", status.code())) }
 }
 
@@ -265,6 +293,21 @@ pub fn npm_bin_directory() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A start-up file that leaves a helper running hands it the shell's output, which then never ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_left_running_by_the_shells_start_up_file_does_not_hold_the_launch() {
+        let start = Instant::now();
+        let said = run_login_shell("/bin/sh", &["-c", "(sleep 20 &) ; printf '__LOCUST_PATH__/a:/b__LOCUST_PATH__'"], Duration::from_secs(8)).unwrap();
+        assert_eq!(between_markers(&said).as_deref(), Some("/a:/b"));
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+        // One that never says its PATH is waited for no longer than it may take.
+        let start = Instant::now();
+        let said = run_login_shell("/bin/sh", &["-c", "(sleep 20 &) ; printf hello"], Duration::from_secs(1)).unwrap();
+        assert_eq!(said, "hello");
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    }
 
     // case: on macOS puts the login shell's PATH first, then what it was given, then the usual install folders
     #[test]

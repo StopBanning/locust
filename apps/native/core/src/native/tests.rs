@@ -1665,6 +1665,32 @@ fn the_folder_the_native_app_opened_is_where_turns_work() {
     assert_eq!(folder_for(&mate, &t.electron()).unwrap(), mine.canonicalize().unwrap());
 }
 
+/// A teammate set to a folder on a drive that is not connected starts nothing in the project that happens to be open.
+#[test]
+fn a_teammate_whose_own_folder_is_gone_never_works_in_the_open_one() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let open = t.0.join("open");
+    fs::create_dir_all(&open).unwrap();
+    set_open_folder(&t.store(), &open).unwrap();
+    let gone = t.0.join("drive/project");
+    let ask = || {
+        let mut ask = job(&t, None, "Synthetic prompt");
+        ask.teammate.folder = Some(gone.to_string_lossy().into_owned());
+        ask
+    };
+    let refused = send(ask()).unwrap_err();
+    assert!(refused.contains(&*gone.to_string_lossy()) && refused.contains("not there"), "{refused}");
+    // Once the drive is back, it is the folder the turn runs in.
+    fs::create_dir_all(&gone).unwrap();
+    assert_eq!(folder_for(&ask().teammate, &t.electron()).unwrap(), gone.canonicalize().unwrap());
+    // A conversation that ran somewhere else still goes on there while the teammate's folder is away.
+    fs::remove_dir_all(&gone).unwrap();
+    let ran_in = crate::workspace_settings::workspace_id_for(&open);
+    crate::folders::learn(&t.store(), &[(ran_in.clone(), open.to_string_lossy().into_owned())]).unwrap();
+    assert_eq!(run_folder_choice(&t.store(), &t.electron(), &ask().teammate, None, Some(&ran_in)).unwrap(), RunFolder::Here(open));
+}
+
 // case: caps how many missions can be live at once, and says the number
 #[test]
 fn a_ninth_turn_at_once_is_refused_in_electrons_words() {
@@ -1707,23 +1733,63 @@ fn a_follow_up_to_a_turn_whose_process_is_gone_is_not_refused_as_running() {
         let mut w = LedgerWriter::create_continuing(&t.store(), id, "p", "m", "x", None).unwrap();
         w.append("run.started", json!({"runtimeThreadId":"t1"}), None).unwrap();
     };
-    begin("mission_native_4194999_1");
-    let gone = prior_of("mission_native_4194999_1").unwrap();
+    let mut peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    peer.release();
+    begin(&id);
+    let gone=prior_of(&id).unwrap();
     assert!(!gone.running, "its process is gone, so the turn has ended");
     assert_eq!(gone.thread.as_deref(), Some("t1"), "and the follow-up resumes its session");
-    // A turn of a live process (launchd) with no ending is still running.
-    begin("mission_native_1_1");
-    assert!(prior_of("mission_native_1_1").unwrap().running);
+    // A real live process with no ending is still running on either system.
+    let peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    begin(&id);
+    assert!(prior_of(&id).unwrap().running);
+}
+
+/// A window whose answer was lost finds the turn by this mark, and Stop goes to it. A conversation's later turns need it
+/// as much as its first.
+#[test]
+fn a_follow_ups_record_carries_the_mark_of_the_press_that_sent_it() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap();
+    finished(&first.conversation_id);
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume"));
+    let marked = Origin { window_send_id: Some("window_42_20".into()), ..Default::default() };
+    send_from(job(&t, Some(&first.conversation_id), "Synthetic follow-up"), marked).unwrap();
+    let tip = real_tip(&first.conversation_id).unwrap();
+    assert_ne!(tip, first.conversation_id);
+    finished(&tip);
+    assert_eq!(records(&path_of(&t, &tip))[0]["metadata"]["windowSendId"], "window_42_20");
+}
+
+#[test]
+fn job251_quit_running_ids_keep_the_newest_stamped_turn_per_flag(){
+    let pid=std::process::id();
+    let stamp=crate::process_identity::observe(pid).birth().unwrap_or(55);
+    let mut running=HashMap::new();
+    let first=Arc::new(AtomicBool::new(false));
+    let second=Arc::new(AtomicBool::new(false));
+    let older=format!("mission_native_{pid}_1_p{stamp}");
+    let newest=format!("mission_native_{pid}_3_p{stamp}");
+    let other=format!("mission_native_{pid}_2_p{stamp}");
+    running.insert(older,first.clone());
+    running.insert(newest.clone(),first.clone());
+    running.insert("not-a-turn".into(),first);
+    running.insert(other.clone(),second);
+    assert_eq!(running_turn_ids(&running),vec![other,newest]);
 }
 
 #[test]
 fn a_turn_whose_process_is_gone_is_not_running() {
     // This process, not running it: ended without its last record.
     assert!(orphaned(&format!("mission_native_{}_1", std::process::id())));
-    // A process that cannot exist.
-    assert!(orphaned("mission_native_4194999_1"));
-    // A live process (launchd).
-    assert!(!orphaned("mission_native_1_1"));
+    let mut peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    assert!(!orphaned(&id),"actual live process");
+    peer.release();
+    assert!(orphaned(&id),"actual process that ended");
     // Electron's ids and odd shapes are left to the file's own state.
     assert!(!orphaned("mission_87e6bbdd-b609-4690-bf13-24c3c9fc03d7"));
     assert!(!orphaned("mission_native_x_1"));
@@ -3176,7 +3242,9 @@ fn a_teammates_key_reaches_its_claude_run_and_never_its_record() {
         r#"import json, os, sys
 def send(v):
     print(json.dumps(v), flush=True)
-sys.stdin.readline()
+if "WRITE-IT-DOWN" in sys.stdin.readline():
+    with open("config.js", "w") as f:
+        f.write('const k = "' + os.environ.get("STRIPE_KEY", "missing") + '";\n')
 send({"type": "system", "subtype": "init", "session_id": "33b21513-a4fb-478d-ad84-21cb7ef30571", "cwd": "/tmp", "tools": ["Read"], "mcp_servers": [], "model": "synthetic-model", "permissionMode": "default", "slash_commands": [], "claude_code_version": "2.1.252", "agents": [], "skills": []})
 said = "The key is " + os.environ.get("STRIPE_KEY", "missing")
 send({"type": "assistant", "message": {"id": "msg_k", "content": [{"type": "text", "text": said}]}})
@@ -3207,6 +3275,18 @@ except Exception:
     let ledger = fs::read_to_string(path_of(&t, &run.conversation_id)).unwrap();
     assert!(ledger.contains("The key is [key STRIPE_KEY]"), "the run had the key, and the record has its name: {ledger}");
     assert!(!ledger.contains(VALUE) && !ledger.contains("missing"), "never the value");
+    // A key the turn writes into an ordinary file: the change is recorded, with the key's name in place of its value.
+    let writes = Teammate { runs_in: "accept-edits".into(), ..mate.clone() };
+    let run = send(Send { teammate: writes, ..job(&t, None, "WRITE-IT-DOWN") }).unwrap();
+    wait("the turn that writes the key finishes", || !owns(&run.conversation_id));
+    assert!(fs::read_to_string(t.0.join("work/config.js")).unwrap().contains(VALUE), "the file itself is as it was written");
+    let ledger = fs::read_to_string(path_of(&t, &run.conversation_id)).unwrap();
+    assert!(!ledger.contains(VALUE), "never the value, whichever way it was seen");
+    let patch = ledger.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|row| {
+        let payload = &row["event"]["payload"];
+        (payload["toolKind"] == "observed_edit" && payload["patch"].is_object()).then(|| payload["patch"].to_string())
+    });
+    assert!(patch.is_some_and(|patch| patch.contains("[key STRIPE_KEY]")), "{ledger}");
     // a-teammates-key-reaches-only-its-runs.test.ts, case 3: in no other run. Another teammate's run on the same agent,
     // and a sealed run of the keyed teammate itself, are both given nothing (Codex is in reaches()'s own test).
     let other = Teammate { id: "tm_ada".into(), name: "Ada".into(), ..mate.clone() };
@@ -4197,19 +4277,25 @@ fn a_reference_is_briefed_on_every_turn_of_its_conversation_and_no_other() {
     let reference = t.0.join("reference");
     fs::create_dir_all(&reference).unwrap();
     let item = crate::references::add_folder(&store, &reference).unwrap();
+    // The drive name in the model's words is ordinary; the receipt
+    // (item.path) keeps its canonical identity.
+    #[cfg(windows)]
+    let quoted = Value::from(reference.to_string_lossy().into_owned()).to_string();
+    #[cfg(not(windows))]
     let quoted = Value::from(item.path.clone()).to_string();
+    assert_eq!(PathBuf::from(&item.path).canonicalize().unwrap(), reference.canonicalize().unwrap());
     let turn = |conversation: Option<&str>, ids: Option<Vec<String>>| {
         let run = send_from(claude_job(&t, conversation, "Read the reference."), Origin { reference_ids: ids, ..Default::default() }).unwrap();
         finished(&run.conversation_id);
         let sent = sent_log(&t, "claude-sent.jsonl");
-        (run.conversation_id, sent.last().map(Value::to_string).unwrap_or_default())
+        (run.conversation_id, sent.last().and_then(Value::as_str).unwrap_or_default().to_owned())
     };
     let (first, said) = turn(None, Some(vec![item.id.clone()]));
-    assert!(said.contains("for reading, not changing") && said.contains(&quoted.replace('"', "\\\"")), "{said}");
+    assert!(said.contains("for reading, not changing") && said.contains(&quoted), "{said}");
     let (second, said) = turn(Some(&first), None);
-    assert!(said.contains(&quoted.replace('"', "\\\"")), "a later turn is briefed it too: {said}");
+    assert!(said.contains(&quoted), "a later turn is briefed it too: {said}");
     let (_, said) = turn(None, None);
-    assert!(!said.contains(&quoted.replace('"', "\\\"")), "another conversation never is: {said}");
+    assert!(!said.contains(&quoted), "another conversation never is: {said}");
     crate::references::set(&store, &first, &[]).unwrap();
     let (_, said) = turn(Some(&second), None);
     assert!(said.contains("earlier references are not attached now"), "{said}");
@@ -4582,7 +4668,6 @@ fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
         ("recorded folder unknown", Some("ws_nobody_knows"), None, RunFolder::Unknown),
         ("native names none", Some("native"), None, RunFolder::Here(canon(&open))),
         ("no record", None, None, RunFolder::Here(canon(&open))),
-        ("the teammate's folder missing", None, Some(t.0.join("missing")), RunFolder::Here(canon(&open))),
     ];
     for (n, (case, ws, folder, expected)) in cases.into_iter().enumerate() {
         let id = format!("m_earlier_{n}");
@@ -4600,6 +4685,12 @@ fn the_runner_and_the_windows_choice_agree_on_where_a_continuing_turn_runs() {
             refused => assert_eq!(runner.err(), refused.refusal(), "{case}: the runner refuses in the words the chip shows"),
         }
     }
+    // The teammate's own folder is missing: both refuse, in the same words, and neither takes the open project instead.
+    earlier("m_earlier_own", None);
+    let away = Teammate { name: "Wren".into(), ..mate(Some(t.0.join("missing"))) };
+    let choice = run_folder_choice(&store, &t.electron(), &away, None, None).unwrap_err();
+    assert!(choice.starts_with("Wren works in ") && choice.contains("that folder is not there"), "{choice}");
+    assert_eq!(resolve_run_folder(&store, &t.electron(), &away, "claude", &Origin::default(), Some("m_earlier_own")).err(), Some(choice));
 }
 
 #[test]

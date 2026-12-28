@@ -95,7 +95,8 @@ pub fn color_from_css(css: &str, a: f32) -> Color {
         return color_from_rgb_f64(rgb, a);
     }
     let trimmed = css.trim().trim_start_matches('#');
-    if trimmed.len() >= 6
+    // Letters outside ASCII would be cut in the middle.
+    if trimmed.is_ascii() && trimmed.len() >= 6
         && let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&trimmed[0..2], 16),
             u8::from_str_radix(&trimmed[2..4], 16),
@@ -1735,6 +1736,13 @@ mod presence_tests {
             assert_eq!(presence_color(PresenceDot::Working, !dark), look.c("text-primary"), "dark {dark}");
         }
         assert_ne!(presence_color(PresenceDot::Waiting, false), presence_color(PresenceDot::Blocked, false));
+    }
+
+    #[test]
+    fn a_colour_that_is_not_one_is_the_plain_colour_and_never_a_crash() {
+        let plain = color_from_css("none", 1.0);
+        assert_eq!(color_from_css("#é1é2é3", 1.0), plain);
+        assert_ne!(color_from_css("#102030", 1.0), plain);
     }
 }
 

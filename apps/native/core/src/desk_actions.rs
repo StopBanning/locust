@@ -136,9 +136,17 @@ const CLOUD_SEND: &str = "Send to your cloud computer from Locust on your comput
 const DESKTOP_SEND: &str = "This kind of message must be sent from Locust on your computer.";
 
 pub(crate) fn recorded(store: &Store, id: &str) -> Result<Value, String> {
-    Ok(recorded_ledger(store,id)?.1.records[0]["metadata"].clone())
+    Ok(readable_ledger(store,id)?.1.records[0]["metadata"].clone())
 }
+/// The whole record, for what goes on to write in it: nothing can be added after a line that was cut off.
 pub(crate) fn recorded_ledger(store: &Store, id: &str) -> Result<(PathBuf,crate::ledger::Recovered), String> {
+    let (path,read)=readable_ledger(store,id)?;
+    if !read.issues.is_empty() { return Err(BAD_CONVERSATION.into()); }
+    Ok((path,read))
+}
+/// The record up to a last line a crash cut off, as the window reads it: the folder and the earlier turn are in its
+/// first line, whole before any such cut.
+fn readable_ledger(store: &Store, id: &str) -> Result<(PathBuf,crate::ledger::Recovered), String> {
     use std::io::ErrorKind;
     if !crate::ledger::safe_id(id) { return Err(BAD_CONVERSATION.into()); }
     // Native wins; only a missing file may fall back. No browser path, no
@@ -153,7 +161,7 @@ pub(crate) fn recorded_ledger(store: &Store, id: &str) -> Result<(PathBuf,crate:
             _ => return Err(BAD_CONVERSATION.into()),
         }
         let read = crate::ledger::read_ledger(&path).map_err(|_| BAD_CONVERSATION)?;
-        if read.unreadable || !read.issues.is_empty() { return Err(BAD_CONVERSATION.into()); }
+        if read.unreadable || read.issues.iter().any(|issue| *issue != crate::ledger::Issue::TruncatedTail) { return Err(BAD_CONVERSATION.into()); }
         read.records.first().and_then(|r| r.get("metadata")).filter(|m| m["missionId"] == id)
             .ok_or(BAD_CONVERSATION)?;
         return Ok((path,read));

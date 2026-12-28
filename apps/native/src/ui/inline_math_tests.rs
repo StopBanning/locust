@@ -101,6 +101,46 @@ fn inline_math_stays_on_one_line_with_its_sentence_in_math_scene() {
     );
 }
 
+/// `![` in the words before a formula is not the start of that formula: the words between are drawn.
+#[test]
+fn words_with_an_exclamation_mark_and_a_bracket_before_a_formula_are_kept() {
+    let src = format!("{}inline", crate::math_tex::MATH_SRC_PREFIX);
+    let shown = format!("{}display", crate::math_tex::MATH_SRC_PREFIX);
+    let inline = std::collections::HashMap::from([(src.clone(), 9.0f32)]);
+    let formula = InlinePiece::Math { alt: "O(n)".into(), src: src.clone(), baseline: Some(9.0) };
+    let body = format!("Building `vec![0; n]` takes ![O(n)]({src}) time.");
+    assert_eq!(split_inline_math_segments(&body, &inline), vec![ReplySegment::InlineMathPara { pieces: vec![
+        InlinePiece::Text("Building `vec![0; n]` takes ".into()), formula.clone(), InlinePiece::Text(" time.".into()),
+    ] }]);
+    // Nor are the words before a displayed formula in the same paragraph dropped, nor the formula.
+    let body = format!("So ![x]({shown}) is ![O(n)]({src})");
+    assert_eq!(split_inline_math_segments(&body, &inline), vec![ReplySegment::InlineMathPara { pieces: vec![
+        InlinePiece::Text("So ".into()), InlinePiece::Math { alt: "x".into(), src: shown, baseline: None },
+        InlinePiece::Text(" is ".into()), formula,
+    ] }]);
+}
+
+/// A list, a heading or a table straight under a line of prose is still one when it holds formulas; a line of the same
+/// sentence that only looks like one stays in it.
+#[test]
+fn a_list_straight_after_prose_keeps_its_rows_when_they_hold_formulas() {
+    let src = format!("{}inline", crate::math_tex::MATH_SRC_PREFIX);
+    let inline = std::collections::HashMap::from([(src.clone(), 9.0f32)]);
+    let formula = format!("![O(n)]({src})");
+    for body in [
+        format!("Costs:\n- Insert: {formula}\n- Read: {formula}\n"),
+        format!("Costs:\n1. Insert: {formula}\n2. Read: {formula}\n"),
+        format!("Costs:\n## Insert {formula}\n"),
+        format!("Costs:\n| Insert | {formula} |\n| --- | --- |\n| Read | {formula} |\n"),
+    ] {
+        assert_eq!(split_inline_math_segments(&body, &inline), vec![ReplySegment::Markdown(body.clone())]);
+    }
+    for line in ["2. of", "#5 of", "|x| of"] {
+        let segments = split_inline_math_segments(&format!("The cost is\n{line} {formula}"), &inline);
+        assert!(matches!(&segments[..], [ReplySegment::InlineMathPara { .. }]), "{segments:?}");
+    }
+}
+
 #[test]
 fn wrapped_sentence_keeps_inline_formula_with_its_neighbouring_word() {
     // case: draws $...$ inside a sentence as inline math
@@ -300,4 +340,12 @@ fn inline_math_paragraph_draws_strikethrough() {
         (mid_y(text_el.rect) - mid_y(formula.rect)).abs() < 6.0,
         "struck prose and inline formula must stay on one line"
     );
+}
+
+#[test]
+fn job253_literal_brackets_before_an_equation_do_not_eat_the_intervening_prose() {
+    let els = draw_reply("The literal `![` is only punctuation. Keep these words before $x^2$, then finish.", 700.0);
+    let text = els.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Keep these words before"), "the real reply lost its prose: {text}");
+    assert!(els.iter().any(|e| e.role == "image" && e.label.as_deref() == Some("x^2")), "the equation has its own name");
 }

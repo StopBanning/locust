@@ -188,11 +188,11 @@ pub fn omit_form_values(html: &str) -> String {
 }
 
 static PASSWORD_TYPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\btype\s*=\s*["']?password\b"#).unwrap());
-static PASSWORD_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:password|passcode|passphrase)\b").unwrap());
+static PASSWORD_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"password|passcode|passphrase").unwrap());
 static OTP_AUTO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"autocomplete\s*=\s*["']?(?:one-time-code|otp)\b"#).unwrap());
 static OTP_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:one-time-code|otp|verification-code)\b").unwrap());
 static CARD_AUTO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"autocomplete\s*=\s*["']?(?:cc-number|cc-csc|cc-exp)\b"#).unwrap());
-static CARD_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:cc-number|cc-csc|cc-exp|cvv|cvc)\b").unwrap());
+static CARD_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"cc[-_ ]?(?:number|csc|exp|cvc)|\b(?:cvv|cvc|csc)\b|card[-_ ]*(?:number|no\b|num\b)|(?:credit|debit)[-_ ]?card|security[-_ ]?code|\biban\b").unwrap());
 
 /// What kind of private field the part's code shows, read from its first 4,000 characters.
 pub fn sensitive_kind_from_html(html: &str) -> Option<SensitiveKind> {

@@ -169,6 +169,18 @@ fn git_listing_names_but_does_not_keep_an_oversized_file() {
     assert!(!kept.files.contains_key("data.bin"));
 }
 
+#[test]
+fn a_repository_inside_the_folder_is_named_as_not_covered() {
+    let ws = Workspace::new(true);
+    fs::create_dir(ws.path.join("app")).unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(ws.path.join("app")).status().unwrap().success());
+    ws.run();
+    let UndoState::Ready { files: 3, not_kept, own_repositories } = undo_state(&ws.store, &ws.path, "run_1") else { panic!("not ready") };
+    assert_eq!((not_kept, own_repositories.clone()), (vec![], vec!["app".to_owned()]));
+    assert_eq!(super::not_covered_words(&own_repositories), " Not covered: changes inside app, a repository of its own.");
+    assert_eq!(super::not_covered_words(&[]), "");
+}
+
 // case: is ready with its count, then undone once, and says what it did
 #[cfg(unix)]
 #[test]
@@ -179,7 +191,8 @@ fn turn_record_is_ready_then_reports_the_same_undo_on_a_second_press() {
         undo_state(&ws.store, &ws.path, "run_1"),
         UndoState::Ready {
             files: 3,
-            not_kept: vec![]
+            not_kept: vec![],
+            own_repositories: vec![],
         }
     );
     let receipt = ws.undo();
@@ -271,7 +284,8 @@ fn plain_checkpoint_names_an_oversized_file_and_keeps_the_rest() {
         undo_state(&ws.store, &ws.path, "run_1"),
         UndoState::Ready {
             files: 3,
-            not_kept: vec!["video.bin".into()]
+            not_kept: vec!["video.bin".into()],
+            own_repositories: vec![],
         }
     );
     #[cfg(unix)]
@@ -310,7 +324,8 @@ fn plain_turn_record_offers_undo_and_restores_a_deleted_file() {
         undo_state(&ws.store, &ws.path, "run_1"),
         UndoState::Ready {
             files: 3,
-            not_kept: vec![]
+            not_kept: vec![],
+            own_repositories: vec![],
         }
     );
     ws.undo();

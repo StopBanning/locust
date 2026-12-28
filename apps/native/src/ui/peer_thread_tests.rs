@@ -79,6 +79,20 @@ fn offers_the_senders_own_conversation_once_in_the_header() {
 }
 
 #[test]
+fn beside_another_conversation_it_offers_no_button_that_would_do_nothing() {
+    fn beside(s: &State, _: &mut Cx<State>) -> El {
+        let side = crate::beside::BesideFiles::drawn(s, &crate::BesideState { mission_id: "m_mine".into(), ..Default::default() }, None);
+        col().w_full().children(cards_beside(s, "tm_codec", "m_mine", &exchange(), &Palette::new(true), &side))
+    }
+    let mut s = state();
+    s.peer_thread_open.insert("beside/m_mine//m_mine:tm_yurt".into(), true);
+    let mut rt = Runtime::new(s, beside, (900.0, 700.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(texts(&rt).iter().any(|words| words == "Looking now."), "the messages are there");
+    assert!(rt.find("peer-open-sender-m_mine-tm_yurt").is_none());
+}
+
+#[test]
 fn never_claims_there_is_more_which_is_the_comparison_it_cannot_make() {
     let rt = drawn();
     let words = texts(&rt).join(" ").to_lowercase();

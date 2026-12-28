@@ -418,6 +418,10 @@ pub(super) struct State {
     #[cfg(test)]
     pub(super) review_send_hook: Option<crate::review_action::SendHook>,
     pub(super) review_settling: Option<crate::review_changes::Settlement>,
+    /// A closed panel whose landing or resolve is still being made.
+    pub(super) review_finishing: Option<crate::review_changes::Review>,
+    /// Where the landing message's field writes in the frame its panel goes.
+    pub(super) review_gone: rune::TextEdit,
     #[cfg(test)]
     pub(super) review_test_host: Option<crate::review_changes::TestHost>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
@@ -636,6 +640,12 @@ pub(super) struct State {
     pub(super) send_start: send_away::Start,
     pub(super) send_starts: u64,
     pub(super) send_refusals: HashMap<String, String>,
+    /// Messages whose send was never answered, kept beside the box they were written in.
+    pub(super) unanswered: Vec<crate::send_away::Unanswered>,
+    /// Why a pressed Carry on was refused, by the turn it was for, whatever is on screen when the answer comes.
+    pub(super) carry_refusals: std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>,
+    /// What to say when the ledger folder could not be shown.
+    pub(super) ledger_reveal: Latest<Option<String>>,
     pub(super) draft_return_note: Option<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
@@ -1010,6 +1020,8 @@ impl Default for State {
             #[cfg(test)]
             review_send_hook: None,
             review_settling: None,
+            review_finishing: None,
+            review_gone: rune::TextEdit::default(),
             #[cfg(test)]
             review_test_host: None,
             selection_ask: None,
@@ -1147,6 +1159,9 @@ impl Default for State {
             send_start: send_away::Start::default(),
             send_starts: 0,
             send_refusals: HashMap::new(),
+            unanswered: Vec::new(),
+            carry_refusals: Default::default(),
+            ledger_reveal: Latest::default(),
             draft_return_note: None,
             #[cfg(test)]
             test_send: None,

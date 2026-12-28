@@ -27,6 +27,17 @@ impl Drop for Temp {
     }
 }
 
+// The local bare-repository argument is not a network URL. Git for
+// Windows expects an ordinary drive path here, not the canonical NT
+// namespace spelling which can be read as a remote hostname.
+fn local_remote(path: &Path) -> String {
+    let name = crate::child_paths::text(path).expect("ordinary local fixture path");
+    #[cfg(windows)]
+    { name.replace('\\', "/") }
+    #[cfg(not(windows))]
+    { name }
+}
+
 fn sh(args: &[&str], cwd: &Path) -> String {
     let out = Command::new("git").args(args).current_dir(cwd).output().expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -42,11 +53,12 @@ fn repository() -> (Temp, Temp) {
     sh(&["config", "user.email", "you@example.test"], &folder.0);
     sh(&["config", "user.name", "You"], &folder.0);
     sh(&["config", "commit.gpgsign", "false"], &folder.0);
+    sh(&["config", "core.autocrlf", "false"], &folder.0);
     fs::write(folder.0.join("cart.py"), "def total(items):\n    return 0\n").expect("write");
     sh(&["add", "."], &folder.0);
     sh(&["commit", "-q", "-m", "first"], &folder.0);
     sh(&["remote", "add", "origin", "https://github.com/someone/pebble.git"], &folder.0);
-    sh(&["remote", "set-url", "--push", "origin", &bare.0.to_string_lossy()], &folder.0);
+    sh(&["remote", "set-url", "--push", "origin", &local_remote(&bare.0)], &folder.0);
     sh(&["push", "-q", "-u", "origin", "main"], &folder.0);
     sh(&["remote", "set-head", "origin", "main"], &folder.0);
     (folder, bare)
@@ -198,7 +210,7 @@ fn a_pull_request_for_an_issue_says_which_issue_it_fixes() {
 fn a_refused_push_keeps_the_commit_and_says_so() {
     let (folder, _bare) = repository();
     let nowhere = folder.0.join("no-such-remote");
-    sh(&["remote", "set-url", "--push", "origin", &nowhere.to_string_lossy()], &folder.0);
+    sh(&["remote", "set-url", "--push", "origin", &local_remote(&nowhere)], &folder.0);
     fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
     let (c, _) = commits();
     let done = c.commit(&folder.0, "Fix", Then::Push, None, None);
@@ -439,4 +451,78 @@ fn pull_request_cache_does_not_drop_unexpired_folder_early() {
 
     assert_eq!(c.pull_request_at(&hot.0, mid).map(|p| p.number), Some(7));
     assert_eq!(hot_views(), 1, "unexpired folder entry must not be evicted before one minute");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn locusts_own_folder_is_kept_out_however_its_s_is_written() {
+    for path in [".locust/x", ".LOCUST/x", ".locuſt/x", ".locuﬆ/x", ".locuﬅ/x"] {
+        assert!(private_path(path), "{path}");
+    }
+    assert!(!private_path("locust/x"));
+}
+
+#[test]
+fn a_file_shown_as_changed_and_deleted_since_is_not_committed_as_deleted() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    let (c, _) = commits();
+    let FolderChanges::Changes { files: shown, .. } = c.changes(&folder.0) else { panic!("nothing to commit") };
+    fs::remove_file(folder.0.join("cart.py")).expect("delete");
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    let CommitResult::Refused(why) = c.commit_shown(&folder.0, "Fix the cart total", Then::Commit, &shown, None) else { panic!("it was made") };
+    assert!(why.starts_with("The folder changed since this was opened"), "{why}");
+    assert_eq!(sh(&["rev-parse", "HEAD"], &folder.0), before);
+    // The list read again is the one that is taken.
+    let FolderChanges::Changes { files: shown, .. } = c.changes(&folder.0) else { panic!("nothing to commit") };
+    assert!(matches!(c.commit_shown(&folder.0, "Drop the cart", Then::Commit, &shown, None), CommitResult::Done { .. }));
+}
+
+#[cfg(unix)]
+fn hook(folder: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder.join(".git/hooks").join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("hook");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_was_made_before_a_slow_hook_ran_out_of_time_is_done_and_keeps_its_branch() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    hook(&folder.0, "post-commit", "sleep 20");
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    COMMIT_LIMIT.set(Duration::from_secs(5));
+    let (c, _) = commits();
+    let done = c.commit(&folder.0, "Fix the cart total", Then::PullRequest, None, None);
+    COMMIT_LIMIT.set(SLOW_TIMEOUT);
+    let CommitResult::Done { sha, new_branch: Some(branch), .. } = &done else { panic!("{done:?}") };
+    assert_ne!(sha.as_str(), before.trim());
+    assert_eq!(sh(&["rev-parse", branch], &folder.0).trim(), sha);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_a_hook_leaves_running_does_not_hold_the_commit() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    hook(&folder.0, "pre-commit", "sleep 40 &");
+    let begun = Instant::now();
+    let (c, _) = commits();
+    let done = c.commit(&folder.0, "Fix the cart total", Then::Commit, None, None);
+    assert!(matches!(done, CommitResult::Done { .. }), "{done:?}");
+    assert!(begun.elapsed() < Duration::from_secs(35), "{:?}", begun.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_could_not_be_signed_is_not_blamed_on_a_hook() {
+    let (folder, _bare) = repository();
+    fs::write(folder.0.join("cart.py"), "def total(items):\n    return sum(items)\n").expect("write");
+    sh(&["config", "commit.gpgsign", "true"], &folder.0);
+    sh(&["config", "gpg.program", "/usr/bin/false"], &folder.0);
+    let (c, _) = commits();
+    let CommitResult::Refused(why) = c.commit(&folder.0, "Fix the cart total", Then::Commit, None, None) else { panic!("it was made") };
+    assert!(why.starts_with("git could not sign the commit: "), "{why}");
 }

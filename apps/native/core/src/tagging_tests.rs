@@ -52,6 +52,14 @@ fn reaches_at_most_a_handful_of_teammates_at_once() {
 }
 
 #[test]
+fn a_tag_the_engine_never_answered_is_not_said_to_be_unsent() {
+    let mate = Teammate { id: "a".into(), name: "Wren".into(), role: String::new(), runtime: None, model: None, account: None, busy: false, runs_in: String::new(), folder: None };
+    let out = send_tagged(vec![mate], "Look.", None, None, |_, _| Err("Locust's engine did not answer: timed out".into()));
+    assert!(out.started.is_empty() && out.refused.is_empty());
+    assert_eq!(out.said().as_deref(), Some("Locust could not tell whether Wren got it. Look at Wren's conversation before tagging them again."));
+}
+
+#[test]
 fn is_the_message_after_a_restart_too_when_the_ledger_has_recorded_the_run_as_an_ordinary_one() {
     let prompt = tagged_prompt("Can you double-check the tax rate?", Some("Wren"), Some("I changed TAX_RATE."));
     assert_eq!(tagged_words(&prompt), "Can you double-check the tax rate?");

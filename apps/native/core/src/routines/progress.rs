@@ -10,6 +10,8 @@ use crate::store::Store;
 use serde_json::{Value, json};
 
 pub const MAX_GOAL_TRIES: u64 = 5;
+/// How much of why an attempt is held the receipt keeps, in UTF-16 units.
+pub const MAX_REASON: usize = 4_000;
 const HISTORY_CAP: usize = 30;
 
 /// `safeId`: letters, digits, `_` and `-`, 1 to 64 of them.
@@ -64,10 +66,14 @@ pub fn valid_goal(value: &Value) -> bool {
     value["tries"].as_u64().is_some_and(|t| (1..=MAX_GOAL_TRIES).contains(&t)) && value["tries"].is_u64()
 }
 
-/// What a finished copy run left, as the store will keep it (0.533).
+/// What a finished copy run left, as the store will keep it (0.533). As many names as a copy may hold, so a formatter
+/// that touches all of it is still a run whose changes can be kept.
 pub fn valid_staged(value: &Value) -> bool {
     let paths = |list: &Value| {
-        list.as_array().is_some_and(|l| l.len() <= 2_000 && l.iter().all(|p| p.as_str().is_some_and(|p| !p.is_empty() && p.len() <= 1_024)))
+        list.as_array().is_some_and(|l| {
+            l.len() <= crate::routine_copy::MAX_COPY_FILES as usize
+                && l.iter().all(|p| p.as_str().is_some_and(|p| !p.is_empty() && p.len() <= 4_096))
+        })
     };
     safe_id(&value["attemptId"])
         && instant(&value["finishedAt"])
@@ -104,7 +110,7 @@ pub fn parsed_execution(item: &Value, steps: &Value, route: &Value) -> Value {
         && instant(&item["startedAt"])
         && instant(&item["updatedAt"])
         && ["missionId", "runId", "followUpOf"].iter().all(|k| opt(k, &safe_id))
-        && opt("reason", &|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 4000))
+        && opt("reason", &|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= MAX_REASON))
         && opt("canContinue", &Value::is_boolean)
         && opt("recovered", &Value::is_boolean)
         && opt("settledAtDispatch", &Value::is_boolean)

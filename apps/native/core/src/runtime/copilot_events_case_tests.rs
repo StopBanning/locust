@@ -504,7 +504,19 @@ fn opens_one_reasoning_step_on_the_first_delta_closes_it_on_the_block_and_says_n
     ]);
     let before_end = &events[..events.len() - 1];
     assert_eq!(kinds(before_end), ["step.started", "step.completed"]);
+    assert_eq!(before_end[1].payload["message"], "**Reading README file**");
     assert!(!ledger(before_end).contains("r1"));
+}
+
+/// The closing record can come empty; the pieces already said the thought.
+#[test]
+fn a_thought_that_closes_empty_keeps_the_words_its_pieces_said() {
+    let events = run(&[
+        line(json!({"type":"assistant.reasoning_delta","data":{"reasoningId":"r1","deltaContent":"**Reading"}})),
+        line(json!({"type":"assistant.reasoning_delta","data":{"reasoningId":"r1","deltaContent":" README**"}})),
+        line(json!({"type":"assistant.reasoning","data":{"reasoningId":"r1","content":""}})),
+    ]);
+    assert_eq!(events[1].payload["message"], "**Reading README**");
 }
 
 #[test]
@@ -562,4 +574,54 @@ fn is_still_closed_by_its_complete_message_and_the_key_stays_redacted() {
     assert!(deltas.iter().any(|d| d.payload["final"] == true));
     assert!(deltas.iter().all(|d| !d.payload["text"].as_str().unwrap().contains(&key)));
     assert_eq!(messages(&events).into_iter().find(|(id, _)| id == "msg_m1").map(|(_, t)| t).as_deref(), Some("The key is [redacted]. Done."));
+}
+
+// ---- what Locust itself stopped
+
+/// The events of a turn whose program had printed `line` when the connection to it failed.
+fn cut_off_after(line: String) -> Vec<Event> {
+    let mut rt = PrintCopilot::spawn(Command::new("python3").args(["-c", "import time; time.sleep(30)"])).unwrap();
+    rt.start(&Turn {
+        prompt: "Say OK".into(),
+        folder: std::env::temp_dir(),
+        model: None,
+        effort: None,
+        resume: None,
+        mode: Mode::Ask,
+        approvals: None,
+        mission_id: "mission_cut".into(),
+        run_id: "run_cut".into(),
+    })
+    .unwrap();
+    let (sent, lines) = std::sync::mpsc::sync_channel(4);
+    sent.send(Ok(line)).unwrap();
+    rt.lines = lines;
+    rt.terminal_road_for_test("transport");
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    let mut events = vec![];
+    while !(rt.normal.ended && rt.queued.is_empty()) {
+        assert!(Instant::now() < deadline, "the turn never ended");
+        events.extend(rt.next_event().unwrap());
+    }
+    events
+}
+
+#[test]
+fn words_sent_before_the_connection_failed_are_kept() {
+    let events = cut_off_after(line(json!({"type":"assistant.message_delta","data":{"messageId":"m1","deltaContent":"Half an answer"}})));
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    let said = events.iter().position(|e| e.kind == "message.delta" && e.payload["text"] == "Half an answer");
+    let why = events.iter().position(|e| e.payload["code"] == "native.transport");
+    assert!(said.is_some() && said < why, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| matches!(**k, "run.failed" | "run.completed" | "run.cancelled")).count(), 1, "{kinds:?}");
+    assert_eq!(kinds.last(), Some(&"run.failed"));
+}
+
+#[test]
+fn a_line_too_long_to_record_is_said_to_be_why_the_run_ended() {
+    let events = turn(&["x".repeat(9 * 1024 * 1024)], 1, "", false);
+    let failed = events.last().unwrap();
+    assert_eq!(failed.kind, "run.failed");
+    assert!(failed.payload["message"].as_str().unwrap().contains("more than Locust could record"), "{}", failed.payload);
+    assert_eq!(failed.payload["process"]["outputLimitExceeded"], true);
 }

@@ -96,7 +96,7 @@ fn no_cursor_turn_in_ask_starts_beside_an_edit_run_holding_connector_rules_in_it
     let (fake, launches) = cursor_counting(&t);
     let _installed = hooks::install(t.store(), fake);
     let launched = || fs::read_to_string(&launches).map(|l| l.lines().count()).unwrap_or(0);
-    crate::cursor_config::HELD_FOR_TEST.with(|held| *held.borrow_mut() = Some(t.0.join("work")));
+    crate::cursor_config::HELD_FOR_TEST.with(|held| *held.borrow_mut() = Some(t.0.join("work").canonicalize().unwrap()));
     let refused = send(cursor_job(&t, "ask", "Look around.")).unwrap_err();
     assert_eq!(
         refused,
@@ -151,7 +151,7 @@ fn a_read_only_opencode_run_gets_locusts_git_tool_told_of_in_its_own_instruction
     let _installed = hooks::install(t.store(), opencode_hook("success"));
     for mode in ["ask", "plan"] {
         let (config, folder, prompt) = opencode_run(&t, mode, "What changed?", Origin::default());
-        assert_eq!(config["mcp"]["locust_git"]["environment"]["LOCUST_GIT_FOLDER"], folder.to_string_lossy().as_ref(), "{mode}: {config}");
+        assert_eq!(config["mcp"]["locust_git"]["environment"]["LOCUST_GIT_FOLDER"], crate::child_paths::text(&folder).unwrap(), "{mode}: {config}");
         assert_eq!(config["permission"]["bash"], "ask", "{mode}");
         let files = config["instructions"].as_array().unwrap_or_else(|| panic!("{mode}: {config}"));
         let said: Vec<String> = files.iter().filter_map(Value::as_str).filter_map(|f| fs::read_to_string(f).ok()).collect();

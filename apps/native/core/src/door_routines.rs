@@ -24,7 +24,7 @@ const SOCKET: &str = "rt.sock"; // no longer than the existing engine socket
 #[cfg(unix)]
 const LOCK: &str = "rt.lock";
 const UNAVAILABLE: &str = "This Locust does not offer routines to other apps. Nothing was started.";
-const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
+pub(crate) const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
 #[cfg(any(unix, test))]
 const WAIT: Duration = Duration::from_secs(30);
 // Twelve values of 4,000 UTF-16 units can each need six JSON bytes (controls), plus escaped keys.
@@ -131,8 +131,11 @@ fn ask_remote<S: Read + Write>(connect: impl Fn() -> std::io::Result<S>, request
     exchange(&mut stream, request)
 }
 
-pub(crate) fn list(store: &Store) -> Option<Vec<Value>> {
-    ask(store, json!({"op":"list"})).ok()?.as_array().cloned()
+/// The saved routines, or why they cannot be listed: a runner that is there and did not answer is not a missing one.
+pub(crate) fn list(store: &Store) -> Result<Vec<Value>, String> {
+    let listed = ask(store, json!({"op":"list"}))
+        .map_err(|why| if why == UNAVAILABLE { crate::door_tools::NO_ROUTINES.to_owned() } else { why })?;
+    listed.as_array().cloned().ok_or_else(|| UNKNOWN.to_owned())
 }
 pub(crate) fn run(store: &Store, routine: &str, values: Option<&Value>) -> Result<String, String> {
     ask(store, json!({"op":"run", "routine":routine, "values":values}))?
@@ -334,6 +337,24 @@ mod tests {
         server.join().unwrap();
         assert_eq!(answer, Err(UNKNOWN.to_owned()));
         assert_eq!(seen_rx.try_iter().collect::<Vec<_>>(), vec![json!({"op":"run", "routine":"routine_one", "values":{"topic":"One"}})]);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_routine_runner_that_did_not_answer_is_not_a_missing_one() {
+        let base = std::env::temp_dir().join(format!("routine-list-{}", crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::new(base.join("native"), base.join("electron")).unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        test_remote_at(&store, listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_one(&mut stream, MAX_REQUEST).unwrap();
+        });
+        assert_eq!(list(&store), Err(UNKNOWN.to_owned()));
+        // The listener went with the thread: nobody is there now.
+        server.join().unwrap();
+        assert_eq!(list(&store), Err(crate::door_tools::NO_ROUTINES.to_owned()));
         let _ = std::fs::remove_dir_all(base);
     }
 

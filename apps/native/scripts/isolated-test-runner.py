@@ -71,6 +71,10 @@ def child_environment(root, inherited, windows):
             if name.upper() in ('LOCUST_TEST_ROOT', 'LOCUST_MCP_CONNECTION'):
                 del env[name]
     env['LOCUST_TEST_ROOT'] = str(root)
+    if windows:
+        # Python there reads and writes its pipes in the system's old code page, so a stand-in agent garbled every
+        # word outside it (the dash in the reference-folders line) and refused the prompt it was sent.
+        env['PYTHONUTF8'] = '1'
     env.pop('LOCUST_MCP_CONNECTION', None)
     return env
 

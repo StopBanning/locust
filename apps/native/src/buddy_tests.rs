@@ -1556,3 +1556,26 @@ fn the_listener_is_kept_for_the_next_settings_change_after_one_refused_and_one_d
         assert!(s.restart_listener.is_some(), "press {press} gave the listener back");
     }
 }
+
+#[test]
+fn job251_a_held_pid_receipt_cannot_end_a_new_hook_in_the_same_millisecond(){
+    use locust_core::process_identity::Observation;
+    let mut s=new_state();
+    on_event(&mut s,fixture(PROMPT),Some(4242),&at(T0,NOON));
+    let old=s.board.rows()[0];
+    let old_key=(old.key.clone(),4242,old.process_visit);
+    let lost=Facts{alive:HashMap::from([(old_key,Observation::Gone)]),modified:HashMap::new()};
+    // A new genuine hook arrives before that worker's old answer. Its
+    // millisecond is identical, but its process visit is not.
+    on_event(&mut s,fixture(PROMPT),Some(4242),&at(T0,NOON));
+    assert!(!apply_sweep(&mut s,T0,&lost));
+    assert!(s.board.get(&key(SESSION)).is_some());
+    let row=s.board.rows()[0];
+    let current=(row.key.clone(),4242,row.process_visit);
+    let unreadable=Facts{alive:HashMap::from([(current.clone(),Observation::Unknown)]),modified:HashMap::new()};
+    assert!(!apply_sweep(&mut s,T0,&unreadable));
+    assert!(s.board.get(&key(SESSION)).is_some());
+    let ended=Facts{alive:HashMap::from([(current,Observation::Gone)]),modified:HashMap::new()};
+    assert!(apply_sweep(&mut s,T0,&ended));
+    assert!(s.board.get(&key(SESSION)).is_none());
+}

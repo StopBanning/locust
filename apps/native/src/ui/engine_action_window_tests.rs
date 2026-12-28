@@ -218,6 +218,7 @@ fn job211_delete_keeps_the_conversation_when_the_worker_knows_nothing() {
     settle(&mut rt);
     press(&mut rt, &format!("missions-pick-{ID}"));
     press(&mut rt, "missions-delete");
+    rt.state.missions.armed_at = None; // a second decision, not a double click
     press(&mut rt, "missions-delete");
     rig.read();
     type_while_held(&mut rt, "held-action-field");

@@ -27,6 +27,8 @@ pub struct TeamCardRoutine {
 pub struct TeamCardImportResult {
     pub added: Vec<String>,
     pub skipped: Vec<String>,
+    /// Why each of `skipped` could not be added, in the same order.
+    pub skipped_why: Vec<String>,
     pub instructed: Vec<String>,
     pub routines: Vec<String>,
     pub routines_left: Vec<String>,
@@ -193,8 +195,9 @@ pub fn read_team_card(value: &Value) -> Option<Vec<Value>> {
     let out = arr
         .iter()
         .take(MAX_TEAM_CARD_TEAMMATES)
-        .filter_map(|entry| {
-            let mut cloned = entry.as_object()?.clone();
+        .map(|entry| {
+            // One that cannot be read keeps its place: the card's routines name teammates by position.
+            let Some(mut cloned) = entry.as_object().cloned() else { return Value::Null };
             if let Some(route) = cloned.get("route").and_then(Value::as_object) {
                 let mut safe_route = route.clone();
                 if safe_route.get("mode").and_then(Value::as_str) == Some("auto") {
@@ -202,10 +205,20 @@ pub fn read_team_card(value: &Value) -> Option<Vec<Value>> {
                 }
                 cloned.insert("route".into(), Value::Object(safe_route));
             }
-            Some(Value::Object(cloned))
+            Value::Object(cloned)
         })
         .collect();
     Some(out)
+}
+
+/// `name` with a number after it, its end given up where the two together would pass the 40 a name may have.
+fn numbered(name: &str, n: u128) -> String {
+    let suffix = format!(" {n}");
+    let mut base = name.to_owned();
+    while !base.is_empty() && base.encode_utf16().count() + suffix.len() > 40 {
+        base.pop();
+    }
+    format!("{}{suffix}", base.trim_end())
 }
 
 /// A name not already on the roster: "Wren", else "Wren 2", "Wren 3".
@@ -215,12 +228,12 @@ pub fn free_name(name: &str, taken: &HashSet<String>) -> String {
         return name.to_owned();
     }
     for n in 2..100 {
-        let candidate = format!("{name} {n}");
+        let candidate = numbered(name, n);
         if !lower.contains(&candidate.to_lowercase()) {
             return candidate;
         }
     }
-    format!("{name} {}", crate::invariants::unique_nanos() % 1000)
+    numbered(name, crate::invariants::unique_nanos() % 1000)
 }
 
 /// Export the current team and its routines in `workspace_id` into a PNG buffer.
@@ -318,7 +331,8 @@ pub fn import_team_card_bytes(
                 }
                 made.push(Some((tm_id, name, route)));
             }
-            Err(_) => {
+            Err(why) => {
+                result.skipped_why.push(why);
                 result.skipped.push(if given.is_empty() {
                     "A teammate with no name".into()
                 } else {
@@ -553,6 +567,61 @@ mod tests {
         });
         let read = read_team_card(&card).unwrap();
         assert_eq!(read[0]["route"]["mode"], "accept-edits");
+    }
+
+    /// Brings `cards` into one new team, one after another.
+    fn bring_in(cards: &[Value]) -> (Vec<TeamCardImportResult>, Value, Value) {
+        let dir = std::env::temp_dir().join(format!("locust-tcard-in-{}", crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(dir.join("electron")).unwrap();
+        std::fs::write(
+            dir.join("electron/workspace.json"),
+            serde_json::to_vec(&json!({"schemaVersion": 1, "path": dir.to_string_lossy()})).unwrap(),
+        )
+        .unwrap();
+        let store = Store::new(dir.clone(), dir.join("electron")).unwrap();
+        let picture = render_team_card_png(&[mate(json!({}))]);
+        let results = cards
+            .iter()
+            .map(|card| {
+                let png = with_text_chunk(&picture, TEAM_CARD_KEYWORD, &card.to_string()).unwrap();
+                import_team_card_bytes(&store, &store, Some("ws_dst"), &png).unwrap()
+            })
+            .collect();
+        let read = (results, people::team(&store).unwrap(), routines::list(&store).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        read
+    }
+
+    #[test]
+    fn a_card_entry_that_cannot_be_read_does_not_move_the_routines_to_someone_else() {
+        let routine = team_card_routines(
+            &[mate(json!({}))],
+            &[routine_val(json!({"steps": ["Tidy the README."]}))],
+            Some("ws_here"),
+            &[],
+        )[0]
+        .routine
+        .clone();
+        let route = json!({"runtime": "codex", "model": "gpt-5", "mode": "ask"});
+        let (results, team, routines) = bring_in(&[json!({
+            "schema": 1,
+            "teammates": ["x", {"name": "Wren", "role": "Custom", "hue": "lime", "route": route}, {"name": "Pip", "role": "Custom", "hue": "lime", "route": route}],
+            "routines": [{"teammate": 1, "routine": routine}]
+        })]);
+        assert_eq!(results[0].added, ["Wren", "Pip"]);
+        assert_eq!(results[0].skipped, ["A teammate with no name"]);
+        assert_eq!(results[0].skipped_why.len(), 1);
+        let wren = team["teammates"].as_array().unwrap().iter().find(|t| t["name"] == "Wren").unwrap();
+        assert_eq!(routines["routines"][0]["teammateId"], wren["teammateId"]);
+    }
+
+    #[test]
+    fn a_long_name_already_on_the_team_is_added_with_a_number() {
+        let long = "n".repeat(40);
+        let card = json!({"schema": 1, "teammates": [{"name": long, "role": "Custom", "hue": "lime"}]});
+        let (results, _, _) = bring_in(&[card.clone(), card]);
+        assert_eq!(results[0].added, [long]);
+        assert_eq!(results[1].added, [format!("{} 2", "n".repeat(38))]);
     }
 
     #[test]

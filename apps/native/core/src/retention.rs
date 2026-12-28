@@ -63,7 +63,9 @@ fn parse_rfc3339(s: &str) -> Option<DateTime<Utc>> {
 }
 
 fn inspect_ledger_file(path: &Path) -> ParsedHeader {
-    let Ok(raw) = fs::read_to_string(path) else {
+    // A line torn in the middle of a letter is a damaged line, not a file that cannot be opened: one such file stopped
+    // every other from being cleared.
+    let Ok(raw) = fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else {
         return ParsedHeader {
             readable: false,
             openable: false,
@@ -242,19 +244,10 @@ pub fn read_storage_report_kept(ledger_dir: &Path) -> Result<StorageReport, Stri
     crate::invariants::lock(READER.get_or_init(Default::default)).report(ledger_dir)
 }
 
+/// As a conversation deleted by hand goes, and dated as one: the copy already in the Trash is only ever replaced by the
+/// rename. Taken away first, it was lost when somebody else had just moved the conversation there.
 fn move_to_trash(ledger_dir: &Path, mission_id: &str) -> io::Result<bool> {
-    let from = ledger_dir.join(format!("{mission_id}.jsonl"));
-    let trash_dir = ledger_dir.join(".trash");
-    let to = trash_dir.join(format!("{mission_id}.jsonl"));
-    fs::create_dir_all(&trash_dir)?;
-    if to.exists() {
-        let _ = fs::remove_file(&to);
-    }
-    match fs::rename(&from, &to) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
+    crate::trash::delete_mission(ledger_dir, mission_id, &[]).map_err(io::Error::other)
 }
 
 /// Preview or execute pruning of old native conversations, preserving running turns and continuity chains.
@@ -435,6 +428,9 @@ pub fn prune_preview_summary(preview: &PruneResult) -> String {
     let turns = |count: usize| -> String {
         format!("{count} turn{}", if count == 1 { "" } else { "s" })
     };
+    if !preview.unreadable.is_empty() {
+        return format!("Nothing can be deleted now: {} could not be opened, so Locust cannot tell what belongs together.", turns(preview.unreadable.len()));
+    }
     if preview.deleted.is_empty() {
         let mut because = Vec::new();
         if !preview.kept_for_continuity.is_empty() {
@@ -473,7 +469,8 @@ pub fn prune_preview_summary(preview: &PruneResult) -> String {
     } else {
         format!(", with {}", kept.join(" and "))
     };
-    format!("Delete {} for good{suffix}.", turns(preview.deleted.len()))
+    // They can be put back from the Trash, so "for good" would frighten for nothing.
+    format!("Move {} to the Trash{suffix}.", turns(preview.deleted.len()))
 }
 
 #[cfg(test)]
@@ -522,6 +519,18 @@ mod tests {
             });
             fs::write(root.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
         }
+    }
+
+    #[test]
+    fn a_conversation_somebody_else_just_put_in_the_trash_stays_there() {
+        let root = temp_root();
+        seed(&root, &[("m_gone", 100, None)]);
+        assert!(move_to_trash(&root, "m_gone").unwrap());
+        // It is in the Trash and no longer in the list: a second tidy-up that still had it on its own list.
+        assert!(!move_to_trash(&root, "m_gone").unwrap());
+        assert!(root.join(".trash").join("m_gone.jsonl").exists());
+        assert!(crate::trash::restore_mission(&root, "m_gone").unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     pub(super) fn remaining(root: &Path) -> Vec<String> {
@@ -749,6 +758,27 @@ mod tests {
     }
 
     #[test]
+    fn a_line_torn_inside_a_letter_does_not_stop_the_others_and_a_refusal_says_why() {
+        let root = temp_root();
+        seed(&root, &[("mission_old", 40, None), ("mission_torn", 40, None)]);
+        let mut torn = fs::read(root.join("mission_torn.jsonl")).unwrap();
+        torn.extend_from_slice(b"{\"recordType\":\"mission.event\",\"text\":\"\xf0\x9f\x98");
+        fs::write(root.join("mission_torn.jsonl"), torn).unwrap();
+        let res = prune_missions(&root, Some(30.0), false, None, &[], now()).unwrap();
+        assert_eq!(res.deleted, vec!["mission_old"]);
+        assert_eq!(remaining(&root), vec!["mission_torn"]);
+        assert_eq!(prune_done_summary(&res), "Moved 1 turn to the Trash.");
+        seed(&root, &[("mission_old", 40, None)]);
+        fs::create_dir_all(root.join("mission_locked.jsonl")).unwrap();
+        let res = prune_missions(&root, Some(30.0), true, None, &[], now()).unwrap();
+        assert!(prune_preview_summary(&res).starts_with("Nothing can be deleted now: 1 turn could not be opened"));
+        assert!(prune_done_summary(&res).starts_with("Nothing was deleted: 1 turn could not be opened"));
+        let some = PruneResult { deleted: vec!["a".into(), "b".into()], failed: vec!["c".into()], ..Default::default() };
+        assert_eq!(prune_done_summary(&some), "Moved 2 turns to the Trash. 1 turn could not be moved.");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn storage_report_and_preview_summary() {
         let root = temp_root();
         assert_eq!(read_storage_report(&root).unwrap(), StorageReport::default());
@@ -773,9 +803,19 @@ mod tests {
                 kept_as_running: vec!["m3".into()],
                 ..Default::default()
             }),
-            "Delete 1 turn for good, with 1 turn kept as part of a conversation you are keeping and 1 turn kept because they are running."
+            "Move 1 turn to the Trash, with 1 turn kept as part of a conversation you are keeping and 1 turn kept because they are running."
         );
     }
+}
+
+/// What a prune did, in the words the window shows after it.
+pub fn prune_done_summary(done: &PruneResult) -> String {
+    let turns = |count: usize| format!("{count} turn{}", if count == 1 { "" } else { "s" });
+    if !done.unreadable.is_empty() {
+        return format!("Nothing was deleted: {} could not be opened, so Locust cannot tell what belongs together.", turns(done.unreadable.len()));
+    }
+    let gone = format!("Moved {} to the Trash.", turns(done.deleted.len()));
+    if done.failed.is_empty() { gone } else { format!("{gone} {} could not be moved.", turns(done.failed.len())) }
 }
 
 #[cfg(test)]

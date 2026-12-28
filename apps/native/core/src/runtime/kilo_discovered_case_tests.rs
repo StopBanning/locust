@@ -62,7 +62,7 @@ fn is_not_ready_when_acp_help_does_not_name_the_protocol() {
     // case: is not ready when acp help does not name the protocol
     let (found, _, _) = discover("7.8.17", ok("usage: kilo acp"));
     // Electron's "unsupported" for a required feature its help did not show.
-    assert_eq!((found.status, found.ready), (Probe::ProbeFailed, false));
+    assert_eq!((found.status, found.ready), (Probe::Unsupported, false));
 }
 
 #[test]

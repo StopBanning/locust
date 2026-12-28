@@ -306,6 +306,19 @@ fn brief_fact_says_each_count_in_locusts_words_and_one_sentence_when_quiet() {
     assert_eq!(quiet.lines, None);
 }
 
+#[test]
+fn brief_says_how_many_more_wait_and_never_that_nobody_does_unread() {
+    let waiting = |count: i64| (0..count).map(|_| BriefWaiting { name: Some("Ada".into()), minutes: 20 }).collect();
+    let line = |count: i64| {
+        brief_fact(&ScoutBrief { waiting: waiting(count), ..Default::default() }, "2026-10-22").lines.unwrap().remove(0)
+    };
+    assert!(line(6).ends_with("; Ada, 20 min; and 2 more."), "{}", line(6));
+    assert!(!line(4).contains("more"), "{}", line(4));
+
+    let unread = brief_fact(&ScoutBrief { waiting_unread: true, ..Default::default() }, "2026-10-22");
+    assert_eq!(unread.said, "Good morning. Nothing ran since yesterday.");
+}
+
 // apps/desktop/src/main/scout-brings-a-morning-brief.test.ts:80
 // case: is kept as an hour Settings offers, and turned off with null
 #[test]
@@ -1376,6 +1389,25 @@ fn notes_are_read_into_look_dated_when_added_and_deduped() {
     );
     h.scout.on_run_ended("look_2");
     assert_eq!(h.scout.state().notes.len(), 2);
+}
+
+// A look can add a note while the person has the notes open. Saving theirs used to throw it away unseen.
+#[test]
+fn a_note_scout_added_while_the_notes_were_open_survives_the_save() {
+    let h = Harness::new("notes-meanwhile", local_dt(2026, 10, 22, 14, 0, 0));
+    h.scout.turn_on(Some(&route()));
+    let opened = "one\ntwo";
+    h.scout.save_notes("one\ntwo\n2026-10-22: Wren owns the Mac build.");
+    let state = h.scout.save_edited_notes("one, changed\nthree", Some(opened)).unwrap();
+    assert_eq!(
+        state.notes,
+        ["one, changed", "three", "2026-10-22: Wren owns the Mac build."],
+        "what was on screen is the person's to change; what was not stays"
+    );
+    // A line that was on screen and taken out is gone.
+    let shown = state.notes.join("\n");
+    let state = h.scout.save_edited_notes("three", Some(&shown)).unwrap();
+    assert_eq!(state.notes, ["three"]);
 }
 
 // apps/desktop/src/main/scout-keeps-notes-you-can-read.test.ts:93

@@ -160,6 +160,13 @@ fn becomes_a_one_sheet_workbook_with_its_numbers_set_right() {
 }
 
 #[test]
+fn a_long_csv_counts_no_row_for_the_newline_it_ends_with() {
+    let rows = |n: usize| "a,b\n".repeat(n);
+    assert_eq!(read_csv("a.csv", &rows(600), false).sheets[0].more_rows, 100);
+    assert_eq!(read_csv("a.csv", rows(600).trim_end(), false).sheets[0].more_rows, 100);
+}
+
+#[test]
 fn reads_a_tsv_the_same_way() {
     let book = read_csv("a.tsv", "x\ty\n1\t2", true);
     assert_eq!(book.sheets[0].rows[1].iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["1", "2"]);
@@ -245,6 +252,16 @@ fn the_built_in_formats_are_the_ones_electron_names() {
     assert_eq!(a_number_in_format("0.125", 10), "12.50%");
     // Any other built-in is General.
     assert_eq!(a_number_in_format("0.125", 11), "0.125");
+}
+
+#[test]
+fn a_time_of_day_is_shown_as_one() {
+    for code in ["h:mm", "hh:mm:ss", "mm:ss"] {
+        assert_eq!(a_number_styled("0.395833333333333", 164, code), "09:30", "{code}");
+    }
+    assert_eq!(a_number_in_format("0.5", 20), "12:00");
+    assert_eq!(a_number_in_format("0", 20), "00:00");
+    assert_eq!(a_number_styled("46291.5", 164, "h:mm"), "2026-09-26 12:00");
 }
 
 // Electron draws a number with `toLocaleString('en-US', { minimumFractionDigits, maximumFractionDigits })`: ICU takes the

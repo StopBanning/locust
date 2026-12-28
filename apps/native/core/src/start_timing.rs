@@ -18,7 +18,10 @@ pub(crate) struct ReadingFolder(std::path::PathBuf);
 impl ReadingFolder {
     pub(crate) fn begin(store: &crate::store::Store, mission: &str) -> Option<Self> {
         let marker = reading_marker(&store.write_path(mission).ok()?);
-        store.create_new_file_in(marker.parent()?, marker.file_name()?.to_str()?).ok()?;
+        // The marker is the final file, never a temporary for path-based
+        // publication. Write it with the checked store while its parent
+        // and protected directory identities remain held on Windows.
+        store.write_new_file_in(marker.parent()?, marker.file_name()?.to_str()?, |_| Ok(())).ok()?;
         Some(Self(marker))
     }
 }
@@ -44,7 +47,10 @@ pub(crate) struct FirstSetup(std::path::PathBuf);
 impl FirstSetup {
     pub(crate) fn begin(store: &crate::store::Store, mission: &str) -> Option<Self> {
         let marker = first_setup_marker(&store.write_path(mission).ok()?);
-        store.create_new_file_in(marker.parent()?, marker.file_name()?.to_str()?).ok()?;
+        // The marker is the final file, never a temporary for path-based
+        // publication. Write it with the checked store while its parent
+        // and protected directory identities remain held on Windows.
+        store.write_new_file_in(marker.parent()?, marker.file_name()?.to_str()?, |_| Ok(())).ok()?;
         Some(Self(marker))
     }
 }

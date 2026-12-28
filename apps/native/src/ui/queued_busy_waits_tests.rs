@@ -155,3 +155,19 @@ fn a_busy_refusal_goes_back_to_the_front_of_the_line() {
     let texts: Vec<&str> = s.queue_rows.iter().map(|r| r.text.as_str()).collect();
     assert_eq!(texts, ["Create five.txt", "Then six.txt"]);
 }
+
+/// Send now on a queued message that cannot go here says why and lets go of the press, so the message does not go by
+/// itself later when the block lifts (F4221).
+#[test]
+fn send_now_on_a_message_that_cannot_go_says_why_and_lets_go() {
+    let mut s = scene();
+    let key = queue_key_now(&s).expect("a conversation on screen");
+    s.queue_rows = vec![row(&key)];
+    s.queue_send_now = Some((key.clone(), "q_0_run_4".into()));
+    s.route_can_run = false;
+    drain_queue_after_turn(&mut s, &mut Tx::default());
+    assert!(s.queue_send_now.is_none(), "the press is over");
+    assert!(s.composer_note.is_some(), "and it says why");
+    assert_eq!(s.queue_rows.len(), 1, "nothing went");
+    assert!(s.flight.is_none() && !s.sending.is_pending());
+}

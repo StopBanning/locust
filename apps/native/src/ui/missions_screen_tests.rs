@@ -90,6 +90,8 @@ fn settle(rt: &mut Runtime<State>) {
 fn click(rt: &mut Runtime<State>, key: &str) {
     settle(rt);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
+    // Each click here is its own decision, made well after the one before.
+    rt.state.missions.armed_at = None;
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     if key == "missions-delete" { crate::sidebar::wait_for_delete_test(rt); }
@@ -314,6 +316,22 @@ fn no_boxes_and_no_bar_with_no_way_to_delete() {
     assert_eq!(rows(&rt).len(), 6);
     assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("missions-pick-"))));
     assert!(!has(&rt, "missions-pickbar"));
+}
+
+#[test]
+fn a_double_click_on_delete_only_asks() {
+    let (_dirs, _store, ledger, _hook, mut rt) = with_records(six);
+    click(&mut rt, "missions-pick-c1");
+    let (x, y) = rt.find("missions-delete").unwrap();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    settle(&mut rt);
+    assert_eq!(delete_words(&rt), "Delete 1 for good?");
+    assert!(kept(&ledger, "c1"), "a double click deletes nothing");
+    click(&mut rt, "missions-delete");
+    assert!(trashed(&ledger, "c1"));
 }
 
 // case: confirms in two steps, the shape the row menu already uses

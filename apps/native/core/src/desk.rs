@@ -11,6 +11,9 @@ pub const DESK_COVER_QUERY: &str = "elsewhere";
 
 /// The most characters one part carries, inside the relay's 512 KiB box.
 pub const DESK_PART_CHARS: usize = 240_000;
+/// The most bytes one part's text takes once it is written as JSON. The relay counts bytes, and a character of Japanese
+/// or an emoji is three or four of them. A plain English part never reaches this.
+pub const DESK_PART_BYTES: usize = 480_000;
 /// The longest frame put back together: an attachment pasted in a browser fits, a flood does not.
 pub const DESK_MOST_CHARS: usize = 48 * 1024 * 1024;
 /// How long an incomplete multi-part frame is held before eviction.
@@ -975,6 +978,20 @@ pub fn desk_access(channel: &str, args: &[Value]) -> Option<DeskAccess> {
     }
 }
 
+/// What one character costs inside a JSON string.
+fn json_cost(c: char) -> usize {
+    match c {
+        '"' | '\\' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// Whether a frame goes whole, in one box.
+pub fn desk_fits(text: &str) -> bool {
+    text.len() <= DESK_PART_BYTES && text.chars().count() <= DESK_PART_CHARS
+}
+
 /// A frame's text in parts small enough for the relay, each with the frame's id and its place.
 pub fn desk_parts(id: &str, text: &str) -> Vec<DeskPart> {
     if text.is_empty() {
@@ -996,13 +1013,17 @@ pub fn desk_parts(id: &str, text: &str) -> Vec<DeskPart> {
         let mut out = Vec::new();
         let mut start = 0;
         let mut count = 0;
-        for (idx, _) in text.char_indices() {
-            if count == DESK_PART_CHARS {
+        let mut bytes = 0;
+        for (idx, c) in text.char_indices() {
+            let cost = json_cost(c);
+            if count == DESK_PART_CHARS || bytes + cost > DESK_PART_BYTES {
                 out.push(&text[start..idx]);
                 start = idx;
                 count = 0;
+                bytes = 0;
             }
             count += 1;
+            bytes += cost;
         }
         if start < text.len() {
             out.push(&text[start..]);
@@ -1232,5 +1253,24 @@ mod tests {
         assert_eq!(small.push(&parts[0]), None);
         assert_eq!(small.push(&parts[1]), None);
         assert_eq!(small.push(&parts[2]), None);
+    }
+
+    #[test]
+    fn a_long_answer_in_japanese_or_emoji_goes_in_parts_the_relay_takes() {
+        assert!(desk_fits(&"x".repeat(DESK_PART_CHARS)));
+        assert!(!desk_fits(&"あ".repeat(DESK_PART_CHARS)), "it is 720,000 bytes");
+        for text in ["あ".repeat(240_000), "🦗".repeat(130_000), format!("あ{}", "\\\"".repeat(200_000))] {
+            let parts = desk_parts("f1", &text);
+            assert!(parts.len() > 1);
+            assert_eq!(parts.iter().map(|part| part.text.as_str()).collect::<String>(), text);
+            for part in &parts {
+                let written = serde_json::to_string(&part.text).unwrap();
+                // The two quotes around it, and room for the rest of the part inside 512 KiB.
+                assert!(written.len() <= DESK_PART_BYTES + 2, "{}", written.len());
+            }
+            let mut join = DeskJoiner::default();
+            let whole = parts.iter().find_map(|part| join.push(part));
+            assert!(whole == Some(text));
+        }
     }
 }

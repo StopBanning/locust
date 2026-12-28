@@ -165,3 +165,49 @@ fn still_reads_a_file_with_lines_after_one_without_and_a_diff_of_one_header_alon
     assert_eq!(listed(&folder.files), [row(".keep", "ADDED", 0), row("z.txt", "ADDED", 1)], "{}", folder.raw);
     assert_eq!(folder.files[1].counts(), (2, 0));
 }
+
+fn made(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("locust-changes-{tag}-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "test@example.com"], &["config", "user.name", "Test"], &["config", "core.autocrlf", "false"]] {
+        git(&dir, args).unwrap();
+    }
+    dir
+}
+
+/// git ends such a name with a tab, and the person's own settings for how a diff names files change nothing here.
+#[test]
+fn an_edited_file_with_a_space_in_its_name_is_edited_not_renamed() {
+    let dir = made("space");
+    fs::write(dir.join("my notes.md"), "one\n").unwrap();
+    fs::write(dir.join("a.md"), "one\n").unwrap();
+    git(&dir, &["add", "."]).unwrap();
+    git(&dir, &["commit", "-qm", "first"]).unwrap();
+    fs::write(dir.join("my notes.md"), "two\n").unwrap();
+    fs::write(dir.join("a.md"), "two\n").unwrap();
+    for (key, value) in [("diff.noprefix", "false"), ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")] {
+        git(&dir, &["config", key, value]).unwrap();
+        let files: Vec<_> = changes::read(&dir, None).unwrap().files.into_iter().map(|f| (f.path, f.status)).collect();
+        assert_eq!(files, vec![("a.md".to_owned(), "MODIFIED".to_owned()), ("my notes.md".to_owned(), "MODIFIED".to_owned())], "{key}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_repository_with_no_commit_yet_shows_what_is_staged_and_a_failed_read_is_said() {
+    let dir = made("unborn");
+    fs::write(dir.join("staged.md"), "staged\n").unwrap();
+    git(&dir, &["add", "."]).unwrap();
+    fs::write(dir.join("loose.md"), "loose\n").unwrap();
+    let mut names: Vec<_> = changes::read(&dir, None).unwrap().files.into_iter().map(|f| f.path).collect();
+    names.sort();
+    assert_eq!(names, vec!["loose.md", "staged.md"]);
+    let pending = crate::commit_draft::pending(&dir).unwrap();
+    assert!(format!("{pending:?}").contains("staged.md"), "{pending:?}");
+    git(&dir, &["commit", "-qm", "first"]).unwrap();
+    fs::write(dir.join(".git/index"), "not an index").unwrap();
+    let why = changes::read(&dir, None).unwrap_err();
+    assert!(why.starts_with("The changes in this folder could not be read."), "{why}");
+    fs::remove_dir_all(&dir).unwrap();
+}

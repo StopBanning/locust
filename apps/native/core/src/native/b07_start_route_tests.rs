@@ -161,3 +161,109 @@ fn an_imported_electron_turn_with_its_account_only_in_the_route_id_keeps_that_ac
     let named = crate::native::recorded_turn_route(&json!({"runtime": "codex", "account": "account_ffffffffffffffffffffffffffffffff"})).unwrap();
     assert_eq!(named.account.as_deref(), Some("account_ffffffffffffffffffffffffffffffff"), "a named account wins");
 }
+
+/// The one who answers works in their own folder, never in the sender's: with none of their own, in the project the
+/// exchange began in, not in the sender's private copy of it.
+#[test]
+fn a_teammate_asked_by_another_works_in_their_own_folder() {
+    let t = Temp::new();
+    profile(&t, "gpt-5.5", "high");
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let first = start_picked(&t, "gpt-5.5", None, None);
+    let (senders, hers, open) = (t.0.join("work"), t.0.join("hers"), t.0.join("open"));
+    for folder in [&hers, &open] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    set_open_folder(&t.store(), &open).unwrap();
+    let ask_penny = |own: Option<&Path>| {
+        let mut teammates = t.store().seeded_json("teammates.json", json!({})).unwrap();
+        match own {
+            Some(own) => teammates["teammates"][1]["folder"] = json!(own),
+            None => drop(teammates["teammates"][1].as_object_mut().unwrap().remove("folder")),
+        }
+        t.store().save_json("teammates.json", &teammates).unwrap();
+        let started = NativeRelayHost.start(StartRequest {
+            prompt: "What do the rates look like?".into(), runtime: "codex".into(), mode: "ask".into(),
+            model: None, effort: None, account: None, peer: NativeRelayHost.peer_context_for("tm_penny").unwrap(), follow_up_of: None,
+            relay: crate::relay::RelayOrigin { hop: 1, last_mission_of: vec![("tm_codec".into(), first.clone())], ..Default::default() },
+        });
+        match started.unwrap() {
+            StartResult::Started { mission_id, .. } => {
+                finished(&mission_id);
+                Ok(records(&path_of(&t, &mission_id))[0]["metadata"]["workspaceId"].clone())
+            }
+            StartResult::Refused { message } => Err(message),
+            busy => panic!("{busy:?}"),
+        }
+    };
+    let id = |folder: &Path| json!(crate::workspace_settings::workspace_id_for(&folder.canonicalize().unwrap()));
+    assert_eq!(ask_penny(Some(&hers)).unwrap(), id(&hers));
+    assert_eq!(ask_penny(None).unwrap(), id(&senders), "the exchange's project, not the one on screen");
+    assert!(ask_penny(Some(&t.0.join("gone"))).unwrap_err().contains("not there"));
+}
+
+/// A long request handed to another agent goes by file into the conversation's own project, not the one on screen.
+#[test]
+fn a_conversations_long_request_is_kept_in_its_own_project() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let (its_own, open) = (t.0.join("its-own"), t.0.join("open"));
+    for folder in [&its_own, &open] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let recorded = crate::folders::use_folder(&t.store(), &its_own, "2026-12-01T00:00:00Z").unwrap().id;
+    set_open_folder(&t.store(), &open).unwrap();
+    let real = |folder: Option<PathBuf>| folder.map(|f| f.canonicalize().unwrap());
+    assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": recorded}))), real(Some(its_own.clone())));
+    assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": "native"}))), real(Some(open.clone())));
+    fs::remove_dir(&its_own).unwrap();
+    assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": recorded}))), real(Some(open)));
+}
+
+/// The box shows the account the conversation is on. Changing only the level or the model there once sent the message
+/// on the teammate's account, or on this computer's own.
+#[test]
+fn a_pick_that_names_no_account_stays_on_the_conversations() {
+    let t = Temp::new();
+    profile(&t, "gpt-5.5", "high");
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
+    let work = accounts_for(&store).add("codex", "Work").unwrap().id;
+    let first = start_picked(&t, "gpt-5.6-luna", Some("low"), Some(work.clone()));
+    let reply = InProcess.send(
+        Send { model: Some("gpt-5.6-luna".into()), effort: Some("high".into()), ..job(&t, Some(&first), "Continue.") },
+        Origin { runtime: Some("codex".into()), ..from_composer() },
+    ).unwrap();
+    finished(&reply.conversation_id);
+    let tip = real_tip(&first).unwrap();
+    assert_ne!(tip, first);
+    assert_eq!(records(&path_of(&t, &tip))[0]["metadata"]["account"], work);
+    assert_eq!(last_start(&t)["effort"], "high");
+    // Named, this computer's own sign-in is what it says.
+    let own = InProcess.send(
+        Send { model: Some("gpt-5.6-luna".into()), ..job(&t, Some(&first), "And now?") },
+        Origin { runtime: Some("codex".into()), account: Some(None), ..from_composer() },
+    ).unwrap();
+    finished(&own.conversation_id);
+    assert!(records(&path_of(&t, &real_tip(&first).unwrap()))[0]["metadata"].get("account").is_none());
+}
+
+/// App.tsx sends the route its box shows with an edited message too: the replaced turn's, not the teammate's saved one.
+#[test]
+fn an_edited_message_goes_on_the_route_of_the_turn_it_replaces() {
+    let t = Temp::new();
+    profile(&t, "gpt-5.5", "high");
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
+    let work = accounts_for(&store).add("codex", "Work").unwrap().id;
+    let first = start_picked(&t, "gpt-5.6-luna", Some("low"), Some(work.clone()));
+    let edit = InProcess.send(
+        Send { model: None, ..job(&t, Some(&first), "Do other work.") },
+        Origin { rewind: Some(Rewind { tip: first.clone(), before: None, set_aside: vec![first.clone()] }), ..from_composer() },
+    ).unwrap();
+    finished(&edit.conversation_id);
+    assert_ne!(edit.conversation_id, first);
+    let metadata = records(&path_of(&t, &edit.conversation_id))[0]["metadata"].clone();
+    assert_eq!((&metadata["model"], &metadata["account"]), (&json!("gpt-5.6-luna"), &json!(work)));
+    assert_eq!(last_start(&t)["effort"], "low");
+}

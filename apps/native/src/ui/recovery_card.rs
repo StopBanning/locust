@@ -29,7 +29,7 @@ fn resume(s: &mut State, mission: String, _recorded_runtime: String) {
 
     // Use the window's normal send completion and ledger tracking. Keep the raw refusal with this card's mission.
     s.own_turn = None;
-    s.picks.remove(&header.id);
+    s.turn_undo.resume_pick = s.picks.remove(&header.id).map(|pick| (header.id.clone(), pick));
     s.picks.remove(LEDGER_TARGET);
     s.ledger_job.cancel();
     s.model_menu = None;

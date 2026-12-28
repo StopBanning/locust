@@ -788,6 +788,7 @@ fn cursor_meta(folder: &Path) -> Result<Value, String> {
     Ok(val)
 }
 
+#[cfg(not(windows))]
 fn run_sqlite_readonly(db_path: &Path, sql: &str) -> Result<String, String> {
     let out = Command::new("sqlite3")
         .arg("-readonly")
@@ -801,6 +802,40 @@ fn run_sqlite_readonly(db_path: &Path, sql: &str) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Electron's agent-session-import.ts:29–32,112 reads the store itself,
+/// without a CLI. Windows ships no sqlite3.exe. Keep the two existing
+/// SELECTs and their row decoder, not a second importer or shell command.
+#[cfg(windows)]
+fn run_sqlite_readonly(db_path: &Path, sql: &str) -> Result<String, String> {
+    use rusqlite::{Connection,OpenFlags,types::ValueRef};
+    let explain = |error: rusqlite::Error| match error {
+        // The CLI reports SQLite's reason, not the wrapper's debug output
+        // or the SQL text. Preserve that useful refusal without logging the store.
+        rusqlite::Error::SqlInputError { msg, .. } => msg,
+        other => other.to_string(),
+    };
+    let db=Connection::open_with_flags(db_path,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(explain)?;
+    // rusqlite otherwise installs a 5-second busy handler. The existing
+    // CLI doesn't wait for a locked store; an unavailable read stays a refusal.
+    db.busy_timeout(std::time::Duration::ZERO).map_err(explain)?;
+    let mut query=db.prepare(sql).map_err(explain)?;
+    let mut rows=query.query([]).map_err(explain)?;
+    let mut out=String::new();
+    // Each of our two SELECTs has exactly one column. Preserve sqlite3's
+    // no-header output (one row per line, NULL empty), including malformed
+    // rows for the existing hex/JSON/identity/size decoder to refuse.
+    while let Some(row)=rows.next().map_err(explain)? {
+        match row.get_ref(0).map_err(explain)? {
+            ValueRef::Null=>{},
+            ValueRef::Text(bytes)|ValueRef::Blob(bytes)=>out.push_str(&String::from_utf8_lossy(bytes)),
+            ValueRef::Integer(n)=>out.push_str(&n.to_string()),
+            ValueRef::Real(n)=>out.push_str(&n.to_string()),
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 fn cursor_store_meta(folder: &Path) -> Result<Value, String> {
@@ -1292,21 +1327,20 @@ pub struct SystemOpenCodeRunner;
 /// agent-session-import.ts createOpenCodeSessionReader: an OpenCode that says nothing for 30 seconds is stopped.
 const OPENCODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A command's whole output, or None when it could not start or was still going at `limit` (it and what it started are
-/// then ended).
-fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<std::process::Output> {
+/// A command's whole output, with nothing on its stdin. One still going at `limit` is ended, with what it started.
+pub(crate) fn output_within(command: &mut Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
-    let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped()).ok()?;
+    let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped())?;
     let target=crate::runtime::process::signal(&child);
     let (done, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(child.wait_with_output());
     });
     match said.recv_timeout(limit) {
-        Ok(output) => output.ok(),
+        Ok(output) => output,
         Err(_) => {
             target.terminal();
-            None
+            Err(std::io::ErrorKind::TimedOut.into())
         }
     }
 }
@@ -1316,7 +1350,7 @@ impl OpenCodeRunner for SystemOpenCodeRunner {
         let Ok(exe) = crate::runtime::discovery::find_named("opencode") else {
             return Ok(None);
         };
-        let out = output_within(Command::new(exe).args(args), OPENCODE_LIMIT)
+        let out = output_within(Command::new(exe).args(args), OPENCODE_LIMIT).ok()
             .filter(|out| out.status.success())
             .ok_or("OpenCode could not read its sessions. Nothing was imported.")?;
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
@@ -1374,6 +1408,47 @@ pub fn held_session_ids(store: &Store) -> HashSet<String> {
     // The supplied Store is already scoped to this copy's Electron data.
     collect_thread_ids(&store.electron().join("mission-ledger"), &mut held);
     held
+}
+
+/// The terminal's own conversations that the Trash holds something of, read before it is emptied. None when nothing was
+/// ever brought in, so most people's Trash is not read for it.
+pub(crate) fn sessions_in_trash(store: &Store) -> HashSet<String> {
+    let mut found = HashSet::new();
+    if !recorded_import_ids(store).is_empty()
+        && let Ok(dir) = store.ledger_dir()
+    {
+        collect_thread_ids(&dir.join(crate::trash::TRASH_DIR), &mut found);
+    }
+    found
+}
+
+/// A conversation deleted for good may be brought in again: its line goes, unless a turn of it is still in Locust, in
+/// the Trash or in Electron's record, or its import has yet to finish.
+pub(crate) fn forget_deleted_for_good(store: &Store, sessions: &HashSet<String>) -> Result<(), String> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let _shared = crate::shared_write::lock(store, transaction::INDEX)?;
+    let mut imports = transaction::read_locked(store)?;
+    let mut gone: Vec<&String> = sessions.iter().filter(|id| imports.get(id.as_str()).is_some_and(|line| line.get("pending").is_none())).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut held = HashSet::new();
+    for ledger in [store.ledger_dir().map_err(|e| e.to_string())?, store.electron().join("mission-ledger")] {
+        collect_thread_ids(&ledger, &mut held);
+        collect_thread_ids(&ledger.join(crate::trash::TRASH_DIR), &mut held);
+    }
+    gone.retain(|id| !held.contains(*id));
+    if gone.is_empty() {
+        return Ok(());
+    }
+    if let Some(lines) = imports.as_object_mut() {
+        for id in gone {
+            lines.remove(id);
+        }
+    }
+    store.save_json(transaction::INDEX, &imports)
 }
 
 // Test instrumentation counts actual underlying file reads, not just decoded
@@ -1524,10 +1599,32 @@ pub fn import_session(
     })
 }
 
+/// A session that ran on one of the person's added accounts, whose home `places` names; None is this computer's own
+/// sign-in. The conversation it becomes goes on, on that account.
+pub fn import_session_on(
+    store: &Store,
+    places: &SessionPlaces,
+    session: &ImportableSession,
+    account: Option<&str>,
+) -> Result<ImportSuccess, String> {
+    import_with(store, places, session, account, None, &mut || crate::native::uuid_v4().map_err(|e| e.to_string()))
+}
+
 pub fn import_session_with_id(
     store: &Store,
     places: &SessionPlaces,
     session: &ImportableSession,
+    read_opencode: Option<&dyn Fn(&str) -> Result<Vec<Exchange>, String>>,
+    create_id: &mut dyn FnMut() -> Result<String, String>,
+) -> Result<ImportSuccess, String> {
+    import_with(store, places, session, None, read_opencode, create_id)
+}
+
+fn import_with(
+    store: &Store,
+    places: &SessionPlaces,
+    session: &ImportableSession,
+    account: Option<&str>,
     read_opencode: Option<&dyn Fn(&str) -> Result<Vec<Exchange>, String>>,
     create_id: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<ImportSuccess, String> {
@@ -1612,7 +1709,7 @@ pub fn import_session_with_id(
     let _ = folders::learn(store, &[(workspace_id.clone(), cwd)]);
 
     let runtime = session.runtime.as_str();
-    let resolved_route_id = format!("{runtime}-account:default");
+    let resolved_route_id = format!("{runtime}-account:{}", account.unwrap_or("default"));
     let mut previous: Option<String> = None;
     let mut last_finished = String::new();
     let mut staged = Vec::with_capacity(exchanges.len());

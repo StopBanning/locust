@@ -311,3 +311,20 @@ fn job249_accessible_save_before_a_draw_uses_the_current_valid_clock() {
     open(&mut fresh);
     assert_eq!(fresh.state.routines.fields[1].text,"16:35");
 }
+
+#[test]
+fn job253_routine_save_omits_blank_step_seats_and_keeps_the_right_handoff() {
+    let f=Fixture::new(Value::Null);
+    let mut rt=window(&f);
+    open(&mut rt);
+    press(&mut rt,"routine-step-add");
+    press(&mut rt,"routine-step-add");
+    ax_value(&mut rt,"routine-step-2","  Then read the notes  ");
+    settle(&mut rt);
+    press(&mut rt,"routine-step-ok-2");
+    assert!(element(&rt,"routine-save").focusable);
+    save(&mut rt);
+    let row=crate::routines::list(&f.store).unwrap()["routines"][0].clone();
+    assert_eq!(row["steps"],json!(["Read the fixture","Then read the notes"]));
+    assert_eq!(row["handOffs"][1]["askFirst"],true);
+}

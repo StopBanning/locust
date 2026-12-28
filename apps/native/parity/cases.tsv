@@ -1053,7 +1053,7 @@ apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is the
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	works the same for a run that belongs to nobody	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is trusted only for a turn that resumes a session that did not compact	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is set aside every few turns regardless, so the whole brief comes back	yes
-apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	keeps what the session held, with this brief's paragraphs newest	yes
+apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	keeps what the session held, with this brief's paragraphs newest	no
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	reads a compaction from any runtime that reports one	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is read back by the next start of the app	yes
 apps/desktop/src/main/a-resumed-session-is-told-only-what-changed.test.ts	is no record at all when it cannot be read, so the turn is briefed in full	yes
@@ -2125,7 +2125,7 @@ apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers in th
 apps/desktop/src/main/codex-mission.test.ts	starts no Cursor turn in Ask beside a live Edit run that holds connector rules in the same folder (0.825)	yes
 apps/desktop/src/main/codex-mission.test.ts	lets a Cursor mission edit when asked, and never forces its commands	yes
 apps/desktop/src/main/codex-mission.test.ts	records nothing when the chosen options cannot be turned into a command	yes
-apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	no
+apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	yes
 apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission where the sandbox is real, and asks for it	yes
 apps/desktop/src/main/codex-mission.test.ts	names the runtime the user actually chose when it is unavailable	yes
 apps/desktop/src/main/codex-mission.test.ts	collapses a burst of records into one durable append	yes

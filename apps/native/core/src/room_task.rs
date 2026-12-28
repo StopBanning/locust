@@ -20,7 +20,7 @@ fn block_re() -> &'static Regex {
 fn line_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^\s*(new|claim|done|handoff(?:\s+([^:]{1,40}?))?)\s*::\s*(.+?)\s*$")
+        Regex::new(r"(?i)^\s*(new|claim|done|handoff(?:\s+([^:\s].{0,39}?))?)\s*::\s*(.+?)\s*$")
             .expect("valid task line regex")
     })
 }
@@ -28,11 +28,6 @@ fn line_re() -> &'static Regex {
 fn non_word_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"[^\p{L}\p{N}]+").expect("valid word key regex"))
-}
-
-fn multi_blank_lines_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\n{3,}").expect("valid blank line regex"))
 }
 
 fn control_chars(c: char) -> bool {
@@ -150,10 +145,7 @@ pub fn parse_task_blocks(text: &str) -> Vec<TaskOp> {
 /// The reply without its task blocks; the board shows what they did (`stripTaskBlocks`).
 pub fn strip_task_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, block_re());
-    multi_blank_lines_re()
-        .replace_all(&stripped, "\n\n")
-        .trim_end()
-        .to_owned()
+    crate::protocol_tags::squeeze_blank_lines(&stripped).trim_end().to_owned()
 }
 
 /// Defang the tags in text quoted into another runtime's prompt -- every protocol tag (`sanitizeTaskTags`).
@@ -348,15 +340,15 @@ pub struct ClaimCandidateTask<'a> {
 
 /// The one open row a post is plainly about, or nothing (`rowNamedByPost`).
 pub fn row_named_by_post<'a>(post_text: &str, tasks: &[ClaimCandidateTask<'a>]) -> Option<&'a str> {
-    let lower = post_text.to_lowercase();
-    let said = non_word_re().replace_all(&lower, " ");
+    // Whole words: "fix the login page" is not about "Fix the log".
+    let said = format!(" {} ", task_key(post_text));
     let mut named: Vec<&'a str> = Vec::new();
     for task in tasks {
         if task.state != "open" || task.owner_id.is_some() {
             continue;
         }
         let words = task_key(task.text);
-        if utf16_len(&words) >= 8 && said.contains(words.as_str()) {
+        if utf16_len(&words) >= 8 && said.contains(&format!(" {words} ")) {
             named.push(task.task_id);
         }
     }
@@ -735,6 +727,13 @@ mod tests {
             row_named_by_post("Wren: please start Write the release notes now.", &tasks),
             Some("t1")
         );
+    }
+
+    #[test]
+    fn a_post_does_not_claim_a_row_whose_last_word_is_only_the_start_of_its_own() {
+        let tasks = [open_candidate("t1", "Fix the log")];
+        assert_eq!(row_named_by_post("I will fix the login page", &tasks), None);
+        assert_eq!(row_named_by_post("Please fix the log today", &tasks), Some("t1"));
     }
 
     #[test]

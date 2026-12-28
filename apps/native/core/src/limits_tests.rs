@@ -451,3 +451,25 @@ fn a_limit_is_read_from_only_its_own_lines_in_a_long_ledger() {
     let store = Store::new(t.0.clone(), t.0.join("electron")).unwrap();
     assert_eq!(recorded_limits_at(&store, now), only("antigravity", OUT));
 }
+
+// Codex names its reset as a clock time, which says nothing about the day: its limit once never lifted by itself.
+#[test]
+fn a_codex_limit_lifts_when_the_moment_it_named_has_passed() {
+    let event = |at: &str| json!({"event": {"type": "route.limit_detected", "occurredAt": "2026-11-16T04:29:59Z", "sourceAdapter": "codex",
+        "payload": {"kind": "quota-exhausted", "message": "weekly limit reached, resets 3:05 PM", "resetsAt": at}}});
+    let missions = vec![vec![json!({"recordType": "mission.created", "metadata": {"runtime": "codex"}}), event("2026-11-20T20:05:00.000Z")]];
+    let before = limited_runtimes_from_at(&missions, parse_ms("2026-11-20T20:04:59Z"));
+    assert_eq!(before.get("codex").map(String::as_str), Some("weekly limit reached, resets 2026-11-20T20:05:00.000Z"));
+    assert!(limited_runtimes_from_at(&missions, parse_ms("2026-11-20T20:05:00Z")).is_empty());
+}
+
+/// The reading is kept for ten minutes. One from before the limit was hit says nothing of it; one from after lifts it.
+#[test]
+fn a_reading_from_before_the_limit_does_not_lift_it() {
+    let missions = vec![out_on("2026-11-17T20:05:00Z", OUT)];
+    let now = parse_ms("2026-11-17T20:11:00Z");
+    let read = |at: &str| Some(format!("{} · as of {at}", reading(0.67, 1.0)));
+    assert_eq!(limited_with_reading_at(&missions, read("2026-11-17T20:00:00.000Z"), now), only("antigravity", OUT));
+    assert_eq!(limited_with_reading_at(&missions, read("2026-11-17T20:10:00.000Z"), now), HashMap::new());
+    assert_eq!(limited_with_reading_at(&missions, None, now), only("antigravity", OUT));
+}

@@ -8,6 +8,11 @@ use std::path::Path;
 
 /// Called each frame: true when it changed what the window shows.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    // A line still being typed names every folder on its way: `/`, then `/Users`. It counts once it has ended.
+    if !s.draft.text.trim_start().contains('\n') {
+        s.folder_line_tried = None;
+        return false;
+    }
     let home = locust_core::home_folder::path();
     let Some(named) = locust_core::folder_line::named_folder(&s.draft.text, home.as_deref()) else {
         s.folder_line_tried = None;

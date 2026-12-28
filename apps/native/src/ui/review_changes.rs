@@ -32,7 +32,8 @@ pub(super) struct Review {
 pub(super) enum Ask {
     Read,
     Turn(String),
-    Land(String),
+    /// The message, and what the person read before pressing.
+    Land(String, Box<LandPreview>),
     Resolve,
 }
 
@@ -89,11 +90,19 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
 fn toggle(s: &mut State, target: &(String, String, PathBuf)) {
     let Some((id, name, folder)) = own_branch_teammate(s).filter(|now| now == target) else { return };
     if s.review.as_ref().is_some_and(|r| r.teammate_id == id && r.folder == folder) {
-        s.review = None;
-        s.review_settling = None;
+        leave(s);
         return;
     }
     if s.review.as_ref().is_some_and(|r| r.working) { return; }
+    // Its landing is still being made: the same panel again, never a second job beside it.
+    if let Some(finishing) = s.review_finishing.take() {
+        if finishing.teammate_id == id && finishing.folder == folder {
+            s.review = Some(finishing);
+        } else {
+            s.review_finishing = Some(finishing);
+        }
+        return;
+    }
     s.review_settling = None;
     s.review = Some(Review {
         teammate_id: id,
@@ -113,7 +122,32 @@ fn toggle(s: &mut State, target: &(String, String, PathBuf)) {
     ask(s, Ask::Read);
 }
 
+/// The panel goes. A landing or a resolve that is being made goes on, and what came of it is still said (`poll`).
+pub(super) fn leave(s: &mut State) {
+    if let Some(r) = s.review.take_if(|r| r.working) {
+        s.review_finishing = Some(r);
+    }
+    s.review = None;
+    s.review_settling = None;
+}
+
+/// What came of a landing or a resolve whose panel was closed, in the window's line.
+fn finished_out_of_sight(s: &mut State, r: Review, answer: Answer) {
+    let (said, tone) = match answer {
+        Answer::Land(Ok(LandResult::Landed { sha, onto, files, branch_reset })) =>
+            (landed_sentence(&r.name, &onto, &sha, files.len(), branch_reset), StatusTone::Muted),
+        Answer::Land(Ok(LandResult::Refused(why))) => (format!("{why} Your checkout is as it was."), StatusTone::Red),
+        Answer::Land(_) => ("The landing could not be made. Your checkout is as it was.".into(), StatusTone::Red),
+        Answer::Resolve(Ok(_)) => (format!("{0}'s branch is ready to resolve. Open Review changes to ask {0}.", r.name), StatusTone::Amber),
+        Answer::Resolve(Err(why)) => (why, StatusTone::Red),
+        Answer::Read(..) | Answer::Turn(..) => return,
+    };
+    s.status = said;
+    s.status_tone = tone;
+}
+
 fn ask(s: &mut State, what: Ask) {
+    if s.review_finishing.is_some() { return; }
     let Some(r) = &mut s.review else { return };
     let reading = matches!(what, Ask::Read | Ask::Turn(_));
     // The job keeps only the newest request: a read sent while a landing or a resolve is in flight would take its
@@ -141,8 +175,8 @@ fn ask(s: &mut State, what: Ask) {
                 let diff = manager.turn_diff(&id, &sha);
                 Answer::Turn(sha, diff)
             }
-            Ask::Land(message) => Answer::Land(manager.land(&id, &name, &message)),
-            Ask::Resolve => Answer::Resolve(manager.start_resolving(&id)),
+            Ask::Land(message, seen) => Answer::Land(manager.land_as_read(&id, &name, &message, Some(&seen))),
+            Ask::Resolve => Answer::Resolve(manager.resolve(&id, &name)),
         }
     });
 }
@@ -167,13 +201,28 @@ fn can_edit(s: &State) -> bool {
 }
 
 /// Send a message in the teammate's conversation, as the person would, keeping what they were writing.
-fn ask_teammate(s: &mut State, tx: &mut Tx, prompt: String) {
-    let kept = s.draft.text.clone();
+/// The words, the message being edited, the notes and commands waiting for it and the comparison being set up are the
+/// person's, for their own next message. False when nothing was sent.
+fn ask_teammate(s: &mut State, tx: &mut Tx, prompt: String) -> bool {
+    if s.flight.is_some() {
+        return false;
+    }
+    let draft = std::mem::take(&mut s.draft);
+    let editing = s.edit.editing.take();
+    let (notes_of, notes) = (s.diff_notes.owner.clone(), std::mem::take(&mut s.diff_notes.waiting));
+    let commands = std::mem::take(&mut s.terminal.commands);
+    let comparing = std::mem::replace(&mut s.compare.composer_mode, crate::compare_view::CompareComposerMode::Direct);
+    let picks = s.picks.clone();
     s.draft.replace_text(prompt);
     send(s, tx);
-    if !kept.is_empty() {
-        s.draft.replace_text(kept);
-    }
+    s.draft = draft;
+    s.edit.editing = editing;
+    // The send may have opened a conversation of its own, whose notes these are not.
+    s.diff_notes.give_back(notes_of, notes);
+    s.terminal.commands = commands;
+    s.compare.composer_mode = comparing;
+    s.picks = picks;
+    s.flight.is_some()
 }
 
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -182,11 +231,15 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(r) = &s.review
         && !current_owner(s, &r.teammate_id, &r.folder)
     {
-        s.review = None;
-        s.review_settling = None;
+        leave(s);
         return true;
     }
-    if let Some(answer) = s.review_job.take()
+    let mut landed = s.review_job.take();
+    if landed.is_some() && let Some(r) = s.review_finishing.take() {
+        finished_out_of_sight(s, r, landed.take().expect("checked above"));
+        return true;
+    }
+    if let Some(answer) = landed
         && let Some(r) = &mut s.review
     {
         changed = true;
@@ -198,7 +251,11 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 match preview {
                     Ok(preview) => {
-                        r.message = TextEdit::new(&preview.draft);
+                        // A message the person has changed is theirs: the branch being read again does not replace it.
+                        let theirs = r.editing && r.preview.as_ref().is_some_and(|p| r.message.text != p.draft);
+                        if !theirs {
+                            r.message = TextEdit::new(&preview.draft);
+                        }
                         r.preview = Some(preview);
                     }
                     Err(why) => r.problem = Some(why),
@@ -233,11 +290,16 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         let onto = r.preview.as_ref().and_then(|p| p.onto.clone()).unwrap_or_else(|| "your branch".into());
                         let name = r.name.clone();
                         let files = if files.is_empty() { "the files that conflict".to_owned() } else { files.join(", ") };
-                        ask_teammate(s, tx, resolve_prompt(&onto, &files));
-                        if let Some(r) = &mut s.review {
-                            r.note = Some(format!("Asked {name} to resolve {files}. Land it when that turn ends."));
-                        }
+                        let asked = ask_teammate(s, tx, resolve_prompt(&onto, &files));
+                        // Read again first: that takes away what the panel said before.
                         reread(s);
+                        if let Some(r) = &mut s.review {
+                            if asked {
+                                r.note = Some(format!("Asked {name} to resolve {files}. Land it when that turn ends."));
+                            } else {
+                                r.problem = Some(format!("{name} could not be asked just now, so nothing was sent. Ask again to resolve {files}."));
+                            }
+                        }
                     }
                     Err(why) => r.problem = Some(why),
                 }
@@ -386,6 +448,12 @@ pub(super) fn block_sentence(block: Option<&LandBlock>, busy: bool, name: &str, 
             "You have unsaved changes in {}, which this landing would overwrite. Commit them or set them aside, then read it again.",
             listed(files)
         ),
+        LandBlock::YourStaged(files) => format!(
+            "You have staged changes in {}, and this landing would commit them with {name}'s. Commit or unstage them, then read it again.",
+            listed(files)
+        ),
+        LandBlock::YourMerge => "You have a merge, cherry-pick or revert of your own that is not finished. Finish it or stop it, then read it again.".into(),
+        LandBlock::Moved => format!("{name}'s branch or {target} has moved on since you read this, so nothing was landed. Read it again."),
         LandBlock::Conflicts(files) => format!("{} {} changed on {target} too, in the same places.", listed(files), if files.len() == 1 { "was" } else { "were" }),
         LandBlock::Merging => format!("{name}'s merge with {target} is not finished."),
     })
@@ -459,7 +527,7 @@ fn confirm_land(s: &mut State, target: &LandTarget) {
     if !target.current(s) || target.preview.block.is_some() { return; }
     let Some(r) = s.review.as_ref().filter(|r| r.editing && !r.message.text.trim().is_empty()) else { return };
     let message = r.message.text.clone();
-    ask(s, Ask::Land(message));
+    ask(s, Ask::Land(message, Box::new(target.preview.clone())));
 }
 
 fn confirm_resolve(s: &mut State, target: &LandTarget) {
@@ -537,7 +605,11 @@ fn land_card(s: &State, r: &Review, l: &Look) -> Option<El> {
                     .w_full().px(10.0).py(8.0)
                     .fill(l.c("bg-chrome")).border(1.0, l.c("border-card")).border_layout()
                     .radius(l.t.px("radius-button")).color(l.c("text-primary"))
-                    .on_edit(|s: &mut State| &mut s.review.as_mut().expect("review").message),
+                    // The panel can go in the frame of the press.
+                    .on_edit(|s: &mut State| match &mut s.review {
+                        Some(r) => &mut r.message,
+                        None => &mut s.review_gone,
+                    }),
                 &r.message,
                 rune::VerticalTextarea {
                     initial_height: lines * style.line_height + 18.0,
@@ -722,8 +794,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                 if s.review.as_ref().is_some_and(|r| {
                     r.teammate_id == close_owner && r.folder == close_folder
                 }) {
-                    s.review = None;
-                    s.review_settling = None;
+                    leave(s);
                 }
             }).key("review-close"));
     let mut body = col().w_full().gap(l.t.px("space-4")).padding(l.t.px("space-5")).key("review-body");
@@ -877,6 +948,9 @@ mod tests {
         assert_eq!(say(LandBlock::Markers(f(&["cart.py"]))), "Conflict markers are still in cart.py on Wren's branch.");
         assert_eq!(say(LandBlock::MarkersUnchecked), "Locust could not check Wren's branch for conflict markers, so it will not land it yet. Read it again.");
         assert_eq!(say(LandBlock::YourChanges(f(&["cart.py"]))), "You have unsaved changes in cart.py, which this landing would overwrite. Commit them or set them aside, then read it again.");
+        assert_eq!(say(LandBlock::YourStaged(f(&["cart.py"]))), "You have staged changes in cart.py, and this landing would commit them with Wren's. Commit or unstage them, then read it again.");
+        assert_eq!(say(LandBlock::YourMerge), "You have a merge, cherry-pick or revert of your own that is not finished. Finish it or stop it, then read it again.");
+        assert_eq!(say(LandBlock::Moved), "Wren's branch or main has moved on since you read this, so nothing was landed. Read it again.");
         assert_eq!(say(LandBlock::Conflicts(f(&["cart.py", "tax.py"]))), "cart.py, tax.py were changed on main too, in the same places.");
         assert_eq!(block_sentence(Some(&LandBlock::Merging), false, "Wren", None).unwrap(), "Wren's merge with your branch is not finished.");
         assert_eq!(block_sentence(None, false, "Wren", Some("main")), None);
@@ -898,7 +972,7 @@ mod race_tests {
             name: "Codec".into(),
             folder: std::env::temp_dir(),
             review: None,
-            preview: Some(LandPreview { branch: "locust/codec".into(), onto: Some("main".into()), files: vec![], draft: String::new(), block: None }),
+            preview: Some(LandPreview { branch: "locust/codec".into(), read_at: Default::default(), onto: Some("main".into()), files: vec![], draft: String::new(), block: None }),
             problem: None,
             showing: None,
             turn_text: None,

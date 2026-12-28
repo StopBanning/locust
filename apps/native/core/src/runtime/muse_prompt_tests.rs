@@ -123,3 +123,24 @@ fn roots_the_policy_gated_tools_at_the_workspace_not_just_the_cwd() {
     // case: roots the policy-gated tools at the workspace, not just the cwd
     assert!(joined(Mode::Ask).contains("--workspace C:\\work"));
 }
+
+/// The prompt is the person's own words: it stays on disk no longer than the run, nor when the run never starts.
+#[test]
+fn leaves_no_prompt_behind_when_muse_ends_or_cannot_start() {
+    let root = temp();
+    let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let mut missing = Command::new(root.0.join("no-such-program"));
+    missing.arg(PROMPT_FILE_PLACEHOLDER).current_dir(&root.0);
+    let unsent = prepare_prompt_file(&mut missing, "a private question", &store).unwrap();
+    assert!(unsent.exists());
+    assert!(Muse::spawn_with_prompt_file(&mut missing, Some(unsent.clone())).is_err());
+    assert!(!unsent.exists());
+    assert!(!unsent.parent().unwrap().exists());
+
+    let mut runs = Command::new("python3");
+    runs.args(["-c", "pass", PROMPT_FILE_PLACEHOLDER]).current_dir(&root.0);
+    let sent = prepare_prompt_file(&mut runs, "a private question", &store).unwrap();
+    drop(Muse::spawn_with_prompt_file(&mut runs, Some(sent.clone())).unwrap());
+    assert!(!sent.exists());
+    assert!(!sent.parent().unwrap().exists());
+}

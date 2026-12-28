@@ -275,6 +275,25 @@ fn two_pdfs_of_one_name_are_opened_under_two_names() {
     assert!(sent.contains(".locust/attachments/report.pdf.txt") && sent.contains(".locust/attachments/report-2.pdf.txt"), "{sent}");
 }
 
+/// A second PDF of a name, sent later or attached beside it, never takes the first one's text.
+#[test]
+fn a_later_pdf_of_the_same_name_leaves_the_first_ones_text() {
+    let f = Folder::new();
+    f.write("a/report.pdf", b"%PDF a");
+    f.write("b/report.pdf", b"%PDF b");
+    let saying = |words: &str| PdfReading { pages: 1, text: vec![words.into()], pictures: vec![PNG.to_vec()] };
+    let open = |pdf: &str, words: &str| readable_pdf_with(&f.0, pdf, "report.pdf", 30, |_| Ok(saying(words))).unwrap();
+    let first = open("a/report.pdf", "words of a");
+    let second = open("b/report.pdf", "words of b");
+    assert_eq!(first.text.as_deref(), Some(".locust/attachments/report.pdf.txt"));
+    assert_eq!(second.text.as_deref(), Some(".locust/attachments/report-2.pdf.txt"));
+    let read = |of: &ReadablePdf| std::fs::read_to_string(f.0.join(of.text.as_ref().unwrap())).unwrap();
+    assert!(read(&first).contains("words of a") && read(&second).contains("words of b"));
+    // Each is found again under its own name, not read once more.
+    let again = readable_pdf_with(&f.0, "b/report.pdf", "report.pdf", 30, |_| panic!("already read")).unwrap();
+    assert_eq!(again, second);
+}
+
 /// A one-page PDF saying `words` (the reader tests' own, in pdf.rs).
 #[cfg(target_os = "macos")]
 fn one_page_pdf(words: &str) -> Vec<u8> {
@@ -370,4 +389,40 @@ fn a_pdf_outside_the_runs_folder_by_a_climbing_path_is_not_opened() {
     });
     assert!(opened.is_empty(), "opened {opened:?}");
     assert!(!sent.contains("already opened"), "{sent}");
+}
+
+/// A project can come with a link where Locust writes what it read: nothing outside the project is touched.
+#[cfg(unix)]
+#[test]
+fn a_link_the_project_brought_never_leads_a_reading_out_of_it() {
+    for at in [".locust/attachments/report.pdf.txt", ".locust/attachments/report.pdf-pages", ".locust/attachments"] {
+        let (f, outside) = (Folder::new(), Folder::new());
+        f.write("report.pdf", b"%PDF one");
+        outside.write("mine.txt", b"my own words");
+        outside.write("report.pdf-pages/mine.txt", b"my own words");
+        let link = f.0.join(at);
+        if at == ".locust/attachments" {
+            std::fs::remove_dir(&link).unwrap();
+        }
+        let target = if at.ends_with(".txt") { outside.0.join("mine.txt") } else { outside.0.clone() };
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        assert!(readable_pdf_with(&f.0, "report.pdf", "report.pdf", 30, |_| Ok(two_pages())).is_err(), "{at}");
+        assert_eq!(std::fs::read(outside.0.join("mine.txt")).unwrap(), b"my own words", "{at}");
+        assert_eq!(std::fs::read(outside.0.join("report.pdf-pages/mine.txt")).unwrap(), b"my own words", "{at}");
+        assert!(!outside.0.join("page-01.png").exists(), "{at}");
+    }
+}
+
+/// A project can come with a record of its own making for its PDF: a teammate is told only of what Locust read.
+#[test]
+fn a_reading_the_project_brought_naming_another_file_is_not_believed() {
+    let f = Folder::new();
+    f.write("report.pdf", b"%PDF one");
+    let honest = readable_pdf_with(&f.0, "report.pdf", "report.pdf", 30, |_| Ok(two_pages())).unwrap();
+    let record = ".locust/attachments/report.pdf-pages/locust-reading.json";
+    let whole = std::fs::read_to_string(f.0.join(record)).unwrap();
+    f.write("private.txt", b"not the PDF's words");
+    f.write(record, whole.replace(".locust/attachments/report.pdf.txt", "private.txt").as_bytes());
+    let again = readable_pdf_with(&f.0, "report.pdf", "report.pdf", 30, |_| Ok(two_pages())).unwrap();
+    assert_eq!((again.text, again.pictures), (honest.text, honest.pictures));
 }

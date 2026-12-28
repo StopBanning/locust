@@ -69,6 +69,41 @@ fn the_door_is_off_until_turned_on_and_answers_only_its_current_token() {
 }
 
 #[test]
+fn f608_only_a_cloud_read_receives_the_long_bridge_budget_and_is_sent_once() {
+    let dir = temp("f608");
+    let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let log = seen.clone();
+    let call: Caller = Arc::new(move |name, args| {
+        log.lock().unwrap().push((name.to_owned(), args.clone()));
+        ToolResult::ok("fixture answer").to_json()
+    });
+    let door = Door::with(dir.clone(), "/Applications/Locust Native.app/x", Arc::new(Mutex::new(Settings::default())), call);
+    assert!(door.set_enabled(true).settings.enabled);
+    let cloud = "cc_0123456789abcdef0123";
+    let cases = [
+        ("read_reply", json!({"conversation_id":cloud}), 150),
+        ("read_reply", json!({"conversation_id":"mission_local","wait_seconds":20}), 60),
+        ("read_reply", json!({"conversation_id":"cc_not_hex"}), 60),
+        ("read_reply", json!({"conversation_id":"cc_"}), 60),
+        ("read_reply", json!({"conversation_id":42}), 60),
+        ("send_message", json!({"conversation_id":cloud,"message":"made-up"}), 60),
+        ("start_conversation", json!({"cloud":true,"message":"made-up"}), 60),
+        ("stop_turn", json!({"conversation_id":cloud}), 60),
+        ("unknown_tool", json!({"conversation_id":cloud}), 60),
+    ];
+    for (name, args, seconds) in &cases {
+        BRIDGE_BUDGET_FOR_TEST.with(|slot| slot.set(None));
+        let answer = bridge_call(&door.connection_path(), name, args);
+        assert_eq!(answer["content"][0]["text"], "fixture answer");
+        assert_eq!(BRIDGE_BUDGET_FOR_TEST.with(|slot| slot.get()), Some(Duration::from_secs(*seconds)), "{name} {args}");
+    }
+    assert_eq!(*seen.lock().unwrap(), cases.iter().map(|(name, args, _)| (name.to_string(), args.clone())).collect::<Vec<_>>(),
+        "each bridge request arrives only once; this fixture never calls a provider");
+    door.dispose();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_saved_switch_opens_the_door_at_load_with_a_new_token() {
     let dir = temp("reload");
     let first = echo_door(&dir);
@@ -764,6 +799,7 @@ fn an_apps_accepted_start_through_the_door_reaches_the_windows_list() {
         model: None,
         effort: None,
         account: None,
+        message_id: None,
     };
     let begun = engine.start(request).expect("the fake agent's start is accepted");
     assert!(crate::engine_api::take_conversation_starts(), "the door's accepted start tells the window to refresh its list");

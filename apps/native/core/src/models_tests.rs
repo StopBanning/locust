@@ -117,3 +117,23 @@ fn the_opus_alias_reads_opus_5_5() {
     let models = claude_models_from(Some(&json!({"aliases": ["opus"], "efforts": []})));
     assert_eq!(models.iter().find(|m| m["id"] == "opus").map(|m| m["displayName"].clone()), Some(json!("Opus 5.5")));
 }
+
+/// OpenRouter's names hold a second slash, and its free ones a colon.
+#[test]
+fn an_opencode_model_named_with_a_second_slash_or_a_colon_is_listed() {
+    let listed = parse_opencode_model_list("openrouter/anthropic/claude-sonnet-4.5\nopenrouter/qwen/qwen3-coder:free\nnot a model\n").unwrap();
+    assert_eq!(listed["aliases"], json!(["openrouter/anthropic/claude-sonnet-4.5", "openrouter/qwen/qwen3-coder:free"]));
+}
+
+/// A turn starts by the catalogue as it was last read: it never waits for one being read, which can take 20 seconds.
+#[test]
+fn the_catalogue_as_read_is_answered_while_another_is_being_read() {
+    let reading = crate::invariants::lock(&LOCAL_CATALOG);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(local_as_read());
+    });
+    let answered = rx.recv_timeout(Duration::from_secs(5));
+    drop(reading);
+    assert!(answered.is_ok(), "it waited for the read");
+}

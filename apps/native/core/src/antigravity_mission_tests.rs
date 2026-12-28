@@ -450,7 +450,8 @@ fn opens_the_conversation_with_the_project_id_records_the_mission_and_follows_th
     }
     assert!(!h.service.has(&mission.run_id));
     let persisted = serde_json::to_string(&*crate::invariants::lock(&h.ledger.appended)).unwrap();
-    assert!(!persisted.contains("private reasoning"));
+    // Its thinking is shown and kept: once, in the thinking row, and not again in the step's own record.
+    assert_eq!(persisted.matches("private reasoning").count(), 1);
     assert!(!persisted.contains("the whole conversation so far"));
 }
 

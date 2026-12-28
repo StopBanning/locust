@@ -60,3 +60,15 @@ fn the_reply_stays_on_the_computers_signin_after_a_new_default_is_set() {
     assert_eq!(route_id_at_start("claude", None, account.as_deref()), "claude:account-default-account:default");
     assert!(accounts.launch_env("claude", account.as_deref()).unwrap().is_empty());
 }
+
+/// A failing check goes back to the account the turn ran on: not to the teammate's, and not to the computer's own.
+#[test]
+fn a_failing_check_goes_back_on_the_account_the_turn_ran_on() {
+    let t = Temp::new();
+    let mut fix = claude_job(&t, Some("mission_checked"), "The check failed.");
+    fix.teammate.account = Some(OTHER.into());
+    for ran_on in [Some(MAX), None] {
+        let origin = check_fix_origin(json!({"kind": "check-fix"}), Mode::Auto, &t.0, "claude", ran_on);
+        assert_eq!(account_at_start(&fix, &origin, true, |_| panic!("the turn's account is known")).as_deref(), ran_on);
+    }
+}

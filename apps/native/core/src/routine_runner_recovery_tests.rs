@@ -229,6 +229,86 @@ fn reconciles_final_completion_after_a_crash_exactly_once_without_dispatching_an
     assert_eq!(f.started(), 1);
 }
 
+// The real Stored routine, its real copy, and a stand-in turn. Only a
+// durable receipt is damaged; no permission assumption, sleep or race.
+fn copy_fixture() -> F {
+    let mut f = fixture();
+    let folder = f.root.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("original.txt"), b"original").unwrap();
+    f.write(|r| {
+        r["steps"] = json!(["Write a receipt."]);
+        r["inCopy"] = json!(true);
+    });
+    let host = Arc::get_mut(&mut f.host).unwrap();
+    host.copies = Some(RoutineCopies::in_store(&f.store));
+    host.folder = Some(folder);
+    f
+}
+
+#[test]
+fn f1303_unread_copy_work_is_held_and_never_counted_as_unchanged() {
+    for restarted in [false, true] {
+        for damaged_receipt in ["manifest", "source"] {
+            let f = copy_fixture();
+            let r = f.restart();
+            ok(r.run(&f.id, None));
+            let copy = f.host.copies.as_ref().unwrap().path(&f.id).unwrap();
+            let output = copy.join("receipt.txt");
+            std::fs::write(&output, b"finished work").unwrap();
+            let bad = copy.parent().unwrap().join(format!("{}.{damaged_receipt}.json", f.id));
+            std::fs::write(&bad, b"not JSON").unwrap();
+            let copies = f.host.copies.as_ref().unwrap();
+            if damaged_receipt == "manifest" {
+                assert!(copies.changes(&f.id).is_err(), "fixture: changes are unreadable");
+            } else {
+                assert!(copies.source(&f.id).is_none(), "fixture: the source receipt is unreadable");
+                assert_eq!(copies.changes(&f.id).unwrap().changed, vec!["receipt.txt"]);
+            }
+            f.complete("mission_1");
+            if restarted {
+                drop(r);
+                f.restart().reconcile().unwrap();
+            } else {
+                r.on_run_ended("mission_1").unwrap();
+            }
+            assert_eq!(std::fs::read(&output).expect("the finished work was kept"), b"finished work");
+            if !restarted {
+                assert!(f.host.last_notice().contains("in its copy could not be read"));
+                assert!(!f.host.last_notice().contains("Nothing changed"));
+            }
+            assert_eq!(std::fs::read(&bad).unwrap(), b"not JSON");
+            assert_eq!(f.read()["runs"], 0);
+            assert!(f.read().get("staged").is_none());
+            let held = f.execution();
+            assert_eq!((&held["status"], &held["canContinue"]), (&json!("held"), &json!(false)));
+            assert!(text(&held["reason"]).contains("in its copy could not be read"));
+            assert_eq!(held["missionId"], "mission_1");
+            // A later look and a fresh attempt must not discard that work.
+            let next = f.restart();
+            next.reconcile().unwrap();
+            assert!(next.run(&f.id, None).unwrap().is_err());
+            assert_eq!(f.started(), 1);
+            assert_eq!(std::fs::read(&output).unwrap(), b"finished work");
+        }
+    }
+}
+
+#[test]
+fn f1303_a_readable_copy_with_no_changes_is_counted_and_removed() {
+    let f = copy_fixture();
+    let r = f.restart();
+    ok(r.run(&f.id, None));
+    let copy = f.host.copies.as_ref().unwrap().path(&f.id).unwrap();
+    assert_eq!(f.host.copies.as_ref().unwrap().changes(&f.id).unwrap(), crate::routine_copy::CopyChanges::default());
+    f.complete("mission_1");
+    r.on_run_ended("mission_1").unwrap();
+    assert_eq!(f.read()["runs"], 1);
+    assert!(f.read().get("execution").is_none());
+    assert!(!copy.exists());
+    assert!(f.host.last_notice().contains("Nothing changed in its copy"));
+}
+
 #[test]
 fn a_failed_completion_write_leaves_progress_and_retries_accounting_on_next_reconciliation() {
     let f = fixture();
@@ -523,4 +603,58 @@ fn a_decision_about_a_running_step_is_stale_even_when_its_attempt_and_step_match
     assert_eq!(f.execution(), e);
     assert!(f.read().get("schedule").is_some());
     assert_eq!(f.started(), 1);
+}
+
+/// A second routine beside the fixture's, due an hour after it was made. The fixture's own is due after six.
+fn hourly(f: &F) -> String {
+    crate::routines::save_with_receipt(
+        &f.store,
+        json!({"name": "Hourly", "teammateId": "tm_one", "steps": ["Look."], "schedule": {"kind": "every", "hours": 1}}),
+    )
+    .unwrap()["routineId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_checkers_very_long_answer_holds_its_own_routine_and_the_next_one_still_starts() {
+    let f = fixture();
+    crate::routines::save(&f.store, json!({"routineId": f.id, "name": "Release", "steps": ["Check it."], "handOffs": [{"check": true}]})).unwrap();
+    let other = hourly(&f);
+    let runner = f.restart();
+    ok(runner.run(&f.id, None));
+    f.complete("mission_1");
+    f.host.reply("mission_1", &format!("VERDICT: CHANGES NEEDED: {}", "a".repeat(5_000)));
+    assert_eq!(runner.tick(f.at(2 * 3_600_000)).unwrap(), vec![other]);
+    let e = f.execution();
+    assert_eq!(e["status"], "held");
+    let reason = text(&e["reason"]);
+    assert!(reason.contains("the checker, asked for changes: aaa") && reason.ends_with("then run the routine again."), "{reason}");
+    assert_eq!(f.read()["runs"], 0);
+}
+
+#[test]
+fn a_routine_whose_end_cannot_be_written_is_said_and_stops_no_other() {
+    let f = fixture();
+    f.steps(json!(["Only step."]));
+    let other = hourly(&f);
+    ok(f.restart().run(&f.id, None));
+    f.complete("mission_1");
+    let (flaky, runner) = f.flaky();
+    flaky.fail_record_once.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(runner.tick(f.at(2 * 3_600_000)).unwrap_err(), "disk full");
+    assert_eq!(f.started(), 2, "the other routine was due and had nothing wrong with it");
+    assert_eq!(progress::get(&f.store, &other).unwrap().unwrap()["execution"]["status"], "running");
+}
+
+#[test]
+fn a_copy_run_may_change_as_many_files_as_a_copy_may_hold() {
+    let left = |count: usize| {
+        let names: Vec<String> = (0..count).map(|n| format!("src/{n}.ts")).collect();
+        json!({"attemptId": "a1", "finishedAt": "2026-10-01T10:00:00.000Z", "folder": "/w", "changed": names, "deleted": []})
+    };
+    assert!(progress::valid_staged(&left(3_000)));
+    assert!(progress::valid_staged(&left(20_000)));
+    assert!(!progress::valid_staged(&left(20_001)));
 }

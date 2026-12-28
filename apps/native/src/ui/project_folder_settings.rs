@@ -3,11 +3,11 @@ use super::*;
 use crate::look::controls::Look;
 use std::path::{Path, PathBuf};
 
-const WARN: &str = "Locust reopens in the folder you choose. Stop anything running first.";
+const WARN: &str = "New conversations start in the folder you choose. Anything running keeps going in its own folder.";
 const PICK: &str = "Choose the folder your teammates work in";
 // Screens.tsx:2125–2133. Native's old fold first said there was no folder picker.
 const MORE_WORDS: &[&str] = &[
-    "Changing the folder reopens Locust, so stop anything running first.",
+    "Changing the folder changes where new conversations start. Anything running keeps going in its own folder.",
     "A notes file named LOCUST.md at the folder’s root is given to every teammate, on every AI agent, before each run. A teammate with Own copy on works in its own copy of the folder (a git worktree of its repository), kept under .locust/worktrees. Each turn it finishes is saved on its branch as a commit; Review changes in its conversation shows them and lands them on your branch as one commit of yours. Removing one here keeps its branch.",
 ];
 
@@ -132,7 +132,7 @@ pub(crate) fn folder_row(s: &State, l: &Look, folder: Option<String>) -> El {
                 .font(if missing { type_::BODY_INHERITED } else { type_::BODY_INHERITED.mono() })
                 .color(l.c("text-primary")).wrap_anywhere()))
         .child(action(l, "settings-project-choose", if missing {"Choose folder"} else {"Change"}, s.data.is_none())
-            .help(if missing {PICK} else {"Choose another folder. Locust reopens in it."})
+            .help(if missing {PICK} else {"Choose another folder for new conversations."})
             .on_press_tx(move |s: &mut State, tx| choose(s, tx, folder.clone(), generation)))
 }
 
@@ -204,7 +204,11 @@ fn set_check(s: &mut State, folder: &str, ws: &str, before: &str) {
         return;
     }
     let next = if next.is_empty() { Some(String::new()) } else { locust_core::edit_check::parsed_check_command(next) };
-    let (Some(store), Some(next)) = (s.data.as_ref(), next) else { return };
+    let Some(next) = next else {
+        s.settings_panel.error = "A check is one line, and shorter than this one. Nothing was saved.".into();
+        return;
+    };
+    let Some(store) = s.data.as_ref() else { return };
     // Write Native's store only, merging the one field into the current on-disk workspace settings.
     // The preserved Electron settings seed remains read-only (workspace_settings.rs:248–317).
     let result = write_check_entry(store, "checkCommands", ws,
@@ -217,8 +221,13 @@ fn set_check(s: &mut State, folder: &str, ws: &str, before: &str) {
             // App.tsx:1764–1780: a check receipt owns its own map, not
             // another Settings control's possibly pending choice.
             s.settings_panel.settings.check_commands = settings.check_commands;
-            s.settings_panel.check_command.replace_text(saved);
-            s.settings_panel.error.clear();
+            if saved == next {
+                s.settings_panel.check_command.replace_text(saved);
+                s.settings_panel.error.clear();
+            } else {
+                // Another window's command is under it now. The next press is a choice made knowing that.
+                s.settings_panel.error = "This check was changed somewhere else, so yours was not saved. Press Save again to use yours.".into();
+            }
         }
         Err(reason) => s.settings_panel.error = reason,
     }
@@ -322,7 +331,7 @@ fn check_row(s: &State, l: &Look, folder: &str) -> El {
         .child(components::note(l, "A command Locust runs in a teammate's folder after a turn that changed files, such as npm test. Only failures that were not there at the last check count. Set here only: a project never chooses its own."))
         .child(row().w_full().gap(l.t.px("space-3")).center_y()
             .child(text_input(&panel.check_command, type_::COMPOSER_CHIP.mono()).key("settings-check-command")
-                .label("Check after edits").h(34.0).px(11.0).py((34.0 - type_::COMPOSER_CHIP.line_px()) * 0.5)
+                .single_line().label("Check after edits").h(34.0).px(11.0).py((34.0 - type_::COMPOSER_CHIP.line_px()) * 0.5)
                 .grow(1.0).shrink().min_w(0.0).radius(l.t.px("radius-button")).border(1.0,l.c("border-card"))
                 .fill(l.c("bg-raised")).color(l.c("text-primary")).placeholder("npm test",l.c("text-muted"))
                 .on_edit(|s: &mut State| &mut s.settings_panel.check_command)

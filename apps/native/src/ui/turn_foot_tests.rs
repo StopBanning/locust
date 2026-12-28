@@ -144,3 +144,88 @@ fn the_mounted_failed_turn_keeps_its_own_edit_but_not_a_tool_born_after_failure(
     assert!(said.lines().any(|line| line == "seen.md"));
     assert!(!said.contains(outside), "the finished turn cannot show another program's late edit: {said}");
 }
+
+/// An automatic check fix is a distinct turn, not another step of the
+/// user's preceding mission. Its separate trace must not hide that
+/// finished mission while the fix is running (Thread.tsx:513–525).
+#[test]
+fn job253_a_finished_turn_keeps_its_footer_while_its_check_fix_runs() {
+    let mut items = vec![ledger::Item::User("Write the report.".into())];
+    items.extend(report_turn(true));
+    let (_, control) = drawn(items.clone(), "C:/work", false);
+    assert!(control.iter().any(|key| key.ends_with("/turn-foot")), "the first turn has a finished files card");
+    items.push(ledger::Item::CheckFix {
+        command: "npm test".into(), fix: 1, of: 2, prompt: "Repair the check.".into(),
+    });
+    let (said, keys) = drawn(items, "C:/work", true);
+    assert!(keys.iter().any(|key| key.ends_with("/turn-foot")),
+        "a later running automatic fix must not suppress the earlier finished files card: {said}");
+}
+
+/// Each completed activity item has only that run's own edits (Thread.tsx
+/// 624–632). A check fix does not put the user's previous files in its card.
+#[test]
+fn job253_a_finished_check_fix_does_not_repeat_the_parent_turns_files() {
+    let finished = |id: &str, path: &str| {
+        let mut records = vec![("run.started", json!({}))];
+        records.extend(tool(id, "file_change", "Write", path, None, Some(new_file(path))));
+        records.push(("run.completed", json!({"process": {"exitCode": 0}})));
+        events(&records)
+    };
+    let mut items = vec![ledger::Item::User("Write the report.".into())];
+    items.extend(finished("write-parent", "parent.md"));
+    items.push(ledger::Item::CheckFix {
+        command: "npm test".into(), fix: 1, of: 2, prompt: "Repair the check.".into(),
+    });
+    items.extend(finished("write-fix", "fix.md"));
+    let (said, keys) = drawn(items, "C:/work", false);
+    assert_eq!(keys.iter().filter(|key| key.ends_with("/turn-foot")).count(), 2, "{said}");
+    assert_eq!(said.lines().filter(|line| *line == "Edited 1 file").count(), 2, "{said}");
+    assert_eq!(said.lines().filter(|line| *line == "parent.md").count(), 1, "{said}");
+    assert_eq!(said.lines().filter(|line| *line == "fix.md").count(), 1, "{said}");
+}
+
+#[inline(never)]
+fn job254_check_fix_foot_history() -> Box<rune::Runtime<State>> {
+    let finished = |id: &str, path: &str| {
+        let mut records = vec![("run.started", json!({}))];
+        records.extend(tool(id, "file_change", "Write", path, None, Some(new_file(path))));
+        records.push(("run.completed", json!({"process": {"exitCode": 0}})));
+        events(&records)
+    };
+    let mut items=vec![ledger::Item::User("Write the report.".into())];
+    items.extend(finished("write-parent", "parent.md"));
+    items.push(ledger::Item::CheckFix {
+        command: "npm test".into(), fix: 1, of: 2, prompt: "Repair the check.".into(),
+    });
+    items.extend(finished("write-fix", "fix.md"));
+    let header=Teammate { id:"tm".into(), name:"Codec".into(), role:"Custom".into(), model:None,
+        runtime:Some("claude".into()), folder:None, runs_in:"ask".into(), account:None, busy:false };
+    let mut s=State::default();
+    s.ledger=Some(LedgerPane {
+        header, conversation:Conversation {conversation_id:Some("m_parent".into()),turns:Vec::new()},
+        items,dir:Default::default(),worker:None,cold_tip:None, due:0.0,loading:false,after_tip:None,
+        after_tip_deadline:None,backoff:0.0,
+        snapshot:ledger::Snapshot {tip:"m_fix".into(),turn_metas:vec![
+            ledger::Metadata {mission_id:"m_parent".into(),..Default::default()},
+            ledger::Metadata {mission_id:"m_fix".into(),check_fix:Some(locust_core::edit_check::CheckFixStarter {
+                command:"npm test".into(),fix:1,of:2,
+            }),..Default::default()},
+        ],..Default::default()},
+    });
+    s.turn_undo.states.insert("m_fix".into(),locust_core::checkpoints::UndoState::Undone {
+        restored:vec!["fix.md".into()],left_alone:vec![],
+    });
+    Box::new(rune::Runtime::new(s,|s,_|message_column(&s.ledger.as_ref().unwrap().items,"Codec",&Palette::new(true),s),
+        (800.0,2000.0),rune::Env::new(true,1.0)))
+}
+
+#[test]
+fn job254_a_check_fix_foot_reads_its_own_finished_receipt() {
+    let mut rt=job254_check_fix_foot_history();
+    rt.frame(0.0);
+    let said=rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n");
+    assert_eq!(said.lines().filter(|line|*line=="Edited 1 file").count(),1,"{said}");
+    assert_eq!(said.lines().filter(|line|*line=="Edited 1 file · undone").count(),1,"{said}");
+    assert_eq!(said.lines().filter(|line|*line=="Undone: 1 file put back as it was before this turn.").count(),1,"{said}");
+}

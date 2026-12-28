@@ -58,12 +58,6 @@ impl Signal{
         #[cfg(not(windows))]
         kill_process(self.pid);
     }
-    fn interrupt(&self){
-        #[cfg(windows)]
-        self.group();
-        #[cfg(not(windows))]
-        interrupt_process(self.pid);
-    }
     pub(crate) fn terminal(&self){
         #[cfg(windows)]
         self.group();
@@ -238,11 +232,14 @@ pub fn interrupt_process(pid: u32) {
     let _=pid;
     // Read detached descendants before signaling the parent: a CLI that obeys SIGINT exits at once, orphaning them.
     #[cfg(unix)]
+    interrupt_tree(pid, &read_descendants_outside_group(pid));
+}
+#[cfg(unix)]
+fn interrupt_tree(pid: u32, outside: &[u32]) {
     unsafe {
-        let outside=read_descendants_outside_group(pid);
         libc::kill(-(pid as i32), libc::SIGINT);
         libc::kill(pid as i32, libc::SIGINT);
-        for child in outside {
+        for &child in outside {
             libc::kill(child as i32, libc::SIGINT);
         }
     }
@@ -254,6 +251,16 @@ pub fn own_group(command: &mut Command) {
         command.process_group(0);
     }
 }
+/// On Windows, a program asked something in the background opens no console window over what the person is doing.
+pub(crate) fn no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(WINDOWS_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
 #[derive(Default)]
 pub struct ControlState {
     pub failure: Option<String>,
@@ -261,6 +268,10 @@ pub struct ControlState {
     pub closed: bool,
     /// The deadline passed with the process still watched, so it was ended by force (not by its own exit).
     pub forced: bool,
+    /// What the run had started outside its own process group when it was asked to stop, each with the moment it
+    /// began: once its parent has gone, only that moment says the number is still the same process.
+    #[cfg(unix)]
+    outside: Vec<(u32, String)>,
 }
 #[derive(Default)]
 pub struct Control {
@@ -289,11 +300,33 @@ impl Control {
     /// Waitpid releases the PID. Serialize the reap itself, not just the notification after it.
     pub fn try_wait(&self, child: &mut OwnedChild) -> io::Result<Option<ExitStatus>> {
         let mut state = crate::invariants::lock(&self.state);
+        #[cfg(unix)]
+        Self::end_left_behind(&mut state, child.id());
         let status = child.try_wait();
         if Self::no_longer_owned(&status) {
             self.close(&mut state);
         }
         status
+    }
+
+    /// A stopped agent can end at the polite signal and leave a command it started running: a shell's `&` job ignores
+    /// SIGINT. The watchdog has nothing left to watch then, so what is left is ended here, before the reap: until
+    /// waitpid has answered, the agent's number names its own group and nobody else's.
+    #[cfg(unix)]
+    fn end_left_behind(state: &mut ControlState, pid: u32) {
+        if state.closed || state.deadline.is_none() || !ended_unreaped(pid) {
+            return;
+        }
+        kill(pid);
+        let outside = std::mem::take(&mut state.outside);
+        let numbers: Vec<u32> = outside.iter().map(|(child, _)| *child).collect();
+        for left in started_at(&numbers) {
+            if outside.contains(&left) {
+                unsafe {
+                    libc::kill(left.0 as i32, libc::SIGKILL);
+                }
+            }
+        }
     }
 
     fn no_longer_owned(status: &io::Result<Option<ExitStatus>>) -> bool {
@@ -320,8 +353,20 @@ impl Control {
     }
 
     pub fn interrupt(&self, child: &OwnedChild) {
-        let target=signal(child);
-        self.signal_if_live(child.id(), |_|target.interrupt());
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut state = crate::invariants::lock(&self.state);
+        if state.closed {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let outside = read_descendants_outside_group(child.id());
+            // Read before the signal: what obeys it is gone at once.
+            state.outside = started_at(&outside);
+            interrupt_tree(child.id(), &outside);
+        }
+        #[cfg(not(unix))]
+        signal(child).group();
     }
 
     /// The same wait that closes the signal/watchdog capability on reap also
@@ -347,6 +392,8 @@ impl Control {
 
     fn close_and_reap_with(&self, child: &mut OwnedChild, signal: impl FnOnce(&mut OwnedChild)) {
         let mut state = crate::invariants::lock(&self.state);
+        #[cfg(unix)]
+        Self::end_left_behind(&mut state, child.id());
         // Drop can also be the only reaper. Signal only while the PID still belongs to this child.
         if !state.closed && !Self::no_longer_owned(&child.try_wait()) {
             signal(child);
@@ -469,6 +516,26 @@ pub(crate) fn take_whole_characters(pending: &mut Vec<u8>) -> String {
     text
 }
 
+/// How long `spawn_when_free` waits out a busy program: 50 tries, 20 ms apart, one second in all.
+const BUSY_TRIES: u32 = 50;
+const BUSY_PAUSE: Duration = Duration::from_millis(20);
+
+/// Starts `command`, waiting out "Text file busy". On Linux a program file that a fork in another thread still holds open
+/// for writing (it inherits the handle until it runs its own program) cannot start for a moment; nothing has
+/// started, so it can be asked again. Any other error, or a program still busy after a second, comes back as it is.
+pub(crate) fn spawn_when_free(command: &mut Command) -> io::Result<std::process::Child> {
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            started => return started,
+        }
+    }
+}
+
 /// Configure each runtime's pipe policy, then isolate the child from the host process group.
 pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<OwnedChild> {
     own_group(command);
@@ -476,8 +543,14 @@ pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<O
     #[cfg(windows)]
     {OwnedChild::new(command)}
     #[cfg(not(windows))]
-    {command.spawn()}
+    {spawn_when_free(command)}
 }
+/// Actual runtime launch boundary, separate from probes and ordinary
+/// child utilities. Preserve the known/unknown startup distinction.
+pub(super) fn spawn_runtime(command:&mut Command,stdin:Stdio,stderr:Stdio)->io::Result<OwnedChild>{
+    spawn(command,stdin,stderr).map_err(super::records::owned_launch_error)
+}
+
 /// Kill an owned child (and its Windows job) and use the existing bounded
 /// confirmation on Windows; never wait forever after a failed signal.
 pub(crate) fn kill_owned_reap(child:&mut OwnedChild)->bool{
@@ -663,9 +736,10 @@ pub fn stderr_prefix(pipe: impl Read + Send + 'static) -> (Arc<Mutex<String>>, s
             match read_line(&mut reader, &mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
-                    // Preserve read_line(String)'s refusal to capture invalid UTF-8.
+                    // Preserve read_line(String)'s refusal to capture invalid UTF-8, of that line only: a pipe nobody
+                    // reads any more is closed on a program that is still writing to it.
                     let Ok(line) = String::from_utf8(line) else {
-                        break;
+                        continue;
                     };
                     let mut held = crate::invariants::lock(&buffer);
                     if held.len() < 64 * 1024 {
@@ -679,15 +753,26 @@ pub fn stderr_prefix(pipe: impl Read + Send + 'static) -> (Arc<Mutex<String>>, s
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// One line that is not text ends nothing: what comes after it is still read, and the pipe stays open to be written.
+    #[test]
+    fn a_line_of_odd_bytes_does_not_end_the_reading_of_what_an_agent_says_went_wrong() {
+        let (said, done) = stderr_prefix(io::Cursor::new(b"\xff\xfe\nrefused\n".to_vec()));
+        // Disconnected once the pipe has been read to its end.
+        assert_eq!(done.recv_timeout(Duration::from_secs(10)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(*crate::invariants::lock(&said), "refused\n");
+    }
 
     /// Kills the processes a test started when the test ends, panicking or not. A test that fails part-way (a break of
     /// `interrupt_process`, say) otherwise leaves its shell looping and its children running after the whole test run
     /// (Big Brother, 29 Nov: two such shells found alive hours later). Plain pids only: the shells share the test
     /// runner's process group, so a group kill would end the runner too.
+    #[cfg(not(windows))]
     struct EndOnDrop(Vec<u32>);
 
+    #[cfg(not(windows))]
     impl Drop for EndOnDrop {
         fn drop(&mut self) {
             #[cfg(unix)]
@@ -711,8 +796,14 @@ mod tests {
     }
     #[test]
     fn overflow_kills_owned_child_without_event_polling() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "while :; do echo record; done"]);
+        #[cfg(not(windows))]
+        let mut command={
+            let mut command=Command::new("/bin/sh");
+            command.args(["-c","while :; do echo record; done"]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command=windows_peer("flood",None);
         let mut child = Process::spawn(&mut command).unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         while !child.overflow.load(Ordering::Relaxed) {
@@ -722,7 +813,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        #[cfg(not(windows))]
         assert!(confirm_exit(&mut child.child, Duration::from_secs(1)));
+        #[cfg(windows)]
+        assert!(confirm_owned_exit(&mut child.child,Duration::from_secs(1)));
         child.reaped = true;
     }
     #[test]
@@ -734,6 +828,7 @@ mod tests {
         assert!(descendants_of("", 10).is_empty());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn end_terminal_tree_kills_descendants_and_reaps_root() {
         use crate::load_waits::{note_time, wait_for};
@@ -773,11 +868,12 @@ mod tests {
         note_time("end_terminal_tree_kills_descendants_and_reaps_root", start.elapsed());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn stop_kills_a_grandchild_the_run_started_not_just_the_process_it_launched() {
         // case: kills a grandchild the run started, not just the process it launched
         use crate::load_waits::wait_for;
-        let dir = std::env::temp_dir().join(format!("locust-stop-tree-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("locust-stop-tree-{}-{}", std::process::id(),crate::invariants::unique_nanos()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("grandchild.pid");
@@ -864,6 +960,124 @@ mod tests {
         }
         assert!(!still_alive2, "detached grandchild {gpid2} survived Process::stop");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Windows has no Unix job-control shell or raw-pid terminal operation.
+    // Its production road holds the actual job. These equivalent fixtures
+    // use nested test executables which ignore their parent's lifetime.
+    #[cfg(windows)]
+    fn windows_peer(stage:&str,marker:Option<&std::path::Path>)->Command{
+        let mut command=Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact","runtime::process::tests::job251_windows_process_tree_peer","--nocapture"])
+            .env("LOCUST_JOB251_TREE_PEER",stage);
+        if let Some(path)=marker{command.env("LOCUST_JOB251_TREE_MARKER",path);}
+        command
+    }
+    #[cfg(windows)]
+    #[test]
+    fn job251_windows_process_tree_peer(){
+        use std::io::Write;
+        let Ok(stage)=std::env::var("LOCUST_JOB251_TREE_PEER")else{return;};
+        if stage=="flood"{
+            // More than the bounded stdout queue, without input or event polling.
+            for _ in 0..100_000{println!("record");}
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let marker=std::path::PathBuf::from(std::env::var_os("LOCUST_JOB251_TREE_MARKER").unwrap());
+        let mut kids=vec![];
+        if stage=="root"{
+            kids.push(windows_peer("middle",Some(&marker)).spawn().unwrap());
+        }else if stage=="middle"{
+            kids.push(windows_peer("leaf",Some(&marker)).spawn().unwrap());
+            kids.push(windows_peer("leaf",Some(&marker)).spawn().unwrap());
+        }
+        if stage!="root"{
+            println!("{} job251-tree-ready",std::process::id());
+            std::io::stdout().flush().unwrap();
+        }
+        // Do not read stdin: a root-only termination must not make its
+        // descendant exit politely when an inherited pipe closes.
+        std::thread::sleep(Duration::from_secs(30));
+        std::fs::write(marker,"survived").unwrap();
+        for mut kid in kids{let _=kid.wait();}
+    }
+    #[cfg(windows)]
+    pub(in crate::runtime) struct WindowsTreeFixture(std::path::PathBuf);
+    #[cfg(windows)]
+    impl WindowsTreeFixture{
+        pub(in crate::runtime) fn new()->Self{
+            let folder=std::env::temp_dir().join(format!("job251-tree-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+            std::fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+        pub(in crate::runtime) fn marker(&self)->std::path::PathBuf{self.0.join("survived")}
+        fn command(&self)->Command{windows_peer("root",Some(&self.marker()))}
+    }
+    #[cfg(windows)]
+    impl Drop for WindowsTreeFixture{
+        fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+    }
+    #[cfg(windows)]
+    fn members(lines:&Receiver<String>)->Vec<(u32,u64)>{
+        let until=Instant::now()+crate::load_waits::UNDER_LOAD;
+        let mut members=vec![];
+        while members.len()<3{
+            let line=lines.recv_timeout(until.saturating_duration_since(Instant::now())).expect("nested peer must report ready");
+            if !line.trim_end().ends_with("job251-tree-ready"){continue;}
+            let pid=line.split_whitespace().next().unwrap().parse::<u32>().unwrap();
+            if members.iter().any(|(other,_)|*other==pid){continue;}
+            let birth=crate::process_identity::observe(pid).birth().expect("actual held member is alive");
+            members.push((pid,birth));
+        }
+        members
+    }
+    #[cfg(windows)]
+    pub(in crate::runtime) fn raw_tree(f:&WindowsTreeFixture)->(OwnedChild,Vec<(u32,u64)>){
+        let mut root=spawn(&mut f.command(),Stdio::null(),Stdio::null()).unwrap();
+        let (tx,rx)=mpsc::channel();
+        let pipe=root.stdout.take().unwrap();
+        std::thread::spawn(move||{
+            for line in BufReader::new(pipe).lines(){
+                let Ok(line)=line else{break;};
+                if tx.send(line).is_err(){break;}
+            }
+        });
+        let kids=members(&rx);
+        (root,kids)
+    }
+    #[cfg(windows)]
+    pub(in crate::runtime) fn assert_members_gone(members:Vec<(u32,u64)>){
+        for (pid,birth) in members{
+            let observed=crate::process_identity::observe(pid);
+            assert!(observed.gone(Some(birth)),"owned descendant survived or could not be observed: {observed:?}");
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn end_terminal_tree_kills_descendants_and_reaps_root(){
+        let fixture=WindowsTreeFixture::new();
+        let (mut root,kids)=raw_tree(&fixture);
+        signal(&root).terminal(); // actual owned capability, not the Unix raw PID road
+        assert!(confirm_owned_exit(&mut root,Duration::from_secs(2)),"root and descendants did not end");
+        assert_members_gone(kids);
+        assert!(!fixture.marker().exists(),"descendants wrote after their terminal ended");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn stop_kills_a_grandchild_the_run_started_not_just_the_process_it_launched(){
+        let fixture=WindowsTreeFixture::new();
+        let (mut root,kids)=raw_tree(&fixture);
+        Control::default().interrupt(&root);
+        assert!(confirm_owned_exit(&mut root,Duration::from_secs(2)),"parent and grandchildren did not exit on Stop");
+        assert_members_gone(kids);
+        assert!(!fixture.marker().exists(),"stopped grandchild finished anyway");
+        let fixture=WindowsTreeFixture::new();
+        let mut proc=Process::spawn(&mut fixture.command()).unwrap();
+        let kids=members(&proc.lines);
+        assert!(proc.stop(),"Process::stop confirms the actual whole job");
+        assert_members_gone(kids);
+        assert!(!fixture.marker().exists(),"second stopped grandchild finished anyway");
     }
 }
 
@@ -974,6 +1188,37 @@ fn read_descendants_outside_group(root: u32) -> Vec<u32> {
         .output()
         .map(|o| descendants_outside_group(&String::from_utf8_lossy(&o.stdout), root))
         .unwrap_or_default()
+}
+
+/// Whether an owned child has ended and is still waiting to be reaped. WNOWAIT leaves it waiting, so its number cannot
+/// be given to another process before the caller has signaled its group.
+#[cfg(unix)]
+fn ended_unreaped(pid: u32) -> bool {
+    // SAFETY: siginfo is a C output struct, zeroed as waitid asks for when nothing has ended.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let asked = unsafe {
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+    };
+    asked == 0 && unsafe { info.si_pid() } != 0
+}
+
+/// Each of these processes that is still there, with the moment it began in `ps`'s own words.
+#[cfg(unix)]
+fn started_at(pids: &[u32]) -> Vec<(u32, String)> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let list = pids.iter().map(|pid| pid.to_string()).collect::<Vec<_>>().join(",");
+    let Ok(said) = Command::new("/bin/ps").args(["-o", "pid=,lstart=", "-p", &list]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&said.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, began) = line.trim().split_once(' ')?;
+            Some((pid.parse().ok()?, began.trim().to_owned()))
+        })
+        .collect()
 }
 
 /// Terminal jobs may leave the shell's group. Snapshot parentage while the root is owned.

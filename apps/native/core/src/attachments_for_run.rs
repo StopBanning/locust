@@ -289,7 +289,7 @@ impl Drop for PickedCopies {
 }
 
 /// Electron's `distinctName`: the name, or the first `-2`, `-3` before its extension that is not taken.
-fn distinct_name(name: &str, taken: &HashSet<String>) -> String {
+pub(crate) fn distinct_name(name: &str, taken: &HashSet<String>) -> String {
     if !taken.contains(name) {
         return name.to_owned();
     }
@@ -300,7 +300,9 @@ fn distinct_name(name: &str, taken: &HashSet<String>) -> String {
 
 /// The message's files, placed where a run outside the project folder reads them (above).
 fn placed_for_run(attachments: &[String], workspace: &Path, run_cwd: &Path, copy: impl Fn(&Path, &str, &Path, &str) -> bool) -> Vec<String> {
-    let mut taken: HashSet<String> = HashSet::new();
+    // The files already in Locust's own folder keep their names there, wherever they stand in the list.
+    let ours = format!("{ATTACHMENT_DIR}/");
+    let mut taken: HashSet<String> = attachments.iter().filter_map(|path| path.strip_prefix(&ours)).map(str::to_owned).collect();
     let mut placed = Vec::with_capacity(attachments.len());
     let mut copied = false;
     for path in attachments {
@@ -394,18 +396,64 @@ fn inside(root: &Path, path: &Path) -> bool {
 }
 
 /// `.locust/` out of the run folder's commits, the way the project's copies are kept out: `.git/info/exclude`, never
-/// the owner's `.gitignore`. A worktree's `.git` is a file and its exclude is the project's, which already has the line;
-/// a folder that is not a repository has nothing to do. Not writable: the copy still reaches the run.
+/// the owner's `.gitignore`. A linked worktree shares its project's, and a folder inside a repository has the one above
+/// it; a folder that is in no repository has nothing to do. Not writable: the copy still reaches the run.
 pub(crate) fn keep_out_of_git(folder: &Path) {
-    if !folder.join(".git").is_dir() {
-        return;
+    let Some(root) = folder.ancestors().find(|at| at.join(".git").exists()) else { return };
+    let git = crate::worktrees::common_directory_of(root);
+    if git.is_dir() {
+        let _ = add_to_exclude(&git.join("info").join("exclude"));
     }
-    let exclude = folder.join(".git").join("info").join("exclude");
-    let current = std::fs::read_to_string(&exclude).unwrap_or_default();
-    if let Some(next) = exclude_with(&current) {
-        let _ = exclude.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(&exclude, next);
+}
+
+/// Writes a copy Locust keeps in a project's own `.locust/`, through no link: a folder that came from somebody else can
+/// hold one at that very name, leading to a file of the person's. Written whole beside its place, then put there.
+pub(crate) fn write_own_copy(folder: &Path, relative: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let link = || std::io::Error::other("a link stands where Locust keeps its copy");
+    let (within, leaf) = relative.rsplit_once('/').unwrap_or(("", relative));
+    let mut dir = folder.to_path_buf();
+    for part in within.split('/').filter(|part| !part.is_empty()) {
+        dir.push(part);
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        if !std::fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(link());
+        }
     }
+    let path = dir.join(leaf);
+    match std::fs::symlink_metadata(&path) {
+        Ok(there) if !there.is_file() => return Err(link()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let temporary = dir.join(format!(".locust-copy-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+        .and_then(|()| std::fs::rename(&temporary, &path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// The `.locust/` line added to a repository's exclude file. Read as bytes and only ever added to: the person's own
+/// rules can be in any alphabet, and one that would not read as text once cost them the whole list.
+pub(crate) fn add_to_exclude(exclude: &Path) -> std::io::Result<()> {
+    let current = match std::fs::read(exclude) {
+        Ok(current) => current,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&current);
+    let Some(next) = exclude_with(&text) else { return Ok(()) };
+    if let Some(parent) = exclude.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(exclude)?;
+    std::io::Write::write_all(&mut file, next[text.len()..].as_bytes())
 }
 
 #[cfg(test)]

@@ -549,6 +549,7 @@ fn a_record_names_how_a_card_was_answered_and_nothing_for_another_card() {
 // and final ledger reply are faked; the link, persisted pairing and host entry are real.
 const OWNER_STAGE: &str = "LOCUST_TEST_CHAT_OWNER_STAGE";
 const OWNER_ROOT: &str = "LOCUST_TEST_CHAT_OWNER_ROOT";
+#[cfg(unix)]
 const OWNER_TEST: &str = "chat_host::tests::the_window_and_engine_own_one_chat_link";
 
 fn process_link(root: &Path, journal: bool, app: &str) -> Arc<ChatLink> {
@@ -629,6 +630,8 @@ fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) -> String {
     }
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn the_window_and_engine_own_one_chat_link() {
     owner_processes(OWNER_TEST, false);
@@ -1481,7 +1484,7 @@ fn job218_alert_owner_receives_semantic_events_over_the_real_engine_wire(){
     let out=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
         .env(OWNER_ROOT,&root).output().unwrap();
     let _=std::fs::remove_dir_all(root);
-    assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(),"child status: {}\n{}\n{}",out.status,String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
 }
 
 // Own process for the process-wide host and native store. The real owner
@@ -1498,7 +1501,7 @@ fn with_job219_phone_owner(test: &str, witness: impl FnOnce(&Store, &FakeSchedul
             .env(OWNER_ROOT, &root)
             .output().unwrap();
         let _ = std::fs::remove_dir_all(parent);
-        assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(child.status.success(), "child status: {}\n{}\n{}", child.status, String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
         return;
     };
     let store = Store::new(root.clone(), root.parent().unwrap().join("electron")).unwrap();
@@ -1587,4 +1590,103 @@ fn job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries() {
             assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
         },
     );
+}
+
+/// A turn's record as the host reads it: its first line and `events`, each its kind and payload.
+fn write_record(store: &Store, mission: &str, more: serde_json::Value, events: &[(&str, serde_json::Value)]) {
+    let at = "2026-11-17T00:00:00.000Z";
+    let mut metadata = serde_json::json!({"missionId": mission, "runId": "run_1", "prompt": "Go on.", "runtime": "codex", "model": "gpt-5",
+        "requestedRouteId": "codex", "resolvedRouteId": "codex-account:default", "cliVersion": null, "workspaceId": "ws_1",
+        "sandbox": "workspace-write", "executionPolicyVersion": 1, "createdAt": at});
+    for (key, value) in more.as_object().unwrap() {
+        metadata[key] = value.clone();
+    }
+    let mut text = format!("{}\n", serde_json::json!({"schemaVersion": 27, "recordType": "mission.created", "ledgerSequence": 1, "occurredAt": at, "metadata": metadata}));
+    for (index, (kind, payload)) in events.iter().enumerate() {
+        let event = serde_json::json!({"id": format!("run_1:{}", index + 1), "runId": "run_1", "missionId": mission, "sequence": index + 1,
+            "occurredAt": at, "sourceAdapter": "codex", "runtimeThreadId": "thread_1", "type": kind, "payload": payload});
+        text.push_str(&format!("{}\n", serde_json::json!({"schemaVersion": 27, "recordType": "mission.event", "ledgerSequence": index + 2, "occurredAt": at, "event": event})));
+    }
+    let dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{mission}.jsonl")), text).unwrap();
+}
+
+#[test]
+fn a_turns_record_tells_the_chat_what_it_goes_on_from_and_how_it_ended() {
+    let root = std::env::temp_dir().join(format!("locust-chat-record-{}", std::process::id()));
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let _hook = native::hooks::install(store.clone(), None);
+    let started = ("run.started", serde_json::json!({"runtimeThreadId": "thread_1"}));
+    let said = ("message.delta", serde_json::json!({"itemId": "a", "operation": "append", "text": "Half of it.", "final": true}));
+
+    let carried = serde_json::json!({"startedBy": {"kind": "carry-on", "from": "claude"}, "continuesFrom": {"missionId": "mission_before", "checkpointEpoch": 1, "reason": "route-switch"}});
+    write_record(&store, "mission_carried", carried, &[started.clone(), said.clone()]);
+    let read = read_mission("mission_carried").unwrap();
+    assert_eq!(read.started_by_kind.as_deref(), Some("carry-on"));
+    assert_eq!(read.continues_from_mission_id.as_deref(), Some("mission_before"));
+
+    let stopped = [started.clone(), said, ("run.cancelled", serde_json::json!({}))];
+    write_record(&store, "mission_stopped", serde_json::json!({}), &stopped);
+    let read = read_mission("mission_stopped").unwrap();
+    assert_eq!(read.phase, "cancelled");
+    assert!(crate::chat_link::chat_answer(&read, "Ada").contains("stopped before it finished"));
+
+    // No ending: one is still going as far as its record says, and the other was this program's and is not running.
+    write_record(&store, "mission_going", serde_json::json!({}), &[started.clone()]);
+    assert!(is_mission_live("mission_going"));
+    let cut_short = format!("mission_native_{}_45", std::process::id());
+    write_record(&store, &cut_short, serde_json::json!({}), &[started]);
+    assert!(!is_mission_live(&cut_short), "a crash ended it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An alert that waited to be merged says nothing of a card answered meanwhile, on the phone as in chat.
+#[test]
+fn the_phone_is_not_buzzed_for_a_card_already_answered() {
+    use crate::phone_alert_owner::{AlertInputs, Recipient};
+    use crate::phone_alerts::{AskKind, MERGE_MS};
+    let root = guard_temp_dir("answered-alert");
+    std::fs::create_dir_all(&root).unwrap();
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let inputs = Arc::new(AlertInputs::new(root.clone()));
+    let receipt = Recipient::acquire(&root).unwrap();
+    assert!(inputs.read_phone(receipt.token(), true).is_empty());
+    let open = Arc::new(Mutex::new(Vec::new()));
+    let alerts = chat_alerts_owned(
+        Vec::new(),
+        {
+            let open = open.clone();
+            Arc::new(move || open.lock().unwrap().clone())
+        },
+        Arc::new(|| true),
+        {
+            let clock = clock.clone();
+            Arc::new(move || clock.now_ms())
+        },
+        clock.clone(),
+        inputs.clone(),
+    );
+    let raise = |id: &str| {
+        open.lock().unwrap().push(sample_card(id, "mission_1", "Run the tests", "2026-01-01T00:00:01Z"));
+        alerts.approval(Some("Wren"), AskKind::Approval, Some(id));
+    };
+    raise("ap_1");
+    assert_eq!(inputs.read_phone(receipt.token(), true).len(), 1, "one that waits for the person buzzes");
+    // So soon after that one, these wait to be said together.
+    raise("ap_2");
+    raise("ap_3");
+    open.lock().unwrap().retain(|card| card.approval_id == "ap_3");
+    clock.advance_ms(MERGE_MS as u64);
+    let told = inputs.read_phone(receipt.token(), true);
+    assert_eq!(told.len(), 1);
+    assert!(!told[0].body.contains("more thing"), "the answered one is not counted: {told:?}");
+    raise("ap_4");
+    raise("ap_5");
+    open.lock().unwrap().clear();
+    clock.advance_ms(MERGE_MS as u64);
+    assert!(inputs.read_phone(receipt.token(), true).is_empty(), "nothing is left to say");
+    alerts.dispose();
+    drop(receipt);
+    let _ = std::fs::remove_dir_all(root);
 }

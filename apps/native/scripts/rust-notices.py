@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""The Rust libraries compiled into the Mac app and their licences: THIRD_PARTY_NOTICES_RUST.md, which
+"""The Rust libraries compiled into the Mac/Windows apps and their licences: THIRD_PARTY_NOTICES_RUST.md
+and THIRD_PARTY_NOTICES_RUST_WINDOWS.md, which
 THIRD_PARTY_NOTICES.md points at.
 
   scripts/rust-notices.py               write the list at the repository root
   scripts/rust-notices.py --check       write nothing; exit 1 when Cargo.lock has moved on since the list was written, or
                                         when writing it again would change it
-  scripts/rust-notices.py --app <file>  write the app's copy: the list, then every licence text (scripts/bundle-mac.sh)
+  scripts/rust-notices.py --app <file>  write the Mac app's copy: the list, then every licence text (scripts/bundle-mac.sh)
+  scripts/rust-notices.py --windows     write the Windows x64 list at the repository root
+  scripts/rust-notices.py --windows-check  check the Windows x64 list
+  scripts/rust-notices.py --windows-app <file>  write the Windows x64 list and full licence texts
 
 The repository's copy names each text by its content and does not hold it: some copyright lines carry their author's
 email address, which this public repository takes in nowhere (_tools/public-guard.mjs). The app's copy holds every text
 as its author wrote it.
 
 Which libraries: `cargo tree` for locust-native with the shipped features, normal dependencies only, on both Mac
-targets (the app's copy: the one it was built for). Not `cargo metadata`'s own graph: that joins the features of build-time and test dependencies to the app's, and
+targets (the app's copy: the one it was built for), or the Windows x64 MSVC target. Not `cargo metadata`'s own graph: that joins the features of build-time and test dependencies to the app's, and
 so names libraries the app does not link. What each one is (licence, version, source folder) is from `cargo metadata`.
 Procedural macros run in the compiler and are left out, with everything only they use.
 
@@ -31,8 +35,9 @@ import sys
 NATIVE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(NATIVE))
 NAME = "THIRD_PARTY_NOTICES_RUST.md"
-OUT = os.path.join(REPO, NAME)
+WINDOWS_NAME = "THIRD_PARTY_NOTICES_RUST_WINDOWS.md"
 TARGETS = {"aarch64-apple-darwin": "Apple silicon", "x86_64-apple-darwin": "Intel"}
+WINDOWS_TARGETS = {"x86_64-pc-windows-msvc": "Windows x64"}
 OURS = {"locust-native", "locust-core"}
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 # Where crates.io serves a library's published source from: `dl` in its index's config.json, then cargo's own path.
@@ -134,11 +139,15 @@ def licence_files(folder, deep):
 
 def workspace_root(folder):
     """The top of the repository a vendored or git library is one folder of; None for a library that stands alone."""
-    while (folder := os.path.dirname(folder)) not in ("/", REPO):
+    while True:
+        parent = os.path.dirname(folder)
+        # On Windows dirname("C:\\") is itself, not "/".
+        if parent == folder or parent == REPO:
+            return None
+        folder = parent
         manifest = os.path.join(folder, "Cargo.toml")
         if os.path.isfile(manifest) and "[workspace" in open(manifest, encoding="utf-8").read():
             return folder
-    return None
 
 
 def read(path):
@@ -170,7 +179,9 @@ class Texts:
         self.kept = {}
 
     def add(self, path, user):
-        text = read(path)
+        return self.add_text(read(path), user)
+
+    def add_text(self, text, user):
         text = "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\f", "\n").split("\n")).strip("\n")
         if not text.strip():
             return None
@@ -187,10 +198,13 @@ def fenced(text):
     return f"{fence}text\n{text}\n{fence}"
 
 
-def build(with_texts):
-    # The app's copy is for the app just built, on this Mac; the repository's list is for both kinds of Mac.
+def build(with_texts, windows=False):
+    # Mac bundle keeps exactly its existing target choice. The Windows
+    # list is separate so a Mac does not need Windows-only crate sources.
     here = "aarch64-apple-darwin" if platform.machine() == "arm64" else "x86_64-apple-darwin"
-    targets = [here] if with_texts else list(TARGETS)
+    target_names = WINDOWS_TARGETS if windows else TARGETS
+    targets = list(WINDOWS_TARGETS) if windows else ([here] if with_texts else list(TARGETS))
+    platform_name = "Windows x64" if windows else "Mac"
     on, known, texts = linked(targets), packages(targets), Texts()
     rows, no_text, not_permissive, from_root = [], [], [], []
     libraries = sorted((key for key in on if key[0] not in OURS), key=lambda k: (k[0].lower(), k[1]))
@@ -211,7 +225,20 @@ def build(with_texts):
             from_root.append(who)
             own = True
         held = [f"{label} ({mark})" for label, path in found if (mark := texts.add(path, who))]
-        only = "" if len(on[key]) == len(targets) else f" ({', '.join(TARGETS[t] for t in sorted(on[key]))} only)"
+        # libsqlite3-sys's MIT licence is for the Rust wrapper. SQLite's
+        # bundled amalgamation carries its own public-domain notice in
+        # sqlite3.h, not a file named LICENSE. Include that exact portion
+        # of its published header as well, never the entire C API.
+        if windows and key[0] == "libsqlite3-sys":
+            header = read(os.path.join(folder, "sqlite3", "sqlite3.h"))
+            version = re.search(r'^#define SQLITE_VERSION\s+"([^"]+)"', header, re.M)
+            blessing = re.search(r"^/\*\n(.*?The author disclaims copyright.*?)(?=^\*{10,})", header, re.M | re.S)
+            if not version or not blessing:
+                sys.exit("rust-notices.py: SQLite's bundled version or public-domain notice could not be found")
+            sqlite_name = f"SQLite {version.group(1)} (bundled, public domain)"
+            mark = texts.add_text(blessing.group(1), sqlite_name)
+            held.append(f"sqlite3/sqlite3.h: {sqlite_name} ({mark})")
+        only = "" if len(on[key]) == len(targets) else f" ({', '.join(target_names[t] for t in sorted(on[key]))} only)"
         name = f"[{key[0]}]({p['repository']})" if p["repository"] else key[0]
         rows.append(f"| {name}{only} | {key[1]} | {licence} | {', '.join(held) or 'none'} |")
         if not own:
@@ -228,12 +255,12 @@ def build(with_texts):
     faces = ", ".join(f"`{f}`" for f in sorted(os.listdir(folder)) if f.lower().endswith((".ttf", ".otf")))
 
     out = [
-        "# Third-party notices: the Rust libraries in the Mac app",
+        f"# Third-party notices: the Rust libraries in the {platform_name} app",
         "Written by `apps/native/scripts/rust-notices.py`; do not edit it by hand. Run the script again when\n"
         "`apps/native/Cargo.lock` changes. The copy inside the app holds every licence text in full, after this list,\n"
         "under the name in brackets here (`text-...`).",
         f"Cargo.lock, without Locust's own entries: `{lock_mark()}`",
-        f"The {len(libraries)} libraries below are compiled into Locust for the Mac. Each licence is the one the library's\n"
+        f"The {len(libraries)} libraries below are compiled into Locust for {'Windows x64' if windows else 'the Mac'}. Each licence is the one the library's\n"
         "own manifest names, and each text is the one in its own source folder. Rust's standard library is compiled in\n"
         "too. It is not one of cargo's packages, so it is not listed here: the notices it comes with are beside this list in\n"
         "the app, in `COPYRIGHT-library.html`.",
@@ -266,25 +293,30 @@ def build(with_texts):
 
 
 def main(args):
-    app = args[1] if len(args) == 2 and args[0] == "--app" else None
-    check = args == ["--check"]
-    if args and not check and not app:
-        sys.exit("rust-notices.py: it takes --check, --app <file>, or nothing")
+    windows = bool(args and args[0] in {"--windows", "--windows-check", "--windows-app"})
+    app = args[1] if len(args) == 2 and args[0] in {"--app", "--windows-app"} else None
+    check = args in (["--check"], ["--windows-check"])
+    name = WINDOWS_NAME if windows else NAME
+    out = os.path.join(REPO, name)
+    if args and args != ["--windows"] and not check and not app:
+        sys.exit("rust-notices.py: use --check, --app <file>, --windows, --windows-check, --windows-app <file>, or nothing")
     if check:
         again = "run apps/native/scripts/rust-notices.py and commit what it writes"
-        if not os.path.isfile(OUT):
-            sys.exit(f"rust-notices.py: there is no {NAME}; {again}")
-        with open(OUT, encoding="utf-8", newline="") as f:
+        if windows:
+            again = "run apps/native/scripts/rust-notices.py --windows and commit what it writes"
+        if not os.path.isfile(out):
+            sys.exit(f"rust-notices.py: there is no {name}; {again}")
+        with open(out, encoding="utf-8", newline="") as f:
             have = f.read()
         if f"`{lock_mark()}`" not in have:
-            sys.exit(f"rust-notices.py: Cargo.lock has moved on since {NAME} was written; {again}")
-    written, libraries, no_text, not_permissive = build(with_texts=app is not None)
+            sys.exit(f"rust-notices.py: Cargo.lock has moved on since {name} was written; {again}")
+    written, libraries, no_text, not_permissive = build(with_texts=app is not None, windows=windows)
     if check and written != have:
-        sys.exit(f"rust-notices.py: {NAME} is not what these libraries' own files say now; {again}")
+        sys.exit(f"rust-notices.py: {name} is not what these libraries' own files say now; {again}")
     if not check:
-        with open(app or OUT, "w", encoding="utf-8", newline="") as f:
+        with open(app or out, "w", encoding="utf-8", newline="") as f:
             f.write(written)
-    print(f"{NAME}: {libraries} libraries, {no_text} with no licence text, {not_permissive} not permissive or not known")
+    print(f"{name}: {libraries} libraries, {no_text} with no licence text, {not_permissive} not permissive or not known")
 
 
 if __name__ == "__main__":

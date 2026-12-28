@@ -325,6 +325,11 @@ impl CursorNormalizer {
         self.oversized_dropped = self.oversized_dropped.saturating_add(1);
     }
 
+    /// Locust itself stopped the run: a line, or the queue, was more than it could take in.
+    pub fn note_output_limit_exceeded(&mut self) {
+        self.output_limit_exceeded = true;
+    }
+
     pub fn finish(&mut self, cancelled: bool, exit_code: Option<i32>) -> Event {
         self.raw = None;
         self.kind = None;

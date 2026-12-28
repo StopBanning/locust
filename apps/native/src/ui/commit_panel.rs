@@ -310,7 +310,7 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
     if !files.iter().map(|f| f.path.as_str()).eq(shown_files.iter().map(String::as_str)) {
         return;
     }
-    let shown = shown_files.to_vec();
+    let shown = files.clone();
     let message = s.commit.message.text.clone();
     let folder = s.commit.folder.clone();
     s.commit.working = Some(then);
@@ -321,7 +321,7 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
         if let Some(test_commit) = test_commit {
             return (folder, test_commit(then));
         }
-        let result = commits().commit(&folder, &message, then, Some(&shown), None);
+        let result = commits().commit_shown(&folder, &message, then, &shown, None);
         (folder, result)
     });
 }

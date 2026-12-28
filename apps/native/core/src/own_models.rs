@@ -90,7 +90,8 @@ pub fn is_own_route_model(model: &str) -> bool {
     model.starts_with(OWN_PREFIX)
 }
 
-fn host_of(base_url: &str) -> String {
+/// The address's host, with its port: what a screen shows, and never a sign-in written into the address.
+pub fn host_of(base_url: &str) -> String {
     url::Url::parse(base_url).ok().and_then(|u| u.host_str().map(|h| match u.port() { Some(p) => format!("{h}:{p}"), None => h.to_owned() })).unwrap_or_else(|| base_url.to_owned())
 }
 

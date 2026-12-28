@@ -196,6 +196,29 @@ fn uncertain_create_stays_blocked_after_reopen() {
     assert_eq!(makes.load(Ordering::Relaxed), 1);
 }
 
+// GitHub said no, so nothing was made: the repository is not locked out of cloud computers for good.
+#[test]
+fn a_create_github_refused_can_be_tried_again() {
+    let f = Fixture::new(Some(EMPTY));
+    let makes = AtomicUsize::new(0);
+    let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "--hostname" => account_for(&req, "made-space"),
+        "list" => answer(0, "[]"),
+        "create" => match makes.fetch_add(1, Ordering::Relaxed) {
+            0 => answer(1, "error creating codespace: HTTP 402: spending limit reached"),
+            _ => answer(1, "error creating codespace: failed to get codespace: HTTP 404: Not Found"),
+        },
+        other => panic!("unexpected request: {other}"),
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert!(host.make("acme/hearth", None).is_err());
+    // The second is asked for. It may have been made before the line about reading it, so it stays marked.
+    assert_ne!(reason(host.make("acme/hearth", None).unwrap_err()), PENDING);
+    assert_eq!(makes.load(Ordering::Relaxed), 2);
+    assert_eq!(reason(host.make("acme/hearth", None).unwrap_err()), PENDING);
+    assert_eq!(makes.load(Ordering::Relaxed), 2);
+}
+
 #[test]
 fn unwritable_receipt_blocks_create_before_it_can_cost_anything() {
     let f = Fixture::new(Some(EMPTY));
@@ -253,6 +276,13 @@ fn missing_electron_file_or_directory_seeds_empty_native_receipts() {
 
 #[test]
 fn an_invalid_electron_parent_or_file_is_not_an_empty_import() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     let gh = |_: GhRequest<'_>| panic!("import must not call gh");
     let f = Fixture::new(None);
     let parent = f.electron.parent().unwrap();
@@ -897,6 +927,13 @@ fn repository_mutation_refuses_an_external_owner_without_stranding_the_local_gat
 
 #[test]
 fn two_owned_workers_wait_then_recheck_the_paid_claim_without_creating_twice() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     use std::sync::{Mutex, mpsc};
     use std::time::{Duration, Instant};
 

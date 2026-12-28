@@ -52,3 +52,16 @@ fn is_still_said_when_the_turn_drew_no_work_of_its_own_never_folded_away() {
     ]);
     assert!(matches!(t.items.last(), Some(Item::Note { text, .. }) if text == said), "{:?}", t.items);
 }
+
+/// Another teammate at work in the same folder is said in the conversation, not only kept in the record.
+#[test]
+fn a_folder_shared_with_another_teammate_is_said_in_the_conversation() {
+    let said = "Wren is working in this folder too.";
+    let t = fold(vec![
+        event(1, "run.started", json!({ "runtimeThreadId": "t" })),
+        event(2, "adapter.diagnostic", json!({ "level": "info", "code": "host.shared_workspace", "message": said, "terminal": false })),
+        event(3, "message.delta", json!({ "itemId": "a1", "operation": "replace", "text": "Done.", "final": true })),
+        event(4, "run.completed", json!({})),
+    ]);
+    assert_eq!(t.items.iter().filter(|i| matches!(i, Item::Note { text, .. } if text == said)).count(), 1, "{:?}", t.items);
+}

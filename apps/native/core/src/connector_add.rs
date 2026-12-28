@@ -261,11 +261,12 @@ pub fn last_words(stdout: &str, stderr: &str) -> Option<String> {
 
 /// The names an agent's own listing shows, for the three with no `get`: Antigravity's table, Gemini CLI's
 /// `○ name: ...` lines, OpenCode's `✓ name` / `✗ name` lines. Formats measured 2026-10-09.
+/// OpenCode marks one that is off with `○` and one waiting for a sign-in with `⚠`: they are there all the same.
 pub fn listed_names(agent: &str, output: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let table = crate::invariants::regex(r"(?i)^(\S+)\s+(stdio|http|sse)\s");
     let gemini = crate::invariants::regex(r"^[○✓✗●◐⊘✔✘•-]\s+([^:\s]+):");
-    let opencode = crate::invariants::regex(r"(?:^|\s)[✓✗]\s+(\S+)");
+    let opencode = crate::invariants::regex(r"(?:^|\s)[✓✗○⚠]\s+(\S+)");
     for raw in plain(output).lines() {
         let line = raw.trim();
         let found = match agent {

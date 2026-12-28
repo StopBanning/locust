@@ -221,6 +221,33 @@ fn but_a_file_edited_from_its_first_line_is_still_modified() {
     assert_eq!(parse("--- hello.txt\n+++ hello.txt\n@@ -1 +1 @@\n-hi\n+bye\n")[0].status, "MODIFIED");
 }
 
+// ---- names git puts in quotes ----
+
+#[test]
+fn a_quoted_name_is_a_file_of_its_own_and_leaves_the_one_before_it_alone() {
+    let files = parse(concat!(
+        "diff --git a/one.txt b/one.txt\nindex 1..2 100644\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-a\n+b\n",
+        "diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/caf\\303\\251.txt\"\n@@ -0,0 +1 @@\n+x\n",
+        "diff --git \"a/say \\\"hi\\\".txt\" \"b/say \\\"hi\\\".txt\"\ndeleted file mode 100644\n--- \"a/say \\\"hi\\\".txt\"\t\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+        "diff --git a/plain.txt \"b/\\303\\251t\\303\\251.txt\"\nrename from plain.txt\nrename to \"\\303\\251t\\303\\251.txt\"\n",
+    ));
+    let said: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.status.as_str(), f.hunks.len())).collect();
+    assert_eq!(said, [
+        ("one.txt", "MODIFIED", 1),
+        ("caf\u{e9}.txt", "ADDED", 1),
+        ("say \"hi\".txt", "DELETED", 1),
+        ("\u{e9}t\u{e9}.txt", "RENAMED", 0),
+    ]);
+}
+
+#[test]
+fn a_folder_whose_name_ends_in_b_is_not_a_rename() {
+    let kept = &parse("diff --git a/plan b/x.png b/plan b/x.png\nindex 1..2 100644\nBinary files differ\n")[0];
+    assert_eq!((kept.path.as_str(), kept.status.as_str()), ("plan b/x.png", "MODIFIED"));
+    let moved = &parse("diff --git a/old.png b/new.png\nsimilarity index 100%\nrename from old.png\nrename to new.png\n")[0];
+    assert_eq!((moved.path.as_str(), moved.status.as_str()), ("new.png", "RENAMED"));
+}
+
 // ---- counts shown on a file row (diff.ts `fileRowCounts`, Rust's `FileEntry::row_counts`) ----
 
 fn entry(counts: (usize, usize), truncated: bool, reported: Option<(usize, usize)>, large: bool) -> crate::activity_entries::FileEntry {

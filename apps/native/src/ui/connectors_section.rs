@@ -47,7 +47,8 @@ fn now_ms(_card: &Card) -> i64 {
 
 /// Read the connectors off the window's thread. A successful add or remove counts the held reading as stale.
 pub(super) fn request(s: &mut State, fresh: bool) {
-    crate::add_connector::request_installed(s);
+    // Opening the page looks for the agents too. After an add or a remove they are the same ones.
+    if !fresh { crate::add_connector::request_installed(s); }
     request_health(s, fresh);
 }
 

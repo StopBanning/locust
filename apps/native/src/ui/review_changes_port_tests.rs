@@ -15,7 +15,7 @@ fn in_folder(folder: PathBuf, editing: bool, block: Option<LandBlock>) -> Review
                 files: vec!["notes.txt".into()], merge: false }],
             uncommitted: Vec::new(),
         }),
-        preview: Some(LandPreview { branch: "locust/codec".into(), onto: Some("main".into()),
+        preview: Some(LandPreview { branch: "locust/codec".into(), read_at: Default::default(), onto: Some("main".into()),
             files: vec!["notes.txt".into()], draft: "Polish the review".into(), block }),
         problem: None, showing: None, turn_text: None, note: None, editing,
         message: TextEdit::new("Polish the review"), working: false, was_running: false,
@@ -571,4 +571,69 @@ fn job236_review_header_theme(dark:bool) {
     rt.pointer_move(700.0,600.0);
     for _ in 0..15 { rt.frame(0.05); }
     measure(&rt,false);
+}
+
+/// Waits for the job's answer to land.
+fn answered(s: &State) {
+    let from = std::time::Instant::now();
+    while s.review_job.is_pending() {
+        assert!(from.elapsed() < Duration::from_secs(60), "the answer never landed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_landing_whose_panel_was_closed_is_not_run_twice_and_still_says_how_it_ended() {
+    let (_dir, mut s) = fixture(false, None);
+    s.review.as_mut().unwrap().working = true;
+    let mut rt = rendered(s);
+    press(&mut rt, "review-close");
+    assert!(rt.state.review.is_none());
+    // Opened again, it is the same panel, still at work: no second job beside the first.
+    press(&mut rt, "review-changes-open");
+    assert!(rt.state.review.as_ref().is_some_and(|r| r.working));
+    assert!(!job_present(&rt.state));
+    press(&mut rt, "review-close");
+    let refused = Answer::Land(Ok(LandResult::Refused("The branch moved.".into())));
+    rt.state.review_job.request(refused, |answer| answer);
+    answered(&rt.state);
+    assert!(poll(&mut rt.state, 0.0, &mut Tx::default()));
+    assert_eq!(rt.state.status, "The branch moved. Your checkout is as it was.");
+    assert!(rt.state.review_finishing.is_none());
+}
+
+#[test]
+fn a_landing_message_being_written_outlives_another_read_of_the_branch() {
+    let (_dir, mut s) = fixture(true, None);
+    let fresh = |s: &State| Answer::Read(Err("not read".into()), Ok(LandPreview { draft: "The branch's own words".into(), ..s.review.as_ref().unwrap().preview.clone().unwrap() }));
+    let land = |s: &mut State| {
+        let answer = fresh(s);
+        s.review_job.request(answer, |answer| answer);
+        answered(&s);
+        poll(s, 0.0, &mut Tx::default());
+        s.review.as_ref().unwrap().message.text.clone()
+    };
+    s.review.as_mut().unwrap().message.replace_text("My own words");
+    assert_eq!(land(&mut s), "My own words");
+    s.review.as_mut().unwrap().editing = false;
+    assert_eq!(land(&mut s), "The branch's own words");
+}
+
+#[test]
+fn asking_for_a_conflict_to_be_resolved_takes_nothing_of_the_persons_and_says_when_it_did_not_go() {
+    let (_dir, mut s) = fixture(false, Some(LandBlock::Merging));
+    // Nothing can be sent in this window (it has no engine), so the ask does not go.
+    s.demo = true;
+    s.draft.replace_text("My half-written words");
+    s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
+    assert!(!ask_teammate(&mut s, &mut Tx::default(), "Resolve them.".into()));
+    assert_eq!(s.draft.text, "My half-written words");
+    assert_eq!(s.compare.composer_mode, crate::compare_view::CompareComposerMode::Compare);
+    s.review.as_mut().unwrap().working = true;
+    s.review_job.request(Answer::Resolve(Ok(vec!["notes.txt".into()])), |answer| answer);
+    answered(&s);
+    poll(&mut s, 0.0, &mut Tx::default());
+    let r = s.review.as_ref().unwrap();
+    assert_eq!(r.note, None);
+    assert_eq!(r.problem.as_deref(), Some("Codec could not be asked just now, so nothing was sent. Ask again to resolve notes.txt."));
 }

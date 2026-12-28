@@ -465,12 +465,41 @@ fn refresh_away(s: &mut State) {
     s.home.away_job.request((store, requested, now_ms), move |(store, (root, rows, needs), now_ms)| {
         let summary = away::read_attention_mark(&store)
             .filter(|mark| away::was_away(Some(mark), now_ms, AWAY_MINIMUM_MS).is_some())
-            .and_then(|mark| away::since_you_were_away(&mark, &rows, &[], &needs.into_iter().collect()));
+            .and_then(|mark| away::since_you_were_away(&mark, &rows, &away_routines(&store), &needs.into_iter().collect()));
         let said = summary.as_ref().map(|summary| away_said_for(summary, |id| {
             read(id).filter(|turn| turn.metadata["missionId"].as_str() == Some(id)).map(|turn| turn.events)
         })).unwrap_or_default();
         AwayRead { root, summary, said }
     });
+}
+
+/// The saved routines, for the times each one missed while the computer was off (App.tsx hands them to the same reader).
+fn away_routines(store: &store::Store) -> Vec<away::AwayRoutine> {
+    let file = locust_core::routines::list(store).unwrap_or_default();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let mut routines = Vec::new();
+    for routine in file["routines"].as_array().into_iter().flatten() {
+        let mut history = Vec::new();
+        for miss in routine["history"].as_array().into_iter().flatten() {
+            let (Some(due_at), Some(recorded_at)) = (miss["dueAt"].as_str(), miss["recordedAt"].as_str()) else { continue };
+            history.push(away::AwayRoutineMiss {
+                due_at: due_at.to_owned(),
+                recorded_at: recorded_at.to_owned(),
+                hook_calls: miss["hookCalls"].as_u64().map(|count| count as u32),
+            });
+        }
+        routines.push(away::AwayRoutine { routine_id: text(&routine["routineId"]), name: text(&routine["name"]), history });
+    }
+    routines
+}
+
+/// A routine was missed, or moved on: what Home says of the time away may have changed. The first check of the schedule
+/// writes the misses, and can come after Home's own first read. Going to Home asks anyway.
+pub(super) fn routines_moved(s: &mut State) {
+    if !crate::pages::is(s, crate::pages::Page::Home) { return; }
+    // A read already on its way may be from before.
+    s.home.away_requested = None;
+    refresh_away(s);
 }
 
 /// The conversations have been read: "While you were away" is said of them, if Home was waiting to say it.
@@ -3870,6 +3899,42 @@ mod review_tests {
         assert!(!s.home.away.as_ref().expect("said without another press of Home").ran.is_empty());
         history_landed(&mut s);
         assert!(!s.home.away_job.is_pending(), "once is enough");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A routine that missed its time is news by itself, and the check that writes it down can come after Home's read.
+    #[test]
+    fn home_says_a_routine_was_missed_as_soon_as_the_miss_is_written() {
+        let root = std::env::temp_dir().join(format!("home-away-missed-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        away::write_attention_mark(&store, "2026-01-01T00:00:00Z").unwrap();
+        let save = |history: serde_json::Value| {
+            let routine = serde_json::json!({
+                "routineId": "rt_digest", "teammateId": "codec", "steps": ["Read"], "runs": 0, "learnedFrom": [],
+                "route": {"runtime": "codex", "mode": "ask"}, "name": "Morning digest",
+                "schedule": {"kind": "daily", "at": "08:00"}, "createdAt": "2025-12-01T00:00:00.000Z", "paused": false,
+                "history": history,
+            });
+            std::fs::write(store.root().join("routines.json"), serde_json::json!({"schemaVersion": 1, "routines": [routine]}).to_string()).unwrap();
+        };
+        save(serde_json::json!([]));
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        let (wake, woke) = std::sync::mpsc::channel();
+        set_away_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+        s.home.away_test_read = Some(Arc::new(|_| None));
+        let read = |s: &mut State| {
+            woke.recv_timeout(std::time::Duration::from_secs(30)).expect("the away reading wakes its window");
+            poll_away(s);
+        };
+        show_home(&mut s);
+        read(&mut s);
+        assert!(s.home.away.is_none(), "nothing is missed yet");
+        save(serde_json::json!([{"kind": "missed", "dueAt": "2026-01-02T08:00:00.000Z", "recordedAt": "2026-01-03T09:00:00.000Z"}]));
+        routines_moved(&mut s);
+        read(&mut s);
+        let missed = &s.home.away.as_ref().expect("the miss is news on its own").missed;
+        assert_eq!((missed.len(), missed[0].name.as_str()), (1, "Morning digest"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

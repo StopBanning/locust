@@ -176,6 +176,13 @@ fn a_run_its_mode_refused_is_offered_the_mode_that_works_not_run_it_again() {
         press(&mut rt, "run-with-edits-said");
         assert_eq!(texts(&rt).contains(REFUSED), shown);
     }
+    // Open in this conversation, and closed in the next one that was refused.
+    press(&mut rt, "run-with-edits-said");
+    rt.update(|s, _| s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m_other".into()));
+    for _ in 0..40 {
+        rt.frame(0.05);
+    }
+    assert!(!texts(&rt).contains(REFUSED));
     // The press: the mode switched on the message box, and the same words sent in it; what is in the box stays.
     let mut rt = drawn(REFUSED, |s| s.draft.replace_text("half a thought"));
     press(&mut rt, "run-with-edits-button");

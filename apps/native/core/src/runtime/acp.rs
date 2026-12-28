@@ -270,7 +270,7 @@ impl Acp {
         command
             .env_remove("LOCUST_NATIVE_ACP_MODEL_OPTION")
             .env_remove("LOCUST_NATIVE_ACP_MODEL_VALUE");
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::piped(), Stdio::piped())?;
         let failure = Arc::new(Mutex::new(None));
         let gone = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
@@ -754,7 +754,8 @@ impl Acp {
         }
         // What it can do is shown in Settings > AI agents; keeping it never stops the turn (acp-run.ts).
         crate::acp_capabilities::record_said(&self.profile.runtime, &init["agentCapabilities"]);
-        let mut params = json!({"cwd":t.folder,"mcpServers":[]});
+        let child_cwd = crate::child_paths::text(&t.folder)?;
+        let mut params = json!({"cwd":child_cwd,"mcpServers":[]});
         if let Some(browser) = crate::browser_tools::config(&t.mission_id) {
             params["mcpServers"] = json!([{"name":"locust_browser","command":browser["command"],"args":browser["args"],"env":[]}]);
         }
@@ -800,7 +801,8 @@ impl Acp {
         // The agent's own modes, and the one the person chose from them (round 32, Colin's ask 50). A mode it no longer
         // offers starts nothing, rather than running the turn in a mode nobody chose.
         self.modes_offered = super::acp_modes::offered(&session);
-        self.modes_observed = true;
+        // An answer that leaves them out has not said that it offers none.
+        self.modes_observed = session["modes"]["availableModes"].is_array();
         if let Some(id) = self.agent_mode.clone() {
             let Some(mode) = self.modes_offered.iter().find(|m| m.id == id).cloned() else {
                 return Err(err("The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again."));

@@ -238,7 +238,18 @@ fn the_token_is_never_in_the_settings_file() {
     assert!(!text.contains("Bearer"));
     // Control: the token is in the header file's text, which is where curl reads it from.
     assert_eq!(header_file_text(token), format!("Authorization: Bearer {token}\n"));
-    assert!(text.contains(&format!("@'{}'", header.display())));
+    // Compare the actual JSON spelling of the argument fragment. A Windows
+    // path's backslashes are necessarily escaped in the serialized settings.
+    // The parsed command must still contain the exact unescaped path.
+    let fragment = format!("@'{}'", header.display());
+    let escaped = serde_json::to_string(&fragment).unwrap();
+    assert!(text.contains(&escaped[1..escaped.len() - 1]));
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    for event in EVENTS {
+        for group in parsed["hooks"][event].as_array().unwrap() {
+            assert!(group["hooks"][0]["args"][1].as_str().unwrap().contains(&fragment));
+        }
+    }
     // A header file path with a quote in it is refused, and nothing is written.
     let quoted = dir.join("it's");
     let settings = dir.join("settings.json");

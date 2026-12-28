@@ -576,7 +576,17 @@ impl Door {
             return false;
         }
         let Some(port) = url::Url::parse(&url).ok().and_then(|u| u.port()) else { return false };
-        TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_ok()
+        if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_err() {
+            return false;
+        }
+        // Another program may have that port by now. A door refuses a wrong key with 401; the file's own is never sent.
+        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(2)).build();
+        match agent.post(&url).set("authorization", &format!("Bearer {}", "0".repeat(64))).send_string("{}") {
+            Ok(_) => false,
+            Err(ureq::Error::Status(code, _)) => code == 401,
+            // No answer: perhaps a busy Locust, whose file is never taken.
+            Err(ureq::Error::Transport(_)) => true,
+        }
     }
 
     fn start(&self) -> Result<(), String> {
@@ -825,18 +835,52 @@ fn call_live_tools(tools: &Tools<Engine>, name: &str, args: &Value) -> ToolResul
 /// remote-mcp.ts calls): what an app on this computer gets, with the same rules. The person's saved switches are read
 /// as each call comes, so a turn is Ask unless each teammate's own mode is on.
 pub fn tools_from_anywhere(store: Store) -> impl Fn(&str, &Value) -> crate::door_tools::ToolResult + Send + Sync + 'static {
-    let file = store.root().join(SETTINGS_FILE);
-    let settings = Arc::new(Mutex::new(Settings::default()));
-    let tools = Tools::new(Engine { store, settings: settings.clone(), voice: false });
-    move |name: &str, arguments: &Value| {
-        let saved = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .map(|v| Settings::parse(&v))
-            .unwrap_or_default();
-        *settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
-        call_live_tools(&tools, name, arguments)
+    let tools = AnywhereTools::new(store);
+    move |name: &str, arguments: &Value| tools.call_owned(name, arguments, &|| true)
+}
+
+struct AnywhereTools {
+    settings: Arc<Mutex<Settings>>,
+    file: PathBuf,
+    tools: Tools<Engine>,
+}
+
+impl AnywhereTools {
+    fn new(store: Store) -> Self {
+        let file = store.root().join(SETTINGS_FILE);
+        let settings = Arc::new(Mutex::new(Settings::default()));
+        let tools = Tools::new(Engine { store, settings: settings.clone(), voice: false });
+        Self { settings, file, tools }
     }
+
+    fn call_owned(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
+        let saved = std::fs::read_to_string(&self.file)
+            .ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Settings::parse(&v)).unwrap_or_default();
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+        if !keep_waiting() { return ToolResult::refused("Locust's connection closed. Nothing was started."); }
+        let answer = self.tools.call_cancellable(name, arguments, keep_waiting);
+        if name == "list_background_runs" && !answer.is_error {
+            listed_background(&self.tools.locust.store)
+        } else {
+            answer
+        }
+    }
+}
+
+impl crate::remote_mcp::McpTools for AnywhereTools {
+    fn call(&self, name: &str, arguments: &Value) -> Result<ToolResult, String> {
+        Ok(self.call_owned(name, arguments, &|| true))
+    }
+    fn call_cancellable(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> Result<ToolResult, String> {
+        Ok(self.call_owned(name, arguments, keep_waiting))
+    }
+}
+
+/// The relay's real tool owner passes its own connection lifetime into
+/// waiting reads. Local door and voice callers retain their old behavior.
+pub fn cancellable_tools_from_anywhere(store: Store) -> impl crate::remote_mcp::McpTools {
+    AnywhereTools::new(store)
 }
 
 /// The receiving routine owner checks an outside request with the same door rules again. Read the engine's
@@ -965,7 +1009,7 @@ impl Engine {
     }
 }
 
-/// The routes of turns the door started, newest last (index.ts `routeOfTurn`): a turn's effort is held nowhere else.
+/// The routes of turns the door started, newest last (index.ts `routeOfTurn`).
 static ROUTE_OF_TURN: Mutex<VecDeque<(String, Route)>> = Mutex::new(VecDeque::new());
 
 /// index.ts `rememberRouteOfTurn`: at most 500, the oldest going first.
@@ -985,14 +1029,20 @@ fn begun(mission_id: String, mode: String, route: Route) -> Begun {
     Begun { mission_id, mode, runtime, model }
 }
 
-/// index.ts `routeOfTurnOrRecord`, for a turn not held: its record's agent, model and account; a record keeps no effort.
+/// index.ts `routeOfTurnOrRecord`, for a turn not held: its record's agent, model, effort and account.
 fn recorded_route(turn: Turn) -> Option<Route> {
-    Some(Route { runtime: turn.runtime?, model: turn.model, effort: None, account: turn.account })
+    Some(Route { runtime: turn.runtime?, model: turn.model, effort: turn.effort, account: turn.account })
 }
 
-/// `routeOfTurnOrRecord`: the route held for the turn first (only it knows the effort), else what its record says.
+/// `routeOfTurnOrRecord`: the route held for the turn first, else what its record says.
 fn route_for(mission: &str, read: impl FnOnce() -> Option<Turn>) -> Option<Route> {
     held_route(mission).filter(|r| !r.runtime.is_empty()).or_else(|| read().and_then(recorded_route))
+}
+
+/// The turn a follow-up's start made: as the start named it, else the conversation's newest. It has started, so a record
+/// that cannot be read just then is no error: told one, an app sends its message again.
+fn newest_turn(conversation: String, turn: Option<String>, tip: impl FnOnce(&str) -> Result<String, String>) -> String {
+    turn.or_else(|| tip(&conversation).ok()).unwrap_or(conversation)
 }
 
 fn held_route(mission: &str) -> Option<Route> {
@@ -1007,6 +1057,9 @@ fn job_of(request: StartRequest, saved_effort: Option<String>) -> (crate::native
     let mut started_by = json!({"kind": "mcp"});
     if let Some(f) = &request.folder {
         started_by["folder"] = json!(f.to_string_lossy());
+    }
+    if let Some(id) = &request.message_id {
+        started_by["messageId"] = json!(id);
     }
     let route = Route {
         runtime: request.runtime.clone().or_else(|| request.teammate.runtime.clone()).unwrap_or_default(),
@@ -1076,7 +1129,7 @@ impl Locust for Engine {
         let started = crate::engine_api::api().send(job, origin)?;
         // The new turn's own id: for a follow-up, the conversation's newest turn now.
         let mission_id = match &follow_up {
-            Some(_) => crate::native::real_tip(&started.conversation_id)?,
+            Some(_) => newest_turn(started.conversation_id, started.turn, crate::native::real_tip),
             None => started.conversation_id,
         };
         if follow_up.is_none() {
@@ -1170,7 +1223,7 @@ impl Locust for Engine {
     }
 
     /// The routines, only where the window offered its runner (door_routines): the door with no window has none.
-    fn routines(&self) -> Option<Vec<Value>> {
+    fn routines(&self) -> Result<Vec<Value>, String> {
         crate::door_routines::list(&self.store)
     }
 
@@ -1313,6 +1366,7 @@ impl crate::cli_sessions::CliHost for Editors {
                 model: None,
                 effort: None,
                 account: None,
+                message_id: None,
             },
         )?;
         let run_id = format!("run_{}", begun.mission_id);
@@ -1362,9 +1416,11 @@ impl crate::cli_sessions::CliHost for Editors {
     /// waits on the person.
     fn status(&self) -> Result<Value, String> {
         let team = Locust::teammates(&self.engine)?;
-        let listed = crate::native::list_recent(50, true).map(|l| l.summaries).unwrap_or_default();
+        let workspace = self.engine.listing_folder().map(|folder| crate::workspace_settings::workspace_id_for(&folder));
+        let listed = crate::native::list_recent(crate::native::MAX_LISTED_MISSIONS, true).map(|l| l.summaries).unwrap_or_default();
         let turns: Vec<Value> = listed
             .iter()
+            .filter(|s| workspace.is_some() && s.workspace_id == workspace)
             .take(50)
             .map(|s| {
                 let id = &s.mission_id;
@@ -1468,12 +1524,27 @@ fn read_connection(path: &Path) -> Option<(String, String)> {
     fine.then(|| (address.to_owned(), token.to_owned()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static BRIDGE_BUDGET_FOR_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// One tool call through the door, in the bridge's words when it does not come back.
 pub fn bridge_call(connection: &Path, name: &str, arguments: &Value) -> Value {
     let Some((url, token)) = read_connection(connection) else {
         return bridge_result(NOT_RUNNING, true);
     };
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build();
+    // Only the read of an actual cloud-session-shaped id has the longer
+    // budget: the local Check can spend up to 120s reading its transcript
+    // (claude_cloud.rs). No mutation or other tool gains a retry or budget.
+    let cloud_read = name == "read_reply"
+        && arguments["conversation_id"].as_str().and_then(|id| id.strip_prefix("cc_"))
+            .is_some_and(|id| (1..=32).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    let budget = Duration::from_secs(if cloud_read { 150 } else { 60 });
+    #[cfg(test)]
+    BRIDGE_BUDGET_FOR_TEST.with(|seen| seen.set(Some(budget)));
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(budget).build();
     let answer = agent
         .post(&url)
         .set("authorization", &format!("Bearer {token}"))

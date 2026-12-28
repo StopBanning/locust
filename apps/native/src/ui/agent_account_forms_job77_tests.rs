@@ -27,7 +27,7 @@ fn agent_forms_keep_their_name_and_editing_target_when_the_other_runtime_changes
     assert_eq!(card.form(Agent::Claude).name.text, "Studio");
     assert!(card.form(Agent::Claude).adding);
     assert_eq!(card.form(Agent::Codex).editing.as_deref(), Some(original.id.as_str()));
-    assert_eq!(card.form(Agent::Codex).name.text, "Client 2");
+    assert_eq!(card.form(Agent::Codex).edit_name.text, "Client 2");
     assert_eq!(rt.elements().iter().filter(|e| !e.exiting && e.label.as_deref() == Some("Account name")).count(), 2);
 
     tap(&mut rt, "account-save-name");
@@ -122,6 +122,21 @@ fn finishing_a_saved_change_does_not_close_a_new_mounts_draft_or_change_its_name
     assert_eq!(rt.state.agent_accounts.accounts, service.list().unwrap());
     assert!(rt.state.agent_accounts.form(Agent::Codex).adding);
     assert_eq!(rt.state.agent_accounts.form(Agent::Codex).name.text, "New form");
+}
+
+// Both can be open in one agent's list: a name typed for a new account is not replaced by the one being renamed.
+#[test]
+fn renaming_an_account_leaves_the_name_typed_for_a_new_one() {
+    let (mut rt, service, _, _) = fixture();
+    let old = service.add("codex", "Client").unwrap();
+    rt.update(|s, _| reload(s));
+    rt.frame(0.02);
+    tap(&mut rt, "account-add-another-codex");
+    rt.paste("Studio");
+    rt.frame(0.02);
+    tap(&mut rt, &format!("account-rename-{}", &old.id[8..16]));
+    let form = rt.state.agent_accounts.form(Agent::Codex);
+    assert_eq!((form.name.text.as_str(), form.edit_name.text.as_str()), ("Studio", "Client"));
 }
 
 #[test]

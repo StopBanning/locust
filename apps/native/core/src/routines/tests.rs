@@ -237,6 +237,36 @@ pub(super) fn fixture() -> (std::path::PathBuf, Store) {
     (root, store)
 }
 #[test]
+fn a_time_given_to_an_older_routine_counts_from_when_it_was_given() {
+    let (root, store) = fixture();
+    save(&store, json!({"name": "Older", "teammateId": "codec", "steps": ["One"]})).unwrap();
+    let id = list(&store).unwrap()["routines"][0]["routineId"].as_str().unwrap().to_owned();
+    let week_ago = (Local::now() - Duration::days(7)).to_rfc3339();
+    mutate(&store, &id, |r| {
+        r["createdAt"] = json!(week_ago);
+        Ok(())
+    })
+    .unwrap();
+    let every = json!({"kind": "every", "hours": 4});
+    let edit = |schedule: &Value| save(&store, json!({"routineId": id, "name": "Older", "steps": ["One"], "schedule": schedule})).unwrap();
+    edit(&every);
+    let first = progress::get(&store, &id).unwrap().unwrap();
+    let base = schedule::base(&first).unwrap();
+    assert!(Local::now() - base < Duration::minutes(5), "counted from {base}");
+    assert!(!schedule::is_due(&every, base, Local::now()), "a time given just now is not already due");
+    assert!(schedule::is_due(&every, base, base + Duration::hours(4)));
+    // Saving something else leaves its clock alone, and so does an edit that names no schedule.
+    mutate(&store, &id, |r| {
+        r["resumedAt"] = json!(week_ago);
+        Ok(())
+    })
+    .unwrap();
+    edit(&every);
+    save(&store, json!({"routineId": id, "name": "Renamed", "steps": ["One"]})).unwrap();
+    assert_eq!(progress::get(&store, &id).unwrap().unwrap()["resumedAt"], json!(week_ago));
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn seed_once_pause_resume_edit_and_remove_leave_electron_unchanged() {
     let (root, store) = fixture();
     let source = std::fs::read(store.electron().join("routines.json")).unwrap();

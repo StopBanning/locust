@@ -20,7 +20,8 @@ pub const MAX_GROUP_NAME_LENGTH: usize = 60;
 pub const MAX_GROUP_MEMBERS: usize = 5000;
 pub const MAX_GROUP_INSTRUCTIONS_LENGTH: usize = 4000;
 pub const MAX_LEFT_PER_CONVERSATION: usize = 8;
-pub const MAX_CHAIN_HOPS: usize = 64;
+/// As far back as a conversation is followed anywhere (`native.rs`, a turn's ancestors): its project is on the first turn.
+pub const MAX_CHAIN_HOPS: usize = 512;
 
 const VALID_MODES: [&str; 5] = ["ask", "accept-edits", "approve-each", "plan", "auto"];
 const VALID_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -501,12 +502,41 @@ pub fn listed_to_value(listed: &ListedGroups, base: Option<&Value>) -> Value {
     Value::Object(root)
 }
 
+/// The file's words, never past what `load_groups` reads: a bigger one would take every project with it. The oldest
+/// leavings go first, since they only say when a conversation left a project.
+fn body_that_opens_again(listed: &ListedGroups, base: Option<&Value>) -> Result<String, String> {
+    let words = |listed: &ListedGroups| {
+        serde_json::to_string_pretty(&listed_to_value(listed, base)).map(|text| text + "\n").map_err(|e| e.to_string())
+    };
+    let mut body = words(listed)?;
+    if body.len() as u64 <= MAX_FILE_BYTES {
+        return Ok(body);
+    }
+    let mut kept = listed.clone();
+    let mut oldest: Vec<(String, String)> = kept
+        .left
+        .iter()
+        .map(|(id, was)| (was.last().map(|one| one.until.clone()).unwrap_or_default(), id.clone()))
+        .collect();
+    oldest.sort();
+    let step = (oldest.len() / 10).max(1);
+    for some in oldest.chunks(step) {
+        for (_, id) in some {
+            kept.left.remove(id);
+        }
+        body = words(&kept)?;
+        if body.len() as u64 <= MAX_FILE_BYTES {
+            return Ok(body);
+        }
+    }
+    Err("The projects file would be too large to open again, so nothing was changed.".into())
+}
+
 fn write_groups(store: &Store, listed: &ListedGroups, base: Option<&Value>) -> Result<(), String> {
     #[cfg(test)]
     crate::shared_write_tests::before_save(store, "groups.json");
     let path = store.groups_json_path().map_err(|e| e.to_string())?;
-    let body = serde_json::to_string_pretty(&listed_to_value(listed, base)).map_err(|e| e.to_string())?
-        + "\n";
+    let body = body_that_opens_again(listed, base)?;
     let dir = path.parent().ok_or("Missing store root")?;
     let name = path
         .file_name()
@@ -827,12 +857,12 @@ fn read_continues_from(store: &Store, mission_id: &str) -> Option<String> {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let mut head = String::new();
-        if file.take(HEADER_WINDOW).read_to_string(&mut head).is_err() {
+        // Read as bytes: a window that ends inside a letter is not a record that cannot be read.
+        let mut first_line = Vec::new();
+        if std::io::BufRead::read_until(&mut std::io::BufReader::new(file.take(HEADER_WINDOW)), b'\n', &mut first_line).is_err() {
             continue;
         }
-        let first_line = head.lines().next().unwrap_or("");
-        let parent = serde_json::from_str::<Value>(first_line)
+        let parent = serde_json::from_slice::<Value>(&first_line)
             .ok()
             .and_then(|record| record["metadata"]["continuesFrom"]["missionId"].as_str().filter(|p| !p.is_empty()).map(str::to_owned));
         with_parents_cache(|cache| {
@@ -1076,6 +1106,34 @@ mod tests {
 
     fn t(hour: u32) -> String {
         format!("2026-09-16T{hour:02}:00:00.000Z")
+    }
+
+    #[test]
+    fn a_file_past_what_opens_again_lets_go_of_the_oldest_leavings_only() {
+        let (_dir, store) = temp_store();
+        let mut listed = ListedGroups::default();
+        for n in 0..600u32 {
+            listed.left.insert(format!("mission_{n}"), vec![LeftMembership {
+                group_id: "grp_a".into(),
+                name: "Shop".into(),
+                instructions: "x".repeat(10_000),
+                at: None,
+                until: format!("2026-09-16T{:02}:{:02}:00.000Z", n / 60, n % 60),
+            }]);
+        }
+        write_groups(&store, &listed, None).unwrap();
+        let read = load_groups(&store).unwrap();
+        assert!(read.left.contains_key("mission_599"), "the newest is kept");
+        assert!(!read.left.contains_key("mission_0"), "the oldest made room");
+        assert!(read.left.len() > 300, "no more than was needed: {}", read.left.len());
+
+        // Nothing to let go of: refused, and what is on disk still opens.
+        let mut members = ListedGroups::default();
+        for n in 0..60_000 {
+            members.members.insert(format!("mission_{n:040}"), GroupMembership { group_id: "grp_a".into(), at: None });
+        }
+        assert!(write_groups(&store, &members, None).unwrap_err().contains("nothing was changed"));
+        assert_eq!(load_groups(&store).unwrap(), read);
     }
 
     // --- Ported from main/groups-hold-conversations.test.ts (35 it cases) ---
@@ -1637,7 +1695,7 @@ mod tests {
         assert_eq!(keys_before(&store, Some("cyc_a")), vec!["cyc_a", "cyc_b"]);
 
         // MAX_CHAIN_HOPS bound
-        for i in 0..70 {
+        for i in 0..MAX_CHAIN_HOPS + 6 {
             let line = if i == 0 {
                 json!({"recordType": "mission.created", "metadata": {"missionId": format!("hop_{i}")}})
             } else {
@@ -1645,9 +1703,9 @@ mod tests {
             };
             std::fs::write(ledger.join(format!("hop_{i}.jsonl")), line.to_string() + "\n").unwrap();
         }
-        let keys = keys_before(&store, Some("hop_69"));
-        assert_eq!(keys.len(), 64);
-        assert_eq!(keys[0], "hop_69");
+        let keys = keys_before(&store, Some(&format!("hop_{}", MAX_CHAIN_HOPS + 5)));
+        assert_eq!(keys.len(), MAX_CHAIN_HOPS);
+        assert_eq!(keys[0], format!("hop_{}", MAX_CHAIN_HOPS + 5));
     }
 
     /// Review 13 Dec: a turn's parent is in its first record's `metadata.continuesFrom` (ledger_write.rs, mission-store

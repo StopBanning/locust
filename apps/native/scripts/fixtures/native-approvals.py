@@ -15,7 +15,7 @@ if runtime == 'claude':
         s.sendall(json.dumps({'tool_name': 'Write', 'tool_use_id': 'write-1', 'input': {'file_path': os.path.join(os.getcwd(), 'hello.txt'), 'content': 'hello\n'}}).encode() + b'\n')
         answer = json.loads(s.makefile('r').readline())
     if answer['behavior'] == 'allow':
-        open('hello.txt', 'w').write('hello\n')
+        open('hello.txt', 'wb').write(b'hello\n')
     send({'type': 'result', 'subtype': 'success', 'result': 'DONE'})
     sys.stdin.read()
 else:
@@ -35,5 +35,5 @@ else:
             send({'id': 'write', 'method': 'item/commandExecution/requestApproval', 'params': {'threadId': 'synthetic', 'command': 'touch hello.txt', 'cwd': os.getcwd()}})
         elif msg.get('id') == 'write':
             if msg['result']['decision'] == 'accept':
-                open('hello.txt', 'w').write('hello\n')
+                open('hello.txt', 'wb').write(b'hello\n')
             send({'method': 'turn/completed', 'params': {'threadId': 'synthetic', 'turn': {'id': 'turn', 'status': 'completed'}}})

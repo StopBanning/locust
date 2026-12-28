@@ -345,3 +345,39 @@ fn job242_a_ledgers_live_tail_is_not_forgotten_when_other_tails_arrive() {
     assert_eq!(counts::whole_reads(&hot), before);
     assert_whole(&hot);
 }
+
+/// A record the reader would stop at, or one that takes the ledger past what is read at all, is refused before a byte
+/// of it is written: the turn already there stays readable.
+#[test]
+fn a_record_the_reader_would_refuse_is_never_written() {
+    let (_t, path) = ledger("limit", 10);
+    append_note(&path, "host.relay_ended", "Before.").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let error = append_note(&path, "host.relay_ended", &"x".repeat(crate::ledger::MAX_RECORD_BYTES)).unwrap_err();
+    assert_eq!(error.to_string(), "The mission ledger is at its size limit.");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
+    append_note(&path, "host.relay_ended", "After.").unwrap();
+    assert_whole(&path);
+}
+
+// F205: the check command's limit is the writer's UTF-16 limit, including on the
+// reader that supplies the result card after reopening the conversation.
+#[test]
+fn job254_f205_a_non_latin_check_is_kept_whole_and_read_back() {
+    let (_temp, path) = ledger("unicode-check", 1);
+    let command = format!("check {}", "測".repeat(494));
+    assert_eq!(command.encode_utf16().count(), 500);
+    assert!(command.len() > 500);
+    let check = json!({"outcome":"passed", "command":command, "newLines":["OK"],
+        "unchanged":false, "first":true, "occurredAt":now()});
+    append_edit_check(&path, &check).unwrap();
+    assert_whole(&path);
+    let read = crate::ledger::read_transcript(&path);
+    assert!(read.items.iter().any(|item| matches!(item,
+        crate::ledger::Item::EditCheck { command, outcome: crate::edit_check::EditCheckOutcome::Passed, .. }
+        if command == check["command"].as_str().unwrap())),
+        "the reopened conversation lost its check card");
+    let mut too_long = check;
+    too_long["command"] = json!(format!("{}x", too_long["command"].as_str().unwrap()));
+    assert!(append_edit_check(&path, &too_long).is_err());
+}

@@ -154,7 +154,7 @@ pub fn skill_description(text: &str) -> Option<String> {
     let line = re(r"(?m)^description:[ \t]*(.+)$").captures(&front[1])?[1].trim().to_owned();
     let value = re(r#"^(["'])(.*)["']$"#).captures(&line).filter(|c| line.starts_with(&c[1]) && line.ends_with(&c[1])).map_or(line.clone(), |c| c[2].to_owned());
     let value = value.trim();
-    if value.is_empty() || value == "|" || value == ">" {
+    if value.is_empty() || matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
         return None;
     }
     Some(if value.chars().count() > 300 { format!("{}…", value.chars().take(299).collect::<String>()) } else { value.to_owned() })
@@ -372,6 +372,11 @@ fn library_lock(root: &Path) -> Arc<Mutex<()>> {
     lock
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_THE_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl SkillLibrary {
     pub fn new(root: PathBuf, client: Box<dyn HttpClient>) -> Self {
         let changing = library_lock(&root);
@@ -503,6 +508,10 @@ impl SkillLibrary {
             .collect())
     }
     fn write_record(&self, sources: &[KeptSource]) -> Result<(), String> {
+        #[cfg(test)]
+        if FAIL_THE_RECORD.with(std::cell::Cell::get) {
+            return Err("the record could not be written".into());
+        }
         let record = json!({"version": 1, "sources": sources.iter().map(|s| json!({
             "source": s.source, "ref": s.reference, "sha": s.sha, "keptAt": s.kept_at,
             "skills": s.skills.iter().map(|k| json!({"name": k.name, "files": k.files, "bytes": k.bytes, "runs": k.runs})).collect::<Vec<_>>(),
@@ -536,7 +545,7 @@ impl SkillLibrary {
                 Some(p) => format!("{source} has no skills under {p}: no folder there holds a SKILL.md."),
             });
         }
-        let record = self.list();
+        let record = self.list_checked()?;
         let skills = found
             .into_iter()
             .map(|Found { mut skill, entries }| {
@@ -565,6 +574,8 @@ impl SkillLibrary {
     /// anything kept changes. Keeping a repository again replaces what was kept from it.
     pub fn install(&self, asked: &InstallRequest) -> Result<Vec<KeptSource>, String> {
         let _one = self.write_guard();
+        // And one Locust at a time: a second window's app has a lock of its own.
+        let _alone = crate::shared_write::hold(&self.root, "library")?;
         let (owner, repo) = split_source(&asked.source)?;
         let source = format!("{owner}/{repo}");
         let sha = asked.sha.clone();
@@ -586,7 +597,7 @@ impl SkillLibrary {
         let (tree, _) = self.tree_at(&owner, &repo, &sha)?;
         let under = asked.path.as_deref().filter(|p| !p.is_empty() && p.len() <= 1000 && !p.split('/').any(|x| x == ".."));
         let found = skills_in_tree(&tree, &repo, under);
-        let record = self.list();
+        let record = self.list_checked()?;
         let others: Vec<KeptSource> = record.iter().filter(|k| !k.source.eq_ignore_ascii_case(&source)).cloned().collect();
         let mut chosen: Vec<&Found> = Vec::new();
         for name in &names {
@@ -613,20 +624,16 @@ impl SkillLibrary {
                     let target = in_skill.split('/').fold(staging.join(&f.skill.name), |p, part| p.join(part));
                     std::fs::create_dir_all(target.parent().unwrap_or(&staging)).map_err(|e| e.to_string())?;
                     std::fs::write(&target, &answer.body).map_err(|e| e.to_string())?;
+                    #[cfg(unix)]
+                    if entry.mode == "100755" {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+                    }
                 }
             }
             // Every file arrived and checked: only now does anything kept change.
             let folder = self.skills_folder();
             std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-            if let Some(before) = record.iter().find(|k| k.source.eq_ignore_ascii_case(&source)) {
-                for s in before.skills.iter().filter(|s| skill_name_ok(&s.name)) {
-                    let _ = std::fs::remove_dir_all(folder.join(&s.name));
-                }
-            }
-            for f in &chosen {
-                let _ = std::fs::remove_dir_all(folder.join(&f.skill.name));
-                std::fs::rename(staging.join(&f.skill.name), folder.join(&f.skill.name)).map_err(|e| e.to_string())?;
-            }
             let kept = KeptSource {
                 source: source.clone(),
                 reference,
@@ -640,7 +647,34 @@ impl SkillLibrary {
             let mut sources = others.clone();
             sources.push(kept);
             sources.sort_by_key(|s| locale_key(&s.source));
-            self.write_record(&sources)?;
+            // What was kept stands aside until the new is in and written down: one that cannot be put in leaves it all.
+            let aside = staging.join(".before");
+            std::fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
+            let before = record.iter().find(|k| k.source.eq_ignore_ascii_case(&source));
+            let going = before.into_iter().flat_map(|k| &k.skills).map(|s| &s.name).chain(chosen.iter().map(|f| &f.skill.name));
+            let (mut moved, mut put) = (Vec::<&String>::new(), Vec::<&String>::new());
+            let done = (|| -> Result<(), String> {
+                for name in going.filter(|name| skill_name_ok(name)) {
+                    if std::fs::symlink_metadata(folder.join(name)).is_ok() {
+                        std::fs::rename(folder.join(name), aside.join(name)).map_err(|e| e.to_string())?;
+                        moved.push(name);
+                    }
+                }
+                for f in &chosen {
+                    std::fs::rename(staging.join(&f.skill.name), folder.join(&f.skill.name)).map_err(|e| e.to_string())?;
+                    put.push(&f.skill.name);
+                }
+                self.write_record(&sources)
+            })();
+            if let Err(why) = done {
+                for name in put {
+                    let _ = std::fs::remove_dir_all(folder.join(name));
+                }
+                for name in moved {
+                    std::fs::rename(aside.join(name), folder.join(name)).map_err(|e| e.to_string())?;
+                }
+                return Err(why);
+            }
             Ok(sources)
         })();
         let _ = std::fs::remove_dir_all(&staging);
@@ -661,6 +695,8 @@ impl SkillLibrary {
 
     fn remove_recorded(&self, source: &str, expected: Option<&KeptSource>) -> Result<Vec<KeptSource>, String> {
         let _one = self.write_guard();
+        // And one Locust at a time: a second window's app has a lock of its own.
+        let _alone = crate::shared_write::hold(&self.root, "library")?;
         let record = self.list_checked().map_err(|_| "Nothing was removed. Try again.".to_owned())?;
         let Some(gone) = record.iter().find(|k| k.source.eq_ignore_ascii_case(source)) else { return Ok(record) };
         if expected.is_some_and(|seen| seen != gone) {

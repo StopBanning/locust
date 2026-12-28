@@ -91,6 +91,18 @@ fn keeps_what_the_catalogue_says_and_leaves_the_effort_levels_to_the_hover() {
     assert!(tip.visible[2] > 0.0 && tip.visible[3] > 0.0, "the hover is not clipped away: {:?}", tip.visible);
 }
 
+/// Unnamed, the message would go on with the conversation's last agent, which may be another than the teammate's own.
+#[test]
+fn picking_a_model_of_the_teammates_own_agent_names_that_agent() {
+    let mut rt = picker(vec![agent("claude", vec![m("fable", "Fable 5.2", &FIVE)])], None);
+    let (x, y) = rt.find("model-claude-fable").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let pick = rt.state.picks.get(T).expect("picked");
+    assert_eq!((pick.runtime.as_deref(), pick.model.as_str()), (Some("claude"), "fable"));
+}
+
 #[test]
 fn a_model_the_catalogue_says_nothing_about_keeps_its_levels_as_its_line_in_words() {
     let rt = picker(vec![agent("claude", vec![m("claude-sonnet-5-5", "Sonnet 5.5", &["low", "high"])])], None);

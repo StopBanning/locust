@@ -262,6 +262,7 @@ pub fn unavailable_reason_on(mode: &str, runtime: &str, platform: Option<&str>) 
         "approve-each" => format!("Claude Code, Codex CLI, OpenCode and Copilot CLI only. {label} cannot stop and ask yet."),
         "auto" => format!("{label} runs its own agent under its own permissions; Locust has no handle to widen."),
         _ if runtime == "antigravity" => "Antigravity CLI runs this mode; without it, Antigravity runs only in Edit.".into(),
+        _ if runtime != "cursor" => format!("{label} does not run in this mode."),
         _ => "Cursor Agent cannot be kept read-only on Windows: that needs macOS or Linux, and its plan mode alone does not stop it editing files.".into(),
     })
 }
@@ -273,6 +274,10 @@ pub fn unavailable_reason(mode: &str, runtime: &str) -> Option<String> {
 
 /// `Composer.tsx` `connectorsNote`: what the chosen mode does to connectors, per runtime.
 pub fn connectors_note(runtime: &str, mode: &str, has_connectors: bool) -> Option<String> {
+    // Ask and Plan give Cursor neither the rules nor `--approve-mcps` (`runtime/cursor.rs`).
+    if runtime == "cursor" && matches!(mode, "ask" | "plan") {
+        return Some("Cursor may refuse your connectors in this mode: Locust approves them only where Cursor may edit.".into());
+    }
     if runtime == "cursor" && mode != "auto" {
         return Some("Your connectors work in this mode too: Locust allows each server you configured in this workspace's Cursor settings, since nobody is here to answer Cursor's per-call prompt. What this mode limits is this machine.".into());
     }
@@ -321,7 +326,9 @@ mod tests {
             unavailable_reason("approve-each", "cursor").as_deref(),
             Some("Claude Code, Codex CLI, OpenCode and Copilot CLI only. Cursor Agent cannot stop and ask yet.")
         );
-        assert!(unavailable_reason("ask", "acp").is_some());
+        let added = unavailable_reason("ask", "acp").unwrap();
+        assert!(!added.contains("Cursor") && added.ends_with("does not run in this mode."), "{added}");
+        assert_eq!(unavailable_reason_on("ask", "cursor", Some("win32")), None);
     }
 
     // --- connectors-are-not-the-mode.test.tsx
@@ -388,11 +395,12 @@ mod tests {
 
     #[test]
     fn tells_a_cursor_route_outside_auto_that_its_connectors_work_and_how() {
-        for mode in ["accept-edits", "ask", "plan"] {
-            let said = connectors_note("cursor", mode, false).unwrap();
-            assert!(said.contains("Your connectors work in this mode too"));
-            assert!(said.contains("Cursor settings"));
-            assert!(!said.contains("refused"));
+        let said = connectors_note("cursor", "accept-edits", false).unwrap();
+        assert!(said.contains("Your connectors work in this mode too"));
+        assert!(said.contains("Cursor settings"));
+        assert!(!said.contains("refused"));
+        for mode in ["ask", "plan"] {
+            assert!(connectors_note("cursor", mode, false).unwrap().contains("may refuse your connectors"), "{mode}");
         }
         assert_eq!(connectors_note("cursor", "auto", false), None);
     }

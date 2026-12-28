@@ -179,6 +179,17 @@ fn runs_one_sign_in_at_a_time_and_stop_ends_it() {
 }
 
 #[test]
+fn a_sign_in_stopped_before_it_began_starts_no_login() {
+    let gh = fake(vec![]);
+    let account = Account::new(gh.clone());
+    let stop = AtomicBool::new(true);
+    account.cancel();
+    assert_eq!(account.sign_in_unless(&stop, |_| {}), SignInResult::Refused("Sign-in stopped.".into()));
+    assert!(gh.started.lock().unwrap().is_empty(), "gh was never asked to sign in");
+    assert!(account.running.lock().unwrap().is_none());
+}
+
+#[test]
 fn stops_waiting_when_the_code_runs_out() {
     let gh = fake(vec![]);
     let handle = FakeLoginHandle::new();

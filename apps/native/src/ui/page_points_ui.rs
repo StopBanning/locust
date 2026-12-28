@@ -32,7 +32,12 @@ pub(super) struct PagePoints {
     /// The address of a page that would not run the picker.
     pub blocked: Option<String>,
     pub next: u64,
+    /// The parts the message being sent took out of the box, until its send holds them.
+    pub going: Vec<Part>,
 }
+
+/// A part and its note as it is typed.
+pub(super) type Part = (PagePointChip, Option<TextEdit>);
 
 fn active_tab(s: &State) -> Option<(u64, String)> {
     active_of(&crate::invariants::lock(&s.browser.host))
@@ -301,12 +306,38 @@ pub(super) fn sent(s: &mut State) {
     s.page_points.pictures.borrow_mut().clear();
 }
 
+/// The parts in the box with the notes written on them.
+pub(super) fn waiting(s: &State) -> Vec<Part> {
+    s.page_points.chips.iter().map(|chip| (chip.clone(), s.page_points.notes.get(&chip.id).cloned())).collect()
+}
+
+/// These parts went with a saved message. One whose note was changed since then stays, with the newer note.
+pub(super) fn went(s: &mut State, parts: &[Part]) {
+    let words = |note: Option<&TextEdit>| note.map_or(String::new(), |note| note.text.clone());
+    for (chip, note) in parts {
+        if words(s.page_points.notes.get(&chip.id)) != words(note.as_ref()) { continue; }
+        s.page_points.chips.retain(|kept| kept != chip);
+        s.page_points.notes.remove(&chip.id);
+    }
+    if s.page_points.chips.is_empty() { s.page_points.pictures.borrow_mut().clear(); }
+}
+
 /// The message with the waiting parts after the person's words, and their pictures attached; the box is emptied.
 pub(super) fn take_into(s: &mut State, typed: &str) -> String {
     let (message, attached) = with_points(s, typed, &s.attached);
     s.attached = attached;
+    s.page_points.going = waiting(s);
     sent(s);
     message
+}
+
+/// Parts whose message did not go are in the box again. Every box shares them, so they go to the one on screen.
+pub(super) fn put_back(s: &mut State, parts: Vec<Part>) {
+    for (chip, note) in parts {
+        if s.page_points.chips.iter().any(|kept| kept.id == chip.id) { continue; }
+        if let Some(note) = note { s.page_points.notes.insert(chip.id.clone(), note); }
+        s.page_points.chips.push(chip);
+    }
 }
 
 #[cfg(test)]

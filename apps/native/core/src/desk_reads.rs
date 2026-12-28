@@ -27,14 +27,21 @@ pub(crate) fn read_json(path: &Path) -> Result<Option<Value>, String> {
     // Same checked receipt reader used for Scout's browser state: do not
     // follow a swapped symlink or block opening a substituted FIFO. Keep
     // the existing 4 MiB limit, absence semantics and public refusal.
-    crate::scout::store::checked_receipt(path,MAX_READ).map_err(|_|UNREADABLE.into())
+    read_json_to(path, MAX_READ)
 }
+
+fn read_json_to(path: &Path, most: u64) -> Result<Option<Value>, String> {
+    crate::scout::store::checked_receipt(path,most).map_err(|_|UNREADABLE.into())
+}
+
+/// The teammates file grows by a line with every turn; the store's own limit for it is the larger.
+fn most_read(name: &str) -> u64 { MAX_READ.max(if name == "teammates.json" { crate::store::most_bytes(name) } else { 0 }) }
 
 fn own_json(store: &Store, name: &str) -> Result<Option<Value>, String> {
     let path = store.root().join(name);
     let checked = store.check(&path).map_err(|_| UNREADABLE)?;
     if !checked.starts_with(store.root()) { return Err(UNREADABLE.into()); }
-    read_json(&path)
+    read_json_to(&path, most_read(name))
 }
 
 /// Fixed internal filenames only, never browser channel arguments.
@@ -45,7 +52,7 @@ pub fn profile_json(store: &Store, name: &str) -> Result<Option<Value>, String> 
     }
     match own_json(store, name)? {
         Some(value) => Ok(Some(value)),
-        None => read_json(&store.electron().join(name)),
+        None => read_json_to(&store.electron().join(name), most_read(name)),
     }
 }
 
@@ -136,7 +143,7 @@ fn teammates(store: &Store) -> Result<Value, String> {
     // One pair of raw reads, so owner names and the roster cannot refer to
     // different reads of the same file. Native assignment wins when both name it.
     let native = own_json(store, "teammates.json")?;
-    let electron = read_json(&store.electron().join("teammates.json"))?;
+    let electron = read_json_to(&store.electron().join("teammates.json"), most_read("teammates.json"))?;
     for record in electron.iter().chain(native.iter()) { check_team(record)?; }
     let empty = json!({"teammates":[]});
     let file = native.as_ref().or(electron.as_ref()).unwrap_or(&empty);
@@ -161,7 +168,7 @@ fn teammates(store: &Store) -> Result<Value, String> {
         }).collect();
     let mut owners = Map::new();
     for record in electron.iter().chain(native.iter()) {
-        for (mission, who) in record["missionOwners"].as_object().into_iter().flatten().take(5_000) {
+        for (mission, who) in record["missionOwners"].as_object().into_iter().flatten().take(crate::people::MAX_MISSION_OWNERS) {
             if crate::ledger::safe_id(mission) && who.as_str().is_some_and(crate::ledger::safe_id) {
                 owners.insert(mission.clone(), who.clone());
             }

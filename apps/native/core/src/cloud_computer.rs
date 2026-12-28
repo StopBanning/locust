@@ -534,22 +534,31 @@ impl<'a> CloudComputerHost<'a> {
             ],
             &[],
         )?;
-        let bundle = step(
-            &[
+        const TOO_BIG: &str = "This folder is too big to send in one go: more than 100 MB that GitHub does not have yet.";
+        let bundle = self.git(
+            folder,
+            words(&[
                 "bundle",
                 "create",
                 "-",
                 &reference,
                 "--not",
                 "--remotes=origin",
-            ],
+            ]),
             &[],
         );
         let removed = step(&["update-ref", "--no-deref", "-d", &reference, &base], &[]);
-        let bytes = bundle?.stdout;
+        // `runner::once` stops an answer past its limit with 125, and hands none of it over.
+        if bundle.code == 125 {
+            return Err(TOO_BIG.into());
+        }
+        if bundle.code != 0 {
+            return Err(explained_refusal(&bundle, "This folder could not be sent", false));
+        }
+        let bytes = bundle.stdout;
         removed?;
         if bytes.len() > MAX_BUNDLE_BYTES {
-            return Err("This folder is too big to send in one go: more than 100 MB that GitHub does not have yet.".into());
+            return Err(TOO_BIG.into());
         }
         Ok((base, bytes))
     }
@@ -726,6 +735,13 @@ impl CloudComputers for CloudComputerHost<'_> {
         // and arbitrary diagnostic sentences are not machine identifiers.
         let name = out.lines().map(str::trim).find(|name| valid_name(name));
         let Some(name) = name.filter(|_| answer.code == 0) else {
+            // GitHub's own "no", or a program that never ran, made nothing: this repository may try again. Anything
+            // else (no answer, a dropped line, GitHub's own trouble) may have made one, and stays marked.
+            if let Some((file, _)) = &durable
+                && (matches!(answer.code, 126 | 127) || (answer.code == 1 && refused_by_github(&answer)))
+            {
+                let _ = file.update_to_publish().and_then(|mut held| held.complete(repo));
+            }
             return Err(refusal(&answer, "GitHub did not make the cloud computer"));
         };
         if let Some((file, _operation)) = durable {
@@ -886,9 +902,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             self.there(name, change_line(task_id, base, true)?, None, 120)?,
             "The change could not be read",
         )?;
-        let patch = String::from_utf8(answer.stdout)
-            .map_err(|_| generic("The change could not be read"))?;
-        Ok(CloudChange { patch, files })
+        Ok(CloudChange { patch: answer.stdout, files })
     }
 
     fn settle(&self, name: &str, task_id: &str, target: SettleTarget) -> Result<String, String> {
@@ -1026,7 +1040,7 @@ impl CloudComputers for CloudComputerHost<'_> {
             format!("--body={body}"),
         ]);
         let what = "GitHub did not open the pull request";
-        let answer = checked(self.gh(args, None, 60), what)?;
+        let answer = checked_elsewhere(self.gh(args, None, 60), what)?;
         let prefix = format!("https://github.com/{repo}/pull/");
         answer
             .stdout()
@@ -1048,7 +1062,7 @@ impl CloudComputers for CloudComputerHost<'_> {
 
     fn pull_request_open(&self, repo: &str, number: u64) -> Result<bool, String> {
         check_repo(repo)?;
-        let answer = checked(
+        let answer = checked_elsewhere(
             self.gh(
                 words(&[
                     "pr",
@@ -1157,6 +1171,13 @@ fn safe_state(state: &str) -> &str {
 
 fn generic(what: &str) -> String {
     format!("{what}: It did not say why.")
+}
+
+/// A 4xx answer to the asking itself. The same number said while gh reads a computer it has already made
+/// ("failed to get codespace") is not a no; nor is a time-out (408).
+fn refused_by_github(answer: &CommandAnswer) -> bool {
+    answer.says(|said| crate::static_regex!(r"HTTP 4(?:0[0-7]|09|[1-9][0-9])\b").is_match(said))
+        && !answer.says(|said| said.contains("failed to get codespace"))
 }
 
 fn refusal(answer: &CommandAnswer, what: &str) -> CloudComputerError {
@@ -1332,6 +1353,11 @@ fn checked(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {
     }
 }
 
+/// The same for a call that has nothing to do with codespaces: a 403 there is not that permission missing.
+fn checked_elsewhere(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {
+    if answer.code == 0 { Ok(answer) } else { Err(explained_refusal(&answer, what, true)) }
+}
+
 fn commit_id(id: &str) -> bool {
     id.len() == 40
         && id
@@ -1456,7 +1482,7 @@ pub use sign_in::{
 #[path = "cloud_computer/sign_in_route_tests.rs"]
 mod sign_in_route_tests;
 
-mod receipts;
+pub(crate) mod receipts;
 #[cfg(test)]
 pub(crate) fn receipt_operation_waiting(local: &Path, repo: &str) -> bool {
     receipts::ReceiptFile::operation_waiting(local, repo)

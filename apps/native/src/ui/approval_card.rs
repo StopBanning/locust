@@ -210,9 +210,14 @@ fn save_approval_rule(s: &mut State, id: &str, effect: crate::approval_rules::Ru
     // This legacy-named engine method saves the rule; the reply is a second host call for the same ID.
     reply(s, id, move |id| {
         let engine = locust_core::engine_api::api();
-        engine.save_rule_and_decide(&card, effect)?;
-        engine.decide(&id, decision, reason)
+        rule_then_answer(engine.save_rule_and_decide(&card, effect), || engine.decide(&id, decision, reason))
     });
+}
+
+/// When only the answer fails, the words still say the rule is saved: it decides the next request.
+fn rule_then_answer(rule: Result<(), String>, answer: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    rule?;
+    answer().map_err(|why| format!("The rule is saved. {why}"))
 }
 
 fn runtime_display_name(runtime: &str) -> &'static str {

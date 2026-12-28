@@ -512,7 +512,7 @@ fn an_image_macos_refuses_while_it_makes_another_is_asked_for_again_and_given_up
         std::fs::write(
             &hdiutil,
             format!(
-                "#!/bin/sh\necho x >> '{0}'\nif [ $(wc -l < '{0}') -le {refusals} ]; then echo 'hdiutil: create failed - Directory not empty'; exit 1; fi\nfor last; do :; done\necho image > \"$last\"\n",
+                "#!/bin/sh\n[ \"$1\" = create ] || exit 0\necho x >> '{0}'\nif [ $(wc -l < '{0}') -le {refusals} ]; then echo 'hdiutil: create failed - Directory not empty'; exit 1; fi\nfor last; do :; done\necho image > \"$last\"\n",
                 count.display()
             ),
         )
@@ -538,6 +538,54 @@ fn an_image_macos_refuses_while_it_makes_another_is_asked_for_again_and_given_up
         assert!(made || said.contains("the disk image could not be made") && said.contains("Directory not empty"), "{said}");
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn an_image_macos_leaves_attached_after_making_it_is_let_go_and_no_other_is() {
+    // After a refusal as well as after a success: `hdiutil create` leaves either attached.
+    for refusals in [0, 1] {
+        let root = temp_root("imageheld");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A stand-in `hdiutil` whose `create` leaves its image attached as the real one did, beside somebody else's.
+        let hdiutil = bin.join("hdiutil");
+        write_script(
+            &hdiutil,
+            &format!(
+                "#!/bin/sh\nD='{0}'\ncase \"$1\" in\n\
+                 create) for last; do :; done; echo image > \"$last\"; echo \"$last\" > \"$D/held\"; echo x >> \"$D/asked\"\n\
+                 if [ $(wc -l < \"$D/asked\") -le {refusals} ]; then echo 'hdiutil: create failed - Directory not empty'; exit 1; fi ;;\n\
+                 info) printf 'image-path      : /tmp/another.dmg\\n/dev/disk5\\tGUID_partition_scheme\\t\\n'\n\
+                 if [ -f \"$D/held\" ]; then printf 'image-path      : %s\\n/dev/disk77\\tGUID_partition_scheme\\t\\n/dev/disk77s1\\tx\\t\\n' \"$(cat \"$D/held\")\"; fi ;;\n\
+                 detach) echo \"$2\" >> \"$D/detached\"; [ \"$2\" = /dev/disk77 ] && rm -f \"$D/held\" ;;\nesac\n",
+                root.display()
+            ),
+        );
+        stand_in_cargo(&root, &bin, "p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n");
+        let repo = stand_in_repo(&root, &bin);
+        let out = root.join("out");
+        let done = Command::new("/bin/sh")
+            .arg(repo.join("apps/native/scripts/bundle-mac.sh"))
+            .args(["--release", "--out", out.to_str().unwrap()])
+            .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env_remove("LOCUST_BUILD_COMMIT")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(done.status.success(), "{said}");
+        assert!(out.join(format!("Locust-{}-mac-{}.dmg", crate_version(), arch())).exists());
+        assert!(!root.join("held").exists(), "still attached: {said}");
+        let let_go = std::fs::read_to_string(root.join("detached")).unwrap();
+        assert_eq!(let_go.lines().collect::<Vec<_>>(), vec!["/dev/disk77"; refusals + 1], "{said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]

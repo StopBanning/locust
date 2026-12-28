@@ -12,7 +12,7 @@ use crate::own_models::SecretBox;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub const KEY_TAG: &str = "locust-key";
 pub const FILE: &str = "teammate-keys.json";
@@ -138,6 +138,15 @@ pub fn without_key_values(text: &str, keys: &[RunKey]) -> String {
     clean
 }
 
+/// How many bytes at the end of `text` could be the start of a key's value.
+pub fn could_become_a_key(text: &str, keys: &[RunKey]) -> usize {
+    let start = |key: &RunKey| {
+        let starts = key.value.char_indices().skip(1).map(|(at, _)| at);
+        starts.filter(|at| text.ends_with(&key.value[..*at])).max().unwrap_or(0)
+    };
+    keys.iter().filter(|key| key.value.chars().count() >= SHORTEST_TAKEN).map(start).max().unwrap_or(0)
+}
+
 /// Any value (an event, its payload, its evidence) with each key's value taken out of every string in it.
 pub fn scrub_key_values(value: &Value, keys: &[RunKey]) -> Value {
     if keys.is_empty() {
@@ -159,39 +168,57 @@ type Saved = BTreeMap<String, BTreeMap<String, String>>;
 pub struct TeammateKeys {
     file: PathBuf,
     secrets: Arc<dyn SecretBox>,
-    /// One change at a time, each reading what the last one wrote.
-    writing: Mutex<()>,
 }
+
+const UNREAD_KEYS: &str = "The saved keys could not be read, so nothing was changed.";
 
 impl TeammateKeys {
     pub fn new(directory: &Path, secrets: Arc<dyn SecretBox>) -> Self {
-        TeammateKeys { file: directory.join(FILE), secrets, writing: Mutex::new(()) }
+        TeammateKeys { file: directory.join(FILE), secrets }
+    }
+
+    /// One change at a time, each reading what the last one wrote: every caller has a `TeammateKeys` of its own, and a
+    /// second Locust has too.
+    fn one_change(&self) -> Result<crate::shared_write::Locked, String> {
+        crate::shared_write::hold(self.file.parent().ok_or("no folder")?, FILE)
     }
 
     fn load(&self) -> Saved {
-        let Ok(text) = std::fs::read_to_string(&self.file) else { return Saved::new() };
-        let Ok(parsed) = serde_json::from_str::<Value>(&text) else { return Saved::new() };
+        self.load_checked().unwrap_or_default()
+    }
+
+    /// No file is no keys. One that is there and does not read is not: a change made over it would drop every key.
+    fn load_checked(&self) -> Result<Saved, String> {
+        let text = match std::fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::new()),
+            Err(_) => return Err(UNREAD_KEYS.into()),
+        };
+        let parsed = serde_json::from_str::<Value>(&text).map_err(|_| UNREAD_KEYS.to_owned())?;
         if parsed["schemaVersion"] != 1 {
-            return Saved::new();
+            return Err(UNREAD_KEYS.into());
         }
-        serde_json::from_value(parsed["teammates"].clone()).unwrap_or_default()
+        serde_json::from_value(parsed["teammates"].clone()).map_err(|_| UNREAD_KEYS.into())
     }
 
     fn save(&self, saved: &Saved) -> Result<(), String> {
         use std::io::Write;
         let directory = self.file.parent().ok_or("no folder")?;
         std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-        let temp = self.file.with_extension("json.tmp");
-        let _ = std::fs::remove_file(&temp);
+        let temp = self.file.with_extension(format!("json.{}-{}.tmp", std::process::id(), crate::invariants::unique_nanos()));
         // The sealed keys are written only into a file that is this account's alone from the start.
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut out = options.open(&temp).map_err(|e| e.to_string())?;
-        out.write_all(json!({"schemaVersion": 1, "teammates": saved}).to_string().as_bytes()).map_err(|e| e.to_string())?;
-        out.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, &self.file).map_err(|e| e.to_string())
+        let written = out.write_all(json!({"schemaVersion": 1, "teammates": saved}).to_string().as_bytes())
+            .and_then(|()| out.sync_all())
+            .and_then(|()| std::fs::rename(&temp, &self.file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written.map_err(|e| e.to_string())
     }
 
     fn names_of(saved: &Saved, teammate: &str) -> Vec<String> {
@@ -204,8 +231,8 @@ impl TeammateKeys {
     }
 
     pub fn set(&self, teammate: &str, name: &str, value: &str) -> Changed {
-        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = self.load();
+        let _one = self.one_change().map_err(|why| (why, self.names(teammate)))?;
+        let mut saved = self.load_checked().map_err(|why| (why, vec![]))?;
         let (name, value) = (name.trim(), value.trim());
         let fail = |message: String, saved: &Saved| Err((message, Self::names_of(saved, teammate)));
         if teammate.is_empty() {
@@ -237,8 +264,8 @@ impl TeammateKeys {
     }
 
     pub fn remove(&self, teammate: &str, name: &str) -> Changed {
-        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = self.load();
+        let _one = self.one_change().map_err(|why| (why, self.names(teammate)))?;
+        let mut saved = self.load_checked().map_err(|why| (why, vec![]))?;
         let Some(sealed) = saved.get_mut(teammate).and_then(|kept| kept.remove(name)) else {
             return Ok(Self::names_of(&saved, teammate));
         };
@@ -267,8 +294,8 @@ impl TeammateKeys {
 
     /// A removed teammate's keys go with it.
     pub fn forget(&self, teammate: &str) {
-        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut saved = self.load();
+        let Ok(_one) = self.one_change() else { return };
+        let Ok(mut saved) = self.load_checked() else { return };
         let Some(kept) = saved.remove(teammate) else { return };
         if self.save(&saved).is_ok() {
             for sealed in kept.values() {

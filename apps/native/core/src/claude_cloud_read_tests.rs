@@ -42,7 +42,10 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn slug(path: &Path) -> String {
-    path.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    // The fake CLI, like the real one, slugs the ordinary path it receives.
+    // Temp owns a canonical NTFS path, which may carry a verbatim prefix.
+    crate::child_paths::text(path).expect("the fake CLI has an ordinary worktree path").chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 const ID: &str = "cc_0123456789abcdef0123";
@@ -209,6 +212,22 @@ fn shows_the_session_branchs_change_against_the_folder_and_leaves_the_folder_alo
     assert!(diff.contains("+export const total = (items) => items.reduce("));
     assert_eq!(std::fs::read_to_string(w.repo.0.join("cart.js")).unwrap(), "export const total = (items) => items.length\n");
     assert_eq!(git(&w.repo.0, &["status", "--porcelain", "--untracked-files=no"]), "");
+}
+
+/// The folder is one inside its repository, and the session changed a file above it: that file comes in too, and only
+/// then does the one copy on this computer go. git's own settings for how a change is shown make no difference.
+#[test]
+fn apply_in_a_folder_inside_a_repository_brings_in_the_whole_change() {
+    let w = World::new();
+    std::fs::create_dir(w.repo.0.join("shop")).unwrap();
+    git(&w.repo.0, &["config", "diff.noprefix", "true"]);
+    git(&w.repo.0, &["config", "color.ui", "always"]);
+    w.know(&w.repo.0.join("shop").to_string_lossy());
+    let runs = RefCell::new(Vec::new());
+    let cloud = cloud(&w, teleporting(&w, &runs, TELEPORT));
+    read_ok(cloud.check(ID));
+    assert_eq!(cloud.apply(ID), CloudSendResult::Ok);
+    assert!(std::fs::read_to_string(w.repo.0.join("cart.js")).unwrap().contains("items.reduce("));
 }
 
 #[test]

@@ -481,6 +481,13 @@ fn job215_d4_carry_reads_the_composers_numbered_header_and_only_its_files() {
 
 #[test]
 fn job215_d4_absolute_attachment_names_are_not_remote_prompt_paths_even_when_the_composer_quotes_them() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     for file in ["/fixture/outside.bin", "/fixture/line\nbreak.bin"] {
         let prompt = crate::attachments::with_attachments("Read it", &[file.into()]);
         assert!(crate::attachments_for_run::names_an_unpicked_file(&prompt, &[]));

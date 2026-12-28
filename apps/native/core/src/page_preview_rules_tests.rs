@@ -313,6 +313,10 @@ fn a_finished_download_replaces_the_file_the_person_agreed_to_replace() {
     let now = std::fs::read_to_string(&chosen);
     let left = waiting.exists();
     let missing = keep_download(&waiting, &chosen);
+    // A place it cannot be put: the download is still there to be saved again.
+    std::fs::write(&waiting, "whole").unwrap();
+    assert!(keep_download(&waiting, &folder.join("gone/chosen.txt")).is_err());
+    assert_eq!(std::fs::read_to_string(&waiting).unwrap(), "whole");
     let after = std::fs::read_to_string(&chosen);
     std::fs::remove_dir_all(&folder).unwrap();
     kept.unwrap();

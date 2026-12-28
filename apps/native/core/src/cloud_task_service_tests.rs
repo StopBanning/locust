@@ -236,6 +236,68 @@ fn from_runners_reports_codex_readiness_and_environment() {
     assert_eq!(svc.environment("acme/missing", &dir.path), CloudEnvironment::Missing);
 }
 
+/// A damaged history is not an empty one: the new task goes on in the cloud, and the old rows stay to be repaired.
+/// Codex can leave part of a change behind when it cannot apply all of it, so the folder is looked at, not guessed.
+#[test]
+fn a_change_that_failed_half_way_is_not_called_harmless() {
+    for (left_something, says) in [(true, "Part of it may be in the folder"), (false, "Nothing in the folder was changed by Locust.")] {
+        let dir = TempDir::new("locust-cloud-half");
+        let codex = |args: &[&str], _: &Path| -> Result<Ran, String> {
+            Ok(match args.get(1).copied() {
+                Some("exec") => ran("https://chatgpt.com/codex/tasks/task_e_new\n", 0, ""),
+                Some("apply") => ran("", 1, "conflict in greet.js"),
+                _ => ran("", 0, ""),
+            })
+        };
+        let diffs = std::cell::Cell::new(0);
+        let git = |args: &[&str], _: &Path| -> Result<Ran, String> {
+            Ok(match args[0] {
+                "remote" => ran("https://github.com/acme/widgets.git\n", 0, ""),
+                "rev-parse" => ran("main\n", 0, ""),
+                "rev-list" => ran("0\n", 0, ""),
+                "diff" => {
+                    diffs.set(diffs.get() + 1);
+                    ran(if left_something && diffs.get() > 1 { "+<<<<<<< ours\n" } else { "" }, 0, "")
+                }
+                _ => ran("", 0, ""),
+            })
+        };
+        let service = CloudTaskService::new(dir.path.join("cloud-tasks.json"), &codex, &git);
+        let started = service.start(CloudStartInput { folder: "/w".into(), prompt: "x".into(), teammate_id: None });
+        assert!(matches!(started, CloudStartResult::Ok { .. }), "{started:?}");
+        let CloudApplyResult::Err { message } = service.apply("task_e_new") else { panic!("it failed") };
+        assert!(message.contains(says), "{message}");
+    }
+}
+
+/// Windows shows a console window for a program started without this.
+#[test]
+fn every_program_a_cloud_task_starts_is_started_without_a_window() {
+    let source = include_str!("cloud_task_service.rs");
+    assert_eq!(source.matches("Command::new(").count(), source.matches("without_window(&mut Command::new(").count());
+}
+
+#[test]
+fn a_history_that_cannot_be_read_is_never_written_over() {
+    let dir = TempDir::new("locust-cloud-kept");
+    let file = dir.path.join("cloud-tasks.json");
+    std::fs::write(&file, "[{\"taskId\":\"task_e_old\"").unwrap();
+    let codex = |_: &[&str], _: &Path| -> Result<Ran, String> { Ok(ran("https://chatgpt.com/codex/tasks/task_e_new\n", 0, "")) };
+    let git = |args: &[&str], _: &Path| -> Result<Ran, String> {
+        Ok(match args.first().copied().unwrap_or("") {
+            "remote" => ran("https://github.com/acme/widgets.git\n", 0, ""),
+            "rev-parse" => ran("main\n", 0, ""),
+            "rev-list" => ran("0\n", 0, ""),
+            _ => ran("", 0, ""),
+        })
+    };
+    let service = CloudTaskService::new(file.clone(), &codex, &git);
+    let started = service.start(CloudStartInput { folder: "/w".into(), prompt: "x".into(), teammate_id: None });
+    let CloudStartResult::Ok { notes, .. } = started else { panic!("it started") };
+    assert!(notes.contains(&"Locust could not save this Cloud task to its history.".to_owned()), "{notes:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"taskId\":\"task_e_old\"");
+}
+
 fn refusing_service<R>(exec: Ran, body: impl FnOnce(&CloudTaskService<'_>, &RefCell<Vec<Vec<String>>>) -> R) -> R {
     let dir = TempDir::new("locust-cloud-svc-refused");
     let calls: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());

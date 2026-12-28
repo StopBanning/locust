@@ -60,6 +60,8 @@ pub(super) struct Panel {
     pub(super) states: HashMap<String, UndoState>,
     asking: HashSet<String>,
     pub(super) resume_attempt: Option<crate::recovery_card::Attempt>,
+    /// The one-time pick a Resume took, until it is accepted: whose it was, and the pick.
+    pub(super) resume_pick: Option<(String, TurnPick)>,
     pub(super) resume_unknown: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     undoing: bool,
     refusal: Option<(PathBuf, String, String)>,
@@ -169,7 +171,13 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.turn_undo.undoing = false;
             match answer {
                 Ok(receipt) => heard(s, &run, &receipt),
-                Err(why) => s.turn_undo.refusal = Some((folder, run, why)),
+                Err(why) => {
+                    #[cfg(windows)]
+                    if current.as_ref().is_some_and(|scope|scope.folder==folder&&scope.turns.contains(&run)){
+                        s.turn_undo.retries.insert(run.clone(),ReadRetry{tries:0,due:Some(now)});
+                    }
+                    s.turn_undo.refusal=Some((folder,run,why));
+                },
             }
             changed = true;
         }
@@ -236,6 +244,23 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             text(why.clone()).key(format!("{scope}/undo")).role("status").font(words_style())
                 .color(l.c("text-muted")).w_full().wrap()
         ),
+        UndoState::Resume { path } => {
+            let working=s.turn_undo.undoing||s.undo_job.is_pending();
+            let run=mission.to_owned();
+            let folder=folder(s);
+            let refusal=s.turn_undo.refusal.as_ref().filter(|(asked_folder,id,_)|id==mission&&folder.as_ref()==Some(asked_folder));
+            let mut card=col().w_full().gap(l.t.px("space-2")).key(format!("{scope}/undo")).role("group")
+                .label("Finish interrupted Undo")
+                .child(text(format!("Undo was interrupted while putting back {path}. Finish this file only?")).font(words_style()).color(l.c("text-secondary")).w_full().wrap())
+                .child(button(if working{"Undoing…"}else{"Finish Undo"},Kind::Go,working,p)
+                    .key(format!("{scope}/undo-resume")).on_press(move|s:&mut State|{
+                        if let Some(folder)=folder.clone(){undo(s,folder,run.clone());}
+                    }));
+            if let Some((_,_,why))=refusal{
+                card=card.child(text(format!("Undo could not finish: {why}")).role("alert").color(p.text).w_full().wrap());
+            }
+            Some(card)
+        }
         UndoState::Undone { restored, left_alone } => {
             let said = match restored.len() {
                 0 => "Nothing was put back.".to_owned(),
@@ -272,7 +297,7 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             }
             Some(done)
         }
-        UndoState::Ready { files, not_kept } => {
+        UndoState::Ready { files, not_kept, own_repositories } => {
             let run = mission.to_owned();
             if !s.turn_undo.asking.contains(mission) {
                 return Some(
@@ -285,6 +310,7 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             }
             let files = if *files == 1 { "1 file".to_owned() } else { format!("{files} files") };
             let too_large = if not_kept.is_empty() { String::new() } else { format!(" Too large to have been kept: {}.", not_kept.join(", ")) };
+            let not_covered = locust_core::checkpoints::not_covered_words(own_repositories);
             let working = s.turn_undo.undoing || s.undo_job.is_pending();
             let folder = folder(s);
             let refusal = s.turn_undo.refusal.as_ref().filter(|(asked_folder, id, _)| {
@@ -323,7 +349,7 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
                         .items_center()
                         .gaps(l.t.px("space-2"), l.t.px("space-3"))
                         .child(
-                            text(format!("Put back the {files} this turn changed, as they were before it? A file changed since is left as it is.{too_large}"))
+                            text(format!("Put back the {files} this turn changed, as they were before it? A file changed since is left as it is.{too_large}{not_covered}"))
                                 .key(format!("{scope}/undo-question"))
                                 .font(words_style())
                                 .color(l.c("text-secondary"))

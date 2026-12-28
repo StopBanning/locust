@@ -197,3 +197,24 @@ fn claims_no_attachments_on_a_turn_the_person_did_not_type() {
     // A routine step and a room post are the person's own words.
     assert_eq!(turn_attachments(&sent_with_files(Some("routine"))), ["NOTES.md", "src/keys.ts"]);
 }
+
+/// The fix line stands where a person's ask would: a plan goes under it, above the work.
+#[test]
+fn a_plan_in_a_fix_turn_goes_under_the_fix_line() {
+    use crate::ledger::Item;
+    let event = |sequence: u64, kind: &str, payload: serde_json::Value| serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{
+        "id":format!("e{sequence}"),"runId":"r","missionId":"m_fix1","sequence":sequence,"occurredAt":"2026-09-28T10:00:00.000Z",
+        "sourceAdapter":"codex","type":kind,"payload":payload}});
+    let mut t = crate::ledger::Transcript::default();
+    t.apply(vec![
+        serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":"m_fix1","prompt":"Fix it",
+            "startedBy":{"kind":"check-fix","fix":1,"of":2,"command":"npm test"}}}),
+        event(1, "run.started", serde_json::json!({})),
+        event(2, "tool.started", serde_json::json!({"itemId":"w1","toolKind":"command","name":"shell","phase":"started"})),
+        event(3, "tool.completed", serde_json::json!({"itemId":"w1","toolKind":"command","name":"shell","phase":"completed"})),
+        event(4, "plan.updated", serde_json::json!({"plan":[{"step":"Mend the test","status":"in_progress"}]})),
+    ]);
+    let at = |wanted: fn(&Item) -> bool| t.items.iter().position(wanted).unwrap_or_else(|| panic!("{:?}", t.items));
+    let (fix, plan, tool) = (at(|i| matches!(i, Item::CheckFix { .. })), at(|i| matches!(i, Item::Plan { .. })), at(|i| matches!(i, Item::Tool { .. })));
+    assert!(fix < plan && plan < tool, "{:?}", t.items);
+}

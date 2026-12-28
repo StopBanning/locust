@@ -252,6 +252,13 @@ fn never_opens_again_when_already_signed_in_and_remembers_sign_out() {
 // case: readies a turn of an agent that is signed in there, and hands back one that is not
 #[test]
 fn actual_prepare_hands_back_signed_out_and_uses_the_whole_path_when_signed_in() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     with_machine(false, |turns, machine, file, folder| {
         let prepare = |mission_id, agent, version| {
             turns.prepare(
@@ -484,4 +491,19 @@ fn removing_a_computer_forgets_only_its_sign_ins_and_ready_entries() {
     assert_eq!(ready.len(), 3);
     assert!(ready.keys().all(|key| key == other || key.starts_with(&format!("{other}/"))));
     assert!(!host.creation_receipts().contains_key(NAME));
+}
+
+/// A record of cloud turns that cannot be read is not replaced by an empty one.
+#[test]
+fn removing_a_computer_leaves_a_record_it_cannot_read_as_it_is() {
+    let spot = Spot::new();
+    let file = spot.0.join("cloud-turns.json");
+    let gh = |_: GhRequest<'_>| CommandAnswer { code: 0, stdout: Vec::new(), stderr: Vec::new() };
+    let git = |_: GitRequest<'_>| panic!("delete does not use git");
+    let facts = |_: &[&str], _: &Path| panic!("delete does not read a repository");
+    let host = CloudComputerHost::new(&gh, &git, [(NAME.into(), REPO.into())]);
+    let turns = CloudTurns::new(&file, &host, &facts, &facts);
+    std::fs::write(&file, "{\"turns\": {").unwrap();
+    assert!(turns.remove_computer(NAME, |_, _| Ok(())).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"turns\": {");
 }

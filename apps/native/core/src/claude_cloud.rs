@@ -101,7 +101,17 @@ pub fn cloud_task_text(prompt: &str) -> String {
         .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
         .collect();
     let collapsed = multi_ws_re().replace_all(&no_breaks, " ");
-    collapsed.trim().chars().take(4_000).collect()
+    collapsed.trim().chars().take(TASK_LIMIT).collect()
+}
+
+/// What one task or follow-up can say.
+const TASK_LIMIT: usize = 4_000;
+/// A longer one is refused, as it is for another app (`door_tools`), never sent with its end missing.
+fn too_long(prompt: &str, what: &str) -> Option<String> {
+    let characters = prompt.trim().chars().count();
+    (characters > TASK_LIMIT).then(|| {
+        format!("Claude's cloud takes {what} of up to 4,000 characters, and this one has {characters}. Shorten it, or put the details in a file in the project. Nothing was sent.")
+    })
 }
 
 /// What a terminal drew, as text: colours, cursor moves and titles taken out.
@@ -637,6 +647,19 @@ impl<'a> ClaudeCloud<'a> {
         items.iter().filter_map(session_from_json).collect()
     }
 
+    /// The list as it is, to change and write back. One that is there and cannot be read is never replaced by an empty one.
+    fn sessions_to_change(&self) -> Result<Vec<ClaudeCloudSession>, String> {
+        let unreadable = || "Locust could not read its list of Claude cloud tasks.".to_owned();
+        let text = match fs::read_to_string(&self.store_path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(unreadable()),
+        };
+        let parsed: Value = serde_json::from_str(&text).map_err(|_| unreadable())?;
+        let items = parsed["sessions"].as_array().ok_or_else(unreadable)?;
+        Ok(items.iter().filter_map(session_from_json).collect())
+    }
+
     fn write_sessions(&self, sessions: &[ClaudeCloudSession]) -> Result<(), String> {
         if let Some(parent) = self.store_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -978,7 +1001,7 @@ impl<'a> ClaudeCloud<'a> {
         if base.code != 0 {
             return None;
         }
-        let diff = (self.git)(&["diff", "--binary", base.stdout.trim(), "HEAD"], place, None);
+        let diff = (self.git)(&["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base.stdout.trim(), "HEAD"], place, None);
         (diff.code == 0 && !diff.stdout.trim().is_empty()).then_some(diff.stdout)
     }
 
@@ -1176,7 +1199,11 @@ impl<'a> ClaudeCloud<'a> {
             return fail("It has no change to bring in.".into());
         };
         // `git apply` changes nothing unless every file applies.
-        let applied = (self.git)(&["apply", "--whitespace=nowarn", "-"], &session.folder, Some(&change));
+        // It names files from the top of the repository, and run in a folder inside it leaves out, without a word, every
+        // file that is not in that folder.
+        let top = (self.git)(&["rev-parse", "--show-toplevel"], &session.folder, None);
+        let top = Some(top.stdout.trim()).filter(|path| top.code == 0 && !path.is_empty()).unwrap_or(&session.folder);
+        let applied = (self.git)(&["apply", "--whitespace=nowarn", "-"], top, Some(&change));
         if applied.code != 0 {
             let why = applied
                 .stderr
@@ -1198,7 +1225,8 @@ impl<'a> ClaudeCloud<'a> {
 
     /// The session leaves the list, and its reading's worktree goes with it.
     pub fn forget(&self, id: &str) {
-        let sessions = self.read_sessions();
+        let _one_at_a_time = crate::invariants::lock(&CHANGING_THE_LIST);
+        let Ok(sessions) = self.sessions_to_change() else { return };
         if let Some(session) = sessions.iter().find(|s| s.id == id)
             && session.session_id.is_some()
         {
@@ -1260,6 +1288,13 @@ impl<'a> ClaudeCloud<'a> {
             return ClaudeCloudAnswer::Err {
                 message: "Describe the task first. Nothing was sent.".into(),
             };
+        }
+        if let Some(message) = too_long(prompt, "a task") {
+            return ClaudeCloudAnswer::Err { message };
+        }
+        // Before the task goes: one that could not be put in the list would be on claude.ai and nowhere in Locust.
+        if let Err(why) = self.sessions_to_change() {
+            return ClaudeCloudAnswer::Err { message: format!("{why} Nothing was sent.") };
         }
         // Use the validated argument that the terminal would really receive.
         // An absent or rejected choice would otherwise run on the account default.
@@ -1329,10 +1364,12 @@ impl<'a> ClaudeCloud<'a> {
             title,
             note,
         };
-        let mut sessions = self.read_sessions();
-        sessions.insert(0, session.clone());
-        sessions.truncate(MAX_KEPT);
-        let _ = self.write_sessions(&sessions);
+        let _one_at_a_time = crate::invariants::lock(&CHANGING_THE_LIST);
+        if let Ok(mut sessions) = self.sessions_to_change() {
+            sessions.insert(0, session.clone());
+            sessions.truncate(MAX_KEPT);
+            let _ = self.write_sessions(&sessions);
+        }
         ClaudeCloudAnswer::Ok { session }
     }
 
@@ -1357,6 +1394,9 @@ impl<'a> ClaudeCloud<'a> {
             return CloudSendResult::Err {
                 message: "Write something to send first.".into(),
             };
+        }
+        if let Some(message) = too_long(message, "a follow-up") {
+            return CloudSendResult::Err { message };
         }
         let (file, prefix, env_opt) = match self.launch_of() {
             Ok(v) => v,
@@ -1529,6 +1569,11 @@ pub(crate) fn on_this_computer_with(
 /// Claude Code run to its end with nothing on stdin, for a follow-up's receipt (Electron's `execFile`): stdout apart,
 /// and stdout then stderr together as what it said. Verbatim arguments are Windows' own command line, passed as is.
 pub fn run_exec(file: &str, args: &[String], options: &ExecOptions) -> ExecReply {
+    run_exec_within(file, args, options, std::time::Duration::from_secs(120))
+}
+
+/// One that says nothing for that long is ended (index.ts gives it 120 seconds), and its send stays unconfirmed.
+fn run_exec_within(file: &str, args: &[String], options: &ExecOptions, limit: std::time::Duration) -> ExecReply {
     let mut command = std::process::Command::new(file);
     #[cfg(windows)]
     if options.verbatim {
@@ -1541,11 +1586,11 @@ pub fn run_exec(file: &str, args: &[String], options: &ExecOptions) -> ExecReply
     }
     #[cfg(not(windows))]
     command.args(args);
-    command.envs(&options.env).stdin(std::process::Stdio::null());
+    command.envs(&options.env);
     if !options.cwd.is_empty() {
         command.current_dir(&options.cwd);
     }
-    match command.output() {
+    match crate::session_import::output_within(&mut command, limit) {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
             let output = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
@@ -1556,13 +1601,15 @@ pub fn run_exec(file: &str, args: &[String], options: &ExecOptions) -> ExecReply
 }
 
 /// git, its output apart, with what it reads on stdin.
-fn git_run(args: &[&str], cwd: &str, input: Option<&str>) -> GitRan {
+pub(crate) fn git_run(args: &[&str], cwd: &str, input: Option<&str>) -> GitRan {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let cwd=match crate::child_paths::ordinary(Path::new(cwd)){
         Ok(path)=>path,Err(error)=>return GitRan{code:-1,stdout:String::new(),stderr:error.to_string()},
     };
     let child = Command::new("git")
+        // Never the program a folder's own settings name for git to run at each look.
+        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -1642,6 +1689,9 @@ pub(crate) fn session_to_json(session: &ClaudeCloudSession) -> Value {
     Value::Object(obj)
 }
 
+/// Held while the list is read, changed and written back: the window and another app may both be starting a task.
+static CHANGING_THE_LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn session_from_json(value: &Value) -> Option<ClaudeCloudSession> {
     static ID_RE: OnceLock<Regex> = OnceLock::new();
     let id_re = ID_RE.get_or_init(|| Regex::new(r"^cc_[a-f0-9]{1,32}$").expect("id regex"));
@@ -1655,7 +1705,8 @@ fn session_from_json(value: &Value) -> Option<ClaudeCloudSession> {
         return None;
     }
     let prompt = obj.get("prompt")?.as_str()?;
-    if prompt.len() > 300 {
+    // In characters, as `start` cuts them: in bytes, a task with one dash in it was written and never read again.
+    if prompt.chars().count() > 300 {
         return None;
     }
     let folder = obj.get("folder")?.as_str()?;
@@ -1674,12 +1725,12 @@ fn session_from_json(value: &Value) -> Option<ClaudeCloudSession> {
     };
     let title = match obj.get("title") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.len() <= 120 => Some(s.clone()),
+        Some(Value::String(s)) if s.chars().count() <= 120 => Some(s.clone()),
         _ => return None,
     };
     let note = match obj.get("note") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.len() <= 400 => Some(s.clone()),
+        Some(Value::String(s)) if s.chars().count() <= 400 => Some(s.clone()),
         _ => return None,
     };
     let teammate_id = match obj.get("teammateId") {

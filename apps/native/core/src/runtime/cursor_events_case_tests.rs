@@ -651,6 +651,24 @@ fn an_empty_todo_call_makes_no_plan() {
 
 // --- an edit whose result was too large to keep
 
+#[test]
+fn job254_cursor_skips_one_record_over_eight_mib_and_reads_the_next_result() {
+    let start=r#"{"type":"tool_call","subtype":"started","call_id":"big-edit","tool_call":{"editToolCall":{"args":{"path":"src/app.ts","streamContent":"new"}},"toolCallId":"big-edit"}}"#.to_owned();
+    let mut end=r#"{"type":"tool_call","subtype":"completed","call_id":"big-edit","tool_call":{"editToolCall":{"result":{"success":{"content":""#.to_owned();
+    end.push_str(&"x".repeat(9*1024*1024));
+    end.push_str(r#""}}},"toolCallId":"big-edit"}}"#);
+    let result=r#"{"type":"result","subtype":"success","is_error":false,"result":"finished"}"#.to_owned();
+    let events=run(&[start,end,result]);
+    let closed=of(&events,"tool.completed");
+    assert_eq!(closed.len(),1);
+    assert_eq!(closed[0].payload["itemId"],"big-edit");
+    assert_eq!(closed[0].payload["status"],"result too large to keep");
+    let completed=of(&events,"run.completed");
+    assert_eq!(completed.len(),1,"the real result after the large line must still be read");
+    assert!(of(&events,"run.failed").is_empty());
+    assert_eq!(completed[0].payload["process"]["oversizedRecordsDropped"],1);
+}
+
 // case: closes all four, on the id the start opened, and says the result was too large
 #[test]
 fn closes_four_oversized_edits_on_their_own_ids() {
@@ -668,4 +686,44 @@ fn closes_four_oversized_edits_on_their_own_ids() {
     let targets: Vec<&Value> = closed.iter().map(|e| &e.payload["command"]).collect();
     assert_eq!(targets, [&json!("src/app.ts"), &json!("src/view.ts"), &json!("src/main.ts"), &json!("src/notes.ts")]);
     assert!(of(&events, "run.failed").is_empty());
+}
+
+// ---- what Locust itself stopped
+
+/// The events of a turn whose program had printed `line` when the connection to it failed with `why`.
+fn cut_off_after(line: Value, why: &str) -> Vec<Event> {
+    let mut rt = Cursor::spawn(Command::new("python3").args(["-c", "import time; time.sleep(30)"])).unwrap();
+    let (sent, lines) = mpsc::sync_channel(4);
+    sent.send(Ok(Line::Json(line))).unwrap();
+    rt.lines = lines;
+    rt.control.fail(why);
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    let mut events = vec![];
+    while !(rt.normal.ended && rt.queued.is_empty()) {
+        assert!(Instant::now() < deadline, "the turn never ended");
+        events.extend(rt.next_event().unwrap());
+    }
+    events
+}
+
+#[test]
+fn words_sent_before_the_connection_failed_are_kept() {
+    let events = cut_off_after(assistant("Half an answer", None, None), "Cursor stdin write failed");
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    let said = events.iter().position(|e| e.kind == "message.delta" && e.payload["text"] == "Half an answer");
+    let why = events.iter().position(|e| e.payload["code"] == "native.transport");
+    assert!(said.is_some() && said < why, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| matches!(**k, "run.failed" | "run.completed" | "run.cancelled")).count(), 1, "{kinds:?}");
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed");
+    assert_eq!(last.payload["process"]["outputLimitExceeded"], false);
+}
+
+#[test]
+fn a_flood_locust_could_not_record_is_said_to_be_why_the_run_ended() {
+    let events = cut_off_after(assistant("Half an answer", None, None), OVERFLOW);
+    let last = events.last().unwrap();
+    assert_eq!(last.kind, "run.failed");
+    assert!(last.payload["message"].as_str().unwrap().contains("more output than Locust could take in"), "{}", last.payload);
+    assert_eq!(last.payload["process"]["outputLimitExceeded"], true);
 }

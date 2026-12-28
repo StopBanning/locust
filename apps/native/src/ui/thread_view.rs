@@ -136,6 +136,11 @@ pub(super) fn route_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> (Stri
     (route.runtime.to_owned(), route.model.to_owned(), route.account.map(str::to_owned), route.effort.map(str::to_owned))
 }
 
+/// The level the chip shows: what a send is given, so the run is never on another one than the person was shown.
+pub(super) fn level_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> Option<String> {
+    composer_route(s, target).shown_effort
+}
+
 pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
     let target = composer_target(s)?;
     let route = composer_route(s, &target);
@@ -557,6 +562,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
                 && !(stopping && cancelling)
+                && (stopping || !crate::reference_chips::pending_here(s))
                 && !crate::cloud_window::pending_here(s);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
@@ -901,7 +907,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(front) = queued_front { composer_stack = apart(|| {
             let key = front.key.clone();
             let queued_id = front.id.clone();
-            let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
+            // Only the ones that really go together: one with files, or from an app, goes on its own after them.
+            let own: Vec<_> = composer::queued_in(&s.queue_rows, Some(&key)).into_iter().cloned().collect();
+            let count = (own.len() + 1).saturating_sub(composer::queue::combine_queued(&own).len());
             let (waiting_run, verdict) = queue_verdict_for(s, &front);
             let note = composer::queue_note(&verdict, &working_name(s), count);
             // Composer.tsx:1918–1977 and shell.css:17869–17952.
@@ -1030,6 +1038,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
                     .on_press_tx(move |s:&mut State,tx|crate::named_project_send::restore(s,tx,handle)))));
         }
+        if let Some((held, handle)) = crate::send_away::unanswered_here(s) {
+            let files = held.files.as_ref().map_or(0, Vec::len);
+            composer_stack = composer_stack.child(col().key("send-unanswered").w_full()
+                .child(text("Your message may already have been sent — check the conversation before pressing Send.").font(type_::LABEL).color(p.amber).wrap())
+                .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
+                .children((files > 0).then(|| text(composer::attachment_label(files)).font(type_::LABEL).color(p.muted)))
+                .child(row().center_y()
+                    .child(apart(|| crate::look::controls::ghost_button(&l, "Put back in the box").key("send-unanswered-restore")
+                        .on_press_tx(move |s: &mut State, tx| crate::send_away::put_back_unanswered(s, tx, handle))))
+                    .child(apart(|| crate::look::controls::ghost_button(&l, "Discard").key("send-unanswered-discard")
+                        .on_press(move |s: &mut State| { crate::send_away::forget_unanswered(s, handle); })))));
+        }
         let refused=crate::send_away::refusal(s);
         let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
         if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
@@ -1082,9 +1102,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 &std::collections::HashSet::new(),
             )
         {
-            let on_teammate = id != LEDGER_TARGET
-                && teammate.runtime.as_deref() == Some(effective_runtime)
-                && teammate.model.as_deref() == Some(dropped_id);
+            // The saved teammate, not this conversation's header, which names its last run's model: the switch writes
+            // the teammate's own route.
+            let on_teammate = id != LEDGER_TARGET && s.teammates.iter().find(|mate| mate.id == id).is_some_and(|mate|
+                mate.runtime.as_deref() == Some(effective_runtime) && mate.model.as_deref() == Some(dropped_id));
             let next_display = locust_core::connectors_off::opencode_model_display_name(&next_id);
             let banner_text = s
                 .dropped_problem
@@ -1200,10 +1221,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
         // `.lc-composer__box` and its footer row).
-        let mode_runtime = target.pick(s)
-            .and_then(|pick| pick.runtime.as_deref())
-            .or(teammate.runtime.as_deref())
-            .unwrap_or_else(|| default_composer_runtime(s));
+        let mode_runtime = runtime;
         let mode_now = target.mode(s, mode_runtime);
         // Your own agent's chip says the mode it was set to from its own (Composer.tsx:2624 says the mode in force).
         let own_mode = own_mode_chosen(mode_runtime);
@@ -1360,7 +1378,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if !s.attached.is_empty() || !s.diff_notes.waiting.is_empty() { composer_stack = apart(|| {
             let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
                 .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
-                .label(format!("{} attached", composer::attachment_label(s.attached.len())))
+                .label(if s.attached.is_empty() { "Notes on changes attached".to_owned() }
+                    else { format!("{} attached", composer::attachment_label(s.attached.len())) })
                 .children(crate::diff_notes_ui::tile(s, p));
             for (at, path) in s.attached.iter().enumerate() {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
@@ -1772,8 +1791,13 @@ pub(super) fn model_picker_for(
     let needle = route_search_text(&s.model_query.text);
     let searching = !needle.is_empty();
     let policy = locust_core::org_policy::current();
+    // With nothing picked, the box is on its conversation's last agent, which is not always the teammate's own.
+    let on_the_chip = (purpose == PickerFor::Turn).then(|| composer_target(s)).flatten()
+        .filter(|target| target.teammate.id == id)
+        .map(|target| composer_route(s, &target).runtime);
     let active_runtime = handoff_source.map(|source| source.runtime.as_str())
         .or_else(|| picked.and_then(|p| p.runtime.as_deref()))
+        .or(on_the_chip)
         .or(teammate.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
     let active_account: Option<&str> = if let Some(source) = handoff_source {
@@ -1832,7 +1856,7 @@ pub(super) fn model_picker_for(
         let detail = if s.limited_runtimes.contains_key(&agent.runtime) { "AT LIMIT".to_owned() } else { s.resolved_model_names.get(&key).cloned().unwrap_or_default() };
         let active = active_runtime == agent.runtime && active_account.is_none() && (picked.is_some() || comparing.is_some()) && model == m.id;
         let (target, choice, levels) = (id.to_owned(),m.id.clone(),m.efforts.clone());
-        let runtime = (teammate.runtime.as_deref()!=Some(agent.runtime.as_str())).then(||agent.runtime.clone());
+        let runtime = Some(agent.runtime.clone());
         let keep = effort.map(str::to_owned);
         let runtime_default = agent.effort.clone();
         let drawn_source = handoff_source.cloned();
@@ -2017,8 +2041,8 @@ pub(super) fn model_picker_for(
             let (key, choice, levels) = (id.to_owned(), m.id.clone(), m.efforts.clone());
             let keep = effort.map(str::to_owned);
             let runtime_default = agent.effort.clone();
-            // A model of another agent than the teammate's own moves this reply there.
-            let runtime = (teammate.runtime.as_deref() != Some(agent.runtime.as_str())).then(|| agent.runtime.clone());
+            // Always named, the teammate's own agent too: unnamed, the reply goes on with the conversation's last one.
+            let runtime = Some(agent.runtime.clone());
             let account_pick = Some(acc.map(|a| a.id.clone()));
             let (row_label, row_key) = match acc {
                 Some(a) => (format!("{} · {}", label_of(m), a.name), format!("model-{}-{}:{}", agent.runtime, m.id, a.id)),
@@ -2120,7 +2144,7 @@ pub(super) fn model_picker_for(
     let mut foot = col().w_full().gap(l.t.px("space-4"));
     if !levels.is_empty() && purpose == PickerFor::Turn {
         let (key, pick_model) = (id.to_owned(), model.to_owned());
-        let pick_runtime = picked.and_then(|p| p.runtime.clone());
+        let pick_runtime = Some(active_runtime.to_owned());
         let pick_account = picked.and_then(|p| p.account.clone());
         let drawn_source = handoff_source.cloned();
         let pick: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
@@ -2133,7 +2157,7 @@ pub(super) fn model_picker_for(
                 apply_model_pick(s, &key, TurnPick { model: pick_model.clone(), effort: Some(level), runtime: pick_runtime.clone(), account: pick_account.clone() }, for_team, None);
             }
         });
-        let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
+        let shown_runtime = active_runtime;
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
         // The fixed standalone slider leaves nearly half the 420-point picker unused.
         // The footer has one point of card border and its own horizontal padding on each side.
@@ -2473,8 +2497,11 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
     menu
 }
 
-/// The agent the mode menu reads its modes for: the one picked for this turn, else the teammate's.
+/// The agent the mode menu reads its modes for: the one the chip names, which the message goes to.
 fn mode_menu_runtime(s: &State, teammate: &Teammate) -> String {
+    if let Some(target) = composer_target(s).filter(|target| target.teammate.id == teammate.id) {
+        return composer_route(s, &target).runtime.to_owned();
+    }
     composer_pick_for(s, &teammate.id)
         .and_then(|p| p.runtime.clone())
         .or_else(|| teammate.runtime.clone())
@@ -3335,6 +3362,26 @@ mod renderer_folder_chip_tests {
     }
     fn words(rt: &rune::Runtime<String>) -> String {
         help_words(&rt.accessibility_json())
+    }
+    #[cfg(windows)]
+    #[test]
+    fn job251_both_real_folder_chip_hovers_use_ordinary_words_without_changing_the_record() {
+        let recorded=r"\\?\C:\fixture\old";
+        let future=r"\\?\C:\fixture\new";
+        let rt=hover(recorded);
+        assert!(words(&rt).contains(r"New conversations work in C:\fixture\old"),"{}",words(&rt));
+        assert_eq!(rt.state,recorded);
+        let mut rt=rune::Runtime::new((recorded.to_owned(),future.to_owned()),|paths,_|{
+            col().padding(24.0).child(folder_chip(
+                &crate::look::controls::Look::new(true),Some(&paths.0),None,true,None,None,Some(&paths.1),false,false))
+        },(1000.,500.),rune::Env::new(true,1.));
+        rt.frame(0.);
+        let (x,y)=rt.find("folder-chip").unwrap();
+        rt.pointer_move(x,y);
+        for _ in 0..100{rt.frame(0.016);}
+        let shown=help_words(&rt.accessibility_json());
+        assert!(shown.contains(r"This conversation works in C:\fixture\old. New conversations work in C:\fixture\new."),"{shown}");
+        assert_eq!(rt.state,(recorded.to_owned(),future.to_owned()));
     }
     #[test]
     fn says_why_in_its_hover_for_a_folder_like_claude_in_the_chips_own_colour() {

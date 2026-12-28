@@ -489,7 +489,7 @@ fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks(
         send(8+i as u64,&[&id],json!([call(&id,"app:update-check",json!([]))]));
         let data=job219_read_value(&relay,&browser,&id)["data"].clone();
         assert!(data.get("downloadUrl").is_none(),"unsafe URL is omitted: {private}");
-        assert_eq!(data["message"],"The update check failed: [redacted] Bearer [redacted] and [secret-shaped text removed]");
+        assert_eq!(data["message"],"The update check failed: [redacted] Bearer [redacted] and [redacted]");
         assert_eq!(data["currentVersion"],"Bearer [redacted]");
         assert_eq!(data["availableVersion"],"Bearer [redacted]");
     }

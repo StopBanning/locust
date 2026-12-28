@@ -86,6 +86,8 @@ pub(crate) struct PairingRead {
     owner: Option<Owner>,
     job: Latest<ReadAnswer>,
     wake: Option<Waker>,
+    /// When an app was last allowed in, so the second press of a double click does not allow the next one.
+    allowed_at: Option<std::time::Instant>,
     #[cfg(test)]
     relay: Option<Arc<dyn McpRelay>>,
     #[cfg(test)]
@@ -98,7 +100,7 @@ impl PairingRead {
 impl Default for PairingRead {
     fn default() -> Self {
         Self {
-            scope: None, active: None, owner: None, job: Latest::default().own_workers(), wake: None,
+            scope: None, active: None, owner: None, job: Latest::default().own_workers(), wake: None, allowed_at: None,
             #[cfg(test)]
             relay: None,
             #[cfg(test)]
@@ -261,7 +263,7 @@ fn held_or_made<T: Clone>(held: &mut Option<T>, make: impl FnOnce() -> Option<T>
 }
 
 fn options(store: locust_core::store::Store, relay: Arc<dyn McpRelay>) -> Options {
-    let tools = locust_core::door::tools_from_anywhere(store.clone());
+    let tools = locust_core::door::cancellable_tools_from_anywhere(store.clone());
     let mut options = Options::new(store.root().join(REMOTE_MCP_FILE), relay, Arc::new(tools));
     // index.ts createRemoteMcp: other apps' own setting first, then the phone's, whose link this rides.
     options.refusal = Arc::new(|| {
@@ -496,8 +498,17 @@ fn remove(s: &mut State, id: &str) {
     change(s, move |service| service.remove(&id));
 }
 
+/// The longest gap between the two presses of an ordinary double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn decide(s: &mut State, request: &str, allow: bool) {
     let Some(service) = service(s) else { return };
+    if allow {
+        // The next app's card takes this one's place under the pointer: its Allow must be a press of its own.
+        let now = std::time::Instant::now();
+        if s.remote_mcp_read.allowed_at.is_some_and(|at| now.saturating_duration_since(at) < DOUBLE_CLICK) { return; }
+        s.remote_mcp_read.allowed_at = Some(now);
+    }
     s.remote_mcp_read.job.cancel();
     s.remote_mcp = Some(service.answer_sign_in(request, allow));
 }

@@ -181,18 +181,28 @@ pub fn wants_set_up(found: &[crate::agents::Found], hidden: bool) -> bool {
 
 static SHARED: std::sync::OnceLock<Arc<OpenCodeFirstStart>> = std::sync::OnceLock::new();
 
-/// This process's set-up, on this Mac: the OpenCode on PATH, the command guard a run names, its real config folder.
+/// This process's set-up, on this Mac: the OpenCode on PATH, the command guard a run names, the config folder a run has.
 pub fn shared() -> Arc<OpenCodeFirstStart> {
     SHARED.get_or_init(|| Arc::new(this_mac())).clone()
+}
+
+/// Where a run of Locust's reads OpenCode's settings from (`opencode_config::configure_with_seal`), and so where the
+/// set-up has to put its package: the variables that say so, and the folder itself.
+fn as_a_run_has_it(store: &crate::store::Store) -> Option<(BTreeMap<String, String>, PathBuf)> {
+    let home = crate::runtime::opencode_config::own_home(store).ok()?;
+    let said = home.to_string_lossy().into_owned();
+    let env = crate::runtime::opencode_config::HOME_KEYS.iter().map(|key| (key.to_string(), said.clone())).collect();
+    Some((env, opencode_config_folder(Some(&said), &home)))
 }
 
 fn this_mac() -> OpenCodeFirstStart {
     OpenCodeFirstStart::new(
         || {
+            let (env, _) = as_a_run_has_it(&crate::store::Store::local().ok()?)?;
             crate::runtime::discovery::find_named("opencode").ok().map(|path| SetupLaunch {
                 executable_path: path.to_string_lossy().into_owned(),
                 prefix_args: Vec::new(),
-                env: BTreeMap::new(),
+                env,
             })
         },
         || {
@@ -202,8 +212,8 @@ fn this_mac() -> OpenCodeFirstStart {
         },
         run_bounded,
         || {
-            let home = crate::home_folder::path().unwrap_or_default();
-            opencode_config_folder(std::env::var("XDG_CONFIG_HOME").ok().as_deref(), &home)
+            let store = crate::store::Store::local().ok();
+            store.and_then(|store| as_a_run_has_it(&store)).map(|(_, folder)| folder).unwrap_or_default()
         },
         |path| path.exists(),
     )
@@ -213,26 +223,26 @@ fn this_mac() -> OpenCodeFirstStart {
 fn run_bounded(command: SetupCommand) -> Option<SetupResult> {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(&command.executable_path)
-        .args(&command.args)
-        .envs(&command.env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let (mut out, mut err) = (child.stdout.take()?, child.stderr.take()?);
+    let mut line = Command::new(&command.executable_path);
+    // Nothing reads what it complains of, and a pipe nobody reads can fill and hold it up.
+    line.args(&command.args).envs(&command.env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        line.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = line.spawn().ok()?;
+    let mut out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let (mut o, mut e) = (String::new(), String::new());
-        let _ = out.read_to_string(&mut o);
-        let _ = err.read_to_string(&mut e);
-        let _ = tx.send((o, e));
+        let mut said = String::new();
+        let _ = out.read_to_string(&mut said);
+        let _ = tx.send(said);
     });
     match rx.recv_timeout(command.timeout) {
-        Ok((stdout, stderr)) => {
+        Ok(stdout) => {
             let exit_code = child.wait().ok().and_then(|s| s.code());
-            Some(SetupResult { exit_code, timed_out: false, stdout, stderr })
+            Some(SetupResult { exit_code, timed_out: false, stdout, stderr: String::new() })
         }
         Err(_) => {
             let _ = child.kill();

@@ -3,6 +3,7 @@
 //! file.
 use super::tests::{echo_door, temp};
 use super::*;
+#[cfg(unix)]
 use crate::engine_process::{Client, LOCK, SOCKET, Server};
 
 fn file_text(path: &Path) -> String {
@@ -10,6 +11,7 @@ fn file_text(path: &Path) -> String {
 }
 
 /// The door the file names still listens (the real door's tools are not asked: only that it is there).
+#[cfg(unix)]
 fn listens(connection: &Path) -> bool {
     let (url, _) = read_connection(connection).expect("a connection file");
     let port = url::Url::parse(&url).unwrap().port().unwrap();
@@ -20,6 +22,8 @@ fn answers(connection: &Path) -> bool {
     bridge_call(connection, "list_teammates", &json!({}))["content"][0]["text"] != NOT_RUNNING
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn a_second_launch_on_one_data_folder_finds_the_doors_engine_and_never_starts_its_own() {
     // Short: `engine.sock`'s whole path must fit a Unix socket's name.
@@ -90,4 +94,33 @@ fn quitting_never_deletes_or_replaces_a_door_file_another_live_door_owns() {
     let third = echo_door(&dir);
     third.load();
     assert_ne!(file_text(&file), written, "a dead door's token is never reused");
+}
+
+/// After a crash the file stays, and any program may have its port by the next start.
+#[test]
+fn a_program_that_is_not_locust_on_the_old_port_does_not_keep_the_door_shut() {
+    let dir = temp("old-port");
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in other.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            // The whole request first: closing with words unread can lose the answer.
+            let (mut asked, mut chunk) = (Vec::new(), [0u8; 1024]);
+            while !asked.ends_with(b"{}") {
+                match stream.read(&mut chunk) {
+                    Ok(n) if n > 0 => asked.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        }
+    });
+    let door = echo_door(&dir);
+    std::fs::write(door.connection_path(), json!({"url": format!("http://127.0.0.1:{port}/tools/call"), "token": "a".repeat(64)}).to_string()).unwrap();
+    let state = door.set_enabled(true);
+    assert!(state.settings.enabled, "{:?}", state.message);
+    door.dispose();
 }

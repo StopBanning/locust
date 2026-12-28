@@ -207,7 +207,7 @@ pub(super) fn control(s: &State, p: &Palette, window: Option<f32>) -> Option<El>
             return;
         }
         // App.tsx:10405–10411 closes the competing panels when opening Changes.
-        s.review = None;
+        crate::review_changes::leave(s);
         s.inspector_open = false;
         s.terminal.open = false;
         crate::invariants::lock(&s.browser.host).open = false;
@@ -1022,6 +1022,20 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
             );
             continue;
         }
+        if let Some(path)=record["undoResume"].as_str(){
+            let folder=panel.folder.clone();
+            let run=id.clone();
+            body=body.child(col().w_full().gap(6.0)
+                .child(text(format!("Undo was interrupted while putting back {path}. Finish this file only?")).color(p.muted).wrap())
+                .child(button(if s.undo_job.is_pending(){"Undoing…"}else{"Finish Undo"},p)
+                    .key(format!("changes-undo-resume-{id}"))
+                    .disabled(s.undo_job.is_pending()).on_press(move|s:&mut State|{
+                        if crate::pages::is(s,crate::pages::Page::Changes)&&s.changes.folder==folder{
+                            undo_turn(s,run.clone());
+                        }
+                    })));
+            continue;
+        }
         if record["undoUnknown"]==true{
             body=body.child(text("Undo was started but its answer was not confirmed. Check the files before asking again.")
                 .color(p.muted).wrap());
@@ -1058,7 +1072,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                         undo_turn(s, run.clone());
                     }
                 });
-            undo=undo.child(text(format!("Put back the {} this turn changed, as they were before it? A file changed since is left as it is.{}",if count==1{"1 file".into()}else{format!("{count} files")},if not.is_empty(){String::new()}else{format!(" Too large to have been kept: {not}.")})).color(p.text).wrap())
+            undo=undo.child(text(format!("Put back the {} this turn changed, as they were before it? A file changed since is left as it is.{}{}",if count==1{"1 file".into()}else{format!("{count} files")},if not.is_empty(){String::new()}else{format!(" Too large to have been kept: {not}.")},locust_core::checkpoints::not_covered_by(record))).color(p.text).wrap())
             .child(row().w_full().gap(6.0).child(undo_button).child(button("Keep them",p).key("changes-undo-keep").on_press(|s:&mut State|s.changes.asking=None)));
         } else {
             undo = undo.child(

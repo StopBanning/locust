@@ -440,7 +440,13 @@ impl MacUpdater {
             Ok(())
         })();
 
-        let _ = self.run_cmd("hdiutil", &["detach", &mount_str, "-force"]);
+        // Asked again when macOS says the disk is busy: an image left attached holds memory until the Mac restarts.
+        for tries_left in (0..3).rev() {
+            if self.run_cmd("hdiutil", &["detach", &mount_str, "-force"]).code == Some(0) || tries_left == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
         let _ = std::fs::remove_dir_all(&mount);
 
         stage_result?;
@@ -636,6 +642,8 @@ impl UpdaterLike for MacUpdater {
                     // launch. No helper started, so do not pretend it did.
                     let _=crate::update_exchange::note_handoff_failure(&self.options.cache_folder);
                     eprintln!("{}",crate::update_exchange::INTERRUPTED);
+                    #[cfg(all(target_os="macos",not(any(test,feature="test-hooks"))))]
+                    reopen_once_closed(&self.options.bundle);
                 }
             }
             return;
@@ -772,8 +780,35 @@ fn start_swap(script: &Path, args: &[String]) {
 
 const THIS_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
 
+/// Whether this person may put a file in `folder`: on a Mac or Linux not whether anyone may, which is all its
+/// permissions say, so one who is not an administrator is offered the download to install by hand.
 fn can_write(folder: &str) -> bool {
-    std::fs::metadata(folder).is_ok_and(|facts| !facts.permissions().readonly())
+    #[cfg(unix)]
+    {
+        // SAFETY: a NUL-terminated path that lives through the call.
+        std::ffi::CString::new(folder).is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(folder).is_ok_and(|facts| !facts.permissions().readonly())
+    }
+}
+
+/// The update could not be handed over and Locust is closing: open it again once it has closed, as the person asked.
+/// `open` on one that is still closing would only bring it forward.
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-hooks"))))]
+fn reopen_once_closed(bundle: &Path) {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const WAIT: &str = "n=0; while kill -0 \"$1\" 2>/dev/null; do [ $n -lt 600 ] || exit 1; sleep 0.2; n=$((n+1)); done; exec /usr/bin/open \"$2\"";
+    let _ = Command::new("/bin/sh")
+        .args(["-c", WAIT, "sh", &std::process::id().to_string()])
+        .arg(bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
 }
 
 fn fetch_releases(feed: &str, within: std::time::Duration) -> Result<serde_json::Value, String> {
@@ -992,6 +1027,18 @@ mod tests {
             quits,
             downloads,
         }
+    }
+
+    /// `/usr` is writable to someone, and not to the person: only the second says whether Locust can replace itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_only_an_administrator_may_change_is_not_one_it_can_write() {
+        assert!(can_write(&std::env::temp_dir().to_string_lossy()));
+        // SAFETY: no arguments, and it cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!can_write("/usr"));
+        }
+        assert!(!can_write("/no-such-folder"));
     }
 
     // case: a Locust.app in a folder it can write

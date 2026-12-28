@@ -99,6 +99,29 @@ pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Resul
     }
 }
 
+/// The same gate for an index that is known by its folder alone: `<dir>/<name>.lock`, held by one program, and one
+/// thread of it, at a time. A caller that cannot get it in ten seconds changes nothing.
+pub(crate) fn hold(dir: &std::path::Path, name: &str) -> Result<Locked, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).mode(0o600);
+    }
+    let file = options.open(dir.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Locked::new(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+            Err(TryLockError::Error(e)) => return Err(e.to_string()),
+        }
+    }
+}
+
 /// Immediate variant for repairing an empty legacy seed: no wait during a
 /// read. When another process is changing the index, leave it alone.
 pub(crate) fn try_lock(store: &Store, name: &str) -> Result<Locked, String> {

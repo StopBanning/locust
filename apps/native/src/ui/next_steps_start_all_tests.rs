@@ -147,6 +147,7 @@ fn an_unowned_turn_fills_the_new_box_and_starts_no_task() {
         assert!(rt.state.ledger.is_none(), "the source conversation is not continued");
         assert!(rt.state.draft.text.starts_with("Tell people in What's new: Add a line"));
         assert!(!rt.state.next_steps_starting);
+        assert_eq!(rt.state.next_steps_gone.len(), 1, "only the one in the box leaves its card");
         assert!(rt.state.flight.is_none());
     });
 }
@@ -233,5 +234,28 @@ fn start_all_starts_nothing_while_the_folder_needs_its_first_answer() {
         assert!(START_ONE.with(|slot| slot.borrow_mut().take().is_some()), "nothing was started");
         assert!(!rt.state.next_steps_starting);
         assert!(rt.state.next_steps_gone.is_empty());
+        assert_eq!(rt.state.composer_note.as_deref(), Some("Send one message in this folder first, then start them all."));
     });
+}
+
+// App.tsx:10646–10655: no owner -> fill a fresh draft, do not start it.
+#[test]
+fn job253_individual_start_on_an_unowned_reply_only_fills_a_draft() {
+    let mut rt = window(true, FontSmoothing::Off, (1215.0, 800.0));
+    rt.update(|s, _| {
+        s.demo = false;
+        s.engine = Some(Kind::Native);
+        s.ledger.as_mut().unwrap().header.id = LEDGER_TARGET.into();
+        s.test_send = Some(std::sync::Arc::new(|_, _| Err("unexpected stand-in send".into())));
+    });
+    settle(&mut rt);
+    assert!(may_start(&rt.state));
+    let start = rt.elements().into_iter().find(|e| !e.exiting &&
+        e.key.as_deref().is_some_and(|key| key.starts_with("next-step-start-") && key.ends_with("-0")))
+        .expect("the first suggested task's individual Start");
+    press(&mut rt, start.rect);
+    assert!(rt.state.ledger.is_none(), "the unowned source was left");
+    assert!(rt.state.flight.is_none(), "no send to the previously selected teammate");
+    assert!(rt.state.draft.text.starts_with("Clean the Linux cache too:"),
+        "the brief belongs to the person's new draft");
 }

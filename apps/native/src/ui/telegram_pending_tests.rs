@@ -34,6 +34,10 @@ struct Held {
 }
 
 fn held(change: Change) -> (rune::Runtime<State>, Held) {
+    held_for(ChatAppId::Telegram, change)
+}
+
+fn held_for(app: ChatAppId, change: Change) -> (rune::Runtime<State>, Held) {
     let (started_send, started) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
     let (landed_send, landed) = mpsc::channel();
@@ -50,10 +54,12 @@ fn held(change: Change) -> (rune::Runtime<State>, Held) {
             }
             _ => a.telegram = paired(),
         }
-        a.telegram_work_for_test = Some(Arc::new(move |request| {
+        // The read that follows a lost answer finds nothing new here.
+        a.read_for_test = Some(Arc::new(|_| None));
+        a.work_for_test = Some((app, Arc::new(move |request| {
             started_send.send((request, std::thread::current().id())).unwrap();
             release_rx.lock().unwrap().recv_timeout(WAIT).unwrap_or(None)
-        }));
+        })));
         a.change_for_test = Some(|what, app| {
             assert_eq!(what, Change::Remove);
             Some(ChatAppSettings { message: Some(format!("Removed {}", app.as_str())), ..Default::default() })
@@ -76,7 +82,7 @@ fn finish(rt: &mut rune::Runtime<State>, held: Held, answer: Option<ChatAppSetti
     held.landed.recv_timeout(WAIT).expect("the async answer woke the window");
     rt.update(|s, tx| assert!(poll(s, tx), "the actual chat-app poll takes the completed Telegram result"));
     rt.frame(0.0);
-    assert!(rt.state.chat_apps.telegram_job.is_none(), "the Telegram control is no longer pending");
+    assert!(rt.state.chat_apps.changing.is_empty(), "the control is no longer pending");
 }
 
 fn focusable(rt: &rune::Runtime<State>, key: &str) -> bool {
@@ -119,6 +125,22 @@ fn pairing_another_telegram_chat_holds_pair_remove_and_alerts_not_the_other_apps
     assert!(focusable(&rt, "chat-app-remove-telegram"));
 }
 
+#[test]
+fn a_discord_or_slack_change_is_off_the_window_and_holds_only_its_own_row() {
+    for (app, other) in [(ChatAppId::Discord, "slack"), (ChatAppId::Slack, "discord")] {
+        let (mut rt, held) = held_for(app, Change::Remove);
+        let key = format!("chat-app-remove-{}", app.as_str());
+        click(&mut rt, &key);
+        observe(&held, Change::Remove);
+        assert!(!focusable(&rt, &key));
+        assert!(focusable(&rt, &format!("chat-app-remove-{other}")) && focusable(&rt, "chat-app-remove-telegram"));
+        assert_eq!(rt.state.chat_apps.settings_for(app), &paired(), "waiting is not a success receipt");
+        finish(&mut rt, held, Some(ChatAppSettings::default()));
+        assert_eq!(rt.state.chat_apps.settings_for(app), &ChatAppSettings::default());
+        assert_eq!(rt.state.chat_apps.telegram, paired());
+    }
+}
+
 // case: TelegramSettings.tsx:76 and ChatAppRow.tsx:20–27 — repeated stale clicks cannot remove a second time.
 #[test]
 fn one_telegram_remove_dispatches_once_and_only_its_own_row_is_removed() {
@@ -149,7 +171,7 @@ fn a_failed_telegram_alert_change_keeps_it_off_and_releases_the_row() {
     finish(&mut rt, held, None);
     let failure = element(&rt, "chat-app-failure-telegram");
     assert_eq!(failure.role, "status");
-    assert_eq!(failure.text.as_deref(), Some("This setting could not be changed. It is unchanged."));
+    assert_eq!(failure.text.as_deref(), Some("This setting may not have been changed. Check what it says now."));
     assert_eq!(rt.state.chat_apps.telegram.alerts, Some(false));
     assert!(focusable(&rt, "chat-app-alerts-telegram"));
 }

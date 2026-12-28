@@ -66,9 +66,37 @@ fn read_list(s: &mut State) {
     refresh(s);
 }
 
-/// The ids a send passes: the chips on screen.
-pub(super) fn ids(s: &State) -> Vec<String> {
-    s.reference_items.iter().map(|i| i.id.clone()).collect()
+fn ids_of(items: &[references::Item]) -> Vec<String> {
+    items.iter().map(|i| i.id.clone()).collect()
+}
+
+/// The ids a send from the box `key` passes. A button can open a new conversation and send in one press, before `poll`
+/// reads that box's chips, so the list on screen counts only when it is that box's. None: this window could not read
+/// them, and the engine reads the conversation's saved list itself.
+pub(super) fn ids(s: &State, key: &str) -> Option<Vec<String>> {
+    if s.references_key == key {
+        return (!s.reference_work.load_failed).then(|| ids_of(&s.reference_items));
+    }
+    key.starts_with("pending:")
+        .then(|| s.reference_work.draft_items.get(key).map(|items| ids_of(items)).unwrap_or_default())
+}
+
+/// A first message was accepted while another box was on screen: its references wait in the box it left no longer.
+pub(super) fn sent(s: &mut State, key: &str, ids: &[String]) {
+    if let Some(draft) = s.reference_work.draft_items.get_mut(key) {
+        draft.retain(|item| !ids.contains(&item.id));
+    }
+    s.reference_work.draft_items.retain(|_, draft| !draft.is_empty());
+    if s.references_key == key {
+        s.reference_items.retain(|item| !ids.contains(&item.id));
+    }
+}
+
+pub(super) const WAIT_FOR_REFERENCES: &str = "Wait for the references to be ready. Your message is still in the box.";
+
+/// A folder or repository is still being added to the box on screen.
+pub(super) fn pending_here(s: &State) -> bool {
+    s.reference_work.busy && key_now(s).as_deref() == Some(s.references_key.as_str())
 }
 
 /// The owner and generation of a drawn control. The cached poll key alone can be one frame behind.
@@ -98,11 +126,10 @@ fn available(s: &State, owner: &Target) -> bool {
 }
 
 /// Saved conversations keep the new list first. No chip disappears if the list cannot be saved.
-fn change(s: &mut State, next: Vec<references::Item>) -> Result<(), String> {
-    if let Some(id) = conversation_now(s) {
+fn change(s: &mut State, mut next: Vec<references::Item>, id: &str, add: bool) -> Result<(), String> {
+    if let Some(mission) = conversation_now(s) {
         let store = s.data.as_ref().ok_or("References could not be saved. Nothing was sent.")?;
-        let next_ids = next.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
-        references::set(store, &id, &next_ids)?;
+        next = references::change_item(store, &mission, id, add)?;
     } else if let Some(key) = key_now(s) {
         // ReferenceChips.tsx:58–63: an unsent reference belongs to this draft, not whichever view comes next.
         if next.is_empty() {
@@ -118,7 +145,7 @@ fn change(s: &mut State, next: Vec<references::Item>) -> Result<(), String> {
 fn kept_add(s: &mut State, item: references::Item) {
     let mut next = s.reference_items.clone();
     next.push(item.clone());
-    match change(s, next) {
+    match change(s, next, &item.id, true) {
         Ok(()) => {
             s.reference_picker = false;
             s.reference_work.github = false;
@@ -183,7 +210,7 @@ fn remove(s: &mut State, owner: &Target, id: &str, path: &str) {
     let mut next = s.reference_items.clone();
     next.retain(|i| i.id != id);
     s.reference_work.epoch = s.reference_work.epoch.wrapping_add(1);
-    if let Err(why) = change(s, next) {
+    if let Err(why) = change(s, next, id, false) {
         s.reference_note = Some(why);
         return;
     }
@@ -212,10 +239,11 @@ pub(super) fn toggle_folder_menu(s: &mut State) {
     let mut recent = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok()).unwrap_or_default();
     // App.tsx:7460 labels the whole known list before the Composer excludes install folders and slices to eight.
     recent = locust_core::folders::folder_labels(&recent);
-    recent.retain(|folder| !is_install_folder(std::path::Path::new(&folder.path)));
     recent.sort_by(|a, b| b.last_used_at.as_deref().unwrap_or("").cmp(a.last_used_at.as_deref().unwrap_or("")));
-    recent.truncate(8); // Composer.tsx:2657: this menu shows at most eight remembered folders.
-    s.reference_work.recent_folders = recent;
+    // Composer.tsx:2657: this menu shows at most eight remembered folders. The disk is asked about no others: one long
+    // forgotten may be on a drive that has to wake first.
+    s.reference_work.recent_folders = recent.into_iter()
+        .filter(|folder| !is_install_folder(std::path::Path::new(&folder.path))).take(8).collect();
 }
 
 fn open_recent_folder(s: &mut State, tx: &mut Tx, owner: &Target, row: &locust_core::folders::KnownFolder) {

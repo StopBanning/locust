@@ -68,7 +68,7 @@ pub fn exec_args(
         "--prompt-file".into(),
         PROMPT_FILE_PLACEHOLDER.into(),
         "--workspace".into(),
-        workspace.to_string_lossy().into_owned(),
+        crate::child_paths::text(workspace)?,
     ];
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         args.push("--model".into());
@@ -156,7 +156,15 @@ impl Muse {
         command: &mut Command,
         prompt_file: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
+        let mut child = match super::process::spawn_runtime(command, Stdio::null(), Stdio::piped()) {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(path) = &prompt_file {
+                    forget_prompt(path);
+                }
+                return Err(error);
+            }
+        };
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(&child);
@@ -301,7 +309,10 @@ impl Runtime for Muse {
             return Ok(self.queued.pop_front());
         }
         if let Some(message) = self.control.failure() {
-            self.queued.clear();
+            // What it said before this is shown first, then why it ended.
+            while let Ok(Ok(raw)) = self.lines.try_recv() {
+                self.queued.extend(self.normal.accept_line(&raw));
+            }
             self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             if message == OVERFLOW {
                 self.normal.note_output_limit_exceeded();
@@ -309,11 +320,12 @@ impl Runtime for Muse {
             let d = self
                 .normal
                 .diagnostic("error", "native.transport", &message);
+            self.queued.push_back(d);
             self.queued.extend(
                 self.normal
                     .finish(self.stopping.is_some() || self.cancelled(), self.exit_code),
             );
-            return Ok(Some(d));
+            return Ok(self.queued.pop_front());
         }
         if self
             .stopping
@@ -368,9 +380,17 @@ impl Runtime for Muse {
 impl Drop for Muse {
     fn drop(&mut self) {
         if let Some(path) = self.prompt_file.take() {
-            let _ = std::fs::remove_file(path);
+            forget_prompt(&path);
         }
         self.control.close_and_reap(&mut self.child);
+    }
+}
+
+/// Remove the prompt `prepare_prompt_file` wrote and the folder it made for it, which is removed only when empty.
+pub(crate) fn forget_prompt(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir(dir);
     }
 }
 

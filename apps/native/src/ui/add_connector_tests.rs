@@ -10,6 +10,8 @@ struct Fake {
     calls: Mutex<Vec<Vec<String>>>,
     /// Agents that already have one by the name asked about.
     had: Vec<&'static str>,
+    /// Agents that refuse the next one they are given, once.
+    refuse: Mutex<Vec<&'static str>>,
 }
 
 impl connector_add::Runner for Fake {
@@ -18,7 +20,12 @@ impl connector_add::Runner for Fake {
         words.extend(args.iter().cloned());
         self.calls.lock().unwrap().push(words);
         let had = self.had.iter().any(|agent| exe.ends_with(agent));
-        let exit = if args.iter().any(|a| a == "get") && !had { 1 } else { 0 };
+        let mut exit = if args.iter().any(|a| a == "get") && !had { 1 } else { 0 };
+        let mut refuse = self.refuse.lock().unwrap();
+        if args.iter().any(|a| a == "add") && let Some(at) = refuse.iter().position(|agent| exe.ends_with(agent)) {
+            refuse.remove(at);
+            exit = 1;
+        }
         Ok(connector_add::Ran { exit: Some(exit), ..Default::default() })
     }
 }
@@ -37,7 +44,7 @@ fn drawn(installed: &[&str]) -> (Arc<Fake>, Runtime<State>) {
 }
 
 fn drawn_with(installed: &[&str], had: Vec<&'static str>) -> (Arc<Fake>, Runtime<State>) {
-    let fake = Arc::new(Fake { calls: Mutex::new(Vec::new()), had });
+    let fake = Arc::new(Fake { calls: Mutex::new(Vec::new()), had, refuse: Mutex::new(Vec::new()) });
     let mut s = State::default();
     s.connectors.add.test_agents = Some(fake.clone());
     s.connectors.add.installed = Some(installed.iter().map(|a| (*a).to_owned()).collect());
@@ -163,6 +170,44 @@ fn undo_takes_it_back_only_from_the_agents_just_given_it() {
     assert_eq!(removes.len(), 1, "{removes:?}");
     assert_eq!(removes[0][0], "/bin/claude");
     assert_eq!(label_of(&rt, "add-connector-result-codex").as_deref(), Some("Had one"));
+}
+
+/// One agent took it and one refused: Add again goes to the one that refused, and Undo still reaches both.
+#[test]
+fn a_second_press_of_add_asks_only_those_without_it_and_undo_reaches_everyone_given_it() {
+    let (fake, mut rt) = drawn(&["claude", "codex"]);
+    fake.refuse.lock().unwrap().push("codex");
+    click(&mut rt, "add-connector-start");
+    rt.update(|s, _| s.connectors.add.name = TextEdit::new("rea"));
+    rt.state.connectors.add.value = TextEdit::new("npx -y rea-agents@6.3.0 mcp");
+    click(&mut rt, "add-connector-add");
+    answered(&mut rt);
+    assert_eq!(label_of(&rt, "add-connector-result-claude").as_deref(), Some("Added"));
+    assert_eq!(label_of(&rt, "add-connector-result-codex").as_deref(), Some("Not added"));
+    let before = fake.calls.lock().unwrap().len();
+    rt.update(|s, _| add(s));
+    answered(&mut rt);
+    assert!(fake.calls.lock().unwrap()[before..].iter().all(|c| c[0] == "/bin/codex"), "Claude Code already has it");
+    assert_eq!(label_of(&rt, "add-connector-result-claude").as_deref(), Some("Added"));
+    assert_eq!(label_of(&rt, "add-connector-result-codex").as_deref(), Some("Added"));
+    click(&mut rt, "add-connector-undo");
+    answered(&mut rt);
+    let removes = fake.calls.lock().unwrap().iter().filter(|c| c.iter().any(|w| w == "remove")).count();
+    assert_eq!(removes, 2, "both were given it, so both are asked to take it back");
+}
+
+/// An agent installed while Locust is open is offered when the page is opened again.
+#[test]
+fn an_agent_installed_since_is_found_when_the_page_is_opened_again() {
+    let (_fake, mut rt) = drawn(&["claude"]);
+    rt.update(|s, _| request_installed(s));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.connectors.add.installed.as_ref().is_none_or(|found| found.len() < 2) {
+        rt.update(|s, _| { poll(s); });
+        assert!(std::time::Instant::now() < until, "the agents were never looked for");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(rt.state.connectors.add.installed, Some(vec!["claude".to_owned(), "codex".to_owned()]));
 }
 
 #[test]
@@ -357,4 +402,23 @@ fn job247_connector_add_during_held_health_read_refreshes_once_and_undo_reaches_
     let fresh = job247_connector_window(cli, fresh_reader());
     assert!(fresh.find("connector-older-name").is_some());
     assert!(fresh.find("connector-fixture-name").is_none());
+}
+
+/// Only opening the page looks for the agents. The reading of the connectors after an Add does not ask again (F3913).
+#[test]
+fn an_add_does_not_look_for_the_agents_again() {
+    let (_fake, mut rt) = drawn(&["claude"]);
+    click(&mut rt, "add-connector-start");
+    rt.update(|s, _| s.connectors.add.name = TextEdit::new("rea"));
+    rt.state.connectors.add.value = TextEdit::new("npx -y rea-agents@6.3.0 mcp");
+    click(&mut rt, "add-connector-add");
+    answered(&mut rt);
+    assert_eq!(label_of(&rt, "add-connector-result-claude").as_deref(), Some("Added"));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.connectors.add.installed_job.is_pending() {
+        assert!(std::time::Instant::now() < until, "a look for the agents never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rt.update(|s, _| { poll(s); });
+    assert_eq!(rt.state.connectors.add.installed, Some(vec!["claude".to_owned()]), "the agents were looked for again");
 }

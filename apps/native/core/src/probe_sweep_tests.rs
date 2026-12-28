@@ -590,28 +590,52 @@ fn the_script_a_launcher_points_at_is_fingerprinted_too() {
     assert!(updated.asked.count("--version") >= 1, "{:?}", updated.asked.all());
 }
 
+#[test]
+fn an_agent_behind_a_version_managers_shim_is_asked_every_time() {
+    let store: Arc<MapFacts> = Arc::default();
+    for folder in ["/home/someone/.asdf/shims", "/home/someone/.volta/bin"] {
+        for version in ["1.2.3", "1.3.0"] {
+            let mut m = machine(
+                move |c| Some(PathBuf::from(format!("{folder}/{c}"))),
+                move |_, _| ok(&format!("{version} --resume --output-format stream-json")),
+            );
+            m.facts = Some(store.clone() as Arc<dyn FactsCache>);
+            // The shim itself is the same file before and after the upgrade.
+            m.stat = Arc::new(|_| Some(Stamp { size: 1000, modified_ns: 10 }));
+            let found = discover_installed(&m, &EachOptions::default());
+            assert!(found.iter().any(|f| f.version.as_deref() == Some(version)), "{folder}: {found:?}");
+        }
+    }
+}
+
 /// A script launcher (a Windows shape) brings its folder: the CLI behind it updates itself while it stays put.
 #[test]
 fn a_script_launchers_folder_is_part_of_its_fingerprint() {
+    // The fingerprint serializes host Path::display, including separators
+    // inserted by Path::join. Use one consistent synthetic directory.
+    let folder = Path::new(if cfg!(windows) { r"C:\tools" } else { "/tools" });
+    let launcher = folder.join("muse.cmd");
+    let version = folder.join(".muse-version");
+    let binary = folder.join("muse");
     let stamps: Files = [
-        (PathBuf::from("/tools/muse.cmd"), Stamp { size: 300, modified_ns: 1 }),
-        (PathBuf::from("/tools/.muse-version"), Stamp { size: 6, modified_ns: 7 }),
+        (launcher.clone(), Stamp { size: 300, modified_ns: 1 }),
+        (version.clone(), Stamp { size: 6, modified_ns: 7 }),
     ]
     .into_iter()
     .collect();
     let facts = MapFacts::default();
     let recall = |files: &Files| {
         let f = files.clone();
-        fingerprint_of(Path::new("/tools/muse.cmd"), &Recall { facts: &facts, stat: &move |p: &Path| f.get(p).copied(), canonical: &|_: &Path| None })
+        fingerprint_of(&launcher, &Recall { facts: &facts, stat: &move |p: &Path| f.get(p).copied(), canonical: &|_: &Path| None })
     };
     let before = recall(&stamps).unwrap();
-    assert!(before.contains("/tools/.muse-version:6:7"), "{before}");
+    assert!(before.contains(&format!("{}:6:7", version.display())), "{before}");
     let mut moved = stamps.clone();
-    moved.insert(PathBuf::from("/tools/.muse-version"), Stamp { size: 6, modified_ns: 8 });
+    moved.insert(version, Stamp { size: 6, modified_ns: 8 });
     assert_ne!(recall(&moved), Some(before.clone()));
     // A plain binary brings nothing beside it.
-    let plain = fingerprint_of(Path::new("/tools/muse"), &Recall { facts: &facts, stat: &|_: &Path| Some(Stamp { size: 1, modified_ns: 1 }), canonical: &|_: &Path| None });
-    assert_eq!(plain.as_deref(), Some("/tools/muse:1:1"));
+    let plain = fingerprint_of(&binary, &Recall { facts: &facts, stat: &|_: &Path| Some(Stamp { size: 1, modified_ns: 1 }), canonical: &|_: &Path| None });
+    assert_eq!(plain, Some(format!("{}:1:1", binary.display())));
 }
 
 // case: probes rather than guesses when nothing about the file can be read

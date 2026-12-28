@@ -27,7 +27,9 @@
   }
   const e = globalThis.__locustRefs?.[Number(String(arg.ref || '').replace('@e',''))-1];
   if (!e?.isConnected) throw Error('Element was not found on the current page. Call browser_read to refresh element refs.');
-  const meta = describe(e);
+  // A picture inside a button is pressed as that button, and asks as it does.
+  const owner = e.closest('a,button,summary') || e, meta = describe(owner);
+  if (!meta.name) meta.name = label(e);
   if (arg.action === 'probe') return JSON.stringify(meta);
   if (JSON.stringify(meta) !== JSON.stringify(arg.expected)) throw Error('The element changed while waiting for approval. Nothing was changed.');
   if (meta.disabled) throw Error('The element is disabled. Nothing was changed.');
@@ -38,11 +40,20 @@
     Object.getOwnPropertyDescriptor(proto,'value').set.call(e,arg.value);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
   } else if (arg.action === 'select') {
     if (e.tagName!=='SELECT') throw Error('This is not a select control.');
-    e.value=arg.value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
+    const wanted=Array.from(e.options).find(o=>o.value===arg.value) || Array.from(e.options).find(o=>o.text.trim()===String(arg.value).trim());
+    if (!wanted) throw Error('That option is not in this list. Nothing was changed.');
+    e.value=wanted.value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
   } else if (arg.action === 'press') {
-    e.focus();e.dispatchEvent(new KeyboardEvent('keydown',{key:arg.key,bubbles:true}));
-    if (arg.key==='Enter' && e.form) e.form.requestSubmit();else if(arg.key==='Enter'&&['BUTTON','A'].includes(e.tagName))e.click();
-    e.dispatchEvent(new KeyboardEvent('keyup',{key:arg.key,bubbles:true}));
+    const key=/^\s*(enter|return)\s*$/i.test(arg.key) ? 'Enter' : arg.key;
+    e.focus();
+    // A page that handles the key itself says so (preventDefault), and a browser then does nothing more: a message sent
+    // from there and by the form too would go twice.
+    const more=e.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+    if (more && key==='Enter') {
+      if (['BUTTON','A','SUMMARY'].includes(owner.tagName) || (e.tagName==='INPUT' && ['submit','button','reset','image'].includes(e.type))) owner.click();
+      else if (e.form) e.form.requestSubmit();
+    }
+    e.dispatchEvent(new KeyboardEvent('keyup',{key,bubbles:true}));
   } else throw Error('Unknown browser action. Nothing was changed.');
   return JSON.stringify({ok:true});
 })(ARGUMENT)

@@ -30,13 +30,17 @@ pub(super) struct Card {
     pub address: TextEdit,
     pub key: TextEdit,
     pub chat_only: bool,
+    visit: u64,
     /// What the last change said, and whether it went well.
     pub said: Option<(String, bool)>,
     /// What Test said for each kept model, and whether it went well.
     pub tested: HashMap<String, (String, bool)>,
     pending_kept: HashMap<String, Probe>,
     pending_draft: Option<Probe>,
+    /// The address, model and key in the form when its Test was pressed: the answer is about these.
+    draft_asked: (String, String, String),
     pending_add: Option<Latest<AddReceipt>>,
+    pending_remove: HashMap<String, Latest<Result<(), String>>>,
     #[cfg(test)]
     add_gate: Option<Box<dyn FnOnce() + Send>>,
     waker: Option<Waker>,
@@ -61,11 +65,14 @@ impl Default for Card {
             address: model_edit(500),
             key: model_edit(4000),
             chat_only: false,
+            visit: 0,
             said: None,
             tested: HashMap::new(),
             pending_kept: HashMap::new(),
             pending_draft: None,
+            draft_asked: Default::default(),
             pending_add: None,
+            pending_remove: HashMap::new(),
             #[cfg(test)]
             add_gate: None,
             waker: None,
@@ -143,6 +150,23 @@ fn test_kept(s: &mut State, own_id: String) {
     card.pending_kept.insert(own_id, job);
 }
 
+/// OwnModels.tsx's local form is unmounted with its Settings page. Clear
+/// its unsubmitted secret and invalidate a draft-only probe; an already
+/// admitted Add retains its separate worker and authoritative receipt.
+pub(super) fn leave(s: &mut State) {
+    let card=&mut s.own_models;
+    card.visit=card.visit.wrapping_add(1);
+    card.key.replace_text("");
+    card.key=model_edit(4000);
+    card.name=model_edit(60);
+    card.model=model_edit(200);
+    card.address=model_edit(500);
+    card.chat_only=false;
+    card.said=None;
+    card.armed.clear();
+    if let Some(job)=card.pending_draft.take(){job.cancel();}
+}
+
 fn test_draft(s: &mut State) {
     let card = &mut s.own_models;
     let (address, model) = (card.address.text.trim(), card.model.text.trim());
@@ -157,6 +181,7 @@ fn test_draft(s: &mut State) {
     let fetch = card.fetch();
     let job = card.job();
     card.said = Some((TESTING.into(), true));
+    card.draft_asked = (card.address.text.clone(), card.model.text.clone(), card.key.text.clone());
     job.request((address, model, key, fetch), |(address, model, key, fetch)| {
         let (Some(address), Some(model)) = (address, model) else {
             return Err("Fill in the address and the model first.".into());
@@ -176,16 +201,21 @@ fn words(answer: Result<Tested, String>) -> (String, bool) {
 
 /// Take read-only Test replies. No typed model is added by Test.
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_add(s) | poll_list(s);
+    let mut changed = poll_add(s) | poll_list(s) | poll_remove(s);
     let card = &mut s.own_models;
     if let Some(answer) = card.pending_draft.as_ref().and_then(Probe::take) {
         card.pending_draft = None;
-        if let Ok(result) = &answer
-            && let Some(tools) = result.tools
-        {
-            card.chat_only = !tools;
+        // A form changed since says nothing about the model now in it, and its tools switch stays as it is.
+        if card.draft_asked == (card.address.text.clone(), card.model.text.clone(), card.key.text.clone()) {
+            if let Ok(result) = &answer
+                && let Some(tools) = result.tools
+            {
+                card.chat_only = !tools;
+            }
+            card.said = Some(words(answer));
+        } else if card.said.as_ref().is_some_and(|(said, _)| said == TESTING) {
+            card.said = None;
         }
-        card.said = Some(words(answer));
         changed = true;
     }
     let mut reload_kept = false;
@@ -220,7 +250,7 @@ pub(super) fn reload(s:&mut State){
     let Some(root)=s.data.as_ref().map(|store|store.root().to_path_buf()) else{return};
     let card=&mut s.own_models;
     if card.list_root.as_ref().is_some_and(|old|old!=&root){
-        card.models.clear();card.armed.clear();
+        card.models.clear();card.armed.clear();card.pending_remove.clear();
     }
     card.list_root=Some(root.clone());
     card.list_asked=true;
@@ -262,8 +292,39 @@ fn finish_list_test(s:&mut State){
     }
 }
 
+/// Removing also asks the system's key store to forget the key, which has no time limit, so it is waited for off the
+/// window's thread. The row stays until it is done.
+fn poll_remove(s: &mut State) -> bool {
+    let card = &mut s.own_models;
+    let landed: Vec<String> = card.pending_remove.iter().filter(|(_, job)| !job.is_pending()).map(|(id, _)| id.clone()).collect();
+    if landed.is_empty() { return false; }
+    for id in landed {
+        let done = card.pending_remove.remove(&id).and_then(|job| job.take())
+            .unwrap_or_else(|| Err("That model could not be removed.".into()));
+        match done {
+            Ok(()) => card.models.retain(|model| model.own_id != id),
+            Err(why) => card.said = Some((why, false)),
+        }
+    }
+    reload(s);
+    true
+}
+
+#[cfg(test)]
+fn finish_remove_test(s: &mut State) {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    while !s.own_models.pending_remove.is_empty() {
+        poll_remove(s);
+        assert!(std::time::Instant::now() < end, "the model was never removed");
+        std::thread::yield_now();
+    }
+}
+
 struct AddReceipt {
+    /// The name, model, address and key that were in the form.
+    sent: [String; 4],
     profile: std::path::PathBuf,
+    visit: u64,
     answer: Result<PublicOwnModel, String>,
 }
 
@@ -281,8 +342,12 @@ fn add(s: &mut State) {
     #[cfg(test)]
     let gate = card.add_gate.take();
     card.said = None;
+    let sent = [name.clone(), model.clone(), address.clone(), key.clone()];
+    let visit=card.visit;
     job.request((), move |()| AddReceipt {
+        sent,
         profile,
+        visit,
         answer: catch_unwind(AssertUnwindSafe(|| {
             #[cfg(test)]
             if let Some(gate) = gate { gate(); }
@@ -304,16 +369,22 @@ fn poll_add(s: &mut State) -> bool {
     if !s.data.as_ref().is_some_and(|store| store.root() == receipt.profile) { return true; }
     match receipt.answer {
         Ok(added) => {
-            s.own_models.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
+            if receipt.visit == s.own_models.visit {
+                // Only what was added goes: the next model's words, typed while this one was saved, stay.
+                let card = &mut s.own_models;
+                let [name, model, address, key] = &receipt.sent;
+                if card.model.text == *model && card.address.text == *address { card.chat_only = false; }
+                if card.name.text == *name { card.name = model_edit(60); }
+                if card.model.text == *model { card.model = model_edit(200); }
+                if card.address.text == *address { card.address = model_edit(500); }
+                if card.key.text == *key { card.key = model_edit(4000); }
+                card.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
+            }
             s.own_models.models.retain(|model|model.own_id!=added.own_id);
             s.own_models.models.push(added);
-            s.own_models.name = model_edit(60);
-            s.own_models.model = model_edit(200);
-            s.own_models.address = model_edit(500);
-            s.own_models.key = model_edit(4000);
-            s.own_models.chat_only = false;
         }
-        Err(why) => s.own_models.said = Some((why, false)),
+        Err(why) if receipt.visit == s.own_models.visit => s.own_models.said = Some((why, false)),
+        Err(_) => {},
     }
     reload(s);
     true
@@ -355,20 +426,15 @@ fn press_remove(s: &mut State, id: &str, name: &str, now: PressTime) {
             return;
         }
         s.own_models.armed.remove(id);
-        if let Some(models)=store(s){
-            match models.remove(id){
-                Ok(())=>s.own_models.models.retain(|model|model.own_id!=id),
-                Err(why)=>s.own_models.said=Some((why,false)),
-            }
-        }
-        reload(s);
-    } else {
+        let Some(models) = store(s) else { return };
+        let card = &mut s.own_models;
+        if card.pending_remove.contains_key(id) { return; }
+        let job = card.waker.clone().map_or_else(Latest::default, Latest::new).own_workers();
+        job.request((models, id.to_owned()), |(models, id)| models.remove(&id));
+        card.pending_remove.insert(id.to_owned(), job);
+    } else if !s.own_models.pending_remove.contains_key(id) {
         s.own_models.armed.insert(id.to_owned(), (name.to_owned(), now));
     }
-}
-
-fn host_of(base_url: &str) -> String {
-    base_url.split("://").nth(1).unwrap_or(base_url).split('/').next().unwrap_or(base_url).to_owned()
 }
 
 fn field(
@@ -412,7 +478,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             kept_rows = kept_rows.child(el().w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)));
         }
         let (id, name) = (kept.own_id.clone(), kept.name.clone());
-        let meta = format!("{} \u{b7} {} \u{b7} {}{}", kept.model, host_of(&kept.base_url), if kept.has_key { "key kept" } else { "no key" }, if kept.chat_only { " \u{b7} chat only" } else { "" });
+        let meta = format!("{} \u{b7} {} \u{b7} {}{}", kept.model, locust_core::own_models::host_of(&kept.base_url), if kept.has_key { "key kept" } else { "no key" }, if kept.chat_only { " \u{b7} chat only" } else { "" });
         let tested = card.tested.get(&kept.own_id).cloned();
         let chat_only = kept.chat_only;
         kept_rows = kept_rows.child(
@@ -456,7 +522,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     let confirm = format!("{label}?");
                     let armed = card.armed.get(&id).is_some_and(|(armed_name, _)| armed_name == &name);
                     let button = crate::look::controls::button(
-                        &l, if armed { &confirm } else { "Remove" }, crate::look::controls::Tone::Neutral, false,
+                        &l, if armed { &confirm } else { "Remove" }, crate::look::controls::Tone::Neutral, card.pending_remove.contains_key(&id),
                     )
                         .border_layout().key(format!("own-model-remove-{id}"))
                         .label(if armed { confirm.clone() } else { label });

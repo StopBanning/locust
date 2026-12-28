@@ -1,7 +1,7 @@
 //! Windows' dedicated local transport for the same Claude permission host.
 //! It has no authority to decide: after authentication, plan_write_answer
 //! and Channel::ask_claude are the original host's answer road.
-use super::{Bridge, bridge_executable, plan_write_answer};
+use super::{APPROVAL_WAIT, Bridge, bridge_executable, plan_write_answer, settled};
 use crate::approval::Channel;
 use crate::runtime::windows_pipe::{self, Config, Pipe, Stop};
 use serde_json::{Value, json};
@@ -10,7 +10,6 @@ use crate::runtime::permission_wire::{nonce, proof, verified};
 
 const FRAME: usize = 256 * 1024;
 const HEADER_WAIT: Duration = Duration::from_secs(5);
-const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 const TOKEN_ENV: &str = "LOCUST_PERMISSION_TOKEN";
 const ACK: &[u8] = b"received\n";
 
@@ -79,15 +78,15 @@ pub(super) fn prepare(channel: Arc<Channel>, mission: &str, run: &str, cwd: &str
                 let name = request["tool_name"].as_str()?;
                 if name.is_empty() || !request.is_object() { return None; }
                 let deadline = Instant::now() + APPROVAL_WAIT;
-                let cancelled = || ending.stopped() || cancel.load(Ordering::Relaxed) ||
-                    Instant::now() >= deadline || pipe.peer_closed();
+                let ended = || ending.stopped() || cancel.load(Ordering::Relaxed) || pipe.peer_closed();
+                let cancelled = || ended() || Instant::now() >= deadline;
                 if cancelled() { return None; }
                 if let Some(answer) = plans.as_deref().and_then(|plan| plan_write_answer(plan, &folder, name, &request["input"])) {
                     return (!cancelled()).then_some(answer);
                 }
                 let answer = ch.ask_claude(&rid, &mid, request["tool_use_id"].as_str().unwrap_or("permission"),
-                    name, &request["input"], &folder, &cancelled).ok()?;
-                (!cancelled()).then_some(answer)
+                    name, &request["input"], &folder, &cancelled).ok();
+                settled(answer, ended(), Instant::now() >= deadline)
             })().unwrap_or_else(denied);
             let signed = if let Some((client, server)) = peers {
                 proof(&token, "answer", &client, &server, &answer)
@@ -128,7 +127,7 @@ pub(super) fn ask_with_token(socket: &str, token: &str, arguments: &Value) -> io
     let pipe = Pipe::connect(socket, Instant::now() + HEADER_WAIT)?;
     let stop = Stop::new()?;
     let (client,server) = authenticated_request(&pipe,&stop,token,arguments)?;
-    let reply = frame(&pipe, &stop, APPROVAL_WAIT)?;
+    let reply = frame(&pipe, &stop, APPROVAL_WAIT + Duration::from_secs(10))?;
     let answer = reply.get("answer").ok_or_else(bad_proof)?;
     if !verified(token, "answer", &client, &server, answer, reply["proof"].as_str().ok_or_else(bad_proof)?) ||
         !matches!(answer["behavior"].as_str(), Some("allow" | "deny")) {
@@ -389,4 +388,128 @@ fn job250_windows_plan_rejects_junction_escape_and_device_names_through_the_same
     // Remove the test junction itself, not its target.
     std::fs::remove_dir(plans.join("escape")).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+mod job252_plan_start_tests {
+    use super::*;
+    use std::{fs,path::{Path,PathBuf},sync::atomic::AtomicU64};
+
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    struct Fixture{
+        root:PathBuf,
+        config:PathBuf,
+        plans:PathBuf,
+        project:PathBuf,
+    }
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("locust-plan-start-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+            let config=root.join(".claude");
+            let plans=config.join("plans");
+            let project=root.join("project");
+            fs::create_dir_all(&project).unwrap();
+            Self{root,config,plans,project}
+        }
+        fn prepare(&self)->io::Result<(Arc<Channel>,Bridge)>{
+            let ch=Channel::new();
+            // Use the exact admission road and derived config plans name
+            // used before a Claude Plan CLI is launched.
+            let bridge=Bridge::prepare_in(ch.clone(),"fixture_first_plan","run_fixture_first_plan",
+                &self.project.to_string_lossy(),Arc::new(AtomicBool::new(false)),Some(self.plans.clone()))?;
+            Ok((ch,bridge))
+        }
+    }
+    impl Drop for Fixture{
+        fn drop(&mut self){let _=fs::remove_dir_all(&self.root);}
+    }
+    fn request(bridge:&Bridge,target:&Path)->(Value,Value){
+        let config:Value=serde_json::from_slice(&fs::read(bridge.config()).unwrap()).unwrap();
+        let spec=&config["mcpServers"]["locust"];
+        let name=spec["args"][1].as_str().unwrap();
+        let token=spec["env"][TOKEN_ENV].as_str().unwrap();
+        let input=json!({"file_path":target,"content":"# Fixture plan"});
+        let answer=ask_with_token(name,token,&json!({"tool_name":"Write","input":input.clone()})).unwrap();
+        (input,answer)
+    }
+    fn refused(answer:&Value){
+        assert_eq!(answer["behavior"],"deny");
+        assert_eq!(answer["message"],super::super::PLAN_WRITE_REFUSED);
+    }
+
+    #[test]
+    fn job252_first_claude_plan_starts_without_a_config_folder_and_does_not_create_it(){
+        let f=Fixture::new();
+        assert!(!f.config.exists());
+        let (ch,bridge)=f.prepare().expect("a first Plan can launch");
+        assert!(!f.config.exists(),"the host did not create the person's folder");
+        refused(&request(&bridge,&f.plans.join("first.md")).1);
+        assert!(!f.config.exists(),"even an early Write cannot make the plan root");
+        assert!(ch.waiting().is_empty());
+    }
+
+    #[test]
+    fn job252_claude_plan_starts_when_only_the_plans_folder_is_missing(){
+        let f=Fixture::new();
+        fs::create_dir(&f.config).unwrap();
+        fs::write(f.config.join("kept"),b"fixture config").unwrap();
+        let (ch,bridge)=f.prepare().expect("Plan can launch before Claude creates plans");
+        assert!(!f.plans.exists());
+        refused(&request(&bridge,&f.plans.join("first.md")).1);
+        assert!(!f.plans.exists());
+        assert_eq!(fs::read(f.config.join("kept")).unwrap(),b"fixture config");
+        assert!(ch.waiting().is_empty());
+    }
+
+    #[test]
+    fn job252_claude_can_write_when_its_cli_creates_the_ordinary_plans_root_after_start(){
+        let f=Fixture::new();
+        let (ch,bridge)=f.prepare().unwrap();
+        assert!(!f.config.exists());
+        refused(&request(&bridge,&f.plans.join("first.md")).1);
+        // The stand-in CLI, not the bridge, creates its own directory.
+        fs::create_dir_all(&f.plans).unwrap();
+        let (input,answer)=request(&bridge,&f.plans.join("first.md"));
+        assert_eq!(answer["behavior"],"allow");
+        assert_eq!(answer["updatedInput"],input);
+        assert!(!f.plans.join("first.md").exists(),"an allow answers the CLI, it does not write the file");
+        refused(&request(&bridge,&f.project.join("outside.md")).1);
+        assert!(ch.waiting().is_empty());
+    }
+
+    #[test]
+    fn job252_claude_refuses_a_junction_inserted_as_the_plans_root_after_start(){
+        let f=Fixture::new();
+        fs::create_dir(&f.config).unwrap();
+        let (ch,bridge)=f.prepare().unwrap();
+        fs::write(f.project.join("kept.md"),b"project stays").unwrap();
+        crate::store_windows_tests::junction(&f.plans,&f.project);
+        refused(&request(&bridge,&f.plans.join("kept.md")).1);
+        assert_eq!(fs::read(f.project.join("kept.md")).unwrap(),b"project stays");
+        assert!(ch.waiting().is_empty());
+        drop(bridge);
+        fs::remove_dir(&f.plans).unwrap();
+    }
+
+    #[test]
+    fn job252_claude_refuses_an_existing_file_or_junction_before_start_even_when_plans_is_absent(){
+        for at_root in [false,true]{
+            for junction in [false,true]{
+                let f=Fixture::new();
+                let wrong=if at_root{&f.plans}else{&f.config};
+                if at_root{fs::create_dir(&f.config).unwrap();}
+                if junction{
+                    crate::store_windows_tests::junction(wrong,&f.project);
+                }else{
+                    fs::write(wrong,b"not a folder").unwrap();
+                }
+                let answer=f.prepare();
+                let why=match answer{Ok(_)=>panic!("Plan started through a wrong existing component"),Err(e)=>e.to_string()};
+                assert_eq!(why,"Claude Code's plans folder could not be determined. Nothing was started.");
+                assert_eq!(fs::read_dir(&f.project).unwrap().count(),0);
+                if junction{fs::remove_dir(wrong).unwrap();}
+                else{assert_eq!(fs::read(wrong).unwrap(),b"not a folder");}
+            }
+        }
+    }
 }

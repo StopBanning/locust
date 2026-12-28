@@ -444,7 +444,8 @@ impl Kept {
             cards: self.cards.clone(),
             look_ids: self.look_ids.clone(),
             last_look_at: self.last_look_at.clone(),
-            model_said: self.pending_looks.values().any(|r|r.retrying)
+            // Only while a card it is about is still there: an answer nobody waits for any more is not said for ever.
+            model_said: self.pending_looks.values().any(|r|r.retrying&&self.cards.iter().any(|c|r.card_ids.contains(&c.card_id)))
                 .then(||"Scout’s next answer has not been confirmed. These cards are in Locust’s words.".into())
                 .or_else(||self.model_said.clone()),
             today: self.today.as_ref().filter(|t| t.day == day).cloned(),
@@ -560,12 +561,26 @@ pub struct LoadedKept {
     pub save_to_disk: bool,
 }
 
-pub fn load_kept_with<R, Sleep>(
-    files: &ScoutFiles,
-    now: DateTime<FixedOffset>,
-    mut reader: R,
-    mut sleep: Sleep,
-) -> LoadedKept
+/// Scout's file for the process that keeps it: one it cannot parse is moved aside, so the next save starts fresh.
+pub fn load_kept_with<R, Sleep>(files: &ScoutFiles, now: DateTime<FixedOffset>, reader: R, sleep: Sleep) -> LoadedKept
+where
+    R: FnMut(&Path) -> io::Result<String>,
+    Sleep: FnMut(Duration),
+{
+    load_with(files, Some(now), reader, sleep)
+}
+
+/// Scout's file for anyone who only reads it: a damaged one is left where it is.
+pub fn read_kept_with<R, Sleep>(files: &ScoutFiles, reader: R, sleep: Sleep) -> Kept
+where
+    R: FnMut(&Path) -> io::Result<String>,
+    Sleep: FnMut(Duration),
+{
+    load_with(files, None, reader, sleep).kept
+}
+
+/// `aside`: when to say a file that cannot be parsed was moved aside, or None to leave it.
+fn load_with<R, Sleep>(files: &ScoutFiles, aside: Option<DateTime<FixedOffset>>, mut reader: R, mut sleep: Sleep) -> LoadedKept
 where
     R: FnMut(&Path) -> io::Result<String>,
     Sleep: FnMut(Duration),
@@ -617,7 +632,8 @@ where
         },
         Err(_) => {
             if from_native {
-                if let Some(parent) = path.parent()
+                if let Some(now) = aside
+                    && let Some(parent) = path.parent()
                     && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
                 {
                     let stamp = iso_string(now).replace([':', '.'], "-");

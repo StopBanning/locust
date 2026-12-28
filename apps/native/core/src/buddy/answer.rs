@@ -51,7 +51,8 @@ pub fn buttons_for(event: &Value) -> Option<Buttons> {
         ("PermissionRequest", "Edit" | "Write" | "MultiEdit" | "NotebookEdit") => {
             let file = input_text(event, "file_path").or_else(|| input_text(event, "notebook_path"))?;
             let file = Path::new(file);
-            (inside(file, cwd) && !reaches_what_runs(file, cwd)).then_some(Buttons::Approve)
+            // A path the bubble cannot show whole is not one to allow from it.
+            (inside(file, cwd) && !reaches_what_runs(file, cwd) && file.as_os_str().len() <= SHOWN_MAX).then_some(Buttons::Approve)
         }
         ("PreToolUse", "AskUserQuestion") => single_choice(event),
         _ => None,
@@ -82,7 +83,11 @@ const GUARDED_NAMES: &[&str] = &[".git", ".claude", ".mcp.json", ".github", ".gi
 fn reaches_what_runs(path: &Path, cwd: &Path) -> bool {
     let rest = path.strip_prefix(cwd).unwrap_or(path);
     rest.components().any(|c| match c {
-        Component::Normal(name) => name.to_str().is_none_or(|name| GUARDED_NAMES.contains(&name) || name.starts_with(".env")),
+        Component::Normal(name) => name.to_str().is_none_or(|name| {
+            // A Mac's and a Windows drive read `.Git` as `.git`.
+            let name = name.to_lowercase();
+            GUARDED_NAMES.contains(&name.as_str()) || name.starts_with(".env")
+        }),
         _ => false,
     })
 }
@@ -124,11 +129,24 @@ fn everyday_command(command: &str, cwd: &Path) -> bool {
     }
     let all = words(command);
     // Every word that names a place must stay inside the folder: no home, no root, no way up.
-    let leaves = all.iter().any(|w| {
-        let w = w.trim_start_matches(|c| c == '=' || c == '\'' || c == '"');
-        w.starts_with('~') || w.split('/').any(|part| part == "..") || (w.starts_with('/') && !inside(Path::new(w), cwd)) || reaches_what_runs(Path::new(w), cwd)
+    // A place can stand inside an option too: `--output=/a`, `-C/a`.
+    let places = all.iter().flat_map(|w| {
+        let value = w.split_once('=').map(|(_, value)| value);
+        let glued = w.strip_prefix('-').filter(|rest| !rest.starts_with('-')).and_then(|rest| rest.get(1..));
+        [Some(*w), value, glued].into_iter().flatten().filter(|place| !place.is_empty())
     });
-    if leaves || all.iter().any(|w| w.starts_with("--force") || *w == "--amend" || *w == "-f" || *w == "--hard" || *w == "--delete") {
+    let leaves = places.into_iter().any(|w| {
+        let w = w.trim_start_matches(|c| c == '=' || c == '\'' || c == '"');
+        let word = Path::new(w);
+        // PowerShell/Git Bash may name a DOS drive with forward slashes.
+        // A drive-relative word has a prefix too, but is not an absolute
+        // name we can prove lies under this cwd. Root-relative words were
+        // already refused on every system.
+        let names_root = w.starts_with('/') || word.has_root() ||
+            matches!(word.components().next(), Some(Component::Prefix(_)));
+        w.starts_with('~') || w.split('/').any(|part| part == "..") || (names_root && !inside(word, cwd)) || reaches_what_runs(word, cwd)
+    });
+    if leaves || all.iter().any(|w| w.starts_with("--force") || w.starts_with("--output") || *w == "--amend" || *w == "--fix" || *w == "-f" || *w == "--hard" || *w == "--delete") {
         return false;
     }
     // Each command in the chain: a risky program, or a risky subcommand of a known one.

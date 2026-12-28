@@ -430,3 +430,18 @@ fn job232_pending_send_clock_advances_and_prefixed_progress_is_not_repeated() {
     rt.frame(0.016);
     assert!(has_key(&rt,"composer-status"),"an error must still be seen");
 }
+
+#[test]
+fn job253_a_refused_idle_starter_does_not_replace_the_draft() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    rt.update(|s, _| {
+        s.draft.replace_text("A message I have not finished");
+        s.route_can_run = false;
+    });
+    rt.frame(0.016);
+    press(&mut rt, "idle-starter-0");
+    rt.frame(0.016);
+    assert!(rt.state.flight.is_none(), "the route refused this starter");
+    assert_eq!(rt.state.draft.text, "A message I have not finished",
+        "a starter that did not send must not replace the person's draft");
+}

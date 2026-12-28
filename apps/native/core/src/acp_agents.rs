@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -526,8 +525,12 @@ pub fn test_acp_agent(
         Ok(v) => v,
         Err("exited") => {
             drop(stdin);
+            // Something the agent started can hold its error pipe open long after it: what was said by then is enough.
             if let Some(join) = stderr_join {
-                let _ = join.join();
+                let until = Instant::now() + Duration::from_secs(1);
+                while !join.is_finished() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
             let said: String = stderr_tail
                 .as_ref()
@@ -619,18 +622,22 @@ pub fn test_acp_agent(
 
 /// Reads saved custom ACP agents from `<dir>/acp-agents.json` (missing or malformed file reads as empty).
 pub fn read_saved_agents(directory: &Path) -> Vec<AcpAgent> {
-    let path = directory.join(ACP_AGENTS_FILE);
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
+    saved_agents_checked(directory).unwrap_or_default()
+}
+
+/// The same, for a change: a list that is there and does not read is not an empty one, and is never written over.
+fn saved_agents_checked(directory: &Path) -> Result<Vec<AcpAgent>, String> {
+    let unread = || "The list of your own agents could not be read, so nothing was changed.".to_owned();
+    let file = match std::fs::File::open(directory.join(ACP_AGENTS_FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(unread()),
     };
     let mut bytes = Vec::new();
     if file.take(1_000_001).read_to_end(&mut bytes).is_err() || bytes.len() > 1_000_000 {
-        return Vec::new();
+        return Err(unread());
     }
-    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    parsed_acp_agents(&value)
+    Ok(parsed_acp_agents(&serde_json::from_slice::<Value>(&bytes).map_err(|_| unread())?))
 }
 
 /// Reads custom ACP agents for a `Store`: native's own `acp-agents.json` if present, else Electron's read-only.
@@ -651,7 +658,6 @@ pub struct AcpAgentsStore {
     locate: Box<dyn Fn(&str) -> Option<AcpExecutableLaunch> + Send + Sync>,
     scratch: Option<Box<dyn Fn() -> io::Result<PathBuf> + Send + Sync>>,
     timeout: Duration,
-    serial: Mutex<()>,
 }
 
 impl AcpAgentsStore {
@@ -665,7 +671,6 @@ impl AcpAgentsStore {
             locate: Box::new(locate),
             scratch: None,
             timeout: TEST_TIMEOUT,
-            serial: Mutex::new(()),
         }
     }
 
@@ -692,10 +697,31 @@ impl AcpAgentsStore {
 
     /// The saved agents: this store's own file, else the fallback's.
     fn read(&self) -> Vec<AcpAgent> {
+        self.read_checked().unwrap_or_default()
+    }
+
+    fn read_checked(&self) -> Result<Vec<AcpAgent>, String> {
         match &self.fallback {
-            Some(fallback) if !self.directory.join(ACP_AGENTS_FILE).is_file() => read_saved_agents(fallback),
-            _ => read_saved_agents(&self.directory),
+            Some(fallback) if !self.directory.join(ACP_AGENTS_FILE).exists() => saved_agents_checked(fallback),
+            _ => saved_agents_checked(&self.directory),
         }
+    }
+
+    /// The list with room for `clean`, a name nobody has yet.
+    fn with_room_for(&self, clean: &str) -> Result<Vec<AcpAgent>, String> {
+        let agents = self.read_checked()?;
+        if agents.len() >= MAX_ACP_AGENTS {
+            return Err(format!(
+                "Locust keeps up to {MAX_ACP_AGENTS} of your own agents. Remove one first."
+            ));
+        }
+        if agents
+            .iter()
+            .any(|agent| agent.name.to_lowercase() == clean.to_lowercase())
+        {
+            return Err(format!("You already have an agent called {clean}."));
+        }
+        Ok(agents)
     }
 
     pub fn with_scratch(
@@ -710,17 +736,22 @@ impl AcpAgentsStore {
         std::fs::create_dir_all(&self.directory)
             .map_err(|e| format!("Could not save custom agents: {e}"))?;
         let file = self.directory.join(ACP_AGENTS_FILE);
-        let tmp = self.directory.join(format!("{ACP_AGENTS_FILE}.tmp"));
+        let tmp = self.directory.join(format!("{ACP_AGENTS_FILE}.{}-{}.tmp", std::process::id(), crate::invariants::unique_nanos()));
         let body = serde_json::to_string_pretty(&json!({
             "agents": agents.iter().map(AcpAgent::to_json).collect::<Vec<_>>()
         }))
         .map_err(|e| format!("Could not encode custom agents: {e}"))?;
-        std::fs::write(&tmp, body).map_err(|e| format!("Could not write custom agents: {e}"))?;
-        std::fs::rename(&tmp, &file).map_err(|e| format!("Could not replace custom agents: {e}"))
+        let done = std::fs::write(&tmp, body)
+            .map_err(|e| format!("Could not write custom agents: {e}"))
+            .and_then(|()| std::fs::rename(&tmp, &file).map_err(|e| format!("Could not replace custom agents: {e}")));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        done
     }
 
     pub fn list(&self) -> Result<Vec<AcpAgent>, String> {
-        Ok(self.read())
+        self.read_checked()
     }
 
     pub fn test(&self, command_line: &str) -> Result<AcpAgentAnswer, String> {
@@ -735,23 +766,15 @@ impl AcpAgentsStore {
     }
 
     pub fn save(&self, name: &str, command_line: &str) -> Result<Vec<AcpAgent>, String> {
-        let _lock = crate::invariants::gate(&self.serial);
         let Some(clean) = clean_agent_name(name) else {
             return Err("Give it a name of up to 40 letters.".into());
         };
-        let mut agents = self.read();
-        if agents.len() >= MAX_ACP_AGENTS {
-            return Err(format!(
-                "Locust keeps up to {MAX_ACP_AGENTS} of your own agents. Remove one first."
-            ));
-        }
-        if agents
-            .iter()
-            .any(|agent| agent.name.to_lowercase() == clean.to_lowercase())
-        {
-            return Err(format!("You already have an agent called {clean}."));
-        }
+        self.with_room_for(&clean)?;
+        // The test can take most of a minute. The list is read again after it, with nobody else changing it: one removed
+        // meanwhile stays removed.
         let answer = self.test(command_line)?;
+        let _lock = crate::shared_write::hold(&self.directory, ACP_AGENTS_FILE)?;
+        let mut agents = self.with_room_for(&clean)?;
         let taken: Vec<String> = agents.iter().map(|a| a.id.clone()).collect();
         let agent = AcpAgent {
             id: acp_agent_id(&clean, &taken),
@@ -766,8 +789,8 @@ impl AcpAgentsStore {
     }
 
     pub fn remove(&self, id: &str) -> Result<Vec<AcpAgent>, String> {
-        let _lock = crate::invariants::gate(&self.serial);
-        let agents = self.read();
+        let _lock = crate::shared_write::hold(&self.directory, ACP_AGENTS_FILE)?;
+        let agents = self.read_checked()?;
         let kept: Vec<AcpAgent> = agents.into_iter().filter(|a| a.id != id).collect();
         self.write_agents(&kept)?;
         Ok(kept)

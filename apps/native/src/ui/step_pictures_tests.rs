@@ -406,6 +406,41 @@ fn a_picture_changed_on_disk_gets_a_new_decode_after_the_data_poll() {
     assert_eq!(before.size(), Some([4,2]));
 }
 
+#[test]
+fn a_picture_deleted_and_drawn_again_comes_back() {
+    let (mut rt, dir, _woke) = picture_window();
+    let chart = dir.0.join("chart.png");
+    let look = |rt: &mut rune::Runtime<State>, now: f64| {
+        rt.update_if(|s, _| poll_changed(s, now));
+        wait_for_scan(&rt.state);
+        rt.update_if(|s, _| poll_changed(s, now + 0.25));
+        rt.frame(0.0);
+    };
+    std::fs::remove_file(&chart).unwrap();
+    look(&mut rt, 1.0);
+    assert!(thread_picture(&rt.state, "chart.png").is_none(), "the file is gone");
+    std::fs::write(&chart, tiny_png()).unwrap();
+    look(&mut rt, 3.0);
+    assert!(thread_picture(&rt.state, "chart.png").is_some(), "drawn again, so back");
+}
+
+#[test]
+fn a_reply_draws_a_picture_whose_name_has_a_space_or_a_bracket() {
+    for (name, written) in [("my chart.png", "<my chart.png>"), ("chart(1).png", "chart(1).png")] {
+        let (s, dir) = state_in_folder();
+        std::fs::write(dir.0.join(name), tiny_png()).unwrap();
+        let (pictures, _) = reply_drawn(&format!("Here:\n\n![Revenue]({written})\n"), s);
+        assert_eq!(pictures, [format!("Open {name}")]);
+    }
+}
+
+#[test]
+fn a_links_place_in_angle_brackets_is_not_taken_for_a_tag() {
+    let kept = |line: &str| crate::markdown_prep::keep_html_as_words(line);
+    assert_eq!(kept("[Notes](<my notes.md>) for <model>"), "[Notes](<my notes.md>) for \\<model>");
+    assert_eq!(kept("[Notes](</div> and on"), "[Notes](\\</div> and on");
+}
+
 /// An unchanged scan intentionally sends no wake. In these fixtures wait
 /// for worker settlement rather than assume it finished in one frame.
 fn wait_for_scan(s: &State) {

@@ -225,6 +225,13 @@ fn create_records_only_a_successful_eligible_repository_machine() {
 // case: sends this folder as one commit made with a scratch index, so the person's own staging is untouched
 #[test]
 fn bring_uses_only_the_scratch_index_and_streams_bundle_bytes_to_the_owned_machine() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     let git_calls = Mutex::new(Vec::new());
     let common = ScratchIndex::new().unwrap();
     let git = |r: GitRequest<'_>| {
@@ -395,6 +402,13 @@ fn pulls_from_this_computer_without_turning_a_title_into_a_flag() {
 
 #[test]
 fn real_cloud_turn_prepare_uses_the_owner_gate_before_any_agent_install_or_bundle() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     let gh_calls = Mutex::new(Vec::new());
     let gh = |r: GhRequest<'_>| {
         gh_calls.lock().unwrap().push(r.args.to_vec());
@@ -483,6 +497,13 @@ fn real_cloud_turn_prepare_uses_the_owner_gate_before_any_agent_install_or_bundl
 
 #[test]
 fn local_git_snapshot_preserves_index_worktree_and_head_without_any_remote() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     use std::process::Command;
     let scratch = ScratchIndex::new().unwrap();
     let directory = &scratch.0;
@@ -634,6 +655,13 @@ fn a_refusal_keeps_a_safe_last_reason_and_never_copies_a_credential() {
 
 #[test]
 fn bring_says_why_git_refused_a_local_step() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     // cloud-computer.ts:793–796: the local git step supplies the reason.
     let git = |_: GitRequest<'_>| {
         failed("fatal: not a git repository (or any of the parent directories): .git")
@@ -742,16 +770,37 @@ fn interrupted_bundle(mark_owned: bool, another_sender: bool) {
 
 #[test]
 fn bring_recovers_the_ref_left_by_an_interrupted_send() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     interrupted_bundle(true, false)
 }
 
 #[test]
 fn bring_never_reclaims_a_ref_it_did_not_mark() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     interrupted_bundle(false, false)
 }
 
 #[test]
 fn bring_does_not_reclaim_a_ref_while_a_sender_holds_the_repository() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     interrupted_bundle(true, true)
 }
 
@@ -819,6 +868,37 @@ fn unfamiliar_reasons_drop_every_potential_secret_instead_of_a_partial_line() {
             "unsafe case {index}"
         );
     }
+}
+
+#[test]
+fn a_refused_pull_request_does_not_ask_for_the_codespaces_permission() {
+    let gh = |_: GhRequest<'_>| failed("HTTP 403: Resource not accessible by integration");
+    let host = CloudComputerHost::new(&gh, &never_git, []);
+    let opened = host.open_pull_request(REPO, "locust/x", "main", "Title", "Body").unwrap_err();
+    assert!(opened.starts_with("GitHub did not open the pull request") && opened != MISSING_PERMISSION, "{opened}");
+    let read = host.pull_request_open(REPO, 12).unwrap_err();
+    assert!(read.starts_with("GitHub did not say whether the pull request is open"), "{read}");
+}
+
+#[test]
+fn a_folder_past_the_limit_is_said_to_be_too_big_and_its_temporary_ref_still_goes() {
+    let calls = Mutex::new(Vec::new());
+    let common = ScratchIndex::new().unwrap();
+    let git = |r: GitRequest<'_>| {
+        calls.lock().unwrap().push(r.args.to_vec());
+        match r.args.get(1).map(String::as_str) {
+            Some("--path-format=absolute") => answer(common.0.to_str().unwrap()),
+            Some("--verify") => CommandAnswer { code: 1, ..answer("") },
+            // What the runner answers for a program that wrote more than it may.
+            Some("create") => CommandAnswer { code: 125, ..answer("") },
+            _ => fake_bundle(r),
+        }
+    };
+    let gh = |_: GhRequest<'_>| panic!("nothing is sent");
+    let host = CloudComputerHost::new(&gh, &git, receipt());
+    let why = host.bring(NAME, REPO, Path::new("fixture-folder"), TASK).unwrap_err();
+    assert!(why.contains("more than 100 MB"), "{why}");
+    assert_eq!(calls.into_inner().unwrap().last().unwrap()[..3], words(&["update-ref", "--no-deref", "-d"]));
 }
 
 // Electron cloud-computer.ts:865–871 accepts a pull number only as digits.

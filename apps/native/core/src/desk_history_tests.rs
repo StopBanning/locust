@@ -239,6 +239,67 @@ fn job219_desk_history_keeps_every_listed_identity_when_the_transcripts_exceed_b
     assert_eq!(f.one(last)["ok"], true, "an older row can be opened whole");
 }
 
+// The page is told a running reply's next words live and never asks for it whole, so its row always carries it.
+#[test]
+fn running_conversations_are_whole_whatever_their_size_or_place_in_the_list() {
+    let f = Fixture::new();
+    let old = |id: &str| {
+        // The writer's clock is this moment, so what makes a row old is every later one.
+        let mut writer = f.writer(id, &Value::Null, None);
+        for piece in 0..28 {
+            message(&mut writer, &format!("reply_{piece}"), &"x".repeat(110_000), true, "replace");
+        }
+    };
+    old("m_busy_one");
+    old("m_busy_two");
+    for i in 0..FULL_MISSIONS + 1 {
+        let mut writer = f.writer(&format!("m_later_{i:02}"), &Value::Null, None);
+        message(&mut writer, "reply", "Small", true, "replace");
+    }
+    let p = PresentationReads {
+        live_mission_ids: Some(vec!["m_busy_one".into(), "m_busy_two".into()]),
+        ..Default::default()
+    };
+    let page = f.page(&p, &[]);
+    assert_eq!(page["ok"], true);
+    let rows = page["data"]["missions"].as_array().unwrap();
+    for id in ["m_busy_one", "m_busy_two"] {
+        let row = rows.iter().find(|row| row["missionId"] == id).unwrap();
+        assert!(row["digest"].is_string(), "{id} was sent as a bare row");
+        assert_eq!(row["events"].as_array().unwrap().len(), 28);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_conversation_that_cannot_be_opened_does_not_hide_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    drop(f.writer("m_open", &Value::Null, None));
+    drop(f.writer("m_shut", &Value::Null, None));
+    fs::set_permissions(f.file("m_shut"), fs::Permissions::from_mode(0o000)).unwrap();
+    let page = f.page(&known_empty(), &[]);
+    fs::set_permissions(f.file("m_shut"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(page["ok"], true, "{page}");
+    let ids: Vec<_> = page["data"]["missions"].as_array().unwrap().iter().map(|row| row["missionId"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["m_open"]);
+    assert_eq!(page["data"]["unreadableCount"], 1);
+}
+
+// missionView.ts:3879 draws a word given mid-turn from these three fields, and calls it a notice without them.
+#[test]
+fn words_said_to_a_running_turn_reach_the_browser_as_said() {
+    let f = Fixture::new();
+    let mut writer = f.writer("m_said", &Value::Null, None);
+    writer.append("adapter.diagnostic", json!({"level":"info","code":"host.steered","message":"Given.","terminal":false,
+        "evidence":{"redacted":true},"said":"Stop at 100.","from":"app","app":"Codex","messageId":"m1"}), None).unwrap();
+    drop(writer);
+    let payload = f.one("m_said")["data"]["mission"]["events"][0]["payload"].clone();
+    assert_eq!(payload["said"], "Stop at 100.");
+    assert_eq!(payload["from"], "app");
+    assert_eq!(payload["app"], "Codex");
+}
+
 #[test]
 fn job219_desk_history_native_copy_wins_and_a_mismatched_filename_never_names_another_turn() {
     let f = Fixture::new();
@@ -383,7 +444,7 @@ fn job219_desk_history_caps_the_list_and_keeps_the_bounded_ancestor_chain() {
         }
         let path = f.file(id);
         fs::write(&path, format!("{row}\n")).unwrap();
-        if old { fs::File::open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)).unwrap(); }
+        if old { fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)).unwrap(); }
     };
     for i in 0..220 {
         let parent = (i > 0).then(|| format!("old_{:03}", i - 1));

@@ -581,3 +581,45 @@ fn the_meta_shows_the_writers_face_and_opens_the_conversation() {
     assert_eq!(open.text.as_deref(), Some("Open the conversation"));
     assert!(inside(meta.rect, open.rect));
 }
+
+// MemoryScreen.tsx:604-606: the box keeps its own draft while the rest of the page saves and is read again.
+#[test]
+fn a_half_written_about_you_stays_through_every_other_save_on_the_page() {
+    let line = json!({"id": "ays_1", "text": "Prefers diffs.", "by": "Wren", "at": "2026-11-03T15:00:00.000Z"});
+    let (mut s, root) = on_disk(|store| people::settings(store, "I read diffs.", Some(vec![line])).unwrap());
+    // The team is known from start-up, before the box was ever filled: the saved note still reaches it.
+    s.people_panel.team = people::team(s.data.as_ref().unwrap()).unwrap();
+    s.people_panel.note = field_of("");
+    reload(&mut s);
+    assert_eq!(s.people_panel.note.text, "I read diffs.");
+    let mut rt = draw(s);
+    rt.update(|s, _| s.people_panel.note = field_of("Keep answers short"));
+    settle(&mut rt);
+    press(&mut rt, "memory-mode-ask");
+    assert_eq!(rt.state.people_panel.memory_mode, "ask", "the other choice was saved");
+    assert_eq!(rt.state.people_panel.note.text, "Keep answers short", "and the draft is as it was typed");
+    press(&mut rt, "memory-suggestion-add-ays_1");
+    let saved = |rt: &Runtime<State>| people::team(rt.state.data.as_ref().unwrap()).unwrap()["settings"]["aboutYou"].clone();
+    assert_eq!(saved(&rt), "I read diffs.\nPrefers diffs.");
+    assert_eq!(rt.state.people_panel.note.text, "Keep answers short\nPrefers diffs.", "saving the draft will not take the line out again");
+    press(&mut rt, "about-you-save");
+    assert_eq!(saved(&rt), "Keep answers short\nPrefers diffs.");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// people.rs `keep`: a suggestion whose memory has gone is dropped as it is refused.
+#[test]
+fn a_suggestion_dropped_as_it_was_refused_leaves_the_page_and_says_why() {
+    let (mut s, root) = on_disk(|store| {
+        let mut stale = proposed("mem_1", "Deploys go out on Fridays.");
+        stale["replaces"] = json!("mem_gone");
+        stale["basis"] = json!("from before");
+        store.save_json("memories.json", &json!({"schemaVersion": 1, "memories": [stale], "forgotten": []})).unwrap();
+    });
+    assert_eq!(s.people_panel.memories["memories"].as_array().unwrap().len(), 1);
+    action(&mut s, "mem_1", "keep");
+    wait_for_profile_test(&mut s);
+    assert!(s.people_panel.memory_error.as_deref().is_some_and(|why| why.contains("it was dropped")), "{:?}", s.people_panel.memory_error);
+    assert!(s.people_panel.memories["memories"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}

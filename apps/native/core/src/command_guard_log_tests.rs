@@ -16,7 +16,10 @@ fn names_the_guard_on_windows_the_way_codex_runs_a_hook_there_in_powershell_on_l
     // And elsewhere, a POSIX shell's quoting, as before.
     let mac = std::path::Path::new("/Applications/Locust \"Beta\".app/Contents/MacOS/Locust");
     assert_eq!(hook_command_logged(mac, None, false), "\"/Applications/Locust \\\"Beta\\\".app/Contents/MacOS/Locust\" --command-guard");
+    #[cfg(not(windows))]
     assert_eq!(hook_command_logged(mac, None, false), hook_command(mac), "no log named: the same line");
+    #[cfg(windows)]
+    assert_eq!(hook_command_logged(exe, None, true),hook_command(exe),"no log named: the same Windows line");
 }
 
 /// Both lines name Locust's own process, as Electron's two tests hold (a-codex-…:41, a-copilot-…:43).

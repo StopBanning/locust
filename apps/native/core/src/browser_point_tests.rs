@@ -268,3 +268,24 @@ fn is_cut_to_what_the_frame_shows_and_is_none_when_nothing_of_it_is() {
     assert_eq!(capture_rect_of(frame, Rect { x: -50.0, y: 250.0, width: 100.0, height: 200.0 }, 1.0), Some(Rect { x: 600.0, y: 350.0, width: 50.0, height: 50.0 }));
     assert_eq!(capture_rect_of(frame, Rect { x: 10.0, y: 400.0, width: 100.0, height: 50.0 }, 1.0), None);
 }
+
+// Said in the page's own names: a shown password and a card number are private however the field spells them.
+#[test]
+fn a_private_field_is_known_however_the_page_names_it() {
+    for (html, kind) in [
+        ("<input type=\"text\" name=\"newPassword\">", SensitiveKind::Password),
+        ("<input name=\"cardNumber\" aria-label=\"Card number\">", SensitiveKind::Payment),
+        ("<input id=\"cc_number\">", SensitiveKind::Payment),
+        ("<input aria-label=\"Security code\">", SensitiveKind::Payment),
+    ] {
+        assert_eq!(sensitive_kind_from_html(html), Some(kind), "{html}");
+    }
+    assert_eq!(sensitive_kind_from_html("<input name=\"discard\" aria-label=\"Business card name\">"), None);
+    let script = include_str!("browser_point.js");
+    let from = script.find("  const kindOf = (node) => {").unwrap();
+    let kind_of = &script[from..from + script[from..].find("\n  }\n").unwrap() + 4];
+    let run = format!("{kind_of}\nconst f = (attrs) => kindOf({{ getAttribute: (n) => attrs[n] ?? null }});
+        console.log([f({{type:'text',name:'newPassword'}}), f({{name:'cardNumber','aria-label':'Card number'}}), f({{id:'cc_number'}}), f({{name:'discard'}})].join(' '))");
+    let out = std::process::Command::new("node").arg("-e").arg(run).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "password payment payment", "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -34,7 +34,7 @@ fn a_codex_command_is_kept_by_its_exact_text_and_a_change_by_its_paths() {
     let changes = json!({"changes": [{"path": "src/b.ts"}, {"path": "src/a.ts", "movePath": "src/c.ts"}]});
     assert_eq!(
         codex_always_for(&Kind::FileChange, &changes, None),
-        Some(("codex:files:[\"src/a.ts\",\"src/b.ts\",\"src/c.ts\"]".into(), "the same change to these files again".into()))
+        Some(("codex:files:[\"src/a.ts\",\"src/b.ts\",\"src/c.ts\"]".into(), "any further change to these files".into()))
     );
     assert_eq!(codex_always_for(&Kind::FileChange, &json!({"changes": [{"path": ""}]}), None), None);
     assert_eq!(codex_always_for(&Kind::FileChange, &json!({"changes": []}), None), None);

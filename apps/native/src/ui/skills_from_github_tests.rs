@@ -251,6 +251,31 @@ fn a_tile_and_look_for_changes_name_the_pack_in_the_box_and_a_keep_empties_it() 
     settle(&mut rt);
 }
 
+#[test]
+fn while_it_keeps_cancel_is_off_and_words_typed_stay_in_the_box() {
+    let (_t, s) = with_store();
+    let mut rt = page(s);
+    rt.update(|s, _| s.skills_from_github.client = Some(Arc::new(Pack)));
+    click(&mut rt, "skills-pack-mattpocock/skills");
+    settle(&mut rt);
+    click(&mut rt, "skills-keep");
+    assert_eq!(rt.state.skills_from_github.busy, Some("keeping"));
+    rt.update(|s, _| s.skills_from_github.link = repo_edit("someone/else"));
+    rt.frame(0.0);
+    click(&mut rt, "skills-cancel");
+    assert!(rt.state.skills_from_github.preview.is_some(), "Cancel promises nothing it cannot do");
+    settle(&mut rt);
+    assert!(rt.state.skills_from_github.preview.is_none());
+    assert_eq!(rt.state.skills_from_github.link.text, "someone/else");
+}
+
+#[test]
+fn a_kept_commit_that_is_no_commit_is_shown_as_it_is() {
+    assert_eq!(short(SHA), "ccccccc");
+    assert_eq!(short("abc"), "abc");
+    assert_eq!(short("aaaaaa\u{e9}b"), "aaaaaa\u{e9}b");
+}
+
 // SkillsFromGitHub.tsx:108–113,215–221: pack, repository and bulk pick are
 // buttons. The repository opener and transport here are existing local fakes.
 #[test]
@@ -476,3 +501,35 @@ fn job248_skill_pasted_repository_individual_choices_and_look_again_reach_fresh_
     assert!(words(&after).contains("inspect")&&words(&after).contains("review"));
 }
 fn rt_settle_skill_choices(rt:&mut Runtime<State>){ for _ in 0..10 {rt.frame(0.05);} }
+
+#[test]
+fn job253_a_damaged_kept_skill_sha_does_not_take_down_settings() {
+    let (_dir, mut s) = with_store();
+    let library = s.data.as_ref().unwrap().root().join("skill-library");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("library.json"), json!({
+        "version": 1, "sources": [{
+            "source": "madeup/sample", "ref": "main", "sha": "abcdef🦀",
+            "keptAt": "2026-11-01T10:00:00Z", "skills": []
+        }]
+    }).to_string()).unwrap();
+    // Open the real Settings page, take its ordinary stored-list worker
+    // receipt, and draw. A valid JSON but malformed SHA must not panic.
+    crate::settings_panel::open(&mut s);
+    s.settings_panel.page = Some(SettingsPageId::Teammates);
+    wait_for_skill_list_test(&mut s);
+    #[inline(never)]
+    fn mount(mut s: State) -> Box<Runtime<State>> {
+        s.browser.initialized = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(SettingsPageId::Teammates);
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = Box::new(Runtime::with_text(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0), fonts));
+        rt.frame(0.0);
+        rt
+    }
+    let mut rt = mount(s);
+    rt.frame(0.0);
+    assert!(words(&rt).contains("Skills from GitHub"));
+    assert!(rt.find("settings-nav-app").is_some(), "Settings stays usable with damaged library metadata");
+}

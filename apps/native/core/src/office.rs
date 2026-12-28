@@ -794,6 +794,8 @@ fn number_style(format: Option<&calamine::NumberFormat>) -> (bool, Option<String
     let date = BUILTIN_DATE_FORMATS.contains(&id)
         || lower.contains('y')
         || lower.contains('d')
+        || lower.contains('h')
+        || lower.contains("ss")
         || (lower.contains('m') && !lower.contains('h') && !lower.contains('s'));
     (date, code)
 }
@@ -812,6 +814,10 @@ fn excel_date(serial: f64, from_1904: bool) -> String {
     };
     let day = at.format("%Y-%m-%d").to_string();
     let time = at.format("%H:%M").to_string();
+    // Less than one day is a time of day: Excel's first day is no day anybody wrote.
+    if (0.0..1.0).contains(&serial) && !(serial == 0.0 && from_1904) {
+        return time;
+    }
     if serial.fract() == 0.0 || time == "00:00" { day } else { format!("{day} {time}") }
 }
 
@@ -989,7 +995,9 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Workbook, String> {
 /// break).
 pub fn read_csv(name: &str, text: &str, tsv: bool) -> Workbook {
     let parsed = parse_csv(text, if tsv { '\t' } else { ',' }, MAX_SHEET_ROWS + 1);
-    let more_lines = if parsed.len() > MAX_SHEET_ROWS { text.split('\n').count().saturating_sub(parsed.len()) } else { 0 };
+    // The newline that ends the last line starts no other.
+    let lines = text.strip_suffix('\n').unwrap_or(text).split('\n').count();
+    let more_lines = if parsed.len() > MAX_SHEET_ROWS { lines.saturating_sub(parsed.len()) } else { 0 };
     let known = parsed.len() + more_lines;
     let grid = parsed
         .into_iter()
@@ -1032,19 +1040,24 @@ pub fn office_words_section(folder: &Path) -> Option<String> {
         }
         let copy = format!("{OFFICE_WORDS_DIR}/{path}.md");
         let copy_path = folder.join(&copy);
-        let refresh = match std::fs::metadata(&copy_path) {
-            Ok(held) => match (meta.modified(), held.modified()) {
-                (Ok(source), Ok(held)) => held < source,
+        // A copy carries its document's own time, so an older version put in its place is read again too. Two seconds: how
+        // coarsely some drives keep one.
+        let refresh = match std::fs::symlink_metadata(&copy_path) {
+            Ok(held) if held.is_file() => match (meta.modified(), held.modified()) {
+                (Ok(source), Ok(held)) => {
+                    source.duration_since(held).unwrap_or_else(|e| e.duration()) > std::time::Duration::from_secs(2)
+                }
                 _ => true,
             },
-            Err(_) => true,
+            _ => true,
         };
         if refresh {
             let written = (|| {
                 let bytes = std::fs::read(&source).ok()?;
                 let document = read_office(&bytes, office_kind(&path)?).ok()?;
-                std::fs::create_dir_all(copy_path.parent()?).ok()?;
-                std::fs::write(&copy_path, document_words(&path, &document)).ok()
+                let copy = crate::attachments_for_run::write_own_copy(folder, &copy, document_words(&path, &document).as_bytes()).ok()?;
+                let at = meta.modified().ok()?;
+                std::fs::File::options().write(true).open(copy).and_then(|file| file.set_modified(at)).ok()
             })();
             if written.is_none() {
                 // Not readable as a document (damaged, or not really one), or the copy would not write: left out.

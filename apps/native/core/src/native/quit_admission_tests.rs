@@ -13,7 +13,7 @@ fn job224_shutdown_does_not_admit_a_start_after_its_final_read(){
     // Its stop set is empty. A slow admission must not register behind it.
     shutdown_in_background_for(Duration::from_secs(1));
     let flag=Arc::new(AtomicBool::new(false));
-    let result=register_turn("m_quit_late","m_quit_late",&nobody(None,None),Path::new("."),"codex",None,None,None,&flag,None,false);
+    let result=register_turn("m_quit_late","m_quit_late",&nobody(None,None),Path::new("."),"codex",None,None,None,&flag,None,false,None);
     assert!(matches!(result,Err(why) if why==SHUTTING_DOWN));
     drop(pending);
     assert!(running_ids().is_empty());

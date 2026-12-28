@@ -105,15 +105,20 @@ pub fn delete_mission(
     // rename is the one mutation. Removing a prior receipt before it
     // answers would lose that receipt when a duplicate delete finds no
     // live source (for example after an uncertain browser response).
-    match fs::rename(&from, &to) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.to_string()),
-    }
-    if let Ok(file) = fs::OpenOptions::new().write(true).open(&to) {
-        let _ = file.set_modified(SystemTime::now());
-    }
-    Ok(true)
+    // The Electron ledger serializes removeMissionFile with appendEvents.
+    // A run has released its active slot before the final relay/approval
+    // notes land; on Windows their open file can still deny a rename.
+    crate::ledger_write::ledger_turn(&from, || {
+        match fs::rename(&from, &to) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.to_string()),
+        }
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&to) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Ok(true)
+    })
 }
 
 /// List every mission in `mission-ledger/.trash/`, newest deletion first.
@@ -163,14 +168,16 @@ pub fn restore_mission(ledger_dir: &Path, mission_id: &str) -> Result<bool, Stri
     }
     let from = trash_path(ledger_dir, mission_id).map_err(|_| ERR_RESTORE.to_string())?;
     let to = mission_path(ledger_dir, mission_id).map_err(|_| ERR_RESTORE.to_string())?;
-    if fs::symlink_metadata(&to).is_ok() {
-        return Ok(false);
-    }
-    match fs::rename(&from, &to) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(ERR_RESTORE.into()),
-    }
+    crate::ledger_write::ledger_turn(&to, || {
+        if fs::symlink_metadata(&to).is_ok() {
+            return Ok(false);
+        }
+        match fs::rename(&from, &to) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(ERR_RESTORE.into()),
+        }
+    })
 }
 
 /// Put a trashed mission back, returning Electron's exact refusal message on `false`.
@@ -187,10 +194,14 @@ pub fn empty_trash_dir(ledger_dir: &Path) -> Result<(usize, Vec<String>), String
     let mut gone = 0usize;
     let mut ids = Vec::with_capacity(held.len());
     for entry in held {
-        ids.push(entry.mission_id.clone());
         if let Ok(path) = trash_path(ledger_dir, &entry.mission_id)
-            && fs::remove_file(path).is_ok()
+            && let Ok(live) = mission_path(ledger_dir, &entry.mission_id)
+            && crate::ledger_write::ledger_turn(&live, || fs::remove_file(path)).is_ok()
         {
+            // A sharing refusal still has a restorable record. Only the
+            // actual deleted IDs may lose their owners, references, names
+            // or the comparison whose answers they carry.
+            ids.push(entry.mission_id);
             gone += 1;
         }
     }
@@ -201,7 +212,10 @@ pub fn empty_trash_dir(ledger_dir: &Path) -> Result<(usize, Vec<String>), String
 /// and remove any comparisons whose every answer is gone along with their copies (`comparesGoneWith`).
 pub fn empty_trash(store: &Store) -> Result<usize, String> {
     let ledger_dir = store.ledger_dir().map_err(|_| ERR_EMPTY.to_string())?;
+    let sessions = crate::session_import::sessions_in_trash(store);
     let (gone, ids) = empty_trash_dir(&ledger_dir)?;
+    if ids.is_empty() { return Ok(0); }
+    let _ = crate::session_import::forget_deleted_for_good(store, &sessions);
     let _ = crate::references::forget(store, &ids);
     let _ = crate::conversation_names::forget(store, &ids);
     let _ = crate::people::unassign_missions(store, &ids);
@@ -509,4 +523,128 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn a_terminal_conversation_deleted_for_good_may_be_brought_in_again() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        let brought_in = |mission: &str, session: &str| {
+            write_mission(&ledger, mission, "2026-09-17T10:00:00.000Z", "a");
+            let path = ledger.join(format!("{mission}.jsonl"));
+            let started = json!({"recordType": "mission.event", "event": {"type": "mission.started", "payload": {"runtimeThreadId": session}}});
+            let words = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{words}{started}\n")).unwrap();
+        };
+        for (mission, session) in [("m_gone", "ses_gone"), ("m_half", "ses_half"), ("m_half_live", "ses_half"), ("m_pending", "ses_pending")] {
+            brought_in(mission, session);
+        }
+        store.save_json("terminal-imports.json", &json!({
+            "ses_gone": {"through": "2026-09-17T10:00:00.000Z"}, "ses_half": {"through": "2026-09-17T10:00:00.000Z"},
+            "ses_pending": {"pending": {}}, "ses_other": {"through": "2026-09-17T10:00:00.000Z"},
+        })).unwrap();
+        for mission in ["m_gone", "m_half", "m_pending"] {
+            delete_mission(&ledger, mission, &[]).unwrap();
+        }
+        let named = || {
+            let imports = store.seeded_json("terminal-imports.json", json!({})).unwrap();
+            let mut ids: Vec<String> = imports.as_object().unwrap().keys().cloned().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(named().len(), 4, "in the Trash it still counts as brought in");
+        assert_eq!(empty_trash(&store).unwrap(), 3);
+        assert_eq!(named(), ["ses_half", "ses_other", "ses_pending"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job252_a_delete_waits_for_the_ledgers_own_late_writer() {
+        use std::sync::mpsc;
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        let id = "mission_late";
+        write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "a");
+        let path = ledger.join(format!("{id}.jsonl"));
+        let (entered, holding) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let (answer, finished) = mpsc::channel();
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || crate::ledger_write::ledger_turn(&writer_path, || {
+            #[cfg(windows)]
+            let _file = {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&writer_path).unwrap()
+            };
+            entered.send(()).unwrap();
+            let _ = held.recv_timeout(crate::load_waits::UNDER_LOAD);
+        }));
+        holding.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let dir = ledger.clone();
+        let deleting = std::thread::spawn(move || answer.send(delete_mission(&dir, id, &[])).unwrap());
+        let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
+        let (queued, early) = loop {
+            if crate::ledger_write::ledger_waiting_for_test(&path) >= 2 { break (true, None); }
+            if let Ok(result) = finished.try_recv() { break (false, Some(result)); }
+            if std::time::Instant::now() >= deadline { break (false, None); }
+            std::thread::yield_now();
+        };
+        let still_here = path.is_file();
+        let _ = release.send(());
+        writer.join().unwrap();
+        let result = early.unwrap_or_else(|| finished.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap());
+        deleting.join().unwrap();
+        assert!(queued && still_here, "the delete answered before the held writer let its exact ledger go");
+        assert_eq!(result, Ok(true));
+        assert!(!path.exists());
+        assert!(restore_mission(&ledger, id).unwrap());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn job252_an_unremoved_trash_record_keeps_its_owner_and_reference() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        let id = "mission_held";
+        write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "a");
+        crate::people::record_owner(&store, id, "tm_wren").unwrap();
+        let folder = root.join("fixture_ref");
+        fs::create_dir_all(&folder).unwrap();
+        let item = crate::references::add_folder(&store, &folder).unwrap();
+        crate::references::bind(&store, id, None, std::slice::from_ref(&item.id), None).unwrap();
+        assert!(delete_mission(&ledger, id, &[]).unwrap());
+        let path = trash_path(&ledger, id).unwrap();
+        let original = fs::read(&path).unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path).unwrap()
+        };
+        #[cfg(unix)]
+        let held = {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = path.parent().unwrap().to_owned();
+            let permissions = fs::metadata(&dir).unwrap().permissions();
+            // This is an ordinary-user delete refusal, not an artificial
+            // error or a privileged test. Always restore fixture access.
+            struct Restore(PathBuf, fs::Permissions);
+            impl Drop for Restore { fn drop(&mut self) { let _ = fs::set_permissions(&self.0, self.1.clone()); } }
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+            Restore(dir, permissions)
+        };
+        let count = empty_trash(&store).unwrap();
+        let still = fs::read(&path).ok();
+        let owner = crate::people::owner_of(&store, id);
+        let refs = crate::references::select(&store, None, Some(std::slice::from_ref(&item.id)));
+        drop(held);
+        assert_eq!(count, 0, "ordinary user could not delete this held record");
+        assert_eq!(still.as_deref(), Some(original.as_slice()));
+        assert_eq!(owner.as_deref(), Some("tm_wren"));
+        assert!(refs.is_ok());
+        assert_eq!(empty_trash(&store).unwrap(), 1);
+        assert_eq!(crate::people::owner_of(&store, id), None);
+        assert!(crate::references::select(&store, None, Some(std::slice::from_ref(&item.id))).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
 }

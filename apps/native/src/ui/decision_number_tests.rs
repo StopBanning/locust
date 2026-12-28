@@ -34,6 +34,21 @@ fn numbers_its_options_with_the_keys_that_choose_them() {
     }
 }
 
+/// Changes, Rooms, Routines and the rest cover the conversation, so its question is not on screen to answer.
+#[test]
+fn no_key_answers_a_question_behind_another_page() {
+    let mut tx = Tx::default();
+    for page in [crate::pages::Page::Changes, crate::pages::Page::Rooms, crate::pages::Page::Routines] {
+        let mut s = asked();
+        crate::pages::show(&mut s, page);
+        s.draft.focused = false;
+        for pressed in ["1", "k"] {
+            assert!(!handle_key(&mut s, &key(pressed), &mut tx), "{pressed}");
+        }
+        assert!(s.flight.is_none() && s.draft.text.is_empty() && s.composer_note.is_none());
+    }
+}
+
 // case: takes number keys only off a text field, and hands a typed letter to the chat box
 #[test]
 fn number_keys_only_off_a_text_field_and_a_letter_goes_to_the_chat_box() {
@@ -42,6 +57,14 @@ fn number_keys_only_off_a_text_field_and_a_letter_goes_to_the_chat_box() {
     let mut s = asked();
     assert!(handle_key(&mut s, &key("k"), &mut tx));
     assert!(s.draft.focused && s.draft.text == "k", "{:?}", s.draft.text);
+    // The command palette was used and closed: its field keeps its own mark, and the keys are the card's again.
+    let mut s = asked();
+    s.palette_query.focused = true;
+    assert!(handle_key(&mut s, &key("k"), &mut tx));
+    s = asked();
+    s.palette_query.focused = true;
+    s.palette_open = true;
+    assert!(!handle_key(&mut s, &key("k"), &mut tx));
     // A space is not a reply.
     let mut s = asked();
     assert!(!handle_key(&mut s, &key(" "), &mut tx));

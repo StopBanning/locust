@@ -874,3 +874,90 @@ fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
     assert!(starts.try_recv().is_err());
     crate::header_menu::TEST_FOLDER_OPENER.with(|slot| { slot.borrow_mut().take(); });
 }
+
+// ---- what a card and the editor say is true ---------------------------------------------------------------------
+
+// routine_runner_tests.rs `runs_on_its_own_only_in_the_folder_it_was_made_in`: the card says so, instead of "due now".
+#[test]
+fn a_schedule_waiting_for_another_folder_says_which() {
+    let (made, other) = (folder("made-in"), folder("works-in"));
+    let (made, other) = (project(&made), project(&other));
+    let mut s = screen(vec![routine(Some(&made))], Some(&other));
+    // Another teammate works there, so the folder is one Locust knows by name.
+    s.teammates[1].folder = Some(made.to_string_lossy().into_owned());
+    let when = shown(&draw(s), "routine-when-rt_1").unwrap();
+    assert!(when.contains(" · only while ") && when.contains(" works in "), "{when}");
+    let at_home = shown(&draw(screen(vec![routine(Some(&made))], Some(&made))), "routine-when-rt_1").unwrap();
+    assert!(!at_home.contains("only while"), "{at_home}");
+    // A paused one is paused wherever its teammate works.
+    let mut paused = routine(Some(&made));
+    paused["paused"] = json!(true);
+    let mut s = screen(vec![paused], Some(&other));
+    s.teammates[1].folder = Some(made.to_string_lossy().into_owned());
+    assert!(shown(&draw(s), "routine-when-rt_1").unwrap().ends_with("paused"));
+}
+
+#[test]
+fn the_next_run_of_a_link_or_a_paused_routine_is_not_a_time() {
+    let mut r = routine(None);
+    r["schedule"] = json!({"kind": "hook"});
+    assert_eq!(next_run_words(&r), "when its link is called");
+    r["schedule"] = json!({"kind": "every", "hours": 6});
+    assert!(next_run_words(&r).starts_with("at "));
+    r["paused"] = json!(true);
+    assert_eq!(next_run_words(&r), "when you press Run, since its schedule is paused");
+}
+
+#[test]
+fn a_new_routine_names_its_teammates_own_folder() {
+    let f = folder("new-routine");
+    let dir = project(&f);
+    let mut s = screen(vec![], Some(&dir));
+    let owner = s.teammates[0].id.clone();
+    edit(&mut s, json!({"name": "", "steps": [""], "teammateId": null, "learnedFrom": []}));
+    assert!(editor_folder(&s).is_none_or(|(_, path)| path != dir.to_string_lossy()));
+    let at = s.teammates.iter().position(|mate| mate.id == owner).unwrap() + 1;
+    choose_new_runner(&mut s, at);
+    assert_eq!(editor_folder(&s).map(|(_, path)| path), Some(dir.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn a_refusal_goes_with_the_editor_it_was_about() {
+    let mut s = screen(vec![routine(None)], None);
+    s.routines.error = "An older refusal.".into();
+    edit(&mut s, routine(None));
+    assert_eq!(s.routines.error, "");
+    s.routines.error = "This save was refused.".into();
+    close_editor(&mut s);
+    assert_eq!(s.routines.error, "", "Cancel leaves nothing on the shelf");
+}
+
+#[test]
+fn a_half_typed_time_is_said_not_swapped_without_a_word() {
+    let draft = |typed: &str| {
+        let mut s = screen(vec![routine(None)], None);
+        edit(&mut s, routine(None));
+        s.routines.fields[1] = field(typed);
+        draw(s)
+    };
+    assert!(shown(&draft("9:30"), "routine-time-invalid").is_some_and(|words| words.contains("the last one is kept")));
+    assert!(shown(&draft("09:30"), "routine-time-invalid").is_none());
+}
+
+#[test]
+fn a_slow_answer_about_one_routines_link_never_lands_on_another() {
+    let hook = |id: &str| {
+        let mut r = routine(None);
+        r["routineId"] = json!(id);
+        r["schedule"] = json!({"kind": "hook"});
+        r
+    };
+    let mut s = State::default();
+    edit(&mut s, hook("rt_a"));
+    let first = s.routines.hook_pending.clone();
+    edit(&mut s, hook("rt_b"));
+    let answer = locust_core::routine_hooks::RoutineHookState::url("https://example.test/a");
+    *first.lock().unwrap() = Some(("rt_a".to_owned(), answer));
+    poll(&mut s);
+    assert!(s.routines.hook_state.is_none(), "the first routine's link is not the second's");
+}

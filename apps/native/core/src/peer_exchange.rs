@@ -5,7 +5,7 @@
 //! run shares nothing.
 
 use crate::briefing::PeerEntry;
-use crate::peer_share::{MAX_SHARES_PER_MISSION, bounded_share_text, parse_share_blocks};
+use crate::peer_share::{MAX_SHARES_PER_MISSION, ShareBlock, bounded_share_text, parse_share_blocks};
 use crate::relay::RelayedMessage;
 use crate::workroom::{Message, Party, Workroom};
 
@@ -52,6 +52,25 @@ pub fn recipient_of<'a>(to: &str, me: &PeerEntry, others: &'a [PeerEntry]) -> Re
     Recipient::Nobody
 }
 
+/// Who a share is for: the name exactly as written first, as a name can end in brackets, then the roster's own line
+/// for one teammate, and only then the name without its brackets.
+fn recipient_of_block<'a>(block: &ShareBlock, me: &PeerEntry, others: &'a [PeerEntry]) -> Recipient<'a> {
+    let found = recipient_of(&block.as_written, me, others);
+    if found != Recipient::Nobody {
+        return found;
+    }
+    let wanted = block.as_written.to_lowercase();
+    let listed = |e: &PeerEntry| {
+        crate::briefing::describe_peer(e).to_lowercase() == wanted || format!("{} ({})", e.name, e.role).to_lowercase() == wanted
+    };
+    let named: Vec<&PeerEntry> = others.iter().filter(|e| listed(e)).collect();
+    match named[..] {
+        [one] => Recipient::Teammate(one),
+        [] if listed(me) => Recipient::Itself,
+        _ => recipient_of(&block.to, me, others),
+    }
+}
+
 /// Post each share block of a finished reply. Returns what was posted and what the person should be told: a block
 /// for someone not on the roster, more blocks than a run may send, or one the workroom would not take.
 pub fn share_reply(workroom: &Workroom, me: &PeerEntry, others: &[PeerEntry], mission_id: &str, reply: &str, observed: Option<&[String]>) -> (Vec<Message>, Vec<String>) {
@@ -63,7 +82,7 @@ pub fn share_reply(workroom: &Workroom, me: &PeerEntry, others: &[PeerEntry], mi
     }
     let from = Party { teammate_id: me.teammate_id.clone(), name: me.name.clone() };
     for block in blocks.iter().take(MAX_SHARES_PER_MISSION) {
-        let target = match recipient_of(&block.to, me, others) {
+        let target = match recipient_of_block(block, me, others) {
             Recipient::Teammate(t) => t,
             Recipient::Itself => continue,
             Recipient::Nobody => {
@@ -111,7 +130,7 @@ pub fn share_reply_for_relay(
         name: me.name.clone(),
     };
     for block in blocks.iter().take(MAX_SHARES_PER_MISSION) {
-        let target = match recipient_of(&block.to, me, others) {
+        let target = match recipient_of_block(block, me, others) {
             Recipient::Teammate(t) => t,
             Recipient::Itself => continue,
             Recipient::Nobody => {
@@ -174,6 +193,20 @@ mod tests {
         assert_eq!(recipient_of("Finance Bro", &me, &others), Recipient::Itself);
         assert_eq!(recipient_of("Jimothy", &me, &others), Recipient::Itself);
         assert_eq!(recipient_of("Nobody", &me, &others), Recipient::Nobody);
+    }
+
+    #[test]
+    fn a_name_that_ends_in_brackets_and_a_role_that_tells_two_apart_reach_the_right_teammate() {
+        let me = entry("tm_j", "Jimothy", "Finance Bro");
+        let others = vec![entry("tm_w1", "Wren", "Code"), entry("tm_w2", "Wren (2)", "Code"), entry("tm_g1", "Gem", "Code"), entry("tm_g2", "Gem", "Docs & QA")];
+        let block = |to: &str| parse_share_blocks(&format!("<locust-share to=\"{to}\">hello</locust-share>")).remove(0);
+        assert_eq!(recipient_of_block(&block("Wren (2)"), &me, &others), Recipient::Teammate(&others[1]));
+        assert_eq!(recipient_of_block(&block("Wren (2) (Code)"), &me, &others), Recipient::Teammate(&others[1]));
+        assert_eq!(recipient_of_block(&block("Wren (Code)"), &me, &others), Recipient::Teammate(&others[0]));
+        assert_eq!(recipient_of_block(&block("Wren (whatever)"), &me, &others), Recipient::Teammate(&others[0]));
+        assert_eq!(recipient_of_block(&block("Gem (Docs & QA)"), &me, &others), Recipient::Teammate(&others[3]));
+        assert_eq!(recipient_of_block(&block("Gem"), &me, &others), Recipient::Nobody);
+        assert_eq!(recipient_of_block(&block("Jimothy (Finance Bro)"), &me, &others), Recipient::Itself);
     }
 
     #[test]

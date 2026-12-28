@@ -197,3 +197,41 @@ fn takes_out_locusts_entry_and_leaves_the_rest_and_drops_an_emptied_list() {
     app2.remove().unwrap();
     assert_eq!(json_of(&file2), json!({"preferences": {}}));
 }
+
+/// The Mac says how long Claude has been open, so one the person restarted themselves is not asked to restart again.
+#[test]
+fn when_claude_started_is_read_from_the_process_table() {
+    let claude = "/Applications/Claude.app/Contents/MacOS/Claude";
+    assert_eq!(started_in(&format!("   10:00 /sbin/launchd\n   01:05 {claude}\n"), 100_000), Some(Some(35_000)));
+    let day = 86_400_000;
+    assert_eq!(started_in(&format!("2-01:00:00 {claude}\n"), 3 * day), Some(Some(day - 3_600_000)));
+    assert_eq!(started_in(&format!("   soon {claude}\n"), 100_000), Some(None), "open, but not since when");
+    let helper = "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper";
+    assert_eq!(started_in(&format!("   01:05 {helper}\n"), 100_000), None);
+}
+
+/// "Restarted" is said only when it quit, was gone, and was opened.
+#[test]
+fn a_restart_that_did_not_happen_is_never_called_one() {
+    use std::cell::Cell;
+    use std::time::Duration;
+    let opened = Cell::new(0);
+    let open = || {
+        opened.set(opened.get() + 1);
+        Ok(())
+    };
+    let wait = Duration::from_millis(5);
+    // macOS did not let Locust ask it to quit.
+    assert!(relaunch(|| Err("Not authorized to send Apple events to Claude.".into()), || true, open, wait).is_err());
+    // It never leaves.
+    assert!(relaunch(|| Ok(()), || true, open, wait).is_err());
+    assert_eq!(opened.get(), 0, "one still open is not opened");
+    // It takes a moment to go, and is opened once it has.
+    let looks = Cell::new(0);
+    let still = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 3
+    };
+    assert_eq!(relaunch(|| Ok(()), still, open, Duration::from_secs(20)), Ok(()));
+    assert_eq!((looks.get(), opened.get()), (3, 1));
+}

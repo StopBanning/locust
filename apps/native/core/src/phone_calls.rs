@@ -42,6 +42,8 @@ pub struct PhoneRoute {
 pub trait PhoneEngine: Send + Sync {
     /// Every recent turn, in both folders.
     fn missions(&self) -> Vec<PhoneMission>;
+    /// Scout's exact look mission ids, not every Scout-started mission.
+    fn hidden_looks(&self) -> Result<Vec<String>, String> { Ok(Vec::new()) }
     /// The turns running now.
     fn live(&self) -> Vec<String>;
     /// Changes whenever a turn is written: the conversations are read again only then.
@@ -98,34 +100,50 @@ impl EnginePhoneCalls {
     }
 
     /// Read once per change: a turn written, a turn starting or ending, or a new minute (the page's clocks).
-    fn history(&self) -> Arc<History> {
-        let live = self.engine.live();
-        let key = format!("{}|{}|{}", self.engine.change_mark(), live.join(","), (self.minute)() / 60_000);
-        let built: Result<_, ()> = self.history.get_or_build(&key, || {
-            let missions = self.engine.missions();
+    fn history(&self) -> Result<Arc<History>, String> {
+        let mut looks = self.engine.hidden_looks()?;
+        looks.sort();
+        looks.dedup();
+        let mut live = self.engine.live();
+        live.retain(|id| looks.binary_search(id).is_err());
+        // A durable look receipt can arrive after the mission's last write.
+        // Visibility is part of the history cache key too.
+        let key = format!("{}|{}|{}|{}", self.engine.change_mark(), live.join(","), (self.minute)() / 60_000,
+            serde_json::to_string(&looks).unwrap_or_default());
+        self.history.get_or_build(&key, || {
+            let mut missions = self.engine.missions();
+            missions.retain(|mission| looks.binary_search(&mission.mission_id).is_err());
             let names = |id: &str| self.engine.name_of(id);
             let (list, chains) = phone_conversations(&missions, &live, Some(&names));
             Ok(Arc::new((list, chains, live.clone())))
-        });
-        built.unwrap_or_default()
+        })
     }
+
 }
 
 impl PhoneCalls for EnginePhoneCalls {
     fn state(&self) -> PhoneState {
+        self.checked_state().unwrap_or_default()
+    }
+
+    fn checked_state(&self) -> Result<PhoneState, String> {
         let waiting = self
             .engine
             .waiting()
             .iter()
             .map(|request| phone_waiting(request, self.engine.name_of(&request.mission_id)))
             .collect();
-        PhoneState { waiting, conversations: self.history().0.clone(), scout: self.engine.scout_cards() }
+        Ok(PhoneState { waiting, conversations: self.history()?.0.clone(), scout: self.engine.scout_cards() })
     }
 
     fn turns(&self, mission_id: &str) -> Option<Vec<PhoneTurn>> {
-        let history = self.history();
+        self.checked_turns(mission_id).ok().flatten()
+    }
+
+    fn checked_turns(&self, mission_id: &str) -> Result<Option<Vec<PhoneTurn>>, String> {
+        let history = self.history()?;
         let names = |id: &str| self.engine.name_of(id);
-        phone_turns(&history.1, mission_id, &history.2, Some(&names))
+        Ok(phone_turns(&history.1, mission_id, &history.2, Some(&names)))
     }
 
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool {
@@ -138,6 +156,8 @@ impl PhoneCalls for EnginePhoneCalls {
         let Some(newest) = self.engine.newest(mission_id) else {
             return err(CANNOT_READ);
         };
+        let Ok(looks) = self.engine.hidden_looks() else { return err(CANNOT_READ); };
+        if looks.iter().any(|id| id == mission_id || id == &newest) { return err(CANNOT_READ); }
         // Two presses, or the phone and the window at once, must not both continue the same turn.
         if self.sending.lock().unwrap_or_else(|e| e.into_inner()).contains(&newest) {
             return err(ALREADY_ON_ITS_WAY);
@@ -169,14 +189,15 @@ impl PhoneCalls for EnginePhoneCalls {
 /// What a note's send came to, in the words the phone link keeps (index.ts `notes.deliver`: `sent.ok ? 'sent' :
 /// sent.why`). Busy only for a send refused before anything was started (`phoneSend`'s two `why: 'busy'`), so the link
 /// tries it again later. Gone for a conversation that could not be read (its `why: 'gone'`), which the phone offers to
-/// copy, not to send now. Any other failure is held for the phone to decide, since whether anything was started is not
-/// known, and a note is never sent twice.
+/// copy, not to send now. Any other refusal is held for the phone to decide. A send the engine never answered may be
+/// running, so its note stays taken and is never sent twice.
 pub fn note_delivery_of(sent: &PhoneSent) -> crate::phone_anywhere::NoteDelivery {
     use crate::phone_anywhere::NoteDelivery;
     match sent {
         PhoneSent::Ok => NoteDelivery::Sent,
         PhoneSent::Err { message } if message == ALREADY_ON_ITS_WAY || message == STILL_WORKING => NoteDelivery::Busy,
         PhoneSent::Err { message } if message == CANNOT_READ => NoteDelivery::Gone,
+        PhoneSent::Err { message } if crate::desk_actions::unknown(message) => NoteDelivery::Unknown,
         PhoneSent::Err { .. } => NoteDelivery::Failed,
     }
 }
@@ -250,6 +271,10 @@ impl NativePhoneEngine {
 }
 
 impl PhoneEngine for NativePhoneEngine {
+    fn hidden_looks(&self) -> Result<Vec<String>, String> {
+        crate::scout::phone_look_ids(&self.store)
+    }
+
     fn missions(&self) -> Vec<PhoneMission> {
         let live: HashSet<String> = self.live().into_iter().collect();
         let Some(listed) = crate::native::list_recent(RECENT_TURNS, true) else {

@@ -310,6 +310,9 @@ fn background_send_leaves_other_boxes_alone_and_does_not_replace_an_active_start
     assert!(s.background_runs.agents_answer.is_none(), "a background list must not consume Send");
     assert_eq!(received.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), "Give it to Claude");
     s.draft.replace_text("Someone's next draft");
+    crate::composer_wiring::submit_composer(&mut s, &mut Tx::default(), false);
+    assert_eq!(s.draft.text, "Someone's next draft");
+    assert_eq!(s.composer_note.as_deref(), Some("Your background turn is still starting. Send this in a moment."));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while crate::background_runs::pending(&s) {
         crate::background_runs::poll(&mut s, 0.0, &mut Tx::default());

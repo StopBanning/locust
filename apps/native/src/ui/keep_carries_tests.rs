@@ -198,6 +198,21 @@ fn puts_the_mode_the_person_had_back_after_opening_the_kept_conversation() {
     assert_eq!(rt.state.composer_mode.as_deref(), Some("accept-edits"));
 }
 
+// The next message is paid for by the account the kept column ran on, not by the teammate's.
+#[test]
+fn keeping_a_column_keeps_the_account_it_ran_on() {
+    let (_dirs, store, id, mut rt) = window(false);
+    let mut cmp = CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
+    cmp.slots[1].route.account = Some("acc_work".into());
+    rt.update(|s, _| {
+        carry_kept_route(s, &cmp, CompareSlotId::B);
+        assert_eq!(s.picks["tm_codec"].account, Some(Some("acc_work".into())));
+        // No account on the column is this computer's own sign-in, said as a choice.
+        carry_kept_route(s, &cmp, CompareSlotId::A);
+        assert_eq!(s.picks["tm_codec"].account, Some(None));
+    });
+}
+
 #[test]
 fn is_what_the_comparison_view_draws() {
     // case: is what the comparison view draws

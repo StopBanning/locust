@@ -178,6 +178,7 @@ fn job218_named_project_double_press_while_held_and_a_changed_box_do_not_admit()
     assert_eq!(reads.load(Ordering::SeqCst),1);
     assert_eq!(calls.load(Ordering::SeqCst),0);
     assert!(rt.state.draft.text.contains("New words"));
+    assert_eq!(rt.state.composer_note.as_deref(),Some(CHANGED_WHILE_LOOKING),"a press that sent nothing says so");
     assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
 }
 #[test]

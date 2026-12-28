@@ -305,6 +305,29 @@ fn the_real_runner_stops_a_clone_the_size_check_refuses() {
     assert_eq!(run_clone("sh", &["-c".into(), "exit 3".into()], &dir.0, &|| Ok(())), Err(DOWNLOAD_FAILED.to_owned()));
 }
 
+/// gh hands the download to a git of its own: stopping one stops the other.
+#[cfg(unix)]
+#[test]
+fn a_stopped_clone_takes_what_it_started_with_it() {
+    let (dir, _store, _) = fixture();
+    let noted = dir.0.join("started");
+    let refused = run_clone("sh", &["-c".into(), "sleep 20 & echo $! > started; wait".into()], &dir.0, &|| {
+        if std::fs::read_to_string(&noted).is_ok_and(|pid| pid.ends_with('\n')) { Err(TOO_LARGE.to_owned()) } else { Ok(()) }
+    });
+    assert_eq!(refused, Err(TOO_LARGE.to_owned()));
+    let pid = std::fs::read_to_string(&noted).unwrap().trim().to_owned();
+    let running = || {
+        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap().stdout;
+        let state = String::from_utf8_lossy(&state).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while running() {
+        assert!(std::time::Instant::now() < until, "the download it started is still running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A gh clone stopped for its size is the answer: it is not tried again over HTTPS, and its partial copy is trashed.
 #[test]
 fn a_clone_stopped_for_its_size_is_not_tried_again() {
@@ -341,6 +364,22 @@ fn a_refused_reference_index_save_keeps_its_conversations_copy() {
     assert_eq!(std::fs::read(store.root().join(FILE)).unwrap(), before);
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&item.path).join("README.md")).unwrap(), "reference");
     assert_eq!(entries(store.root().join("reference-trash")), 0, "nothing was collected");
+}
+
+#[test]
+fn a_turn_whose_list_cannot_be_saved_moves_no_copy_away() {
+    let (_dir, store, _) = fixture();
+    let (copies, _) = copies(|program, args, _| write_copy(clone_target(program, args), "README.md", "reference"), clock(0));
+    let item = github(&store, &copies, "owner/keep-on-refused-turn").unwrap();
+    bind(&store, "mission_refused_turn", None, std::slice::from_ref(&item.id), None).unwrap();
+    let refused = bind_saving(&store, "mission_refused_turn", None, &[], None, |_| Err("fixture disk write refused".into()));
+    assert_eq!(refused.unwrap_err(), "fixture disk write refused");
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&item.path).join("README.md")).unwrap(), "reference");
+    assert_eq!(entries(store.root().join("reference-trash")), 0, "nothing was collected");
+    // The save that goes through takes it, and says so on disk.
+    bind(&store, "mission_refused_turn", None, &[], None).unwrap();
+    assert_eq!(entries(store.root().join("reference-trash")), 1);
+    assert!(load(&store).unwrap()["items"].get(&item.id).is_none());
 }
 
 #[test]
@@ -490,4 +529,22 @@ fn two_reference_readers_hold_the_copy_until_both_have_ended() {
     assert!(std::path::Path::new(&item.path).exists());
     finish_reference_reader(&mut second);
     assert!(!std::path::Path::new(&item.path).exists());
+}
+
+/// The file keeps two lines for every turn, and a send that cannot read it is refused: years of turns still read.
+#[test]
+fn a_long_history_of_turns_never_stops_the_next_send() {
+    let (_dir, store, picked) = fixture();
+    let item = add_folder(&store, &picked).unwrap();
+    bind(&store, "mission_first", None, std::slice::from_ref(&item.id), Some("/work")).unwrap();
+    let mut s = load(&store).unwrap();
+    for turn in 0..30_000 {
+        let id = format!("mission_{turn:036}");
+        s["turns"][&id] = json!("mission_first");
+        s["folders"][&id] = json!("/work/some/folder/of/the/person");
+    }
+    store.save_json(FILE, &s).unwrap();
+    assert!(std::fs::metadata(store.root().join(FILE)).unwrap().len() > 2 << 20);
+    assert_eq!(select(&store, Some("mission_first"), None).unwrap(), vec![item.clone()]);
+    bind(&store, "mission_next", Some("mission_first"), std::slice::from_ref(&item.id), Some("/work")).unwrap();
 }

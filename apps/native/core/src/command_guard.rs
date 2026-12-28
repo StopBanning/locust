@@ -152,7 +152,7 @@ const ENDS: &[EndEntry] = &[
         agent: false,
     },
     EndEntry {
-        names: &["locust"],
+        names: &["locust", "locust native", "locust-native"],
         what: "Locust",
         harm: Harm::Work,
         browser: false,
@@ -374,6 +374,15 @@ fn by_id_refusal(pid: u32, entry: &EndEntry) -> String {
     }
 }
 
+/// `kill -9 -1`, `kill -- -1`, `process.kill(-1)`: every program of the person's at once, which names none of them.
+fn ends_everything(command: &str) -> bool {
+    crate::invariants::regex(
+        r#"(?i)(?:^|[^\w.-])kill(?:\s+(?:-(?:[sn]\s+\S+|\w+)|--|\d+))*\s+-1\s*(?:$|[;&|)"'`#\n]|\d*>)"#,
+    )
+    .is_match(command)
+        || crate::invariants::regex(r"(?i)process\.kill\(\s*-1\s*[,)]").is_match(command)
+}
+
 /// Process ids a command ends BY ID, as written in it.
 pub fn ended_ids(command: &str) -> Vec<u32> {
     let mut ids = Vec::new();
@@ -414,7 +423,8 @@ pub fn ended_ids(command: &str) -> Vec<u32> {
         let mut at = 0;
         while let Some(m) = re.captures_at(command, at) {
             let Some(g) = m.get(group) else { break };
-            add(g.as_str());
+            // A group is written with a dash before its leader's id.
+            add(&g.as_str().replace('-', " "));
             at = if ahead { g.end() } else { m.get(0).map_or(g.end(), |whole| whole.end()) };
         }
     };
@@ -431,7 +441,12 @@ pub fn ended_ids(command: &str) -> Vec<u32> {
         r"(?i)(?:^|[^\w.-])kill((?:\s+-(?:s\s+\S+|\w+))*)((?:\s+\d+)+)(?:\s|$|[;&|)])",
         2, true,
     );
-    each(r"(?i)process\.kill\(\s*(\d+)", 1, false);
+    // `kill -9 -4242`, `kill -- -4242`: a whole group, by its leader's id.
+    each(
+        r"(?i)(?:^|[^\w.-])kill(?:\s+-(?:[sn]\s+\S+|\w+)(?:\s+--)?|\s+--)((?:\s+-\d+)+)(?:\s|$|[;&|)])",
+        1, true,
+    );
+    each(r"(?i)process\.kill\(\s*-?(\d+)", 1, false);
     each(
         r#"(?i)\bwmic\b[^\n;&|]*?processid\s*=\s*['"]?(\d+)[^\n;&|]*?\b(?:delete|terminate)\b"#,
         1, false,
@@ -829,6 +844,12 @@ pub fn stopped_because_with(
         }
     }
 
+    if ends_everything(command) {
+        return Some(
+            "Locust stopped this command before it ran: it ends every program of the person's on this computer, Locust and this run too. End only the process you started, by its id."
+                .into(),
+        );
+    }
     let ids = ended_ids(command);
     if ids.is_empty() {
         return None;
@@ -840,7 +861,7 @@ pub fn stopped_because_with(
                 continue;
             };
             if *pid == agent
-                || (table.above.contains(pid) && matches!(normal_name(&one.name).as_str(), "locust" | "electron"))
+                || (table.above.contains(pid) && matches!(normal_name(&one.name).as_str(), "locust" | "locust native" | "locust-native" | "electron"))
             {
                 let what = if *pid == agent { "the agent this run is" } else { "Locust itself" };
                 return Some(format!(
@@ -1042,9 +1063,14 @@ pub fn other_codex_hooks(codex_home: &std::path::Path, folder: &std::path::Path)
         match std::fs::read_dir(folder) {
             Ok(entries) => entries
                 .flatten()
-                .filter_map(|e| {
-                    let kind = e.file_type().ok()?;
-                    Some((e.file_name().to_string_lossy().into_owned(), kind.is_file(), kind.is_dir()))
+                .map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    // What a link leads to, as Codex opens it. One that leads nowhere counts as a file, so a hooks.json
+                    // or a .toml that cannot be read is still found below.
+                    match std::fs::metadata(e.path()) {
+                        Ok(kind) => (name, kind.is_file(), kind.is_dir()),
+                        Err(_) => (name, true, false),
+                    }
                 })
                 .collect(),
             Err(e) => {
@@ -1057,7 +1083,7 @@ pub fn other_codex_hooks(codex_home: &std::path::Path, folder: &std::path::Path)
     };
     let names_hooks = |path: &Path, found: &mut Vec<String>| -> bool {
         match std::fs::read_to_string(path) {
-            Ok(text) => crate::invariants::regex(r#"(?m)^\s*\[\s*"?hooks\b|^\s*"?hooks"?\s*[.=]"#).is_match(&text),
+            Ok(text) => crate::invariants::regex(r#"(?m)^\s*\[{1,2}\s*["']?hooks\b|^\s*["']?hooks["']?\s*[.=]"#).is_match(&text),
             Err(_) => {
                 found.push(format!("{} (could not be read)", path.display()));
                 false
@@ -1078,10 +1104,14 @@ pub fn other_codex_hooks(codex_home: &std::path::Path, folder: &std::path::Path)
         }
     }
     let plugins = codex_home.join("plugins");
-    let bundled = plugins.join("cache").join("openai-bundled");
+    let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let bundled = real(&plugins.join("cache").join("openai-bundled"));
+    // Each folder once, by its real place: links can lead round in a circle.
+    let mut walked = std::collections::HashSet::new();
     let mut stack = vec![(plugins, 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        if depth > 8 || dir == bundled {
+        let place = real(&dir);
+        if depth > 8 || place.starts_with(&bundled) || !walked.insert(place) {
             continue;
         }
         for (name, file, is_dir) in names(&dir, &mut found) {
@@ -1317,30 +1347,70 @@ mod tests {
         std::fs::create_dir_all(root.join("work/.codex")).unwrap();
         std::fs::write(root.join("work/.codex/hooks.json"), "{}").unwrap();
         assert_eq!(other_codex_hooks(&home, &work).len(), 1);
+        std::fs::remove_file(root.join("work/.codex/hooks.json")).unwrap();
+        // The usual way to write one, and the other ways TOML takes the name.
+        for text in ["[[hooks.PreToolUse]]\nmatcher = \"Bash\"\n", "[['hooks'.Stop]]\n", "['hooks']\n", "'hooks'.Stop = []\n"] {
+            std::fs::write(home.join("config.toml"), text).unwrap();
+            assert_eq!(other_codex_hooks(&home, &work).len(), 1, "{text}");
+        }
+        std::fs::write(home.join("config.toml"), "model = \"x\"\nwebhooks = 1\n[[mcp_hooks]]\n").unwrap();
+        assert!(other_codex_hooks(&home, &work).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // A hooks file, a config and a plugin's folder that are links are read as what they lead to.
+            std::fs::create_dir_all(root.join("dotfiles/plugin")).unwrap();
+            std::fs::write(root.join("dotfiles/hooks.json"), "{}").unwrap();
+            std::fs::write(root.join("dotfiles/codex.toml"), "[[hooks.Stop]]\n").unwrap();
+            std::fs::write(root.join("dotfiles/plugin/hooks.json"), "{}").unwrap();
+            let kept = home.join("plugins/linked");
+            for (from, to) in [("hooks.json", home.join("hooks.json")), ("codex.toml", root.join("work/.codex/config.toml")), ("plugin", kept.clone())] {
+                symlink(root.join("dotfiles").join(from), &to).unwrap();
+                assert_eq!(other_codex_hooks(&home, &work).len(), 1, "{from}");
+                std::fs::remove_file(&to).unwrap();
+            }
+            // A link round to where it is ends, and one that leads nowhere is not taken for harmless.
+            symlink(home.join("plugins"), &kept).unwrap();
+            assert!(other_codex_hooks(&home, &work).is_empty());
+            symlink(root.join("gone.json"), home.join("hooks.json")).unwrap();
+            assert_eq!(other_codex_hooks(&home, &work).len(), 1);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn copilot_gets_a_plugin_whose_hook_cannot_fail() {
         let root = std::env::temp_dir().join(format!("lcp-guard-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
-        let plugin = write_copilot_plugin(&root, std::path::Path::new("/Apps/locust-native")).unwrap();
+        let fixture=if cfg!(windows){r"C:\Apps\locust-native.exe"}else{"/Apps/locust-native"};
+        let plugin = write_copilot_plugin(&root, std::path::Path::new(fixture)).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{plugin}/.claude-plugin/plugin.json")).unwrap()).unwrap();
         assert_eq!(manifest["name"], "locust-command-guard");
         let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{plugin}/hooks/hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "Bash|PowerShell");
+        #[cfg(not(windows))]
         assert_eq!(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"], format!("LOCUST_GUARD_PARENT={} \"/Apps/locust-native\" --command-guard || true", std::process::id()));
+        #[cfg(windows)]
+        assert_eq!(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            format!("try {{ $env:LOCUST_GUARD_PARENT='{}'; & 'C:/Apps/locust-native.exe' '--command-guard' }} catch {{}}; exit 0",std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn codex_guard_names_it_elsewhere_as_claude_code_does() {
-        let exe = std::path::Path::new("/Applications/Locust.app/Contents/MacOS/Locust");
+        let exe = std::path::Path::new(if cfg!(windows){r"C:\Apps\Locust.exe"}else{"/Applications/Locust.app/Contents/MacOS/Locust"});
         let codex = codex_config(exe);
         let claude: serde_json::Value = serde_json::from_str(&claude_settings(exe)).unwrap();
+        #[cfg(not(windows))]
         assert_eq!(
             codex["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         );
+        // Claude's Git Bash and Codex's PowerShell are intentionally distinct on Windows.
+        #[cfg(windows)]
+        {
+            assert_eq!(codex["hooks"]["PreToolUse"][0]["hooks"][0]["command"],"& 'C:/Apps/Locust.exe' '--command-guard'");
+            assert_eq!(claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],r#""C:/Apps/Locust.exe" --command-guard"#);
+        }
     }
 
     // apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts:113
@@ -1413,13 +1483,20 @@ mod tests {
     // Locust's (command-guard.ts:32,84).
     #[test]
     fn copilot_guard_names_it_elsewhere_as_claude_code_does_and_never_fails() {
-        let exe = std::path::Path::new("/Applications/Locust.app/Contents/MacOS/Locust");
+        let exe = std::path::Path::new(if cfg!(windows){r"C:\Apps\Locust.exe"}else{"/Applications/Locust.app/Contents/MacOS/Locust"});
         let claude: serde_json::Value = serde_json::from_str(&claude_settings(exe)).unwrap();
         let copilot: serde_json::Value = serde_json::from_str(&copilot_hooks(exe)).unwrap();
+        #[cfg(not(windows))]
         assert_eq!(
             copilot["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap(),
             format!("LOCUST_GUARD_PARENT={} {} || true", std::process::id(), claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap())
         );
+        #[cfg(windows)]
+        {
+            assert_eq!(claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],r#""C:/Apps/Locust.exe" --command-guard"#);
+            assert_eq!(copilot["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap(),
+                format!("try {{ $env:LOCUST_GUARD_PARENT='{}'; & 'C:/Apps/Locust.exe' '--command-guard' }} catch {{}}; exit 0",std::process::id()));
+        }
     }
 
     // case: is written where Copilot reads a Claude-format plugin: its manifest, and hooks/hooks.json beside it

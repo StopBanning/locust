@@ -180,6 +180,9 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
             "instructions": slot.instructions,
             "sealed": slot.sealed,
         });
+        if let Some(skill) = &slot.skill {
+            obj["slot"]["skill"] = skill.to_json();
+        }
     }
     obj
 }
@@ -192,9 +195,6 @@ fn cloud_origin_json(origin: &Origin) -> Value {
     if let Some(after) = &origin.cloud_after { json["cloudAfter"] = Value::String(after.clone()); }
     if !origin.picked_files.is_empty() { json["pickedFiles"] = json!(origin.picked_files); }
     if origin.allow_cut_off { json["allowCutOff"] = Value::Bool(true); }
-    if let Some(skill) = origin.slot.as_ref().and_then(|slot| slot.skill.as_ref()) {
-        json["slot"]["skill"] = skill.to_json();
-    }
     json
 }
 
@@ -206,12 +206,6 @@ fn cloud_origin_from(value: &Value) -> Result<Origin, String> {
     }
     if let Some(files) = value.get("pickedFiles") {
         origin.picked_files = serde_json::from_value(files.clone()).map_err(|_| "Unreadable picked files.")?;
-    }
-    if let Some(skill) = value["slot"].get("skill") {
-        let slot = origin.slot.as_mut().ok_or("Unreadable cloud slot.")?;
-        slot.skill = Some(crate::tune::TuneSkill {
-            name: needed(skill, "name")?, description: needed(skill, "description")?, body: needed(skill, "body")?,
-        });
     }
     Ok(origin)
 }
@@ -316,7 +310,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         before: r["before"].as_str().map(str::to_owned),
         set_aside: r["setAside"].as_array().map(|ids| ids.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
     });
-    let slot = v.get("slot").filter(|s| s.is_object()).and_then(|s| {
+    let mut slot = v.get("slot").filter(|s| s.is_object()).and_then(|s| {
         Some(crate::native::SlotOrigin {
             key: s.get("key")?.as_str()?.to_owned(),
             cwd: text(s, "cwd").map(PathBuf::from),
@@ -325,6 +319,12 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
             sealed: s.get("sealed").and_then(Value::as_bool) == Some(true),
         })
     });
+    if let Some(skill) = v["slot"].get("skill") {
+        let slot = slot.as_mut().ok_or("Unreadable slot.")?;
+        slot.skill = Some(crate::tune::TuneSkill {
+            name: needed(skill, "name")?, description: needed(skill, "description")?, body: needed(skill, "body")?,
+        });
+    }
     Ok(Origin {
         mode,
         folder: text(v, "folder").map(PathBuf::from),
@@ -714,6 +714,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             if let Some(live) = live_mission_ids {
                 reads["live_mission_ids"] = json!(live);
             }
+            reads["relay_live"] = json!(engine.relay_live_all());
             if let Some(failures) = engine.ledger_failures() {
                 reads["ledger_failures"] = json!(failures);
             }
@@ -923,10 +924,16 @@ impl Server {
                             serve(engine.as_ref(), stream, &root, id);
                             crate::invariants::lock(&open).remove(&id);
                         });
+                    } else {
+                        // Out of open files, most likely, and it will be for a moment: never as fast as it can fail.
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             })
             .map_err(|e| format!("The engine could not start: {e}"))?;
+        // What a run that never ended left in Cursor's own settings is put back by the one program that has runs, before
+        // it takes any: a window that opens beside a working engine must not undo a run that is going.
+        crate::cursor_config::recover_on_startup(dir);
         // Only after the private socket and sole engine lock are secured. Loading kept
         // chat credentials can wait on the keychain/provider, not the accept loop.
         let chat_startup = match start_owner_worker(dir, owner.clone(), |work| {
@@ -1076,6 +1083,7 @@ impl Clone for Reads {
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             ledger_failures: self.ledger_failures.clone(),
+            relay_live: self.relay_live.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
             start_labels: self.start_labels.clone(),
         }
@@ -1174,6 +1182,9 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let ledger_failures: Option<std::collections::BTreeMap<String, String>> = v.get("ledger_failures")
         .and_then(|field| serde_json::from_value(field.clone()).ok());
     ledger_failures.hash(&mut fingerprint);
+    // An older engine sends none of it.
+    let relay_live: crate::native::RelayLiveAll = serde_json::from_value(v["relay_live"].clone()).unwrap_or_default();
+    relay_live.hash(&mut fingerprint);
     // An older owner's running list included its stop aliases, not exact
     // named missions. Missing or malformed is unknown, not an empty list.
     let live_mission_ids: Option<Vec<String>> = v.get("live_mission_ids").and_then(Value::as_array)
@@ -1189,7 +1200,7 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
             card_from(wire).ok()
         }).collect(),
-        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels, ledger_failures,
+        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels, ledger_failures, relay_live,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
@@ -1687,6 +1698,10 @@ impl EngineApi for Client {
         // painting or clicking a starting row must never open a socket.
         crate::invariants::lock(&self.inner.reads).as_ref()?.start_labels.get(id).cloned()
     }
+    fn relay_live_state(&self, mission_ids: &[String]) -> crate::native::RelayLiveState {
+        // The reader's last answer: this is asked while the window is drawn, so it never opens a socket.
+        crate::invariants::lock(&self.inner.reads).as_ref().map(|r| r.relay_live.of(mission_ids)).unwrap_or_default()
+    }
     fn acp_capabilities(&self) -> serde_json::Map<String, Value> {
         crate::invariants::lock(&self.inner.reads).as_ref()
             .map(|r| r.acp_capabilities.clone()).unwrap_or_default()
@@ -1962,13 +1977,19 @@ pub fn join_or_start(dir: &Path, exe: &Path) -> Result<Arc<dyn EngineApi>, Strin
     let (dir_for, exe_for) = (dir.to_path_buf(), exe.to_path_buf());
     let restart: Restart = Arc::new(move || start_engine(&dir_for, &exe_for));
     let client = Client::restarting(dir.join(SOCKET), restart);
-    if client.answers() {
-        return Ok(Arc::new(client));
+    if !joined(&client) {
+        start_engine(dir, exe)?;
     }
-    start_engine(dir, exe)?;
-    // Started by joining, not found gone: nothing to tell the window.
-    client.inner.restarted.store(false, Ordering::Relaxed);
     Ok(Arc::new(client))
+}
+
+/// Whether an engine answers `client`, which starts one itself when none does. One started by joining was not found
+/// gone: there is nothing to tell the window.
+#[cfg(unix)]
+fn joined(client: &Client) -> bool {
+    let answered = client.answers();
+    client.inner.restarted.store(false, Ordering::Relaxed);
+    answered
 }
 
 #[cfg(not(unix))]

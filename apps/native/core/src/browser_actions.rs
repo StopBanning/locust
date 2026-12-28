@@ -6,6 +6,14 @@ fn matches(pattern: &str, s: &str) -> bool {
         .map(|r| r.is_match(s))
         .unwrap_or(true)
 }
+/// What an action comes to: Enter on a link or a button is a click on it, and is judged as one.
+pub fn comes_to<'a>(action: &'a str, element: &Value, key: &str) -> &'a str {
+    let enter = ["enter", "return"].contains(&key.trim().to_lowercase().as_str());
+    let pressed = matches!(element["tag"].as_str(), Some("a" | "button" | "summary"))
+        || element["tag"] == "input" && matches!(element["type"].as_str(), Some("submit" | "button" | "reset" | "image"));
+    if action == "press" && enter && pressed { "click" } else { action }
+}
+
 pub fn gate(
     action: &str,
     element: &Value,
@@ -13,6 +21,7 @@ pub fn gate(
     current: &str,
     trusted: &std::collections::HashSet<String>,
 ) -> Option<(&'static str, String, String)> {
+    let action = comes_to(action, element, key);
     let name = element["name"]
         .as_str()
         .filter(|s| !s.is_empty())

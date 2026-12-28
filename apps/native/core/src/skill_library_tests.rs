@@ -194,6 +194,10 @@ fn reads_a_skill_mds_description_quoted_or_not() {
     assert_eq!(skill_description(PDF_SKILL).as_deref(), Some("Fill and read PDF forms."));
     assert_eq!(skill_description("---\r\ndescription: plain\r\n---\r\n").as_deref(), Some("plain"));
     assert_eq!(skill_description("no front matter"), None);
+    // The words of a folded or a literal block stand on the lines below: its mark alone describes nothing.
+    for mark in [">", "|", ">-", "|-", ">+", "|+"] {
+        assert_eq!(skill_description(&format!("---\ndescription: {mark}\n  Runs tests\n---\n")), None, "{mark}");
+    }
 }
 
 // --- skills from a GitHub repository ---
@@ -658,4 +662,41 @@ fn job218_unreadable_skill_record_is_not_an_empty_library() {
     std::fs::remove_dir(lib.record_file()).unwrap();
     std::fs::rename(parked, lib.record_file()).unwrap();
     assert_eq!(lib.list_checked().unwrap(), [seen]);
+}
+
+// A record that does not read is not a library with nothing in it: keeping over it would forget every kept skill.
+#[test]
+fn a_record_that_does_not_read_keeps_nothing_new_and_is_left_as_it_is() {
+    let t = scratch();
+    let lib = library(&t.0, &fake(vec![("acme/kit", repo(vec![(SHA_A, repo_at_a())]))]));
+    let looked = lib.preview("acme/kit").unwrap();
+    std::fs::create_dir_all(&t.0).unwrap();
+    std::fs::write(lib.record_file(), "{\"version\":1,\"sour").unwrap();
+    assert_eq!(lib.install(&looked.keep(&["brand"])), Err("Locust could not read the kept skills.".to_owned()));
+    assert_eq!(std::fs::read_to_string(lib.record_file()).unwrap(), "{\"version\":1,\"sour");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_that_runs_still_runs_once_kept_and_a_keep_that_fails_leaves_what_was_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = scratch();
+    let github = fake(vec![("acme/kit", repo(vec![(SHA_A, repo_at_a())]))]);
+    let lib = library(&t.0, &github);
+    lib.install(&lib.preview("acme/kit").unwrap().keep(&["brand", "pdf"])).unwrap();
+    let kept = lib.skills_folder();
+    let mode = |file: &str| std::fs::metadata(kept.join(file)).unwrap().permissions().mode() & 0o111;
+    assert_eq!((mode("pdf/tools/convert"), mode("pdf/scripts/fill.py")), (0o111, 0));
+    let before = std::fs::read_to_string(kept.join("brand/SKILL.md")).unwrap();
+    // The later commit, and a record that cannot be written: its name is a folder now.
+    let next = library(&t.0, &fake(vec![("acme/kit", repo(vec![(SHA_A, repo_at_a()), (SHA_B, repo_at_b())]))]));
+    let looked = next.preview("acme/kit").unwrap();
+    let record = std::fs::read_to_string(lib.record_file()).unwrap();
+    FAIL_THE_RECORD.with(|fail| fail.set(true));
+    assert!(next.install(&looked.keep(&["brand"])).is_err());
+    FAIL_THE_RECORD.with(|fail| fail.set(false));
+    assert_eq!(std::fs::read_to_string(kept.join("brand/SKILL.md")).unwrap(), before);
+    assert!(kept.join("pdf/SKILL.md").is_file());
+    assert_eq!(std::fs::read_to_string(lib.record_file()).unwrap(), record);
+    assert!(names(&t.0).iter().all(|n| !n.starts_with(".staging-")));
 }

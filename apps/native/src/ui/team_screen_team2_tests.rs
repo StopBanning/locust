@@ -329,12 +329,14 @@ fn adding_a_team_from_an_image_says_who_came_and_what_came_with_them() {
     let r = |added: &[&str], skipped: &[&str], instructed: &[&str], routines: &[&str], left: &[&str]| TeamCardImportResult {
         added: added.iter().map(|v| v.to_string()).collect(), skipped: skipped.iter().map(|v| v.to_string()).collect(),
         instructed: instructed.iter().map(|v| v.to_string()).collect(), routines: routines.iter().map(|v| v.to_string()).collect(),
-        routines_left: left.iter().map(|v| v.to_string()).collect(),
+        routines_left: left.iter().map(|v| v.to_string()).collect(), skipped_why: vec![],
     };
     assert_eq!(team_notice_words(&r(&[], &[], &[], &[], &[])), None, "nothing to say (8036)");
     assert_eq!(team_notice_words(&r(&["Wren", "Pip"], &[], &[], &[], &[])).as_deref(), Some("Added Wren, Pip from the team card."));
     assert_eq!(team_notice_words(&r(&[], &["Zed"], &[], &[], &[])).as_deref(),
         Some("No one was added. Zed could not be added: the card's details for them did not read."));
+    let full = TeamCardImportResult { skipped_why: vec!["Too many teammates".into()], ..r(&[], &["Zed"], &[], &[], &[]) };
+    assert_eq!(team_notice_words(&full).as_deref(), Some("No one was added. Zed could not be added: Too many teammates."));
     assert_eq!(team_notice_words(&r(&["Wren"], &[], &["Wren"], &["Triage"], &["Deploy"])).as_deref(),
         Some("Added Wren from the team card. Wren came with instructions: read them in Edit teammate first. Triage came too, paused: it runs only when you start it, read-only. Not brought: Deploy."));
     assert_eq!(team_notice_words(&r(&["Wren"], &[], &[], &["A", "B"], &[])).as_deref(),
@@ -550,6 +552,16 @@ fn job218_p191_a_picker_for_another_profile_and_a_cancel_never_import() {
     assert!(!team_import_busy(&rt.state));
     assert_eq!(people::team(&dest).unwrap(),before);
     assert_eq!(people::team(&other).unwrap(),empty);
+}
+#[test]
+fn a_picture_chosen_after_the_project_changed_says_no_one_was_added() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let before=people::team(&dest).unwrap();
+    press(&mut rt,"team-import-image");
+    rt.update(|s,_|s.home.folder_path=Some("/tmp/another-project".into()));
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    assert_eq!(people::team(&dest).unwrap(),before);
+    assert!(rt.state.people_panel.team_notice.as_deref().is_some_and(|words|words.contains("no one was added")));
 }
 #[test]
 fn job218_p191_an_accepted_import_answers_only_its_profile_not_a_new_one() {

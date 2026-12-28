@@ -218,7 +218,7 @@ pub fn helper_main()->io::Result<()>{
     })
 }
 
-fn run_helper(paths:Paths,pid:i32,fd:RawFd,open:impl FnOnce(&Path)->io::Result<()>)->io::Result<()>{
+fn run_helper(paths:Paths,pid:i32,fd:RawFd,open:impl Fn(&Path)->io::Result<()>)->io::Result<()>{
     let flags=unsafe{libc::fcntl(fd,libc::F_GETFD)};
     if flags==-1 || unsafe{libc::fcntl(fd,libc::F_SETFD,flags|libc::FD_CLOEXEC)}==-1{return Err(io::Error::last_os_error());}
     // SAFETY: F_GETFD above established a valid inherited descriptor, this is
@@ -231,9 +231,14 @@ fn run_helper(paths:Paths,pid:i32,fd:RawFd,open:impl FnOnce(&Path)->io::Result<(
     let lease=crate::shared_write::Locked::new(file);
     let receipt=paths.read()?;
     if receipt.parent!=pid as u32{return Err(io::Error::other("update parent changed"));}
-    let result=wait_for_parent(pid).and_then(|()|finish(&paths,receipt,|_|Ok(()),open));
+    let closed=wait_for_parent(pid);
+    let gone=closed.is_ok();
+    let result=closed.and_then(|()|finish(&paths,receipt,|_|Ok(()),&open));
     if result.is_err(){if let Ok(mut receipt)=paths.read(){receipt.phase=Phase::Failed;let _=paths.write(&receipt);}}
     drop(lease);
+    // Locust has closed, and the person asked for it back: whatever stands there is what they would open by hand, and
+    // its start says that the update did not finish.
+    if result.is_err() && gone && fs::symlink_metadata(&paths.app).is_ok_and(|m|m.is_dir()){let _=open(&paths.app);}
     result
 }
 

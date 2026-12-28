@@ -82,20 +82,24 @@ pub fn make_compare_copy(
         .canonicalize()
         .map_err(|_| "The folder to copy could not be read.".to_string())?;
     let limits = limits.unwrap_or(LIMITS);
-    if !measure(&source, limits).unwrap_or(false) {
+    if !measure(&source, limits).map_err(|e| crate::routine_copy::could_not_measure(&e))? {
         return Err(format!(
             "It answers in a copy of the folder, and this folder is too big to copy ({}).",
             too_big(limits)
         ));
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    copy_tree(&source, &target).map_err(|e| format!("A copy of the folder could not be made: {e}"))?;
-    let manifest = hash_tree(&target).map_err(|e| e.to_string())?;
-    fs::write(
-        manifest_path(root, compare_id, slot)?,
-        serde_json::to_string(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let record = manifest_path(root, compare_id, slot)?;
+    let made = copy_tree(&source, &target).map_err(|e| format!("A copy of the folder could not be made: {e}")).and_then(|()| {
+        let manifest = hash_tree(&target).map_err(|e| e.to_string())?;
+        fs::write(&record, serde_json::to_string(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    });
+    // Half a copy looks like a whole one to the next try, which would work in it and could never keep the answer.
+    if let Err(why) = made {
+        let _ = fs::remove_dir_all(&target);
+        let _ = fs::remove_file(&record);
+        return Err(why);
+    }
     Ok(target)
 }
 
@@ -107,18 +111,7 @@ pub fn copy_changes(compare_id: &str, slot: CompareSlotId, root: &Path) -> Resul
             .map_err(|_| "The copy's record could not be read.".to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let now = hash_tree(&target).map_err(|e| e.to_string())?;
-    let changed = now
-        .iter()
-        .filter(|(p, h)| before.get(*p) != Some(h))
-        .map(|(p, _)| p.clone())
-        .collect();
-    let deleted = before
-        .keys()
-        .filter(|p| !now.contains_key(*p))
-        .cloned()
-        .collect();
-    Ok(CopyChanges { changed, deleted })
+    crate::routine_copy::changes_since(&before, &target)
 }
 
 fn in_folder(folder: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -147,32 +140,28 @@ pub fn bring_in_copy(
             .map_err(|_| "The copy's record could not be read.".to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let CopyChanges { changed, deleted } = copy_changes(compare_id, slot, root)?;
-    let mut touched: Vec<String> = changed.iter().chain(&deleted).cloned().collect();
+    let changes = copy_changes(compare_id, slot, root)?;
+    let mut touched: Vec<String> = changes.changed.iter().chain(&changes.deleted).cloned().collect();
     if touched.is_empty() {
         return Ok(BringIn::Nothing);
     }
-    let mut yours = Vec::new();
-    for path in &touched {
-        let current = hash_of(&in_folder(folder, path)?).ok();
-        if current.as_ref() != before.get(path) {
-            yours.push(path.clone());
+    // Reading a column's changes names the same files, and may: only the writing stops at a link.
+    let place = |path: &str| -> Result<PathBuf, String> {
+        let full = in_folder(folder, path)?;
+        let mut at = folder.to_path_buf();
+        for part in path.split('/') {
+            at.push(part);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(crate::routine_copy::through_a_link(path));
+            }
         }
-    }
+        Ok(full)
+    };
+    let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &target, &place)?;
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }
-    for path in &changed {
-        let to = in_folder(folder, path)?;
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let from = path.split('/').fold(target.clone(), |at, p| at.join(p));
-        fs::copy(from, &to).map_err(|e| e.to_string())?;
-    }
-    for path in &deleted {
-        let _ = fs::remove_file(in_folder(folder, path)?);
-    }
+    crate::routine_copy::put_in(&target, &changes, &target.with_extension("before"), &place)?;
     touched.sort();
     Ok(BringIn::Brought(touched))
 }
@@ -191,7 +180,9 @@ pub fn remove_compare_copies(compare_id: &str, root: &Path) -> Result<(), String
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
-        if name_str.starts_with(&prefix) {
+        // What a Keep that could not finish set aside can be the only copy of the person's files.
+        let set_aside = name_str.ends_with(".before") || name_str.contains(".before-");
+        if name_str.starts_with(&prefix) && !set_aside {
             let path = entry.path();
             if path.is_dir() {
                 let _ = fs::remove_dir_all(path);
@@ -508,10 +499,10 @@ pub fn copy_diff(
 
 // ---- Git worktrees for compare columns (outside the project folder) ------------------------------------------------
 
+/// Whether the folder is a repository's top, as Electron asks it (`probe`). One inside a repository is copied instead: a
+/// column in a worktree works at the top of the whole repository, and its answer can land where the person has not looked.
 pub fn is_git_repo(folder: &Path) -> bool {
-    run_git_text(&["rev-parse", "--is-inside-work-tree"], folder)
-        .map(|s| s.trim() == "true")
-        .unwrap_or(false)
+    crate::changes::repository(folder) == Some(true)
 }
 
 pub fn git_head(folder: &Path) -> Option<String> {
@@ -655,7 +646,9 @@ pub const NOT_BYPRODUCTS: [&str; 7] = [
 ];
 
 /// Never runs a program the repository's config names to draw a diff.
-const PLAIN_DIFF: [&str; 3] = ["--no-color", "--no-ext-diff", "--no-textconv"];
+/// The prefixes are said out loud: with the person's `diff.noprefix` on, `git apply` took the first folder's name for one
+/// and put `src/new.ts` in the top folder.
+const PLAIN_DIFF: [&str; 5] = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /// "+12 -3 in 2 files" from `git diff --numstat`; a binary file ("-") counts as a file with no lines (treeChangesOf).
 pub fn tree_changes_of(numstat: &str) -> (usize, usize, usize) {
@@ -721,16 +714,18 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     let patch = git_dir.join(format!("locust-bring-in-{name}.patch"));
     let patch_str=crate::child_paths::text(&patch).map_err(|e|e.to_string())?;
     let output = format!("--output={patch_str}");
+    // From the repository's top: from a folder inside it, `git apply` skips every file outside that folder and says it is done.
+    let top = PathBuf::from(run_git_text(&["rev-parse", "--show-toplevel"], folder)?.trim_end_matches(['\r', '\n']));
     let result = (|| {
         let mut diff = vec!["diff"];
         diff.extend_from_slice(&PLAIN_DIFF);
         diff.extend_from_slice(&["--cached", "--binary", output.as_str(), base, "--"]);
         diff.extend_from_slice(&NOT_BYPRODUCTS);
         run_git_text(&diff, &target)?;
-        if let Err(why) = run_git_text(&["apply", "--check", &patch_str], folder) {
+        if let Err(why) = run_git_text(&["apply", "--check", &patch_str], &top) {
             return Err(why.trim_start_matches("git apply:").trim().to_owned());
         }
-        run_git_text(&["apply", &patch_str], folder).map(|_| ())
+        run_git_text(&["apply", &patch_str], &top).map(|_| ())
     })();
     let _ = fs::remove_file(&patch);
     result?;
@@ -749,6 +744,36 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_column_is_never_brought_in_through_a_link() {
+        let (folder, root, away) = (temp_dir("link-src"), temp_dir("link-root"), temp_dir("link-away"));
+        std::os::unix::fs::symlink(&away, folder.join("notes")).unwrap();
+        let copy = make_compare_copy(&folder, "cmp_link1", CompareSlotId::A, &root, None).unwrap();
+        let _ = fs::remove_file(copy.join("notes"));
+        fs::create_dir_all(copy.join("notes")).unwrap();
+        fs::write(copy.join("notes/a.txt"), "planted\n").unwrap();
+        let refused = bring_in_copy(&folder, "cmp_link1", CompareSlotId::A, &root).unwrap_err();
+        assert!(refused.starts_with("notes/a.txt goes through a link in your folder"), "{refused}");
+        assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+        for dir in [&folder, &root, &away] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn closing_a_comparison_leaves_what_an_unfinished_keep_set_aside() {
+        let root = temp_dir("aside-root");
+        for name in ["cmp_aside1-a", "cmp_aside1-a.before", "cmp_aside1-b.before-12"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("0"), "words\n").unwrap();
+        }
+        remove_compare_copies("cmp_aside1", &root).unwrap();
+        assert!(!root.join("cmp_aside1-a").exists());
+        assert!(root.join("cmp_aside1-a.before/0").is_file() && root.join("cmp_aside1-b.before-12/0").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -924,7 +949,10 @@ mod tests {
         assert_eq!(compare_page_path("site/index.html", &copy), Some("site/index.html".into()));
         assert_eq!(
             compare_page_path(&copy.join("site").join("index.html").to_string_lossy(), &copy),
-            Some("site/index.html".into())
+            // Electron a-kept-page-forgets-its-removed-copy.test.ts:22
+            // expects path.join("site", "index.html"), not a URL slash.
+            // The first (already-relative) case above must still keep its original words.
+            Some(Path::new("site").join("index.html").to_string_lossy().into_owned())
         );
         assert_eq!(compare_page_path(&root.join("index.html").to_string_lossy(), &copy), None);
         assert_eq!(
@@ -1033,6 +1061,9 @@ mod worktree_keep_tests {
         let (folder, copies) = (root.join("project"), root.join("compare"));
         fs::create_dir_all(&folder).unwrap();
         git(&["init", "-q", "-b", "main"], &folder);
+        // The made-up repository's fixture specifies exact LF bytes.
+        // Do not let the host Git's core.autocrlf rewrite them on checkout.
+        git(&["config", "core.autocrlf", "false"], &folder);
         git(&["config", "user.email", "person@locust.test"], &folder); // public-guard: allow
         git(&["config", "user.name", "The person"], &folder);
         fs::write(folder.join("cart.py"), "def total(items):\n    return 0\n").unwrap();
@@ -1059,6 +1090,19 @@ mod worktree_keep_tests {
         let t = two_columns();
         assert_eq!(compare_worktree_changes("cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap(), (2, 2, 1));
         assert_eq!(compare_worktree_changes("cmp_1", CompareSlotId::B, &t.copies, Some(&t.base)).unwrap(), (1, 1, 1));
+    }
+
+    #[test]
+    fn the_persons_own_way_of_showing_a_diff_does_not_move_what_is_kept() {
+        for (name, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")] {
+            let t = two_columns();
+            git(&["config", name, value], &t.folder);
+            fs::create_dir_all(t.a.join("docs/deep")).unwrap();
+            fs::write(t.a.join("docs/deep/new.md"), "new\n").unwrap();
+            assert!(matches!(bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap(), BringIn::Brought(_)), "{name}");
+            assert_eq!(fs::read_to_string(t.folder.join("docs/deep/new.md")).unwrap(), "new\n", "{name}");
+            assert!(!t.folder.join("deep").exists(), "{name}");
+        }
     }
 
     #[test]
@@ -1286,6 +1330,23 @@ mod removed_page_cases {
         let seen = host.read_preview(tab, &address, &address);
         assert_eq!(seen.status, 200);
         assert_eq!(seen.body, b"<h1>kept</h1>");
+
+        // Browser preview is a URL; native path.join may contain a
+        // backslash on Windows, but the visible URL path uses slashes.
+        fs::create_dir(folder.join("site")).unwrap();
+        fs::write(folder.join("site").join("index.html"),"<h1>nested kept</h1>").unwrap();
+        let member=copies.join("cmp_kept-a").join("site").join("index.html");
+        let page=resolve_compare_page_path(&member.to_string_lossy(),&folder,&compare,CompareSlotId::A,&copies).unwrap();
+        assert_eq!(page,folder.join("site").join("index.html"));
+        host.open_page(tab,&page,&folder).unwrap();
+        let Command::Load(address)=host.tabs[0].commands.pop_back().unwrap() else { panic!("the nested page must load"); };
+        // page-preview.ts:131 tokens the parent, then the URL contains
+        // only the basename even for a nested file.
+        assert!(address.ends_with("/index.html"),"{address}");
+        assert!(!address.contains('\\'),"{address}");
+        let seen=host.read_preview(tab,&address,&address);
+        assert_eq!(seen.status,200);
+        assert_eq!(seen.body,b"<h1>nested kept</h1>");
     }
 }
 

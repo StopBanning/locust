@@ -720,6 +720,8 @@ fn hands_the_runs_own_folder_to_the_brief_for_a_teammates_run_and_for_nobodys() 
     )
     .unwrap();
     assert!(!solo.contains(&project_dir.0.display().to_string()), "solo own copy must not name project folder: {solo}");
+    let child_project = crate::child_paths::text(&project_dir.0).unwrap();
+    assert!(!solo.contains(&child_project), "solo own copy must not name the project by its child spelling either: {solo}");
     assert!(solo.contains("Your missions run in your own copy of the project"), "{solo}");
     assert!(solo.contains("Keep answers short."), "{solo}");
     // Standing in the project folder itself: told the project folder's full path.
@@ -737,7 +739,7 @@ fn hands_the_runs_own_folder_to_the_brief_for_a_teammates_run_and_for_nobodys() 
         None,
     )
     .unwrap();
-    assert!(in_project.contains(&format!("Instructions for the folder \"{}\", from its LOCUST.md.", project_dir.0.display())), "{in_project}");
+    assert!(in_project.contains(&format!("Instructions for the folder \"{}\", from its LOCUST.md.", child_project)), "{in_project}");
 }
 
 #[test]
@@ -836,4 +838,123 @@ fn job249_real_windows_short_repository_name_is_one_root_one_tree_when_volume_su
     let listed=manager.list();
     assert_eq!(listed.len(),1);
     assert_eq!((listed[0].teammate_id.as_str(),listed[0].branch.as_str()),("tm_fixture","locust/fixture"));
+}
+
+#[test]
+fn work_the_person_has_staged_is_neither_committed_nor_lost_by_a_landing() {
+    let (root, _tree, manager) = two_turns();
+    std::fs::write(root.0.join("mine.md"), "staged, mine\n").unwrap();
+    git(&["add", "mine.md"], &root.0);
+    let head = git(&["rev-parse", "HEAD"], &root.0);
+    assert_eq!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Blocked(LandBlock::YourStaged(vec!["mine.md".into()])));
+    assert_eq!(git(&["rev-parse", "HEAD"], &root.0), head);
+    assert_eq!(git(&["status", "--porcelain"], &root.0).trim(), "A  mine.md");
+    git(&["commit", "-q", "-m", "mine"], &root.0);
+    assert!(matches!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Landed { .. }));
+}
+
+#[test]
+fn an_unfinished_merge_of_the_persons_own_is_left_alone() {
+    let (root, _tree, manager) = two_turns();
+    git(&["checkout", "-q", "-b", "side"], &root.0);
+    std::fs::write(root.0.join("side.md"), "side\n").unwrap();
+    git(&["add", "side.md"], &root.0);
+    git(&["commit", "-q", "-m", "side"], &root.0);
+    git(&["checkout", "-q", "main"], &root.0);
+    git(&["merge", "-q", "--no-ff", "--no-commit", "side"], &root.0);
+    assert_eq!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Blocked(LandBlock::YourMerge));
+    assert!(root.0.join(".git/MERGE_HEAD").exists());
+    assert_eq!(read(&root.0.join("side.md")), "side\n");
+}
+
+#[test]
+fn only_what_the_person_read_is_landed() {
+    let (root, tree, manager) = two_turns();
+    let seen = manager.land_preview("tm_wren", "Wren").unwrap();
+    std::fs::write(tree.join("unread.md"), "nobody read this\n").unwrap();
+    git(&["add", "unread.md"], &tree);
+    git(&["commit", "-q", "-m", "since"], &tree);
+    assert_eq!(manager.land_as_read("tm_wren", "Wren", "", Some(&seen)).unwrap(), LandResult::Blocked(LandBlock::Moved));
+    assert!(!root.0.join("unread.md").exists());
+    let seen = manager.land_preview("tm_wren", "Wren").unwrap();
+    std::fs::write(root.0.join("other.md"), "the person's own commit\n").unwrap();
+    git(&["add", "other.md"], &root.0);
+    git(&["commit", "-q", "-m", "mine, since"], &root.0);
+    assert_eq!(manager.land_as_read("tm_wren", "Wren", "", Some(&seen)).unwrap(), LandResult::Blocked(LandBlock::Moved));
+    let seen = manager.land_preview("tm_wren", "Wren").unwrap();
+    assert!(matches!(manager.land_as_read("tm_wren", "Wren", "", Some(&seen)).unwrap(), LandResult::Landed { .. }));
+    assert!(root.0.join("unread.md").exists());
+}
+
+// Spawns a #!/bin/sh git hook made executable with POSIX mode 0755.
+#[cfg(unix)]
+#[test]
+fn a_commit_hook_that_says_a_great_deal_does_not_stand_the_landing_still() {
+    let (root, _tree, manager) = two_turns();
+    let hook = root.0.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nhead -c 400000 /dev/zero | tr '\\0' 'x' >&2\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Landed { .. }));
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+}
+
+// Spawns a #!/bin/sh git hook made executable with POSIX mode 0755.
+#[cfg(unix)]
+#[test]
+fn a_commit_hook_that_leaves_a_program_running_does_not_hold_the_landing_or_call_it_refused() {
+    let (root, _tree, manager) = two_turns();
+    let hook = root.0.join(".git/hooks/post-commit");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 30 &\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Landed { .. }));
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+}
+
+#[test]
+fn two_turns_that_start_together_make_the_teammates_copy_once() {
+    let root = repository();
+    let manager = Manager::new(&root.0);
+    let made: Vec<_> = std::thread::scope(|s| {
+        let starts: Vec<_> = (0..4).map(|_| s.spawn(|| manager.ensure("tm_wren", "Wren", None))).collect();
+        starts.into_iter().map(|t| t.join().unwrap().unwrap()).collect()
+    });
+    assert!(made.iter().all(|path| path == &made[0]));
+    assert_eq!(read(&made[0].join("cart.py")), "def total(items):\n    return 0\n");
+    assert_eq!(git(&["status", "--porcelain"], &made[0]).trim(), "");
+}
+
+/// git's status leaves ignored files out and its remove deletes them: a `.env` a teammate made is named first, and what
+/// a build made is not.
+#[test]
+fn a_copy_with_ignored_work_in_it_is_not_removed_without_naming_it() {
+    let root = repository();
+    std::fs::write(root.0.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+    git(&["add", "."], &root.0);
+    git(&["commit", "-q", "-m", "ignores"], &root.0);
+    let manager = Manager::new(&root.0);
+    let wren = manager.ensure("tm_wren", "Wren", None).unwrap();
+    std::fs::create_dir(wren.join("node_modules")).unwrap();
+    std::fs::write(wren.join("node_modules/made.js"), "1\n").unwrap();
+    assert!(manager.uncommitted("tm_wren").unwrap().is_empty());
+    std::fs::write(wren.join(".env"), "PORT=1\n").unwrap();
+    assert_eq!(manager.uncommitted("tm_wren").unwrap(), vec![".env"]);
+    assert!(manager.remove("tm_wren", None).is_err());
+    assert!(wren.join(".env").is_file());
+    manager.remove("tm_wren", Some(&[".env".into()])).unwrap();
+    assert!(!wren.exists());
+}
+
+#[test]
+fn own_copies_work_in_a_project_that_is_itself_a_linked_worktree() {
+    let first = repository();
+    let elsewhere = temp("locust-linked");
+    let project = elsewhere.0.join("project");
+    git(&["worktree", "add", "-q", "-b", "side", project.to_str().unwrap()], &first.0);
+    let manager = Manager::new(&project);
+    let wren = manager.ensure("tm_wren", "Wren", None).unwrap();
+    std::fs::write(wren.join("cart.py"), "changed\n").unwrap();
+    assert!(matches!(manager.checkpoint("tm_wren", &message("Change the cart")), Ok(Checkpoint::Committed { .. })));
+    assert_eq!(git(&["status", "--porcelain"], &project), "");
 }

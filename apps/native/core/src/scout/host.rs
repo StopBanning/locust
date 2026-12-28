@@ -32,7 +32,7 @@ use super::folder::folder_mark_of;
 use super::github::{GhError, ScoutGithub, ScoutGithubUnread, read_scout_github};
 use super::log::scout_log_brief;
 use super::scheduler::ScoutScheduler;
-use super::store::{ScoutFiles, load_kept_with, load_log_with};
+use super::store::{ScoutFiles, load_log_with, read_kept_with};
 use super::types::{FailedTurn, FolderCheckResult, ScoutCard, ScoutState, WaitingCard};
 use super::{AnswerResult, AskResult, BriefRuns, FixPrepareReq, Scout, ScoutDeps, ScoutRoute, ScoutTeammate};
 
@@ -1143,6 +1143,11 @@ impl ScoutDeps for ScoutHostDeps {
         crate::edit_check::check_command_for(&self.store, Some(&ws_id)).is_some()
     }
 
+    fn workspace_id(&self) -> Option<String> {
+        self.workspace_folder()
+            .map(|folder| crate::workspace_settings::workspace_id_for(&folder))
+    }
+
     fn folder_busy(&self) -> bool {
         !crate::engine_api::api().running().is_empty()
     }
@@ -1261,6 +1266,10 @@ impl ScoutDeps for ScoutHostDeps {
         self.init_fixes(None).check_folder(fix_id,folder)
     }
 
+    fn fix_ready_to_apply(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        self.init_fixes(None).ready_to_apply(fix_id,folder)
+    }
+
     fn fix_apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
         self.init_fixes(None).apply_in(fix_id,folder)
     }
@@ -1318,25 +1327,18 @@ impl ScoutDeps for ScoutHostDeps {
     }
 
     fn last_teammate(&self) -> Option<String> {
-        let scout_id = load_kept_with(
-            &self.files(),
-            self.now(),
-            |p| std::fs::read_to_string(p),
-            |_| {},
-        )
-        .kept
-        .settings
-        .teammate_id;
+        // Of the open project alone: a comment on it is no work for a teammate last seen in another one.
+        let here = self.workspace_folder().map(|folder| crate::workspace_settings::workspace_id_for(&folder))?;
+        let scout_id = read_kept_with(&self.files(), |p| std::fs::read_to_string(p), |_| {}).settings.teammate_id;
         let mut recent = self.list_mission_files();
         recent.sort_by(|a, b| b.1.cmp(&a.1));
-        for (mission_id, _, _) in recent.into_iter().take(BRIEF_MAX_MISSIONS) {
-            if let Some(owner) = crate::people::owner_of(&self.store, &mission_id)
-                && Some(&owner) != scout_id.as_ref()
-            {
-                return Some(owner);
-            }
-        }
-        None
+        recent
+            .into_iter()
+            .filter_map(|(mission_id, _, path)| Some((crate::people::owner_of(&self.store, &mission_id)?, path)))
+            .filter(|(owner, _)| Some(owner) != scout_id.as_ref())
+            .take(BRIEF_MAX_MISSIONS)
+            .find(|(_, path)| ledger::read_metadata(path).is_some_and(|m| m.workspace_id.as_deref() == Some(here.as_str())))
+            .map(|(owner, _)| owner)
     }
 
     fn post_comment(&self, repository: &str, number: u64, message: &str) -> Result<String, String> {
@@ -1440,13 +1442,8 @@ pub fn asking_scout_slot(store: &Store, teammate_id: &str, started_by: Option<&V
     }
     let files = ScoutFiles::Store(store.clone());
     let now = Local::now().fixed_offset();
-    let loaded = load_kept_with(
-        &files,
-        now,
-        |p| std::fs::read_to_string(p),
-        |d| std::thread::sleep(d),
-    );
-    if !asks_scout(teammate_id, loaded.kept.settings.teammate_id.as_deref(), started_by) {
+    let kept = read_kept_with(&files, |p| std::fs::read_to_string(p), std::thread::sleep);
+    if !asks_scout(teammate_id, kept.settings.teammate_id.as_deref(), started_by) {
         return None;
     }
     let (entries, _) = load_log_with(&files, |p| std::fs::read_to_string(p));

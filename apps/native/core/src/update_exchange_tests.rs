@@ -145,7 +145,7 @@ fn job247_exchange_native_handoff_child(){
     let opened=paths.parent().join("opened");
     let pid=std::env::var("LOCUST_JOB247_HANDOFF_PID").unwrap().parse().unwrap();
     let fd=std::env::var("LOCUST_JOB247_HANDOFF_FD").unwrap().parse().unwrap();
-    run_helper(paths,pid,fd,|app|fs::write(opened,launch(app))).unwrap();
+    run_helper(paths,pid,fd,|app|fs::write(&opened,launch(app))).unwrap();
 }
 
 #[test]
@@ -225,4 +225,23 @@ fn job247_exchange_only_exact_pending_app_and_stage_are_admitted(){
         assert_eq!(launch(&paths.app),if change=="app"{"other"}else{"old"});
         assert_eq!(launch(&paths.stage),if change=="stage"{"other"}else{"new"});
     }
+}
+
+/// An update that could not be put in place leaves the person the Locust they had, open again.
+#[test]
+fn an_update_that_fails_after_locust_closed_opens_what_is_there(){
+    let (_fixture,paths)=Fixture::new();let held=lease(&paths);
+    begin(&paths,&held,prepared(&paths.app).unwrap()).unwrap();
+    // The Locust that asked has closed: a program of our own that has ended.
+    let mut closed=Command::new("/bin/sh").args(["-c","exit 0"]).spawn().unwrap();
+    let pid=closed.id();closed.wait().unwrap();
+    let mut receipt=paths.read().unwrap();receipt.parent=pid;paths.write(&receipt).unwrap();
+    // The checked update is no longer the one that stands ready.
+    fs::rename(&paths.stage,paths.parent().join("original")).unwrap();write_app(&paths.stage,"other");
+    let fd=unsafe{libc::dup(held.as_raw_fd())};assert!(fd>2);
+    held.handoff();
+    let (app,opened)=(paths.app.clone(),paths.parent().join("opened"));
+    assert!(run_helper(paths,pid as i32,fd,|app|fs::write(&opened,launch(app))).is_err());
+    assert_eq!(fs::read_to_string(&opened).unwrap(),"old");
+    assert_eq!(take_notice(&app).as_deref(),Some(INTERRUPTED));
 }

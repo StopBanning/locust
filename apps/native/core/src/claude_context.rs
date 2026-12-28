@@ -573,12 +573,13 @@ impl ClaudeContextReader {
         }
         let launches = match std::fs::read_to_string(&self.options.file) {
             Ok(text) => {
-                let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                // A damaged file is begun again: it holds only how recent turns were started.
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 v.as_object()
                     .map(|o| o.iter().filter_map(|(k, l)| Some((k.clone(), ClaudeContextLaunch::from_json(l)?))).collect())
                     .unwrap_or_default()
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData) => Vec::new(),
             Err(e) => return Err(e.to_string()),
         };
         inner.launches = Some(launches);
