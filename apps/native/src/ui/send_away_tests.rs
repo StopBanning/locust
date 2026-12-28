@@ -555,6 +555,50 @@ fn a_refused_send_gives_back_its_note_its_page_part_and_its_one_time_pick() {
     }
 }
 
+/// Electron App.tsx:5671: only the message box's own send carries the edit open in it. A queued row, a card or a starter
+/// sent meanwhile is an ordinary message, and starts nothing again.
+#[test]
+fn only_the_boxs_own_press_is_the_edit_that_is_open() {
+    for own in [true, false] {
+        let mut rt = refusal_fixture();
+        rt.state.test_send = Some(Arc::new(|_, _| Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: None })));
+        rt.update(|s, tx| {
+            s.selected_ready = true;
+            s.route_can_run = true;
+            s.edit.editing = Some(crate::edit_message::Editing {
+                conversation: ORIGINAL.into(), tip: "tip".into(), turn: "turn".into(), before: None,
+                set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false,
+            });
+            s.draft.replace_text(WORDS);
+            if own { submit_composer(s, tx, false) } else { crate::send(s, tx) }
+            assert!(s.flight.is_some());
+            assert_eq!(s.edit.sending, own);
+            crate::edit_message::sent(s, "started");
+            assert!(s.edit.editing.is_none(), "the turn it was of is no longer the newest");
+            assert_eq!(s.edit.rewound.is_some(), own);
+        });
+    }
+}
+
+#[test]
+fn an_edit_pressed_while_a_turn_runs_stays_in_the_box() {
+    let mut rt = refusal_fixture();
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.edit.editing = Some(crate::edit_message::Editing {
+            conversation: ORIGINAL.into(), tip: "tip".into(), turn: "turn".into(), before: None,
+            set_aside: vec!["turn".into()], folder: None, offer: None, put_back: false,
+        });
+        s.seen_live = vec![ORIGINAL.into()];
+        s.draft.replace_text(WORDS);
+        submit_composer(s, tx, false);
+    });
+    assert!(rt.state.queue_rows.is_empty() && rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.composer_note.as_deref(), Some("Not sent: another turn is running here. Send your edit when it ends."));
+}
+
 // Electron: "Wait for the references to be ready. Your message is still in the box."
 #[test]
 fn send_waits_for_a_reference_still_being_added() {

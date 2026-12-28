@@ -1198,6 +1198,11 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     let here_is_running = queue_on_screen_running(s);
     if composer_queue_waiting(s) {
+        // Queued, it would go as a plain follow-up and start nothing again.
+        if crate::edit_message::for_send(s).is_some() {
+            s.composer_note = Some("Not sent: another turn is running here. Send your edit when it ends.".into());
+            return;
+        }
         if crate::cloud_window::selected_agent(s).is_some() && !s.queue_io.managed() {
             s.composer_note = Some("Wait until this cloud turn has finished before sending again.".into());
             return;

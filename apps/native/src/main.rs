@@ -1884,7 +1884,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let page = target.page;
     let from_page = page != pages::Page::Conversation;
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
-    let edit = target.ledger.and_then(|_| edit_message::for_send(s));
+    // Only the box's own press is the edit open in it. A queued row, a card or a starter sends words of its own.
+    let edit = original.as_ref().and(target.ledger).and_then(|_| edit_message::for_send(s));
     if cloud.is_some() && edit.is_some() {
         s.scout.pending_send_card_id = None;
         if let Some(original) = original {
@@ -1908,6 +1909,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
+    s.edit.sending = edit.is_some();
     let picked_here = if from_page { s.page_picks.get(&(page, teammate_id.clone())) } else { s.picks.get(&teammate_id) }
         .map(|pick| (from_page.then_some(page), teammate_id.clone(), pick.clone()));
     let pick = if from_page {

@@ -48,6 +48,8 @@ pub(super) type OfferAnswer = (String, Option<Offer>);
 pub(super) struct Panel {
     pub editing: Option<Editing>,
     pub rewound: Option<Rewound>,
+    /// The send that is out carries the edit. Any other message leaves the turn it was of no longer the newest.
+    pub sending: bool,
     /// What the send job's put-back came to, left for the poll that sees the send land.
     pub receipt: Arc<Mutex<Option<PutBackNote>>>,
     pub offer_job: Latest<OfferAnswer>,
@@ -150,9 +152,11 @@ pub(super) fn note_of(answer: &serde_json::Value) -> PutBackNote {
     }
 }
 
-/// The send landed: the edit is done, and the new conversation says it started again.
+/// The send landed: the edit is done, and the new conversation says it started again. After any other message the edit
+/// is let go, and its words stay in the box.
 pub(super) fn sent(s: &mut State, started: &str) {
-    if s.edit.editing.take().is_none() {
+    let edited = std::mem::take(&mut s.edit.sending);
+    if s.edit.editing.take().is_none() || !edited {
         return;
     }
     let put_back = crate::invariants::lock(&s.edit.receipt).take();
