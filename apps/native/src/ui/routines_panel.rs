@@ -1644,11 +1644,12 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 if s.routines.write_pending.is_some() || s.page_visit != visit || s.routines.editor_generation != opening || s.routines.fields.is_empty() { return; }
                 if let Some(reason) = save_refusal(s) { s.routines.error = reason; return; }
                 let mut entry = s.routines.entry.clone();
-                entry["name"] = json!(s.routines.fields[0].text);
-                // Blank steps are dropped, each with its own hand-off (RoutineDialog's `kept`).
+                entry["name"] = json!(s.routines.fields[0].text.trim());
+                // Blank steps are dropped, each with its own hand-off, and the rest are saved without the spaces around
+                // them (RoutineDialog's `kept`).
                 let kept: Vec<usize> = s.routines.steps.iter().enumerate()
                     .filter(|(_, step)| !step.text.trim().is_empty()).map(|(at, _)| at).collect();
-                entry["steps"] = json!(kept.iter().map(|at| s.routines.steps[*at].text.clone()).collect::<Vec<String>>());
+                entry["steps"] = json!(kept.iter().map(|at| s.routines.steps[*at].text.trim().to_owned()).collect::<Vec<String>>());
                 entry["schedule"] = schedule_for_save(&s.routines);
                 // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
                 if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
