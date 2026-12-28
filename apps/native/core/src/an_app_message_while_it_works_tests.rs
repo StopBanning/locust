@@ -18,7 +18,7 @@ struct Fake {
     notes: Mutex<Vec<(String, Value)>>,
     queue: AppQueue,
     /// The start's refusal, when it refuses.
-    start_fails: Option<&'static str>,
+    start_fails: Option<String>,
     /// The turn ends while the steer is offered (the race between a send and a run's end).
     ends_while_steering: bool,
     /// Every call of start, whether it started anything (Electron's `start` mock counts its calls).
@@ -106,8 +106,8 @@ impl Locust for Fake {
             if let Some(hook) = hook { hook(None); }
             return Err("Codex is already active in another run.".into());
         }
-        if let Some(why) = self.start_fails {
-            return Err(why.into());
+        if let Some(why) = &self.start_fails {
+            return Err(why.clone());
         }
         let mut started = self.started.lock().unwrap();
         started.push(request);
@@ -476,24 +476,32 @@ fn holds_what_waits_behind_a_failed_turn() {
 // case: a start refused as busy keeps the message waiting for the next turn's end
 #[test]
 fn a_busy_start_keeps_the_message_waiting() {
-    let mut fake = Fake::new("start-busy", vec![]);
-    fake.start_fails = Some("Codex is already active in another run.");
-    let tools = Tools::new(fake);
-    tools.call(
-        "send_message",
-        &json!({"conversation_id": "mission_a", "message": "Next."}),
-    );
-    end(&tools, "mission_a", completed("mission_a"));
-    let rows = tools.locust.queue.list().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].held, None);
+    // Each way a start says it, in its own words: the teammate, the conversation and the whole computer are busy.
+    let busy = [
+        "Codex is already active in another run.".to_owned(),
+        "A turn is already running in this conversation.".to_owned(),
+        crate::native::too_many_live(),
+    ];
+    for (index, why) in busy.into_iter().enumerate() {
+        let mut fake = Fake::new(&format!("start-busy-{index}"), vec![]);
+        fake.start_fails = Some(why.clone());
+        let tools = Tools::new(fake);
+        tools.call(
+            "send_message",
+            &json!({"conversation_id": "mission_a", "message": "Next."}),
+        );
+        end(&tools, "mission_a", completed("mission_a"));
+        let rows = tools.locust.queue.list().unwrap();
+        assert_eq!(rows.len(), 1, "{why}");
+        assert_eq!(rows[0].held, None, "{why}");
+    }
 }
 
 // case: a refused start puts the message back held, and it is not sent again on its own
 #[test]
 fn a_refused_start_holds_the_message() {
     let mut fake = Fake::new("start-fails", vec![]);
-    fake.start_fails = Some("That agent is not set up here.");
+    fake.start_fails = Some("That agent is not set up here.".into());
     let tools = Tools::new(fake);
     tools.call(
         "send_message",

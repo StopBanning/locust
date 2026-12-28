@@ -1995,7 +1995,12 @@ impl<L: Locust> Tools<L> {
         match started {
             Ok(result) if !result.is_error => {}
             // Something else started first (the window's own queue): it waits for that turn to end.
-            Ok(result) if crate::native::is_room_teammate_busy_error(&result.text) || result.text.contains("already active") => {
+            Ok(result)
+                if crate::native::is_room_teammate_busy_error(&result.text)
+                    || result.text.contains("already active")
+                    || result.text.contains("A turn is already running in this conversation.")
+                    || result.text.contains(&crate::native::too_many_live()) =>
+            {
                 let _ = queue.put_back(row, None);
             }
             Ok(result) => {
