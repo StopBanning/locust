@@ -316,3 +316,39 @@ fn a_conversation_codex_no_longer_has_is_said_and_ends_so_the_next_message_start
         "Codex no longer has this conversation. Send your message again: it starts a fresh one and brings along what was said here. (no rollout found for thread id thread_9)"
     );
 }
+
+/// Codex's own app lists every conversation by its name, or by the prompt's first words: Locust's role words.
+#[test]
+fn a_conversation_is_named_in_codex_as_it_is_in_locust_unless_the_person_named_it_there() {
+    let name = || Some(crate::conversation_names::AgentName { now: "Fix the export".into(), ours: vec!["please fix the export".into()] });
+    // (what Codex calls it now, the name it is then given)
+    for (called, given) in [
+        (json!(null), true), (json!(""), true), (json!("please fix the export"), true),
+        (json!("Fix the export"), false), (json!("Colour of my own"), false),
+    ] {
+        let thread = json!([{"result": {"thread": {"id": "thread_9", "name": called}}}]);
+        let (codex, told) = stand_in(json!({"thread/resume": thread, "thread/name/set": [{"error": "unknown method"}], "turn/steer": [
+            {"send": {"jsonrpc": "2.0", "method": "thread/name/updated", "params": {"threadId": "thread_9", "threadName": "Fix the export"}}},
+            {"result": {"turnId": "turn_1"}}]}));
+        let mut codex = codex.with_name(name());
+        let mut turn = turn_in(Mode::AcceptEdits);
+        turn.resume = Some("thread_9".into());
+        codex.start(&turn).unwrap();
+        // The turn goes on whatever Codex says of the name.
+        assert_eq!(codex.steer_outcome("still there?"), Steer::Taken);
+        assert!(codex.ready_event().unwrap().is_none_or(|e| !e.kind.contains("diagnostic") && !e.kind.contains("fail")));
+        let asked = told.asked();
+        assert_eq!(asked.iter().any(|m| m == "thread/name/set"), given, "{called}: {asked:?}");
+        if given {
+            assert_eq!(told.params_of("thread/name/set").unwrap(), json!({"threadId": "thread_9", "name": "Fix the export"}));
+            assert!(asked.iter().position(|m| m == "turn/start") < asked.iter().position(|m| m == "thread/name/set"));
+        }
+    }
+    // A side question's copy is not the conversation.
+    let (codex, told) = stand_in(json!({}));
+    let mut codex = codex.with_name(name()).with_fork(true);
+    let mut turn = turn_in(Mode::AcceptEdits);
+    turn.resume = Some("thread_9".into());
+    codex.start(&turn).unwrap();
+    assert!(!told.asked().iter().any(|m| m == "thread/name/set"));
+}

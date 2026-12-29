@@ -521,6 +521,10 @@ for line in sys.stdin:
                 'secondary': {'usedPercent': 71, 'windowDurationMins': 43200 if scenario == 'models-usage-month' else 10080, 'resetsAt': 1790363478 + 86400},
                 'credits': {'hasCredits': False, 'unlimited': False, 'balance': '0'},
                 'planType': 'plus'}}))
+    elif method == 'thread/name/set':
+        # What the conversation is called in Locust, for Codex's own list; never the role words the prompt opens with.
+        assert p['threadId'] == thread_id and 0 < len(p['name']) <= 100 and not p['name'].startswith('Your role is'), p
+        send(dict(id=msg['id'], result={}))
     elif method == 'thread/goal/get':
         # A reopened thread asks after its standing goal; this one holds none.
         assert p == {'threadId':thread_id}, p

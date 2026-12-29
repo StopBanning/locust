@@ -202,6 +202,32 @@ pub fn beneath(mut titles: serde_json::Map<String, Value>, store: &Store) -> ser
     titles
 }
 
+/// What an agent's own app is told to call a conversation, so its list there reads as Locust's does and not as the
+/// role words every prompt opens with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentName {
+    pub now: String,
+    /// The names Locust itself may have given it before: any other name there is the person's, and stays.
+    pub ours: Vec<String>,
+}
+
+/// [`AgentName`] for the conversation `mission` is a turn of; None when nothing was said in it.
+pub fn for_agent(store: &Store, mission: &str, header: impl Fn(&str) -> Option<Value>) -> Option<AgentName> {
+    let titles = crate::people::team(store).ok().map(|file| file["missionTitles"].clone()).unwrap_or_default();
+    let named = names(store);
+    let first = std::cell::RefCell::new(None);
+    let now = crate::attention::conversation_title_or(mission, &titles, &named, |id| {
+        let mut turn = header(id)?;
+        turn["prompt"] = crate::ledger::mission_title(turn["prompt"].as_str()?).into();
+        first.replace(Some(turn.clone()));
+        Some(turn)
+    });
+    let first = first.into_inner()?;
+    let words = first["prompt"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect::<String>();
+    let short = first["missionId"].as_str().and_then(|id| named.get(id).cloned());
+    (!now.trim().is_empty()).then(|| AgentName { now, ours: std::iter::once(words).chain(short).collect() })
+}
+
 /// Keep one, as the newest.
 pub fn keep(store: &Store, mission: &str, named: &Named) -> Result<(), String> {
     if !crate::ledger::safe_id(mission) {

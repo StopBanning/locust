@@ -6080,6 +6080,7 @@ fn run_turn(
             .with_fork(fork)
             .with_sealed(sealed)
             .with_command(slash.clone())
+            .with_name(crate::conversation_names::for_agent(&store, &mission_id, turn_header))
             .with_plan_fallback(plan_fallback),
         Err(e) => {
             record_failure(&mut writer, false, &e);

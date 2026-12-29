@@ -110,6 +110,7 @@ pub struct Codex {
     /// Requests whose answers are no longer waited for (`turn/interrupt`, sent without waiting; a steer not answered in
     /// time): their answers are expected, not unknown.
     fired: HashSet<u64>,
+    name: Option<crate::conversation_names::AgentName>,
     /// How long a request may go unanswered before the run gives up on it.
     answer_within: Duration,
     /// A Plan turn's brief as it was before Codex's own plan mode (round 32, Colin's ask 50): told to plan and taught
@@ -317,7 +318,13 @@ impl Codex {
             fired: HashSet::new(),
             answer_within: ANSWER_WITHIN,
             plan_fallback: None,
+            name: None,
         })
+    }
+    /// What the conversation is called in Locust, for Codex's own list of conversations (`thread/name/set`).
+    pub fn with_name(mut self, name: Option<crate::conversation_names::AgentName>) -> Self {
+        self.name = name;
+        self
     }
     /// What a Plan turn is told instead when the app server refuses its collaboration mode.
     pub fn with_plan_fallback(mut self, told: Option<String>) -> Self {
@@ -1015,6 +1022,7 @@ impl Runtime for Codex {
             .to_owned();
         // The model Codex started or reopened the thread on, for a plan mode's settings when the turn names none.
         let thread_model = result["model"].as_str().filter(|m| !m.trim().is_empty()).map(str::to_owned);
+        let called = result["thread"]["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
         self.normal.thread = Some(thread.clone());
         if let Some((_, _, id, _)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() {
             *id = Some(thread.clone());
@@ -1083,6 +1091,15 @@ impl Runtime for Codex {
             .as_str()
             .map(str::to_owned)
             .or(self.normal.turn.clone());
+        // Named once its turn is under way, when Codex has the conversation on disk; the turn never waits for the
+        // answer. A name that is neither empty nor one of Locust's own is the person's.
+        if !self.fork && self.cloud.is_none() && let Some(name) = self.name.take()
+            && called.as_ref().is_none_or(|c| *c != name.now && name.ours.contains(c))
+        {
+            self.request_id += 1;
+            self.fired.insert(self.request_id);
+            let _ = self.send(json!({"jsonrpc":"2.0","id":self.request_id,"method":"thread/name/set","params":{"threadId":thread,"name":name.now}}));
+        }
         if let Some(cloud) = &mut self.cloud {
             cloud.awaiting = false;
             // An absent id cannot establish that a later event belongs to us.

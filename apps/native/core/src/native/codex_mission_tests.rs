@@ -972,7 +972,9 @@ for line in sys.stdin:
     // The public window send starts one app-server thread/turn in native. Electron's older exec
     // sends an argv sandbox and emits step events; this transport sends the policy and prompt as JSON.
     let requests = codex_requests(&t);
-    assert_eq!(methods(&requests), ["initialize", "config/read", "thread/start", "turn/start"]);
+    // Then the conversation's name for Codex's own list, which Electron never gives it.
+    assert_eq!(methods(&requests), ["initialize", "config/read", "thread/start", "turn/start", "thread/name/set"]);
+    assert_eq!(requests[4]["params"]["name"], crate::ledger::mission_title(PROMPT));
     let open = &requests[2]["params"];
     assert_eq!(open["cwd"], json!(t.0.join("work").to_string_lossy()));
     assert_eq!(open["sandbox"], "read-only");
