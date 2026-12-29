@@ -226,13 +226,15 @@ struct Strand {
     t: [f64; 3],
 }
 
-/// Grows the pile for `form`, `o` pixels across the body box, lit from `(lx, ly)` with `front` toward the viewer.
 // Lists made for one row or column of the pile's blur, for the test that counts what growing fur costs.
 #[cfg(test)]
 thread_local! {
     pub(crate) static LINE_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Clears the line before each row and column, as a new list for each did, so a test can show both blur the same.
+    pub(crate) static PLAIN_LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Grows the pile for `form`, `o` pixels across the body box, lit from `(lx, ly)` with `front` toward the viewer.
 pub(crate) fn grow(form: &Form, o: usize, lx: f64, ly: f64, front: f64, fur: &FurParams) -> Fur {
     let l = form.n;
     let h = o as f64 / SPAN;
@@ -624,10 +626,15 @@ pub(crate) fn grow(form: &Form, o: usize, lx: f64, ly: f64, front: f64, fur: &Fu
     }
     // The pile's height, blurred wide (`_n`) and a little (`U`).
     let zt = (0.3 * x_w * h).round().max(1.0) as usize;
-    let box_blur = |src: &[f32], dst: &mut [f32], radius: usize, line: usize, along_rows: bool| {
+    // One list for the line being blurred, made once and written whole for every row and column.
+    #[cfg(test)]
+    LINE_LISTS.with(|c| c.set(c.get() + 1));
+    let mut ln = vec![0.0_f32; f];
+    let mut box_blur = |src: &[f32], dst: &mut [f32], radius: usize, line: usize, along_rows: bool| {
         #[cfg(test)]
-        LINE_LISTS.with(|c| c.set(c.get() + 1));
-        let mut ln = vec![0.0_f32; f];
+        if PLAIN_LINES.with(|p| p.get()) {
+            ln.fill(0.0);
+        }
         let (base, step) = if along_rows { (line * f, 1) } else { (line, f) };
         for i in 0..f {
             ln[i] = src[base + i * step];
