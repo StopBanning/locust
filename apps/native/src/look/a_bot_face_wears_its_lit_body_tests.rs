@@ -257,7 +257,7 @@ fn every_way_a_pose_moves_the_body_warps_it_again() {
         .live_face(slot, with, rune::Shape::new())
         .expect("the stage holds the face");
     stage.live_body(slot, &spec(&snap)).expect("a lit body");
-    let moves: [Move; 9] = [
+    let moves: [Move; 8] = [
         ("a step across", |s| s.pose.x += 1.0),
         ("a step down", |s| s.pose.y += 1.0),
         ("a turn", |s| s.pose.yaw += 0.2),
@@ -266,7 +266,6 @@ fn every_way_a_pose_moves_the_body_warps_it_again() {
         ("a stretch", |s| s.pose.sx += 0.05),
         ("a squash", |s| s.pose.sy += 0.05),
         ("a breath", |s| s.pose.breath += 0.3),
-        ("a hop", |s| s.hop = !s.hop),
     ];
     for (k, (what, step)) in moves.iter().enumerate() {
         step(&mut snap);

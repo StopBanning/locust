@@ -985,11 +985,20 @@ fn parents_cache_len() -> usize {
 /// Every `missionId` in a conversation ending at `tip`, newest first, walking `continuesFrom.missionId`
 /// across both native and Electron read-only ledgers up to `MAX_CHAIN_HOPS`.
 pub fn keys_before(store: &Store, tip: Option<&str>) -> Vec<String> {
+    keys_within(store, tip, MAX_CHAIN_HOPS)
+}
+
+/// The same with no bound but the first turn, for the one search that must not miss: whether a message was sent before.
+pub fn every_key_before(store: &Store, tip: &str) -> Vec<String> {
+    keys_within(store, Some(tip), usize::MAX)
+}
+
+fn keys_within(store: &Store, tip: Option<&str>, most: usize) -> Vec<String> {
     let mut keys = Vec::new();
     let mut seen = HashSet::new();
     let mut next = tip.filter(|id| !id.is_empty()).map(str::to_owned);
     while let Some(id) = next.take() {
-        if !seen.insert(id.clone()) || keys.len() >= MAX_CHAIN_HOPS {
+        if !seen.insert(id.clone()) || keys.len() >= most {
             break;
         }
         keys.push(id.clone());

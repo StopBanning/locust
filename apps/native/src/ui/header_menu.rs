@@ -159,6 +159,7 @@ pub(super) fn control(p: &Palette) -> El {
                 items: items(s),
                 armed: None,
                 open_sub: None,
+                ..Default::default()
             });
         })
         .on_layout(|s: &mut State, r| {

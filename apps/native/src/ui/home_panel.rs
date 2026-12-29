@@ -1609,9 +1609,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
                 flash_progress: 1.0,
                 power_on: None,
                 shut: 0.0,
-                lag_x: 0.0,
                 lag_y: 0.0,
-                hop: false,
                 screen,
                 plush: s.settings_panel.settings.plush,
                 s_seconds: 0.0,
@@ -2669,6 +2667,12 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(away_card(s, summary, &l, now_ms));
     }
 
+    // The first conversation can't start without a folder, so with an agent ready and no team yet that step comes first
+    // (docs/KNOWN-DIFFERENCES.md, 29 Dec). Every other time the strip follows the team, as in Electron.
+    let folder_first = s.home.folder_path.is_none() && templates_reachable(s) && ready_for_changelog(s);
+    if folder_first && let Some(strip) = home_folder_strip(s, &l) {
+        body = body.child(strip);
+    }
     // Team / templates
     if s.teammates.is_empty() && s.org.teammates_org_unreadable {
         // Show the reader's failure instead of asking the person to replace their team.
@@ -2682,9 +2686,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(home_team(s, &l, p));
     }
 
-    // FirstLaunch.tsx:972-985: the folder strip is part of `teamAndFolder`, drawn after the team (and its roster
-    // notice), never above it.
-    if let Some(strip) = home_folder_strip(s, &l) {
+    // FirstLaunch.tsx:972-985: the folder strip is part of `teamAndFolder`, drawn after the team (and its roster notice).
+    if !folder_first && let Some(strip) = home_folder_strip(s, &l) {
         body = body.child(strip);
     }
 

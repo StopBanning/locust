@@ -975,3 +975,208 @@ fn job253_pinning_from_a_held_sidebar_does_not_erase_a_title_saved_elsewhere() {
     assert_eq!(saved.titles.get("m_one").map(String::as_str),Some("Newer title from the engine"),
         "pinning is not permission to discard a newer title");
 }
+
+// Sidebar.tsx:750–764, App.tsx:1135–1165, ContextMenu.tsx:264–302.
+// The old project action keys remain, and the same shared menu owns focus.
+#[test]
+fn job259_project_actions_keyboard_returns_to_project_and_renames_in_place() {
+    let (_dir, store, mut rt, gid) = job207_naming_window();
+    let trigger = format!("group-menu-{gid}");
+    let settings = format!("group-settings-{gid}");
+    let rename = format!("group-rename-{gid}");
+    let remove = format!("group-remove-{gid}");
+    let panel = format!("group-menu-panel-{gid}");
+    // Walk real keyboard focus from the mounted page instead of assigning it.
+    for _ in 0..160 {
+        if rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&trigger)) { break; }
+        job207_name_key(&mut rt, Key::Tab);
+    }
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&trigger)));
+    job207_name_key(&mut rt, Key::Enter);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some(&panel) && e.role=="menu"));
+    job207_name_key(&mut rt, Key::End);
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&remove)));
+    job207_name_key(&mut rt, Key::Down);
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&settings)));
+    job207_name_key(&mut rt, Key::Down);
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&rename)));
+    job207_name_key(&mut rt, Key::Escape);
+    assert!(rt.find(&panel).is_none());
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&trigger)));
+    job207_name_key(&mut rt, Key::Enter);
+    job207_name_key(&mut rt, Key::Text("r".into()));
+    let field = format!("group-rename-input-{gid}");
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&field)));
+    assert!(rt.find(&panel).is_none());
+    job207_name_key(&mut rt, Key::Escape);
+    assert!(rt.find(&field).is_none());
+    assert_eq!(org::load_org(&store).groups.iter().find(|g|g.group_id==gid).unwrap().name,"Old project");
+}
+
+// ContextMenu.tsx:27: "a menu that outlives the row it points at is pointing at nothing". The narrow sidebar has no
+// project rows, so a menu left open there would be out of sight and still take the letter R.
+#[test]
+fn a_project_menu_whose_button_is_gone_is_closed_and_takes_no_keys() {
+    let (_dir, _store, mut rt, gid) = job207_naming_window();
+    let (trigger, panel) = (format!("group-menu-{gid}"), format!("group-menu-panel-{gid}"));
+    rt.state.layout_pref = "auto".into();
+    rt.invalidate();
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, &trigger);
+    assert!(rt.find(&panel).is_some());
+    // A web page in the conversation makes way for this menu where it lies, not for a menu it can't find anywhere.
+    let layout = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+    assert_eq!(crate::page_card_ui::covered_by(&rt.state, layout).map(|parts| parts.len()), Some(1));
+    rt.set_viewport((600.0, 850.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    assert!(rt.state.layout_compact.get() && rt.find(&trigger).is_none(), "the narrow sidebar has no such button");
+    assert!(rt.find(&panel).is_none());
+    job207_name_key(&mut rt, Key::Text("r".into()));
+    assert!(rt.state.rename_id.is_none(), "a menu nobody sees renames nothing");
+    assert!(!crate::context_menu::is_open(&rt.state), "nor does it hold back the narrow sidebar's cards");
+    rt.set_viewport((1240.0, 860.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    assert!(rt.find(&trigger).is_some() && rt.find(&panel).is_none(), "and it does not come back by itself");
+    press(&mut rt, &trigger);
+    assert!(rt.find(&panel).is_some(), "one press opens it again");
+}
+
+/// In a list that is scrolled, the menu opens at its button and not where the button lay before.
+#[test]
+fn a_project_menu_opens_at_its_button_in_a_scrolled_list() {
+    let (_dir, _store, mut rt, gid) = job207_naming_window();
+    let (trigger, panel) = (format!("group-menu-{gid}"), format!("group-menu-panel-{gid}"));
+    rt.state.recent = (0..60).map(|n| conv(&format!("m_{n}"), "Example conversation", "Wren", n)).collect();
+    rt.invalidate();
+    for _ in 0..16 { rt.frame(0.05); }
+    // The menu's top, from the bottom of its button.
+    let open = |rt: &mut Runtime<State>| {
+        press(rt, &trigger);
+        for _ in 0..16 { rt.frame(0.05); }
+        let (button, menu) = (rect(rt, &trigger), rect(rt, &panel));
+        job207_name_key(rt, Key::Escape);
+        for _ in 0..16 { rt.frame(0.05); }
+        assert!(rt.find(&panel).is_none());
+        (button[1], menu[1] - (button[1] + button[3]))
+    };
+    let (before, gap) = open(&mut rt);
+    let list = rect(&rt, "team-list");
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -12.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    let (after, scrolled) = open(&mut rt);
+    assert!((before - after).abs() > 10.0, "the list was scrolled: {before} {after}");
+    assert!((gap - scrolled).abs() < 1.0, "{gap} {scrolled}");
+}
+
+// Project removal is the shared two-decision menu, not a delete of conversations.
+#[test]
+fn job259_project_remove_requires_two_deliberate_choices_and_keeps_contents() {
+    let (_dir, store, mut rt, gid) = job207_naming_window();
+    let other = org::create_group(&store, &mut rt.state.org, "Other project").unwrap();
+    org::assign_to_group(&store, &mut rt.state.org, "m_one", Some(&gid)).unwrap();
+    for _ in 0..12 { rt.frame(0.05); }
+    let trigger = format!("group-menu-{gid}");
+    let remove = format!("group-remove-{gid}");
+    press(&mut rt, &trigger);
+    assert!(rt.find("recent-m_one").is_some());
+    assert!(rt.find(&remove).is_some());
+    press(&mut rt, &remove);
+    press(&mut rt, &remove);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some(&remove)&&e.label.as_deref()==Some("Remove for good?")));
+    assert_eq!(org::load_org(&store).members["m_one"].group_id,gid);
+    assert_eq!(org::load_org(&store).groups.len(),2);
+    // The active card has a real next press after the double-click interval.
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, &remove);
+    for _ in 0..12 { rt.frame(0.05); }
+    let saved=org::load_org(&store);
+    assert!(saved.groups.iter().any(|g|g.group_id==other));
+    assert!(!saved.groups.iter().any(|g|g.group_id==gid));
+    assert!(!saved.members.contains_key("m_one"));
+    assert!(rt.find("recent-m_one").is_some(),"the conversation is still in the list");
+}
+
+// Sidebar.tsx:2021–2030: the two footer destinations are HTML buttons,
+// not pointer-only decorations. Real Tab, Enter and Space on the wide sidebar.
+#[inline(never)]
+fn footer_keys_window(dark:bool)->Box<Runtime<State>>{
+    let mut s=state(vec![mate("tm_wren","Wren")],vec![conv("m_one","Example conversation","Wren",0)]);
+    s.appearance=Some(dark);
+    s.layout_pref="wide".into();
+    s.browser.initialized=true;
+    crate::pages::show(&mut s,crate::pages::Page::Home);
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1240.,860.),Env::new(dark,1.0)));
+    rt.on_key=Some(crate::on_key);
+    for _ in 0..8 {rt.frame(0.05);}
+    rt
+}
+#[test]
+fn job259_wide_footer_board_and_settings_take_real_keyboard_presses(){
+    for dark in [true,false] {
+        let mut rt=footer_keys_window(dark);
+        for (target,other,key,page) in [
+            ("sidebar-footer-board","sidebar-footer-settings",Key::Enter,crate::pages::Page::Board),
+            ("sidebar-footer-settings","sidebar-footer-board",Key::Text(" ".into()),crate::pages::Page::Settings),
+        ]{
+            assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some(other) && e.role=="button"));
+            assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some(target) && e.role=="button"));
+            assert!(!crate::pages::is(&rt.state,page));
+            for _ in 0..160 {
+                if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some(target)){break;}
+                rt.key(Key::Tab.into());rt.frame(0.016);
+            }
+            assert!(rt.elements().iter().any(|e|!e.exiting && e.focused && e.focus_visible && e.key.as_deref()==Some(target)), "Tab never reached {target}");
+            rt.key(key.into());
+            for _ in 0..8 {rt.frame(0.05);}
+            assert!(crate::pages::is(&rt.state,page),"the real key must open {target}");
+        }
+    }
+}
+
+// Sidebar.tsx:1303–1316. Both the rest-of-roster button and the named Team
+// button are real buttons. With twelve teammates +8 is a positive seat.
+#[inline(never)]
+fn job259_roster_keys_window(dark:bool)->Box<Runtime<State>>{
+    let mut s=state(team(12),vec![conv("m_one","Example conversation","T0",0)]);
+    s.appearance=Some(dark);
+    s.layout_pref="wide".into();
+    s.browser.initialized=true;
+    crate::pages::show(&mut s,crate::pages::Page::Home);
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1240.,860.),Env::new(dark,1.0)));
+    rt.on_key=Some(crate::on_key);
+    for _ in 0..8 {rt.frame(0.05);}
+    rt
+}
+fn job259_tab_roster_button(rt:&mut Runtime<State>,target:&str,key:Key){
+    let actual=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(target)).expect("visible roster button");
+    assert_eq!(actual.role,"button");
+    assert!(actual.visible[2]>0.0&&actual.visible[3]>0.0);
+    assert!(!crate::pages::is(&rt.state,crate::pages::Page::Team));
+    for _ in 0..160 {
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some(target)){break;}
+        rt.key(Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some(target)),"Tab never reached {target}");
+    rt.key(key.into());
+    for _ in 0..8 {rt.frame(0.05);}
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Team),"the real key must open Team from {target}");
+}
+#[test]
+fn job259_wide_team_button_has_a_real_keyboard_entrance(){
+    for dark in [true,false] {
+        for key in [Key::Enter,Key::Text(" ".into())] {
+            let mut rt=job259_roster_keys_window(dark);
+            job259_tab_roster_button(&mut rt,"sidebar-faces-team",key);
+        }
+    }
+}
+#[test]
+fn job259_wide_roster_overflow_has_a_real_keyboard_entrance(){
+    for dark in [true,false] {
+        for key in [Key::Enter,Key::Text(" ".into())] {
+            let mut rt=job259_roster_keys_window(dark);
+            assert!(texts(&rt).iter().any(|s|s=="+8"));
+            job259_tab_roster_button(&mut rt,"sidebar-faces-more",key);
+        }
+    }
+}

@@ -43,12 +43,13 @@ fn words(rt: &rune::Runtime<State>) -> String {
 // case: signing in is a button > runs the words the install facts name, and nothing for OpenCode
 #[test]
 fn runs_the_words_the_install_facts_name_and_nothing_for_opencode() {
-    let none: Vec<String> = Vec::new();
     assert_eq!(sign_in_args("muse", false), Some(vec!["login".to_owned()]));
     assert_eq!(sign_in_args("cursor", false), Some(vec!["login".to_owned()]));
-    // Claude Code and Codex sign in from their own first screen.
-    assert_eq!(sign_in_args("claude", false), Some(none.clone()));
-    assert_eq!(sign_in_args("codex", false), Some(none));
+    // Nobody has to know to type /login (Electron opened the bare program): each one's own login command runs.
+    assert_eq!(sign_in_args("claude", false), Some(vec!["auth".to_owned(), "login".to_owned()]));
+    for id in ["codex", "copilot", "antigravity"] {
+        assert_eq!(sign_in_args(id, false), Some(vec!["login".to_owned()]), "{id}");
+    }
     // The one runtime with no account has no sign-in to open.
     assert_eq!(sign_in_args("opencode", false), None);
     assert_eq!(sign_in_args("not-a-runtime", false), None);
@@ -62,14 +63,14 @@ fn signs_in_again_with_each_clis_own_command_read_from_its_help() {
     assert_eq!(sign_in_args("codex", true), words(&["login"]));
     assert_eq!(sign_in_args("cursor", true), words(&["login"]));
     assert_eq!(sign_in_args("muse", true), words(&["login"]));
-    // Copilot's is its own /login, inside the window; Antigravity's too: /logout and /login inside `agy`.
-    assert_eq!(sign_in_args("copilot", true), words(&[]));
+    assert_eq!(sign_in_args("copilot", true), words(&["login"]));
+    // Antigravity changes accounts inside `agy`: /logout, then /login.
     assert_eq!(sign_in_args("antigravity", true), words(&[]));
     assert_eq!(sign_in_command("antigravity", true).as_deref(), Some("run agy, then type /logout, then /login, and choose the account"));
     // Once its window is open, the row says the steps (0.656): `agy` opens signed in as it was.
     assert_eq!(sign_in_opened_line("antigravity", true), "In the window that opened, type /logout, then /login, and choose the account.");
-    assert_eq!(sign_in_opened_line("antigravity", false), "Finish in the window that opened.");
-    assert_eq!(sign_in_opened_line("codex", true), "Finish in the window that opened.");
+    assert_eq!(sign_in_opened_line("antigravity", false), "Sign in on the page that opens in your browser.");
+    assert_eq!(sign_in_opened_line("codex", true), "Sign in on the page that opens in your browser.");
     // No account at all: nothing, rather than a guess.
     assert_eq!(sign_in_args("opencode", true), None);
 }
@@ -129,14 +130,14 @@ fn a_signed_in_row_signs_in_again_only_after_saying_it_can_sign_you_out() {
     press(&mut rt, "agents-sign-in-again-open-codex");
     assert_eq!(rt.state.agents_signed_in, vec!["codex login".to_owned()]);
     assert!(rt.find("agents-sign-in-opened-codex").is_some() && rt.find("agents-sign-in-again-codex").is_none());
-    assert!(words(&rt).contains("Finish in the window that opened."));
+    assert!(words(&rt).contains("Sign in on the page that opens in your browser."));
 }
 
 #[test]
 fn a_first_sign_in_says_to_finish_in_the_window_until_locust_is_back_in_front() {
     let mut rt = window(vec![agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired)]);
     press(&mut rt, "agents-sign-in-claude");
-    assert_eq!(rt.state.agents_signed_in, vec!["claude".to_owned()]);
+    assert_eq!(rt.state.agents_signed_in, vec!["claude auth login".to_owned()]);
     assert!(rt.find("agents-sign-in-opened-claude").is_some() && rt.find("agents-sign-in-claude").is_none());
     let at = match rt.state.agents_sign_in_rows.get("claude") {
         Some(SignInRow::Opened { at, again: false }) => *at,
@@ -154,6 +155,97 @@ fn a_first_sign_in_says_to_finish_in_the_window_until_locust_is_back_in_front() 
     assert!(!rt.state.settings_panel.agents_gave_up, "asked again, budget back");
     assert!(rt.state.settings_panel.agent_sweeps <= sweeps);
     assert!(rt.find("agents-sign-in-claude").is_some());
+}
+
+/// Runs the window's own poll until it has landed `n` answers of agents asked alone.
+fn land_asked_alone(rt: &mut rune::Runtime<State>, woke: &std::sync::mpsc::Receiver<()>, n: usize) {
+    for _ in 0..n {
+        woke.recv_timeout(std::time::Duration::from_secs(10)).expect("an agent asked alone wakes the window");
+        rt.update_if(|s, _| poll(s));
+        settle(rt);
+    }
+}
+
+// The person signed in and the row went on saying "not signed in" until Locust was clicked.
+#[test]
+fn a_sign_in_that_lands_turns_the_row_ready_without_a_click_back_into_locust() {
+    use std::sync::{Arc, Mutex};
+    let mut rt = window(vec![
+        agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready),
+    ]);
+    let (wake, woke) = std::sync::mpsc::channel();
+    rt.update(|s, _| s.agents_install.set_waker(Arc::new(move || { let _ = wake.send(()); })));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    use_ask_alone(Arc::new(move |id, after| {
+        let mut asked = seen.lock().unwrap();
+        asked.push((id.to_owned(), after));
+        // Not yet the first time; signed in the second.
+        Some(if asked.len() < 2 { agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired) }
+            else { agent("claude", "Claude Code", Auth::Authenticated, Probe::Ready) })
+    }));
+    press(&mut rt, "agents-sign-in-claude");
+    land_asked_alone(&mut rt, &woke, 1);
+    assert!(rt.find("agents-sign-in-opened-claude").is_some(), "still under way");
+    land_asked_alone(&mut rt, &woke, 1);
+    assert!(rt.state.agents_sign_in_rows.is_empty(), "{:?}", rt.state.agents_sign_in_rows);
+    assert!(rt.find("agents-sign-in-again-claude").is_some(), "{}", words(&rt));
+    assert!(woke.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "signed in: nobody is asked again");
+    assert_eq!(*asked.lock().unwrap(), vec![("claude".to_owned(), SIGN_IN_LOOK); 2], "only the one signing in, with a pause between");
+}
+
+// On Home the sentence stood beside the state and cut it to "not signe…".
+#[test]
+fn on_home_the_words_after_a_sign_in_press_go_under_the_state_not_over_it() {
+    let mut s = State::default();
+    s.settings_panel.agents = Some(vec![agent("claude", "Claude Code", Auth::Unauthenticated, Probe::AuthRequired),
+        agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready)]);
+    s.agents_sign_in_rows.insert("home:claude".into(), SignInRow::Opened { again: false, at: std::time::Instant::now() });
+    let mut rt = rune::Runtime::new(s, |s, _| home_section(s, &Palette::new(true)), (840.0, 900.0), rune::Env::new(true, 1.0));
+    settle(&mut rt);
+    let elements = rt.elements();
+    let said = elements.iter().find(|e| e.key.as_deref() == Some("agents-sign-in-opened-claude")).expect("the sentence");
+    let state = elements.iter().find(|e| e.text.as_deref() == Some("not signed in")).expect("the state");
+    assert!(said.rect[1] >= state.rect[1] + state.rect[3], "{:?} {:?}", said.rect, state.rect);
+    let needs = rune::text::measure("not signed in", &[], type_::BODY, None).0;
+    assert!(state.rect[2] + 0.5 >= needs, "{} of {needs}", state.rect[2]);
+}
+
+// Antigravity was waiting for a macOS question at the start; answered later, Home said it was not ready until Settings was opened.
+#[test]
+fn coming_back_to_locust_asks_the_agents_that_were_not_ready_and_only_those() {
+    use std::sync::{Arc, Mutex};
+    let mut rt = window(vec![
+        agent("antigravity", "Antigravity", Auth::Unknown, Probe::Offline),
+        agent("codex", "Codex CLI", Auth::Authenticated, Probe::Ready),
+        Found { installed: false, ..agent("cursor", "Cursor Agent", Auth::Unknown, Probe::Missing) },
+    ]);
+    let (wake, woke) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.settings_panel.agents_gave_up = true;
+        s.agents_install.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    });
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    use_ask_alone(Arc::new(move |id, _| {
+        seen.lock().unwrap().push(id.to_owned());
+        Some(agent("antigravity", "Antigravity", Auth::Unknown, Probe::Offline))
+    }));
+    let now = std::time::Instant::now();
+    rt.update(|s, _| window_focused(s, now));
+    land_asked_alone(&mut rt, &woke, 1);
+    // Straight back again: not asked at every click between two windows.
+    rt.update(|s, _| window_focused(s, now + std::time::Duration::from_secs(3)));
+    assert!(woke.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    use_ask_alone(Arc::new(|_, _| Some(agent("antigravity", "Antigravity", Auth::Authenticated, Probe::Ready))));
+    rt.update(|s, _| window_focused(s, now + std::time::Duration::from_secs(20)));
+    land_asked_alone(&mut rt, &woke, 1);
+    assert!(rt.state.settings_panel.agents.as_ref().unwrap().iter().filter(|f| locust_core::agents::connected(f)).count() == 2);
+    // Everyone ready: nothing to ask.
+    rt.update(|s, _| window_focused(s, now + std::time::Duration::from_secs(60)));
+    assert!(woke.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    assert_eq!(*asked.lock().unwrap(), vec!["antigravity".to_owned()]);
 }
 
 #[test]
@@ -223,7 +315,7 @@ fn agent_sign_in_buttons_keep_only_the_short_name_and_say_the_exact_command_on_h
     ]);
     let first = sign_in_node(&rt, "agents-sign-in-claude");
     assert_eq!((first.role, first.label.as_deref(), first.help.as_deref()), (
-        "button", Some("Sign in"), Some("Opens a window that runs: claude"),
+        "button", Some("Sign in"), Some("Opens a window that runs: claude auth login"),
     ));
     let again = sign_in_node(&rt, "agents-sign-in-again-codex");
     assert_eq!((again.role, again.label.as_deref(), again.help.as_deref()), (
@@ -254,7 +346,7 @@ fn a_real_sign_in_press_disables_only_its_row_until_the_failure_receipt_lands() 
     });
     settle(&mut rt);
     press(&mut rt, "agents-sign-in-claude");
-    assert_eq!(request.recv_timeout(Duration::from_secs(10)).expect("the mounted Sign in opens its worker"), ("claude".to_owned(), vec![]));
+    assert_eq!(request.recv_timeout(Duration::from_secs(10)).expect("the mounted Sign in opens its worker"), ("claude".to_owned(), vec!["auth".to_owned(), "login".to_owned()]));
     let tree = rt.accessibility_tree();
     let find = |key| tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).unwrap().1.is_disabled();
     assert!(find("agents-sign-in-claude"), "the in-flight runtime's own button is disabled");
@@ -269,7 +361,7 @@ fn a_real_sign_in_press_disables_only_its_row_until_the_failure_receipt_lands() 
     settle(&mut rt);
     assert!(rt.find("agents-sign-in-claude").is_none());
     let refusal = sign_in_node(&rt, "agents-sign-in-failed-claude");
-    assert_eq!((refusal.text.as_deref(), refusal.help.as_deref()), (Some("run claude"), Some(WHY)));
+    assert_eq!((refusal.text.as_deref(), refusal.help.as_deref()), (Some("run claude auth login"), Some(WHY)));
     assert!(refusal.path.contains("/agents-row-claude/"), "the failed command stays in its own runtime row");
     assert!(rt.state.agents_sign_in_said.is_none(), "a global note is not the row's refusal");
     assert!(rt.find("agents-sign-in-codex").is_some());

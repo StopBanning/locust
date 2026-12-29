@@ -127,3 +127,42 @@ fn discard_removes_only_the_named_dirty_column_and_its_branch_twice() {
         assert_eq!(branches.trim(), "locust/compare-cmp_1-b", "discard removes only its branch");
     }
 }
+
+/// A teammate may switch its column to a branch the person made (Commit names those `locust/<words>` too). Throwing the
+/// column away took that branch, and every commit only it held, with it.
+#[test]
+fn discarding_a_column_never_takes_a_branch_the_person_made() {
+    let scratch = Scratch::new();
+    let folder = project(&scratch.0);
+    let copies = scratch.0.join("copies");
+    let a = ensure_compare_worktree(&folder, "cmp_1", CompareSlotId::A, &copies, None).unwrap();
+    run_git_text(&["branch", "locust/fix-login"], &folder).unwrap();
+    run_git_text(&["branch", "locust/cmp_1-b"], &folder).unwrap();
+    run_git_text(&["branch", "locust/compare-cmp_1-a"], &folder).unwrap();
+    run_git_text(&["checkout", "-q", "locust/fix-login"], &a).unwrap();
+    discard_compare_worktrees(&folder, "cmp_1", &[CompareSlotId::A], &copies);
+    assert!(!a.exists());
+    let left = run_git_text(&["branch", "--list", "--format=%(refname:short)", "locust/*"], &folder).unwrap();
+    assert_eq!(left.lines().collect::<Vec<_>>(), ["locust/cmp_1-b", "locust/compare-cmp_1-a", "locust/fix-login"],
+        "a branch with a column's name that no column is on is the person's too");
+    // Nor is one taken when git no longer knows of the column at all.
+    run_git_text(&["branch", "locust/cmp_1-a"], &folder).unwrap();
+    discard_compare_worktrees(&folder, "cmp_1", &[CompareSlotId::A], &copies);
+    assert!(run_git_text(&["branch", "--list", "locust/cmp_1-a"], &folder).unwrap().contains("cmp_1-a"));
+}
+
+/// One whose name begins with the column's is the person's all the same.
+#[test]
+fn discarding_a_column_leaves_a_branch_that_only_begins_with_its_name() {
+    let scratch = Scratch::new();
+    let folder = project(&scratch.0);
+    let copies = scratch.0.join("copies");
+    for (branch, own) in [("locust/cmp_1-a-followup", false), ("locust/compare-cmp_1-a-2", false), ("locust/cmp_1-a", true), ("locust/compare-cmp_1-a-cmp_1-a", true)] {
+        let a = ensure_compare_worktree(&folder, "cmp_1", CompareSlotId::A, &copies, None).unwrap();
+        run_git_text(&["checkout", "-q", "-b", branch], &a).unwrap();
+        discard_compare_worktrees(&folder, "cmp_1", &[CompareSlotId::A], &copies);
+        assert!(!a.exists());
+        let left = run_git_text(&["branch", "--list", "--format=%(refname:short)", branch], &folder).unwrap();
+        assert_eq!(left.trim().is_empty(), own, "{branch}");
+    }
+}

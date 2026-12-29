@@ -71,14 +71,17 @@ fn ids_of(items: &[references::Item]) -> Vec<String> {
 }
 
 /// The ids a send from the box `key` passes. A button can open a new conversation and send in one press, before `poll`
-/// reads that box's chips, so the list on screen counts only when it is that box's. None: this window could not read
-/// them, and the engine reads the conversation's saved list itself.
+/// reads that box's chips, so the list on screen counts only when it is that box's. None: the engine reads the
+/// conversation's saved list itself. Every press on a conversation's chips is saved there at once, by any window, and
+/// what this one last read may lack what another has put on since.
 pub(super) fn ids(s: &State, key: &str) -> Option<Vec<String>> {
+    if !key.starts_with("pending:") {
+        return None;
+    }
     if s.references_key == key {
         return (!s.reference_work.load_failed).then(|| ids_of(&s.reference_items));
     }
-    key.starts_with("pending:")
-        .then(|| s.reference_work.draft_items.get(key).map(|items| ids_of(items)).unwrap_or_default())
+    Some(s.reference_work.draft_items.get(key).map(|items| ids_of(items)).unwrap_or_default())
 }
 
 /// A first message was accepted while another box was on screen: its references wait in the box it left no longer.

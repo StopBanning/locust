@@ -207,7 +207,9 @@ fn a_second_engine_refuses_to_start_while_one_runs() {
     assert_eq!(Server::start(&dir).err().as_deref(), Some("Another Locust engine is already running."));
     let mode = std::fs::metadata(first.socket()).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "the socket is the owner's alone");
+    let socket = first.socket().to_owned();
     drop(first);
+    assert!(!socket.exists(), "an engine that ends takes its socket with it");
     // Once it has gone, the next one starts, over the socket file a crash would have left. A process another test
     // forks at that moment holds a copy of the lock's descriptor until its exec closes it, so allow two seconds; a
     // lock that never frees still fails here.

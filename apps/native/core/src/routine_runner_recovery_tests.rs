@@ -815,3 +815,17 @@ fn one_routine_whose_end_cannot_be_written_does_not_keep_another_from_being_reco
     let recorded = [runs(&f.id), runs(&other)];
     assert!(recorded.contains(&json!(1)) && recorded.contains(&json!(0)), "{recorded:?}");
 }
+
+/// The room kept for a starting step holds a short reason. One held for a long one is held all the same.
+#[test]
+fn a_step_held_for_more_than_there_is_room_for_is_still_held() {
+    let f = fixture();
+    let (flaky, runner) = f.flaky();
+    f.host.once.lock().unwrap().push_back(Box::new(|_| Err(StartError::Refused { code: "UNSURE".into(), message: "\u{1}".repeat(3_000) })));
+    *flaky.fail_save.lock().unwrap() = Some(Box::new(|e| e["reason"].as_str().is_some_and(|why| why.chars().count() > 400).then(|| crate::store::ROUTINES_FULL.to_owned())));
+    assert!(runner.run(&f.id, None).unwrap().is_err());
+    let held = f.execution();
+    assert_eq!(held["status"], "held", "{held}");
+    assert!(held["reason"].as_str().unwrap().starts_with("Dispatch not confirmed for step 1: "), "{held}");
+    assert!(held["reason"].to_string().len() < 2_000);
+}

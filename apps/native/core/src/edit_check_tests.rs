@@ -348,6 +348,9 @@ fn a_check_command_is_one_line() {
     assert_eq!(parsed_check_command(""), None);
     assert_eq!(parsed_check_command("   "), None);
     assert_eq!(parsed_check_command(&"x".repeat(501)), None);
+    // Counted as Electron counts a string's length: a picture letter is two.
+    assert!(parsed_check_command(&"😀".repeat(250)).is_some());
+    assert_eq!(parsed_check_command(&"😀".repeat(251)), None);
     assert_eq!(parsed_check_command("npm\ntest"), None);
     assert_eq!(parsed_check_command("npm\rtest"), None);
     assert_eq!(parsed_check_command("npm\0test"), None);

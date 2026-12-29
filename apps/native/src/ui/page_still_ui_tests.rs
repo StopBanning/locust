@@ -444,7 +444,6 @@ fn the_window_takes_and_draws_the_pictures() {
         ("compare-mode-menu", include_str!("compare_view.rs")),
         ("model-chip-card", include_str!("agent_card_ui.rs")),
         ("context-ring-menu", include_str!("runtime_commands_ui.rs")),
-        ("row-menu", include_str!("context_menu.rs")),
         ("rail-flyout", include_str!("rail.rs")),
         ("prompt-rail-tip", include_str!("prompt_rail.rs")),
     ] {
@@ -452,6 +451,9 @@ fn the_window_takes_and_draws_the_pictures() {
         assert!(drawn.contains(&named), "{key} is drawn");
         assert!(ui.contains(&named), "{key} is looked for");
     }
+    // A row's menu and a project's are called by their own names: both sides ask the menu which it is.
+    assert!(ui.contains("let menu = crate::context_menu::panel_key(s);") && ui.contains("&[menu.as_str()]"));
+    assert!(include_str!("context_menu.rs").contains("col().key(panel_key(s)).role(\"menu\")"));
     let voice = include_str!("voice_panel.rs");
     for key in ["voice-consent", "voice-note"] {
         assert!(voice.contains(&format!(".key(\"{key}\")")), "{key}");

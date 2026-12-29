@@ -723,3 +723,46 @@ fn job259_a14_populated_board_keeps_its_task_above_the_add_link() {
     assert!((add[1]-(task[1]+task[3])-6.0).abs() < 0.5,
         "the Add link follows the actual saved task at shell.css:4758–4765's space-3 gap");
 }
+
+#[test]
+fn job259_relayed_unknown_answers_keep_words_but_never_animate_or_claim_an_ending(){
+    let mut turns=argument_turns();
+    turns[2].phase="unknown";
+    turns[3].phase="unknown";turns[3].text="";
+    let mut s=room_state(vec![base_post()],turns,6,None);
+    // Older cached presentation/summary can still claim these IDs; the
+    // room's checked record takes precedence over both.
+    for id in ["m_wren2","m_gem2"] {s.seen_live.push(id.into());s.ledger_summaries.get_mut(id).unwrap().running=true;}
+    let rt=render(s);
+    assert!(rt.presented("room-exchange-post_1").is_some());
+    let said=text_in(&rt,"room-exchange-turn-post_1-said_m_wren2");
+    assert!(said.contains("Do not align past the indent.")&&said.contains("unknown"),"{said}");
+    let silent=text_in(&rt,"room-exchange-turn-post_1-silent_m_gem2");
+    assert!(silent.contains("unknown")&&!silent.contains("ended without a reply"),"{silent}");
+    assert!(rt.presented("room-exchange-turn-post_1-replying_m_gem2").is_none());
+}
+
+/// A reply between two teammates that an engine without an answer left "unknown" is asked about again, as a direct one
+/// is, and each time later than the last.
+#[test]
+fn a_relayed_reply_left_unknown_by_a_silent_engine_is_asked_about_again_ever_later() {
+    let ask = |unread: bool, refusals: u32, waited: u64| {
+        let root = std::env::temp_dir().join(format!("locust-room-ask-{}", locust_core::invariants::unique_nanos()));
+        let mut turns = argument_turns();
+        turns[2].phase = "unknown";
+        let mut s = room_state(vec![base_post()], turns, 6, None);
+        s.data = Some(locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap());
+        s.rooms.owner_unread = unread;
+        s.rooms.owner_refusals = refusals;
+        s.rooms.last_refresh = Instant::now().checked_sub(Duration::from_secs(waited));
+        poll(&mut s, &mut Tx::default());
+        let asked = s.rooms.load_job.is_pending();
+        let _ = std::fs::remove_dir_all(root);
+        asked
+    };
+    assert!(!ask(false, 0, 90), "the engine said that nobody runs it");
+    assert!(ask(true, 1, 3));
+    assert!(!ask(true, 4, 3), "not every second for as long as it does not answer");
+    assert!(ask(true, 4, 17));
+    assert!(ask(true, 60, 33), "and never more than half a minute apart");
+}

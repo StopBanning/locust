@@ -187,7 +187,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     match s.rail_delay {
         Some(HoverDelay::Open(due)) if now >= due - 1e-6 => {
             s.rail_delay = None;
-            if s.row_menu.is_none() && s.rename_id.is_none()
+            if !crate::context_menu::is_open(s) && s.rename_id.is_none()
                 && let Some(id) = &s.rail_over_face
                 && s.teammates.iter().any(|mate| &mate.id == id)
             {
@@ -199,7 +199,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         Some(HoverDelay::Close(due)) if now >= due - 1e-6 => {
             // Keep the existing hold while a menu or rename field is open;
             // its next user event resumes the close, not a repeating timer.
-            if s.row_menu.is_none() && s.rename_id.is_none() {
+            if !crate::context_menu::is_open(s) && s.rename_id.is_none() {
                 s.rail_delay = None;
                 if s.rail_open.is_some() && s.rail_over_face.is_none() && !s.rail_over_card {
                     close(s);
@@ -357,7 +357,8 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                 .on_secondary_press(move |s: &mut State, at, _| {
                     context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
                 })
-                .help(locust_core::teammate_tooltip::teammate_tooltip(teammate))
+                // Sidebar.tsx:1496–1503: no hover title in the compact rail.
+                // Its flyout already says these facts; keep the AX name and state.
                 .label(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .description(state_words)
                 .on_hover_change(move |s: &mut State, over, tx| hover_face(s, &hover_id, over, tx))
@@ -839,6 +840,7 @@ pub(super) fn open_needs_you_menu(s: &mut State) {
         items,
         armed: None,
         open_sub: None,
+        ..Default::default()
     });
 }
 

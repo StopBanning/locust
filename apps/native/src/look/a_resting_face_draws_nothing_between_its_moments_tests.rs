@@ -278,7 +278,7 @@ fn at_work(motion: BotMotionLevel, seconds: f64) -> AtWork {
         let key = stage.face_key(KEY).unwrap();
         steps.push((
             key.starts_with("working:"),
-            stage.last_hop(KEY) == Some(true),
+            stage.rig_state(KEY) == Some(locust_core::bot_rig::BotAvatarState::Working),
         ));
         if key != last {
             keys.push(key.clone());

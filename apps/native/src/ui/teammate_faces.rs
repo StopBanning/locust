@@ -349,18 +349,33 @@ mod tests {
             s.seen_live.clear();
             note_finished(s, &[listed("m_hop_1", "completed")], &owners, 0.05);
         });
-        let mut hops = 0usize;
+        let (mut hops, mut hopping) = (0usize, false);
         let mut t = 0.05;
-        while t < 1.5 {
+        while t < 1.8 {
             rt.state.bot_stage.begin_frame();
             rt.frame(0.05);
             rt.state.bot_stage.poll(t, false, true, &mut tx);
-            if rt.state.bot_stage.last_hop("rail-wren") == Some(true) {
-                hops += 1;
-            }
+            let now = rt.state.bot_stage.rig("rail-wren").is_some_and(|(_, hopping)| hopping);
+            hops += usize::from(now && !hopping);
+            hopping = now;
             t += 0.05;
         }
         assert_eq!(hops, 1, "done hops once in the subtle rail, not zero and not a loop");
+    }
+
+    // Bot.tsx 2262 `sim.setTurn(outline.turn)`: a swarm hardly turns its head, wherever the app draws it.
+    #[test]
+    fn a_face_in_the_rail_turns_as_far_as_its_own_shape_does() {
+        for shape in ["swarm", "clover"] {
+            let mut s = State::default();
+            s.teammates = vec![mate("wren")];
+            s.looks.insert("wren".into(), locust_core::native::FaceLook {
+                hue: "blue".into(), bot: Some((shape.into(), "eyes".into())), ..Default::default()
+            });
+            let mut rt = rune::Runtime::new(s, |s, _| crate::rail::rail(s, &Palette::new(true)), (72.0, 800.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert_eq!(rt.state.bot_stage.rig("rail-wren").unwrap().0.turn(), locust_core::bot_spec::outline_of(shape).turn, "{shape}");
+        }
     }
 
     #[test]

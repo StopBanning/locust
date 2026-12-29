@@ -157,8 +157,38 @@ fn past_setup(text: &str) -> Option<&str> {
     }
 }
 
-/// Whether a command's line writes a file: `> notes.md`, `>>`, `sed -i`, `tee`, `patch`. Its errors (`2>`) and
-/// anything sent to nowhere are not a file.
+/// Whether one command of a line is there to change something: `rm`, `xargs rm`, PowerShell's `Set-Content`.
+fn changes_something(piece: &str) -> bool {
+    if crate::mission_export::is_edit_command(piece) {
+        return true;
+    }
+    let runs_another = |word: &str| matches!(word, "sudo" | "xargs" | "env" | "command" | "nohup" | "time");
+    let mut words = piece.split_whitespace().map(|word| word.trim_matches(['"', '\'', '(', ')', '{', '}']).to_ascii_lowercase()).filter(|word| !word.is_empty());
+    let Some(mut word) = words.next() else { return false };
+    if runs_another(&word) {
+        // The program after it, past its own options: `xargs -0 rm`, `sudo rm`.
+        match words.find(|word| !runs_another(word) && !word.starts_with('-') && !word.contains('=') && !word.bytes().all(|b| b.is_ascii_digit())) {
+            Some(next) => word = next,
+            None => return false,
+        }
+    }
+    let name = word.rsplit(['/', '\\']).next().unwrap_or("");
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    if matches!(name, "sed" | "gsed") {
+        // Past the program itself, however it was reached: `sudo sed`, `/usr/bin/sed`, `sed.exe`.
+        let from = piece.to_ascii_lowercase().find("sed").map_or(piece.len(), |at| at + 3);
+        let words = piece[from..].trim_start_matches(|c: char| !c.is_whitespace());
+        return crate::mission_export::is_edit_command(&format!("sed{words}")) || crate::sed_words::acts(words);
+    }
+    matches!(name,
+        "rm" | "rmdir" | "unlink" | "shred" | "mv" | "cp" | "ln" | "mkdir" | "touch" | "chmod" | "chown" | "truncate" | "dd" | "install" | "rsync"
+        | "del" | "erase" | "rd" | "ren" | "rename" | "move" | "copy" | "xcopy" | "robocopy" | "md"
+        | "set-content" | "add-content" | "clear-content" | "out-file" | "tee-object" | "export-csv" | "export-clixml"
+        | "remove-item" | "new-item" | "move-item" | "copy-item" | "rename-item" | "set-item" | "clear-item" | "ri" | "ni" | "mi" | "ci" | "rni")
+}
+
+/// Whether a command writes a file or changes one: `> notes.md`, `2> errors`, `sed -i`, `tee`, `rm`. What is sent to
+/// nowhere (`2>/dev/null`) is not a file.
 pub fn writes_a_file(line: &str) -> bool {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let (mut inside, mut piece, mut i) = (None, 0, 0);
@@ -171,15 +201,13 @@ pub fn writes_a_file(line: &str) -> bool {
             (_, '\\') => i += 1,
             (Some(_), _) => {}
             (None, '"' | '\'') => inside = Some(c),
-            (None, '|' | ';' | '&') => {
-                if crate::mission_export::is_edit_command(&line[piece..at]) {
+            (None, '|' | ';' | '&' | '\n') => {
+                if changes_something(&line[piece..at]) {
                     return true;
                 }
                 piece = at + 1;
             }
             (None, '>') => {
-                let before = line[..at].trim_end_matches('>');
-                let errors = before.strip_suffix('2').is_some_and(|b| b.is_empty() || b.ends_with(char::is_whitespace));
                 let to = line[at + 1..].trim_start_matches(['>', '|']);
                 while chars.get(i).is_some_and(|(_, c)| matches!(c, '>' | '|')) { i += 1; }
                 let (to, joined) = to.strip_prefix('&').map_or((to, false), |to| { i += 1; (to, true) });
@@ -187,14 +215,14 @@ pub fn writes_a_file(line: &str) -> bool {
                 let nowhere = target.is_empty() || target.starts_with('(') || target.starts_with("/dev/")
                     || target.eq_ignore_ascii_case("$null") || target.eq_ignore_ascii_case("nul")
                     || joined && target.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-                if !errors && !nowhere {
+                if !nowhere {
                     return true;
                 }
             }
             (None, _) => {}
         }
     }
-    crate::mission_export::is_edit_command(&line[piece..])
+    changes_something(&line[piece..])
 }
 
 /// The text of one quoted word, as a POSIX shell reads it, when the whole of `rest` is that word: Codex writes

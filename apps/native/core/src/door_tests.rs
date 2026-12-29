@@ -884,3 +884,40 @@ fn a_folder_whose_name_begins_like_a_known_one_is_not_known() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The live door finds a message in the record of the turn it started or was handed to, behind the newest one.
+#[test]
+fn a_message_id_is_found_in_the_conversations_earlier_turns() {
+    let dir = temp("earlier-message-ids");
+    let store = Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    let given = json!({"schemaVersion": 27, "recordType": "mission.event", "event": {"sequence": 1, "occurredAt": "2026-01-01T00:00:01Z", "type": "adapter.diagnostic",
+        "payload": crate::mid_turn::steered_payload("And the docs.", "app", "say \"hi\"")}});
+    for (id, before, message, more) in [("m1", None, "first", Some(given)), ("m2", Some("m1"), "second", None), ("m3", Some("m2"), "third", None)] {
+        let mut meta = json!({"missionId": id, "prompt": "Synthetic prompt", "runtime": "codex", "model": "sample", "createdAt": "2026-01-01T00:00:00Z", "startedBy": {"kind": "mcp", "messageId": message}});
+        if let Some(before) = before { meta["continuesFrom"] = json!({"missionId": before}); }
+        let mut lines = json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": meta}).to_string() + "\n";
+        if let Some(more) = more { lines += &(more.to_string() + "\n"); }
+        std::fs::write(ledger.join(format!("{id}.jsonl")), lines).unwrap();
+    }
+    let _engine = crate::native::hooks::install(store.clone(), None);
+    let engine = Engine { store, settings: Arc::new(Mutex::new(Settings::default())), voice: false };
+    let found = |from: &str, id: &str| engine.earlier_turn_naming(from, id).map(|turn| turn.mission_id);
+    assert_eq!(found("m3", "first").as_deref(), Some("m1"));
+    assert_eq!(found("m3", "second").as_deref(), Some("m2"));
+    assert_eq!(found("m3", "say \"hi\"").as_deref(), Some("m1"));
+    assert_eq!(found("m3", "third"), None, "the newest turn is looked at by itself");
+    assert_eq!(found("m3", "docs"), None, "words in a message are not its id");
+    assert_eq!(found("m1", "first"), None);
+    // Back to its first turn, past where a conversation is followed for anything else.
+    let long = crate::groups::MAX_CHAIN_HOPS + 8;
+    for n in 4..=long {
+        let meta = json!({"missionId": format!("m{n}"), "prompt": "Synthetic prompt", "runtime": "codex", "model": "sample", "createdAt": "2026-01-01T00:00:00Z",
+            "continuesFrom": {"missionId": format!("m{}", n - 1)}});
+        std::fs::write(ledger.join(format!("m{n}.jsonl")), json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": meta}).to_string() + "\n").unwrap();
+    }
+    assert_eq!(found(&format!("m{long}"), "first").as_deref(), Some("m1"));
+    drop(_engine);
+    let _ = std::fs::remove_dir_all(dir);
+}

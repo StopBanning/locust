@@ -22,6 +22,7 @@ fn window(dark: bool) -> Runtime<State> {
         items: vec![Item::new("Open", "").key('o'), Item::new("Copy its record id", "copy-id").key('c')],
         armed: None,
         open_sub: None,
+        ..Default::default()
     });
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
     let mut rt = Runtime::with_text(s, crate::view, (1215.0, 800.0), Env::new(dark, 1.0), fonts);

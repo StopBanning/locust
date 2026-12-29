@@ -821,6 +821,7 @@ fn give_back_carried(s: &mut State, origin: &Origin, here: bool) {
 
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
+    s.refused_notes.insert(why.to_owned());
     // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
     let later_start = on_a_starting_row(s, &origin.draft_key);
     let here = !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key);

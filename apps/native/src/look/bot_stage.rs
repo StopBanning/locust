@@ -10,7 +10,7 @@ use locust_core::bot_rig::{
     phosphor_for, power_on_light, rest_pose, step_lag, worn_activity, working_lead, BodyConductor, BodyWants,
     BotAvatarPose, BotAvatarSim, BotAvatarState, BotMood, BotMotionLevel, CrtKind, EverydayFace, EverydayFaceLife,
     FaceActivity, FaceChanges, FrameBeat, GlanceHold, GlanceSide, Lag, PowerOnLight, Pull, ShownFace,
-    BOT_FRAMES_PER_SECOND, CRT_FLICK_S, LAG_REST, NOTICE_DWELL_MS, POWER_ON_S, PRESENCE_MIN, RECEIVED_GLANCE_MS,
+    BOT_FRAMES_PER_SECOND, CRT_FLICK_S, GLAD_HOP, HOP_MS, JumpSpec, LAG_REST, NOTICE_DWELL_MS, POWER_ON_S, PRESENCE_MIN, RECEIVED_GLANCE_MS,
 };
 use locust_core::face_life::{beat_pick, idle_pick, ListenHold, MomentClock, MomentPick};
 use locust_core::bot_rig::pointer_pull;
@@ -47,9 +47,7 @@ pub struct BotSnapshot {
     pub flash_progress: f64,
     pub power_on: Option<PowerOnLight>,
     pub shut: f64,
-    pub lag_x: f64,
     pub lag_y: f64,
-    pub hop: bool,
     pub screen: bool,
     pub plush: bool,
     pub s_seconds: f64,
@@ -87,10 +85,9 @@ struct Drawn {
     with: Option<FaceDrawing>,
     live: Option<rune::LiveShape>,
     this_build: bool,
-    stock_eyes: bool,
     /// A bot's lit body (`bot_body`), behind `live`, and the pose and finish it was last warped for.
     body: Option<rune::Pixels>,
-    body_at: Option<([u64; 9], bool)>,
+    body_at: Option<([u64; 8], bool)>,
     /// How many times the body was warped: a face at rest warps none.
     warps: u64,
     /// The body is placed by the GPU (`live_body_placed`): its picture is painted for the head's turn alone, and
@@ -102,8 +99,7 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape, stock_eyes: bool) -> rune::LiveShape {
-        self.stock_eyes = stock_eyes;
+    fn hand_over(&mut self, with: FaceDrawing, shape: rune::Shape) -> rune::LiveShape {
         if self.with.as_ref() != Some(&with) {
             self.body_at = None;
             self.turn_at = None;
@@ -158,8 +154,7 @@ impl Drawn {
             return false;
         };
         let spec = super::bots::BotDrawSpec { shape: &shape, face, hue: &hue, size, light_theme, presence, ring, snap };
-        let drawn = if self.stock_eyes { super::bots::draw_cover_bot_face_shape(&spec) }
-            else { super::bots::draw_bot_face_shape(&spec) };
+        let drawn = super::bots::draw_bot_face_shape(&spec);
         #[cfg(test)]
         super::faces::note_drawn(_slot_key, &drawn);
         live.set(drawn);
@@ -261,6 +256,8 @@ impl FaceLife {
 }
 
 struct BotSlot {
+    /// Whose face it is: another teammate in the same place gets a rig of its own.
+    id: String,
     seed: f64,
     life: FaceLife,
     desired: DesiredState,
@@ -268,7 +265,15 @@ struct BotSlot {
     changes: FaceChanges,
     conductor: BodyConductor,
     lag: Lag,
-    prev_pose: BotAvatarPose,
+    /// The body's height and its speed at the last step, which a screen's eyes trail (Bot.tsx 1460-1472).
+    body: Option<(f64, f64)>,
+    /// The rig's own clock, the seconds it has been stepped (Bot.tsx `rigTime`).
+    rig_time: f64,
+    /// Whether it was last asked to hop, and whether that hop is still to come (Bot.tsx `hopWanted`).
+    hops_asked: bool,
+    hop_wanted: bool,
+    /// When a hop's held-back turn returns, on the rig's clock (Bot.tsx `spinBackAt`).
+    spin_back: Option<f64>,
     start_s: f64,
     last_step_s: f64,
     last_change_count: u32,
@@ -296,6 +301,7 @@ struct BotSlot {
 }
 
 struct BuddySlot {
+    id: String,
     seed: f64,
     desired: DesiredState,
     /// The handoff glance and when it was given (PetSprite.tsx `glanced`).
@@ -377,22 +383,6 @@ impl Default for BotStage {
     fn default() -> Self {
         Self {
             inner: RefCell::new(StageInner::default()),
-        }
-    }
-}
-
-fn avatar_state_for(activity: FaceActivity, still: bool) -> BotAvatarState {
-    if still {
-        return BotAvatarState::Default;
-    }
-    match activity {
-        FaceActivity::Thinking
-        | FaceActivity::Working
-        | FaceActivity::Delegating
-        | FaceActivity::Responding => BotAvatarState::Working,
-        FaceActivity::Blocked => BotAvatarState::Sleeping,
-        FaceActivity::Done | FaceActivity::Waiting | FaceActivity::Receiving | FaceActivity::Idle => {
-            BotAvatarState::Default
         }
     }
 }
@@ -519,8 +509,17 @@ fn build_bot_frame(
     // A face answering you or having a moment moves though its activity would keep it still (EverydayFace `lively`).
     // A live face steps on while awake (Bot.tsx's unpaused `<Bot>`), so it is never still then.
     let still = reduced_motion || (is_motionless(worn) && !face.lively && !live_now(&slot.life, now_s));
-    let target_state = face.state.unwrap_or_else(|| avatar_state_for(worn, still && !hover_notice));
+    let motion = bot_motion(worn, desired.motion);
+    let target_state = face.state.unwrap_or(motion.state);
     slot.sim.set_state(target_state);
+    slot.conductor.set_ways(desired.screen, reduced_motion);
+    // How often it flips by itself (Bot.tsx 2454-2456). The desk buddy, which spaces its moments out, keeps the rig's own.
+    let flips_every = motion.jump_every.filter(|_| slot.life.moments_every.is_none()).unwrap_or(JumpSpec::default().every);
+    slot.sim.set_jump(JumpSpec { every: flips_every, ..slot.sim.jump() });
+    if slot.hops_asked != motion.hops {
+        slot.hops_asked = motion.hops;
+        slot.hop_wanted = motion.hops && !reduced_motion;
+    }
     // Bot.tsx 2393-2400, in its order: a glance while it holds, then the pointer for a face that has noticed it
     // (TeammateBot `follows`: the pointer rested NOTICE_DWELL_MS on it and has not left), then nothing.
     // A moment's or a beat's own glance comes after a handoff's (TeammateBot.tsx 466: `glance ?? face.glance`).
@@ -543,6 +542,15 @@ fn build_bot_frame(
             slot.sim.pose = rest_pose(target_state);
         } else if !first {
             slot.sim.update(dt_s.min(0.1));
+        }
+    }
+
+    if !first && !reduced_motion {
+        // The rig lives at most 0.05 s a step, however late the step comes.
+        slot.rig_time += dt_s.min(0.05);
+        if slot.spin_back.is_some_and(|at| slot.rig_time >= at) {
+            slot.spin_back = None;
+            slot.sim.set_jump(JumpSpec { every: flips_every, ..JumpSpec::default() });
         }
     }
 
@@ -577,14 +585,14 @@ fn build_bot_frame(
     } else {
         None
     });
-    let motion = bot_motion(worn, desired.motion);
     // A beat eases the body off the hop (TeammateBot.tsx 327-335: its state is the rig's default).
     let beat = face.key.starts_with("working:") || slot.life.worn.is_some();
     slot.bounces = motion.bounces && !beat && !still;
     let body_wants = BodyWants {
         mood,
-        hop: !still && (!beat || slot.life.worn.is_some()) && (motion.hops || desired.motion == BotMotionLevel::Full),
-        resting: still && !hover_notice,
+        hop: slot.hop_wanted && !still,
+        // Bot.tsx's `paused` is false while a glance is given: a face at rest turns to look, then rests again.
+        resting: still && !hover_notice && held.is_none(),
         glancing: held.is_some() || hover_notice,
     };
     let rig_pose = if reduced_motion {
@@ -600,15 +608,38 @@ fn build_bot_frame(
         body_wants,
     );
 
-    if dt_s > 0.0 && !reduced_motion {
-        let step_s = dt_s.max(1e-3);
-        let kick_x = (frame.pose.x - slot.prev_pose.x + (frame.pose.yaw - slot.prev_pose.yaw) * 4.0) / step_s;
-        let kick_y = (frame.pose.y - slot.prev_pose.y + (frame.pose.pitch - slot.prev_pose.pitch) * 4.0) / step_s;
-        slot.lag = step_lag(slot.lag, dt_s.min(0.1), kick_x, kick_y);
-    } else if reduced_motion {
-        slot.lag = LAG_REST;
+    if frame.changed && !first && !reduced_motion {
+        slot.sim.blink_now(frame.blink);
     }
-    slot.prev_pose = frame.pose;
+    if frame.hop {
+        slot.hop_wanted = false;
+        // The library's own jump with no turn in it (Bot.tsx 2325-2330); its turn comes back once it has landed.
+        if !slot.grounded {
+            slot.sim.set_jump(JumpSpec { every: flips_every, ..GLAD_HOP });
+            slot.sim.poke();
+            slot.spin_back = Some(slot.rig_time + HOP_MS as f64 / 1000.0);
+        }
+    }
+
+    // A screen's eyes trail the body's rise and fall, by its change of speed (Bot.tsx 1460-1472). The rig carries bare eyes.
+    if reduced_motion || !desired.screen {
+        slot.lag = LAG_REST;
+        slot.body = None;
+    } else if dt_s > 0.0 {
+        let y = frame.pose.y;
+        let speed = match slot.body {
+            Some((at, speed)) if dt_s <= 0.1 => {
+                let now = (y - at) / dt_s;
+                slot.lag = step_lag(slot.lag, dt_s, 0.0, now - speed);
+                now
+            }
+            _ => {
+                slot.lag = LAG_REST;
+                0.0
+            }
+        };
+        slot.body = Some((y, speed));
+    }
 
     let active_flash = slot.changes.flash();
     let flash_progress = active_flash
@@ -626,9 +657,10 @@ fn build_bot_frame(
     let active_eyes = change.eyes.or_else(|| slot.changes.shown().pair.clone());
 
     slot.settled =
-        reduced_motion || (still && !hover_notice && held.is_none() && !follows && frame.settled && power_on.is_none());
+        reduced_motion || (still && !hover_notice && held.is_none() && !follows && frame.settled && power_on.is_none()
+            && slot.spin_back.is_none() && !slot.hop_wanted);
 
-    let (mut pose, hop) = if slot.grounded { (grounded(frame.pose), false) } else { (frame.pose, frame.hop) };
+    let mut pose = if slot.grounded { grounded(frame.pose) } else { frame.pose };
     // Only a flip asked for through `wear` tumbles: every other jump keeps the ghost upright (Colin, 2 Dec).
     if slot.life.tumbles && !slot.grounded {
         pose.roll += slot.sim.poked_tumble();
@@ -644,9 +676,7 @@ fn build_bot_frame(
         flash_progress,
         power_on,
         shut: change.shut,
-        lag_x: slot.lag.x,
         lag_y: slot.lag.y,
-        hop,
         screen: desired.screen,
         plush: desired.plush,
         s_seconds: sample_s,
@@ -739,16 +769,12 @@ impl BotStage {
     /// (`rune::canvas_live`), which poll redraws as the face moves, so a moving face rebuilds nothing. None when the
     /// stage has no such face (its snapshot was not asked for this build): draw `shape` as it is.
     pub fn live_face(&self, slot_key: &str, with: FaceDrawing, shape: rune::Shape) -> Option<rune::LiveShape> {
-        self.live_face_styled(slot_key, with, shape, false)
-    }
-
-    pub(crate) fn live_face_styled(&self, slot_key: &str, with: FaceDrawing, shape: rune::Shape, stock_eyes: bool) -> Option<rune::LiveShape> {
         let mut inner = self.inner.borrow_mut();
         let drawn = match with {
             FaceDrawing::Bot { .. } => &mut inner.bots.get_mut(slot_key)?.drawn,
             FaceDrawing::Buddy { .. } => &mut inner.buddies.get_mut(slot_key)?.drawn,
         };
-        Some(drawn.hand_over(with, shape, stock_eyes))
+        Some(drawn.hand_over(with, shape))
     }
 
     /// The lit body behind the bot face in `slot_key` (`live_face` handed it over this build): the stage keeps it and
@@ -904,36 +930,36 @@ impl BotStage {
             screen,
             plush,
         };
-        let entry = inner.bots.entry(slot_key.to_owned()).or_insert_with(|| {
+        let fresh = || {
             let seed = seed_of(id);
             let mut face_life = FaceLife::new(life, activity);
             face_life.awake_until = awake_until;
             let shown = shown_face_from(&face_life.face, worn_activity(activity), screen);
             let resting_at_start = (is_motionless(activity) && !live_now(&face_life, now_s)) || reduced_motion;
-            let mut sim = BotAvatarSim::new(seed, avatar_state_for(activity, resting_at_start));
+            let motion_now = bot_motion(worn_activity(activity), motion);
+            let mut sim = BotAvatarSim::new(seed, face_life.face.state.unwrap_or(motion_now.state));
             // Bot.tsx: `sim.setTurn(outline.turn)` once, when the rig is made.
             if turned {
                 sim.set_turn(outline_of(id).turn);
             }
             let changes = FaceChanges::new(shown);
             let conductor = BodyConductor::new(seed, screen, reduced_motion, resting_at_start);
-            let prev_pose = sim.pose;
+            let pose = sim.pose;
             let cached = BotSnapshot {
-                pose: prev_pose,
+                pose,
                 eyes: changes.shown().pair.clone(),
                 tone: changes.shown().tone,
                 flash: None,
                 flash_progress: 1.0,
                 power_on: None,
                 shut: 0.0,
-                lag_x: 0.0,
                 lag_y: 0.0,
-                hop: false,
                 screen,
                 plush,
                 s_seconds: 0.0,
             };
             let mut slot = BotSlot {
+                id: id.to_owned(),
                 seed,
                 life: face_life,
                 desired,
@@ -941,7 +967,11 @@ impl BotStage {
                 changes,
                 conductor,
                 lag: LAG_REST,
-                prev_pose,
+                body: None,
+                rig_time: 0.0,
+                hops_asked: false,
+                hop_wanted: false,
+                spin_back: None,
                 start_s: now_s,
                 last_step_s: now_s,
                 last_change_count: 0,
@@ -967,7 +997,21 @@ impl BotStage {
             }
             slot.cached = first_bot_snapshot(&mut slot, now_s, reduced_motion);
             slot
-        });
+        };
+        // Another teammate where this one was: a rig of its own, in the place, under the pointer and in the drawing it had.
+        if let Some(held) = inner.bots.get_mut(slot_key).filter(|slot| slot.id != id) {
+            let old = std::mem::replace(held, fresh());
+            held.visible = old.visible;
+            held.hovered = old.hovered;
+            held.hover_started_s = old.hover_started_s;
+            held.hover_noticed_s = old.hover_noticed_s;
+            held.hover_until_s = old.hover_until_s;
+            held.pull = old.pull;
+            held.grounded = old.grounded;
+            held.pressed = old.pressed;
+            held.drawn = old.drawn;
+        }
+        let entry = inner.bots.entry(slot_key.to_owned()).or_insert_with(fresh);
         entry.seen_this_frame = true;
         let presence = life.size >= PRESENCE_MIN;
         if (entry.life.presence, entry.life.hears, entry.life.live) != (presence, life.hears, life.live) {
@@ -1031,7 +1075,7 @@ impl BotStage {
             screen,
             plush,
         };
-        let entry = inner.buddies.entry(slot_key.to_owned()).or_insert_with(|| {
+        let fresh = || {
             let seed = seed_of(id);
             let ask = PetScreenAsk::from_activity(
                 activity.as_str(),
@@ -1056,6 +1100,7 @@ impl BotStage {
                 s_seconds: 0.0,
             };
             let mut slot = BuddySlot {
+                id: id.to_owned(),
                 seed,
                 desired,
                 glance: GlanceHold::default(),
@@ -1075,7 +1120,18 @@ impl BotStage {
             slot.glance.give(glance, now_s);
             slot.cached = build_buddy_snapshot(&mut slot, now_s, reduced_motion, false);
             slot
-        });
+        };
+        // Another teammate where this one was, as in `snapshot`: its own animation, in the place it had.
+        if let Some(held) = inner.buddies.get_mut(slot_key).filter(|slot| slot.id != id) {
+            let old = std::mem::replace(held, fresh());
+            held.visible = old.visible;
+            held.hovered = old.hovered;
+            held.hover_started_s = old.hover_started_s;
+            held.hover_noticed_s = old.hover_noticed_s;
+            held.hover_until_s = old.hover_until_s;
+            held.drawn = old.drawn;
+        }
+        let entry = inner.buddies.entry(slot_key.to_owned()).or_insert_with(fresh);
         entry.seen_this_frame = true;
         // The hold starts when a glance is given (ScreenPet 738-742). A new glance is also a new `desired`, so the
         // pet is rebuilt and woken below, and its conductor is not settled while he is turned.
@@ -1104,6 +1160,13 @@ impl BotStage {
     pub fn set_grounded(&self, slot_key: &str, grounded: bool) {
         if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key) {
             slot.grounded = grounded;
+        }
+    }
+
+    /// How far the bot in `slot_key` turns when it looks about: its own shape's (`sim.setTurn(outline.turn)`).
+    pub fn turn_as(&self, slot_key: &str, shape: &str) {
+        if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key) {
+            slot.sim.set_turn(outline_of(shape).turn);
         }
     }
 
@@ -1467,8 +1530,20 @@ impl BotStage {
     }
 
     #[cfg(test)]
-    pub fn last_hop(&self, key: &str) -> Option<bool> {
-        self.inner.borrow().bots.get(key).map(|slot| slot.cached.hop)
+    pub fn rig_state(&self, key: &str) -> Option<BotAvatarState> {
+        self.inner.borrow().bots.get(key).map(|slot| slot.sim.state)
+    }
+
+    /// The rig itself, and whether a hop is under way on it.
+    #[cfg(test)]
+    pub fn rig(&self, key: &str) -> Option<(BotAvatarSim, bool)> {
+        self.inner.borrow().bots.get(key).map(|slot| (slot.sim.clone(), slot.spin_back.is_some()))
+    }
+
+    /// How far a screen's eyes trail the body.
+    #[cfg(test)]
+    pub fn lag(&self, key: &str) -> Option<Lag> {
+        self.inner.borrow().bots.get(key).map(|slot| slot.lag)
     }
 
     /// Whether a bot's last drawn frame had its eyes mid-blink (the rig's `blink_l`/`blink_r`, past half shut), for the
@@ -1682,6 +1757,27 @@ mod head_turn_tests {
         frame(&stage, FaceActivity::Working, None, 0.55);
         assert_eq!(target(&stage), (0.0, 0.0, 0.0));
     }
+}
+
+/// The pet that takes another one's place in the window begins its own animation, as every other face does.
+#[cfg(test)]
+#[test]
+fn another_pet_in_the_same_place_begins_afresh() {
+    let stage = BotStage::default();
+    let draw = |who: &str, now_s: f64| {
+        stage.begin_frame();
+        stage.snapshot_buddy("p", who, FaceActivity::Working, None, BotMotionLevel::Full, true, false, false);
+        stage.poll(now_s, false, true, &mut rune::Tx::default());
+    };
+    for n in 0..=30 { draw("pip", f64::from(n) / 10.0); }
+    let now = |stage: &BotStage| { let inner = stage.inner.borrow(); let slot = &inner.buddies["p"]; (slot.start_s, slot.seed, slot.visible) };
+    let first = now(&stage);
+    draw("pip", 3.1);
+    assert_eq!(now(&stage), first, "the same pet goes on");
+    draw("moss", 3.2);
+    let second = now(&stage);
+    assert!(second.0 >= 3.0 && second.1 == seed_of("moss"), "{second:?}");
+    assert_eq!(second.2, first.2, "in the place the other had");
 }
 
 /// A pet's glance (PetSprite.tsx 117-120 and 183-187; ScreenPet 738-742 and 779-784): it holds `GLANCE_HOLD_MS` from
@@ -1908,3 +2004,7 @@ mod job240_mixed_drawing_beat_tests {
         assert_eq!(inner.buddies["buddy"].cached.s_seconds, 302.0 / 30.0);
     }
 }
+
+#[cfg(test)]
+#[path = "faces_move_as_electrons_do_tests.rs"]
+mod faces_move_as_electrons_do_tests;

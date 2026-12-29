@@ -1327,7 +1327,7 @@ pub struct SystemOpenCodeRunner;
 /// agent-session-import.ts createOpenCodeSessionReader: an OpenCode that says nothing for 30 seconds is stopped.
 const OPENCODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A command's whole output, with nothing on its stdin. One still going at `limit` is ended, with what it started.
+/// A command's whole output, both pipes, with nothing on its stdin. One still going at `limit` is ended, with what it started.
 pub(crate) fn output_within(command: &mut Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped())?;

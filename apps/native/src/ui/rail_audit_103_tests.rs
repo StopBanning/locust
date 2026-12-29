@@ -342,3 +342,43 @@ fn job207_a_pinned_flyout_does_not_eat_another_rail_seat_or_the_composer_press()
     assert!(rt.find("rail-flyout").is_none(), "the outside press closes the flyout");
     assert!(element(&rt,"composer").focused, "that same press reaches the composer");
 }
+
+// Sidebar.tsx:1496–1503 deliberately omits the native title in the compact
+// rail because it covers the flyout. The same name belongs to accessibility.
+#[inline(never)]
+fn job259_rail_for_tooltip() -> Box<Runtime<State>> {
+    let mut s = state();
+    s.rail_open = None;
+    s.browser.initialized = true;
+    s.conversations.insert("tm_wren".into(), Default::default());
+    let mut rt = Box::new(capture(s, crate::view));
+    rt.on_key = Some(crate::on_key);
+    rt
+}
+
+#[test]
+fn job259_the_compact_face_does_not_cover_its_own_flyout_with_a_tooltip() {
+    let mut rt = job259_rail_for_tooltip();
+    let face = "rail-tm_wren";
+    let (x, y) = rt.find(face).expect("the real compact face");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // Advance only the fake frame clock; no sleeping or real network.
+    for _ in 0..40 { rt.frame(0.05); }
+    assert!(rt.state.rail_pinned);
+    assert_eq!(element(&rt, "rail-flyout").label.as_deref(), Some("Wren's conversations"));
+    let name = element(&rt, face).label.expect("the compact face keeps its spoken name");
+    assert!(name.contains("Message Wren"), "{name}");
+    let tree = rt.accessibility_tree();
+    let (_, ax) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some(face)).expect("the face is in AX");
+    assert!(ax.description().is_some_and(|d| !d.is_empty()), "its state is still spoken");
+    assert!(rt.help_tooltip().is_none(),
+        "the flyout itself says the name, role and route; a native hover bubble must not cover it: {:?}", rt.help_tooltip());
+    let (x, y) = rt.find("composer").expect("the real composer");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..12 { rt.frame(0.05); }
+    assert!(rt.find("rail-flyout").is_none());
+    assert!(element(&rt, "composer").focused);
+}

@@ -139,14 +139,14 @@ fn job236_signed_out_thread_mounts_the_runtimes_own_sign_in_and_hides_it_during_
     assert!((press.rect[3]-title.rect[3]-10.0).abs()<0.75);
     assert!((press.rect[1]+press.rect[3]/2.0-sentence.rect[1]-sentence.rect[3]/2.0).abs()<0.75);
     assert_eq!((press.fill,press.border,press.border_width),(l.c("bg-control"),l.c("border-control"),1.0));
-    assert_eq!((press.role,press.label.as_deref(),press.help.as_deref()),("button",Some("Sign in"),Some("Opens a window that runs: claude")));
+    assert_eq!((press.role,press.label.as_deref(),press.help.as_deref()),("button",Some("Sign in"),Some("Opens a window that runs: claude auth login")));
     eprintln!("signed-out note {:?}, sentence {:?}, Sign in {:?}",note.rect,sentence.rect,press.rect);
 
     // The test-only built-in opener records the command and settles the same
     // mounted SignInButton state without opening a real terminal or account.
     let (x,y)=rt.find("sign-in-action").expect("actual Sign in");
     rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.1);
-    assert_eq!(rt.state.agents_signed_in,vec!["claude".to_owned()]);
+    assert_eq!(rt.state.agents_signed_in,vec!["claude auth login".to_owned()]);
     assert!(rt.find("sign-in-action").is_none());
     assert!(rt.find("sign-in-action-opened").is_some());
     rt.update(|s,_|s.ledger.as_mut().unwrap().snapshot.running=true);

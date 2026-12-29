@@ -655,6 +655,11 @@ pub(super) struct State {
     /// What to say when the ledger folder could not be shown.
     pub(super) ledger_reveal: Latest<Option<String>>,
     pub(super) draft_return_note: Option<String>,
+    /// Why the last refused send was refused: beside the box, these words are a failure and not a note.
+    pub(super) send_refusal: Option<String>,
+    /// The reasons sends came back with to the box they were written in, wherever the person was by then: read beside
+    /// that box later, they are still failures.
+    pub(super) refused_notes: std::collections::HashSet<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
@@ -755,8 +760,6 @@ pub(super) struct State {
     pub(super) row_menu: Option<crate::context_menu::MenuState>,
     /// Where the conversation header's `⋯` was laid out, so its menu opens under it.
     pub(super) header_menu_at: [f32; 4],
-    pub(super) group_menu_id: Option<String>,
-    pub(super) group_remove_confirm: bool,
     pub(super) folded_groups: std::collections::HashSet<String>,
     pub(super) group_settings: crate::group_settings_dialog::Panel,
     pub(super) file_view: Option<(reply_actions::FileTarget, Result<String, String>)>,
@@ -1183,6 +1186,8 @@ impl Default for State {
             carry_refusals: Default::default(),
             ledger_reveal: Latest::default(),
             draft_return_note: None,
+            send_refusal: None,
+            refused_notes: Default::default(),
             #[cfg(test)]
             test_send: None,
             waiting: Latest::default(),
@@ -1258,8 +1263,6 @@ impl Default for State {
             org_menu_id: None,
             row_menu: None,
             header_menu_at: [0.0; 4],
-            group_menu_id: None,
-            group_remove_confirm: false,
             folded_groups: std::collections::HashSet::new(),
             group_settings: crate::group_settings_dialog::Panel::default(),
             file_view: None,

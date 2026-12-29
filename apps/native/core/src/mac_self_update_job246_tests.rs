@@ -115,7 +115,8 @@ fn write_app(app:&Path,version:&str){
     executable(&exe,&format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n"));
 }
 fn launch(app:&Path)->String {
-    let result=std::process::Command::new(app.join("Contents/MacOS/locust-native")).output().unwrap();
+    // Another test starting a program just as this one is written holds it open for a moment: Linux says "Text file busy".
+    let result=crate::runtime::process::output_when_free(&mut std::process::Command::new(app.join("Contents/MacOS/locust-native"))).unwrap();
     assert!(result.status.success());
     String::from_utf8(result.stdout).unwrap().trim().to_owned()
 }

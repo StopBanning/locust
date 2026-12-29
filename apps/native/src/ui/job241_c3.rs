@@ -322,7 +322,7 @@ fn task19_missing_recorded_folder_refuses_the_send_and_keeps_words(){
         rt.window_focus(true);settled(&mut rt);
         assert!(words(&rt,"gone"),"recorded folder name stays, not the current project");
         start_from_composer(&mut rt,keyboard,"Do not lose these words.");
-        pump(&mut rt,"folder refusal and returned draft",|rt|rt.state.draft.text=="Do not lose these words." && rt.state.status.contains("that folder is not there any more"));
+        pump(&mut rt,"folder refusal and returned draft",|rt|rt.state.draft.text=="Do not lose these words." && rt.state.draft_return_note.as_deref().is_some_and(|why|why.contains("that folder is not there any more")));
         assert!(rt.accessibility_json().to_string().contains("that folder is not there any more"));
         assert!(carried_metas(&p,id).is_empty(),"no turn was started elsewhere");
         assert_eq!(std::fs::read_dir(p.1.ledger_dir().unwrap()).unwrap().flatten().filter(|e|e.path().extension().is_some_and(|s|s=="jsonl")).count(),1);

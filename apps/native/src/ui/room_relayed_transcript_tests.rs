@@ -393,3 +393,27 @@ fn job235_room_file_read_that_returns_after_leaving_does_not_land(){
     rt.update(|s,tx|crate::handed_files::wait_for_file_actions_test(s,tx));
     assert!(rt.state.handed_file_refusal.is_none(),"a refusal from the old room never lands on the new surface");
 }
+
+/// Two reads at once: the one that lands last wins by its number, so the higher number must have read the newer file.
+#[test]
+fn a_later_numbered_read_of_the_rooms_never_holds_an_older_file() {
+    let (_tmp, store) = temp_store();
+    let room = room_store::create(&store, "0", &["tm_wren".into(), "tm_gem".into()]).unwrap();
+    let (order, done) = (std::sync::Mutex::new(0), std::sync::atomic::AtomicBool::new(false));
+    let mut read: Vec<(u64, u32)> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
+            let mut read = Vec::new();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let snap = load_snapshot_checked_for(&store, &[], Some(&order), || Ok(Vec::new())).unwrap();
+                read.push((snap.read_order.unwrap(), snap.rooms[0].name.parse().unwrap()));
+            }
+            read
+        })).collect();
+        for n in 1..=150 { room_store::rename(&store, &room.room_id, &n.to_string()).unwrap(); }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        readers.into_iter().flat_map(|reader| reader.join().unwrap()).collect()
+    });
+    read.sort();
+    assert!(read.len() > 20, "{}", read.len());
+    assert!(read.windows(2).all(|two| two[0].1 <= two[1].1), "{read:?}");
+}

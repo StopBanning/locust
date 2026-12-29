@@ -9,7 +9,7 @@ fn score_points_use_the_persons_clean_bounded_lines() {
         vec!["Exactly four lines", "About a swarm at dusk", "Rhymes"]
     );
     let many = (1..=12).map(|i| format!("Point {i}")).collect::<Vec<_>>().join("\n");
-    assert_eq!(criteria_lines(Some(&many)).len(), MAX_SCORE_POINTS);
+    assert_eq!(criteria_lines(Some(&many)).len(), 8, "compare-score.ts:14");
     assert!(criteria_lines(None).is_empty());
     assert!(criteria_lines(Some("  \n ")).is_empty());
 }

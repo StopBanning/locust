@@ -152,6 +152,96 @@ fn routine_store_refuses_progress_growth_before_it_makes_the_saved_store_unreada
     assert_eq!(saved["execution"]["status"], "dispatching");
 }
 
+/// The receipt of a step about to start fits, and the next one, which names its turn, would not: the agent would work
+/// while its routine says it never began. So nothing starts.
+#[test]
+fn a_step_does_not_start_without_room_to_say_that_it_did() {
+    let t = Temp::new();
+    let rows = seven_large_routines(&t);
+    let id = rows[0]["routineId"].as_str().unwrap();
+    let at = "2026-09-05T00:00:00.000Z";
+    let mut progress = json!({
+        "attemptId": "attempt_large", "status": "dispatching", "step": 1,
+        "of": 12, "steps": rows[0]["steps"], "route": rows[0]["route"],
+        "workspaceId": "ws_fixture", "startedAt": at, "updatedAt": at
+    });
+    let limit = crate::store::most_bytes("routines.json") as usize;
+    let whole = list(&t.store).unwrap();
+    // The second routine shrinks until about `free` bytes are left beside the dispatch receipt.
+    let leave = |free: usize| {
+        let mut file = whole.clone();
+        let at = |file: &Value, n: usize| file["routines"].as_array().unwrap().iter().position(|r| r["routineId"] == rows[n]["routineId"]).unwrap();
+        let (first, second) = (at(&file, 0), at(&file, 1));
+        file["routines"][second]["steps"] = json!(["a"]);
+        let mut with = file.clone();
+        with["routines"][first]["execution"] = progress.clone();
+        let mut fill = limit - with.to_string().len() - free;
+        let mut steps = vec!["a".to_owned()];
+        while fill > 3 {
+            let step = (fill - 3).min(7900);
+            steps.push("a".repeat(step));
+            fill = fill.saturating_sub(step + 3);
+        }
+        file["routines"][second]["steps"] = json!(steps);
+        t.store.save_json("routines.json", &file).unwrap();
+    };
+    leave(200);
+    let before = fs::read(t.routines_path()).unwrap();
+    assert_eq!(progress::save_progress(&t.store, id, &progress, None).unwrap_err(), crate::store::ROUTINES_FULL);
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
+    leave(5000);
+    progress::save_progress(&t.store, id, &progress, None).unwrap();
+    // Nor does another routine take that room while the step starts.
+    let before = fs::read(t.routines_path()).unwrap();
+    let other = |words: usize| save_with_receipt(&t.store, fresh(json!({"name": "Another", "steps": ["a".repeat(words)], "workspaceId": "ws_fixture"})));
+    assert_eq!(other(2000).unwrap_err(), crate::store::ROUTINES_FULL);
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
+    progress["status"] = json!("running");
+    progress["missionId"] = json!("m".repeat(64));
+    progress["runId"] = json!("r".repeat(64));
+    progress::save_progress(&t.store, id, &progress, Some("attempt_large")).unwrap();
+    assert_eq!(progress::get(&t.store, id).unwrap().unwrap()["lastStepMissionId"], progress["missionId"]);
+    other(2000).expect("the step has said how it went");
+}
+
+/// The receipt of a step that starts leaves out the turn and run of the one before it, so it can be the shorter one: a
+/// save that takes less room is no proof that there is room for what the step still has to write.
+#[test]
+fn a_later_step_does_not_start_without_room_either() {
+    let t = Temp::new();
+    let rows = seven_large_routines(&t);
+    let id = rows[0]["routineId"].as_str().unwrap();
+    let at = "2026-09-05T00:00:00.000Z";
+    let receipt = |step: u64, status: &str| json!({
+        "attemptId": "attempt_large", "status": status, "step": step,
+        "of": 12, "steps": rows[0]["steps"], "route": rows[0]["route"],
+        "workspaceId": "ws_fixture", "startedAt": at, "updatedAt": at
+    });
+    let mut running = receipt(1, "running");
+    running["missionId"] = json!("m".repeat(64));
+    running["runId"] = json!("r".repeat(64));
+    let mut file = list(&t.store).unwrap();
+    let place = |file: &Value, n: usize| file["routines"].as_array().unwrap().iter().position(|r| r["routineId"] == rows[n]["routineId"]).unwrap();
+    let (first, second) = (place(&file, 0), place(&file, 1));
+    file["routines"][first]["execution"] = running.clone();
+    file["routines"][second]["steps"] = json!(["a"]);
+    // The second routine is filled until 200 bytes are left.
+    let mut fill = crate::store::most_bytes("routines.json") as usize - file.to_string().len() - 200;
+    let mut steps = vec!["a".to_owned()];
+    while fill > 3 {
+        let step = (fill - 3).min(7900);
+        steps.push("a".repeat(step));
+        fill = fill.saturating_sub(step + 3);
+    }
+    file["routines"][second]["steps"] = json!(steps);
+    t.store.save_json("routines.json", &file).unwrap();
+    let before = fs::read(t.routines_path()).unwrap();
+    let next = receipt(2, "dispatching");
+    assert!(next.to_string().len() < running.to_string().len());
+    assert_eq!(progress::save_progress(&t.store, id, &next, Some("attempt_large")).unwrap_err(), crate::store::ROUTINES_FULL);
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
+}
+
 #[test]
 // case: a name is one line of printable text, bounded
 fn a_name_is_one_line_of_printable_text_bounded() {

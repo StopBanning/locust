@@ -195,7 +195,8 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} is drawn"))
 }
 
-fn release_sidebar(wren_state: &str) -> Runtime<State> {
+#[inline(never)]
+fn release_sidebar_state(wren_state: &str) -> State {
     let mut s = State::default();
     s.demo = true;
     s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_booty", "Booty")];
@@ -206,7 +207,11 @@ fn release_sidebar(wren_state: &str) -> Runtime<State> {
         listed("mission_booty", POST_TITLE, "Booty", "2026-09-23T04:31:20.000Z", "completed"),
     ];
     s.rooms.rooms = vec![release(), empty_room("room_fresh", "Fresh", "2026-09-22T00:00:00.000Z")];
-    let mut rt = Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 1400.0), Env::new(true, 1.0));
+    s
+}
+
+fn release_sidebar(wren_state: &str) -> Runtime<State> {
+    let mut rt = Runtime::new(release_sidebar_state(wren_state), |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 1400.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -363,9 +368,23 @@ fn job227_sidebar_room_row_activates_by_tab_and_space() {
     assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id=="room_fresh"));
 }
 
+// The menu now belongs to the actual window's shared overlay, not a
+// child of the isolated sidebar. The original hover, focus and Space
+// assertions below remain exactly the same.
+#[inline(never)]
+fn project_menu_window() -> Box<Runtime<State>> {
+    let mut s = release_sidebar_state("completed");
+    s.layout_pref = "wide".into();
+    s.browser.initialized = true;
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1240.0, 860.0), Env::new(true, 1.0)));
+    rt.on_key=Some(crate::on_key);
+    rt.frame(0.0);
+    rt
+}
+
 #[test]
 fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
-    let mut rt = Box::new(release_sidebar("completed"));
+    let mut rt = project_menu_window();
     rt.update(|s, _| s.org.groups.push(locust_core::groups::Group::new(
         "g_test".into(), "Work".into(), "2026-09-23T04:00:00.000Z".into(), String::new(), None)));
     rt.frame(0.0);
@@ -429,4 +448,36 @@ fn job232_room_title_uses_quiet_ink_then_name_ink() {
     assert!(matches!(rt.state.rooms.active,crate::room_screen::RoomView::Room(ref id) if id=="room_release"));
     rt.pointer_move(-20.,-20.);for _ in 0..12{rt.frame(0.05);}
     ink(&rt,l.c("text-name"));
+}
+
+// Sidebar.tsx:756–759, App.tsx:1135–1165 and shell.css:15898–15902:
+// opening project actions positions a menu at the button, not a new list row.
+#[inline(never)]
+fn job259_project_window() -> Box<Runtime<State>> {
+    let mut s = State::default();
+    crate::scenes::org_sidebar_scene(&mut s);
+    s.browser.initialized = true;
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1240.0, 860.0), Env::new(true, 1.0)));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0); rt.settle_all(); rt.frame(0.016);
+    rt
+}
+
+#[test]
+fn job259_open_project_actions_do_not_move_the_project_conversation() {
+    let mut rt = job259_project_window();
+    let before = rect(&rt, "conversation-open-sample-3");
+    let trigger = "group-menu-grp_locust";
+    let (x, y) = rt.find(trigger).expect("Actions for Locust");
+    rt.pointer_move(x, y); rt.frame(0.016); rt.settle_all(); rt.frame(0.016);
+    assert!(rt.element_at(x, y).is_some_and(|hit| hit.path().contains(trigger)));
+    rt.pointer_down(x, y); rt.pointer_up(x, y);
+    rt.frame(0.016); rt.settle_all(); rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Project settings…")));
+    assert_eq!(rect(&rt, "conversation-open-sample-3"), before,
+        "the action menu floats; the first conversation stays where it was");
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.016); rt.settle_all(); rt.frame(0.016);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Project settings…")));
+    assert_eq!(rect(&rt, "conversation-open-sample-3"), before);
 }

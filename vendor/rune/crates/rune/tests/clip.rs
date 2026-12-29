@@ -1,5 +1,5 @@
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
-use rune::{Color, Cx, El, Env, Runtime, ScrollSpec, col, el, text};
+use rune::{Color, Cx, El, Env, Runtime, ScrollSpec, TextEdit, TextStyle, col, el, text, text_input};
 
 fn pixels<S: 'static>(gpu: &Gpu, rt: &mut Runtime<S>, size: (u32, u32)) -> Vec<u8> {
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
@@ -272,4 +272,35 @@ fn a_rounded_clip_leaves_the_boxs_own_outer_shadow_whole() {
     let mut rt = cut;
     let px = pixels(&gpu, &mut rt, (140, 110));
     assert!(alpha(&px, 140, 70, 72) > 60, "no shadow is drawn below the card");
+}
+
+/// Two one-line fields 100 pt wide with 10 pt of room at each side: a hint that fits and one that doesn't.
+fn hints(_: &(), _: &mut Cx<()>) -> El {
+    let field = |key: &str, hint: &str| {
+        text_input(&TextEdit::new(""), TextStyle::new(14.0, 400.0).lh(20.0)).key(key).w(100.0).px(10.0)
+            .single_line().placeholder(hint, Color::WHITE)
+    };
+    col().size(300.0, 100.0)
+        .child(field("short", "Why?"))
+        .child(el().h(20.0))
+        .child(field("long", "Say why, if you would like to: it goes to the agent"))
+}
+
+#[test]
+fn a_one_line_fields_hint_stays_inside_the_field() {
+    // 29 Dec: the hint of an empty field ran over its own edge and the buttons beside it.
+    let gpu = Gpu::headless();
+    let mut rt = Runtime::new((), hints, (300.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let rects = ["short", "long"].map(|key| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect);
+    let px = pixels(&gpu, &mut rt, (300, 100));
+    let ink = |rect: [f32; 4], from: f32, to: f32| {
+        (rect[1] as u32..(rect[1] + rect[3]) as u32).any(|y| (from as u32..to as u32).any(|x| alpha(&px, 300, x, y) > 0))
+    };
+    for (rect, reaches) in rects.into_iter().zip([false, true]) {
+        assert_eq!([rect[0], rect[2]], [0.0, 100.0]);
+        assert!(ink(rect, 10.0, 30.0), "the hint is drawn: {rect:?}");
+        assert_eq!(ink(rect, 70.0, 90.0), reaches, "up to the field's inner edge: {rect:?}");
+        assert!(!ink(rect, 90.0, 300.0), "and nothing past it: {rect:?}");
+    }
 }

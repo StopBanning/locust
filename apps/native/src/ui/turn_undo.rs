@@ -163,9 +163,11 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 retry.tries += 1;
                 retry.due = ((matches!(state, UndoState::None)||matches!(&state,UndoState::Unknown(why) if why==checkpoints::CHECKPOINT_BUSY)) && retry.tries < 20)
                     .then_some(now + RETRY_SECONDS);
+                // Asked up to twenty times while a record settles: the same answer again draws nothing new, and none at
+                // all is drawn as no answer yet is.
+                changed |= *s.turn_undo.states.get(&id).unwrap_or(&UndoState::None) != state;
                 s.turn_undo.states.insert(id, state);
             }
-            changed = true;
         }
         Some(Answer::Undo(folder, run, answer)) => {
             s.turn_undo.undoing = false;

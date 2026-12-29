@@ -33,7 +33,7 @@ fn table() -> Vec<CompareRecordRow> {
             ("c2", CompareSlotId::A) => 30,
             ("c2", CompareSlotId::B) => 60,
             ("c3", CompareSlotId::A) => 50,
-            ("c3", CompareSlotId::B) => 40,
+            ("c3", CompareSlotId::B) => 90, // far from the others: the middle is not the mean
             _ => panic!("an undecided comparison is not measured"),
         };
         Some(ColumnTook { ms: Some(secs * 1000), cost: Some(RunCost {

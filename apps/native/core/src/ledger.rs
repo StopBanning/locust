@@ -1346,6 +1346,17 @@ impl Transcript {
         RunEnd::latest(self.events.values())
     }
 
+    /// The durable terminal receipt, not the transcript running display flag.
+    pub fn recorded_end(&self) -> Option<RunEnd> {
+        RunEnd::with_host_failure(self.run_end(), self.host_failure.as_deref())
+    }
+
+    /// A recorded stop is neither a failure nor a completed answer. The room
+    /// uses the same terminal event already retained by this transcript.
+    pub fn ended_cancelled(&self) -> bool {
+        self.run_end() == Some(RunEnd::Cancelled)
+    }
+
     pub fn signal_rail(&self) -> &[crate::inspector::SignalRow] {
         self.signal_rail.get_or_init(|| crate::signal_rail::build_from(self.events.values(), self.running))
     }

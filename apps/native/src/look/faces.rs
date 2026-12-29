@@ -138,8 +138,6 @@ pub struct BotFaceOpts<'a> {
     pub a11y_label: Option<&'a str>,
     /// The face you are typing to: it listens while you type in the composer (TeammateBot `hears`, faceLife.ts).
     pub hears: bool,
-    /// Electron’s stock rig has no glass behind an unscreened face.
-    pub(crate) stock_eyes: bool,
 }
 
 impl Default for BotFaceOpts<'_> {
@@ -153,7 +151,6 @@ impl Default for BotFaceOpts<'_> {
             motion: BotMotionLevel::Subtle,
             a11y_label: None,
             hears: false,
-            stock_eyes: false,
         }
     }
 }
@@ -394,8 +391,8 @@ pub fn bot_face_with_look(
             super::bot_stage::LifeAsk { size, hears: opts.hears, live: false, moments_every: None },
         );
         let ring = opts.activity == FaceActivity::Waiting;
-        let draw_face = if opts.stock_eyes { super::bots::draw_cover_bot_face_shape } else { draw_bot_face_shape };
-        let drawn = draw_face(&BotDrawSpec {
+        s.bot_stage.turn_as(slot_key, &shape_name);
+        let drawn = draw_bot_face_shape(&BotDrawSpec {
             shape: &shape_name,
             face: face_kind,
             hue: &hue,
@@ -416,7 +413,7 @@ pub fn bot_face_with_look(
     let pointer_slot = slot_key.to_owned();
     let visible_slot = slot_key.to_owned();
     // The stage keeps the drawing and redraws it as the face moves, so a moving face rebuilds nothing (speed-2 row 1).
-    let live = s.bot_stage.live_face_styled(slot_key, drawing, shape.clone(), opts.stock_eyes);
+    let live = s.bot_stage.live_face(slot_key, drawing, shape.clone());
     let spec_of = |snap, face, ring| BotDrawSpec {
         shape: &shape_name,
         face,
@@ -436,7 +433,7 @@ pub fn bot_face_with_look(
         // No stage for it: the whole vector drawing, body and all.
         (None, Some((snap, face, ring))) => {
             let spec = spec_of(snap, *face, *ring);
-            canvas(if opts.stock_eyes { super::bots::draw_stock_bot_shape(&spec) } else { draw_bot_shape(&spec) })
+            canvas(draw_bot_shape(&spec))
         },
         (None, None) => canvas(shape),
     }

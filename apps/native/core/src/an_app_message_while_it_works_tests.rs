@@ -135,6 +135,10 @@ impl Locust for Fake {
     fn newest(&self, _: &str) -> Option<String> {
         Some(self.newest.lock().unwrap().clone())
     }
+    fn earlier_turn_naming(&self, mission: &str, message_id: &str) -> Option<Turn> {
+        let turns = self.turns.lock().unwrap();
+        turns.values().find(|t| t.mission_id != mission && (t.started_by["messageId"] == message_id || crate::mid_turn::steered_before(&t.events, message_id))).cloned()
+    }
     fn owner(&self, _: &str) -> Option<String> {
         None
     }
@@ -354,6 +358,36 @@ fn a_message_that_already_started_a_turn_is_not_sent_again() {
         assert!(!other.is_error, "{}", other.text);
         assert_eq!(tools.locust.started.lock().unwrap().len(), 2);
     }
+}
+
+/// Two messages wait. The first runs, settles and leaves the queue, and the second takes its place as the newest turn:
+/// the first, asked for again, must not run a second time.
+#[test]
+fn a_message_that_ran_before_the_newest_turn_is_not_sent_again() {
+    let tools = Tools::new(Fake::new("retry-earlier", vec![]));
+    let send = |id: &str| tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "Then the docs.", "message_id": id}));
+    assert_eq!(status(&send("m2"))["status"], "queued");
+    assert_eq!(status(&send("m3"))["status"], "queued");
+    end(&tools, "mission_a", completed("mission_a"));
+    let mut first = completed("mission_next_1");
+    first.started_by["messageId"] = json!("m2");
+    end(&tools, "mission_next_1", first);
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 2);
+    let not_again = || {
+        let again = send("m2");
+        assert_eq!(status(&again)["status"], "started", "{}", again.text);
+        assert!(again.text.contains("an earlier turn"), "{}", again.text);
+        assert_eq!(tools.locust.started.lock().unwrap().len(), 2);
+        assert!(tools.locust.queue.list().unwrap().is_empty());
+    };
+    // While the second one works, and once it is done.
+    not_again();
+    let mut second = completed("mission_next_2");
+    second.started_by["messageId"] = json!("m3");
+    end(&tools, "mission_next_2", second);
+    not_again();
+    assert!(!send("m4").is_error);
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 3, "another message is another message");
 }
 
 /// A short id stops matching once the conversation has a new turn: what waits under it must not be left behind.

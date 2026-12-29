@@ -402,7 +402,7 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || !s.shell_output_copied.is_empty() || s.plan_peek_hover.is_some()
         || s.status_change.is_some() || s.selection_ask.is_some() || s.find_open
         || s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu
-        || s.row_menu.is_some() || s.palette_open || s.handoff_menu.is_some()
+        || crate::context_menu::is_open(s) || s.palette_open || s.handoff_menu.is_some()
         || s.edit.editing.is_some() || s.own_commands.ask.is_some()
         || s.cloud_computer.switch || pane.snapshot.turn_metas.iter().any(|m|m.cloud_computer)
         || s.draft.preedit.is_some()

@@ -196,15 +196,11 @@ fn a_send_names_the_references_of_its_own_box_and_an_accepted_one_leaves_that_bo
     let picked = references::add_folder(&f.1, &f.folder("docs")).unwrap();
     let mut s = state(&f, Some("mission_reference52_a"));
     s.reference_items = vec![picked.clone()];
-    assert_eq!(ids(&s, "mission_reference52_a"), Some(vec![picked.id.clone()]));
+    // A conversation's own list is saved at every press, by any window: the engine reads it, newer than this one's.
+    assert_eq!(ids(&s, "mission_reference52_a"), None);
     crate::fresh_conversation(&mut s);
     let fresh = key_now(&s).unwrap();
     assert_eq!(ids(&s, &fresh), Some(Vec::new()), "the conversation just left keeps its own");
-
-    // A list that could not be read is not an empty one, which would be saved over it.
-    s.reference_work.load_failed = true;
-    s.references_key = "mission_reference52_a".into();
-    assert_eq!(ids(&s, "mission_reference52_a"), None);
 
     let mut s = state(&f, None);
     change(&mut s, vec![picked.clone()], &picked.id, true).unwrap();
@@ -280,7 +276,8 @@ fn select_reference_draft(rt: &mut Runtime<State>, selected: usize, mission: Opt
 
 /// The references a send from the box on screen would pass.
 fn shown(s: &State) -> Vec<String> {
-    ids(s, &s.references_key).expect("the box's references were read")
+    assert!(!s.reference_work.load_failed, "the box's references were read");
+    ids(s, &s.references_key).unwrap_or_else(|| ids_of(&s.reference_items))
 }
 
 fn choose_draft_folder(rt: &mut Runtime<State>, path: PathBuf) -> String {

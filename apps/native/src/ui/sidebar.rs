@@ -2131,6 +2131,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 } else {
                     let fold_gid = gid.clone();
                     let menu_gid = gid.clone();
+                    let open_group_menu = move |s: &mut State, _: &mut Tx| crate::context_menu::toggle_project_menu(s, &menu_gid);
+                    let open_group_by_key = enter_on_conversation_button(open_group_menu.clone());
                     // `.lc-convgroup__head` around the `lc-project__head` button: a name, no icon, no count
                     // (Sidebar.tsx:730-748), muted, text-secondary under the pointer (`.lc-project__head:hover`).
                     recent = recent.child(
@@ -2175,83 +2177,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     .role("button").focusable(true)
                                     .focus_ring(2.0, 2.0, l.c("focus-ring"))
                                     .child(crate::look::controls::glyph(&l, &crate::look::icons::DOTS, 13.0, Some(l.c("text-muted"))).a11y_hidden())
-                                    .on_press(move |s: &mut State| {
-                                        s.group_remove_confirm = false;
-                                        s.group_menu_id =
-                                            if s.group_menu_id.as_deref() == Some(menu_gid.as_str())
-                                            {
-                                                None
-                                            } else {
-                                                Some(menu_gid.clone())
-                                            };
-                                    }),
-                            ),
-                    );
-                }
-                if s.group_menu_id.as_deref() == Some(gid.as_str()) {
-                    let settings_gid = gid.clone();
-                    let ren_gid = gid.clone();
-                    let ren_name = gname.clone();
-                    let rem_gid = gid.clone();
-                    let remove_label = if s.group_remove_confirm {
-                        "Remove for good?"
-                    } else {
-                        "Remove project"
-                    };
-                    recent = recent.child(
-                        col()
-                            .key(format!("group-menu-panel-{gid}"))
-                            .w_full()
-                            .mx(10.0)
-                            .padding(8.0)
-                            .gap(6.0)
-                            .radius(crate::look::shape::SIDEBAR_GROUP_MENU_PANEL)
-                            .fill(p.raised)
-                            .border(1.0, p.hairline)
-                            .child(
-                                text("Project settings…")
-                                    .key(format!("group-settings-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .on_press(move |s: &mut State| {
-                                        s.group_menu_id = None;
-                                        s.group_remove_confirm = false;
-                                        crate::group_settings_dialog::open(s, &settings_gid);
-                                    }),
-                            )
-                            .child(
-                                text("Rename")
-                                    .key(format!("group-rename-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .on_press(move |s: &mut State| {
-                                        s.group_menu_id = None;
-                                        s.group_remove_confirm = false;
-                                        s.rename_id = Some(format!("@rename-group:{ren_gid}"));
-                                        s.rename_draft.replace_text(&ren_name);
-                                        s.rename_draft.focused = true;
-                                    }),
-                            )
-                            .child(
-                                text(remove_label)
-                                    .key(format!("group-remove-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.red)
-                                    .on_press(move |s: &mut State| {
-                                        if !s.group_remove_confirm {
-                                            s.group_remove_confirm = true;
-                                            return;
-                                        }
-                                        if let Some(store) = s.data.clone()
-                                            && let Err(words) =
-                                                org::remove_group(&store, &mut s.org, &rem_gid)
-                                        {
-                                            s.status = words;
-                                            s.status_tone = StatusTone::Amber;
-                                        }
-                                        s.group_menu_id = None;
-                                        s.group_remove_confirm = false;
-                                    }),
+                                    .expanded(crate::context_menu::is_anchored_to(s, &format!("group-menu-{gid}")))
+                                    .on_key(open_group_by_key)
+                                    .on_press_tx(open_group_menu),
                             ),
                     );
                 }
@@ -2527,14 +2455,12 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         strip = strip.child(
             // `.lc-faces__more` (shell.css:20769): 26 high, padding 0 4, a hairline, radius 7, mono 11.5, muted;
             // text-secondary on the hover surface under the pointer.
-            row().key("sidebar-faces-more").h(26.0).px(TEAM_PAD).center().radius(TEAM_RADIUS).border(1.0, l.c("border-hairline"))
+            roster_navigation_button(l, row().key("sidebar-faces-more").h(26.0).px(TEAM_PAD).center().radius(TEAM_RADIUS).border(1.0, l.c("border-hairline"))
                 .hover(l.c("hover-surface")).hover_group()
                 .child(text(format!("+{rest}")).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted"))
                     .group_color(l.c("text-secondary")))
-                .role("button")
                 .label(format!("{rest} more on the team — open the roster"))
-                .help(format!("{rest} more on the team — open the roster"))
-                .on_press(crate::people_panel::open),
+                .help(format!("{rest} more on the team — open the roster"))),
         );
     }
     // `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2): pushed to the end, so however many faces there are the way to
@@ -2553,16 +2479,23 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
     let team_title = format!("Team ({})", window_keys("Ctrl 2"));
     // `margin-left: auto`: the pill takes the strip's end, one gap after the last face.
     strip = strip.child(row().grow(1.0).justify_end().child(
-        team.child(crate::look::controls::glyph(l, &crate::look::icons::USERS, 13.0, Some(team_ink)).group_color(lit))
+        roster_navigation_button(l, team.child(crate::look::controls::glyph(l, &crate::look::icons::USERS, 13.0, Some(team_ink)).group_color(lit))
             .child(text("Team").font(type_::SIDEBAR_CAPTION).color(team_ink).group_color(lit)
                 .key("sidebar-faces-team-words"))
-            .role("button")
             .label("Team")
             .current_page(on_team)
-            .help(team_title)
-            .on_press(crate::people_panel::open),
+            .help(team_title)),
     ));
     Some(strip)
+}
+
+/// Sidebar.tsx:1303–1316: the Team and +N controls use the same ordinary
+/// roster navigation. Both have the existing keyboard-only button ring.
+fn roster_navigation_button(l: &crate::look::controls::Look, button: El) -> El {
+    button.role("button").focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .on_key(enter_on_conversation_button(|s, _| crate::people_panel::open(s)))
+        .on_press(crate::people_panel::open)
 }
 
 /// A face in the strip: `BOT_SIZE.sidebarFaces` (botSizes.ts:27), 32, in the 268 column both apps now have.
@@ -2625,10 +2558,13 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
             // Inherits body's 1.55 unitless line-height (shell.css:29, tokens.css:570).
             .child(text(words).font(type_::SIDEBAR_FOOTER.lh(type_::SIDEBAR_FOOTER.size * type_::LEADING)).color(l.c("text-secondary")))
-            .role("button")
+            // Sidebar.tsx:2021–2030: both are ordinary HTML buttons.
+            .role("button").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .label(words)
             .help(help)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
+            .on_key(enter_on_conversation_button(move |s, _| press(s)))
             .on_press(press)
     };
     // `.lc-sidebar__footer` (shell.css:16975–16980, 20232–20286 at 3f8b2e0b2): inside the nav's 1px right border;

@@ -1984,6 +1984,171 @@ fn compare_background_refusal_puts_the_exact_draft_and_problem_back() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "the composer shows why the comparison did not start");
 }
 
+// A lost launch receipt does not establish whether it dispatched. Keep the
+// person's exact words in a non-sendable, conversation-owned notice.
+fn job259_visible_held_compare(rt:&Runtime<State>, words:&str)->bool {
+    let all=rt.elements();
+    let Some(parent)=all.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("compare-held-launches")) else{return false};
+    all.iter().any(|e|!e.exiting&&!e.inert&&e.opacity>0.0&&e.visible[2]>0.0&&e.visible[3]>0.0
+        && e.path.starts_with(&(parent.path.clone()+"/")) && e.text.as_deref()==Some(words))
+}
+fn job259_arm_lost_compare(rt:&mut Runtime<State>)->std::sync::mpsc::Receiver<()>{
+    let (entered,notice)=std::sync::mpsc::channel();
+    rt.update(move |s,_|{
+        s.compare.file_work_test_gate=Some(Box::new(move||{
+            entered.send(()).unwrap();
+            panic!("made-up lost comparison worker receipt");
+        }));
+    });
+    notice
+}
+fn job259_lose_comparison_receipt(rt:&mut Runtime<State>,words:&str){
+    let notice=job259_arm_lost_compare(rt);
+    type_and_send(rt,words);
+    notice.recv_timeout(Duration::from_secs(5)).unwrap();
+    pump(rt,"the unknown launch receipt",|s|!compare_view::file_work_busy(s));
+    settle(rt);
+}
+#[test]
+fn job259_unconfirmed_compare_keeps_the_original_words_outside_the_send_box(){
+    let (_dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    click(&mut rt,"compare-mode-chip");
+    click(&mut rt,"compare-mode-compare");
+    let original=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+    let words="Compare these made-up designs.\nPreserve my exact words.";
+    job259_lose_comparison_receipt(&mut rt,words);
+    let why=locust_core::compare::UNKNOWN_COMPARISON;
+    assert_eq!(rt.state.compare.problem.as_deref(),Some(why));
+    assert_eq!(rt.state.send_refusals.get(&original).map(String::as_str),Some(why));
+    assert!(rt.state.draft.text.is_empty(),"unknown must never restore the sendable draft");
+    assert!(rt.state.attached.is_empty());
+    assert!(rt.state.compare.active_id.is_none());
+    assert!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(),
+        "no comparison record exists from which the original words could be read");
+    assert!(job259_visible_held_compare(&rt,words),"the original box must actually draw its exact held words");
+    click(&mut rt,"composer");
+    rt.paste("A newer thought");settle(&mut rt);
+    assert_eq!(rt.state.draft.text,"A newer thought");
+    assert!(job259_visible_held_compare(&rt,words),"a person writing more must not lose the earlier unknown words");
+    // A separate deliberate press, still no receipt and no automatic replay.
+    let discard_first=rt.elements().iter().find_map(|e|e.key.as_ref().filter(|k|k.starts_with("compare-held-discard-")).cloned()).unwrap();
+    let notice=job259_arm_lost_compare(&mut rt);
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    notice.recv_timeout(Duration::from_secs(5)).unwrap();
+    pump(&mut rt,"the second unknown launch receipt",|s|!compare_view::file_work_busy(s));
+    settle(&mut rt);
+    assert!(rt.state.draft.text.is_empty());
+    assert!(job259_visible_held_compare(&rt,words),"a new deliberate send cannot erase the older held words");
+    assert!(job259_visible_held_compare(&rt,"A newer thought"),"the second receipt holds only its own words");
+    click(&mut rt,&discard_first);
+    assert!(!job259_visible_held_compare(&rt,words));
+    assert!(job259_visible_held_compare(&rt,"A newer thought"));
+    assert!(rt.state.draft.text.is_empty(),"Discard must not send or return words to the box");
+    assert!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty());
+}
+
+#[test]
+fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
+    let (dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    let mut other=teammate(&dirs.0);other.id="tm_other".into();other.name="Other".into();
+    // Both have a conversation, so both have a box: a page without one could show no words anyway. Neither has a folder
+    // of its own, so they work where Home is.
+    rt.update(|s,_|{let mut team=s.teammates.clone();team.push(other);for one in &mut team{one.folder=None;}apply_team(s,team);});
+    let work=dirs.0.join("work").to_string_lossy().into_owned();
+    rt.update(move |s,_|s.home.folder_path=Some(work));settle(&mut rt);
+    let original=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+    click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
+    let words="A second made-up comparison whose answer is lost.";
+    let (entered,notice)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.update(move |s,_|s.compare.file_work_test_gate=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv().unwrap();panic!("made-up late unknown receipt");
+    })));
+    type_and_send(&mut rt,words);notice.recv_timeout(Duration::from_secs(5)).unwrap();
+    click(&mut rt,"teammate-tm_other");
+    assert_ne!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
+    release.send(()).unwrap();
+    pump(&mut rt,"the late unknown receipt landed",|s|!compare_view::file_work_busy(s));settle(&mut rt);
+    assert!(rt.find("composer").is_some(),"another box is on screen");
+    assert!(crate::composer_wiring::conversation_draft_key(&rt.state).is_some_and(|key|key!=original));
+    assert!(!job259_visible_held_compare(&rt,words),"no unknown text in another box");
+    assert!(rt.state.draft.text.is_empty());
+    click(&mut rt,"teammate-tm_codec");
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
+    assert!(job259_visible_held_compare(&rt,words),"returning to the original box keeps its held words");
+    // A new conversation's box is the same in every project; the words were for this one.
+    assert!(original.starts_with("pending:"));
+    let here=rt.state.home.folder_path.clone();
+    rt.update(|s,_|s.home.folder_path=Some("/made/up/other-project".into()));settle(&mut rt);
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
+    assert!(rt.find("composer").is_some()&&!job259_visible_held_compare(&rt,words),"not in another project's box");
+    rt.update(move |s,_|s.home.folder_path=here);settle(&mut rt);
+    assert!(job259_visible_held_compare(&rt,words));
+    assert!(rt.state.draft.text.is_empty());
+    assert!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty());
+}
+
+/// A teammate's own folder comes before the project Home shows, for the words as for the comparison itself.
+#[test]
+fn unknown_compare_words_stay_with_the_teammates_own_folder(){
+    let (dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    let mut own=teammate(&dirs.0);own.folder=Some(dirs.0.join("work").to_string_lossy().into_owned());
+    rt.update(move |s,_|{s.home.folder_path=Some("/made/up/first-project".into());apply_team(s,vec![own]);});settle(&mut rt);
+    click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
+    rt.update(|s,_|s.compare.file_work_test_gate=Some(Box::new(||panic!("made-up unknown receipt"))));
+    let words="A made-up comparison in the teammate's folder.";
+    type_and_send(&mut rt,words);
+    pump(&mut rt,"the unknown receipt landed",|s|!compare_view::file_work_busy(s));settle(&mut rt);
+    assert!(crate::composer_wiring::conversation_draft_key(&rt.state).unwrap().starts_with("pending:"));
+    assert!(job259_visible_held_compare(&rt,words));
+    rt.update(|s,_|s.home.folder_path=Some("/made/up/other-project".into()));settle(&mut rt);
+    assert!(rt.find("composer").is_some()&&job259_visible_held_compare(&rt,words),"it still works in its own folder");
+    rt.update(|s,_|{let mut team=s.teammates.clone();team[0].folder=Some("/made/up/moved".into());apply_team(s,team);});settle(&mut rt);
+    assert!(rt.find("composer").is_some()&&!job259_visible_held_compare(&rt,words),"not in another folder's box");
+}
+
+#[test]
+fn a_comparison_that_started_or_was_plainly_refused_holds_no_words(){
+    for refused in [false,true] {
+        let (dirs,store,mut rt)=boxed_window();
+        let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+        rt.update(|s,_|s.home.folder_path=Some(dirs.0.join("work").to_string_lossy().into_owned()));
+        click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
+        let (entered,release)=hold_compare_io(&mut rt);
+        let words="A comparison whose answer arrives.";
+        type_and_send(&mut rt,words);entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        if refused { std::fs::write(store.root().join("compares.json"),"{bad JSON").unwrap(); }
+        release.send(()).unwrap();
+        pump(&mut rt,"the launch's own answer",|s|!compare_view::file_work_busy(s));settle(&mut rt);
+        assert_eq!(rt.state.draft.text,if refused {words} else {""},"a refusal gives the words back to the box");
+        assert_eq!(rt.state.compare.problem.is_some(),refused);
+        assert_eq!(compare_view::held_launch_count(&rt.state),0,"known either way: nothing is held (refused: {refused})");
+    }
+}
+
+#[test]
+fn job259_unknown_compare_words_do_not_follow_the_same_key_to_another_profile(){
+    let (dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
+    let words="An original message for one made-up profile.";
+    job259_lose_comparison_receipt(&mut rt,words);
+    assert!(job259_visible_held_compare(&rt,words));
+    let key=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+    let second=Store::new(dirs.0.join("other-native"),dirs.0.join("other-electron")).unwrap();
+    // A synthetic profile replacement, not an OS sign-in. The draft key is
+    // deliberately the same, so the originating profile is the discriminator.
+    rt.update(|s,_|s.data=Some(second.clone()));settle(&mut rt);
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(key.as_str()));
+    assert!(!job259_visible_held_compare(&rt,words));
+    rt.update(|s,_|s.data=Some(store.clone()));settle(&mut rt);
+    assert!(job259_visible_held_compare(&rt,words));
+    assert!(rt.state.draft.text.is_empty());
+}
+
 #[test]
 fn job254_definitely_refused_compare_returns_original_files_to_its_own_draft() {
     for switched in [false,true] {

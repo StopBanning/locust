@@ -206,6 +206,10 @@ pub trait Locust: Send + Sync {
     fn read(&self, mission: &str) -> Option<Turn>;
     /// The newest turn of the conversation a turn belongs to.
     fn newest(&self, mission: &str) -> Option<String>;
+    /// The turn before `mission` in its conversation whose record names this message id, looking at the nearest first.
+    fn earlier_turn_naming(&self, _mission: &str, _message_id: &str) -> Option<Turn> {
+        None
+    }
     fn owner(&self, mission: &str) -> Option<String>;
     /// A turn of this process is running there.
     fn live(&self, mission: &str) -> bool;
@@ -1867,6 +1871,17 @@ impl<L: Locust> Tools<L> {
         }
     }
 
+    /// The same, from a turn before the newest one: a message queued behind a turn runs, settles and leaves the queue, and
+    /// the next one queued then takes its place as the newest. Sent again after that, it must not run a second time.
+    fn given_earlier(&self, newest: &Turn, message_id: &str) -> Option<ToolResult> {
+        let mut before = Self::given_before(&self.locust.earlier_turn_naming(&newest.mission_id, message_id)?, message_id)?;
+        if before.structured.as_ref().is_some_and(|s| s["status"] == "started") {
+            before.text = "That message was already sent: it started an earlier turn of this conversation, and was not sent again. read_reply gives the newest turn's answer.".into();
+            before.structured = Some(json!({"message": before.text, "status": "started", "message_id": message_id}));
+        }
+        Some(before)
+    }
+
     fn held_app_message(id: &str, message_id: &str, reason: &str) -> ToolResult {
         let mut result = ToolResult::ok(format!("Your message is {reason}"));
         result.structured = Some(json!({"message": result.text, "status": "held", "message_id": message_id, "conversation_id": id}));
@@ -1902,6 +1917,9 @@ impl<L: Locust> Tools<L> {
                     Some(reason) => Self::held_app_message(id, &message_id, reason),
                     None => queued(position, &message_id),
                 };
+            }
+            if let Some(before) = self.given_earlier(turn, &message_id) {
+                return before;
             }
         }
         // A running turn keeps the mode, folder and model it was started with, and a waiting message has no room for
@@ -2146,6 +2164,9 @@ impl<L: Locust> Tools<L> {
                     let mut result = ToolResult::ok(format!("Your message is already queued. read_reply later, with its full id: {id}."));
                     result.structured = Some(json!({"message": result.text, "status": "queued", "position": position, "message_id": message_id, "conversation_id": id}));
                     return result;
+                }
+                if let Some(before) = self.given_earlier(&turn, message_id) {
+                    return before;
                 }
             }
             // No teammate: the conversation's own agent and model, belonging to nobody.

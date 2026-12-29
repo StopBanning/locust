@@ -213,3 +213,49 @@ fn models_added_at_the_same_moment_from_several_places_are_all_kept() {
     let left = OwnModels::with(&s.0, secrets, Box::new(String::new), Box::new(String::new));
     assert_eq!(left.list().unwrap().len(), 8);
 }
+
+/// A keychain that has not answered yet, and what another part of Locust does with the list meanwhile.
+struct Slow {
+    asked: std::sync::mpsc::SyncSender<()>,
+    answer: Mutex<std::sync::mpsc::Receiver<()>>,
+    forgotten: Mutex<Vec<String>>,
+}
+impl SecretBox for Slow {
+    fn available(&self) -> bool { true }
+    fn seal(&self, text: &str) -> Result<String, String> {
+        self.asked.send(()).unwrap();
+        self.answer.lock().unwrap().recv().unwrap();
+        Ok(format!("sealed:{}", text.len()))
+    }
+    fn open(&self, _: &str) -> Result<String, String> { Err("not asked here".into()) }
+    fn forget(&self, sealed: &str) { self.forgotten.lock().unwrap().push(sealed.into()); }
+}
+
+#[test]
+fn a_keychain_that_takes_its_time_holds_up_no_other_change_and_keeps_no_key_without_its_model() {
+    let (s, others, _) = store(true);
+    let (asked, was_asked) = std::sync::mpsc::sync_channel(1);
+    let (answer, answers) = std::sync::mpsc::channel();
+    let slow = Arc::new(Slow { asked, answer: Mutex::new(answers), forgotten: Mutex::new(vec![]) });
+    let models = Arc::new(OwnModels::with(&s.0, slow.clone(), Box::new(|| "2026-09-26T09:00:00.000Z".into()), Box::new(|| "ffffffff".into())));
+    let add = |models: &Arc<OwnModels>| std::thread::spawn({ let models = models.clone(); move || acme(&models) });
+    // Another model goes in while the first waits for the keychain, and both are kept.
+    let waiting = add(&models);
+    was_asked.recv().unwrap();
+    let began = std::time::Instant::now();
+    others.add("Llama", "http://localhost:11434/v1", "llama3:8b", None, false).unwrap();
+    assert!(began.elapsed() < std::time::Duration::from_secs(5), "it waited for the keychain");
+    answer.send(()).unwrap();
+    waiting.join().unwrap().unwrap();
+    assert_eq!(others.list().unwrap().len(), 2);
+    assert!(slow.forgotten.lock().unwrap().is_empty());
+    // The name was taken meanwhile: the model is not kept, and neither is its key.
+    models.remove("ffffffff").unwrap();
+    slow.forgotten.lock().unwrap().clear();
+    let waiting = add(&models);
+    was_asked.recv().unwrap();
+    others.add("ACME chat", "http://localhost:11434/v1", "llama3:8b", None, false).unwrap();
+    answer.send(()).unwrap();
+    assert!(waiting.join().unwrap().unwrap_err().contains("already have a model called"));
+    assert_eq!(*slow.forgotten.lock().unwrap(), ["sealed:16"]);
+}

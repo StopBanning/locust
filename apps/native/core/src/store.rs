@@ -112,7 +112,9 @@ pub fn local_folders(
     Some((PathBuf::from(native), electron))
 }
 
-/// A folder while a copy's changes go into it: `Store::hold_folder`.
+pub(crate) const ROUTINES_FULL: &str = "Routine store is full; reduce saved routines before starting more work.";
+
+/// A folder while a copy's changes go into it: `Store::hold_folders`.
 pub struct FolderLease {
     _lock: crate::shared_write::Locked,
 }
@@ -128,6 +130,28 @@ pub struct QueueDispatchLease {
 /// teammates file keeps one line for every turn, whose it was, and every send reads it too.
 pub(crate) fn most_bytes(name: &str) -> u64 {
     if matches!(name, "conversation-references.json" | "teammates.json") { 64 << 20 } else { 2 << 20 }
+}
+
+/// What a routine's step that is starting still has to write once it has: its turn and its run, or why it is held.
+/// Without room for that the agent would work while its routine says it never began.
+const ROOM_TO_SAY_HOW_IT_WENT: usize = 4096;
+
+/// Whether the routines may be saved so: within what is read back, and with room left for every step that has yet to
+/// say how it went. Without that room it may still say it, or take less than it did; never start another step, whose
+/// receipt can be shorter than the one of the step before it.
+fn routines_fit(body: &str, saved: &Path) -> bool {
+    // As it stands in the record; in a person's own words the quotes are escaped.
+    let (most, now) = (most_bytes("routines.json") as usize, body.matches(r#""status":"dispatching""#).count());
+    if body.len() > most { return false }
+    if body.len() + now * ROOM_TO_SAY_HOW_IT_WENT <= most { return true }
+    let starting = |body: &str| -> Option<Vec<String>> {
+        let file: serde_json::Value = serde_json::from_str(body).ok()?;
+        Some(file["routines"].as_array()?.iter().map(|row| &row["execution"]).filter(|one| one["status"] == "dispatching")
+            .map(|one| format!("{} {}", one["attemptId"], one["step"])).collect())
+    };
+    let Ok(before) = std::fs::read_to_string(saved) else { return false };
+    let (Some(was), Some(is)) = (starting(&before), starting(body)) else { return false };
+    is.iter().all(|one| was.contains(one)) && (is.len() < was.len() || body.len() <= before.len())
 }
 
 impl Store {
@@ -296,12 +320,11 @@ impl Store {
     }
 
     /// One copy's changes at a time go into a folder. Two of them (a comparison's and a routine's, or from two windows)
-    /// would each find the folder as it was, and the second would write over the first.
-    pub fn hold_folder(&self, folder: &Path) -> Result<FolderLease, String> {
-        use sha2::{Digest, Sha256};
-        let folder = resolved(folder).map_err(|e| format!("The folder could not be read: {e}"))?;
-        let name = format!("{:x}", Sha256::digest(folder.as_os_str().as_encoded_bytes()));
-        crate::shared_write::hold(&self.root.join("folder-writes"), &name).map(|lock| FolderLease { _lock: lock })
+    /// would each find the folder as it was, and the second would write over the first. One turn for every folder: a
+    /// copy of `project` and one of `project/docs` change the same files, and a comparison in either writes from the
+    /// top of the repository.
+    pub fn hold_folders(&self) -> Result<FolderLease, String> {
+        crate::shared_write::hold(&self.root.join("folder-writes"), "any").map(|lock| FolderLease { _lock: lock })
     }
 
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
@@ -421,8 +444,8 @@ impl Store {
         let body = value.to_string();
         // The reader's bound also belongs at the routine store's only
         // publication boundary, including saved execution and history.
-        if name == "routines.json" && body.len() as u64 > most_bytes(name) {
-            return Err("Routine store is full; reduce saved routines before starting more work.".into());
+        if name == "routines.json" && !routines_fit(&body, &path) {
+            return Err(ROUTINES_FULL.into());
         }
         let tmp = format!(
             "{name}.{}.tmp",

@@ -535,3 +535,38 @@ fn job232_short_workspace_uses_the_same_card_measure_as_the_other_pane(){
     near(work[0],agents[0]);
     near(work[2],agents[2]);
 }
+
+// Screens.tsx:2005 `type="search"`: Chromium draws a × at the end of a search that has text, whether or not anything
+// matches; a press or Escape empties it and leaves the cursor in it.
+#[test]
+fn the_settings_search_is_emptied_by_its_own_cross_and_by_escape() {
+    for (dark, words) in [(true, "zzqx"), (false, "theme")] {
+        let mut rt = window(SettingsPageId::App, dark, FontSmoothing::On);
+        let empty = element(&rt, "settings-search").rect;
+        press(&mut rt, "settings-search");
+        assert!(rt.find("settings-search-clear").is_none(), "nothing to clear yet");
+        for by_escape in [false, true] {
+            rt.paste(words);
+            rt.frame(0.05);
+            let (field, cross) = (element(&rt, "settings-search"), element(&rt, "settings-search-clear"));
+            assert_eq!(field.rect, empty, "the × moves nothing");
+            assert_eq!((cross.role, cross.label.as_deref()), ("button", Some("Clear search")));
+            assert!(cross.rect[0] > empty[0] + empty[2] - 34.0 && cross.rect[0] + cross.rect[2] < empty[0] + empty[2]);
+            let shown = SETTINGS_PAGES.iter().filter(|e| rt.find(&format!("settings-nav-{}", e.id.as_str())).is_some()).count();
+            assert!(shown < SETTINGS_PAGES.len(), "the search narrowed the pages");
+            if by_escape { rt.key(KeyEvent::from(Key::Escape)); } else { press(&mut rt, "settings-search-clear"); }
+            rt.frame(0.05);
+            let field = element(&rt, "settings-search");
+            assert!(field.focused && rt.state.settings_panel.search.text.is_empty(), "empty, with the cursor in it");
+            assert!(rt.find("settings-search-clear").is_none());
+            for entry in SETTINGS_PAGES {
+                assert!(rt.find(&format!("settings-nav-{}", entry.id.as_str())).is_some(), "{:?} is back", entry.id);
+            }
+            assert_eq!(shown_page(&rt.state), Some(SettingsPageId::App));
+        }
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(0.05);
+        assert!(!element(&rt, "settings-search").focused, "with nothing in it, Escape takes the cursor out");
+        assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings), "and stays in Settings");
+    }
+}

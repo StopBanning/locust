@@ -408,18 +408,23 @@ fn a_stale_completed_pane_cannot_send_beside_a_turn_started_elsewhere() {
     );
     send(&mut s, &mut tx);
     pump(&mut s, "the refusal", |s| {
-        s.sending.is_pending() == false && s.flight.is_none() && s.status.contains("still running")
+        s.sending.is_pending() == false && s.draft_return_note.as_deref().is_some_and(|why| why.contains("still running"))
     });
-    assert!(s.status.contains("still running"), "{}", s.status);
-    assert_eq!(
-        s.status_tone as u8,
-        StatusTone::Red as u8,
-        "a refusal is shown, not swallowed"
-    );
     assert_eq!(
         s.draft.text, "Synthetic follow-up",
         "the unsent message is put back"
     );
+    let why = s.draft_return_note.clone().unwrap();
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1240.0, 860.0), rune::Env::new(true, 1.0)));
+    for _ in 0..5 { rt.frame(0.05); }
+    let said: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).filter(|words| words.contains(&why)).collect();
+    assert_eq!(said, [why], "a refusal is shown, not swallowed, and shown once: beside the box (App.tsx:5946)");
+    let fill = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-refusal")).unwrap().fill;
+    let refused = fill(&rt);
+    rt.state.draft_return_note = Some("A plain note.".into());
+    rt.invalidate();
+    for _ in 0..5 { rt.frame(0.05); }
+    assert_ne!(fill(&rt), refused, "a refusal looks like a failure, not like a note");
     assert!(
         !dirs.0.join("native/mission-ledger").exists()
             || std::fs::read_dir(dirs.0.join("native/mission-ledger"))

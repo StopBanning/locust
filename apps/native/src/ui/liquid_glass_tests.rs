@@ -753,6 +753,7 @@ fn a_row_menu(s: &mut State) {
     s.row_menu = Some(MenuState {
         x: 300.0, y: 300.0, title: "Rows".into(), target: "m_one".into(), anchor: None, items: vec![move_to],
         armed: None, open_sub: Some("Move to".into()),
+        ..Default::default()
     });
 }
 

@@ -141,7 +141,8 @@ fn nothing_can_have_changed(items:&[Item],read_only:bool)->bool {
     items.iter().all(|item|{
         let Item::Tool{name,detail,..}=item else {return true;};
         if matches!(detail.runtime_status.as_str(),"refused"|"declined") {return true;}
-        if crate::mcp_names::mcp_tool_parts(name).is_some() || crate::mcp_names::is_bare_connector_tool(name) {return false;}
+        if crate::mcp_names::mcp_tool_parts(name).is_some() || crate::mcp_names::is_bare_connector_tool(name)
+            || detail.recorded_step.as_ref().is_some_and(|step|step.connector) {return false;}
         let looked=||crate::steps_line::kind_of(name,detail)==crate::steps_line::Kind::Tool
             && matches!(crate::steps_line::tool_looks_at(name),Some("read"|"list"|"glob"|"search"|"web"|"plan"));
         (read_only || looked()) && nothing_can_have_changed(&detail.children,read_only)
