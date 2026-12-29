@@ -16,6 +16,7 @@ fn growth(n: usize, run: impl Fn(usize)) -> f64 {
     let small = steps(|| run(n));
     let big = steps(|| run(4 * n));
     assert!(small > 0, "nothing counted for {n}");
+    eprintln!("{n}: {small} steps, {}: {big} steps", 4 * n);
     big as f64 / small as f64
 }
 

@@ -1,5 +1,7 @@
 //! What an app styles a text element's byte ranges with: spans, links, highlights and pills.
 
+use std::collections::BinaryHeap;
+
 use super::*;
 
 /// Brush carried through Parley: 0 is the element's own colour, n is `spans[n - 1]`.
@@ -167,58 +169,77 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
     {
         return spans.iter().filter(|s| s.start < s.end).cloned().collect();
     }
-    let mut bounds = Vec::with_capacity(spans.len() * 2);
-    let mut order: Vec<usize> = Vec::with_capacity(spans.len());
-    for (i, s) in spans.iter().enumerate() {
-        if s.start < s.end {
-            bounds.push(s.start);
-            bounds.push(s.end);
-            order.push(i);
-        }
-    }
+    let live: Vec<usize> = (0..spans.len()).filter(|&i| spans[i].start < spans[i].end).collect();
+    let mut bounds: Vec<u32> = live.iter().flat_map(|&i| [spans[i].start, spans[i].end]).collect();
     bounds.sort_unstable();
     bounds.dedup();
-    order.sort_by_key(|&i| spans[i].start);
-    // Sweep the elementary intervals, keeping the spans that cover the current one in input
-    // order so later spans still win, without rescanning every span per interval.
-    let mut active: Vec<usize> = Vec::new();
-    let mut next = 0;
+    let mut by_start = live.clone();
+    by_start.sort_by_key(|&i| spans[i].start);
+    let mut by_end = live;
+    by_end.sort_by_key(|&i| spans[i].end);
+    // Sweep the elementary intervals. Later spans win, so each attribute comes from the latest
+    // covering span that sets it: a heap of span indices per attribute, its ended spans dropped
+    // as they reach the top. Mono and italic only count. Every span goes in and out once, so
+    // spans that all cover each other cost no more than spans side by side.
+    let (mut weight, mut size, mut color, mut bg, mut underline) =
+        (BinaryHeap::new(), BinaryHeap::new(), BinaryHeap::new(), BinaryHeap::new(), BinaryHeap::new());
+    let (mut covering, mut mono, mut italic) = (0usize, 0usize, 0usize);
+    let (mut next_start, mut next_end) = (0, 0);
     let mut out: Vec<Span> = Vec::with_capacity(bounds.len());
     for w in bounds.windows(2) {
         let (a, b) = (w[0], w[1]);
-        step(active.len());
-        active.retain(|&i| spans[i].end > a);
-        while next < order.len() && spans[order[next]].start <= a {
-            let i = order[next];
-            let at = active.partition_point(|&j| j < i);
-            active.insert(at, i);
-            next += 1;
-        }
-        let mut merged: Option<Span> = None;
-        for &i in &active {
+        step(1);
+        while let Some(s) = by_end.get(next_end).map(|&i| &spans[i]).filter(|s| s.end <= a) {
+            covering -= 1;
+            mono -= s.mono as usize;
+            italic -= s.italic as usize;
+            next_end += 1;
             step(1);
+        }
+        while let Some(&i) = by_start.get(next_start).filter(|&&i| spans[i].start <= a) {
             let s = &spans[i];
-            let m = merged.get_or_insert_with(|| Span::new(a as usize, b as usize));
-            if s.weight.is_some() {
-                m.weight = s.weight;
+            covering += 1;
+            mono += s.mono as usize;
+            italic += s.italic as usize;
+            for (set, heap) in [
+                (s.weight.is_some(), &mut weight),
+                (s.size.is_some(), &mut size),
+                (s.color.is_some(), &mut color),
+                (s.bg.is_some(), &mut bg),
+                (s.underline.is_some(), &mut underline),
+            ] {
+                if set {
+                    heap.push(i);
+                    step(1);
+                }
             }
-            m.mono |= s.mono;
-            if s.size.is_some() {
-                m.size = s.size;
+            next_start += 1;
+            step(1);
+        }
+        let latest = |heap: &mut BinaryHeap<usize>| {
+            while let Some(&i) = heap.peek() {
+                if spans[i].end > a {
+                    return Some(&spans[i]);
+                }
+                heap.pop();
+                step(1);
             }
-            if s.color.is_some() {
-                m.color = s.color;
-            }
-            if s.bg.is_some() {
+            None
+        };
+        let mut merged = (covering > 0).then(|| Span::new(a as usize, b as usize));
+        if let Some(m) = merged.as_mut() {
+            m.weight = latest(&mut weight).and_then(|s| s.weight);
+            m.mono = mono > 0;
+            m.size = latest(&mut size).and_then(|s| s.size);
+            m.color = latest(&mut color).and_then(|s| s.color);
+            if let Some(s) = latest(&mut bg) {
                 m.bg = s.bg;
                 m.bg_pad = s.bg_pad;
                 m.bg_font_box_pad = s.bg_font_box_pad;
                 m.bg_inline_radius = s.bg_inline_radius;
             }
-            if s.underline.is_some() {
-                m.underline = s.underline;
-            }
-            m.italic |= s.italic;
+            m.underline = latest(&mut underline).and_then(|s| s.underline);
+            m.italic = italic > 0;
         }
         // Locust patch: code inside slanted words stays upright, as Electron's does. The code faces have no italic of
         // their own, and leaning the upright one runs a slash into the edge of its chip.
