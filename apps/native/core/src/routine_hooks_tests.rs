@@ -1071,3 +1071,21 @@ fn a_link_routine_run_by_hand_whose_start_went_unanswered_can_be_kept_or_put_dow
         assert_eq!(f.runner.recover(&request).unwrap(), Ok(()), "{decision:?} is the way out of a held run");
     }
 }
+
+#[test]
+fn a_waiting_batch_saved_by_the_earlier_version_with_more_calls_than_names_still_runs() {
+    // The earlier version kept the newest 200 call names and counted every call, so a link called more often than that
+    // while its routine waited was saved with a count past its names. That routine still runs for the calls it can name.
+    let f = Fixture::new(&["Summarize the event."]);
+    let at = f.now_ms.load(Ordering::SeqCst) - 1_000;
+    let letter = format!("{at:013}-{}", random_base64url(6).unwrap());
+    let saved = json!({"v": 1, "entries": {f.routine_id.as_str(): {
+        "secret": random_base64url(32).unwrap(), "room": f.relay.room, "lost": 0, "seen": [letter], "confirmed": true,
+        "pending": {"ids": [letter], "count": 250, "at": at, "body": "the newest call", "contentType": "text/plain"}
+    }}});
+    std::fs::create_dir_all(f.hooks_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.hooks_file, saved.to_string()).unwrap();
+    assert_eq!(f.tick(), vec![f.routine_id.clone()], "the routine runs for the calls it can name");
+    let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert_eq!(r["execution"]["arrivalLinkIds"], json!([letter]));
+}
