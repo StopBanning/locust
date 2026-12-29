@@ -1079,3 +1079,21 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
     };
     let refused = f.runner.recover(&request).unwrap().unwrap_err();
     assert!(refused.contains("old arrival receipt"), "{refused}");
+
+#[test]
+fn a_waiting_batch_that_names_one_call_twice_is_not_started() {
+    let f = Fixture::new(&["Summarize the event."]);
+    let at = f.now_ms.load(Ordering::SeqCst) - 1_000;
+    let letter = format!("{at:013}-{}", random_base64url(6).unwrap());
+    let saved = json!({"v": 1, "entries": {f.routine_id.as_str(): {
+        "secret": random_base64url(32).unwrap(), "room": f.relay.room, "lost": 0, "seen": [letter], "confirmed": true,
+        "pending": {"ids": [letter, letter], "count": 2, "at": at, "body": "a call", "contentType": "text/plain"}
+    }}});
+    std::fs::create_dir_all(f.hooks_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.hooks_file, saved.to_string()).unwrap();
+    assert!(f.hooks.ready(&f.routine_id).is_err());
+    assert!(f.tick().is_empty());
+    assert!(f.host.starts.lock().unwrap().is_empty());
+    let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert!(r.get("execution").is_none(), "nothing was taken for a run");
+}
