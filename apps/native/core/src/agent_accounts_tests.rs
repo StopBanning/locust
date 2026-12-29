@@ -993,3 +993,19 @@ fn an_account_let_go_is_free_while_a_program_being_started_still_holds_the_file(
     drop(run);
     assert!(accounts.change_lease(&account.id, BUSY_LOGIN).is_ok(), "the run let go");
 }
+
+/// agent-account-login.ts:24: the page was closed without finishing, and the agent would wait for good.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_nobody_finishes_is_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = scratch();
+    let program = s.0.join("agent");
+    std::fs::write(&program, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    super::LOGIN_LIMIT_HERE.with(|c| c.set(Some(std::time::Duration::from_millis(300))));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _stop = start_login(&program, Agent::Codex, &s.0, &[], Box::new(move |ok| tx.send(ok).unwrap())).unwrap();
+    super::LOGIN_LIMIT_HERE.with(|c| c.set(None));
+    assert!(!rx.recv_timeout(std::time::Duration::from_secs(20)).expect("ended, not left waiting"));
+}

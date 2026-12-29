@@ -13,6 +13,8 @@ pub struct PlaceholderInput<'a> {
     pub ready_elsewhere: Option<&'a str>,
     pub auth_required: bool,
     pub installed_silent: usize,
+    /// The only agent installed here that has answered, and is too old for Locust.
+    pub too_old: Option<&'a str>,
     pub checking: bool,
     pub nothing_installed: bool,
 }
@@ -57,6 +59,9 @@ pub fn placeholder(input: PlaceholderInput<'_>) -> String {
             input.installed_silent
         );
     }
+    if let Some(name) = input.too_old {
+        return format!("Update {name} to start…");
+    }
     if input.checking {
         return "Checking the AI agents on this machine…".into();
     }
@@ -98,6 +103,7 @@ mod tests {
                 ready_elsewhere: None,
                 auth_required: false,
                 installed_silent: 0,
+                too_old: None,
                 checking: false,
                 nothing_installed: false,
             }),
@@ -121,6 +127,7 @@ mod tests {
                 ready_elsewhere: None,
                 auth_required: false,
                 installed_silent: 0,
+                too_old: None,
                 checking: false,
                 nothing_installed: false,
             }),
@@ -140,10 +147,25 @@ mod tests {
                 ready_elsewhere: None,
                 auth_required: false,
                 installed_silent: 0,
+                too_old: None,
                 checking: false,
                 nothing_installed: true,
             }),
             "Install an AI agent to start…"
+        );
+    }
+
+    /// The one agent here is too old: it has answered, and nothing more is being checked.
+    #[test]
+    fn an_agent_too_old_for_locust_is_named_instead_of_checking() {
+        assert_eq!(
+            placeholder(PlaceholderInput {
+                working_now: false, working_name: "", queued: false, route_can_run: true, selected_ready: false,
+                selected_display: None, teammate_name: None, discovery_loading: false, discovery_error: false,
+                ready_elsewhere: None, auth_required: false, installed_silent: 0, too_old: Some("Codex CLI"),
+                checking: true, nothing_installed: false,
+            }),
+            "Update Codex CLI to start…"
         );
     }
 }

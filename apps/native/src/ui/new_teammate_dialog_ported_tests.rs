@@ -1724,3 +1724,20 @@ fn a_refused_interview_leaves_the_message_box_as_it_was() {
     crate::composer_wiring::restore_failed_draft(&mut s, "Read the folder".into());
     assert_eq!(s.draft.text, "Read the folder");
 }
+
+/// The section stayed hidden, and connectors stayed off, until Settings had been opened once.
+#[test]
+fn opening_a_teammate_asks_for_the_connectors_it_may_use() {
+    use locust_core::connector_reader::{Read, Reader};
+    let (_root, mut s) = with_skill("claude", "sonnet");
+    s.connectors.connectors = None;
+    let (woke, wake) = std::sync::mpsc::channel();
+    s.connectors_job.set_waker(std::sync::Arc::new(move || { let _ = woke.send(()); }));
+    crate::connectors_section::use_reader(std::sync::Arc::new(Reader::new(
+        Box::new(|_| Some(Read::Text("mail: https://example.test/mcp - \u{2714} Connected".into()))), Box::new(|| 0))));
+    open_edit(&mut s, "tm_wren");
+    wait_for_form_test(&mut s);
+    wake.recv_timeout(std::time::Duration::from_secs(20)).expect("the form asked for the connectors");
+    crate::connectors_section::poll(&mut s);
+    assert!(has(&draw(s), "team-connector-mail"));
+}

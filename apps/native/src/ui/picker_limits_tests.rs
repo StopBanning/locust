@@ -166,3 +166,45 @@ fn opening_the_picker_reads_the_stores_limits() {
     assert_eq!(s.model_menu.as_deref(), Some(TARGET));
     assert!(s.limited_runtimes.contains_key("codex"), "the opened picker read the store's limits: {:?}", s.limited_runtimes);
 }
+
+/// Read at start-up alone, a plan spent since then was still offered to carry a stopped turn on.
+#[test]
+fn a_turn_that_ends_says_whether_its_agents_plan_ran_out() {
+    let dir = std::env::temp_dir().join(format!("locust-ended-turn-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _gone = Gone(dir.clone());
+    let store = locust_core::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let folder = store.root().join("mission-ledger");
+    std::fs::create_dir_all(&folder).unwrap();
+    let record = |id: &str, kind: &str, payload: serde_json::Value| {
+        let lines = [
+            serde_json::json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {"missionId": id, "runtime": "codex",
+                "resolvedRouteId": "codex-account:default", "prompt": "Look.", "model": "gpt-5", "createdAt": "2026-12-01T05:00:00.000Z"}}),
+            serde_json::json!({"schemaVersion": 27, "recordType": "mission.event", "event": {"id": "e1", "runId": "r1", "missionId": id,
+                "sequence": 1, "type": kind, "occurredAt": "2026-12-01T05:01:00.000Z", "sourceAdapter": "codex", "payload": payload}}),
+        ];
+        std::fs::write(folder.join(format!("{id}.jsonl")), lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    };
+    record("m_spent", "route.limit_detected", serde_json::json!({"kind": "quota-exhausted", "message": "5-hour limit reached, resets 3:05 PM",
+        "resetsAt": "2999-01-01T00:00:00.000Z"}));
+    record("m_works", "run.completed", serde_json::json!({}));
+    let row = |id: &str, state: &str| ConversationRow { id: id.into(), teammate: "Codec".into(), title: "Look.".into(),
+        started_by: "the person".into(), state: state.into(), updated: "2026-12-01T05:01:00.000Z".into() };
+    let (wake, woke) = std::sync::mpsc::channel();
+    let mut s = State { data: Some(store), recent: vec![row("m_spent", "running"), row("m_works", "running")], ..Default::default() };
+    s.ended_turns_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let land = |s: &mut State| {
+        woke.recv_timeout(std::time::Duration::from_secs(20)).expect("the turn's record was read");
+        take_ended(s, 0)
+    };
+    note_ended(&mut s, &[row("m_spent", "running"), row("m_works", "running")]);
+    assert!(!s.ended_turns_job.is_pending(), "nothing ended: nothing is read");
+    note_ended(&mut s, &[row("m_spent", "failed"), row("m_works", "running")]);
+    assert!(land(&mut s));
+    assert_eq!(s.limited_runtimes.get("codex").map(String::as_str), Some("5-hour limit reached, resets 2999-01-01T00:00:00.000Z"));
+    // One that completes says the plan works again.
+    note_ended(&mut s, &[row("m_works", "completed")]);
+    assert!(land(&mut s));
+    assert!(s.limited_runtimes.is_empty());
+}

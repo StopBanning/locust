@@ -18,6 +18,38 @@ pub(super) fn opened(s: &mut State) {
     }
 }
 
+/// A turn ended: its own record says whether its agent's plan ran out, or works again. Known at start-up alone, a plan
+/// spent since was still offered to carry a stopped turn on.
+pub(super) fn turn_ended(s: &mut State, mission: &str) {
+    let Some(store) = s.data.clone() else { return };
+    if mission.is_empty() || s.ended_turns.iter().any(|id| id == mission) { return; }
+    s.ended_turns.push(mission.to_owned());
+    // The newest read answers for every turn still waiting for its own.
+    s.ended_turns_job.request((store, s.ended_turns.clone()), |(store, ids)| locust_core::limits::limits_of_turns(&store, &ids));
+}
+
+/// Turns of a fresh list of conversations that were running in the one before it.
+pub(super) fn note_ended(s: &mut State, next: &[ConversationRow]) {
+    let ended: Vec<String> = next.iter().filter(|row| row.state != "running"
+        && s.recent.iter().any(|old| old.id == row.id && old.state == "running")).map(|row| row.id.clone()).collect();
+    for id in ended { turn_ended(s, &id); }
+}
+
+/// What those turns said, once the read has landed. A full read under way goes first: it may have begun before they ended.
+pub(super) fn take_ended(s: &mut State, now_ms: i64) -> bool {
+    if s.limits_job.is_pending() { return false; }
+    let Some(said) = s.ended_turns_job.take() else { return false };
+    s.ended_turns.clear();
+    let before = s.limited_runtimes.clone();
+    for (key, said) in said {
+        match said.filter(|said| !locust_core::limits::limit_has_reset(said, now_ms)) {
+            Some(said) => { s.limited_runtimes.insert(key, said); }
+            None => { s.limited_runtimes.remove(&key); }
+        }
+    }
+    s.limited_runtimes != before
+}
+
 fn apply_live_reading(s: &mut State, reading: &str) -> bool {
     reading_has_quota_left(reading) && s.limited_runtimes.remove(ANTIGRAVITY).is_some()
 }

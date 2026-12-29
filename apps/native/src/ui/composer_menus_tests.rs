@@ -533,3 +533,51 @@ fn job250_the_at_and_slash_lists_take_the_real_field_keys_without_sending() {
     still_typing_after_completion(&mut rt,"/review ");
     assert!(!rt.state.sending.is_pending());
 }
+
+/// RoutePicker.tsx:236, 661–664: a model the person added runs on OpenCode and is listed as theirs, first, with no
+/// agent's mark. Without OpenCode on the computer it is listed and cannot be picked.
+#[test]
+fn a_model_the_person_added_is_in_the_picker_under_your_models() {
+    fn own(s: &mut State) {
+        crate::scenes::menu_model_scene(s);
+        let id = s.model_menu.clone().unwrap();
+        let mut listed = s.models.get(&id).unwrap().clone();
+        listed.iter_mut().find(|agent| agent.runtime == "opencode").unwrap().models.push(engine::Model {
+            id: "own-a1b2c3d0/acme-70b".into(), name: "Acme Chat".into(), efforts: vec![],
+        });
+        s.models.insert(id, listed);
+    }
+    const ROW: &str = "model-opencode-own-a1b2c3d0/acme-70b";
+    let pressed = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find(ROW).expect("their model is listed");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        rt.state.picks.values().any(|pick| pick.model == "own-a1b2c3d0/acme-70b" && pick.runtime.as_deref() == Some("opencode"))
+    };
+    let all = drawn(own);
+    let head = find(&all, "picker-group-own");
+    assert_eq!(head.text.as_deref(), Some("Your models"));
+    let marked = all.iter().filter(|e| e.key.as_deref() == Some("picker-group-mark-opencode")).count();
+    assert_eq!(marked, 1, "OpenCode's mark is on its own group only");
+    assert!(all.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("picker-group-") && !k.starts_with("picker-group-mark")))
+        .all(|e| e.key.as_deref() == Some("picker-group-own") || e.rect[1] > head.rect[1]), "theirs come first");
+    let mut s = State::default();
+    own(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.05);
+    assert!(pressed(&mut rt), "it can be picked: {:?}", rt.state.picks);
+
+    let mut s = State::default();
+    own(&mut s);
+    let mut gone = locust_core::agents::pending_found("opencode", "OpenCode");
+    gone.checking = false;
+    gone.installed = false;
+    s.settings_panel.agents = Some(vec![gone]);
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.05);
+    assert_eq!(find(&rt.elements(), ROW).label.as_deref(), Some("Acme Chat, not installed"));
+    assert!(!pressed(&mut rt), "nothing here can run it");
+}

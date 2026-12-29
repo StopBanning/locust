@@ -143,3 +143,36 @@ fn a_remove_press_after_the_organization_takes_over_removes_nothing() {
     assert!(rt.state.chat_apps.settings_for(ChatAppId::Discord).bot.is_some(), "a managed setting is never removed");
     assert_eq!(rt.state.chat_apps.settings_for(ChatAppId::Discord).message, None);
 }
+
+/// "Paste a new one", said the row, and there was no box to paste it in: only Remove, and starting over.
+#[test]
+fn a_refused_token_gets_a_box_for_a_new_one_and_the_pairing_stays() {
+    let mut rt = window(|s| {
+        s.chat_apps.set_settings(ChatAppId::Telegram, ChatAppSettings { connected: false, bot: Some(bot()),
+            chat: Some(locust_core::chat_apps::ChatAppChat { name: "Sam".into(), username: None, paired_at: "2026-11-18T00:00:00Z".into() }),
+            message: Some("Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.".into()), ..Default::default() });
+        s.chat_apps.set_settings(ChatAppId::Discord, ChatAppSettings { connected: false, bot: Some(bot()),
+            message: Some("Discord could not be reached. Locust keeps trying.".into()), ..Default::default() });
+    });
+    assert!(rt.find("chat-app-new-token-discord").is_none(), "nothing wrong with its token");
+    assert!(rt.find("chat-telegram-token").is_none());
+    press(&mut rt, "chat-app-new-token-telegram");
+    assert!(rt.find("chat-telegram-token").is_some());
+    assert!(rt.find("chat-app-remove-telegram").is_some(), "still set up");
+    for _ in 0..20 { rt.frame(0.05); }
+    let link = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Open BotFather") && !e.exiting).expect("the way to the bot").rect;
+    let at = (link[0] + link[2] / 2.0, link[1] + link[3] / 2.0);
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(0.0);
+    assert_eq!(rt.state.chat_apps.opened_for_test, ["https://t.me/BotFather"], "its first step works here too");
+    rt.update(|s, _| s.chat_apps.telegram_token.replace_text("123456789:AAHnew"));
+    rt.frame(0.0);
+    rt.update(|s, _| s.chat_apps.change_for_test = Some(|change, _| {
+        assert!(change == Change::Connect);
+        Some(ChatAppSettings { connected: true, bot: Some(bot()), ..Default::default() })
+    }));
+    press(&mut rt, "chat-app-connect-telegram");
+    assert!(rt.state.chat_apps.telegram.connected, "the new token was taken: {:?}", rt.state.chat_apps.telegram);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("chat-telegram-token") && !e.exiting), "the box is gone");
+}

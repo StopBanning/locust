@@ -565,3 +565,94 @@ fn the_mounted_sign_in_offer_shares_the_measured_transcript_width() {
     }
     assert!(seen[1] > seen[0] + 1.0, "the sign-in offer follows the thread as it gets wider: {seen:?}");
 }
+
+const SIGNED_OUT: &str = "Your access token could not be refreshed. Please log out and sign in again.";
+
+/// Signing in done, the row went back to "is signed out", as if nothing had happened.
+#[test]
+fn a_sign_in_that_is_done_says_so_under_the_failed_turn_and_gives_the_message_back() {
+    use locust_core::agents::{Auth, Probe, pending_found};
+    let found = |auth, status, ready| {
+        let mut one = pending_found("codex", "Codex CLI");
+        (one.auth, one.status, one.ready, one.checking) = (auth, status, ready, false);
+        one
+    };
+    let payload = || json!({ "kind": "authentication-failed", "message": SIGNED_OUT });
+    let (mut rt, _) = failed_turn("codex", "gpt-5", payload(), |s| {
+        s.settings_panel.agents = Some(vec![found(Auth::Unauthenticated, Probe::AuthRequired, false)]);
+    });
+    let (wake, woke) = std::sync::mpsc::channel();
+    rt.update(|s, _| s.agents_install.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); })));
+    crate::agents_section::use_ask_alone(std::sync::Arc::new(move |_, _| Some(found(Auth::Authenticated, Probe::Ready, true))));
+    press(&mut rt, "sign-in-action");
+    rt.update_if(|s, _| crate::agents_section::poll(s));
+    woke.recv_timeout(std::time::Duration::from_secs(10)).expect("the agent is asked while its sign-in is open");
+    rt.update_if(|s, _| crate::agents_section::poll(s));
+    for _ in 0..8 { rt.frame(0.016); }
+    let d = drawn(&rt);
+    assert!(d.has("Codex CLI is signed in.") && !d.has("is signed out"), "{:?}", d.texts);
+    rt.update(|s, _| s.draft.replace_text("half a thought"));
+    press(&mut rt, "signed-in-action");
+    let prompt = rt.state.ledger.as_ref().unwrap().snapshot.turn_metas.last().unwrap().prompt.clone();
+    assert!(!prompt.is_empty());
+    assert_eq!(rt.state.draft.text, format!("{prompt}\n\nhalf a thought"));
+    assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "nothing is sent without the person");
+    // It was for that turn: one that fails after it asks again.
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().mission_id = "failed_after".into());
+    rt.frame(0.0);
+    assert!(drawn(&rt).has("Codex CLI is signed out."));
+}
+
+/// The button under a turn that ran on an added account signed this computer's own sign-in in, and left the account out.
+#[test]
+fn a_turn_on_an_added_account_offers_that_accounts_own_sign_in() {
+    use locust_core::agent_accounts::{Accounts, AccountState};
+    use std::sync::{Arc, Mutex};
+    let _guard = crate::agent_accounts_card::test_guard();
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let root = Gone(std::env::temp_dir().join(format!("locust-thread-account-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
+    let store = locust_core::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    type Done = Box<dyn FnOnce(bool) + Send>;
+    let asked: Arc<Mutex<Vec<(std::path::PathBuf, Done)>>> = Arc::default();
+    let seen = asked.clone();
+    let accounts = Accounts::new(store.root(), Arc::new(move |_, home, _, done| {
+        seen.lock().unwrap().push((home.to_path_buf(), done));
+        Ok(Box::new(|| {}))
+    }), Box::new(|| None), Box::new(|_, _| false));
+    let work = accounts.add("codex", "Work").unwrap().id;
+    std::fs::write(accounts.root().join("accounts.json"),
+        json!([{ "id": work, "runtime": "codex", "name": "Work", "state": "ready" }]).to_string()).unwrap();
+    crate::agent_accounts_card::use_accounts(accounts);
+    let (mut rt, d) = failed_turn("codex", "gpt-5", json!({ "kind": "authentication-failed", "message": SIGNED_OUT }), |s| {
+        s.data = Some(store.clone());
+        crate::agent_accounts_card::reload(s);
+        s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().resolved_route_id = format!("codex-account:{work}");
+        s.picks.insert("tm_codec".into(), TurnPick { runtime: Some("codex".into()), model: "gpt-5".into(), effort: None, account: Some(Some(work.clone())) });
+    });
+    assert!(d.has("Codex CLI is signed out of \u{201c}Work\u{201d}."), "{:?}", d.texts);
+    assert_eq!(crate::composer_wiring::discovered_ready(&rt.state), Some(true));
+    let land = |rt: &mut rune::Runtime<State>, want: AccountState| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while rt.state.agent_accounts.accounts.first().map(|a| a.state) != Some(want) {
+            assert!(std::time::Instant::now() < end, "{want:?}: {:?}", rt.state.agent_accounts.accounts);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.update_if(|s, _| crate::agent_accounts_card::poll(s));
+        }
+        // What it replaces has faded away by then.
+        for _ in 0..40 { rt.frame(0.05); }
+    };
+    press(&mut rt, "sign-in-action");
+    land(&mut rt, AccountState::Waiting);
+    assert!(rt.state.agents_signed_in.is_empty(), "never this computer's own sign-in");
+    let (home, done) = asked.lock().unwrap().pop().expect("the account's sign-in was started");
+    assert!(home.ends_with(&work), "{home:?}");
+    let d = drawn(&rt);
+    assert!(d.has("Finish signing in in your browser.") && d.has("Cancel sign-in"), "{:?}", d.texts);
+    assert_eq!(crate::composer_wiring::discovered_ready(&rt.state), Some(false), "no message goes out signed out");
+    // The person finishes; no Settings page is open to notice it.
+    done(true);
+    land(&mut rt, AccountState::Ready);
+    let d = drawn(&rt);
+    assert!(d.has("Work is signed in.") && d.key("signed-in-action") && !d.key("sign-in-action"), "{:?}", d.texts);
+}

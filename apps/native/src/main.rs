@@ -1050,6 +1050,10 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             }
                         }
                     }
+                    if finished {
+                        let tip = pane.snapshot.tip.clone();
+                        picker_limits::turn_ended(s, &tip);
+                    }
                     if finished || new_tip {
                         refresh_recent(s);
                     }
@@ -1552,6 +1556,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.ledger_disk_job.set_waker(waker.clone());
     s.beside_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
+    s.ended_turns_job.set_waker(waker.clone());
+    s.agent_updates_job.set_waker(waker.clone());
     usage_panel::set_waker(s, waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
     s.pet_picks.list_job.set_waker(waker.clone());
@@ -3606,6 +3612,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                 }
                 home_panel::record_finishes(s, &batch.rows);
                 teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
+                picker_limits::note_ended(s, &batch.rows);
                 s.recent = batch.rows;
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
@@ -3853,7 +3860,8 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= usage_panel::poll(s);
     changed |= backup_section::poll(s);
     changed |= agent_card_ui::poll(s);
-    let limit_changed = take_limits(s) | picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let limit_changed = take_limits(s) | picker_limits::take_ended(s, now_ms) | picker_limits::poll(s, now_ms, tx);
     changed |= limit_changed;
     if agent_changed || account_changed || limit_changed {
         changed |= refresh_carry_offer(s);

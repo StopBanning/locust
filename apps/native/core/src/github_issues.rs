@@ -549,7 +549,7 @@ pub fn checkout_issue_branch(git: &GhIn, copy: &Path, number: u64, title: &str) 
 
 /// The person's real `gh`, quiet, with Electron's 30-second limit.
 pub fn real_gh(args: &[&str], folder: &Path) -> Result<String, String> {
-    let mut command = std::process::Command::new("gh");
+    let mut command = std::process::Command::new(crate::github_account::real_gh_command());
     command.args(args).current_dir(folder).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
     let answer = crate::github_account::run_bounded(&mut command, std::time::Duration::from_secs(30));
     match answer.exit {

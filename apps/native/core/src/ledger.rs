@@ -1956,8 +1956,9 @@ impl Transcript {
                     }
                     let runtime = string(event, "sourceAdapter");
                     let runtime = Some(runtime.as_str()).filter(|r| !r.is_empty());
-                    let text = scrub(&crate::provider_error::provider_error_sentence(&string(p, "message"), runtime));
                     let kind = string(p, "kind");
+                    let said = if kind == "quota-exhausted" { crate::limits::said_with_its_moment(p).unwrap_or_default() } else { string(p, "message") };
+                    let text = scrub(&crate::provider_error::provider_error_sentence(&said, runtime));
                     // A temporary warning that became the final failure is said by that error (buildThread's endedOn).
                     let ended_on = first_failure.map(|failed| {
                         crate::failure_words::failure_message(&string(failed, "message"), failed["process"]["stderr"].as_str(), runtime)

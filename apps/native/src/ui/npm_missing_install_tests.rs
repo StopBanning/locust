@@ -101,6 +101,22 @@ fn check_again_and_the_node_page_both_ask_npm_again() {
     NPM_STAND_IN.with(|c| c.set(None));
 }
 
+/// After one failed install the note went, and every next Install ran an npm that is not there.
+#[cfg(not(windows))]
+#[test]
+fn a_failed_install_without_npm_still_knows_there_is_no_npm() {
+    let mut rt = window_of(("opencode", "OpenCode"), Some(false), 1100.0, false);
+    press(&mut rt, "agents-install-opencode");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rt.state.agents_install.outcome.is_none() && std::time::Instant::now() < until {
+        rt.update(|s, _| { poll(s); });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(rt.state.agents_install.outcome.as_ref().is_some_and(|(_, outcome)| outcome.is_err()));
+    assert!(npm_missing(), "the next Install goes by the maker's own line again");
+    NPM_STAND_IN.with(|c| c.set(None));
+}
+
 #[test]
 fn with_npm_there_or_never_asked_install_runs_and_its_end_asks_npm_again() {
     for npm in [Some(true), None] {

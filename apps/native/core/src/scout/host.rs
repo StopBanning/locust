@@ -305,7 +305,7 @@ fn run_cli_with_timeout(
 
 fn default_gh(args: &[&str], cwd: &Path) -> Result<String, GhError> {
     match run_cli_with_timeout(
-        "gh",
+        &crate::github_account::real_gh_command(),
         args,
         cwd,
         GH_TIMEOUT,
@@ -321,7 +321,7 @@ fn default_gh(args: &[&str], cwd: &Path) -> Result<String, GhError> {
 
 fn default_gh_input(args: &[&str], cwd: &Path, input: &str) -> Result<String, GhError> {
     match run_cli_with_timeout(
-        "gh",
+        &crate::github_account::real_gh_command(),
         args,
         cwd,
         GH_TIMEOUT,

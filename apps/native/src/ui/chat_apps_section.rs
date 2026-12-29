@@ -445,6 +445,18 @@ fn btn(l: &crate::look::controls::Look, label: &str, disabled: bool) -> El {
         .px(l.t.px("space-5") + 1.0)
 }
 
+/// Whether a set-up app stopped on something only a new token, or its app's own page, puts right.
+fn token_refused(state: &ChatAppSettings) -> bool {
+    state.bot.is_some() && state.message.as_deref().is_some_and(|said|
+        ["takes this bot\u{2019}s token", "then paste its tokens", "Socket Mode is off"].iter().any(|words| said.contains(words)))
+}
+
+/// Whether the steps for a token stand in `app`'s row: it is being set up, or the one it has was refused.
+fn takes_a_token(s: &State, app: ChatAppId) -> bool {
+    let state = s.chat_apps.settings_for(app);
+    s.chat_apps.is_open(app) && (state.bot.is_none() || token_refused(state))
+}
+
 // shell.css:24656–24662: 6px vertical padding, no side inset, 4px between the head and its body.
 fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatAppId) -> El {
     let state = s.chat_apps.settings_for(app);
@@ -479,6 +491,18 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
     }
     if let Some(failure) = s.chat_apps.failures.get(&app) {
         card = card.child(chat_note(p, *failure).key(format!("chat-app-failure-{id}")).role("status"));
+    }
+    if set && token_refused(state) {
+        // Its message says to paste a new token: the box for it is here, and the pairing stays.
+        let generation = s.chat_apps.press_generation;
+        card = card.child(btn(l, if open { "Hide" } else { "Paste a new token" }, false)
+            .key(format!("chat-app-new-token-{id}")).self_start().expanded(open)
+            .on_press(move |s: &mut State| {
+                if s.chat_apps.press_generation == generation && s.chat_apps.is_open(app) == open && token_refused(s.chat_apps.settings_for(app)) {
+                    s.chat_apps.toggle_open(app);
+                }
+            }));
+        if open { card = card.child(token_steps(s, p, l, app)); }
     }
     if set || open {
         card = card.child(col().key(format!("chat-app-body-{id}")).w_full().gap(l.t.px("space-2"))
@@ -673,8 +697,7 @@ fn remove_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, lab
 }
 
 fn connect(s: &mut State, app: ChatAppId) {
-    if editable(s, app) && s.chat_apps.is_open(app) && s.chat_apps.settings_for(app).bot.is_none()
-        && has_input(s, app)
+    if editable(s, app) && takes_a_token(s, app) && has_input(s, app)
     {
         change_settings(s, app, Change::Connect);
     }
@@ -742,7 +765,7 @@ fn setup_link(s: &State, l: &crate::look::controls::Look, label: &str, app: Chat
     let generation = s.chat_apps.press_generation;
     boxed(l, label).on_press(move |s: &mut State| {
         if !s.chat_apps.managed && s.chat_apps.press_generation == generation
-            && s.chat_apps.is_open(app) && s.chat_apps.settings_for(app).bot.is_none()
+            && takes_a_token(s, app)
         {
             launch(s, &url);
         }

@@ -114,6 +114,15 @@ pub(crate) fn missions_with(store: &Store, words: &[&str]) -> Vec<Vec<Value>> {
     missions.into_values().collect()
 }
 
+/// `missions_with` for these missions alone.
+pub(crate) fn these_missions_with(store: &Store, ids: &[String], words: &[&str]) -> Vec<Vec<Value>> {
+    ids.iter().filter(|id| safe_id(id)).filter_map(|id| {
+        let name = format!("{id}.jsonl");
+        ledger_lines_with(&store.root().join("mission-ledger").join(&name), words)
+            .or_else(|| ledger_lines_with(&electron_ledger(store).join(&name), words))
+    }).collect()
+}
+
 fn token_count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| {
         value

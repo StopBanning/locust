@@ -122,6 +122,16 @@ pub fn signed_out_sentence(runtime: &str) -> String {
     format!("{} is signed out. Sign in again, then send your message.", crate::carry_on::display_name(runtime))
 }
 
+/// The same for a turn that ran on an account the person added, by the name they gave it.
+pub fn signed_out_account_sentence(runtime: &str, account: &str) -> String {
+    format!("{} is signed out of \u{201c}{account}\u{201d}. Sign in again, then send your message.", crate::carry_on::display_name(runtime))
+}
+
+/// Once that sign-in is done; `name` is the agent, or the account.
+pub fn signed_in_again_sentence(name: &str) -> String {
+    format!("{name} is signed in. Your message can go back in the chat box, to send again.")
+}
+
 /// The words over the failure card's next model (Thread.tsx `limitModel`, why `limit`).
 pub const AT_ITS_LIMIT_SENTENCE: &str = "This model is at its limit. Switching puts your message back in the chat box, to send there.";
 

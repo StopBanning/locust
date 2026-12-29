@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, LazyLock, OnceLock,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
@@ -166,28 +166,44 @@ pub(crate) fn ask_probe(helper: &Path, limit: Duration) -> Probe {
     crate::agents::run_bounded(helper, &["--probe"], limit).map_or_else(Probe::unknown, |answer| read_probe(&answer.stdout))
 }
 
-/// A helper, and what its probe said (apple-model.ts `createAppleModelHost`): asked once, and the same answer after.
+/// A helper, and what its probe said (apple-model.ts `createAppleModelHost`): asked once, and the same answer after,
+/// until the person asks again about a model that was not there.
 pub(crate) struct Host {
     helper: Option<PathBuf>,
-    asked: OnceLock<Probe>,
+    asked: std::sync::Mutex<Option<Probe>>,
+    again: AtomicBool,
 }
 
 impl Host {
     pub(crate) fn new(helper: Option<PathBuf>) -> Self {
-        Self { helper, asked: OnceLock::new() }
+        Self { helper, asked: std::sync::Mutex::new(None), again: AtomicBool::new(false) }
     }
 
     pub(crate) fn probe(&self) -> Probe {
         let Some(helper) = &self.helper else { return Probe::unknown() };
-        self.asked.get_or_init(|| ask_probe(helper, PROBE_LIMIT)).clone()
+        let mut asked = crate::invariants::lock(&self.asked);
+        if self.again.swap(false, Ordering::AcqRel) && matches!(&*asked, Some(Probe::Unavailable { .. })) {
+            *asked = None;
+        }
+        asked.get_or_insert_with(|| ask_probe(helper, PROBE_LIMIT)).clone()
+    }
+
+    /// Its words say "turn it on" and "try again once it is ready": Check again has to look again.
+    pub(crate) fn ask_again(&self) {
+        self.again.store(true, Ordering::Release);
     }
 }
 
-/// Whether Apple's model can answer on this Mac, asked once a launch: a probe costs a process start, so turning Apple
-/// Intelligence on is noticed at the next launch.
+static THIS_MAC: LazyLock<Host> = LazyLock::new(|| Host::new(helper_path().ok()));
+
+/// Whether Apple's model can answer on this Mac, asked once a launch: a probe costs a process start.
 pub fn probe() -> Probe {
-    static THIS_MAC: LazyLock<Host> = LazyLock::new(|| Host::new(helper_path().ok()));
     THIS_MAC.probe()
+}
+
+/// The person asked for every agent again: a model that was not there may be by now.
+pub fn ask_again() {
+    THIS_MAC.ask_again();
 }
 
 pub fn available() -> bool {

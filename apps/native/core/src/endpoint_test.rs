@@ -34,6 +34,30 @@ fn seconds(d: Duration) -> u64 {
     (d.as_millis() as f64 / 1000.0).round() as u64
 }
 
+/// The words fetch gives beside a status; curl gives the number alone.
+fn status_words(status: u16) -> &'static str {
+    match status {
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+/// curl's own words for a failure, without its name and number: "curl: (6) Could not resolve host: x".
+fn curl_words(said: &str) -> String {
+    let said = said.trim().trim_start_matches("curl: ");
+    match said.strip_prefix('(').and_then(|rest| rest.split_once(") ")) {
+        Some((number, words)) if number.bytes().all(|b| b.is_ascii_digit()) => words.to_owned(),
+        _ => said.to_owned(),
+    }
+}
+
 fn listed_models(base_url: &str, model: &str, key: Option<&str>, fetch: &dyn Fetch, timeout: Duration) -> (bool, String) {
     let mut headers = vec![("anthropic-version", "2023-06-01".to_owned())];
     if let Some(key) = key {
@@ -41,7 +65,12 @@ fn listed_models(base_url: &str, model: &str, key: Option<&str>, fetch: &dyn Fet
     }
     match fetch.request("GET", &format!("{base_url}/models"), &headers, None, timeout) {
         Outcome::Answered { status: 401 | 403, .. } => (false, "It answered, and refused the key.".into()),
-        Outcome::Answered { status, status_text, .. } if !(200..300).contains(&status) => (false, format!("It answered {status} {status_text}.").replace(" .", ".")),
+        Outcome::Answered { status, status_text, .. } if !(200..300).contains(&status) => {
+            let words = if status_text.is_empty() { status_words(status) } else { status_text.as_str() };
+            let said = format!("It answered {status} {words}.").replace(" .", ".");
+            // The usual slip: the server is right and its address stops short.
+            (false, if status == 404 && !base_url.ends_with("/v1") { format!("{said} Addresses like this one often end in /v1.") } else { said })
+        }
         Outcome::Answered { body, .. } => {
             let ids: Vec<String> = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["data"].as_array().cloned()).unwrap_or_default().iter().filter_map(|e| e["id"].as_str().map(str::to_owned)).collect();
             if ids.is_empty() {
@@ -222,7 +251,7 @@ impl Fetch for Curl {
         let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_str()));
         match code.trim().parse::<u16>() {
             Ok(status) if status > 0 => Outcome::Answered { status, status_text: String::new(), body: body.to_owned() },
-            _ => Outcome::Failed(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_owned()),
+            _ => Outcome::Failed(curl_words(&String::from_utf8_lossy(&out.stderr))),
         }
     }
 }

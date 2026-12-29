@@ -119,6 +119,12 @@ pub(super) fn use_fetch(s: &mut State, fetch: Arc<dyn Fetch>) {
     s.own_models.fetch = Some(fetch);
 }
 
+/// Why a kept model could not be asked: a key this computer no longer opens is put right by typing it again.
+fn key_refused(name: &str, why: &str) -> String {
+    if !why.starts_with("The key kept for ") { return TEST_REFUSED.into(); }
+    format!("The key kept for {name} could not be opened on this computer. Remove it and add it again with its key.")
+}
+
 fn test_kept(s: &mut State, own_id: String) {
     let card = &mut s.own_models;
     if card.pending_kept.contains_key(&own_id) {
@@ -133,7 +139,7 @@ fn test_kept(s: &mut State, own_id: String) {
     job.request((models, kept, fetch), |(models, kept, fetch)| {
         catch_unwind(AssertUnwindSafe(|| {
             let route = locust_core::own_models::own_route_model(&kept.own_id, &kept.model);
-            let Some((_, provider)) = models.provider_for(&route).map_err(|_| TEST_REFUSED.to_owned())? else {
+            let Some((_, provider)) = models.provider_for(&route).map_err(|why| key_refused(&kept.name, &why))? else {
                 return Err("That model is no longer kept.".into());
             };
             let result = endpoint_test::test_own_endpoint(
@@ -183,9 +189,8 @@ fn test_draft(s: &mut State) {
     card.said = Some((TESTING.into(), true));
     card.draft_asked = (card.address.text.clone(), card.model.text.clone(), card.key.text.clone());
     job.request((address, model, key, fetch), |(address, model, key, fetch)| {
-        let (Some(address), Some(model)) = (address, model) else {
-            return Err("Fill in the address and the model first.".into());
-        };
+        let address = address.ok_or(locust_core::own_models::BAD_ADDRESS)?;
+        let model = model.ok_or(locust_core::own_models::BAD_MODEL)?;
         catch_unwind(AssertUnwindSafe(|| endpoint_test::test_own_endpoint(&address, &model, key.as_deref(), fetch.as_ref())))
             .map_err(|_| DRAFT_TEST_REJECTED.into())
     });
@@ -298,14 +303,17 @@ fn poll_remove(s: &mut State) -> bool {
     let card = &mut s.own_models;
     let landed: Vec<String> = card.pending_remove.iter().filter(|(_, job)| !job.is_pending()).map(|(id, _)| id.clone()).collect();
     if landed.is_empty() { return false; }
+    let mut removed = false;
     for id in landed {
         let done = card.pending_remove.remove(&id).and_then(|job| job.take())
             .unwrap_or_else(|| Err("That model could not be removed.".into()));
         match done {
-            Ok(()) => card.models.retain(|model| model.own_id != id),
+            Ok(()) => { card.models.retain(|model| model.own_id != id); removed = true; }
             Err(why) => card.said = Some((why, false)),
         }
     }
+    // The pickers read their list again the next time one opens.
+    if removed { crate::settings_panel::own_agents_section::models_changed(s); }
     reload(s);
     true
 }
@@ -382,6 +390,7 @@ fn poll_add(s: &mut State) -> bool {
             }
             s.own_models.models.retain(|model|model.own_id!=added.own_id);
             s.own_models.models.push(added);
+            crate::settings_panel::own_agents_section::models_changed(s);
         }
         Err(why) if receipt.visit == s.own_models.visit => s.own_models.said = Some((why, false)),
         Err(_) => {},
@@ -546,6 +555,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
     if !card.models.is_empty() {
         out = out.child(kept_rows);
+    }
+    // Test and Add both work without it, and the first message then failed.
+    if let Some(offer) = crate::agents_section::install_offer(s, &l, "opencode", "Your own models run through OpenCode, which isn\u{2019}t on this computer yet.") {
+        out = out.child(offer);
     }
     let filled = filled(card);
     let mut form = col().key("own-model-form").w_full().gap(l.t.px("space-3"))

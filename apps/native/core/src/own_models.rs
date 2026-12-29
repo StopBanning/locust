@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const FILE: &str = "own-models.json";
+/// What Add and Test both say of an address or a model that cannot be one.
+pub const BAD_ADDRESS: &str = "The address must be an http:// or https:// address, like https://llm.example.com/v1.";
+pub const BAD_MODEL: &str = "The model is the id the endpoint knows it by, like acme-70b or llama3:8b.";
+
 pub const MAX_OWN_MODELS: usize = 20;
 const OWN_PREFIX: &str = "own-";
 
@@ -215,8 +219,8 @@ impl OwnModels {
 
     pub fn add(&self, name: &str, base_url: &str, model: &str, key: Option<&str>, chat_only: bool) -> Result<PublicOwnModel, String> {
         let name = own_name(name).ok_or("Give it a name of up to 60 characters.")?;
-        let base_url = own_model_address(base_url).ok_or("The address must be an http:// or https:// address, like https://llm.example.com/v1.")?;
-        let model = own_model_id(model).ok_or("The model is the id the endpoint knows it by, like acme-70b or llama3:8b.")?;
+        let base_url = own_model_address(base_url).ok_or(BAD_ADDRESS)?;
+        let model = own_model_id(model).ok_or(BAD_MODEL)?;
         let key = key.map(str::trim).filter(|k| !k.is_empty());
         if key.is_some_and(|k| k.len() > 4000) {
             return Err("That key is longer than any key an endpoint issues.".into());

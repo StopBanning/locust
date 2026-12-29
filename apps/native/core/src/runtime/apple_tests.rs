@@ -468,6 +468,11 @@ fn is_asked_once_a_launch_and_says_why_the_model_is_not_there_in_its_row() {
     assert!(row.unsupported_note.as_deref().is_some_and(|note| note.contains("turned off on this Mac")), "{:?}", row.unsupported_note);
     assert_eq!(host.probe(), Probe::Unavailable { reason: "appleIntelligenceNotEnabled".into() });
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--probe\n", "asked once, with --probe");
+    // Its row says to turn it on: Check again looks again, once.
+    host.ask_again();
+    host.probe();
+    host.probe();
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--probe\n--probe\n");
 }
 
 // case: has no row where there is no helper, or it cannot say

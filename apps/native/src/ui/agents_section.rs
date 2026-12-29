@@ -143,6 +143,7 @@ fn discovery() -> Option<&'static discovery_service::DiscoveryService> {
 /// Something changed on the machine: the next ask is a new sweep, not the short-lived answer.
 fn invalidate() {
     if let Some(service) = discovery() {
+        locust_core::runtime::apple::ask_again();
         service.invalidate();
     }
 }
@@ -228,7 +229,19 @@ fn arm_recheck(s: &mut State) {
 /// is installed; a failed or pending one retains its last known answer.
 fn land_discovery(s: &mut State, found: Vec<Found>) {
     s.nothing_installed = !found.iter().any(|agent| agent.installed);
+    if brings_models(s.settings_panel.agents.as_deref().unwrap_or(&[]), &found) {
+        // Its models were read before it could list them, and are kept for ten minutes.
+        locust_core::models::refresh_next_catalog_read();
+        crate::settings_panel::own_agents_section::models_changed(s);
+    }
     s.settings_panel.agents = Some(found);
+}
+
+/// Whether an agent that was known not to be connected now is, or runs another version than before: its models are not
+/// the ones listed earlier.
+fn brings_models(before: &[Found], now: &[Found]) -> bool {
+    now.iter().filter(|f| agents::connected(f)).any(|f| before.iter().find(|old| old.id == f.id)
+        .is_some_and(|old| !old.checking && (!agents::connected(old) || old.version != f.version)))
 }
 
 pub(super) fn completed_turn(s: &mut State, runtime: &str, route: &str, cloud: bool) -> bool {
@@ -275,6 +288,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 mark_turn_ready(&mut kept, &runtime);
             }
             land_discovery(s, kept);
+            for (id, mission) in std::mem::take(&mut s.agents_install.back_from_sign_in) {
+                if is_connected(s, &id) { s.agents_install.signed_in_since.insert(mission); }
+            }
             after_a_sweep(s);
             true
         }
@@ -328,11 +344,12 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some((id, outcome)) = s.agents_install_job.take() {
-        // An install finishing is the one moment npm's answer can have changed: the next sweep asks it again.
-        forget_npm();
+        let installed = outcome.is_ok();
+        // An install finishing is the one moment npm's answer can have changed: the next sweep asks it again. One that
+        // failed starts no sweep, and brought no npm: "not here", forgotten, sent the next Install to npm all the same.
+        if installed || !npm_missing() { forget_npm(); }
         s.agents_install.clock.cancel();
         s.agents_install.started = None;
-        let installed = outcome.is_ok();
         s.agents_install.outcome = Some((id, outcome));
         // Installed: discovery looks again, and the row moves on to Sign in or ready.
         if installed {
@@ -776,6 +793,10 @@ pub(super) struct Installing {
     /// Independent results keep one agent's pending sign-in from replacing another's.
     sign_ins: std::collections::HashMap<String, Latest<Result<(), String>>>,
     sign_in_threads: std::collections::HashMap<String, String>,
+    /// Failed turns whose agent the person has gone to sign in, and is back from: the check that follows says if it took.
+    back_from_sign_in: std::collections::HashMap<String, String>,
+    /// Failed turns whose agent has been signed in since.
+    signed_in_since: std::collections::HashSet<String>,
     /// Agents asked alone: while a sign-in is under way, and those not ready when the person comes back.
     asked_alone: Latest<Vec<Found>>,
     asked_on_return: Option<std::time::Instant>,
@@ -878,6 +899,9 @@ fn install(s: &mut State, id: String, name: String) {
         };
         // A fault is an answer too: without one the row would say Installing for good.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Pressed while npm was still being asked: its answer comes first (it is kept, so mostly at once).
+            #[cfg(not(test))]
+            let by_maker = by_maker || (agents::maker_line(&id).is_some() && !locust_core::npm_check::this_machine().present());
             let mut said = |said: &str| {
                 *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned();
                 log.lock().unwrap_or_else(|e|e.into_inner()).push(said);
@@ -1015,6 +1039,23 @@ fn install_action(s: &State, l: &crate::look::controls::Look, f: &Found, for_hom
         button = button.help(agents::install_sentence(&f.id, &f.display_name));
     }
     button.on_press(move |s: &mut State| install(s, id.clone(), name.clone()))
+}
+
+/// Another page's word that it needs an agent that is not here, with the same Install its own row has. None while the
+/// agent is here, or nobody has looked yet.
+pub(super) fn install_offer(s: &State, l: &crate::look::controls::Look, id: &str, why: &str) -> Option<El> {
+    let f = s.settings_panel.agents.as_ref()?.iter().find(|f| f.id == id && !f.installed && !f.checking)?;
+    let command = agents::install_command(id)?;
+    let mine = s.agents_install.id.as_deref() == Some(id);
+    let going = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
+    let failed = matches!(&s.agents_install.outcome, Some((of, Err(_))) if of == id);
+    let mut words = col().grow(1.0).min_w(0.0).gap(6.0)
+        .child(text(why.to_owned()).font(l.ty.body).color(l.c("amber-text")).wrap());
+    if failed || mine && going || agents::waits_for_npm(id, !npm_missing()) {
+        words = words.child(install_detail(s, l, f, command, true));
+    }
+    Some(row().key(format!("needs-{id}")).w_full().gap(l.t.px("space-3")).items_start()
+        .child(words).child(install_action(s, l, f, false)))
 }
 
 fn install_output_button(s:&State,l:&crate::look::controls::Look,id:&str)->El {
@@ -1296,6 +1337,16 @@ fn agent_of_row(key: &str) -> &str {
     key.rsplit_once(':').map_or(key, |(_, id)| id)
 }
 
+/// The agent of a sign-in row under a failed turn.
+fn failure_row(key: &str) -> Option<&str> {
+    key.strip_prefix("failure:")
+}
+
+/// Whether the agent of this failed turn has been signed in since, from the button under it.
+pub(super) fn signed_in_since(s: &State, mission: &str) -> bool {
+    s.agents_install.signed_in_since.contains(mission)
+}
+
 fn is_connected(s: &State, id: &str) -> bool {
     s.settings_panel.agents.as_deref().is_some_and(|list| list.iter().any(|f| f.id == id && agents::connected(f)))
 }
@@ -1327,10 +1378,16 @@ fn poll_asked_alone(s: &mut State) -> bool {
     let changed = list != before;
     if changed {
         land_discovery(s, list);
-        let State { agents_sign_in_rows: rows, settings_panel, .. } = s;
+        let State { agents_sign_in_rows: rows, settings_panel, agents_install, .. } = s;
         let ready = settings_panel.agents.as_deref().unwrap_or(&[]);
-        rows.retain(|key, row| !(matches!(row, SignInRow::Opened { again: false, .. })
-            && ready.iter().any(|f| f.id == agent_of_row(key) && agents::connected(f))));
+        rows.retain(|key, row| {
+            let id = agent_of_row(key);
+            let done = matches!(row, SignInRow::Opened { again: false, .. }) && ready.iter().any(|f| f.id == id && agents::connected(f));
+            if done && let Some(mission) = failure_row(key).and_then(|id| agents_install.sign_in_threads.get(id)) {
+                agents_install.signed_in_since.insert(mission.clone());
+            }
+            !done
+        });
     }
     watch_sign_ins(s);
     changed
@@ -1408,6 +1465,13 @@ pub(super) fn window_focused(s: &mut State, now: std::time::Instant) {
         s.agents_install.vendor_visit = VendorVisit::Returned;
     }
     let before = s.agents_sign_in_rows.len();
+    for (key, row) in &s.agents_sign_in_rows {
+        if matches!(row, SignInRow::Opened { again: false, at } if now.saturating_duration_since(*at) >= std::time::Duration::from_secs(1))
+            && let Some(id) = failure_row(key) && let Some(mission) = s.agents_install.sign_in_threads.get(id)
+        {
+            s.agents_install.back_from_sign_in.insert(id.to_owned(), mission.clone());
+        }
+    }
     // A refusal's words stay until the person has been away and back; then the button is offered again.
     s.agents_sign_in_rows.retain(|_, row| !matches!(row, SignInRow::Failed { .. })
         && !matches!(row, SignInRow::Opened { at, .. } if now.saturating_duration_since(*at) >= std::time::Duration::from_secs(1)));
@@ -1842,7 +1906,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
         }
         // FirstLaunch.tsx:782–789; Screens.tsx:2481–2483. Home offers first
         // sign-in only. The re-sign-in action belongs to the Settings status slot.
-        let again = !for_home && matches!(status.tag, "READY" | "ACTIVE") && f.auth == agents::Auth::Authenticated;
+        // At its limit too: that is when a person changes to another account.
+        let again = !for_home && matches!(status.tag, "READY" | "ACTIVE" | "AT LIMIT") && f.auth == agents::Auth::Authenticated;
         let sign_in = status.tag == "SIGN IN" || again;
         if let Some(setup) = setup_part(s, &l, &f) {
             words = words.child(setup);
