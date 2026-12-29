@@ -700,4 +700,23 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn emptying_the_trash_as_reviewed_keeps_a_conversation_put_in_it_again_since() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        let id = "mission_again";
+        write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "first words");
+        assert!(delete_mission(&ledger, id, &[]).unwrap());
+        let reviewed = list_trashed_missions(&ledger).unwrap();
+        // While the Trash list was open, the conversation came back, was written to, and was put in the Trash again.
+        assert!(restore_mission(&ledger, id).unwrap());
+        write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "newer words");
+        assert!(delete_mission(&ledger, id, &[]).unwrap());
+        let newer = fs::read(trash_path(&ledger, id).unwrap()).unwrap();
+        assert_eq!(empty_reviewed(&store, &reviewed).unwrap(), 0, "the list that was looked at did not show this one");
+        assert_eq!(fs::read(trash_path(&ledger, id).unwrap()).unwrap(), newer);
+        let _ = fs::remove_dir_all(root);
+    }
+
+
 }
