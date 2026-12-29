@@ -2888,7 +2888,7 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
                     Item::Assistant{item_id,text,r#final}=>{
                         // A room draws no card for a question, so its words stay in the answer.
                         let shown:std::rc::Rc<str>=if text.contains("<locust-ask"){protocol_tags::shown_text_question_kept(text).into()}else{protocol_tags::shown_text_shared(text)};
-                        let finished=*r#final||(!record.running&&ans.phase!="unknown");
+                        let finished=*r#final||(!record.running&&!matches!(ans.phase.as_str(),"unknown"|"interrupted"));
                         let live=locust_core::thread_view::streaming(*r#final,record.running);
                         if !shown.is_empty(){
                             let wrote=&p.for_client(record.meta.as_ref().map_or("",|meta|meta.runtime.as_str()));

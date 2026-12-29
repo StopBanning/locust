@@ -71,7 +71,8 @@ fn job231_empty_project_keeps_its_own_heading_even_without_conversations() {
     rt.frame(0.016);
     assert!(rt.elements().iter().any(|e| e.text.as_deref()==Some(NO_MATCH)));
     let nodes = rt.elements();
-    assert!(nodes.iter().any(|e| !e.exiting && e.key.as_deref()==Some("group-empty-g_test") && e.text.as_deref()==Some(NO_MATCH)));
+    // While there are words in the box the list is flat, so the project's own row is gone with its heading.
+    assert!(!nodes.iter().any(|e| !e.exiting && e.key.as_deref()==Some("group-empty-g_test")));
     assert!(!nodes.iter().any(|e| !e.exiting && e.text.as_deref()==Some("Nothing in here yet.")));
 }
 

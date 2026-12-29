@@ -85,10 +85,11 @@ fn lighting_steps_keep_the_rebuilt_picture_without_rebuilding_home() {
         let mut rebuilt = home("subtle", false, size);
         rebuilt.poll = Some(rebuild_lighting);
         for rt in [&mut live, &mut rebuilt] {
-            rt.update(|s, _| {
+            let lit_at = BASE + rt.clock;
+            rt.update(move |s, _| {
                 // Hold the bots and their beats so only a lighting step asks to draw.
                 s.window_focused = false;
-                s.home.cover_lit_at = Some(BASE);
+                s.home.cover_lit_at = Some(lit_at);
                 s.home.cover_lighting_kind = Some(kind);
             });
         }
@@ -98,14 +99,15 @@ fn lighting_steps_keep_the_rebuilt_picture_without_rebuilding_home() {
         frame_at(&mut live, &mut live_clock, start);
         COVER_STATIC_LIGHTING.with(|reference| reference.set(true));
         frame_at(&mut rebuilt, &mut rebuilt_clock, start);
-        let (mut live_builds, mut rebuilt_builds) = (0, 0);
+        let (mut built_at, mut rebuilt_builds) = (Vec::new(), 0);
         let samples = 24u32;
-        for step in 1..=samples {
-            let at = start + f64::from(step) / 30.0;
+        // Losing the focus just above rebuilds Home once by itself.
+        for step in 0..=samples {
+            let at = start + f64::from(step + 1) / 30.0;
             COVER_STATIC_LIGHTING.with(|reference| reference.set(false));
             HOME_BUILDS.with(|n| n.set(0));
             frame_at(&mut live, &mut live_clock, at);
-            live_builds += HOME_BUILDS.with(std::cell::Cell::get);
+            if step > 0 && HOME_BUILDS.with(std::cell::Cell::get) > 0 { built_at.push(step); }
             COVER_STATIC_LIGHTING.with(|reference| reference.set(true));
             HOME_BUILDS.with(|n| n.set(0));
             frame_at(&mut rebuilt, &mut rebuilt_clock, at);
@@ -115,7 +117,7 @@ fn lighting_steps_keep_the_rebuilt_picture_without_rebuilding_home() {
                 assert_eq!(picture_bits(actual), picture_bits(expected), "{kind:?} at {at}, instance {i}");
             }
         }
-        assert_eq!(live_builds, 0, "{kind:?} lighting steps");
+        assert!(built_at.is_empty(), "{kind:?}: Home was built again at steps {built_at:?}");
         assert!(rebuilt_builds >= samples as usize, "{kind:?} reference builds");
     }
     COVER_STATIC_LIGHTING.with(|reference| reference.set(false));

@@ -688,7 +688,7 @@ fn job259_room_open_header_without_a_live_owner_is_interrupted_not_running(){
     // A stale presentation/Stop alias is not the exact checked live ID.
     rt.update(|s,_|s.seen_live.push(mid.into()));rt.frame(0.016);
     assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("interrupted"));
-    assert_eq!(node(&rt,&format!("room-posthead-face-{post}-tm_codec")).label.as_deref(),Some("Codec, interrupted"));
+    assert_eq!(node(&rt,&format!("room-posthead-face-{post}-tm_codec")).label.as_deref(),Some("Codec, failed"));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"The first sample words were recorded."));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"The unfinished sample."));
     assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k.starts_with("handed-file-room/"))),

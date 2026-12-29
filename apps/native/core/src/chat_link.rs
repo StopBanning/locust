@@ -525,7 +525,8 @@ impl ChatEvents for EventsAdapter {
     }
 
     fn may_reconnect(&self) -> bool {
-        !self.stopped.is_stopped() && self.link.upgrade().is_some_and(|link| (link.options.refusal)().is_none())
+        // An organization's refusal is answered message by message, so the link stays up for it.
+        !self.stopped.is_stopped() && self.link.strong_count() > 0
     }
 
     fn trouble(&self, msg: &str, stop: bool) {

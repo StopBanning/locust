@@ -366,10 +366,10 @@ pub struct RoutineCopies {
     electrons: Option<PathBuf>,
 }
 
-/// `ROUTINE_COPY_ROOT` (main/routine-copy.ts); in tests a folder beside the data, never the person's own.
+/// `ROUTINE_COPY_ROOT` (main/routine-copy.ts); in tests a folder in the made-up Electron profile, never the person's own.
 fn electrons_copies(store: &crate::store::Store) -> Option<PathBuf> {
     if cfg!(any(test, feature = "test-hooks")) {
-        return Some(store.root().join("electrons-routine-copies"));
+        return Some(store.electron().join("routine-copies"));
     }
     crate::home_folder::path().map(|home| home.join(".locust").join("routines"))
 }

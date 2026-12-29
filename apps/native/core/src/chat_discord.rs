@@ -1441,6 +1441,7 @@ mod tests {
 
         // 3. The heartbeat a real hello starts listens to its own connection's stop: its thread lets the transport go.
         let t3 = make();
+        crate::invariants::lock(&t3.gw).socket = Some(Arc::new(FakeWsConn { sent: FakeDiscord::new() }));
         t3.received(1, &json!({"op": 10, "d": {"heartbeat_interval": 41_250}}).to_string());
         assert_eq!(Arc::strong_count(&t3), 2, "the heartbeat holds the transport while it waits");
         std::thread::sleep(Duration::from_millis(100));

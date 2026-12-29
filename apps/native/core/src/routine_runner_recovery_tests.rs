@@ -409,7 +409,7 @@ fn changes_left_waiting_in_electron_can_be_kept_from_its_copy() {
         let f = copy_fixture();
         let copies = crate::routine_copy::RoutineCopies::in_store(&f.store);
         let folder = f.root.join("project");
-        let electrons = crate::routine_copy::RoutineCopies::new(f.store.root().join("electrons-routine-copies"));
+        let electrons = crate::routine_copy::RoutineCopies::new(f.store.electron().join("routine-copies"));
         let copy = electrons.make(&f.id, &folder).unwrap();
         std::fs::write(copy.join("first.txt"), "From Electron").unwrap();
         let staged = json!({"attemptId": "attempt_e", "finishedAt": "2026-12-20T10:00:00.000Z", "folder": folder, "changed": ["first.txt"], "deleted": []});
