@@ -640,8 +640,9 @@ fn says_why_it_failed() {
         let why = f.events.last().unwrap().payload["message"].as_str().unwrap_or("").trim().to_owned();
         assert!(!why.is_empty(), "{}: it failed without saying why", f.name);
         assert!(f.failed, "{}: the window does not hold the run as failed", f.name);
-        // And the thread says it, in the runtime's words.
-        assert!(in_order(&words_of(&why), &words_of(&f.text)), "{}: the thread does not say why it failed ({why}):\n{}", f.name, f.text);
+        // And the thread says it, in the runtime's words; that a model has gone, in Locust's own (model_lists.rs).
+        let gone = f.name == "agy-2026-10-02/unknown-model.jsonl" && f.text.contains("Antigravity no longer offers no-such-model.");
+        assert!(gone || in_order(&words_of(&why), &words_of(&f.text)), "{}: the thread does not say why it failed ({why}):\n{}", f.name, f.text);
         failed.push(f.name.as_str());
     }
     // The recordings that end failed, by name: a run that stopped reading as failed would leave this list.

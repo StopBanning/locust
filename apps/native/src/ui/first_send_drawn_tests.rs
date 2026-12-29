@@ -92,6 +92,7 @@ fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_w
     rt.frame(0.05);
     assert!(texts(&rt).iter().any(|text| text == "Antigravity no longer offers gemini-4-argon."));
     press(&mut rt, "missing-model-picker");
+    rt.frame(0.05);
     assert_eq!(rt.state.model_menu.as_deref(), Some("tm_codec"));
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);

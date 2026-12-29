@@ -77,6 +77,7 @@ fn a_model_refusal_opens_the_picker_and_brings_back_the_failed_prompt() {
     let (x, y) = rt.find("failed-model-picker").expect("a model refusal offers the picker");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.05);
     assert_eq!(rt.state.model_menu.as_deref(), Some("tm_1"));
     assert_eq!(rt.state.draft.text, "Check the build status\n\nWords already in the box.");
     assert!(rt.state.flight.is_none() && rt.state.picks.is_empty());
