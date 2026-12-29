@@ -815,3 +815,61 @@ fn one_routine_whose_end_cannot_be_written_does_not_keep_another_from_being_reco
     let recorded = [runs(&f.id), runs(&other)];
     assert!(recorded.contains(&json!(1)) && recorded.contains(&json!(0)), "{recorded:?}");
 }
+
+/// Putting down a run that stopped part way takes its own copy with it, never a copy made since for another run.
+#[test]
+fn putting_down_a_held_run_leaves_a_copy_of_another_generation_alone() {
+    for replaced in [false, true] {
+        let f = copy_fixture();
+        ok(f.restart().run(&f.id, None));
+        let copies = f.host.copies.as_ref().unwrap();
+        let copy = copies.path(&f.id).unwrap();
+        let next = f.restart();
+        next.reconcile().unwrap();
+        assert_eq!(f.execution()["status"], "held");
+        if replaced {
+            copies.make_for_run(&f.id, &f.root.join("project")).unwrap();
+            std::fs::write(copy.join("second.txt"), "Second run").unwrap();
+        }
+        ok(next.recover(&f.request(Decision::Abandon)));
+        assert_eq!(f.read()["execution"]["status"], "abandoned");
+        if replaced {
+            assert_eq!(std::fs::read_to_string(copy.join("second.txt")).unwrap(), "Second run");
+        } else {
+            assert!(!copy.exists(), "its own copy goes with it");
+        }
+    }
+}
+
+/// Keep or Discard settles the changes its card showed. Once those are settled and a later run has left changes of its
+/// own, the old card is refused, and the later run's files stay out of the folder and in its copy.
+#[test]
+fn an_old_card_cannot_settle_a_later_runs_changes() {
+    use crate::routine_recovery::{Settle, settle_exact};
+
+    for decision in [Settle::Keep, Settle::Discard] {
+        let f = copy_fixture();
+        let runner = f.restart();
+        ok(runner.run(&f.id, None));
+        let copies = f.host.copies.as_ref().unwrap();
+        let copy = copies.path(&f.id).unwrap();
+        std::fs::write(copy.join("first.txt"), "First run").unwrap();
+        f.complete("mission_1");
+        runner.on_run_ended("mission_1").unwrap();
+        let shown = f.read()["staged"].clone();
+        settle_exact(&f.store, copies, &f.id, &shown, Settle::Discard).unwrap();
+
+        ok(runner.run(&f.id, None));
+        std::fs::write(copy.join("second.txt"), "Second run").unwrap();
+        f.complete("mission_2");
+        runner.on_run_ended("mission_2").unwrap();
+        let later = f.read()["staged"].clone();
+        assert!(later.is_object() && later != shown, "{later}");
+
+        let said = settle_exact(&f.store, copies, &f.id, &shown, decision).unwrap_err();
+        assert!(said.contains("already kept or discarded"), "{said}");
+        assert_eq!(f.read()["staged"], later);
+        assert!(!f.root.join("project/second.txt").exists());
+        assert_eq!(std::fs::read_to_string(copy.join("second.txt")).unwrap(), "Second run");
+    }
+}
