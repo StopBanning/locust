@@ -59,6 +59,13 @@ fn a_stopped_turn_says_nothing_was_changed_only_when_that_is_certain() {
         let trace = turn.items.iter().find_map(|i| if let Item::Trace(t) = i { Some(t.text()) } else { None }).expect("a foot");
         trace.contains("nothing was changed")
     };
+    // Codex names a connector's call `tickets.create_issue`: only what it says the call is tells it from another tool.
+    for (kind, certain) in [("mcpToolCall", false), ("dynamicToolCall", false), ("webSearch", true)] {
+        let call = |seq: u64, phase: &str| ev(seq, &format!("tool.{phase}"), json!({"itemId": "t", "name": "tickets.search", "toolKind": kind, "phase": phase}), seq as i64);
+        let events = vec![start(), call(2, "started"), call(3, "completed")];
+        let foot = activity_trace_of(&fold(&events).items, &events, "cancelled", Some(false), None, false);
+        assert_eq!(foot.text().contains("nothing was changed"), certain, "{kind}: {}", foot.text());
+    }
     let commands = [("shell", "ls src"), ("shell", "npm test")];
     assert!(says("read-only", &commands), "nothing can write in Ask and Plan");
     for sandbox in ["workspace-write", "full-access", ""] {

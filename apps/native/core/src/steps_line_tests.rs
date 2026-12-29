@@ -449,6 +449,11 @@ fn a_command_is_named_past_its_set_up_while_it_runs_and_after() {
         ("find . -name '*.rs'", "Listing files", "Listed a folder"),
         ("find . -name '*.tmp' -delete", "Running find . -name '*.tmp' -delete", "Ran find . -name '*.tmp' -delete"),
         ("find build -exec rm {} +", "Running find build -exec rm {} +", "Ran find build -exec rm {} +"),
+        ("ls > list.txt", "Running ls > list.txt", "Ran ls > list.txt"),
+        ("ls && rm -rf build", "Running ls && rm -rf build", "Ran ls && rm -rf build"),
+        ("rg -l foo | xargs rm", "Running rg -l foo | xargs rm", "Ran rg -l foo | xargs rm"),
+        ("cat a.rs\nrm a.rs", "Running cat a.rs", "Ran cat a.rs"),
+        ("rg foo src 2>/dev/null", "Searching for foo", "Searched for foo"),
         ("X=$(make key) npm test", "Running X=$(make key) npm test", "Ran X=$(make key) npm test"),
         ("cd /x", "Running cd /x", "Ran cd /x"),
         // missionView.ts liveActionLine, 3f8b2e0b2: a long script by its program, and a phrase said once.

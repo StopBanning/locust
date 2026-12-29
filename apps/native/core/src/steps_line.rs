@@ -101,14 +101,18 @@ pub fn command_head(name: &str) -> String {
     line.split_whitespace().next().unwrap_or("").to_owned()
 }
 
-/// What a command only looks at, from its first word (`commandLooksAt`). One that writes a file is not reading it:
-/// Electron says "read notes.md" of `cat > notes.md`.
+/// What a command only looks at, from its first word (`commandLooksAt`). One that writes or removes something anywhere in
+/// it looks at nothing: Electron says "read notes.md" of `cat > notes.md`, and "listed a folder" of `ls; rm notes.md`.
 pub fn command_looks_at(command: &str) -> Option<&'static str> {
+    looks_at_by_its_first_word(command).filter(|_| !crate::shell_words::writes_a_file(&crate::shell_words::displayed_command(command)))
+}
+
+fn looks_at_by_its_first_word(command: &str) -> Option<&'static str> {
     static FILES: OnceLock<Regex> = OnceLock::new();
     let head = command_head(command).to_lowercase();
     let head = head.strip_suffix(".exe").unwrap_or(&head);
     if ["cat", "head", "tail", "less", "more", "type", "get-content", "gc", "bat", "nl", "sed"].contains(&head) {
-        return (!crate::shell_words::writes_a_file(&first_line(command))).then_some("read");
+        return Some("read");
     }
     if head == "rg" && re(&FILES, r"\s--files\b").is_match(command) {
         return Some("list");
@@ -306,6 +310,9 @@ pub struct RecordedTool {
     pub tool:String,
     pub title:Option<String>,
     pub failed:bool,
+    /// A call that reaches past this computer's files, by its name or by what the agent says it is: Codex names a
+    /// connector's call `tickets.create_issue`, which no name tells from an ordinary tool.
+    pub connector:bool,
 }
 impl RecordedTool{
     pub(crate) fn started(payload:&serde_json::Value,name:&str)->Self{
@@ -316,9 +323,11 @@ impl RecordedTool{
             Kind::Helper
         }else if crate::mission_export::edit_tool_name(name){Kind::Edit}else{Kind::Tool};
         let connector=crate::mcp_names::mcp_tool_parts(name);
+        let is_connector=connector.is_some();
         let target=connector.as_ref().map(|c|c.tool.clone()).or_else(||command.map(crate::shell_words::without_shell_wrapper)).unwrap_or_else(||name.into());
         Self{kind,name:crate::ledger::scrub(&target),tool:connector.map(|c|crate::ledger::scrub(&c.server)).unwrap_or_else(||name.into()),
-            title:payload["title"].as_str().filter(|s|!s.is_empty()).map(crate::ledger::scrub),failed:false}
+            title:payload["title"].as_str().filter(|s|!s.is_empty()).map(crate::ledger::scrub),failed:false,
+            connector:is_connector||crate::mcp_names::is_bare_connector_tool(name)||matches!(payload["toolKind"].as_str(),Some("mcpToolCall"|"dynamicToolCall"))}
     }
     pub(crate) fn completed(&mut self,payload:&serde_json::Value,failed:bool){
         self.failed=failed;
