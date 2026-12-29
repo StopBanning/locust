@@ -363,6 +363,21 @@ mod tests {
         assert_eq!(hops, 1, "done hops once in the subtle rail, not zero and not a loop");
     }
 
+    // Bot.tsx 2262 `sim.setTurn(outline.turn)`: a swarm hardly turns its head, wherever the app draws it.
+    #[test]
+    fn a_face_in_the_rail_turns_as_far_as_its_own_shape_does() {
+        for shape in ["swarm", "clover"] {
+            let mut s = State::default();
+            s.teammates = vec![mate("wren")];
+            s.looks.insert("wren".into(), locust_core::native::FaceLook {
+                hue: "blue".into(), bot: Some((shape.into(), "eyes".into())), ..Default::default()
+            });
+            let mut rt = rune::Runtime::new(s, |s, _| crate::rail::rail(s, &Palette::new(true)), (72.0, 800.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert_eq!(rt.state.bot_stage.rig("rail-wren").unwrap().0.turn(), locust_core::bot_spec::outline_of(shape).turn, "{shape}");
+        }
+    }
+
     #[test]
     fn a_run_already_finished_when_first_listed_does_not_hop() {
         let row = listed("m_face_3", "completed");

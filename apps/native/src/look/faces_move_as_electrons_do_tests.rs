@@ -74,6 +74,7 @@ fn a_finished_turn_hops_once_leaves_the_ground_and_lands() {
     }
     assert_eq!(began, 1, "one hop for one finished turn");
     assert!(highest < -5.0, "the body left the ground: {highest}");
+    assert!(!face.stage.inner.borrow().bots[KEY].hop_wanted, "and it asks for no second one, which would keep its clock on");
     face.run(FaceActivity::Idle, 3.0);
     let (rig, hopping) = face.rig();
     assert!(!hopping && rig.jump().spin != 0, "it landed, and its own turn is back");
