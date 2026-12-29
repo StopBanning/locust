@@ -302,14 +302,15 @@ mod from_events {
 
 // case: carries the summary Codex shows, and never the raw reasoning
 #[test]
-fn a_codex_thought_carries_the_summary_codex_shows_and_never_the_raw_reasoning() {
+fn a_codex_thought_carries_its_headline_and_all_the_thinking_codex_gives() {
+    // Electron drops `content`. Here it is kept, as every agent's thinking is.
     let mut codex = crate::runtime::events::Normalizer::default();
     codex.accept("item/started", &serde_json::json!({"threadId": "t", "turnId": "u", "item": {"type": "reasoning", "id": "rs_1", "summary": [], "content": []}}));
-    let item = serde_json::json!({"type": "reasoning", "id": "rs_1", "summary": ["**Inspecting the config**\n\nThe port is read from config.json."], "content": ["RAW PRIVATE REASONING"]});
+    let item = serde_json::json!({"type": "reasoning", "id": "rs_1", "summary": ["**Inspecting the config**\n\nThe port is read from config.json."], "content": ["Two files read it."]});
     let events = codex.accept("item/completed", &serde_json::json!({"threadId": "t", "turnId": "u", "item": item}));
     let done = events.iter().find(|e| e.kind == "step.completed").expect("the thought completes");
     assert!(done.payload["message"].as_str().is_some_and(|m| m.contains("Inspecting the config")), "{}", done.payload);
-    assert!(!done.payload.to_string().contains("RAW PRIVATE REASONING"));
+    assert!(done.payload["message"].as_str().is_some_and(|m| m.ends_with("Two files read it.")), "{}", done.payload);
 }
 
 // missionView.test.ts "a Codex run, said as words" and "Locust's git tool and OpenCode's failed tool call, in words".

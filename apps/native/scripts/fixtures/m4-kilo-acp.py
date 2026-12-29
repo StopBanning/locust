@@ -56,7 +56,7 @@ for line in sys.stdin:
         prompt = v
         if scenario == 'lost':
             sys.exit(0)
-        update(sessionUpdate='agent_thought_chunk', content=dict(type='text', text='RAW_REASONING_MUST_NOT_SURVIVE'))
+        update(sessionUpdate='agent_thought_chunk', content=dict(type='text', text='THE_THOUGHT_ITSELF'))
         update(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Kilo says hi.'))
         update(sessionUpdate='tool_call', toolCallId='tool1', kind='execute', title='shell', rawInput=dict(command='echo hi'))
         send(dict(id='permission', method='session/request_permission', params=dict(toolCall=dict(toolCallId='tool1', kind='execute', title='Run echo', rawInput=dict(command='echo hi')), options=[dict(optionId='yes', kind='allow_once'), dict(optionId='forever', kind='allow_always'), dict(optionId='no', kind='reject_once')])))

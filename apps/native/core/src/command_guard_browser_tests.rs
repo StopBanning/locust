@@ -410,6 +410,7 @@ fn claude_settings_names_guard_with_locust_binary_and_parent_id() {
     assert_eq!(
         settings,
         serde_json::json!({
+            "showThinkingSummaries": true,
             "hooks": {
                 "PreToolUse": [{
                     "matcher": "Bash|PowerShell",

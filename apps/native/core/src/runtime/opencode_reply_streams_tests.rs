@@ -100,3 +100,32 @@ fn is_closed_when_the_tool_comes_and_its_finished_form_still_replaces_it_exactly
         ]
     );
 }
+
+// Not an Electron case (AGENTS.md: thinking an agent gives us goes in the thinking row): OpenCode's `reasoning` parts,
+// as its server sent them for a DeepSeek turn (1.19.5).
+#[test]
+fn its_thinking_opens_a_row_and_closes_it_with_the_words_and_the_time_it_took() {
+    let mut normal = Normalizer::new(None);
+    let mut steps = Vec::new();
+    for r in [
+        record("step_start", json!({"id":"s1","type":"step-start"})),
+        record("reasoning_start", json!({"id":"r1","type":"reasoning","text":"","time":{"start":1000}})),
+        record("reasoning", json!({"id":"r1","type":"reasoning","text":"17 sheep, all but 9 run away.\n\n9 are left. password=synthetic-value","time":{"start":1000,"end":3500}})),
+        record("text", json!({"id":"p1","type":"text","text":"18","time":{"start":1,"end":2}})),
+        record("reasoning", json!({"id":"r2","type":"reasoning","text":"Checked.","time":{"start":4000,"end":4200}})),
+    ] {
+        steps.extend(normal.accept(&r).into_iter().filter(|e| e.payload["stepKind"] == "reasoning"));
+    }
+    assert_eq!(
+        steps.iter().map(|e| (e.kind.as_str(), e.payload["itemId"].as_str().unwrap(), e.payload["durationMs"].as_i64())).collect::<Vec<_>>(),
+        [
+            ("step.started", "reasoning_r1", None),
+            ("step.completed", "reasoning_r1", Some(2500)),
+            ("step.started", "reasoning_r2", None),
+            ("step.completed", "reasoning_r2", Some(200)),
+        ]
+    );
+    let said = steps[1].payload["message"].as_str().unwrap();
+    assert!(said.starts_with("17 sheep, all but 9 run away.\n\n9 are left.") && !said.contains("synthetic-value"), "{said}");
+    assert!(steps.iter().all(|e| e.payload["evidence"].get("raw").is_none()), "the words are kept once");
+}

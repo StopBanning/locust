@@ -67,7 +67,6 @@ with tempfile.TemporaryDirectory(prefix='.m3a-cli-', dir=root) as tmp:
         assert records[-1]['event']['type'] == expected_type, (scenario, records[-1]['event']['type'], err)
         assert records[0]['metadata']['runtime'] == 'claude'
         assert all(r.get('event', {}).get('sourceAdapter', 'claude') == 'claude' for r in records if r.get('recordType') == 'mission.event')
-        assert all('RAW_REASONING_MUST_NOT_SURVIVE' not in json.dumps(r) for r in records)
         if scenario == 'success':
             assert out.strip().endswith('Hello world') or out == 'Hello world\n', repr(out)
         if scenario == 'approval':

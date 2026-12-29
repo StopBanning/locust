@@ -967,8 +967,8 @@ pub fn guard_log_line(input: &str, refused: bool) -> String {
     serde_json::Value::Object(line).to_string()
 }
 
-/// command-guard.ts commandGuardSettings: the `--settings` every Claude Code turn gets, naming this binary as a
-/// PreToolUse hook on the shell tools. Claude Code runs a hook in a POSIX shell (Git Bash on Windows), so the path is
+/// command-guard.ts commandGuardSettings: the `--settings` every Claude Code turn gets: its thinking shown, and this
+/// binary as a PreToolUse hook on the shell tools. Claude Code runs a hook in a POSIX shell (Git Bash on Windows), so the path is
 /// quoted for one, with forward slashes.
 pub fn claude_settings(executable: &std::path::Path) -> String {
     claude_settings_inner(executable, None)
@@ -992,7 +992,10 @@ fn claude_settings_inner(executable: &std::path::Path, parent: Option<u32>) -> S
     }
     quoted.push('"');
     let prefix = parent.map(|p| format!("LOCUST_GUARD_PARENT={p} ")).unwrap_or_default();
+    // Without `showThinkingSummaries` Claude Code sends its thinking blocks empty (measured on 2.1.351), and the thinking
+    // row has nothing to open. A version that does not know the setting leaves it alone.
     serde_json::to_string_pretty(&serde_json::json!({
+        "showThinkingSummaries": true,
         "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": format!("{prefix}{quoted} --command-guard"), "timeout": 15}]}]}
     }))
     .expect("plain JSON")
@@ -1315,6 +1318,7 @@ mod tests {
     #[test]
     fn claude_settings_quote_the_binary_for_a_shell() {
         let text = claude_settings(std::path::Path::new("/Apps/Lo$cust \"x\"/locust-native"));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["showThinkingSummaries"], true, "Claude Code's thinking comes with its words");
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         let hook = &v["hooks"]["PreToolUse"][0];
         assert_eq!(hook["matcher"], "Bash|PowerShell");

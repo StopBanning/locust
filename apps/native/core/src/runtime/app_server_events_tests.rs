@@ -638,3 +638,14 @@ fn draws_only_the_findings_once_the_review_mode_bookends_are_not_steps() {
     }
     assert!(bookends.is_empty());
 }
+
+// Not an Electron case (AGENTS.md: thinking an agent gives us goes in the thinking row): a model that shows its thinking
+// itself, not a summary of it, sends it as `content`.
+#[test]
+fn keeps_the_thinking_itself_when_that_is_what_codex_gives() {
+    let done = |item: Value| feed(&mut normalizer(), ("item/completed", json!({"threadId":"th_1","turnId":"tn_1","item":item})));
+    let said = |events: Vec<Event>| events.last().unwrap().payload.get("message").cloned();
+    assert_eq!(said(done(json!({"id":"r_1","type":"reasoning","summary":[],"content":["First I read it.","Then I check."]}))), Some(json!("First I read it.\n\nThen I check.")));
+    assert_eq!(said(done(json!({"id":"r_2","type":"reasoning","summary":["**Reading**"],"content":["First I read it."]}))), Some(json!("**Reading**\n\nFirst I read it.")));
+    assert_eq!(said(done(json!({"id":"r_3","type":"reasoning","summary":[],"content":[]}))), None);
+}

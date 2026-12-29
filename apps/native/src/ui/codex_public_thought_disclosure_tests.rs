@@ -2,7 +2,6 @@ use super::*;
 use locust_core::runtime::events::Normalizer;
 use serde_json::json;
 
-const RAW: &str = "SYNTHETIC_NOT_A_PUBLIC_SUMMARY";
 type Window = rune::Runtime<State>;
 
 thread_local! {
@@ -10,6 +9,11 @@ thread_local! {
 }
 
 fn turn(summaries: &[&[&str]]) -> Window {
+    turn_thinking(&summaries.iter().map(|s| (*s, &[][..])).collect::<Vec<_>>())
+}
+
+/// Each thought as Codex sends it: its summary, and the thinking itself when Codex gives that.
+fn turn_thinking(thoughts: &[(&[&str], &[&str])]) -> Window {
     let mut codex = Normalizer::default();
     let mut records = Vec::new();
     let mut accept = |at: &str, method: &str, params: serde_json::Value| {
@@ -21,19 +25,15 @@ fn turn(summaries: &[&[&str]]) -> Window {
         }
     };
     accept("2026-12-10T10:00:00Z", "turn/started", json!({"threadId":"t","turn":{"id":"u"}}));
-    for (i, summary) in summaries.iter().enumerate() {
+    for (i, (summary, content)) in thoughts.iter().enumerate() {
         let id = format!("reasoning-{i}");
         accept("2026-12-10T10:00:01Z", "item/started", json!({
             "threadId":"t","turnId":"u","item":{"id":id,"type":"reasoning","summary":[]}
         }));
-        accept("2026-12-10T10:00:02Z", "item/reasoning/textDelta", json!({
-            "threadId":"t","turnId":"u","itemId":id,"delta":RAW
-        }));
         accept("2026-12-10T10:00:04Z", "item/completed", json!({
-            "threadId":"t","turnId":"u","item":{"id":id,"type":"reasoning","summary":summary,"content":[RAW],"text":RAW}
+            "threadId":"t","turnId":"u","item":{"id":id,"type":"reasoning","summary":summary,"content":content}
         }));
     }
-    assert!(!records.iter().any(|r| r.to_string().contains(RAW)), "raw reasoning must never enter the ledger");
     let mut t = ledger::Transcript::default();
     t.apply(records);
     t.items.insert(0, ledger::Item::User("Use local fixtures.".into()));
@@ -84,11 +84,24 @@ fn codex_public_summary_row_opens_onto_its_words_and_closes_again() {
     let said = text_on_screen(&w);
     assert!(said.contains("Read the fixture first."), "the opened row must draw the public prose: {said}");
     assert_eq!(said.matches("Planning source-based row2 tests").count(), 1, "do not repeat the heading: {said}");
-    assert!(!said.contains(RAW) && !said.contains("Compare committed snapshots."));
+    assert!(!said.contains("Compare committed snapshots."));
     let heading = row(&w, 1);
     press(&mut w, heading);
     assert_eq!(row(&w, 1).expanded, Some(false), "the mounted heading must toggle closed");
     assert!(!text_on_screen(&w).contains("Read the fixture first."));
+}
+
+// Not an Electron case (it drops these words): thinking Codex gives in the open is read in its row.
+#[test]
+fn thinking_codex_gives_in_the_open_is_read_in_its_row() {
+    let mut w = turn_thinking(&[(&["**Reading the port**"], &["Two files read it.", "The second one wins."]), (&[], &["No headline came with this one."])]);
+    assert_eq!(row(&w, 0).label.as_deref(), Some("Reading the port"));
+    for (i, words) in ["The second one wins.", "No headline came with this one."].into_iter().enumerate() {
+        let heading = row(&w, i);
+        assert_eq!(heading.expanded, Some(false), "the row must open");
+        press(&mut w, heading);
+        assert!(text_on_screen(&w).contains(words), "{}", text_on_screen(&w));
+    }
 }
 
 // Electron missionView.ts:2213–2216 and ActivityCard.tsx:482–503,1162–1164:

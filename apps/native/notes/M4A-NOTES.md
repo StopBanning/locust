@@ -32,7 +32,7 @@ All changes and new fixtures are in `/Users/locust/Documents/Locust/native-revie
 
 ## Deliberate differences and remaining scope
 
-PLAN.md forbids retaining hidden reasoning. ACP's TypeScript normalizer retains thought text; this port follows PLAN.md instead, preserving only step lifecycle. Evidence contains no raw protocol objects. Text uses the existing native secret scrubber and UTF-16 bounds.
+Thought text is shown and kept, as in ACP's TypeScript normalizer. Evidence contains no raw protocol objects. Text uses the existing native secret scrubber and UTF-16 bounds.
 
 Generic agents can be selected from the profile's existing saved configuration. Native settings to add/test/save/remove agents, capability display, browser/MCP server forwarding, attachments, and UI steering are not implemented here. The driver has queued steering, but the current Runtime trait/window does not expose it. There are no native model-catalog probes for custom agents.
 

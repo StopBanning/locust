@@ -234,7 +234,7 @@ fn opencode_acp_success_sets_locust_mode_and_records() {
         assert!(!ledger.contains(secret));
     }
     // What was thought is the thinking step's own words (acp-events.test.ts), never a message.
-    assert!(events.iter().any(|e| e.kind == "step.completed" && e.payload["message"] == "RAW_REASONING_MUST_NOT_SURVIVE"));
+    assert!(events.iter().any(|e| e.kind == "step.completed" && e.payload["message"] == "THE_THOUGHT_ITSELF"));
     reader_check(&store, "opencode_acp", "completed");
 }
 
