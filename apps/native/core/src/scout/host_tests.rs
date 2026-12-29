@@ -1198,3 +1198,22 @@ fn job258_reading_scouts_damaged_saved_file_does_not_move_it() {
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(before(), names);
 }
+
+/// A fix goes into a folder in its turn, after whatever a comparison or a routine is putting there.
+#[test]
+fn a_fix_waits_for_the_keep_that_is_already_in_its_folder() {
+    let t = HostTemp::new("fix_turn");
+    use super::fix::ScoutFixDeps as _;
+    let host = ScoutHostDeps::new(t.store.clone());
+    host.set_fix_root(Some(t.store.root().join("fixes-here")));
+    let copies = super::host::HostFixDeps { host: Arc::downgrade(&host) }.copies();
+    let id = super::fix::new_fix_id();
+    std::fs::write(t.work.join("notes.md"), "before\n").unwrap();
+    std::fs::write(copies.make(&id, &t.work).unwrap().join("notes.md"), "fixed\n").unwrap();
+    let other = t.store.hold_folder(&t.work).unwrap();
+    let fix = std::thread::spawn(move || copies.keep(&id));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!fix.is_finished());
+    drop(other);
+    assert!(matches!(fix.join().unwrap().unwrap(), crate::routine_copy::BringIn::Brought(_)));
+}

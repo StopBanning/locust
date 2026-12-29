@@ -1171,6 +1171,21 @@ mod worktree_keep_tests {
         assert_eq!(keep(), BringIn::YourChanges(vec!["README.md".into(), "cart.py".into()]));
     }
 
+    /// The same words are not the same file when one is to be run and the other is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_the_same_words_that_cannot_be_run_is_not_already_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = two_columns();
+        let can_run = |file: PathBuf, mode: u32| fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        can_run(t.a.join("notes.md"), 0o755);
+        let keep = || bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap();
+        assert!(matches!(keep(), BringIn::Brought(_)));
+        assert!(fs::metadata(t.folder.join("notes.md")).unwrap().permissions().mode() & 0o100 != 0);
+        can_run(t.folder.join("notes.md"), 0o644);
+        assert_eq!(keep(), BringIn::YourChanges(vec!["notes.md".into()]));
+    }
+
     #[test]
     fn refuses_touching_nothing_when_the_person_has_changed_a_file_it_changes() {
         let t = two_columns();

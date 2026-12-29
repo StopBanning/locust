@@ -366,8 +366,8 @@ fn run_check_in(command: &str, cwd: &Path) -> (bool, Vec<String>) {
     (passed, lines)
 }
 
-struct HostFixDeps {
-    host: Weak<ScoutHostDeps>,
+pub(super) struct HostFixDeps {
+    pub(super) host: Weak<ScoutHostDeps>,
 }
 
 impl ScoutFixDeps for HostFixDeps {
