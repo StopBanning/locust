@@ -357,7 +357,8 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                 .on_secondary_press(move |s: &mut State, at, _| {
                     context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
                 })
-                .help(locust_core::teammate_tooltip::teammate_tooltip(teammate))
+                // Sidebar.tsx:1496–1503: no hover title in the compact rail.
+                // Its flyout already says these facts; keep the AX name and state.
                 .label(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .description(state_words)
                 .on_hover_change(move |s: &mut State, over, tx| hover_face(s, &hover_id, over, tx))
