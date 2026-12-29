@@ -16,6 +16,12 @@ const NODE_GAP: f32 = 5.0;
 /// Clearance between a moved label and anything else.
 const LABEL_GAP: f32 = 2.0;
 
+#[cfg(test)]
+thread_local! {
+    /// Points checked against a node on this thread.
+    static NODE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The drawing an edge routes through.
 pub(crate) struct Ctx<'a> {
     pub placed: &'a Placed,
@@ -36,6 +42,10 @@ pub(crate) struct Ctx<'a> {
     outlines: Vec<Vec<[f32; 2]>>,
     /// Subgraph titles, `[x0, y0, x1, y1]` in layout axes.
     titles: Vec<[f32; 4]>,
+    /// The nodes by their centres' `x`, and how far from its centre any of them reaches in `x`
+    /// with [`NODE_GAP`] around it: a point farther than that from a node's centre is clear of it.
+    by_x: Vec<(f32, usize)>,
+    reach: f32,
 }
 
 /// An edge drawn: its curve and the tips and directions of its heads, in screen points.
@@ -54,7 +64,10 @@ impl<'a> Ctx<'a> {
         let swap = |p: [f32; 2]| if across { [p[1], p[0]] } else { p };
         let outlines = (0..sizes.len()).map(|v| outline(shapes[v], swap(placed.centers[v]), sizes[v]).into_iter().map(swap).collect()).collect();
         let centers = placed.centers.clone();
-        Ctx { placed, sizes: sizes.to_vec(), shapes, labels, across, ends, centers, real: sizes.len(), outlines, titles: Vec::new() }
+        let mut by_x: Vec<(f32, usize)> = (0..sizes.len()).map(|v| (centers[v][0], v)).collect();
+        by_x.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let reach = (0..sizes.len()).map(|v| swap(sizes[v])[0] / 2.0 + NODE_GAP).fold(0.0, f32::max);
+        Ctx { placed, sizes: sizes.to_vec(), shapes, labels, across, ends, centers, real: sizes.len(), outlines, titles: Vec::new(), by_x, reach }
     }
 
     /// Stops edge ends on subgraph borders, `[start, end]` per edge: each subgraph named joins as
@@ -160,6 +173,8 @@ impl<'a> Ctx<'a> {
 
     /// Whether `p` keeps `gap` away from node `v`.
     fn clear_of(&self, v: usize, p: [f32; 2], gap: f32) -> bool {
+        #[cfg(test)]
+        NODE_CHECKS.with(|n| n.set(n.get() + 1));
         let (c, s) = (self.centers[v], self.size(v));
         if (p[0] - c[0]).abs() > s[0] / 2.0 + gap || (p[1] - c[1]).abs() > s[1] / 2.0 + gap {
             return true;
@@ -187,10 +202,18 @@ impl<'a> Ctx<'a> {
             })
             .chain([b])
             .collect();
-        let boxes: Vec<[f32; 4]> = self.label_boxes(edge).collect();
+        // A label box clear of the whole curve's span is clear of each of its points.
+        let span = pts.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        let boxes: Vec<[f32; 4]> = self.label_boxes(edge).filter(|r| !(r[2] < span[0] || r[0] > span[2] || r[3] < span[1] || r[1] > span[3])).collect();
         pts.iter().all(|&p| {
-            (0..self.real).all(|v| v == ends.0 || v == ends.1 || self.clear_of(v, p, NODE_GAP))
-                && boxes.iter().all(|r| p[0] < r[0] || p[0] > r[2] || p[1] < r[1] || p[1] > r[3])
+            let near = |v: usize| v == ends.0 || v == ends.1 || self.clear_of(v, p, NODE_GAP);
+            let nodes_clear = if p[0].is_finite() && self.reach.is_finite() {
+                let from = self.by_x.partition_point(|&(x, _)| x < p[0] - self.reach);
+                self.by_x[from..].iter().take_while(|&&(x, _)| x <= p[0] + self.reach).all(|&(_, v)| near(v))
+            } else {
+                (0..self.real).all(near)
+            };
+            nodes_clear && boxes.iter().all(|r| p[0] < r[0] || p[0] > r[2] || p[1] < r[1] || p[1] > r[3])
         })
     }
 

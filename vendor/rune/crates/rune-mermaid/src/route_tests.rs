@@ -117,3 +117,14 @@ fn every_direction_draws_smooth_edges_that_reach_their_nodes() {
         }
     }
 }
+
+#[test]
+fn a_wide_row_of_nodes_is_checked_only_near_each_curve() {
+    // Every point of every curve tried was checked against every node, so a node with 120 children took 0.7 s to draw
+    // and as long again with each line of it streaming in. Only nodes within reach of a point are checked now.
+    let src = format!("graph TD\n{}", (0..60).map(|i| format!("H --> N{i}\n")).collect::<String>());
+    NODE_CHECKS.with(|n| n.set(0));
+    assert!(scene(&src, &DiagramStyle::neutral(true), None).is_some());
+    let checks = NODE_CHECKS.with(|n| n.get());
+    assert!(checks < 200_000, "{checks} node checks");
+}
