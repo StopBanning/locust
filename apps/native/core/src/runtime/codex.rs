@@ -91,6 +91,8 @@ pub struct Codex {
     thread_config: Option<Value>,
     /// Fork the resumed thread (`thread/fork`) instead of resuming it (`thread/resume`), for a side question.
     fork: bool,
+    /// The run opened a conversation of its own (`thread/start`), which Codex saves only once its first turn begins.
+    opened_new: bool,
     slash: Option<String>,
     /// Sealed run (`SlotOrigin.sealed`, e.g. Scout's look): no tools, no shell, no web search, no connectors.
     sealed: bool,
@@ -305,6 +307,7 @@ impl Codex {
             folder: String::new(),
             thread_config: None,
             fork: false,
+            opened_new: false,
             slash: None,
             sealed: false,
             declined: HashSet::new(),
@@ -741,6 +744,16 @@ impl Codex {
             if cancelled { "Your cloud computer did not confirm Stop.".into() }
             else { "The connection to your cloud computer could not start the turn.".into() }
         } else { error.to_string() };
+        // Codex saves a new conversation once its first turn begins. Before that its id opens nothing, so it is not
+        // kept: the next message starts a fresh one and brings what was said (measured on 0.180.0, whose first start of
+        // the day once left `turn/start` unanswered; every later message then failed on that id).
+        if self.cloud.is_none() && self.opened_new && self.normal.turn.is_none() {
+            self.normal.thread = None;
+        }
+        let gone = self.cloud.is_none() && why.contains("no rollout found");
+        let why = if gone {
+            format!("Codex no longer has this conversation. Send your message again: it starts a fresh one and brings along what was said here. ({why})")
+        } else { why };
         let cancelled = cancelled && self.cloud.is_none();
         let said = if !cancelled && error.kind() == io::ErrorKind::UnexpectedEof {
             self.last_words(&why)
@@ -748,6 +761,9 @@ impl Codex {
             why
         };
         let mut event = self.normal.finish(cancelled, &said);
+        if gone && !cancelled {
+            event.payload["sessionEnded"] = json!(true);
+        }
         if !cancelled && error.get_ref().is_some_and(|e| e.is::<SignInRefusal>()) {
             event.payload["kind"] = json!("authentication-failed");
         }
@@ -976,6 +992,7 @@ impl Runtime for Codex {
                 if let Some(model) = model_on_thread.filter(|_| self.slash.is_some()) {
                     params["model"] = json!(model);
                 }
+                self.opened_new = true;
                 self.request("thread/start", params)?
             }
             Some(prior) => {

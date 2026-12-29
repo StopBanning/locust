@@ -276,3 +276,43 @@ fn goes_quiet_after_the_run_ends() {
     assert!(!codex.steer("late"));
     assert_eq!(told.written().len(), written, "nothing is written after the end");
 }
+
+// Not an Electron case (measured on Codex 0.180.0): a new conversation is saved once its first turn begins, so one whose
+// turn never began is not offered to the next message.
+#[test]
+fn a_conversation_whose_first_turn_never_began_is_not_reopened() {
+    for cancelled in [false, true] {
+        let (mut codex, _told) = stand_in(json!({"turn/start": [{"silent": true}]}));
+        codex.answer_within = Duration::from_millis(300);
+        let why = codex.start(&turn_in(Mode::AcceptEdits)).unwrap_err();
+        let end = codex.start_failure(cancelled, &why);
+        assert_eq!(end.kind, if cancelled { "run.cancelled" } else { "run.failed" });
+        assert!(end.payload.get("runtimeThreadId").is_none() && end.thread.is_none(), "{:?}", end.payload);
+    }
+}
+
+#[test]
+fn a_reopened_conversation_whose_turn_got_no_answer_is_kept() {
+    let (mut codex, _told) = stand_in(json!({"turn/start": [{"silent": true}]}));
+    codex.answer_within = Duration::from_millis(300);
+    let mut turn = turn_in(Mode::AcceptEdits);
+    turn.resume = Some("thread_9".into());
+    let why = codex.start(&turn).unwrap_err();
+    let end = codex.start_failure(false, &why);
+    assert_eq!(end.payload["runtimeThreadId"], "thread_9");
+    assert!(end.payload.get("sessionEnded").is_none());
+}
+
+#[test]
+fn a_conversation_codex_no_longer_has_is_said_and_ends_so_the_next_message_starts_fresh() {
+    let (mut codex, _told) = stand_in(json!({"thread/resume": [{"error": "no rollout found for thread id thread_9"}]}));
+    let mut turn = turn_in(Mode::AcceptEdits);
+    turn.resume = Some("thread_9".into());
+    let why = codex.start(&turn).unwrap_err();
+    let end = codex.start_failure(false, &why);
+    assert_eq!(end.payload["sessionEnded"], true);
+    assert_eq!(
+        end.payload["message"],
+        "Codex no longer has this conversation. Send your message again: it starts a fresh one and brings along what was said here. (no rollout found for thread id thread_9)"
+    );
+}
