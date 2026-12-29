@@ -218,3 +218,15 @@ fn class_v2_uses_the_existing_class_renderer_and_not_another_layout() {
     assert!(!may_draw("flowchart-elk LR\nA --> B"));
     assert!(!supported("flowchart-elk LR\nA --> B"));
 }
+
+#[test]
+fn clean_looks_at_most_six_bytes_past_each_mark() {
+    // A `#` or `&` with a wide letter after it lowercased the whole rest of the label to look for `<br>`, so a label
+    // of 8,000 of them lowercased over a hundred million bytes. Each mark now looks at six bytes at most.
+    let label = "#中&é<文".repeat(8000);
+    LOWERED.with(|n| n.set(0));
+    assert_eq!(clean(&label), label);
+    let lowered = LOWERED.with(|n| n.get());
+    assert!(lowered <= 6 * 3 * 8000, "{lowered} bytes lowercased");
+    assert_eq!(clean("<BR>中 a<br/>é b<br />文"), "\n中 a\né b\n文");
+}
