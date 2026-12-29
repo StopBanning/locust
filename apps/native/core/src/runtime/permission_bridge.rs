@@ -91,12 +91,7 @@ impl Bridge {
                         // request whose line comes a moment late reads as nothing and is denied unasked.
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut line = String::new();
-                        let read = BufReader::new(&stream).take(262145).read_line(&mut line);
-                        let answer = (|| {
-                            read.ok()?;
-                            if line.len() > 262144 { return None; }
-                            let v: Value = serde_json::from_str(&line).ok()?;
+                        let answer = answer_request(BufReader::new(&stream), |v| {
                             let name = v["tool_name"].as_str()?;
                             // Plan: a write goes to the plan file or nowhere, answered here with no card.
                             if let Some(answer) = plans.as_deref().and_then(|plans| plan_write_answer(plans, &folder, name, &v["input"])) {
@@ -107,7 +102,7 @@ impl Bridge {
                             let cancelled = || ended() || std::time::Instant::now() >= deadline;
                             let answer = ch.ask_claude(&rid, &mid, v["tool_use_id"].as_str().unwrap_or("permission"), name, &v["input"], &folder, &cancelled).ok();
                             settled(answer, ended(), std::time::Instant::now() >= deadline)
-                        })().unwrap_or_else(|| json!({"behavior":"deny","message":"Locust could not ask you: the run ended or the request was invalid."}));
+                        });
                         let _ = writeln!(stream, "{answer}");
                     });
                 },
@@ -406,6 +401,70 @@ fn peer_closed(stream: &UnixStream) -> bool {
     read == 0 || (read < 0 && io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock)
 }
 
+// The complete frame, including its ending newline, has the same 256 KiB
+// limit as before. This is a transport refusal, not a permission decision.
+#[cfg(any(unix, windows, test))]
+const REQUEST_FRAME_LIMIT: usize = 256 * 1024;
+const REQUEST_TOO_LARGE: &str = "This change was too large for Locust to show, so it was refused.";
+
+#[derive(Debug)]
+struct RequestTooLarge;
+impl std::fmt::Display for RequestTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(REQUEST_TOO_LARGE) }
+}
+impl std::error::Error for RequestTooLarge {}
+
+fn request_too_large_answer() -> Value {
+    json!({"behavior":"deny","message":REQUEST_TOO_LARGE})
+}
+fn is_request_too_large(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|cause| cause.is::<RequestTooLarge>())
+}
+
+// Serialize exactly the existing compact JSON frame, with room for its newline.
+// Stop at the boundary rather than allocating a second copy of an oversized
+// request at the helper. This does not change which complete frames fit.
+#[cfg(any(unix, windows, test))]
+fn checked_request_frame(value: &Value) -> io::Result<Vec<u8>> {
+    struct Frame { bytes: Vec<u8>, too_large: bool }
+    impl Write for Frame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > REQUEST_FRAME_LIMIT - 1 - self.bytes.len() {
+                self.too_large = true;
+                return Err(io::Error::other(RequestTooLarge));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut frame = Frame { bytes: Vec::new(), too_large: false };
+    let result = serde_json::to_writer(&mut frame, value);
+    if frame.too_large { return Err(io::Error::other(RequestTooLarge)); }
+    result?;
+    frame.bytes.push(b'\n');
+    Ok(frame.bytes)
+}
+
+// A failed read or malformed UTF-8/JSON retains the previous generic denial.
+// A successfully read line beyond the existing cap has a distinct reason.
+#[cfg(unix)]
+fn read_request(input: impl BufRead) -> io::Result<Value> {
+    let mut line = String::new();
+    input.take((REQUEST_FRAME_LIMIT + 1) as u64).read_line(&mut line)?;
+    if line.len() > REQUEST_FRAME_LIMIT { return Err(io::Error::other(RequestTooLarge)); }
+    Ok(serde_json::from_str(&line)?)
+}
+
+#[cfg(unix)]
+fn answer_request(input: impl BufRead, answer: impl FnOnce(Value) -> Option<Value>) -> Value {
+    match read_request(input) {
+        Err(error) if is_request_too_large(&error) => Some(request_too_large_answer()),
+        Err(_) => None,
+        Ok(request) => answer(request),
+    }.unwrap_or_else(|| json!({"behavior":"deny","message":"Locust could not ask you: the run ended or the request was invalid."}))
+}
+
 pub fn serve(socket: &str) -> io::Result<()> {
     serve_from(io::stdin().lock(), &mut io::stdout(), socket)
 }
@@ -416,10 +475,11 @@ pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io
     serve_from_with(input, out, |arguments| {
         #[cfg(unix)]
         {
+            let frame = checked_request_frame(arguments)?;
             let mut stream = UnixStream::connect(socket)?;
             // A little longer than the card waits, so that what it says about the wait is what Claude hears.
             stream.set_read_timeout(Some(APPROVAL_WAIT + Duration::from_secs(10)))?;
-            writeln!(stream, "{}", arguments)?;
+            stream.write_all(&frame)?;
             let mut answer = String::new(); BufReader::new(stream).take(262145).read_line(&mut answer)?;
             Ok(serde_json::from_str(&answer)?)
         }
@@ -456,7 +516,10 @@ fn serve_from_with(input: impl BufRead, out: &mut impl Write,
                 let answer = (|| -> io::Result<Value> {
                     if v["params"]["name"] != "approve" { return Err(io::Error::other("Unknown tool")); }
                     ask(&v["params"]["arguments"])
-                })().unwrap_or_else(|_| json!({"behavior":"deny","message":"Locust could not ask you: the window is not reachable."}));
+                })().unwrap_or_else(|error| {
+                    if is_request_too_large(&error) { request_too_large_answer() }
+                    else { json!({"behavior":"deny","message":"Locust could not ask you: the window is not reachable."}) }
+                });
                 json!({"content":[{"type":"text","text":answer.to_string()}]})
             }
             _ => json!({}),
@@ -468,6 +531,71 @@ fn serve_from_with(input: impl BufRead, out: &mut impl Write,
 }
 
 #[cfg(test)]
+mod job258_size_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn argument_with_frame_size(size: usize) -> Value {
+        let mut value = json!({"tool_name":"fixture","input":{"text":""}});
+        let overhead = format!("{value}\n").len();
+        value["input"]["text"] = json!("x".repeat(size - overhead));
+        value
+    }
+
+    #[test]
+    fn job258_size_refusal_at_the_existing_wire_boundary() {
+        let fits = argument_with_frame_size(REQUEST_FRAME_LIMIT);
+        let frame = checked_request_frame(&fits).unwrap();
+        assert_eq!(frame.len(), 256 * 1024);
+        assert_eq!(frame, format!("{fits}\n").into_bytes());
+        let large = argument_with_frame_size(REQUEST_FRAME_LIMIT + 1);
+        assert!(is_request_too_large(&checked_request_frame(&large).unwrap_err()));
+    }
+
+    #[test]
+    fn job258_permission_helper_preserves_the_too_large_reason_not_generic_errors() {
+        // The MCP envelope itself fits Windows' existing separate stdin limit.
+        // Use a synthetic local ask closure: no socket, pipe, card or real tool.
+        let call = json!({"jsonrpc":"2.0","id":42,"method":"tools/call",
+            "params":{"name":"approve","arguments":{"tool_name":"fixture","input":{}}}});
+        let line = format!("{call}\n");
+        for too_large in [true, false] {
+            let mut output = Vec::new();
+            serve_from_with(line.as_bytes(), &mut output, |_| {
+                if too_large {
+                    checked_request_frame(&argument_with_frame_size(REQUEST_FRAME_LIMIT + 1))?;
+                    panic!("oversized request must not proceed")
+                }
+                Err(io::Error::other("Permission request was too large."))
+            }).unwrap();
+            let response: Value = serde_json::from_slice(&output).unwrap();
+            let answer: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(response["id"], 42);
+            assert_eq!(answer["behavior"], "deny");
+            assert_eq!(answer["message"], if too_large { REQUEST_TOO_LARGE } else { "Locust could not ask you: the window is not reachable." });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job258_host_keeps_oversized_frames_out_of_the_request_reader() {
+        let fits = argument_with_frame_size(REQUEST_FRAME_LIMIT);
+        assert_eq!(read_request(Cursor::new(format!("{fits}\n"))).unwrap(), fits);
+        let large = argument_with_frame_size(REQUEST_FRAME_LIMIT + 1);
+        let mut input = Cursor::new(format!("{large}\n").into_bytes());
+        let response = answer_request(&mut input, |_| panic!("oversized request reached the answer callback"));
+        assert_eq!(response["behavior"], "deny");
+        assert_eq!(response["message"], REQUEST_TOO_LARGE);
+        assert_eq!(input.position() as usize, REQUEST_FRAME_LIMIT + 1);
+        for malformed in [&b"{broken}\n"[..], &[0xff,b'\n'][..]] {
+            let response = answer_request(Cursor::new(malformed), |_| panic!("malformed request reached the answer callback"));
+            assert_eq!(response["behavior"], "deny");
+            assert_eq!(response["message"], "Locust could not ask you: the run ended or the request was invalid.");
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "claude_plan_write_tests.rs"]
 mod claude_plan_write_tests;
 
@@ -476,6 +604,22 @@ mod claude_plan_write_tests;
 mod tests {
     use super::*;
     use crate::approval::{Answer, Decision};
+
+    #[test]
+    fn job258_permission_helper_says_why_a_large_change_was_refused() {
+        let call = json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{
+            "name":"approve","arguments":{"tool_name":"fixture","input":{"text":"x".repeat(256 * 1024)}}}});
+        let line = format!("{call}\n");
+        let mut output = Vec::new();
+        // Empty path cannot connect to a permission host. There is no
+        // running tool and no permission decision in this local fixture.
+        serve_from(line.as_bytes(), &mut output, "").unwrap();
+        let reply: Value = serde_json::from_slice(&output).unwrap();
+        let answer: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(reply["id"], 17);
+        assert_eq!(answer["behavior"], "deny");
+        assert_eq!(answer["message"], "This change was too large for Locust to show, so it was refused.");
+    }
 
     /// Electron the-permission-bridge-keeps-its-characters.test.ts: one tools/call line fed in two reads, split inside
     /// "é", reaches the window as the input it was given.
