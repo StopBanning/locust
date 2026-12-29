@@ -1043,3 +1043,44 @@ fn job253_queued_point_note_edited_during_add_survives_its_receipt() {
     assert_eq!(rt.state.page_points.notes.get("point-1").map(|e| e.text.as_str()), Some(newer.as_str()),
         "the accepted packet must not erase a newer note");
 }
+
+
+// A second window's earlier picture is not a saved receipt. The actual
+// Discard in the first window was acknowledged; the second's stale press
+// must explain that the saved queue changed, never tell it all words remain
+// saved and to simply try again.
+#[test]
+fn job259_a_stale_discard_says_the_saved_queue_changed() {
+    #[inline(never)]
+    fn mount(disk: &Disk) -> (Box<Runtime<State>>, mpsc::Receiver<()>) {
+        job222_window(disk.state())
+    }
+    fn discard(rt: &mut Runtime<State>) {
+        let (x, y) = rt.find("queued-discard").expect("the queue's Discard");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    }
+
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let (mut first, ready1) = mount(&disk);
+    job222_land(&mut first, &ready1);
+    let (mut second, ready2) = mount(&disk);
+    job222_land(&mut second, &ready2);
+    assert!(first.find("queued-discard").is_some());
+    assert!(second.find("queued-discard").is_some());
+
+    discard(&mut first);
+    job222_land(&mut first, &ready1);
+    assert!(disk.rows().is_empty(), "the first Discard was saved");
+    assert!(first.state.queue_rows.is_empty());
+    assert_eq!(second.state.queue_rows[0].text, "First words.", "the second window still draws the old picture");
+
+    discard(&mut second);
+    job222_land(&mut second, &ready2);
+    assert!(disk.rows().is_empty(), "the second press didn't bring it back");
+    assert!(second.state.flight.is_none(), "neither Discard sent anything");
+    let warning = "Saved messages changed in another Locust window. Review them before trying again.";
+    assert!(second.elements().iter().any(|e| !e.exiting && e.text.as_deref()==Some(warning)),
+        "show the exact known refusal instead of a generic assurance: {:?}",second.state.queue_error);
+}

@@ -448,7 +448,13 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                         acknowledged(s, tx, intent);
                     }
                     Err(message) => {
-                        s.queue_error = Some(format!("This queue change was not saved. Your queued messages are still here; try again. ({message})"));
+                        s.queue_error = Some(if message == composer::queue_store::QUEUE_CHANGED {
+                            // The checked writer has confirmed a stale view, not the
+                            // old list's continued existence. Say its refusal directly.
+                            message
+                        } else {
+                            format!("This queue change was not saved. Your queued messages are still here; try again. ({message})")
+                        });
                         if let Intent::Rekey { from, to, .. } = &intent {
                             composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, true, None);
                             if s.queue_send_now.as_ref().is_some_and(|(key,_)|key==to) { s.queue_send_now = None; }
