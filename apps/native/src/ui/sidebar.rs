@@ -2553,10 +2553,13 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
             .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
             // Inherits body's 1.55 unitless line-height (shell.css:29, tokens.css:570).
             .child(text(words).font(type_::SIDEBAR_FOOTER.lh(type_::SIDEBAR_FOOTER.size * type_::LEADING)).color(l.c("text-secondary")))
-            .role("button")
+            // Sidebar.tsx:2021–2030: both are ordinary HTML buttons.
+            .role("button").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .label(words)
             .help(help)
             .key(format!("sidebar-footer-{}", words.to_lowercase()))
+            .on_key(enter_on_conversation_button(move |s, _| press(s)))
             .on_press(press)
     };
     // `.lc-sidebar__footer` (shell.css:16975–16980, 20232–20286 at 3f8b2e0b2): inside the nav's 1px right border;

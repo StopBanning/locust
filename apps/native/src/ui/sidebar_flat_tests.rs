@@ -1040,3 +1040,40 @@ fn job259_project_remove_requires_two_deliberate_choices_and_keeps_contents() {
     assert!(!saved.members.contains_key("m_one"));
     assert!(rt.find("recent-m_one").is_some(),"the conversation is still in the list");
 }
+
+// Sidebar.tsx:2021–2030: the two footer destinations are HTML buttons,
+// not pointer-only decorations. Real Tab, Enter and Space on the wide sidebar.
+#[inline(never)]
+fn footer_keys_window(dark:bool)->Box<Runtime<State>>{
+    let mut s=state(vec![mate("tm_wren","Wren")],vec![conv("m_one","Example conversation","Wren",0)]);
+    s.appearance=Some(dark);
+    s.layout_pref="wide".into();
+    s.browser.initialized=true;
+    crate::pages::show(&mut s,crate::pages::Page::Home);
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1240.,860.),Env::new(dark,1.0)));
+    rt.on_key=Some(crate::on_key);
+    for _ in 0..8 {rt.frame(0.05);}
+    rt
+}
+#[test]
+fn job259_wide_footer_board_and_settings_take_real_keyboard_presses(){
+    for dark in [true,false] {
+        let mut rt=footer_keys_window(dark);
+        for (target,other,key,page) in [
+            ("sidebar-footer-board","sidebar-footer-settings",Key::Enter,crate::pages::Page::Board),
+            ("sidebar-footer-settings","sidebar-footer-board",Key::Text(" ".into()),crate::pages::Page::Settings),
+        ]{
+            assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some(other) && e.role=="button"));
+            assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some(target) && e.role=="button"));
+            assert!(!crate::pages::is(&rt.state,page));
+            for _ in 0..160 {
+                if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some(target)){break;}
+                rt.key(Key::Tab.into());rt.frame(0.016);
+            }
+            assert!(rt.elements().iter().any(|e|!e.exiting && e.focused && e.focus_visible && e.key.as_deref()==Some(target)), "Tab never reached {target}");
+            rt.key(key.into());
+            for _ in 0..8 {rt.frame(0.05);}
+            assert!(crate::pages::is(&rt.state,page),"the real key must open {target}");
+        }
+    }
+}
