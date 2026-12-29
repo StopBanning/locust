@@ -53,9 +53,16 @@ pub(super) fn autolink_inline(inl: &mut Inline, image_ranges: &[(usize, usize)])
     }
 }
 
+/// How many would-be links one word may start that turn out not to be links before the rest of
+/// the word is passed over. Each reads to the end of the word, so a word made of nothing else
+/// would be read once for each of them.
+const FALSE_STARTS: usize = 16;
+
 fn scan_bare_urls(text: &str, seg_start: usize, seg_end: usize, out: &mut Vec<(usize, usize, String)>) {
     let bytes = text.as_bytes();
     let mut i = seg_start;
+    // The end of the word being read, and how many false starts it has had.
+    let (mut word_end, mut false_starts) = (seg_start, 0);
     while i < seg_end {
         let rest = &text[i..seg_end];
         let (prefix_len, is_www) = if rest.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
@@ -75,10 +82,13 @@ fn scan_bare_urls(text: &str, seg_start: usize, seg_end: usize, out: &mut Vec<(u
             i += prefix_len;
             continue;
         }
-        let raw_len = rest
-            .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
-            .unwrap_or(rest.len());
-        let mut end = i + raw_len;
+        if i >= word_end {
+            let raw_len = rest
+                .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+                .unwrap_or(rest.len());
+            (word_end, false_starts) = (i + raw_len, 0);
+        }
+        let mut end = word_end;
         trim_gfm_autolink(text, i, prefix_len, &mut end);
         let matched = &text[i..end];
         if valid_autolink_domain(&matched[prefix_len..], is_www) {
@@ -86,7 +96,8 @@ fn scan_bare_urls(text: &str, seg_start: usize, seg_end: usize, out: &mut Vec<(u
             out.push((i, end, dest));
             i = end;
         } else {
-            i += prefix_len;
+            false_starts += 1;
+            i = if false_starts < FALSE_STARTS { i + prefix_len } else { word_end };
         }
     }
 }
