@@ -2859,6 +2859,11 @@ impl DiskProbe {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static INSPECTOR_INPUT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A follow-up is a NEW mission file although MCP returns the original conversation ID.
 pub struct Session {
     dir: PathBuf,
@@ -3193,57 +3198,85 @@ impl Session {
             .find(|meta| meta.mission_id == mission)
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn take_inspector_input_count() -> usize {
+        INSPECTOR_INPUT_COUNT.with(|count| count.replace(0))
+    }
+
+    /// Only the switcher's label is needed for an unselected turn. Borrow
+    /// the metadata already in memory; no event copies or history reads.
+    pub fn inspector_headers(&self) -> impl Iterator<Item = &Metadata> {
+        self.readers.iter().filter_map(|reader| reader.transcript.metadata.as_ref())
+    }
+
+    /// Build just one detail, retaining the adjacent turn's provenance for
+    /// a carry-on note. The index is in the same filtered sequence as the
+    /// switcher's headers (including carried turns).
+    pub fn inspector_report(&self, index: usize, workspace: Option<&str>) -> Option<crate::inspector::RunReport> {
+        let mut turns = self.readers.iter().filter(|reader| reader.transcript.metadata.is_some()).skip(index);
+        let input = Self::inspector_input(turns.next()?)?;
+        let next = turns.next().and_then(|reader| reader.transcript.metadata.as_ref()).map(|m| crate::inspector::NextTurn {
+            mission_id: &m.mission_id,
+            runtime: &m.runtime,
+            model: &m.model,
+            continues_reason: m.continues_reason.as_deref(),
+            started_by_kind: m.started_by_kind.as_deref(),
+        });
+        Some(crate::inspector::build_selected_report(&input, next, workspace))
+    }
+
     pub fn inspector_inputs(&self) -> Vec<crate::inspector::TurnInput> {
-        self.readers
+        self.readers.iter().filter_map(Self::inspector_input).collect()
+    }
+
+    fn inspector_input(reader: &Reader) -> Option<crate::inspector::TurnInput> {
+        let t = &reader.transcript;
+        let m = t.metadata.as_ref()?;
+        let phase = if t.running {
+            "running"
+        } else if t.failed {
+            "failed"
+        } else if t
+            .items
             .iter()
-            .filter_map(|reader| {
-                let t = &reader.transcript;
-                let m = t.metadata.as_ref()?;
-                let phase = if t.running {
-                    "running"
-                } else if t.failed {
-                    "failed"
-                } else if t
-                    .items
-                    .iter()
-                    .any(|i| matches!(i, Item::Note { text, .. } if text == "Stopped"))
-                {
-                    "cancelled"
-                } else {
-                    "completed"
-                };
-                let last_checkpoint_epoch = t
-                    .checkpoints
-                    .iter()
-                    .filter_map(|p| p["epoch"].as_u64())
-                    .max();
-                Some(crate::inspector::TurnInput {
-                    mission_id: m.mission_id.clone(),
-                    prompt: m.prompt.clone(),
-                    runtime: m.runtime.clone(),
-                    cli_version: m.cli_version.clone(),
-                    model: m.model.clone(),
-                    resolved_route_id: m.resolved_route_id.clone(),
-                    sandbox: m.sandbox.clone(),
-                    mode: m.mode.clone(),
-                    continues_reason: m.continues_reason.clone(),
-                    started_by_kind: m.started_by_kind.clone(),
-                    phase: phase.to_owned(),
-                    running: t.running,
-                    events: t.events.values().cloned().collect(),
-                    event_count: t.event_count(),
-                    events_truncated: t.trimmed,
-                    signal_rail: t.signal_rail().to_vec(),
-                    named_files: t.named_files().to_vec(),
-                    checkpoints_count: t.checkpoints.len(),
-                    last_checkpoint_epoch,
-                    integrity_issue_count: usize::from(t.error.is_some())
-                        + usize::from(reader.tail.lines.invalid)
-                        + usize::from(!reader.tail.lines.pending.is_empty() || reader.tail.lines.skipping),
-                    recovery: t.recovery.clone(),
-                })
-            })
-            .collect()
+            .any(|i| matches!(i, Item::Note { text, .. } if text == "Stopped"))
+        {
+            "cancelled"
+        } else {
+            "completed"
+        };
+        let last_checkpoint_epoch = t
+            .checkpoints
+            .iter()
+            .filter_map(|p| p["epoch"].as_u64())
+            .max();
+        #[cfg(any(test, feature = "test-hooks"))]
+        INSPECTOR_INPUT_COUNT.with(|count| count.set(count.get() + 1));
+        Some(crate::inspector::TurnInput {
+            mission_id: m.mission_id.clone(),
+            prompt: m.prompt.clone(),
+            runtime: m.runtime.clone(),
+            cli_version: m.cli_version.clone(),
+            model: m.model.clone(),
+            resolved_route_id: m.resolved_route_id.clone(),
+            sandbox: m.sandbox.clone(),
+            mode: m.mode.clone(),
+            continues_reason: m.continues_reason.clone(),
+            started_by_kind: m.started_by_kind.clone(),
+            phase: phase.to_owned(),
+            running: t.running,
+            events: t.events.values().cloned().collect(),
+            event_count: t.event_count(),
+            events_truncated: t.trimmed,
+            signal_rail: t.signal_rail().to_vec(),
+            named_files: t.named_files().to_vec(),
+            checkpoints_count: t.checkpoints.len(),
+            last_checkpoint_epoch,
+            integrity_issue_count: usize::from(t.error.is_some())
+                + usize::from(reader.tail.lines.invalid)
+                + usize::from(!reader.tail.lines.pending.is_empty() || reader.tail.lines.skipping),
+            recovery: t.recovery.clone(),
+        })
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
