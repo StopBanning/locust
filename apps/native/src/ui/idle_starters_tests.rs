@@ -203,7 +203,7 @@ fn an_account_that_is_not_signed_in_is_named_in_red_and_the_starters_wait() {
 fn an_agent_that_is_not_signed_in_says_so_with_the_line_to_run() {
     // App.tsx:9994-9995 (3f8b2e0b2): `${named} is not signed in, so ${who.name} cannot start yet.` and, where the agent
     // has a sign-in line, ` Sign in from Settings > AI agents, or ${command} in a terminal.`; shared/runtimes.ts:10 names
-    // codex "Codex CLI"; shared/runtime-install.ts:72 and :207 make its line "run codex".
+    // codex "Codex CLI"; shared/runtime-install.ts:72 and :207 make its line "run codex"; ours is the login command itself.
     assert!(APP_TSX.contains("`${named} is not signed in, so ${who.name} cannot start yet. Sign in from Settings > AI agents, or ${command} in a terminal.`"));
     let l = Look::new(true);
     let mut s = state();
@@ -219,7 +219,7 @@ fn an_agent_that_is_not_signed_in_says_so_with_the_line_to_run() {
     let hint = info(&rt, "idle-hint");
     assert_eq!(
         hint.text.as_deref(),
-        Some("Codex CLI is not signed in, so Codec cannot start yet. Sign in from Settings > AI agents, or run codex in a terminal.")
+        Some("Codex CLI is not signed in, so Codec cannot start yet. Sign in from Settings > AI agents, or run codex login in a terminal.")
     );
     assert!(same(hint.text_color.unwrap(), l.c(token(decl(".lc-tone-red.lc-tone-red", "color")))));
     assert!((info(&rt, "idle-starter-0").opacity - 0.5).abs() < 0.01);

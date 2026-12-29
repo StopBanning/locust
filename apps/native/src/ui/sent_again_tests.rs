@@ -411,7 +411,7 @@ fn job153_failure_sign_in_has_the_same_short_label_and_command_title() {
     let payload = json!({ "kind": "authentication-failed", "message": "Your access token could not be refreshed. Please log out and sign in again." });
     let (rt, _) = failed_turn("codex", "gpt-5", payload, |_| {});
     let action = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sign-in-action")).unwrap();
-    assert_eq!((action.label.as_deref(), action.help.as_deref()), (Some("Sign in"), Some("Opens a window that runs: codex")));
+    assert_eq!((action.label.as_deref(), action.help.as_deref()), (Some("Sign in"), Some("Opens a window that runs: codex login")));
 }
 
 // case: Thread.tsx:2150-2154; SignInButton.tsx:56-61,102-112 — render the entire SignInButton beside the failure.
@@ -431,7 +431,7 @@ fn job153_thread_failure_draws_the_command_with_the_refusal_help_in_place_of_its
         s.settings_panel.agents_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
         crate::agents_section::sign_in_test_opener(s, std::sync::Arc::new(|program, args| {
             assert_eq!(program, "codex");
-            assert!(args.is_empty(), "the failure offers first sign-in, not re-sign-in");
+            assert_eq!(args, ["login"], "the login command itself");
             Err(HELP.into())
         }));
     });
@@ -441,7 +441,7 @@ fn job153_thread_failure_draws_the_command_with_the_refusal_help_in_place_of_its
     for _ in 0..8 { rt.frame(0.016); }
     assert!(read(&rt, "sign-in-action").is_none(), "the failed press is replaced, not reoffered");
     let command = read(&rt, "sign-in-action-failed").expect("standalone fallback command");
-    assert_eq!((command.text.as_deref(), command.help.as_deref()), (Some("run codex"), Some(HELP)));
+    assert_eq!((command.text.as_deref(), command.help.as_deref()), (Some("run codex login"), Some(HELP)));
     assert!(command.path.contains("/sign-in/"), "the refusal belongs to the failure offer");
     assert!(!drawn(&rt).texts.iter().any(|s| s.contains(HELP)), "explanation is help, not an extra visible warning");
     rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().mission_id = "another_failed_turn".into());

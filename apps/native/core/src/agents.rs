@@ -196,16 +196,15 @@ pub fn runtime_install_facts(id: &str) -> Option<RuntimeInstallFacts> {
     };
     Some(match id {
         "opencode" => f(RuntimeInstall::Npm("opencode-ai"), None, None, None),
-        "claude" => f(RuntimeInstall::Npm("@anthropic-ai/claude-code"), Some("claude"), Some("claude auth login"), Some("an Anthropic account")),
-        "codex" => f(RuntimeInstall::Npm("@openai/codex"), Some("codex"), Some("codex login"), Some("a ChatGPT account")),
-        // Its own /login, inside the window this opens.
-        "copilot" => f(RuntimeInstall::Npm("@github/copilot"), Some("copilot"), Some("copilot"), Some("a GitHub Copilot subscription")),
+        "claude" => f(RuntimeInstall::Npm("@anthropic-ai/claude-code"), Some("claude auth login"), Some("claude auth login"), Some("an Anthropic account")),
+        "codex" => f(RuntimeInstall::Npm("@openai/codex"), Some("codex login"), Some("codex login"), Some("a ChatGPT account")),
+        "copilot" => f(RuntimeInstall::Npm("@github/copilot"), Some("copilot login"), Some("copilot login"), Some("a GitHub Copilot subscription")),
         "cursor" => f(RuntimeInstall::Vendor("https://cursor.com/cli"), Some("cursor-agent login"), Some("cursor-agent login"), Some("a Cursor account")),
         "muse" => f(RuntimeInstall::Vendor("https://dev.meta.ai"), Some("muse login"), Some("muse login"), Some("a Muse Code subscription")),
-        // Signed into inside `agy` itself: it has no login command; /logout then /login switches accounts.
+        // `agy login` (1.6) signs in; switching accounts is still /logout then /login inside `agy`.
         "antigravity" => RuntimeInstallFacts {
             sign_in_again_note: Some("then type /logout, then /login, and choose the account"),
-            ..f(RuntimeInstall::Vendor("https://antigravity.google/product/antigravity-cli/"), Some("agy"), Some("agy"), Some("a Google account"))
+            ..f(RuntimeInstall::Vendor("https://antigravity.google/product/antigravity-cli/"), Some("agy login"), Some("agy"), Some("a Google account"))
         },
         // Auto Free needs no account; `kilo auth login` is only for a paid model.
         "kilo" => RuntimeInstallFacts {
@@ -294,7 +293,8 @@ pub fn sign_in_command(id: &str, again: bool) -> Option<String> {
 }
 
 /// signInArgs: the words run after the agent's own program to sign in (or sign in again), or `None` for a runtime with
-/// no account. Claude Code and Codex sign in from their own first screen, so theirs is no words at all.
+/// no account. Always the agent's own login command: a bare `claude` opens a prompt where the person has to know to type
+/// /login (Electron opens that; the login commands came later).
 pub fn sign_in_args(id: &str, again: bool) -> Option<Vec<String>> {
     let facts = runtime_install_facts(id)?;
     let line = if again { facts.sign_in_again } else { facts.sign_in }?;
@@ -327,6 +327,8 @@ pub fn sign_in_opened_line(id: &str, again: bool) -> String {
             let trimmed = note.strip_prefix("then ").unwrap_or(note);
             format!("In the window that opened, {trimmed}.")
         }
+        // These open the browser by themselves; the others ask in their own window.
+        None if matches!(id, "claude" | "codex" | "copilot" | "cursor" | "antigravity") => "Sign in on the page that opens in your browser.".to_owned(),
         None => "Finish in the window that opened.".to_owned(),
     }
 }
@@ -1619,6 +1621,20 @@ fn discover_one_logged(machine:&Machine,id:&str,log:&crate::discovery_service::D
     let answer=discover_one(id, &machine.seams(&find));
     if answer.is_some(){log.reasked(id);}
     answer
+}
+
+/// One agent asked alone because something about it may just have changed (a sign-in, a permission granted): no other
+/// program is started, and the held answer and a start read what it said.
+pub fn ask_again(id: &str) -> Option<Found> {
+    let found = if id == "antigravity" {
+        let machine = Machine::this_mac();
+        let find = |c: &str| (machine.find)(c);
+        Some(discover_antigravity_concurrent(&find, &*machine.run))
+    } else {
+        discover_one_now(id)
+    };
+    answered_late(id, found.as_ref());
+    found
 }
 
 /// The last full sweep's answer, as Electron's `discoveryCache` holds it: what a start reads first.

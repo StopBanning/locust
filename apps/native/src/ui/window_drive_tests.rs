@@ -1464,11 +1464,11 @@ fn the_ai_agents_page_lists_each_agent_usable_first_with_what_to_do() {
     let sign_in = elements.iter().find(|e| e.key.as_deref() == Some("agents-sign-in-claude")).expect("Claude's Sign in");
     let status = elements.iter().find(|e| e.key.as_deref() == Some("agents-status-claude")).expect("Claude's status");
     assert_eq!(sign_in.parent, status.parent, "Sign in sits beside Claude's status, not below its detail");
-    assert_eq!((sign_in.label.as_deref(), sign_in.help.as_deref()), (Some("Sign in"), Some("Opens a window that runs: claude")));
+    assert_eq!((sign_in.label.as_deref(), sign_in.help.as_deref()), (Some("Sign in"), Some("Opens a window that runs: claude auth login")));
     assert!(rt.find("agents-copy-sign-in-claude").is_none(), "do not duplicate the command with a Copy control");
     // And Sign in, which opens a Terminal running the agent's own sign-in (recorded here, never opened).
     click(&mut rt, "agents-sign-in-claude");
-    assert_eq!(rt.state.agents_signed_in, vec!["claude".to_owned()]);
+    assert_eq!(rt.state.agents_signed_in, vec!["claude auth login".to_owned()]);
     // The row says to finish in the window that opened, until Locust's own window is back in front (SignInButton):
     // then it offers Sign in again and the agents are asked again.
     assert!(rt.find("agents-sign-in-opened-claude").is_some());

@@ -288,6 +288,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         None => false,
     };
     changed |= poll_sign_in(s);
+    changed |= poll_asked_alone(s);
     changed |= check_vendor_return(s);
     changed |= read_late_answers(s);
     changed |= crate::settings_panel::own_agents_section::poll(s);
@@ -775,6 +776,9 @@ pub(super) struct Installing {
     /// Independent results keep one agent's pending sign-in from replacing another's.
     sign_ins: std::collections::HashMap<String, Latest<Result<(), String>>>,
     sign_in_threads: std::collections::HashMap<String, String>,
+    /// Agents asked alone: while a sign-in is under way, and those not ready when the person comes back.
+    asked_alone: Latest<Vec<Found>>,
+    asked_on_return: Option<std::time::Instant>,
     #[cfg(test)]
     sign_in_fixture: Option<SignInFixture>,
 }
@@ -811,7 +815,8 @@ impl Installing {
     }
 
     pub(super) fn set_waker(&self, waker: rune::Waker) {
-        self.clock.set_waker(waker);
+        self.clock.set_waker(waker.clone());
+        self.asked_alone.set_waker(waker);
     }
 
     fn progress(&self) -> String {
@@ -1249,6 +1254,104 @@ fn finish_sign_in(s: &mut State, id: &str, again: bool, result: Result<(), Strin
         Err(why) => SignInRow::Failed { again, why },
     };
     s.agents_sign_in_rows.insert(id.to_owned(), row);
+    watch_sign_ins(s);
+}
+
+/// How often an agent is asked while its sign-in is under way, and for how long after its window opened.
+const SIGN_IN_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+const SIGN_IN_WATCHED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Coming back to Locust asks the agents that are not ready, at most this often.
+const RETURN_LOOK: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[cfg(test)]
+type AskAlone = std::sync::Arc<dyn Fn(&str, std::time::Duration) -> Option<Found> + Send + Sync>;
+#[cfg(test)]
+thread_local! {
+    static ASK_ALONE: std::cell::RefCell<Option<AskAlone>> = const { std::cell::RefCell::new(None) };
+}
+/// A window test's own answers for agents asked alone. With none, a test asks no agent.
+#[cfg(test)]
+pub(super) fn use_ask_alone(ask: AskAlone) {
+    ASK_ALONE.with(|c| *c.borrow_mut() = Some(ask));
+}
+
+fn ask_alone(s: &State, ids: Vec<String>, after: std::time::Duration) -> bool {
+    if ids.is_empty() || s.agents_install.asked_alone.is_pending() {
+        return false;
+    }
+    #[cfg(not(test))]
+    s.agents_install.asked_alone.request(ids, move |ids| {
+        std::thread::sleep(after);
+        ids.iter().filter_map(|id| agents::ask_again(id)).collect()
+    });
+    #[cfg(test)]
+    if let Some(ask) = ASK_ALONE.with(|c| c.borrow().clone()) {
+        s.agents_install.asked_alone.request(ids, move |ids| ids.iter().filter_map(|id| ask(id, after)).collect());
+    }
+    true
+}
+
+/// The agent a sign-in row belongs to: Settings keeps it under the agent's id, Home and a failed turn with a word before.
+fn agent_of_row(key: &str) -> &str {
+    key.rsplit_once(':').map_or(key, |(_, id)| id)
+}
+
+fn is_connected(s: &State, id: &str) -> bool {
+    s.settings_panel.agents.as_deref().is_some_and(|list| list.iter().any(|f| f.id == id && agents::connected(f)))
+}
+
+/// A sign-in under way is looked at until it lands, so the row turns ready without a click back into Locust.
+fn watch_sign_ins(s: &State) {
+    let mut ids: Vec<String> = s.agents_sign_in_rows.iter()
+        .filter(|(_, row)| matches!(row, SignInRow::Opened { again: false, at } if at.elapsed() < SIGN_IN_WATCHED))
+        .map(|(key, _)| agent_of_row(key).to_owned())
+        .filter(|id| !is_connected(s, id))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ask_alone(s, ids, SIGN_IN_LOOK);
+}
+
+fn poll_asked_alone(s: &mut State) -> bool {
+    let Some(answers) = s.agents_install.asked_alone.take() else { return false };
+    let mut list = s.settings_panel.agents.clone().unwrap_or_default();
+    let before = list.clone();
+    for answer in answers {
+        let id = answer.id.clone();
+        let Some(kept) = keep_known(&list, vec![answer]).pop() else { continue };
+        match list.iter_mut().find(|row| row.id == id) {
+            Some(row) => *row = kept,
+            None => list.push(kept),
+        }
+    }
+    let changed = list != before;
+    if changed {
+        land_discovery(s, list);
+        let State { agents_sign_in_rows: rows, settings_panel, .. } = s;
+        let ready = settings_panel.agents.as_deref().unwrap_or(&[]);
+        rows.retain(|key, row| !(matches!(row, SignInRow::Opened { again: false, .. })
+            && ready.iter().any(|f| f.id == agent_of_row(key) && agents::connected(f))));
+    }
+    watch_sign_ins(s);
+    changed
+}
+
+/// Back in Locust: an agent that was not ready may be now (signed in elsewhere, a macOS question answered), and
+/// nothing else would ask it again once the start's few tries are spent.
+fn ask_those_not_ready(s: &mut State, now: std::time::Instant) {
+    if s.settings_panel.agents_job.is_pending()
+        || s.agents_install.asked_on_return.is_some_and(|at| now.saturating_duration_since(at) < RETURN_LOOK)
+    {
+        return;
+    }
+    let ids = s.settings_panel.agents.as_deref().unwrap_or(&[]).iter()
+        .filter(|f| f.installed && !f.checking && !agents::connected(f) && f.status != agents::Probe::Unsupported
+            && agents::integration_of(&f.id) != agents::Integration::Planned)
+        .map(|f| f.id.clone())
+        .collect();
+    if ask_alone(s, ids, std::time::Duration::ZERO) {
+        s.agents_install.asked_on_return = Some(now);
+    }
 }
 
 fn poll_sign_in(s: &mut State) -> bool {
@@ -1308,8 +1411,8 @@ pub(super) fn window_focused(s: &mut State, now: std::time::Instant) {
     // A refusal's words stay until the person has been away and back; then the button is offered again.
     s.agents_sign_in_rows.retain(|_, row| !matches!(row, SignInRow::Failed { .. })
         && !matches!(row, SignInRow::Opened { at, .. } if now.saturating_duration_since(*at) >= std::time::Duration::from_secs(1)));
-    if !check_vendor_return(s) && s.agents_sign_in_rows.len() < before {
-        check_again(s);
+    if !check_vendor_return(s) {
+        if s.agents_sign_in_rows.len() < before { check_again(s) } else { ask_those_not_ready(s, now) }
     }
 }
 
@@ -1772,8 +1875,13 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 else { crate::look::controls::status_tag_style().line_px() };
             tag.mt((control_h - crate::look::controls::status_tag_style().line_px()) / 2.0)
         };
+        let mut sign_in_action = sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten();
+        // On Home's narrow cell the words after a press go under the row: beside it they cut "not signed in" short.
+        if for_home && matches!(s.agents_sign_in_rows.get(&format!("home:{}", f.id)), Some(SignInRow::Opened { .. } | SignInRow::Failed { .. })) {
+            words = words.children(sign_in_action.take());
+        }
         let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home && !sign_in_on_home && !asking_on_home && !missing_on_home).then_some(tag))
-            .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
+            .children(sign_in_action)
             .children(row_action)
             .key(format!("agents-row-{}", f.id));
         if for_home {

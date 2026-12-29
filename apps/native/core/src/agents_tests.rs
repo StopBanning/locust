@@ -62,8 +62,17 @@ fn install_and_sign_in_lines_are_electrons() {
         let name = g["rows"].as_array().unwrap().iter().find(|r| r["id"] == *id).unwrap()["displayName"].as_str().unwrap();
         assert_eq!(install_command(id).as_deref(), want["command"].as_str(), "{id} install command");
         assert_eq!(install_sentence(id, name), want["sentence"].as_str().unwrap(), "{id} install sentence");
-        assert_eq!(sign_in_command(id, false).as_deref(), want["signIn"].as_str(), "{id} sign in");
-        assert_eq!(sign_in_command(id, true).as_deref(), want["signInAgain"].as_str(), "{id} sign in again");
+        // Electron opens a bare `claude`, `codex`, `copilot` or `agy`, where the person has to type /login. Each has a login
+        // command of its own now, so ours starts that.
+        let ours = match id.as_str() {
+            "claude" => (Some("run claude auth login"), want["signInAgain"].as_str()),
+            "codex" => (Some("run codex login"), want["signInAgain"].as_str()),
+            "copilot" => (Some("run copilot login"), Some("run copilot login")),
+            "antigravity" => (Some("run agy login"), want["signInAgain"].as_str()),
+            _ => (want["signIn"].as_str(), want["signInAgain"].as_str()),
+        };
+        assert_eq!(sign_in_command(id, false).as_deref(), ours.0, "{id} sign in");
+        assert_eq!(sign_in_command(id, true).as_deref(), ours.1, "{id} sign in again");
     }
 }
 
@@ -252,9 +261,12 @@ fn answers_nothing_for_an_id_that_names_no_installable_thing() {
 
 #[test]
 fn sign_in_opened_line_notes_in_window_account_switch_only_when_signing_in_again() {
-    assert_eq!(sign_in_opened_line("claude", false), "Finish in the window that opened.");
-    assert_eq!(sign_in_opened_line("claude", true), "Finish in the window that opened.");
-    assert_eq!(sign_in_opened_line("antigravity", false), "Finish in the window that opened.");
+    assert_eq!(sign_in_opened_line("claude", false), "Sign in on the page that opens in your browser.");
+    assert_eq!(sign_in_opened_line("claude", true), "Sign in on the page that opens in your browser.");
+    assert_eq!(sign_in_opened_line("antigravity", false), "Sign in on the page that opens in your browser.");
+    // These two ask in their own window.
+    assert_eq!(sign_in_opened_line("kilo", false), "Finish in the window that opened.");
+    assert_eq!(sign_in_opened_line("muse", false), "Finish in the window that opened.");
     assert_eq!(
         sign_in_opened_line("antigravity", true),
         "In the window that opened, type /logout, then /login, and choose the account.",
