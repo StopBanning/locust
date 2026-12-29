@@ -444,3 +444,32 @@ fn a_wheel_or_fling_that_is_not_a_number_leaves_the_scroll_where_it_was() {
         }
     }
 }
+
+fn sideways(s: &S, _: &mut Cx<S>) -> El {
+    col().w_full().h_full().padding(10.0)
+        .child(rune::row().key("pane").w(200.0).h(100.0).scroll_x().child(rune::text(s.text.clone()).key("t").font(style()).w(2000.0)))
+}
+
+#[test]
+fn a_sideways_wheel_by_a_value_that_is_not_a_number_leaves_the_scroll_where_it_was() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let s = S { text: "a long line ".repeat(40), width: 2000.0, links: Vec::new(), opened: Vec::new(), field: TextEdit::new(""),
+            with_field: false, anywhere: false, spans: Vec::new() };
+        let mut rt = Runtime::new(s, sideways, (500.0, 400.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        let pane = find(&rt, "pane");
+        let (x, y) = (pane.rect[0] + 50.0, pane.rect[1] + 50.0);
+        let left = |rt: &Runtime<S>| find(rt, "t").rect[0];
+        // One gesture: a plain sideways delta picks the axis, then the bad one.
+        rt.wheel_xy(x, y, -300.0, 0.0);
+        rt.wheel_xy(x, y, bad, 0.0);
+        wait(&mut rt);
+        let now = left(&rt);
+        assert!(now.is_finite() && pane.rect[0] - now >= -0.5 && pane.rect[0] - now <= 1800.5,
+            "by {bad}: the text's left is at {now}, scrolled 0..1800 from {}", pane.rect[0]);
+        let before = left(&rt);
+        rt.wheel_xy(x, y, -40.0, 0.0);
+        wait(&mut rt);
+        assert!((left(&rt) - before).abs() > 39.5, "by {bad}: a wheel after it still scrolls, {before} then {}", left(&rt));
+    }
+}
