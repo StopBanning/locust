@@ -95,6 +95,7 @@ impl TextSystem {
                     let ring = rings
                         .iter()
                         .rev()
+                        .inspect(|_| step(1))
                         .find(|&&(ra, rb, _, rw)| rw > 0.0 && ra < s.end && s.start < rb)
                         .map(|&(_, _, c, rw)| (c, rw * scale));
                     let pad = if s.bg_inline_radius.is_some() { 0.0 } else { s.bg_pad * scale };
@@ -186,6 +187,7 @@ impl TextSystem {
             let span_color = sc.or_else(|| {
                 spans
                     .iter()
+                    .inspect(|_| step(1))
                     .find(|sp| (sp.start as usize) <= a && b <= (sp.end as usize) && sp.color.is_some())
                     .and_then(|sp| sp.color)
             });

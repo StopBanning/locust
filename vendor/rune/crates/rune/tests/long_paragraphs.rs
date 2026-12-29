@@ -275,3 +275,31 @@ fn indexed_span_lookups_draw_every_glyph_line_and_link_where_scanning_every_span
         assert_eq!(a, b, "hovering {key}");
     }
 }
+
+struct Chips { pieces: usize }
+
+/// A paragraph of `n` pieces: inline code on a background with a ring round it, struck-out bold
+/// words, and plain ones.
+fn chips(c: &Chips, _: &mut rune::Cx<Chips>) -> rune::El {
+    let (mut text, mut spans, mut rings, mut strikes) = (String::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..c.pieces {
+        let start = text.len();
+        match i % 3 {
+            0 => { text.push_str("code"); spans.push(Span::new(start, text.len()).mono().bg(ink(i), 2.0)); rings.push((start, text.len(), ink(i + 1), 1.0)); }
+            1 => { text.push_str("gone"); spans.push(Span::new(start, text.len()).bold().color(ink(i))); strikes.push((start, text.len(), None)); }
+            _ => text.push_str("word"),
+        }
+        text.push(' ');
+    }
+    rune::rich(text, spans).key("chips").font(TextStyle::new(14.0, 400.0).lh(20.0)).w(600.0).span_rings(rings).strikes(strikes)
+}
+
+#[test]
+fn painting_a_paragraph_of_ringed_code_and_struck_words_grows_with_their_number_not_its_square() {
+    let g = growth(150, |n| {
+        let mut rt = rune::Runtime::new(Chips { pieces: n }, chips, (640.0, 4000.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.instances.len() > n, "{} drawn", rt.instances.len());
+    });
+    assert!(g < 8.0, "four times the pieces took {g:.1} times the steps");
+}

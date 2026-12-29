@@ -229,6 +229,7 @@ impl TextSpec {
             for span in &self.spans {
                 let mut bounds = vec![span.start, span.end];
                 for &(a, b, _, _) in &self.rings {
+                    crate::text::step(1);
                     bounds.extend([a, b].into_iter().filter(|&p| span.start < p && p < span.end));
                 }
                 bounds.sort_unstable();
