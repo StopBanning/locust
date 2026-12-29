@@ -1025,6 +1025,11 @@ fn hold_launch_words(s:&mut State,request:&FileRequest){
     });
 }
 
+#[cfg(test)]
+pub(super) fn held_launch_count(s: &State) -> usize {
+    s.compare.held_launches.len()
+}
+
 /// Deliberately not a draft, a retry button or a comparison result. Like the
 /// unanswered-send card's text, these are the person's words, not an agent's.
 /// Use the composer's own height limit and a scroll lane rather than clip them.

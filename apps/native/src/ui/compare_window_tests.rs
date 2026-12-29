@@ -2053,7 +2053,8 @@ fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
     let (dirs,store,mut rt)=boxed_window();
     let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
     let mut other=teammate(&dirs.0);other.id="tm_other".into();other.name="Other".into();
-    rt.update(|s,_| s.teammates.push(other));settle(&mut rt);
+    // Both have a conversation, so both have a box: a page without one could show no words anyway.
+    rt.update(|s,_|{let mut team=s.teammates.clone();team.push(other);apply_team(s,team);});settle(&mut rt);
     let original=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
     click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
     let words="A second made-up comparison whose answer is lost.";
@@ -2067,6 +2068,8 @@ fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
     assert_ne!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
     release.send(()).unwrap();
     pump(&mut rt,"the late unknown receipt landed",|s|!compare_view::file_work_busy(s));settle(&mut rt);
+    assert!(rt.find("composer").is_some(),"another box is on screen");
+    assert!(crate::composer_wiring::conversation_draft_key(&rt.state).is_some_and(|key|key!=original));
     assert!(!job259_visible_held_compare(&rt,words),"no unknown text in another box");
     assert!(rt.state.draft.text.is_empty());
     click(&mut rt,"teammate-tm_codec");
@@ -2074,6 +2077,25 @@ fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
     assert!(job259_visible_held_compare(&rt,words),"returning to the original box keeps its held words");
     assert!(rt.state.draft.text.is_empty());
     assert!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty());
+}
+
+#[test]
+fn a_comparison_that_started_or_was_plainly_refused_holds_no_words(){
+    for refused in [false,true] {
+        let (dirs,store,mut rt)=boxed_window();
+        let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+        rt.update(|s,_|s.home.folder_path=Some(dirs.0.join("work").to_string_lossy().into_owned()));
+        click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
+        let (entered,release)=hold_compare_io(&mut rt);
+        let words="A comparison whose answer arrives.";
+        type_and_send(&mut rt,words);entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        if refused { std::fs::write(store.root().join("compares.json"),"{bad JSON").unwrap(); }
+        release.send(()).unwrap();
+        pump(&mut rt,"the launch's own answer",|s|!compare_view::file_work_busy(s));settle(&mut rt);
+        assert_eq!(rt.state.draft.text,if refused {words} else {""},"a refusal gives the words back to the box");
+        assert_eq!(rt.state.compare.problem.is_some(),refused);
+        assert_eq!(compare_view::held_launch_count(&rt.state),0,"known either way: nothing is held (refused: {refused})");
+    }
 }
 
 #[test]
