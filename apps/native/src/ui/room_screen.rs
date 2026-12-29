@@ -715,6 +715,9 @@ pub(super) fn load_snapshot_for(
         } else if tr.metadata.is_none() {
             // No readable mission header, so history cannot establish an ending (App.tsx:4607).
             "unknown"
+        } else if tr.ended_cancelled() {
+            // Recovered phaseFor (mission-store/src/index.ts:1439).
+            "cancelled"
         } else if tr.failed {
             "failed"
         } else {
@@ -2010,14 +2013,16 @@ fn view_post(
             statuses.push(PostMemberStatus {
                 teammate_id: member_id.clone(),
                 name: name.clone(),
-                state: if phase != "failed" && phase != "completed" {
+                state: if phase == "failed" || phase == "cancelled" {
+                    // The member's index/headline count a stop as failed,
+                    // while the answer itself says cancelled (RoomScreen.tsx:1038,1067).
+                    MemberPostState::Failed
+                } else if phase == "completed" {
+                    MemberPostState::Completed
+                } else {
                     MemberPostState::Running {
                         replied: !text.is_empty(),
                     }
-                } else if phase == "failed" {
-                    MemberPostState::Failed
-                } else {
-                    MemberPostState::Completed
                 },
             });
             answers.push(BuiltAnswer {
