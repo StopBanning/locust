@@ -1,7 +1,7 @@
 //! Default Kanban cards: Mermaid 11.17.2 kanbanRenderer.ts, kanbanDb.ts,
 //! rendering-elements/shapes/kanbanItem.ts, clusters.js and styles.ts.
 //
-//! The pinned Jison grammar accepts an id or id[label]. A first-level line
+//! The pinned Jison grammar accepts an id, id[label] or [label]. A first-level line
 //! begins a section, and every deeper line belongs to that section (no nested
 //! cards). Refuse unimplemented metadata and inline formatting, not an
 //! approximate board that loses it.
@@ -36,9 +36,10 @@ fn node(line:&str)->Option<(&str,&str)> {
     // separately cleaned descriptor; a bare node is its own ID and label.
     if let Some((id,label))=line.split_once('[') {
         let label=label.strip_suffix(']')?.trim();
-        let id=id.trim();
         let label=if label.starts_with('"') {label.strip_prefix('"')?.strip_suffix('"')?}else{label};
-        if id.is_empty()||id.chars().any(|c| !(c.is_alphanumeric()||matches!(c,'_'|'-'|' '))) || !plain(label){return None;}
+        // kanban.jison nodeWithoutId: `[label]` alone is its own id, however it reads.
+        let id=match id.trim(){""=>label,id if id.chars().all(|c| c.is_alphanumeric()||matches!(c,'_'|'-'|' '))=>id,_=>return None};
+        if !plain(label){return None;}
         Some((id,label))
     }else{
         if !plain(line)||line.contains(":::") {return None;}
