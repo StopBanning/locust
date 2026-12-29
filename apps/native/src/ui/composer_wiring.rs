@@ -1666,7 +1666,7 @@ pub(super) fn settle_steer(s: &mut State) -> bool {
     true
 }
 
-/// What apps queued while a turn works, read again at most once a second while there is a turn or a row to show
+/// What apps queued while a turn works, including held rows when opening an idle conversation after restart
 /// (the host's app-queue update, App.tsx@3dd0bca:3431 and :7407-7413).
 fn read_app_queue(s: &mut State) {
     if let Some(read) = s.app_queue_job.take() {
@@ -1677,7 +1677,9 @@ fn read_app_queue(s: &mut State) {
     let Some(store) = s.data.as_ref() else {
         return;
     };
-    if !(turn_running(s) || !s.app_queued.is_empty()) || s.app_queue_job.is_pending() {
+    if s.app_queue_job.is_pending()
+        || (page_shown(s) != pages::Page::Conversation && !turn_running(s) && s.app_queued.is_empty())
+    {
         return;
     }
     if s.app_queue_read.is_some_and(|at| at.elapsed() < APP_QUEUE_LOOK) {

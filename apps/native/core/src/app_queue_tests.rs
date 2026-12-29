@@ -1,4 +1,4 @@
-//! The app queue's file: one row per message id, taken before it is sent, put back held, never overwritten damaged.
+//! The app queue's file: one row per message id, held on uncertain dispatch, never overwritten damaged.
 use super::*;
 
 fn queue(tag: &str) -> (AppQueue, PathBuf) {
@@ -22,7 +22,7 @@ fn one_message_id_is_one_row() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-// case: a taken row is gone, and put back held at the front it is not taken again
+// case: a claimed row is out of the waiting list, and releasing it held keeps it from being claimed again
 #[test]
 fn a_taken_row_put_back_held_is_not_taken_again() {
     let (q, root) = queue("take");
@@ -36,6 +36,30 @@ fn a_taken_row_put_back_held_is_not_taken_again() {
     assert_eq!(q.take("c1").unwrap().unwrap().text, "Two");
     assert!(q.take("c1").unwrap().is_none());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_claim_stays_in_the_version_one_queue_and_reopens_held() {
+    let (q, root) = queue("reopen-claim");
+    q.add("c1", "Keep this message.", "m1", "t").unwrap();
+    let claim = q.take("c1").unwrap().unwrap();
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(root.join("app-queued-messages.json")).unwrap(),
+    ).unwrap();
+    assert_eq!(saved["schemaVersion"], 1);
+    let row = &saved["rows"][0];
+    assert_eq!(row["id"], claim.id);
+    assert_eq!(row["text"], "Keep this message.");
+    assert_eq!(row["messageId"], "m1");
+    assert!(row["held"].is_string(), "a version-one reader sees a held message");
+
+    drop(claim);
+    let reopened = AppQueue::at(&root);
+    let rows = reopened.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].held.as_deref().unwrap().contains("could not tell"));
+    assert!(reopened.take("c1").unwrap().is_none(), "an interrupted claim never replays");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 // case: a damaged file is kept and refused, never overwritten
