@@ -31,7 +31,8 @@ base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('succes
 # told what was said up to there.
 rewinding = scenario in ('rewind', 'rewind-edited')
 # `cold`: a follow-up whose session is not on this computer starts again (thread/start), told what was said.
-cold = scenario == 'cold'
+# `cold-earlier`: the same after the turn session_lock_tests writes as Electron's.
+cold = scenario in ('cold', 'cold-earlier')
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario in ('no-model', 'cards-carry-default')
@@ -172,7 +173,8 @@ for line in sys.stdin:
         if rewinding:
             assert 'The person went back to an earlier point in this conversation and changed their message there.' in text and 'Asked: "Synthetic prompt"' in text and 'Hello world' in text, text
         if cold:
-            assert 'Asked: "Synthetic prompt"' in text and 'Hello world' in text and 'went back to an earlier point' not in text, text
+            asked, answered = ('Earlier question', 'Done.') if scenario == 'cold-earlier' else ('Synthetic prompt', 'Hello world')
+            assert f'Asked: "{asked}"' in text and answered in text and 'went back to an earlier point' not in text, text
         assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
         if scenario == 'resume-model-effort':
             assert p['model'] == 'synthetic-model-beta' and p['effort'] == 'high', p
