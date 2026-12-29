@@ -4,11 +4,11 @@
 //! The pinned Jison grammar accepts an id, id[label] or [label]. A first-level line
 //! begins a section, and every deeper line belongs to that section (no nested
 //! cards). Refuse unimplemented metadata and inline formatting, not an
-//! approximate board that loses it.
+//! approximate board that loses it. The one metadata drawn is a card's `@{ priority: … }`.
 
-use rune::{Align, Color, TextStyle};
+use rune::{Align, Color, LineCap, TextStyle};
 
-use super::canvas::{Canvas, Scene, measure_wrap, rounded_rect};
+use super::canvas::{Canvas, Op, Scene, measure_wrap, rounded_rect};
 use super::parts::{Kind, Part};
 use super::{DiagramStyle, MAX_ITEMS, Rejected};
 
@@ -24,6 +24,35 @@ pub(crate) struct Board {
 pub(crate) struct Section {
     pub(crate) label:String,
     pub(crate) cards:Vec<String>,
+    /// Per card, the colour of its priority bar.
+    pub(crate) bars:Vec<Option<Color>>,
+}
+
+/// kanbanItem.ts colorFromPriority: Medium, and any other word, draw no bar.
+fn priority_bar(word:&str)->Option<Color>{
+    let hex=match word{"Very High"=>"#ff0000","High"=>"#ffa500","Low"=>"#0000ff","Very Low"=>"#add8e6",_=>return None};
+    Some(color(hex))
+}
+
+/// `@{ … }` after a node: its priority bar, or `None` when it holds anything else (or does not read).
+fn metadata(data:&str)->Option<Option<Color>>{
+    let inner=data.trim_end().strip_suffix('}')?;
+    if inner.contains(['{','}','@']){return None;}
+    let mut bar=None;
+    let mut seen=false;
+    for pair in inner.split(',').map(str::trim).filter(|p|!p.is_empty()){
+        let (key,value)=pair.split_once(':')?;
+        if key.trim()!="priority"||seen||!value.starts_with(char::is_whitespace){return None;}
+        seen=true;
+        let value=value.trim();
+        let word=match value.as_bytes().first(){
+            Some(q@(b'\''|b'"'))=>value.strip_prefix(*q as char)?.strip_suffix(*q as char)?,
+            _=>value,
+        };
+        if word.is_empty()||word.contains(['\'','"']){return None;}
+        bar=priority_bar(word);
+    }
+    Some(bar)
 }
 
 fn plain(s:&str)->bool {
@@ -31,7 +60,14 @@ fn plain(s:&str)->bool {
         !s.starts_with(['#','-','+']) && !s.chars().any(char::is_control)
 }
 
-fn node(line:&str)->Option<(&str,&str)> {
+fn node(line:&str)->Option<(&str,&str,Option<Color>)> {
+    // kanban.jison: a node, then its shape data in `@{ … }`.
+    let (line,bar)=match line.split_once("@{"){Some((node,data))=>(node.trim_end(),metadata(data)?),None=>(line,None)};
+    let (id,label)=bare_node(line)?;
+    Some((id,label,bar))
+}
+
+fn bare_node(line:&str)->Option<(&str,&str)> {
     // The actual Jison nodeWithId production uses the node's ID and
     // separately cleaned descriptor; a bare node is its own ID and label.
     if let Some((id,label))=line.split_once('[') {
@@ -74,15 +110,18 @@ pub(crate) fn parse<'a>(src:&'a str,rest:&'a str,body:&[&'a str],indents:&[usize
         // a section. A shallower line is an item without section, not
         // a new set of columns. All deeper lines share the last section.
         if indent<level{*rejected=Some(Rejected::Statement(line));return None;}
-        let Some((id,label))=node(line) else{*rejected=Some(Rejected::Statement(line));return None;};
+        let Some((id,label,bar))=node(line) else{*rejected=Some(Rejected::Statement(line));return None;};
         // IDs are SVG DOM identities in the original. Repeated IDs would
         // leave ambiguous parents/positions, so don't invent a second card.
         if !ids.insert(id){*rejected=Some(Rejected::Statement(line));return None;}
         if ids.len()>MAX_ITEMS{*rejected=Some(Rejected::Limit(line));return None;}
         if indent==level{
-            sections.push(Section{label:label.to_owned(),cards:vec![]});
+            // A column is drawn as a group, never as a card: Mermaid draws no bar for it either.
+            sections.push(Section{label:label.to_owned(),cards:vec![],bars:vec![]});
         }else{
-            sections.last_mut()?.cards.push(label.to_owned());
+            let section=sections.last_mut()?;
+            section.cards.push(label.to_owned());
+            section.bars.push(bar);
         }
     }
     if sections.is_empty(){return None;}
@@ -139,6 +178,11 @@ pub(crate) fn draw(board:&Board,paint:&DiagramStyle)->Option<Scene>{
             c.shape(rounded_rect(left,*at,left+ITEM_WIDTH,*at+*h,5.0),fill,border,1.0);
             // kanbanItem.ts:89–98: padding 10 from left; label top 10.
             c.label_at(m,[left+PAD,*at+PAD],font,words,Align::Start);
+            // kanbanItem.ts: a 4 px line, x+2, from y+⌊rx/2⌋ to y+height−⌊rx/2⌋, with SVG's butt ends.
+            if let Some(ink)=section.bars[j]{
+                let x=left+2.0;
+                c.ops.push(Op::Stroke{points:vec![[x,*at+2.0],[x,*at+*h-2.0]],closed:false,width:4.0,cap:LineCap::Butt,color:ink});
+            }
         }
     }
     // Keep the shared scene fitter/card; no second layout for SVG.
