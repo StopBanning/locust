@@ -356,6 +356,8 @@ pub struct Door {
     before_accept: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The editors' sessions on this door, closed with it.
     editors: Option<Arc<crate::cli_sessions::CliSessions>>,
+    /// Sends what apps left waiting: a run's end does it, and that end may have come as the last engine went away.
+    send_waiting: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 pub(crate) struct VoiceDoor {
@@ -439,6 +441,7 @@ impl Door {
                 tools.drain(ended);
             }
         }));
+        let waiting = Arc::downgrade(&tools);
         let dir = store.root().to_path_buf();
         let host = Editors { engine: Engine { store, settings: settings.clone(), voice: false }, dir: dir.clone() };
         let editors = Arc::new(crate::cli_sessions::CliSessions::live(Arc::new(host)));
@@ -449,6 +452,10 @@ impl Door {
         });
         let mut door = Self::with(dir, exe, settings, call);
         door.editors = Some(editors);
+        door.send_waiting = Some(Arc::new(move || {
+            let Some(tools) = waiting.upgrade() else { return };
+            let _ = std::thread::Builder::new().name("locust-app-queue".into()).spawn(move || tools.drain(""));
+        }));
         door
     }
 
@@ -495,6 +502,7 @@ impl Door {
             protect_file: None,
             disposed: AtomicBool::new(false),
             editors: None,
+            send_waiting: None,
         }
     }
 
@@ -672,6 +680,7 @@ impl Door {
             .unwrap_or_default();
         let enabled = saved.enabled;
         *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+        if let Some(send) = &self.send_waiting { send(); }
         if enabled && let Err(why) = self.start() {
             return self.state(Some(why));
         }
