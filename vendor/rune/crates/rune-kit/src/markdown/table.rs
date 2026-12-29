@@ -7,10 +7,10 @@ use super::style::{TableBody, TableFrame};
 /// Estimated bytes of column widths kept beyond the tables on screen.
 const WIDTHS_BYTES: usize = 1 << 20;
 
-/// A setter's points: zero when negative, NaN or infinite, so a width never goes non-finite.
 /// How many columns every body row draws a cell of its own for, empty or not.
 const OWN_CELLS: usize = 32;
 
+/// A setter's points: zero when negative, NaN or infinite, so a width never goes non-finite.
 fn pts(x: f32) -> f32 {
     if x.is_finite() { x.max(0.0) } else { 0.0 }
 }

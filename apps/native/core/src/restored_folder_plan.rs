@@ -1,7 +1,7 @@
 //! The local, durable continuation of one reviewed restored-folder Apply.
 //! No background work resumes it. Each phase compares the exact old or
 //! already-written value under its own store gate before advancing.
-use super::{FolderMove, FOLDERS_CHANGED, NOT_SAVED};
+use super::{FolderMove, FOLDERS_CHANGED, NOT_SAVED, ONE_UNTOLD};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -395,7 +395,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         if refused || !plan.moves.iter().all(Move::done) { return Err(NOT_SAVED.into()); }
         plan.complete = true;
         save(store, &plan)?;
-        if untold { return Err(NOT_SAVED.into()); }
+        if untold { return Err(ONE_UNTOLD.into()); }
         Ok(())
     })();
     (applied, result)
@@ -681,7 +681,7 @@ mod tests {
         let ledger=f.ledger("mission_sample");
         // Locust stopped while it was writing: the last line has no end.
         std::fs::OpenOptions::new().append(true).open(&ledger).unwrap().write_all(b"{\"recordType\":\"mission.ev").unwrap();
-        let _=apply(&f.store,f.reviewed(),None);
+        assert_eq!(apply(&f.store,f.reviewed(),None).1,Err(ONE_UNTOLD.to_owned()),"it says the folders were moved");
         assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
         // The card says to press Apply folders again; the person does.
         if let Some((id,reviewed))=pending(&f.store).unwrap() { let _=apply(&f.store,&reviewed,Some(&id)); }
