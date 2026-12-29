@@ -1189,6 +1189,24 @@ mod tests {
         assert_eq!(host.arrivals_ready(&second_id, host.now().timestamp_millis()), vec!["report.md"]);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn a_file_routine_run_by_hand_whose_start_went_unanswered_can_be_kept() {
+        // Run now names no arrived file, so there is no old file receipt to protect: Keep is the way out.
+        let (_profile, store, id, _watch) = f1311_profile();
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(|_,_| Err("Locust's engine did not answer: synthetic missing receipt".into())));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        assert!(runner.run(&id, None).is_err());
+        runner.reconcile().unwrap();
+        let held = crate::routines::progress::get(&store, &id).unwrap().unwrap();
+        assert_eq!(held["execution"]["status"], "held");
+        let request = crate::routine_runner::RecoveryRequest {
+            routine_id: id.clone(), attempt_id: held["execution"]["attemptId"].as_str().unwrap().to_owned(),
+            step: 1, decision: crate::routine_runner::Decision::Keep,
+        };
+        assert_eq!(runner.recover(&request).unwrap(), Ok(()));
+    }
 }
 
 #[cfg(test)]
