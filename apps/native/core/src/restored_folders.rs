@@ -108,8 +108,8 @@ pub fn find_restored_folders(folders: &[KnownFolder], home: &Path) -> Vec<Restor
 pub const FOLDERS_CHANGED: &str = "The folders changed. Open the folder list again.";
 pub const WAIT_FOR_RUNS: &str = "Wait for the running conversations to finish, then apply these folders.";
 pub const NOT_SAVED: &str = "Some folders could not be saved. Open the folder list to review what remains.";
-/// The move is finished; only a conversation that cannot be read got no note of it.
-pub const ONE_UNTOLD: &str = "The folders were moved. A conversation that could not be read was left as it was.";
+/// The move is finished; only a conversation that has changed or cannot be read got no note of it.
+pub const ONE_UNTOLD: &str = "The folders were moved. A conversation that has changed or could not be read was left as it was.";
 
 /// The scan the restore card is filled from (index.ts `FOLDER_RESTORE_LIST_CHANNEL`): teammates' own folders are
 /// learned first, so a teammate set to work in a folder from the other computer is looked for too.

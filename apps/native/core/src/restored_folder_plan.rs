@@ -375,7 +375,9 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
                 match crate::ledger_write::append_folder_move_once(&path, &mission.mission, &mission.run,
                     &one.reviewed.id, &plan.id, &message) {
                     Ok(()) => {}
-                    // A conversation that cannot be read is never told, on this press or the next: the move goes on
+                    // Deleted, or in the Trash, since the move was reviewed: there is nobody to tell.
+                    Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                    // One that has changed or cannot be read is never told, on this press or the next: the move goes on
                     // without it, or its folder would wait for ever and no message could be sent there.
                     Err(why) if why.kind() == io::ErrorKind::InvalidData => untold = true,
                     Err(_) => {
@@ -636,12 +638,27 @@ mod tests {
     }
 
     #[test]
-    fn a_teammate_given_another_folder_while_the_rest_waits_keeps_it() {
+    fn a_conversation_deleted_since_the_move_was_reviewed_does_not_hold_the_folder() {
         let f=Fixture::new();
         let ledger=f.ledger("mission_sample");
-        let healthy=std::fs::read(&ledger).unwrap();
         let p=f.ready();
-        std::fs::write(&ledger,b"not a record").unwrap();
+        std::fs::remove_file(&ledger).unwrap();
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert!(!ledger.exists(),"it is not made again");
+        assert!(pending(&f.store).unwrap().is_none());
+        assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_teammate_given_another_folder_while_the_rest_waits_keeps_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let may=|path:&Path,mode| std::fs::set_permissions(path,std::fs::Permissions::from_mode(mode)).unwrap();
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        // A refusal that passes: the file may not be opened for the moment.
+        may(&ledger,0o000);
         assert!(apply(&f.store,f.reviewed(),Some(&p.id)).1.is_err());
         let waiting=read(&f.store).unwrap().unwrap();
         assert!(waiting.moves[0].team_done&&!waiting.moves[0].missions[0].done);
@@ -649,7 +666,7 @@ mod tests {
         assert_eq!(team["teammates"][0]["folder"],f.moved.path);
         team["teammates"][0]["folder"]=json!(f.other);
         f.store.save_json("teammates.json",&team).unwrap();
-        std::fs::write(&ledger,healthy).unwrap();
+        may(&ledger,0o600);
         apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
         assert_eq!(crate::people::team(&f.store).unwrap()["teammates"][0]["folder"],json!(f.other));
         assert!(pending(&f.store).unwrap().is_none());
@@ -730,7 +747,8 @@ mod tests {
         std::fs::remove_file(&ledger).unwrap();
         std::fs::write(&ledger,&text).unwrap();
         let (replaced,bytes)=(ledger.clone(),text.into_bytes());
-        let _=apply(&f.store,f.reviewed(),Some(&p.id));
+        assert_eq!(apply(&f.store,f.reviewed(),Some(&p.id)).1,Err(ONE_UNTOLD.to_owned()));
         assert_eq!(std::fs::read(&replaced).unwrap(),bytes);
+        assert!(pending(&f.store).unwrap().is_none(),"and the folder does not wait for it");
     }
 }
