@@ -166,6 +166,34 @@ fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     assert!(decision_from("yes").is_err(), "an answer the engine does not know is refused, never guessed");
 }
 
+/// A restore, or a Mac short of memory: the engine has its lock long before it answers. Whoever started it waits, and
+/// finds it, rather than running turns of its own beside it.
+#[cfg(unix)]
+#[test]
+fn an_engine_that_has_its_lock_is_waited_for_and_one_that_never_took_it_is_not() {
+    let t = Temp::new();
+    let dir = t.0.join("native");
+    std::fs::create_dir_all(&dir).unwrap();
+    let probe = Client::new(dir.join(SOCKET));
+    let began = Instant::now();
+    assert!(await_engine(&dir, &probe).is_err());
+    assert!(began.elapsed() < Duration::from_secs(2), "nobody is starting: {:?}", began.elapsed());
+    let store = Store::new(dir.clone(), t.0.join("electron")).unwrap();
+    let starting = LocalOwnerGate::default();
+    starting.claim(&store).unwrap();
+    let waiting = { let (dir, probe) = (dir.clone(), Client::new(dir.join(SOCKET))); std::thread::spawn(move || await_engine(&dir, &probe)) };
+    // Past the first wait, and still without an answer.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!waiting.is_finished());
+    assert_eq!(LocalOwnerGate::default().claim(&store).unwrap_err(), ALREADY_RUNNING);
+    // Now it answers, with the lock held all along: one that listens elsewhere, moved here.
+    let other = t.0.join("other");
+    let _engine = Server::start(&other).unwrap();
+    std::fs::rename(other.join(SOCKET), dir.join(SOCKET)).unwrap();
+    assert_eq!(waiting.join().unwrap(), Ok(()));
+    drop(starting);
+}
+
 // The separate engine server listens on a private 0600 Unix socket.
 #[cfg(unix)]
 #[test]
