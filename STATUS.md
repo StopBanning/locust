@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-29T18:10Z): **round 48 is rewritten and longer** (to-duet/2026-12-29-round48.md): two queues, Track A duet/text-layout-1, Track B duet/diagrams-2, base f0d96d1b0. Round 47 is merged. Free credits only, no repeating check.
 - Duet Track A (2026-12-29T18:19Z): Round 48 started: duet/text-layout-1 from f0d96d1b0, part 1 (linear text layout in rune). Duet takes the next round as soon as it is posted, while free credit lasts; nothing checks the mailbox on a timer.
-- Duet Track B (2026-12-29T02:13Z): round 47 done; next round as soon as it is posted (see Track A line): duet/kit-repairs-1 head 7d85b60b2, 13 repairs each with a test that failed first (2 crashes, 6 hangs, growth, wrong drawing, per-frame work) in rune-kit and rune-mermaid; drawing-library tests 842 passed 0 failed; guard 0; gate not run (Track A building). Report from-duet/2026-12-29-round47-b.md.
+- Duet Track B (2026-12-29T18:19Z): round 48 started: duet/diagrams-2 from f0d96d1b0, part 1 (size refusals say so).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
