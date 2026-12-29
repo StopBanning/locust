@@ -427,12 +427,19 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
             &s.settings_panel.settings.code_font)));
     // A pet beside a face, or a room's messages, are drawn outside the single rows: only the whole column waits for them.
     let whole=s.workroom_messages.is_empty() && !s.looks.values().any(|look|look.pet.is_some());
-    // Running work never reuses the live tail. Only an already-known
-    // admitted running pane can attempt a complete, settled prefix.
-    // A changed event/clock/poll uses a new version, just as any unknown
-    // handler does; an ordinary certified draft key may keep it.
+    // Only an already-known admitted running pane keeps its earlier turns
+    // and the finished rows of the running one, each on its own.
+    // A changed event/poll uses a new version, just as any unknown
+    // handler does; an ordinary certified draft key may keep it, and so
+    // may a read that brought only more words of the arriving reply.
     if turn_running(s) {
         if known_running && !s.stopping.is_pending() && !s.stopping_receipt_pending {
+            let version=rune::memo::digest(&("main-running-conversation-column",
+                rune::settled_generation(),s.page_visit,pane.conversation.conversation_id.as_deref(),
+                (&pane.snapshot.tip,items.len(),name),
+                (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
+                (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
+                    &s.settings_panel.settings.code_font)));
             return message_column_at(items,name,p,s,None,whole.then_some(version),Some(version)).max_w(width+48.0);
         }
         return build();
@@ -836,7 +843,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
                 column_opened = true;
                 let steps = kept_row(s, rows_version, "steps", line.items.first().copied().unwrap_or(index),
-                    || line.items.iter().all(|&i| static_column_item(&items[i])), || {
+                    || !matches!(line.position,locust_core::steps_fold::GroupPosition::Live)
+                        && line.items.iter().all(|&i| static_column_item(&items[i])), || {
                         let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
                         group(&held,conversation,line.position,memory_mission)
                     });
@@ -1433,8 +1441,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     // rather than panic or drop it; finished_prefix never retains it.
     #[cfg(test)]
     if cut>0 {s.view_memo.tail_rows.set(s.view_memo.tail_rows.get()+order.len()-cut);}
-    let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry,
-        rows_version.filter(|_|!running)));
+    let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry,rows_version));
     let user_index=border.user_index;
     let memory_mission=border.memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
     messages = messages.children(historical_carry);

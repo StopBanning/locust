@@ -36,6 +36,7 @@ thread_local! {
     // A conservative thread-wide generation: another runtime's callback
     // may invalidate too, but never licenses stale view reuse.
     static NON_TEXT_EDITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SETTLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many commits (runs of a view that go on to the screen) have started on this thread,
@@ -50,7 +51,17 @@ pub fn commit_generation() -> u64 {
 /// is unrelated to that work; this counter does not version external data.
 pub fn non_text_edit_generation() -> u64 { NON_TEXT_EDITS.get() }
 
+/// [`non_text_edit_generation`], except that a commit for nothing but an arrival a poll vouched
+/// for ([`Tx::only_arrived`](crate::Tx::only_arrived)) leaves it where it is.
+pub fn settled_generation() -> u64 { SETTLED.get() }
+
 pub(crate) fn non_text_edit() {
+    NON_TEXT_EDITS.set(NON_TEXT_EDITS.get().wrapping_add(1));
+    SETTLED.set(SETTLED.get().wrapping_add(1));
+}
+
+/// A commit for an arrival alone: new for everything except what [`settled_generation`] keeps.
+pub(crate) fn arrived() {
     NON_TEXT_EDITS.set(NON_TEXT_EDITS.get().wrapping_add(1));
 }
 

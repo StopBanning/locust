@@ -365,7 +365,7 @@ mod live_check;
 pub(crate) use live_check::fold_live;
 mod frame;
 mod cx;
-pub use cx::{Cx, Env, Waker, commit_generation, non_text_edit_generation};
+pub use cx::{Cx, Env, Waker, commit_generation, non_text_edit_generation, settled_generation};
 pub(crate) use cx::non_text_edit;
 pub(crate) use cx::caret_of;
 pub(crate) use cx::{valid_zoom, zoom_rect};

@@ -304,7 +304,7 @@ pub use runtime::TextSelection;
 pub use runtime::TitlebarAction;
 pub use runtime::TouchPhase;
 pub use runtime::Waker;
-pub use runtime::{commit_generation, non_text_edit_generation};
+pub use runtime::{commit_generation, non_text_edit_generation, settled_generation};
 #[doc(hidden)]
 pub use runtime::set_unseen_road;
 #[doc(hidden)]

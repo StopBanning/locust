@@ -545,7 +545,9 @@ impl<S: 'static> Runtime<S> {
                 why |= CommitWhy::POLL;
                 self.watch.meter.poll();
             }
+            let only_arrived = one.only_arrived;
             merge(&mut tx, one);
+            tx.only_arrived = only_arrived;
         }
         if self.playground.as_ref().is_some_and(|p| p.polls()) {
             let mut one = self.transaction();
@@ -553,6 +555,7 @@ impl<S: 'static> Runtime<S> {
             if self.poll_playground(clock, &mut one) {
                 ran = true;
                 why |= CommitWhy::POLL;
+                tx.only_arrived = false;
             }
             merge(&mut tx, one);
         }
