@@ -1338,3 +1338,50 @@ fn waiting_says_so_when_every_card_is_already_in_the_chat() {
     let last = h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
     assert_eq!(last, "Everything waiting on you is already above. Answer it on its card.");
 }
+
+#[test]
+fn sleep_keeps_an_unsent_answer_and_replays_only_messages_from_the_sleep_interval() {
+    let h = make_harness("wake-answer", two_mates());
+    h.clock.store(3_600_000, Ordering::SeqCst);
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    events.message(incoming("user_1", "chat_1", "before", Some("/ada first"), 3_600_000));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+
+    let sent_before = h.app.transport.sent.lock().unwrap().len();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    h.clock.store(10_801_000, Ordering::SeqCst);
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before);
+    let file = h.dir.join("fake-chat.json");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved["turns"].as_array().unwrap().iter().any(|turn| turn["missionId"] == "m_1"));
+
+    events.connected();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while h.app.transport.sent.lock().unwrap().len() == sent_before {
+        assert!(std::time::Instant::now() < deadline, "queued answer was never sent");
+        std::thread::yield_now();
+    }
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before + 1);
+
+    for _ in 0..2 {
+        events.message(incoming("user_1", "chat_1", "during", Some("/ada while asleep"), 4_000_000));
+    }
+    events.message(incoming("user_1", "chat_1", "old", Some("/ada before open"), 2_000_000));
+    assert_eq!(h.started.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_wake_from_a_removed_transport_cannot_mark_the_link_connected() {
+    let h = make_harness("wake-removed", two_mates());
+    pair_chat(&h);
+    let events = h.app.events.lock().unwrap().clone().unwrap();
+    h.link.remove();
+    events.reconnecting(crate::chat_sleep::test_gap());
+    events.connected();
+    assert!(h.app.transport.stopped.load(Ordering::SeqCst));
+    assert!(!h.link.settings().connected);
+    assert!(!events.may_reconnect());
+}

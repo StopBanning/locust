@@ -7,7 +7,7 @@ use crate::chat_discord::{DiscordOptions, create_discord_link};
 use crate::chat_http::{HttpClient, HttpRequest, HttpResponse, WsCallbacks, WsClient, WsConnection};
 use crate::chat_link::{ChatAlert, ChatLink, ChatLinkOptions, ChatMission, ChatStart, ChatTeammate, SettledHow, TokenInput};
 use crate::chat_slack::{SlackOptions, create_slack_link};
-use crate::chat_telegram::{TelegramOptions, create_telegram_link};
+use crate::chat_telegram::{TelegramOptions, create_native_telegram_link};
 use crate::native::{self, Send};
 use crate::phone_alerts::{AskKind, PhoneAlert, PhoneAlerts, PhoneAlertsOptions};
 use crate::scout::scheduler::ScoutScheduler;
@@ -360,7 +360,7 @@ fn host() -> Option<Arc<ChatHost>> {
         SlackOptions { http: http.clone(), ws, api: None },
         build_options(dir.clone()),
     );
-    let telegram = create_telegram_link(
+    let telegram = create_native_telegram_link(
         TelegramOptions { http, api: None, poll_seconds: None },
         build_options(dir.clone()),
     );

@@ -7,15 +7,16 @@ use crate::chat_link::{
     ButtonStyle, ChatApp, ChatBot, ChatEvents, ChatIncoming, ChatLink, ChatLinkOptions, ChatPress, ChatSendExtra,
     ChatTransport, ChatWords, ParsedCommand, TokenInput, create_chat_link,
 };
+use crate::chat_sleep::{Retry, SAMPLE_EVERY, SLACK_GRACE, SleepCheck, SleepGap};
 use crate::chat_slack_fmt::{
     SLACK_CARD_MAX, SLACK_MESSAGE_MAX, is_slack_app_token, is_slack_bot_token, slack_escape, slack_messages, slack_plain,
     slack_whole,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SLACK_FILE: &str = "slack.json";
 pub const SLACK_API: &str = "https://slack.com";
@@ -120,7 +121,10 @@ struct SocketState {
     socket: Option<Arc<dyn WsConnection>>,
     conn_id: u64,
     hello_conn: Option<u64>,
+    seen_actions: VecDeque<String>,
     backoff_ms: u64,
+    retry: Option<Retry>,
+    waking_until: Option<Instant>,
 }
 
 struct SlackTransport {
@@ -132,6 +136,7 @@ struct SlackTransport {
     stopped: AtomicBool,
     sock: Mutex<SocketState>,
     wake: Condvar,
+    sleep: Mutex<SleepCheck>,
     #[cfg(test)]
     wait_wakes: std::sync::atomic::AtomicUsize,
 }
@@ -161,10 +166,17 @@ impl SlackTransport {
             events,
             local,
             stopped: AtomicBool::new(false),
-            sock: Mutex::new(SocketState { socket: None, conn_id: 0, hello_conn: None, backoff_ms: 1_000 }),
+            sock: Mutex::new(SocketState { socket: None, conn_id: 0, hello_conn: None, seen_actions: VecDeque::new(), backoff_ms: 1_000, retry: None, waking_until: None }),
             wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
             #[cfg(test)]
             wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let watch = t.clone();
+        std::thread::spawn(move || {
+            while watch.wait_for(SAMPLE_EVERY) {
+                watch.clone().check_wake();
+            }
         });
         let t2 = t.clone();
         std::thread::spawn(move || t2.open());
@@ -196,6 +208,15 @@ impl SlackTransport {
     }
 
     fn open(self: &Arc<Self>) {
+        self.clone().check_wake();
+        let at = crate::invariants::lock(&self.sock).waking_until;
+        if let Some(at) = at {
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                self.later(left.as_millis() as u64);
+                return;
+            }
+        }
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_once())).is_err() {
             if self.stopped.load(Ordering::SeqCst) {
                 return;
@@ -214,7 +235,7 @@ impl SlackTransport {
     }
 
     fn open_once(self: &Arc<Self>) {
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::SeqCst) || !self.events.may_reconnect() {
             return;
         }
         {
@@ -226,10 +247,12 @@ impl SlackTransport {
             Ok(res) => res["url"].as_str().unwrap_or("").to_owned(),
             Err(err) => {
                 if REFUSED.contains(&err.error.as_str()) {
-                    self.events.trouble(TOKEN_REFUSED, true);
+                    self.refused(TOKEN_REFUSED);
                     return;
                 }
-                self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
+                if err.status != 0 || crate::invariants::lock(&self.sock).waking_until.is_none() {
+                    self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
+                }
                 let wait = {
                     let mut s = crate::invariants::lock(&self.sock);
                     let w = s.backoff_ms;
@@ -240,7 +263,7 @@ impl SlackTransport {
                 return;
             }
         };
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::SeqCst) || !self.events.may_reconnect() {
             return;
         }
         if !allowed_ws_url(&url, self.local) {
@@ -263,27 +286,71 @@ impl SlackTransport {
                 if s.conn_id == conn_id && !self.stopped.load(Ordering::SeqCst) {
                     s.socket = Some(ws);
                 } else {
+                    drop(s);
                     ws.close(1000, "stopped");
                 }
             }
-            Err(_) => {
-                let wait = crate::invariants::lock(&self.sock).backoff_ms;
-                self.later(wait);
-            }
+            Err(_) => self.closed(conn_id),
         }
     }
 
     fn later(self: &Arc<Self>, ms: u64) {
-        if self.stopped.load(Ordering::SeqCst) {
-            return;
+        {
+            let mut state = crate::invariants::lock(&self.sock);
+            if self.stopped.load(Ordering::SeqCst) || state.retry.is_some() {
+                return;
+            }
+            let at = Instant::now() + Duration::from_millis(ms);
+            state.retry = Some(Retry { at: at.max(state.waking_until.unwrap_or(at)), service_wait: false });
         }
         let t = self.clone();
         std::thread::spawn(move || {
-            if !t.wait_for(Duration::from_millis(ms)) {
-                return;
+            {
+                let mut state = crate::invariants::lock(&t.sock);
+                while let Some(retry) = &state.retry {
+                    let left = retry.at.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        state.retry = None;
+                        break;
+                    }
+                    state = t.wake.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+                }
             }
             t.open();
         });
+    }
+
+    fn after_sleep(self: &Arc<Self>, now: Instant, gap: SleepGap) {
+        if !self.events.may_reconnect() {
+            return;
+        }
+        let old = {
+            let mut state = crate::invariants::lock(&self.sock);
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let at = now + SLACK_GRACE;
+            state.waking_until = Some(at);
+            if let Some(retry) = &mut state.retry {
+                retry.after_sleep(at);
+            }
+            let old = state.socket.take();
+            if old.is_some() {
+                state.conn_id += 1;
+            }
+            old
+        };
+        self.events.reconnecting(gap);
+        self.wake.notify_all();
+        if let Some(ws) = old {
+            self.later(SLACK_GRACE.as_millis() as u64);
+            ws.close(1001, "computer woke");
+        }
+    }
+
+    fn refused(&self, message: &str) {
+        self.stop();
+        self.events.trouble(message, true);
     }
 
     fn incoming_of(&self, event: &Value) -> ChatIncoming {
@@ -328,8 +395,15 @@ impl SlackTransport {
 
     fn received(self: &Arc<Self>, conn_id: u64, raw: &str) {
         let Ok(env) = serde_json::from_str::<Value>(raw) else { return };
+        let socket = {
+            let state = crate::invariants::lock(&self.sock);
+            if self.stopped.load(Ordering::SeqCst) || state.conn_id != conn_id {
+                return;
+            }
+            state.socket.clone()
+        };
         if let Some(eid) = env["envelope_id"].as_str() {
-            if let Some(ws) = crate::invariants::lock(&self.sock).socket.clone() {
+            if let Some(ws) = socket {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _ = ws.send_text(&json!({ "envelope_id": eid }).to_string());
                 }));
@@ -341,24 +415,31 @@ impl SlackTransport {
             Some("hello") => {
                 {
                     let mut s = crate::invariants::lock(&self.sock);
+                    if s.conn_id != conn_id || self.stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
                     s.hello_conn = Some(conn_id);
                     s.backoff_ms = 1_000;
+                    s.waking_until = None;
                 }
                 self.events.connected();
             }
             Some("disconnect") => {
                 if env["reason"].as_str() == Some("link_disabled") {
-                    self.events.trouble(
+                    self.refused(
                         "Socket Mode is off for the Slack app, so Locust cannot hear it. Turn it on in the app\u{2019}s settings, under Socket Mode.",
-                        true,
                     );
                     return;
                 }
                 let old_ws = {
                     let mut s = crate::invariants::lock(&self.sock);
+                    if s.conn_id != conn_id || self.stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    s.conn_id += 1;
                     s.socket.take()
                 };
-                self.open();
+                self.later(0);
                 if let Some(ws) = old_ws {
                     ws.close(1000, "refresh");
                 }
@@ -370,6 +451,16 @@ impl SlackTransport {
                 }
             }
             Some("interactive") if env["payload"]["type"].as_str() == Some("block_actions") => {
+                if let Some(id) = env["envelope_id"].as_str() {
+                    let mut state = crate::invariants::lock(&self.sock);
+                    if state.seen_actions.iter().any(|seen| seen == id) {
+                        return;
+                    }
+                    if state.seen_actions.len() == 500 {
+                        state.seen_actions.pop_front();
+                    }
+                    state.seen_actions.push_back(id.to_owned());
+                }
                 let p = &env["payload"];
                 let action = &p["actions"][0];
                 let data = action["action_id"]
@@ -390,7 +481,7 @@ impl SlackTransport {
     }
 
     fn closed(self: &Arc<Self>, conn_id: u64) {
-        let (was_hello, wait_ms) = {
+        let (warn, wait_ms) = {
             let mut s = crate::invariants::lock(&self.sock);
             if s.conn_id != conn_id {
                 return;
@@ -410,9 +501,9 @@ impl SlackTransport {
                 s.backoff_ms = (s.backoff_ms * 2).min(60_000);
                 w
             };
-            (was_hello, wait)
+            (!was_hello && s.waking_until.is_none(), wait)
         };
-        if !was_hello {
+        if warn {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
             }));
@@ -422,7 +513,7 @@ impl SlackTransport {
 
     fn failed(&self, err: &SlackError, what: &str) {
         if REFUSED.contains(&err.error.as_str()) {
-            self.events.trouble(TOKEN_REFUSED, true);
+            self.refused(TOKEN_REFUSED);
         } else if err.error == "missing_scope" {
             self.events.problem("The Slack app is missing a permission Locust needs. Make it again from Locust\u{2019}s link, then paste its tokens.");
         }
@@ -431,10 +522,18 @@ impl SlackTransport {
 }
 
 impl ChatTransport for SlackTransport {
+    fn check_wake(self: Arc<Self>) {
+        let gap = crate::invariants::lock(&self.sleep).slept();
+        if let Some(gap) = gap {
+            self.after_sleep(Instant::now(), gap);
+        }
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let ws = {
             let mut sock = crate::invariants::lock(&self.sock);
+            sock.retry = None;
             self.wake.notify_all();
             sock.socket.take()
         };
@@ -947,8 +1046,9 @@ mod tests {
             events: Arc::new(NoopEvents),
             local: false,
             stopped: AtomicBool::new(false),
-            sock: Mutex::new(SocketState { socket: None, conn_id: 0, hello_conn: None, backoff_ms: 1_000 }),
+            sock: Mutex::new(SocketState { socket: None, conn_id: 0, hello_conn: None, seen_actions: VecDeque::new(), backoff_ms: 1_000, retry: None, waking_until: None }),
             wake: Condvar::new(),
+            sleep: Mutex::new(SleepCheck::start()),
             wait_wakes: std::sync::atomic::AtomicUsize::new(0),
         });
 

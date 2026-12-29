@@ -47,6 +47,7 @@ pub mod ledger_failure;
 pub mod setup_notes;
 pub mod chat_slack;
 pub mod chat_slack_fmt;
+mod chat_sleep;
 pub mod chat_telegram;
 pub mod chat_telegram_fmt;
 #[cfg(test)]

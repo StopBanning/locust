@@ -1157,3 +1157,73 @@ fn job249_c0_slack_entropy_refuses_before_transport_or_save_and_keeps_old_code()
     assert_eq!(std::fs::read(h.dir.join(SLACK_FILE)).unwrap(), before);
     assert!(h.link.settings().connected);
 }
+
+#[test]
+fn slack_wake_replaces_the_exact_socket_and_shortens_an_existing_retry() {
+    struct WakeHttp {
+        offline_once: AtomicBool,
+        api: SlackGuardHttp,
+    }
+
+    impl HttpClient for WakeHttp {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+            if self.offline_once.swap(false, Ordering::SeqCst) {
+                return Err("network is still coming back".into());
+            }
+            self.api.send(request)
+        }
+    }
+
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let acked = Arc::new(Mutex::new(Vec::new()));
+    let http = Arc::new(WakeHttp {
+        offline_once: AtomicBool::new(false),
+        api: SlackGuardHttp { panic_open_once: AtomicBool::new(false) },
+    });
+    let events = Arc::new(SlackGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_message_once: AtomicBool::new(false),
+        panic_trouble_once: AtomicBool::new(true),
+    });
+    let transport = SlackTransport::start(slack_guard_tokens(), &slack_guard_bot(), SlackOptions {
+        http: http.clone(),
+        ws: Arc::new(SlackGuardWsClient {
+            ws_tx: Mutex::new(ws_tx),
+            acked: acked.clone(),
+            panic_send_once: Arc::new(AtomicBool::new(false)),
+            auto_hello: AtomicBool::new(false),
+        }),
+        api: Some(Arc::new(|| "http://127.0.0.1:9998".into())),
+    }, events.clone());
+
+    let first = ws_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    wait_until(|| crate::invariants::lock(&transport.sock).socket.is_some(), "first socket installed");
+    first.on_message(json!({"type":"hello"}).to_string());
+    conn_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    http.offline_once.store(true, Ordering::SeqCst);
+    transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+    first.on_message(slack_guard_event("old_socket", "leftover callback"));
+    first.on_close(1006);
+    assert!(msg_rx.try_recv().is_err());
+
+    let second = ws_rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    assert!(events.panic_trouble_once.load(Ordering::SeqCst), "wake's temporary network failure should be quiet");
+    wait_until(|| crate::invariants::lock(&transport.sock).socket.is_some(), "second socket installed");
+    crate::invariants::lock(&transport.sock).backoff_ms = 60_000;
+    second.on_close(1006);
+    transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+
+    let third = ws_rx.recv_timeout(Duration::from_secs(3)).expect("wake shortened the already scheduled retry");
+    wait_until(|| crate::invariants::lock(&transport.sock).socket.is_some(), "third socket installed");
+    third.on_message(json!({"type":"hello"}).to_string());
+    third.on_message(slack_guard_event("delivered", "after sleep"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after sleep");
+    assert_eq!(*acked.lock().unwrap(), vec!["delivered".to_owned()]);
+    transport.stop();
+    transport.after_sleep(Instant::now(), crate::chat_sleep::test_gap());
+    assert!(crate::invariants::lock(&transport.sock).retry.is_none());
+    assert!(ws_rx.try_recv().is_err());
+}

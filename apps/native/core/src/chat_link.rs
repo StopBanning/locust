@@ -7,6 +7,7 @@ use crate::chat_apps::{
     CHAT_LINK_MS, CHAT_STALE_MS, ChatAppBot, ChatAppChat, ChatAppCode, ChatAppId, ChatAppLink, ChatAppSettings,
     ChatTeammateRef, SlackTokens, addressed_teammate, teammate_commands,
 };
+use crate::chat_sleep::SleepGap;
 use crate::command_plain::plain_command;
 use crate::own_models::SecretBox;
 use crate::protocol_tags::unwrap_protocol_tags;
@@ -166,6 +167,10 @@ pub trait ChatEvents: Send + Sync {
     fn message(&self, incoming: ChatIncoming);
     fn press(&self, press: ChatPress);
     fn connected(&self);
+    fn reconnecting(&self, _gap: SleepGap) {}
+    fn may_reconnect(&self) -> bool {
+        true
+    }
     fn trouble(&self, message: &str, stop: bool);
     fn problem(&self, message: &str);
     fn note(&self, detail: &str);
@@ -175,6 +180,7 @@ pub trait ChatEvents: Send + Sync {
 
 pub trait ChatTransport: Send + Sync {
     fn stop(&self);
+    fn check_wake(self: Arc<Self>) {}
     fn send(&self, place: &str, text: &str, extra: &ChatSendExtra) -> Option<String>;
     fn edit(&self, place: &str, message: &str, text: &str);
     fn typing(&self, _place: &str) {}
@@ -343,6 +349,9 @@ struct State {
     link: Option<LinkCode>,
     wrong_codes: usize,
     connected: bool,
+    reconnecting: bool,
+    pending_ends: HashSet<String>,
+    sleep_gaps: Vec<SleepGap>,
     message: Option<String>,
     transport: Option<Arc<dyn ChatTransport>>,
     commands_set: String,
@@ -435,6 +444,13 @@ pub struct ChatLink {
 
 struct EventsAdapter {
     link: std::sync::Weak<ChatLink>,
+    stopped: Arc<StopSignal>,
+}
+
+impl EventsAdapter {
+    fn current(&self, state: &State) -> bool {
+        state.ticker_stop.as_ref().is_some_and(|signal| Arc::ptr_eq(signal, &self.stopped))
+    }
 }
 
 /// Provider diagnostics are untrusted text too. In addition to the common
@@ -457,34 +473,66 @@ fn safe_provider_words(words: &str, secret: Option<&str>) -> String {
 
 impl ChatEvents for EventsAdapter {
     fn message(&self, incoming: ChatIncoming) {
-        if let Some(link) = self.link.upgrade() {
-            link.handle_message(incoming);
+        if !self.stopped.is_stopped() && let Some(link) = self.link.upgrade() {
+            link.check_transport_wake();
+            if !self.stopped.is_stopped() {
+                link.handle_message(incoming);
+            }
         }
     }
 
     fn press(&self, press: ChatPress) {
-        if let Some(link) = self.link.upgrade() {
+        if !self.stopped.is_stopped() && let Some(link) = self.link.upgrade() {
             link.handle_press(press);
         }
     }
 
     fn connected(&self) {
-        if let Some(link) = self.link.upgrade() {
-            let mut s = crate::invariants::lock(&link.state);
-            if !s.connected || s.message.is_some() {
-                s.connected = true;
-                s.message = None;
-                let settings = link.settings_from(&s);
-                drop(s);
-                link.emit_changed(settings);
+        let Some(link) = self.link.upgrade() else { return };
+        let settings = {
+            let mut state = crate::invariants::lock(&link.state);
+            if !self.current(&state) {
+                return;
             }
+            let changed = !state.connected || state.message.is_some();
+            state.connected = true;
+            state.reconnecting = false;
+            state.message = None;
+            changed.then(|| link.settings_from(&state))
+        };
+        if let Some(settings) = settings {
+            link.emit_changed(settings);
         }
+        link.flush_pending_ends(&self.stopped);
+    }
+
+    fn reconnecting(&self, gap: SleepGap) {
+        let Some(link) = self.link.upgrade() else { return };
+        let settings = {
+            let mut state = crate::invariants::lock(&link.state);
+            if !self.current(&state) {
+                return;
+            }
+            let changed = state.connected;
+            state.reconnecting = true;
+            state.sleep_gaps.push(gap);
+            state.connected = false;
+            changed.then(|| link.settings_from(&state))
+        };
+        if let Some(settings) = settings {
+            link.emit_changed(settings);
+        }
+    }
+
+    fn may_reconnect(&self) -> bool {
+        !self.stopped.is_stopped() && self.link.upgrade().is_some_and(|link| (link.options.refusal)().is_none())
     }
 
     fn trouble(&self, msg: &str, stop: bool) {
         if let Some(link) = self.link.upgrade() {
             let transport_to_stop = {
                 let mut s = crate::invariants::lock(&link.state);
+                if !self.current(&s) { return; }
                 s.connected = false;
                 s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 if stop {
@@ -508,6 +556,7 @@ impl ChatEvents for EventsAdapter {
         if let Some(link) = self.link.upgrade() {
             let settings = {
                 let mut s = crate::invariants::lock(&link.state);
+                if !self.current(&s) { return; }
                 s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 link.settings_from(&s)
             };
@@ -524,13 +573,14 @@ impl ChatEvents for EventsAdapter {
     fn offset(&self) -> Option<i64> {
         let link = self.link.upgrade()?;
         let s = crate::invariants::lock(&link.state);
-        s.saved.as_ref().and_then(|sv| sv.offset)
+        self.current(&s).then(|| s.saved.as_ref().and_then(|sv| sv.offset)).flatten()
     }
 
     fn set_offset(&self, offset: i64) {
         if let Some(link) = self.link.upgrade() {
             let snapshot = {
                 let mut s = crate::invariants::lock(&link.state);
+                if !self.current(&s) { return; }
                 if let Some(sv) = s.saved.as_mut() {
                     sv.offset = Some(offset);
                 }
@@ -553,6 +603,9 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             link: None,
             wrong_codes: 0,
             connected: false,
+            reconnecting: false,
+            pending_ends: HashSet::new(),
+            sleep_gaps: Vec::new(),
             message: None,
             transport: None,
             commands_set: String::new(),
@@ -1217,10 +1270,11 @@ impl ChatLink {
         };
         self.stop_transport();
 
-        let (before, snapshot) = {
+        let (before, snapshot, changed_bot) = {
             let mut s = crate::invariants::lock(&self.state);
             let before = (s.saved.clone(), s.secret.clone(), s.link.clone());
             let same = s.saved.as_ref().filter(|prev| prev.bot.id == bot.id).cloned();
+            let changed_bot = same.is_none();
             let mut next = same.unwrap_or_else(|| Saved {
                 token: sealed.clone(),
                 bot: bot.clone(),
@@ -1246,7 +1300,7 @@ impl ChatLink {
                 s.wrong_codes = 0;
             }
             s.saved = Some(next.clone());
-            (before, Some(next))
+            (before, Some(next), changed_bot)
         };
 
         if self.persist_snapshot(snapshot).is_err() {
@@ -1261,6 +1315,11 @@ impl ChatLink {
             return out;
         }
 
+        if changed_bot {
+            let mut state = crate::invariants::lock(&self.state);
+            state.reconnecting = false;
+            state.pending_ends.clear();
+        }
         self.start_transport();
         let settings = self.settings();
         self.emit_changed(settings.clone());
@@ -1303,6 +1362,8 @@ impl ChatLink {
             s.link = None;
             s.message = None;
             s.held.clear();
+            s.reconnecting = false;
+            s.pending_ends.clear();
             (ks, ksec, self.settings_from(&s))
         };
         let _ = self.persist_snapshot(None);
@@ -1426,6 +1487,7 @@ impl ChatLink {
                 signal.stop();
             }
             s.connected = false;
+            s.sleep_gaps.clear();
             s.transport.take()
         };
         if let Some(t) = transport {
@@ -1436,7 +1498,7 @@ impl ChatLink {
     fn start_transport(self: &Arc<Self>) {
         let (secret, bot, stop_signal) = {
             let mut s = crate::invariants::lock(&self.state);
-            if s.disposed || s.transport.is_some() {
+            if s.disposed || s.ticker_stop.is_some() || s.transport.is_some() {
                 return;
             }
             let (Some(sv), Some(sec)) = (s.saved.as_ref(), s.secret.as_ref()) else {
@@ -1448,18 +1510,21 @@ impl ChatLink {
             s.ticker_stop = Some(signal.clone());
             (sec, bot, signal)
         };
-        let events: Arc<dyn ChatEvents> = Arc::new(EventsAdapter { link: Arc::downgrade(self) });
+        let events: Arc<dyn ChatEvents> = Arc::new(EventsAdapter {
+            link: Arc::downgrade(self),
+            stopped: stop_signal.clone(),
+        });
         let t = self.app.connect(&secret, &bot, events);
         {
             let mut s = crate::invariants::lock(&self.state);
-            if s.disposed || s.transport.is_some() {
+            if s.disposed || stop_signal.is_stopped() {
                 drop(s);
                 t.stop();
                 return;
             }
             s.transport = Some(t);
         }
-        let _ = (secret, bot);
+        self.flush_pending_ends(&stop_signal);
         let weak = Arc::downgrade(self);
         let every = ticker_period();
         std::thread::spawn(move || {
@@ -1643,6 +1708,7 @@ impl ChatLink {
             s.wrong_codes = 0;
             s.message = None;
             s.held.clear();
+            s.pending_ends.clear();
             s.saved.clone()
         };
         let _ = self.persist_snapshot(snapshot);
@@ -2222,6 +2288,42 @@ impl ChatLink {
         let _ = self.persist_snapshot(snapshot);
     }
 
+    fn check_transport_wake(&self) {
+        let transport = crate::invariants::lock(&self.state).transport.clone();
+        if let Some(transport) = transport {
+            transport.check_wake();
+        }
+    }
+
+    fn flush_pending_ends(self: &Arc<Self>, signal: &Arc<StopSignal>) {
+        let pending: Vec<_> = {
+            let state = crate::invariants::lock(&self.state);
+            if !state.connected || state.transport.is_none()
+                || state.ticker_stop.as_ref().is_none_or(|current| !Arc::ptr_eq(signal, current))
+            {
+                return;
+            }
+            state.pending_ends.difference(&state.ending).cloned().collect()
+        };
+        if !pending.is_empty() {
+            let link = self.clone();
+            let signal = signal.clone();
+            std::thread::spawn(move || {
+                for id in pending {
+                    let ready = {
+                        let mut state = crate::invariants::lock(&link.state);
+                        state.connected
+                            && state.ticker_stop.as_ref().is_some_and(|current| Arc::ptr_eq(&signal, current))
+                            && state.pending_ends.remove(&id)
+                    };
+                    if ready {
+                        link.run_ended(&id);
+                    }
+                }
+            });
+        }
+    }
+
     fn run_ended(&self, mission_id: &str) {
         {
             let mut s = crate::invariants::lock(&self.state);
@@ -2236,27 +2338,42 @@ impl ChatLink {
             }
         }
         self.run_ended_now(mission_id);
-        crate::invariants::lock(&self.state).ending.remove(mission_id);
+        let retry = {
+            let mut state = crate::invariants::lock(&self.state);
+            state.ending.remove(mission_id);
+            state.connected && state.transport.is_some() && state.pending_ends.remove(mission_id)
+        };
+        if retry {
+            self.run_ended(mission_id);
+        }
     }
 
     fn run_ended_now(&self, mission_id: &str) {
+        // A paused worker may finish before the periodic wake check gets its turn.
+        self.check_transport_wake();
+        let from_here = self.from_here(mission_id);
         let cards_for_mission: Vec<String> = {
-            let s = crate::invariants::lock(&self.state);
+            let mut s = crate::invariants::lock(&self.state);
             let Some(sv) = s.saved.as_ref() else { return };
             if sv.chat.is_none() {
                 return;
             }
-            sv.cards
+            let cards: Vec<_> = sv.cards
                 .iter()
                 .filter(|c| c.mission_id == mission_id)
                 .map(|c| c.approval_id.clone())
                 .chain(s.posting.iter().filter(|(_, post)| post.mission_id == mission_id).map(|(id, _)| id.clone()))
-                .collect()
+                .collect();
+            if s.reconnecting && (from_here.is_some() || !cards.is_empty()) {
+                s.pending_ends.insert(mission_id.to_owned());
+                return;
+            }
+            cards
         };
         for approval_id in cards_for_mission {
             self.settle(&approval_id, "The turn ended before this was answered.");
         }
-        let Some((turn, successor_of)) = self.from_here(mission_id) else {
+        let Some((turn, successor_of)) = from_here else {
             return;
         };
         if turn.is_some() && (self.options.carried)(mission_id) {
@@ -2277,6 +2394,10 @@ impl ChatLink {
         let now = self.now();
         let (origin, teammate_id, conversation_id, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
+            if s.reconnecting {
+                s.pending_ends.insert(mission_id.to_owned());
+                return;
+            }
             let sv = s.saved.as_mut();
             let origin = turn.or_else(|| {
                 successor_of
@@ -2330,7 +2451,7 @@ impl ChatLink {
         if !incoming.direct || incoming.bot || incoming.from.is_empty() {
             return;
         }
-        let bot = {
+        let (bot, during_sleep) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.disposed { return; }
             let Some(bot) = s.saved.as_ref().map(|sv| sv.bot.clone()) else { return };
@@ -2343,7 +2464,7 @@ impl ChatLink {
                 let drop_n = s.seen.len() - 500;
                 s.seen.drain(..drop_n);
             }
-            bot
+            (bot, s.sleep_gaps.iter().any(|gap| gap.contains(incoming.sent_at)))
         };
 
         let mut reply = Replier::new(self, incoming.respond.clone(), incoming.answer_to.clone());
@@ -2439,7 +2560,7 @@ impl ChatLink {
             }
         }
 
-        let stale = self.now().saturating_sub(incoming.sent_at) > CHAT_STALE_MS;
+        let stale = !during_sleep && self.now().saturating_sub(incoming.sent_at) > CHAT_STALE_MS;
         let stale_msg = || {
             format!(
                 "This came while Locust was closed (sent {}), so nothing was started. Send it again to start it now.",

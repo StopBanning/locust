@@ -189,3 +189,74 @@ fn f509_quitting_joins_an_ordinary_relay_read_without_waiting_for_its_answer() {
     quit.join().unwrap();
     assert!(finished_before_external_release, "the ordinary relay call was not given its shutting-down owner's lifetime");
 }
+
+#[test]
+fn sleep_reopens_the_phone_room_and_flushes_an_unsubmitted_answer() {
+    let (f, _tick) = Fixture::new();
+    f.pc.new_code();
+    let link = LinkKeys { seal: [0; 32], open: [0; 32] };
+    let (message, original_until) = {
+        let mut st = f.pc.inner.state.lock().unwrap();
+        let connection = st.socket.as_ref().unwrap().0;
+        let held = st.saved.as_mut().unwrap();
+        held.devices.push(SavedDevice {
+            id: "fixture-phone".into(), name: "Phone".into(), key: "fixture".into(),
+            added: 0, seen: None, seq: 7, push: None, desk: false,
+            desk_seen: HashMap::new(), via: None,
+        });
+        let room = held.room.clone();
+        st.keys.insert("fixture-phone".into(), link);
+        let message = DeviceMessage { connection, room, link, n: String::new(), c: String::new() };
+        (message, st.pairing.as_ref().unwrap().until)
+    };
+    let clock = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(1);
+    let mut sleep = SleepCheck::new(clock, wall);
+    assert!(sleep.observe(clock + Duration::from_secs(1), wall + Duration::from_secs(601)).is_some());
+    assert!(f.pc.inner.after_sleep(message.connection));
+    f.pc.inner.send_device_reply("fixture-phone", &message, json!({"t":"fixture-reply"}));
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        {
+            let st = f.pc.inner.state.lock().unwrap();
+            if st.socket.as_ref().is_some_and(|(id, _)| *id != message.connection) {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the next relay call waited out its ordinary 60-second backoff");
+        std::thread::yield_now();
+    }
+    let callback = loop {
+        let callback = f.socket.callbacks.lock().unwrap().as_ref().unwrap().clone();
+        callback.on_message(json!({"t":"ok","as":"pc","devices":["fixture-phone"]}).to_string());
+        if f.pc.connected() {
+            break callback;
+        }
+        assert!(Instant::now() < deadline, "replacement callbacks were never installed");
+        std::thread::yield_now();
+    };
+    callback.on_message("pong".into());
+    let expected = json!({"t":"fixture-reply"}).to_string();
+    while !f.socket.writes.lock().unwrap().contains(&expected) {
+        assert!(Instant::now() < deadline, "the replacement never sent the held reply");
+        std::thread::yield_now();
+    }
+    let st = f.pc.inner.state.lock().unwrap();
+    assert_eq!(st.pairing.as_ref().unwrap().until, original_until);
+    assert_eq!(st.saved.as_ref().unwrap().devices[0].seq, 7);
+    assert!(st.deferred_replies.is_empty());
+}
+
+#[test]
+fn sleep_leaves_a_phone_room_that_is_being_removed_alone() {
+    let (f, _tick) = Fixture::new();
+    let connection = {
+        let mut st = f.pc.inner.state.lock().unwrap();
+        st.saved.as_mut().unwrap().closing = true;
+        st.socket.as_ref().unwrap().0
+    };
+    assert!(!f.pc.inner.after_sleep(connection));
+    let st = f.pc.inner.state.lock().unwrap();
+    assert!(!st.retry_scheduled);
+    assert!(!f.socket.closed.load(Ordering::SeqCst));
+}
