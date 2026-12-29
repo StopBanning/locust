@@ -30,6 +30,8 @@ fn a_commit_that_reuses_every_memo_row_but_one_grows_with_the_rows_not_their_squ
         rt.frame(0.0);
         let counted = steps(|| {
             for k in 1..=3 {
+                // A different row each time: its badge was kept in place while other rows changed.
+                rt.state.edited = rows / 2 + k as usize;
                 rt.state.edits = k;
                 rt.invalidate();
                 rt.frame(1.0);
@@ -37,8 +39,16 @@ fn a_commit_that_reuses_every_memo_row_but_one_grows_with_the_rows_not_their_squ
         });
         let e = rt.elements();
         assert!(e.iter().any(|e| e.text.as_deref() == Some("row 0 edit 0")));
-        assert!(e.iter().any(|e| e.text.as_deref() == Some(format!("row {} edit 3", rows / 2).as_str())), "the edited row was built again");
+        assert!(e.iter().any(|e| e.text.as_deref() == Some(format!("row {} edit 3", rows / 2 + 3).as_str())), "the edited row was built again");
         assert!(e.iter().any(|e| e.text.as_deref() == Some(format!("#{}", rows - 1).as_str())));
+        // The rows kept across commits draw what rows built afresh draw.
+        let mut fresh = Runtime::new(List { rows, edited: rows / 2 + 3, edits: 3 }, list, (400.0, 20.0 * rows as f32 + 40.0), Env::new(true, 1.0));
+        fresh.frame(0.0);
+        fresh.frame(1.0);
+        let drawn = |rt: &Runtime<List>| rt.instances.iter().map(|i| format!("{:?} {:?} {:?} {:?}", i.rect, i.fill, i.params, i.clip)).collect::<Vec<_>>();
+        assert_eq!(drawn(&rt), drawn(&fresh), "{rows} rows");
+        let boxes = |rt: &Runtime<List>| rt.elements().into_iter().map(|e| format!("{} {:?} {:?}", e.path, e.text, e.rect)).collect::<Vec<_>>();
+        assert_eq!(boxes(&rt), boxes(&fresh), "{rows} rows");
         counted
     };
     let (small, big) = (edit(100), edit(400));

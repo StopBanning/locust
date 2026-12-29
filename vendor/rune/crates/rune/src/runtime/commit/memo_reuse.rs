@@ -767,10 +767,24 @@ impl crate::memo::MemoCache {
         };
         // Nested memos inside an outer memo that was reused whole stay live at their rebased index.
         if !self.flattened.is_empty() {
+            // The reused spans by old start, a span reused twice kept once (the first, as a scan
+            // finds it): when they lie apart, each memo's span is the last starting at or before
+            // it, found by search instead of through every span for every memo.
+            let mut by_old: Vec<usize> = (0..reused.len()).collect();
+            by_old.sort_by_key(|&k| reused[k].old_start);
+            by_old.dedup_by(|later, first| reused[*later].old_start == reused[*first].old_start && reused[*later].len == reused[*first].len);
+            crate::memo::reuse_step(by_old.len());
+            let apart = by_old.windows(2).all(|w| reused[w[0]].old_start + reused[w[0]].len <= reused[w[1]].old_start);
             self.flattened.retain(|_, flat| {
-                let Some(span) = reused.iter().inspect(|_| crate::memo::reuse_step(1)).find(|s| {
-                    flat.start >= s.old_start && flat.start + flat.len <= s.old_start + s.len
-                }) else {
+                let holds = |s: &&ReusedSpan| flat.start >= s.old_start && flat.start + flat.len <= s.old_start + s.len;
+                let found = if apart && flat.len > 0 {
+                    crate::memo::reuse_step(1);
+                    let j = by_old.partition_point(|&k| reused[k].old_start <= flat.start);
+                    j.checked_sub(1).map(|j| &reused[by_old[j]]).filter(holds)
+                } else {
+                    reused.iter().inspect(|_| crate::memo::reuse_step(1)).find(holds)
+                };
+                let Some(span) = found else {
                     return false;
                 };
                 flat.start = span.new_start + (flat.start - span.old_start);
