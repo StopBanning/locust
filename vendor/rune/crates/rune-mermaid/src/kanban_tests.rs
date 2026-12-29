@@ -87,3 +87,19 @@ fn job240_kanban_bounds_rows_and_source_before_layout(){
     assert!(crate::render(&huge,&DiagramStyle::neutral(true)).is_none());
     assert!(crate::unreadable_reason(&huge).unwrap().contains("too big"));
 }
+
+#[test]
+fn a_card_or_section_with_no_id_is_its_own_label(){
+    // Mermaid's own example: `[Create Documentation]` has no id, and its label is its id.
+    let b=parsed("kanban\n  Todo\n    [Create Documentation]\n    docs[Write the blog]\n  [In progress]\n    [\"Draw it\"]");
+    assert_eq!(b.sections.iter().map(|s|s.label.as_str()).collect::<Vec<_>>(),["Todo","In progress"]);
+    assert_eq!(b.sections[0].cards,["Create Documentation","Write the blog"]);
+    assert_eq!(b.sections[1].cards,["Draw it"]);
+    assert!(crate::render("kanban\nTodo\n  [Card]",&DiagramStyle::neutral(false)).is_some());
+    // An id is a word; a label standing in for one may say more.
+    assert_eq!(parsed("kanban\nTodo\n  [Ship v1.0, today!]").sections[0].cards,["Ship v1.0, today!"]);
+    // Its label is still read as strictly as any other, and two cards with one id are still one too many.
+    for src in ["kanban\nTodo\n  [**Bold**]","kanban\nTodo\n  []","kanban\nTodo\n  [Card]\n  [Card]","kanban\nTodo\n  [open"]{
+        assert!(crate::unreadable_reason(src).unwrap().contains("could not read"),"{src}");
+    }
+}
