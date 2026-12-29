@@ -7,7 +7,8 @@ use std::fs;
 use std::path::Path;
 
 pub const ANSWER_CHARS: usize = 6_000;
-pub const MAX_PROMPT_LENGTH: usize = 8_000;
+/// codex-mission.ts:171: a judge is asked with a message like any other, so it is the engine's own limit.
+pub use crate::native::MAX_PROMPT_LENGTH;
 pub const JUDGED_CHECK_LINES: usize = 12;
 const JUDGED_CHECK_LINE: usize = 200;
 

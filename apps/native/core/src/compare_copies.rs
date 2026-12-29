@@ -845,6 +845,25 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// The folder a comparison's copies really go to, asked in a process of its own: the environment is the whole process's.
+    #[test]
+    fn the_folder_for_copies_is_read_from_the_environment() {
+        const CHILD: &str = "LOCUST_TEST_COMPARE_ROOT_CHILD";
+        let dir = temp_dir("env-real");
+        let named = dir.join("elsewhere");
+        if std::env::var_os(CHILD).is_some() {
+            println!("ROOT={}", compare_root(&Store::new(dir.join("native"), dir.join("electron")).unwrap()).display());
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let asked = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "compare_copies::tests::the_folder_for_copies_is_read_from_the_environment", "--nocapture"])
+            .env(CHILD, "1").env(COMPARE_ROOT_ENV, &named).output().unwrap();
+        let said = String::from_utf8_lossy(&asked.stdout);
+        assert!(asked.status.success() && said.contains(&format!("ROOT={}", named.display())), "{said}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_compare_root_follows_the_environment() {
         let def = PathBuf::from("/tmp/native-data");

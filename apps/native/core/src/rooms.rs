@@ -22,7 +22,7 @@ use crate::store::Store;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const MAX_PROMPT_LENGTH: usize = 8_000;
+use crate::native::MAX_PROMPT_LENGTH;
 const GONE_ANSWER_NAME: &str = "A teammate no longer on the team";
 const GONE_TO_NAME: &str = "a teammate no longer on the team";
 
