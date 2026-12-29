@@ -98,10 +98,49 @@ impl Latest {
         (j > 0 && byte < self.ends[j - 1]).then(|| self.top[j - 1])
     }
 
+    /// The pieces holding a byte of `a..b` (`a < b`): from the first to before the last.
+    fn pieces_over(&self, a: u32, b: u32) -> (usize, usize) {
+        (self.ends.partition_point(|&e| e <= a), self.starts.partition_point(|&s| s < b))
+    }
+
     /// Whether any range shares a byte with `a..b` (`a < b`).
     pub(crate) fn any_over(&self, a: u32, b: u32) -> bool {
         step(1);
-        let j = self.ends.partition_point(|&e| e <= a);
-        j < self.starts.len() && self.starts[j] < b
+        let (from, to) = self.pieces_over(a, b);
+        from < to
+    }
+}
+
+/// [`Latest`] that also answers which range, of all those sharing a byte with a stretch, is the
+/// latest: the largest of its pieces' numbers, from a table of maxima over runs of 2^k pieces.
+pub(crate) struct LatestOver {
+    cover: Latest,
+    levels: Vec<Vec<usize>>,
+}
+
+impl LatestOver {
+    pub(crate) fn new(items: impl IntoIterator<Item = (u32, u32, usize)>) -> LatestOver {
+        let cover = Latest::new(items);
+        let mut levels = vec![cover.top.clone()];
+        let mut width = 1;
+        while 2 * width <= cover.top.len() {
+            let prev = &levels[levels.len() - 1];
+            let next: Vec<usize> = (0..=cover.top.len() - 2 * width).map(|i| prev[i].max(prev[i + width])).collect();
+            step(next.len());
+            levels.push(next);
+            width *= 2;
+        }
+        LatestOver { cover, levels }
+    }
+
+    /// The latest range sharing a byte with `a..b` (`a < b`).
+    pub(crate) fn latest_over(&self, a: u32, b: u32) -> Option<usize> {
+        step(1);
+        let (from, to) = self.cover.pieces_over(a, b);
+        if from >= to {
+            return None;
+        }
+        let k = (usize::BITS - 1 - (to - from).leading_zeros()) as usize;
+        Some(self.levels[k][from].max(self.levels[k][to - (1 << k)]))
     }
 }
