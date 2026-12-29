@@ -2020,7 +2020,10 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
         .gap(2.0)
         .mt((32.0-control.line_px())/2.0)
         .grow(1.0)
-        .min_w(0.0)
+        // Keep the existing flexible name column. Only when it would lose
+        // even its first character and ellipsis do the reading columns
+        // share the shortage with the schedule.
+        .min_w(rune::text::measure(&format!("{}…", name.chars().next().unwrap_or('…')), &[], control, None).0)
         .child(text(name.clone()).key(format!("routine-title-{id}")).help(steps).font(control).color(l.c("text-name")).truncate())
         .child(meta);
     if let Some(failed) = r["lastFailed"].as_str() {
@@ -2060,7 +2063,11 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
         .border(1.0, l.c("border-strong"))
         .border_layout()
         .radius(l.t.px("radius-control"))
-        .child(text(when).key(format!("routine-when-{id}")).font(description.mono()).color(l.c("text-muted")).single_line());
+        // The decided full armed Remove label must keep its seat on a narrow shelf.
+        // Give the reading columns room to shrink, not the action group.
+        .shrink()
+        .child(text(when.clone()).key(format!("routine-when-{id}")).font(description.mono()).color(l.c("text-muted"))
+            .truncate().shrink().help_when_truncated(when));
     let missed_now = r["missedAt"].is_string() && r.get("execution").filter(|e| !e.is_null()).is_none_or(|e| e["status"] == "abandoned");
     let run = id.clone();
     let run_button = run_button(s, r, if missed_now { "Run now" } else { "Run" }, p).key(format!("routine-run-{id}")).on_press(move |s: &mut State| start_run(s, &run));

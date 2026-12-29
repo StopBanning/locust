@@ -584,3 +584,83 @@ fn job249_routines_missed_run_now_starts_exactly_one_fake_turn() {
     assert!(drawn_words(&rt,&format!("routine-chain-{id}")).contains("run 1 time"));
     assert_eq!(routine_turns(&store).len(),1);
 }
+
+// The desktop's name/when/Run/actions are on one row (AutomationsScreen.tsx:289–409).
+// Our decided full "Remove for good?" label must not put the second real press
+// outside the shelf at small logical width.
+#[inline(never)]
+fn job259_narrow_routine_window(store:&Store,root:&Path)->Box<Runtime<State>>{
+    let mut s=state_on(store,root);
+    s.layout_pref="auto".into();
+    s.appearance=Some(false);
+    let mut rt=Box::new(Runtime::new(s,view,(1120.0,720.0),Env::new(false,1.0)));
+    rt.on_key=Some(crate::on_key);
+    rt.frame(0.0);
+    for _ in 0..4 {
+        let before=rt.view_zoom();
+        rt.key(rune::KeyEvent{key:Key::Command('='),mods:rune::Mods{cmd:true,ctrl:!cfg!(target_os="macos"),logo:cfg!(target_os="macos"),..Default::default()}});
+        settle(&mut rt);
+        assert!(rt.view_zoom()>before);
+    }
+    let key=if rt.find("sidebar-place-routines").is_some(){"sidebar-place-routines"}else{"rail-place-routines"};
+    click(&mut rt,key);
+    rt
+}
+
+#[test]
+fn job259_armed_routine_remove_stays_inside_narrow_zoomed_shelf() {
+    let (dirs,store,hook,old)=task_window();
+    drop(old);
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    let id=seed_routine(&store,json!({
+        "routineId":"rt_job259_narrow_remove","name":"Edited sample","steps":["Read the sample."],
+        "schedule":{"kind":"once","on":"2099-01-15T09:30"}
+    }));
+    let original=routine_now(&store,&id);
+    let other=seed_routine(&store,json!({
+        "routineId":"rt_job259_other","name":"Other sample","steps":["Read another sample."]
+    }));
+    let other_record=routine_now(&store,&other);
+    store.save_json("routines.json",&json!({"schemaVersion":1,"routines":[original,other_record]})).unwrap();
+    let mut rt=job259_narrow_routine_window(&store,&dirs.0);
+    job249_wait_routine(&mut rt,&id,|_|true);
+    job249_wait_routine(&mut rt,&other,|_|true);
+    let remove=format!("routine-remove-{id}");
+    assert_eq!(job249_routine_el(&rt,&remove).role,"button");
+    let (x,y)=rt.find(&remove).expect("the actual Remove exists");
+    assert!(rt.element_at(x,y).is_some_and(|hit|hit.path().split('/').any(|k|k==remove)));
+    click(&mut rt,&remove);
+    let armed=job249_routine_el(&rt,&remove);
+    assert_eq!(armed.label.as_deref(),Some("Remove for good?"));
+    assert_eq!(routine_now(&store,&id)["name"],"Edited sample");
+    let shelf=job249_routine_el(&rt,"routines-scroll");
+    assert!(armed.rect[0]>=shelf.rect[0]&&armed.rect[0]+armed.rect[2]<=shelf.rect[0]+shelf.rect[2]+0.5,
+        "the whole confirmation must remain in the shelf: {:?} in {:?}",armed.rect,shelf.rect);
+    assert!((armed.rect[2]-armed.visible[2]).abs()<0.5,"the confirmation is not clipped");
+    let title=job249_routine_el(&rt,&format!("routine-title-{id}"));
+    let schedule=job249_routine_el(&rt,&format!("routine-when-{id}"));
+    assert!(title.visible[2]>0.0 && schedule.visible[2]>0.0,"the name and schedule still have their own seats");
+    let layout=rt.layout_audit();
+    let when=layout.iter().find(|e|e.path==schedule.path).expect("the mounted schedule's text layout");
+    assert!(when.cuts_text,"a schedule that gives width back must cut its words, not paint over its neighbour");
+    assert_eq!(schedule.help.as_deref(),schedule.text.as_deref(),"the uncut schedule remains available");
+    let (x,y)=rt.find(&remove).expect("the armed control remains mounted");
+    assert!(rt.element_at(x,y).is_some_and(|hit|hit.path().split('/').any(|k|k==remove)));
+    // Same deliberate-second-press clock seam as the existing Remove walk.
+    rt.update(|s,_|{
+        let (_,at)=s.routines.armed_remove.as_mut().expect("first press arms");
+        *at=at.checked_sub(Duration::from_secs(1)).unwrap();
+    });
+    click(&mut rt,&remove);
+    pump(&mut rt,"the selected routine is removed",|s|s.routines.file["routines"].as_array().is_some_and(|rs|rs.len()==1&&rs[0]["routineId"]==other));
+    assert_eq!(routine_now(&store,&other)["name"],"Other sample");
+    let mut fresh=job259_narrow_routine_window(&store,&dirs.0);
+    job249_wait_routine(&mut fresh,&other,|_|true);
+    let rows=fresh.state.routines.file["routines"].as_array().unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0]["routineId"],other);
+    assert!(fresh.find(&format!("routine-title-{id}")).is_none());
+    assert!(fresh.find(&format!("routine-title-{other}")).is_some());
+    assert!(routine_turns(&store).is_empty(),"no routine was started");
+}
