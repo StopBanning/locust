@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-29T18:10Z): **round 48 is rewritten and longer** (to-duet/2026-12-29-round48.md): two queues, Track A duet/text-layout-1, Track B duet/diagrams-2, base f0d96d1b0. Round 47 is merged. Free credits only, no repeating check.
-- Duet Track A (2026-12-29T18:44Z): Round 48 part 1 done (linear span and ring lookups in rune text, 6 commits, head 090a1cd30); part 2 started (memo_reuse, scene walks, faces).
+- Duet Track A (2026-12-29T19:19Z): Round 48 checkpoint: parts 1 and 2 done and pushed, duet/text-layout-1 head e95372968 (17 commits: 8 lookups or walks made linear in rune text, memo reuse, rune-motion scene and the faces, each a failing step-count test then the repair, pictures checked equal). Next: part 3 (folder_commit branch check, fault 31).
 - Duet Track B (2026-12-29T19:06Z): round 48 checkpoint after part 3: duet/diagrams-2 head 554652979, 7 commits. Part 1 9ab8697be (16 kinds say too big); part 2 0c0089ef7 f4e06a5b1 d54a2b54e (kanban [Card], priority bar); part 3 478ca06ff (streaming: unchanged lines not laid out, refused source not read again), cbdfe97a1 + 554652979 (two quadratic spots in drawing). Next part 4.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
