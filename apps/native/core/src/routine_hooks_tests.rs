@@ -720,6 +720,28 @@ fn job257_f1311_active_link_claim_is_not_forgotten_under_seen_pressure() {
 }
 
 #[test]
+fn a_call_its_run_answered_is_still_known_after_hundreds_more_and_the_end_of_that_run() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("first synthetic call");
+    let first = f.relay.boxes.lock().unwrap()[0].clone();
+    f.hooks.sync().unwrap();
+    assert_eq!(f.tick(), vec![f.routine_id.clone()]);
+    let at = f.now_ms.load(Ordering::SeqCst);
+    f.now_ms.store(at - WEEK_MS - 1, Ordering::SeqCst);
+    for _ in 0..401 { f.call("expired synthetic call"); }
+    f.now_ms.store(at, Ordering::SeqCst);
+    f.hooks.sync().unwrap();
+    f.end("mission_1");
+    assert!(f.tick().is_empty());
+    // The relay never heard that the first call was collected, so it offers it again.
+    f.relay.boxes.lock().unwrap().push(first);
+    f.hooks.sync().unwrap();
+    assert!(f.hooks.ready(&f.routine_id).unwrap().is_none());
+    assert_eq!(f.host.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn f1311_a_link_batch_that_has_already_been_consumed_cannot_start_again() {
     let f = Fixture::new(&["Summarize the event."]);
     f.hooks.sync().unwrap();

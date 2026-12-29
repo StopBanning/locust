@@ -1151,6 +1151,22 @@ mod tests {
     }
 
     #[test]
+    fn a_project_saved_from_words_someone_else_changed_meanwhile_keeps_theirs_and_says_so() {
+        let (_dir, store) = temp_store();
+        let id = create_group(&store, "Shop").unwrap().group_id;
+        set_group_instructions(&store, &id, "The first words.").unwrap();
+        // Another window saves while this dialog still shows the first words.
+        set_group_instructions(&store, &id, "Their newer words.").unwrap();
+        let answer = save_group_settings(&store, &id, "The first words.", &None, Some("My words."), None).unwrap();
+        assert!(matches!(answer, GroupSettingsSave::Changed(g) if g.instructions == "Their newer words."));
+        let kept = || load_groups(&store).unwrap().groups.into_iter().find(|g| g.group_id == id).unwrap().instructions;
+        assert_eq!(kept(), "Their newer words.");
+        let answer = save_group_settings(&store, &id, "Their newer words.", &None, Some("My words."), None).unwrap();
+        assert!(matches!(answer, GroupSettingsSave::Saved(_)));
+        assert_eq!(kept(), "My words.");
+    }
+
+    #[test]
     fn a_file_past_what_opens_again_lets_go_of_the_oldest_leavings_only() {
         let (_dir, store) = temp_store();
         let mut listed = ListedGroups::default();

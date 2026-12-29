@@ -611,6 +611,25 @@ mod tests {
     }
 
     #[test]
+    fn emptying_the_trash_spares_a_conversation_deleted_again_since_it_was_shown() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        for id in ["mission_again", "mission_as_shown"] {
+            write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "a");
+            assert!(delete_mission(&ledger, id, &[]).unwrap());
+        }
+        let shown = list_trashed_missions(&ledger).unwrap();
+        assert_eq!(shown.len(), 2);
+        // Put back, continued and deleted again while the question was open.
+        assert!(restore_mission(&ledger, "mission_again").unwrap());
+        write_mission(&ledger, "mission_again", "2026-09-17T10:00:00.000Z", "a, with more said since");
+        assert!(delete_mission(&ledger, "mission_again", &[]).unwrap());
+        assert_eq!(empty_reviewed_dir(&ledger, &shown).unwrap(), (1, vec!["mission_as_shown".to_owned()]));
+        assert!(restore_mission(&ledger, "mission_again").unwrap());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn job252_a_delete_waits_for_the_ledgers_own_late_writer() {
         use std::sync::mpsc;
         let (root, store) = temp_store();
