@@ -645,8 +645,7 @@ pub(crate) fn append_folder_move_once(path: &std::path::Path, mission: &str, run
         if !std::fs::symlink_metadata(path)?.is_file() { return Err(io::Error::other("The conversation changed.")); }
         let held = crate::ledger::read_ledger(path)?;
         if held.unreadable || !held.issues.is_empty() {
-            // Not a passing refusal: the same file will not read on the next press either.
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "The conversation could not be read."));
+            return Err(io::Error::other("The conversation could not be read."));
         }
         let first = held.records.first().ok_or_else(|| io::Error::other("The conversation is missing."))?;
         let meta = &first["metadata"];
