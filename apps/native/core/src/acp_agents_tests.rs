@@ -443,3 +443,18 @@ fn a_change_made_while_an_agent_is_tested_is_kept() {
     let names: Vec<String> = slow.save("Second", &line).unwrap().into_iter().map(|agent| agent.name).collect();
     assert_eq!(names, ["Second"]);
 }
+
+// The row the person confirmed is the one removed: a new agent of the same name, added in another window since, stays.
+#[test]
+fn removing_an_agent_replaced_somewhere_else_keeps_the_new_one() {
+    let at = TempDir::new("replaced");
+    let line = format!("python3 \"{}\"", write_stub(&at.0).display());
+    let store = AcpAgentsStore::new(at.0.clone(), |_| Some(python_launch()));
+    let drawn = store.save("Mine", &line).unwrap()[0].clone();
+    let other = AcpAgentsStore::new(at.0.clone(), |_| Some(python_launch()));
+    other.remove(&drawn.id).unwrap();
+    let newer = other.save("Mine", &format!("{line} --newer")).unwrap()[0].clone();
+    assert_eq!(newer.id, drawn.id, "the same name gives the same id");
+    assert!(store.remove_checked(&drawn).is_err());
+    assert_eq!(other.read_checked().unwrap(), [newer]);
+}
