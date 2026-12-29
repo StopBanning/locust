@@ -439,3 +439,34 @@ fn job253_a_room_task_receipt_does_not_erase_words_accepted_while_saving() {
         "the first write's receipt must not erase the newer accepted task draft");
     assert!(rt.find("room-task-add-input").is_some());
 }
+
+// A stored room still names the mission, but there is no recoverable
+// history row. App.tsx:4597–4608; RoomScreen.tsx:314,1044–1046,1278–1290.
+#[test]
+fn job259_room_with_a_broken_answer_record_never_calls_it_completed() {
+    let (dirs,store,_hook)=room_setup();
+    let room=room_store::create(&store,NAME,&["tm_codec".into()]).unwrap();
+    let mid="m_room_damaged";
+    let post=room_store::add_post(&store,&room.room_id,room_store::NewPostInput{
+        text:FIRST.into(), missions:[("tm_codec".to_owned(),mid.to_owned())].into_iter().collect(),
+        queued:vec![], refused:Default::default(), to:vec![],
+    }).unwrap();
+    std::fs::write(store.ledger_dir().unwrap().join(format!("{mid}.jsonl")),b"{broken\n").unwrap();
+
+    let mut rt=mounted(&store,&dirs.0);
+    click(&mut rt,"sidebar-place-rooms");
+    pump(&mut rt,"saved room listed",|s|s.rooms.rooms.iter().any(|r|r.room_id==room.room_id)
+        && !s.rooms.load_job.is_pending());
+    settle(&mut rt);
+    click(&mut rt,&format!("room-list-card-{}",room.room_id));
+    pump(&mut rt,"broken record read for the opened room",|s|
+        matches!(&s.rooms.active,crate::room_screen::RoomView::Room(id) if id==&room.room_id)
+        && s.rooms.transcripts.contains_key(mid) && !s.rooms.load_job.is_pending());
+    settle(&mut rt);
+    let id=&post.post_id;
+    assert_eq!(node(&rt,&format!("room-answer-phase-{id}-tm_codec")).text.as_deref(),Some("unknown"));
+    assert!(!has_in(&rt,&format!("room-post-time-{id}"),"answered"));
+    assert!(rt.find(&format!("room-answer-build-{id}-tm_codec")).is_none());
+    assert!(rt.find(&format!("room-answer-reply-{id}-tm_codec")).is_some());
+    assert!(rt.find(&format!("room-answer-open-{id}-tm_codec")).is_some());
+}

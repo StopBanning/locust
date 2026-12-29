@@ -712,6 +712,9 @@ pub(super) fn load_snapshot_for(
         let is_live = live_set.contains(mid.as_str()) || tr.running;
         let phase = if is_live {
             "running"
+        } else if tr.metadata.is_none() {
+            // No readable mission header, so history cannot establish an ending (App.tsx:4607).
+            "unknown"
         } else if tr.failed {
             "failed"
         } else {
@@ -2007,7 +2010,7 @@ fn view_post(
             statuses.push(PostMemberStatus {
                 teammate_id: member_id.clone(),
                 name: name.clone(),
-                state: if phase == "running" {
+                state: if phase != "failed" && phase != "completed" {
                     MemberPostState::Running {
                         replied: !text.is_empty(),
                     }
@@ -2655,7 +2658,7 @@ fn view_answer_card(
     } else if ans.phase == "failed" {
         ("failed".to_owned(), p.red)
     } else {
-        ("completed".to_owned(), p.muted)
+        (ans.phase.clone(), p.muted)
     };
 
     let mut acts = row().gap(l.t.px("space-2")).center_y();
