@@ -321,3 +321,40 @@ fn the_foot_after_a_check_fix_counts_only_the_files_the_fix_wrote(){
     let card=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key.as_str())).unwrap_or_else(||panic!("no files card at {key}"));
     assert_eq!(card.label.as_deref(),Some("Edited 1 file"),"the fix wrote one file; the report was the turn before");
 }
+
+/// A card's record is asked for up to twenty times. Each answer that says the same as the last built the window again.
+#[test]
+fn an_undo_answer_that_says_nothing_new_does_not_build_the_window_again() {
+    let (_t, store, work) = turn_that_wrote("mission_same");
+    let _hook = locust_core::native::hooks::install(store.clone(), None);
+    let mut rt = window(&work, "mission_same", items(&["report.md"]));
+    // The clock passes each card's own deadline, so every round asks again and hears one answer.
+    let mut now = 0.0;
+    let mut answer = |rt: &mut rune::Runtime<State>| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let built = std::rc::Rc::new(std::cell::Cell::new(None));
+        now += 1.0;
+        while built.get().is_none() {
+            assert!(Instant::now() < deadline, "no answer came");
+            let built = built.clone();
+            rt.update(move |s, tx| {
+                let tries = |s: &State| s.turn_undo.retries.get("mission_same").map_or(0, |retry| retry.tries);
+                let before = tries(s);
+                let changed = crate::turn_undo::poll(s, now, tx);
+                if tries(s) > before { built.set(Some(changed)); }
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        built.get().unwrap()
+    };
+    let kept = store.root().join("checkpoints");
+    let aside = store.root().join("checkpoints-aside");
+    std::fs::rename(&kept, &aside).unwrap();
+    assert!(!answer(&mut rt), "no record yet: drawn as before anything was asked");
+    assert!(!answer(&mut rt));
+    std::fs::rename(&aside, &kept).unwrap();
+    assert!(answer(&mut rt), "the record is there now");
+    assert!(matches!(rt.state.turn_undo.states.get("mission_same"), Some(UndoState::Ready { .. })));
+    rt.state.turn_undo.retries.get_mut("mission_same").unwrap().due = Some(0.0);
+    assert!(!answer(&mut rt), "the same files again");
+}
