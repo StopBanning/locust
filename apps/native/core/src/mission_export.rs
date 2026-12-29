@@ -1641,8 +1641,14 @@ fn phase_for(events: &[Value], host_failures: &[Value]) -> &'static str {
 /// Matches `packages/mission-store`'s `readLedgerFile` shape so `mission_record_markdown` and
 /// `raw_record_json` read strictly what was recorded on disk.
 pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
-    // index.ts reads the file as UTF-8 with replacement: a last line cut inside a character costs that line only.
-    let raw = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+    // index.ts reads the file as UTF-8 with replacement: a last line cut inside a character costs that line only. A file
+    // past `MAX_LEDGER_BYTES` is not read at all (`file-too-large`), as the ledger's own reader does not read it.
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).ok()?, crate::ledger::MAX_LEDGER_BYTES + 1), &mut bytes).ok()?;
+    if bytes.len() as u64 > crate::ledger::MAX_LEDGER_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
     if raw.trim().is_empty() {
         return None;
     }
@@ -1682,7 +1688,11 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(rec) = serde_json::from_str::<Value>(trimmed) else {
+        // A record past `MAX_RECORD_BYTES`, or of another version than its header, is a bad record (readLedgerFile).
+        let Ok(rec) = serde_json::from_str::<Value>(trimmed).map_err(|_| ()).and_then(|rec| {
+            let other_version = metadata.is_some() && rec.get("schemaVersion").and_then(Value::as_u64) != Some(schema_version);
+            if line.len() > crate::ledger::MAX_RECORD_BYTES || other_version { Err(()) } else { Ok(rec) }
+        }) else {
             push_issue(&mut issues, "invalid-record");
             break;
         };
@@ -1698,6 +1708,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         match kind {
             Some("mission.created") => {
                 if let Some(ver) = rec.get("schemaVersion").and_then(Value::as_u64) {
+                    // A version this build's reader does not know: an unsupported schema, and no conversation.
+                    if !(1..=28).contains(&ver) {
+                        return None;
+                    }
                     schema_version = ver;
                 }
                 if let Some(meta) = rec.get("metadata").filter(|v| v.is_object()) {
