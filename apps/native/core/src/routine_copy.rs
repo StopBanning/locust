@@ -358,7 +358,7 @@ fn remove_if_empty(path: &Path) -> std::io::Result<()> {
 #[derive(Clone)]
 pub struct RoutineCopies {
     root: PathBuf,
-    /// Whose folders a Keep takes turns over (`Store::hold_folder`).
+    /// Whose folders a Keep takes turns over (`Store::hold_folders`).
     store: Option<crate::store::Store>,
     limits: Limits,
 }
@@ -539,7 +539,7 @@ impl RoutineCopies {
 
     fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool)->Result<BringIn,String>{
         let _turn = match &self.store {
-            Some(store) if write => Some(store.hold_folder(&folder)?),
+            Some(store) if write => Some(store.hold_folders()?),
             _ => None,
         };
         let before: BTreeMap<String, String> =
@@ -643,12 +643,19 @@ pub(crate) mod tests {
         let copies = RoutineCopies::in_store(&store);
         let copy = copies.make("rt_abc", &folder.0).unwrap();
         fs::write(copy.join("policy.md"), "Cutoff is 3 pm.\n").unwrap();
-        let first = store.hold_folder(&folder.0).unwrap();
+        // The other Keep is one of the folder around this one, which writes the same file.
+        fs::create_dir_all(folder.0.join("docs")).unwrap();
+        fs::write(folder.0.join("docs/rates.md"), "12%\n").unwrap();
+        let inside = copies.make("rt_docs", &folder.0.join("docs")).unwrap();
+        fs::write(inside.join("rates.md"), "13%\n").unwrap();
+        let first = store.hold_folders().unwrap();
         let second = std::thread::spawn({ let copies = copies.clone(); move || copies.keep("rt_abc") });
+        let third = std::thread::spawn({ let copies = copies.clone(); move || copies.keep("rt_docs") });
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(!second.is_finished());
+        assert!(!second.is_finished() && !third.is_finished());
         fs::write(folder.0.join("policy.md"), "Cutoff is 5 pm.\n").unwrap();
         drop(first);
+        assert_eq!(third.join().unwrap().unwrap(), BringIn::Brought(vec!["rates.md".into()]));
         assert_eq!(second.join().unwrap().unwrap(), BringIn::YourChanges(vec!["policy.md".into()]));
         assert_eq!(fs::read_to_string(folder.0.join("policy.md")).unwrap(), "Cutoff is 5 pm.\n");
     }

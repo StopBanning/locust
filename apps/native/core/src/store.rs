@@ -112,7 +112,9 @@ pub fn local_folders(
     Some((PathBuf::from(native), electron))
 }
 
-/// A folder while a copy's changes go into it: `Store::hold_folder`.
+pub(crate) const ROUTINES_FULL: &str = "Routine store is full; reduce saved routines before starting more work.";
+
+/// A folder while a copy's changes go into it: `Store::hold_folders`.
 pub struct FolderLease {
     _lock: crate::shared_write::Locked,
 }
@@ -296,12 +298,11 @@ impl Store {
     }
 
     /// One copy's changes at a time go into a folder. Two of them (a comparison's and a routine's, or from two windows)
-    /// would each find the folder as it was, and the second would write over the first.
-    pub fn hold_folder(&self, folder: &Path) -> Result<FolderLease, String> {
-        use sha2::{Digest, Sha256};
-        let folder = resolved(folder).map_err(|e| format!("The folder could not be read: {e}"))?;
-        let name = format!("{:x}", Sha256::digest(folder.as_os_str().as_encoded_bytes()));
-        crate::shared_write::hold(&self.root.join("folder-writes"), &name).map(|lock| FolderLease { _lock: lock })
+    /// would each find the folder as it was, and the second would write over the first. One turn for every folder: a
+    /// copy of `project` and one of `project/docs` change the same files, and a comparison in either writes from the
+    /// top of the repository.
+    pub fn hold_folders(&self) -> Result<FolderLease, String> {
+        crate::shared_write::hold(&self.root.join("folder-writes"), "any").map(|lock| FolderLease { _lock: lock })
     }
 
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
@@ -422,7 +423,7 @@ impl Store {
         // The reader's bound also belongs at the routine store's only
         // publication boundary, including saved execution and history.
         if name == "routines.json" && body.len() as u64 > most_bytes(name) {
-            return Err("Routine store is full; reduce saved routines before starting more work.".into());
+            return Err(ROUTINES_FULL.into());
         }
         let tmp = format!(
             "{name}.{}.tmp",

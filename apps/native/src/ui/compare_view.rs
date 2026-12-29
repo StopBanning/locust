@@ -993,6 +993,7 @@ struct FileRequest {
     page_visit: u64,
     draft_key: Option<String>,
     draft_words: Option<String>,
+    project: Option<String>,
     compare: Option<String>,
     action: FileAction,
 }
@@ -1000,10 +1001,12 @@ struct FileRequest {
 /// An unconfirmed launch has no usable comparison id. Window-local like
 /// the ordinary unanswered-send card, with the exact originating profile
 /// and composer seat. A later deliberate send cannot erase these words.
+/// A new conversation's box is the same one in every project, so its words also name the project they were asked in.
 struct HeldLaunch {
     id: u128,
     profile: (PathBuf, PathBuf),
     draft_key: Option<String>,
+    project: Option<String>,
     visit: u64,
     words: String,
 }
@@ -1013,6 +1016,7 @@ impl HeldLaunch {
         s.data.as_ref().is_some_and(|store| store.root()==self.profile.0.as_path() && store.electron()==self.profile.1.as_path())
             && self.draft_key.as_deref()==key
             && (self.draft_key.is_some() || self.visit==s.page_visit)
+            && (!self.draft_key.as_deref().is_some_and(|key|key.starts_with("pending:")) || self.project==s.home.folder_path)
     }
 }
 
@@ -1021,7 +1025,7 @@ fn hold_launch_words(s:&mut State,request:&FileRequest){
     s.compare.held_launches.push(HeldLaunch{
         id:locust_core::invariants::unique_nanos(),
         profile:(request.store.root().to_owned(),request.store.electron().to_owned()),
-        draft_key:request.draft_key.clone(),visit:request.page_visit,words:words.clone(),
+        draft_key:request.draft_key.clone(),project:request.project.clone(),visit:request.page_visit,words:words.clone(),
     });
 }
 
@@ -1292,7 +1296,7 @@ fn launch_compare(
     let tune = if composer.is_none() { s.tune_card.clone() } else { None };
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
-        draft_key: crate::composer_wiring::conversation_draft_key(s),
+        draft_key: crate::composer_wiring::conversation_draft_key(s), project: s.home.folder_path.clone(),
         draft_words: composer.map(|draft| draft.words.clone()),
         compare: s.compare.active_id.clone(),
         action: FileAction::Launch { tune, packet: composer.map(|draft| capture_packet(s, draft.files.clone(), &prompt)) },
@@ -1477,7 +1481,7 @@ fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
     if !s.compare.problem.as_deref().is_some_and(|why|why.lines().any(unknown_comparison)){return;}
     let Some(store)=s.data.clone() else{return;};
     s.compare.file_request=Some(FileRequest{
-        store:store.clone(),page_visit:s.page_visit,draft_key:crate::composer_wiring::conversation_draft_key(s),
+        store:store.clone(),page_visit:s.page_visit,draft_key:crate::composer_wiring::conversation_draft_key(s),project:s.home.folder_path.clone(),
         draft_words:None,compare:Some(cmp_id.to_owned()),action:FileAction::AcknowledgeUnknown,
     });
     s.compare.file_work.request((store,cmp_id.to_owned()),|(store,id)|{
@@ -1517,7 +1521,7 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     let project = s.home.folder_path.as_deref().filter(|path| !path.is_empty()).map(PathBuf::from);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
-        draft_key: crate::composer_wiring::conversation_draft_key(s),
+        draft_key: crate::composer_wiring::conversation_draft_key(s), project: s.home.folder_path.clone(),
         draft_words: None,
         compare: Some(cmp_id.to_owned()),
         action: FileAction::Keep(slot),
@@ -1604,7 +1608,7 @@ fn keep_files_with_engine(
     if keep_needs_bring_in(&cmp)
         && let Some(ref f) = folder
     {
-        let _turn = store.hold_folder(f)?;
+        let _turn = store.hold_folders()?;
         let res = if cmp.changes_in == Some(ChangesIn::Copy) {
             bring_in_copy(f, &cmp.compare_id, slot, &copy_root)
         } else {
@@ -2861,7 +2865,7 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<()
     let draft = capture_packet(s, s.attached.clone(), prompt);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
-        draft_key: crate::composer_wiring::conversation_draft_key(s),
+        draft_key: crate::composer_wiring::conversation_draft_key(s), project: s.home.folder_path.clone(),
         draft_words: Some(typed.to_owned()), compare: Some(id.clone()),
         action: FileAction::Ask(draft),
     });

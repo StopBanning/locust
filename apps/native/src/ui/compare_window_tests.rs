@@ -2075,6 +2075,14 @@ fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
     click(&mut rt,"teammate-tm_codec");
     assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
     assert!(job259_visible_held_compare(&rt,words),"returning to the original box keeps its held words");
+    // A new conversation's box is the same in every project; the words were for this one.
+    assert!(original.starts_with("pending:"));
+    let here=rt.state.home.folder_path.clone();
+    rt.update(|s,_|s.home.folder_path=Some("/made/up/other-project".into()));settle(&mut rt);
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
+    assert!(rt.find("composer").is_some()&&!job259_visible_held_compare(&rt,words),"not in another project's box");
+    rt.update(move |s,_|s.home.folder_path=here);settle(&mut rt);
+    assert!(job259_visible_held_compare(&rt,words));
     assert!(rt.state.draft.text.is_empty());
     assert!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty());
 }

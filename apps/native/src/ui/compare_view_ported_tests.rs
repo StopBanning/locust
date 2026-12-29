@@ -738,7 +738,7 @@ fn retry_does_not_reach_the_store_while_keep_is_waiting_for_its_receipt() {
         s.compare.compares = vec![saved.clone()];
         s.compare.file_request = Some(FileRequest {
             store: store.clone(), page_visit: s.page_visit,
-            draft_key: None, draft_words: None,
+            draft_key: None, draft_words: None, project: None,
             compare: Some(saved.compare_id), action: FileAction::Keep(CompareSlotId::A),
         });
     });
@@ -782,7 +782,7 @@ fn another_comparisons_keep_also_holds_the_visible_retry() {
         // Keep started in a different comparison before this comparison was opened.
         s.compare.file_request = Some(FileRequest {
             store: store.clone(), page_visit: s.page_visit,
-            draft_key: None, draft_words: None,
+            draft_key: None, draft_words: None, project: None,
             compare: Some("cmp_other".into()), action: FileAction::Keep(CompareSlotId::A),
         });
     });

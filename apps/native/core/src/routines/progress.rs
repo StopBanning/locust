@@ -273,6 +273,11 @@ pub fn all(store: &Store) -> Result<Vec<Value>, String> {
 
 /// One routine, parsed, changed and written back in one write. `f` returns false to write nothing.
 fn change(store: &Store, id: &str, f: impl FnOnce(&mut Value) -> Result<bool, String>) -> Result<(), String> {
+    change_leaving(store, id, 0, f)
+}
+
+/// The same, refused when it would not leave `room` bytes free in the file.
+fn change_leaving(store: &Store, id: &str, room: usize, f: impl FnOnce(&mut Value) -> Result<bool, String>) -> Result<(), String> {
     let _guard = crate::shared_write::lock(store, "routines.json")?;
     let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
@@ -284,11 +289,18 @@ fn change(store: &Store, id: &str, f: impl FnOnce(&mut Value) -> Result<bool, St
         return Ok(());
     }
     rows[at] = row;
+    if room > 0 && (file.to_string().len() + room) as u64 > crate::store::most_bytes("routines.json") {
+        return Err(crate::store::ROUTINES_FULL.into());
+    }
     store.save_json("routines.json", &file)?;
     #[cfg(unix)]
     std::fs::File::open(store.root()).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// What a step that is about to start still has to write once it has: its turn and its run, or why it is held. Without
+/// room for that the agent would work while its routine says it never began.
+const ROOM_TO_SAY_HOW_IT_WENT: usize = 4096;
 
 fn changed() -> String {
     "Routine execution changed; reload before continuing.".into()
@@ -359,7 +371,8 @@ pub fn record_run(store: &Store, id: &str, attempt: &str, staged: Option<Value>,
 
 /// Write a run's progress, only over the attempt the caller last saw (`expected`), or over none when starting.
 pub fn save_progress(store: &Store, id: &str, progress: &Value, expected: Option<&str>) -> Result<(), String> {
-    change(store, id, |held| {
+    let room = if progress["status"] == "dispatching" { ROOM_TO_SAY_HOW_IT_WENT } else { 0 };
+    change_leaving(store, id, room, |held| {
         if held.is_null() {
             return Err(changed());
         }

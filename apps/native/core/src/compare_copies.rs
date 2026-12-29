@@ -703,6 +703,11 @@ fn same_file(mine: &Path, theirs: &Path) -> bool {
     }
 }
 
+/// Whether a folder lists a file under exactly this name: a disk that takes `Notes.md` for `notes.md` answers for both.
+fn spelled_so(path: &Path) -> bool {
+    path.parent().and_then(|folder| fs::read_dir(folder).ok()).is_some_and(|entries| entries.flatten().any(|entry| Some(entry.file_name().as_os_str()) == path.file_name()))
+}
+
 /// Keep this one, for a column that worked in a git worktree (Electron's `bringIn`): its changes from where it was cut
 /// go into the folder uncommitted, as a teammate editing the folder leaves them. It refuses, touching nothing, when the
 /// person has changed a file it changes (`YourChanges`), or when the folder has moved on so the change no longer
@@ -725,8 +730,13 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
         return Ok(BringIn::Nothing);
     }
     // Already as the copy has it: an earlier Keep wrote it, and Locust ended before it could record that it had.
+    // Two names that differ only in their capitals are one file to such a disk, so there the names are read as they are
+    // written. Git cannot bring that change in on it, and says so: nothing is marked kept, and the copy stays.
+    let mut names = std::collections::HashMap::<String, usize>::new();
+    for path in &files { *names.entry(path.to_lowercase()).or_default() += 1; }
     let (there, coming): (Vec<&String>, Vec<&String>) = files.iter().partition(|path| {
-        matches!((in_folder(folder, path), in_folder(&target, path)), (Ok(mine), Ok(theirs)) if same_file(&mine, &theirs))
+        matches!((in_folder(folder, path), in_folder(&target, path)), (Ok(mine), Ok(theirs))
+            if (names[&path.to_lowercase()] == 1 || spelled_so(&mine) == spelled_so(&theirs)) && same_file(&mine, &theirs))
     });
     if coming.is_empty() {
         return Ok(BringIn::Brought(files));
@@ -1169,6 +1179,27 @@ mod worktree_keep_tests {
         fs::write(t.folder.join("cart.py"), "my own edit\n").unwrap();
         fs::write(t.folder.join("README.md"), "my own edit\n").unwrap();
         assert_eq!(keep(), BringIn::YourChanges(vec!["README.md".into(), "cart.py".into()]));
+    }
+
+    /// A column that only changed a name's capitals: a disk that takes both names for one file must not make it look done.
+    #[test]
+    fn a_name_whose_capitals_changed_is_brought_in_or_refused_and_never_called_done() {
+        let t = two_columns();
+        fs::remove_file(t.a.join("notes.md")).unwrap();
+        git(&["checkout", "-q", "cart.py"], &t.a);
+        git(&["mv", "README.md", "moving.md"], &t.a);
+        git(&["mv", "moving.md", "Readme.md"], &t.a);
+        let keep = || bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base));
+        let one_name = t.folder.join("readme.MD").exists();
+        let brought = BringIn::Brought(["README.md", "Readme.md"].map(String::from).to_vec());
+        if one_name {
+            assert!(keep().is_err(), "git cannot change only the capitals on this disk");
+            assert!(spelled_so(&t.folder.join("README.md")), "nothing was touched");
+            // Renamed by hand, there is nothing left to bring.
+            fs::rename(t.folder.join("README.md"), t.folder.join("Readme.md")).unwrap();
+        }
+        assert_eq!(keep().unwrap(), brought);
+        assert!(spelled_so(&t.folder.join("Readme.md")) && !spelled_so(&t.folder.join("README.md")));
     }
 
     /// The same words are not the same file when one is to be run and the other is not.

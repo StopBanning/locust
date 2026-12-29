@@ -1210,7 +1210,7 @@ fn a_fix_waits_for_the_keep_that_is_already_in_its_folder() {
     let id = super::fix::new_fix_id();
     std::fs::write(t.work.join("notes.md"), "before\n").unwrap();
     std::fs::write(copies.make(&id, &t.work).unwrap().join("notes.md"), "fixed\n").unwrap();
-    let other = t.store.hold_folder(&t.work).unwrap();
+    let other = t.store.hold_folders().unwrap();
     let fix = std::thread::spawn(move || copies.keep(&id));
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!fix.is_finished());
