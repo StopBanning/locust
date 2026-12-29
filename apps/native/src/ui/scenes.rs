@@ -2490,17 +2490,25 @@ pub(super) fn thread_plan_scene(s: &mut State) {
 
 #[cfg(any(test, feature = "tooling"))]
 /// The words of the `thread-command` scene's turn: a live turn whose one command has run for 7m 54s (the look list
-/// of 29 Nov, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s"). scripts/electron-refs.mjs's `command` turn carries the
-/// same events at the same ages.
+/// of 29 Nov, item 4). scripts/electron-refs.mjs's `command` turn carries the same events at the same ages.
 pub(super) const THREAD_COMMAND_PROMPT: &str = "Build the release and run its tests.";
 #[cfg(any(test, feature = "tooling"))]
-pub(super) const THREAD_COMMAND_LINE: &str = "export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release";
+/// No set-up in front of it (`cd`, `export`), here and in electron-refs.mjs alike: Locust's line leaves the set-up out on
+/// purpose and Electron's does not, so with one the picture could no longer hold these words, or the clock after them,
+/// against Electron's (Big Brother, 29 Dec). live_command_row_tests.rs draws a command with a set-up of its own.
+pub(super) const THREAD_COMMAND_LINE: &str = "cargo test --release --manifest-path apps/native/Cargo.toml";
 
 #[cfg(any(test, feature = "tooling"))]
 /// The command is Codex's own shape (runtime/events.rs: `toolKind` commandExecution, name `shell`), as Colin's Codex turn.
 /// A live turn with a command running, dark: the running-tool row and the live line under it (ThreadItems.tsx's
 /// `.lc-livestep` with a tool open, missionView.ts `liveActionLine`), beside electron-refs.mjs's `command` turn.
 pub(super) fn thread_command_scene(s: &mut State) {
+    running_command_scene(s, THREAD_COMMAND_LINE);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+/// `thread_command_scene` with another command running.
+pub(super) fn running_command_scene(s: &mut State, command: &str) {
     ledger_scene(s, true, false);
     seed_picture_agents(s);
     s.voice = crate::voice_panel::Panel::picture();
@@ -2515,7 +2523,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
     let rows = [
         ("run.started", serde_json::json!({}), began.clone()),
         ("message.delta", serde_json::json!({"itemId": "m1", "operation": "replace", "text": "Building the release first.", "final": true}), ago(477)),
-        ("tool.started", serde_json::json!({"itemId": "c1", "toolKind": "commandExecution", "name": "shell", "command": THREAD_COMMAND_LINE}), ago(474)),
+        ("tool.started", serde_json::json!({"itemId": "c1", "toolKind": "commandExecution", "name": "shell", "command": command}), ago(474)),
     ];
     let events: Vec<serde_json::Value> = rows.iter().map(|(kind, payload, at)| serde_json::json!({"type": kind, "occurredAt": at, "payload": payload})).collect();
     let mut transcript = ledger::Transcript::default();

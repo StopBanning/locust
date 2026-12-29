@@ -273,14 +273,15 @@ const TURNS = {
     ]
   },
   // scenes.rs thread_command_scene (THREAD_COMMAND_PROMPT, THREAD_COMMAND_LINE): live, begun 8 minutes ago, its one
-  // command open for 7m 54s.
+  // command open for 7m 54s. No set-up in front of the command (cd, export): Locust's line leaves it out on purpose and
+  // Electron's does not, so with one the two lines could not be compared (Big Brother, 29 Dec).
   command: {
     prompt: 'Build the release and run its tests.',
     live: true,
     events: [
       ['run.started', {}, 8],
       ['message.delta', { itemId: 'm1', operation: 'replace', text: 'Building the release first.', final: true }, 477 / 60],
-      ['tool.started', { itemId: 'c1', toolKind: 'commandExecution', name: 'shell', command: 'export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release' }, 474 / 60]
+      ['tool.started', { itemId: 'c1', toolKind: 'commandExecution', name: 'shell', command: 'cargo test --release --manifest-path apps/native/Cargo.toml' }, 474 / 60]
     ]
   },
   // scenes.rs thread_failed_scene (THREAD_FAILED_PROMPT): a step of two commands, one failing, then a lone failure.
