@@ -97,3 +97,42 @@ print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, m
     // following send must not silently use the writing default.
     assert_eq!(acp_modes::chosen_for("acp").as_deref(), Some("architect"));
 }
+
+#[test]
+fn job258_f2003_a_second_send_after_a_withdrawn_planning_mode_never_reaches_the_agent() {
+    use crate::runtime::acp_modes as modes;
+    let t = Temp::new();
+    let script = t.0.join("withdrawn_modes.py");
+    let log = t.0.join("withdrawn_modes.jsonl");
+    fs::write(&script, AGENT).unwrap();
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned(), log.to_string_lossy().into_owned()])));
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            modes::remember_offered("acp", &[]);
+            let _ = modes::choose_for("acp", None);
+        }
+    }
+    let _forget = Forget;
+    let own = Teammate { id: "own_agent".into(), name: "Own".into(), runtime: Some("acp".into()), model: None, runs_in: "approve-each".into(), ..codex(&t) };
+    let first = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "List the old modes.") }).unwrap();
+    finished(&first.conversation_id);
+    assert!(modes::choose_for("acp", Some("architect")));
+    let without = AGENT.replace(",\n            dict(id='architect', name='Plan first', description='Plans the change and edits nothing')", "");
+    assert_ne!(without, AGENT);
+    fs::write(&script, without).unwrap();
+    let second = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "Plan without edits.") }).unwrap();
+    finished(&second.conversation_id);
+    assert_eq!(modes::offered_for("acp").iter().map(|mode| mode.id.as_str()).collect::<Vec<_>>(), ["code"]);
+    let after_refusal = told(&log);
+    assert_eq!(after_refusal.iter().filter(|method| method.as_str() == "session/prompt").count(), 1);
+    let third = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "Try the plan again.") }).unwrap();
+    finished(&third.conversation_id);
+    assert_eq!(told(&log), after_refusal, "the saved refusal prevents even spawning the agent's default");
+    let path = t.store().ledger_dir().unwrap().join(format!("{}.jsonl", third.conversation_id));
+    assert!(kinds(&path).iter().any(|kind| kind == "run.failed"), "the real turn records a refusal");
+    assert!(modes::choose_for("acp", Some("code")));
+    let fourth = send(Send { teammate: own, model: None, ..job(&t, None, "Use the chosen Code mode.") }).unwrap();
+    finished(&fourth.conversation_id);
+    assert_eq!(told(&log).iter().filter(|method| method.as_str() == "session/prompt").count(), 2);
+}

@@ -145,3 +145,32 @@ fn an_agent_that_offered_no_modes_or_another_runtime_keeps_locusts_own_menu() {
     open_menu(&mut rt);
     assert!(rt.find("mode-approve-each").is_some() && rt.find("mode-own-code").is_none());
 }
+
+#[test]
+fn job258_f2003_a_withdrawn_mode_needs_an_explicit_new_menu_choice() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &list[..1]);
+    open_menu(&mut rt);
+    assert!(modes::chosen_for_launch("acp").is_err(), "an ordinary second Send would refuse");
+    assert!(rt.find("mode-own-architect").is_none(), "an absent mode is not offered");
+    press(&mut rt, "mode-own-code");
+    assert_eq!(modes::chosen_for_launch("acp").unwrap().as_deref(), Some("code"));
+
+    modes::remember_offered("acp", &list);
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    assert!(modes::chosen_for_launch("acp").is_err());
+    assert!(rt.find("mode-own-default").is_some(), "only a deliberate default press releases the absent choice");
+    press(&mut rt, "mode-own-default");
+    assert_eq!(modes::chosen_for_launch("acp"), Ok(None));
+    assert!(!rt.state.mode_menu);
+}

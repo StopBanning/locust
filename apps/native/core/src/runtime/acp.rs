@@ -805,7 +805,7 @@ impl Acp {
         self.modes_observed = session["modes"]["availableModes"].is_array();
         if let Some(id) = self.agent_mode.clone() {
             let Some(mode) = self.modes_offered.iter().find(|m| m.id == id).cloned() else {
-                return Err(err("The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again."));
+                return Err(err(super::acp_modes::WITHDRAWN_MODE));
             };
             if session["modes"]["currentModeId"] != id.as_str() {
                 self.request("session/set_mode", json!({"sessionId":self.normal.thread,"modeId":id}), deadline)?;

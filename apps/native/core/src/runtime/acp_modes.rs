@@ -14,6 +14,7 @@ const LONGEST_DESCRIPTION: usize = 200;
 const LONGEST_ID: usize = 256;
 const FILE_NAME: &str = "acp-modes.json";
 const SCHEMA_VERSION: u64 = 1;
+pub const WITHDRAWN_MODE: &str = "The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again.";
 
 /// One mode an agent offers, in its own words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +111,9 @@ impl AcpModesStore {
         let _gate = crate::shared_write::lock(&self.store, FILE_NAME)?;
         let mut known = self.read()?;
         if modes.is_empty() && !known.contains_key(agent) { return Ok(()); }
-        let chosen = known.get(agent).and_then(|e| e["chosen"].as_str()).filter(|id| modes.iter().any(|m| m.id == *id)).map(str::to_owned);
+        // A withdrawn explicit choice is not an invitation to use the
+        // agent's default (which may write). Hold it until the person chooses.
+        let chosen = known.get(agent).and_then(|e| e["chosen"].as_str()).map(str::to_owned);
         known.insert(agent.into(), json!({"offered": modes.iter().map(mode_json).collect::<Vec<_>>(), "chosen": chosen}));
         self.persist(known)
     }
@@ -123,9 +126,9 @@ impl AcpModesStore {
         let _gate = crate::shared_write::lock(&self.store, FILE_NAME)?;
         let mut known = self.read()?;
         let Some(entry) = known.get_mut(agent) else { return Ok(id.is_none()) };
-        if let Some(id) = id
-            && !entry["offered"].as_array().into_iter().flatten().any(|m| m["id"] == id)
-        {
+        let offered = entry["offered"].as_array().ok_or("The saved agent modes could not be read.")?;
+        // A stale default button may not clear the choice after new modes arrive.
+        if id.map_or(!offered.is_empty(), |id| !offered.iter().any(|m| m["id"] == id)) {
             return Ok(false);
         }
         entry["chosen"] = json!(id);
@@ -200,11 +203,17 @@ pub fn snapshot_for(agent: &str) -> (Vec<AgentMode>, Option<String>) {
 pub fn chosen_for_launch(agent: &str) -> Result<Option<String>, String> {
     with_store(|s| s.snapshot(agent))
         .ok_or_else(|| "The saved agent modes could not be read.".to_owned())?
-        .map(|(_, chosen)| chosen)
         .map_err(|_| "The saved agent modes could not be read, so the agent was not started.".to_owned())
+        .and_then(|(offered, chosen)| {
+            if chosen.as_ref().is_some_and(|id| !offered.iter().any(|mode| mode.id == *id)) {
+                Err(WITHDRAWN_MODE.to_owned())
+            } else {
+                Ok(chosen)
+            }
+        })
 }
 
-/// The mode the person chose for `agent`, if it still offers it.
+/// The mode the person chose for `agent`, including a withdrawn choice awaiting a new pick.
 pub fn chosen_for(agent: &str) -> Option<String> {
     with_store(|store| store.chosen(agent)).flatten()
 }

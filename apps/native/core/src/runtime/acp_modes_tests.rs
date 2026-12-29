@@ -180,3 +180,24 @@ fn a_mode_pick_cannot_write_through_another_processs_mutation_gate() {
     assert!(kept.choose("acp", Some("architect")));
     assert_eq!(kept.chosen("acp").as_deref(), Some("architect"));
 }
+
+#[test]
+fn job258_f2003_withdrawn_explicit_mode_never_launches_the_default() {
+    own_store_for_this_thread();
+    remember_offered("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
+    assert!(choose_for("acp", Some("architect")));
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+    remember_offered("acp", &[mode("code", "Code")]);
+    assert!(chosen_for_launch("acp").is_err(), "an absent choice is not the agent's writing default");
+    assert_eq!(chosen_for("acp").as_deref(), Some("architect"));
+    remember_offered("acp", &[]);
+    assert!(chosen_for_launch("acp").is_err(), "a second observation of an empty list cannot clear the choice");
+    assert!(choose_for("acp", None), "an explicit default choice with no offered modes");
+    assert_eq!(chosen_for_launch("acp"), Ok(None));
+    remember_offered("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
+    assert!(choose_for("acp", Some("architect")));
+    remember_offered("acp", &[mode("code", "Code")]);
+    assert!(chosen_for_launch("acp").is_err());
+    assert!(choose_for("acp", Some("code")), "the person deliberately chooses an offered mode");
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("code"));
+}

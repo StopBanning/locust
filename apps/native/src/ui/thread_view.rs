@@ -2458,6 +2458,17 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
         locust_core::runtime::acp_modes::snapshot_for(&runtime)
     } else { Default::default() };
     let own = locust_core::mode_facts::own_modes_from(&offered);
+    let withdrawn = chosen.as_ref().is_some_and(|id| !offered.iter().any(|mode| mode.id == *id));
+    if withdrawn {
+        menu = menu.child(text(locust_core::runtime::acp_modes::WITHDRAWN_MODE)
+            .font(type_::BODY).color(l.c("text-muted")).wrap().px(l.t.px("space-5")));
+        if own.is_empty() {
+            // The agent offered nothing: only an explicit default press
+            // releases the choice. The checked writer re-reads the offering.
+            return menu.child(menu_item(l, "mode-own-default", "Use the agent's default", None, false, true)
+                .role("menuitemradio").on_press(|s: &mut State| choose_own_default(s)));
+        }
+    }
     if !own.is_empty() {
         for mode in own {
             let said = mode.description.clone().unwrap_or_default();
@@ -2532,12 +2543,22 @@ fn choose_own_mode(s: &mut State, id: &str) {
     }
 }
 
+fn choose_own_default(s: &mut State) {
+    if locust_core::runtime::acp_modes::choose_for("acp", None) {
+        s.mode_menu = false;
+    } else {
+        s.status = "The agent's mode could not be saved. Choose an offered mode again.".into();
+        s.status_tone = StatusTone::Red;
+    }
+}
+
 /// The name of the mode your own agent was set to from the menu, while it still offers it: what the chip says.
 fn own_mode_chosen(runtime: &str) -> Option<String> {
     if runtime != "acp" { return None; }
     let (offered, chosen) = locust_core::runtime::acp_modes::snapshot_for(runtime);
     let chosen = chosen?;
-    locust_core::mode_facts::own_modes_from(&offered).into_iter().find(|mode| mode.id == chosen).map(|mode| mode.label)
+    Some(locust_core::mode_facts::own_modes_from(&offered).into_iter()
+        .find(|mode| mode.id == chosen).map(|mode| mode.label).unwrap_or_else(|| "Choose a mode again".into()))
 }
 
 /// 1-9 in the open mode menu (Composer.tsx over `menuRowFromDigit`): the nth row that can be chosen, counting from the
@@ -2556,6 +2577,11 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     let Some(teammate) = composer_target(s).map(|target| target.teammate) else { return false };
     let runtime = mode_menu_runtime(s, teammate);
     let own = locust_core::mode_facts::own_agent_modes(&runtime);
+    if runtime == "acp" && own.is_empty() && locust_core::runtime::acp_modes::chosen_for("acp").is_some() {
+        if nth != 0 { return false; }
+        choose_own_default(s);
+        return true;
+    }
     if !own.is_empty() {
         let Some(mode) = own.get(nth) else { return false };
         let id = mode.id.clone();
