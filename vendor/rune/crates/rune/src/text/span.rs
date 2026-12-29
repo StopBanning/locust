@@ -186,6 +186,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::with_capacity(bounds.len());
     for w in bounds.windows(2) {
         let (a, b) = (w[0], w[1]);
+        step(active.len());
         active.retain(|&i| spans[i].end > a);
         while next < order.len() && spans[order[next]].start <= a {
             let i = order[next];
@@ -195,6 +196,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
         }
         let mut merged: Option<Span> = None;
         for &i in &active {
+            step(1);
             let s = &spans[i];
             let m = merged.get_or_insert_with(|| Span::new(a as usize, b as usize));
             if s.weight.is_some() {
