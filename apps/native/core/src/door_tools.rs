@@ -2045,7 +2045,9 @@ impl<L: Locust> Tools<L> {
             Ok(result) if !result.is_error => {
                 let _ = queue.accepted(row);
             }
-            Ok(result) if crate::desk_actions::unknown(&result.text) => {}
+            Ok(result) if crate::desk_actions::unknown(&result.text) => {
+                let _ = queue.put_back(row, Some(crate::app_queue::UNCONFIRMED.into()));
+            }
             // Something else started first (the window's own queue): it waits for that turn to end.
             Ok(result)
                 if crate::native::is_room_teammate_busy_error(&result.text)
@@ -2058,7 +2060,9 @@ impl<L: Locust> Tools<L> {
             Ok(result) => {
                 let _ = queue.put_back(row, Some(format!("held — {}", result.text)));
             }
-            Err(_) => {}
+            Err(_) => {
+                let _ = queue.put_back(row, Some(crate::app_queue::UNCONFIRMED.into()));
+            }
         }
     }
 

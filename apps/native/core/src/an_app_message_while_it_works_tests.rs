@@ -639,6 +639,9 @@ fn a_lost_engine_answer_leaves_the_claim_held_even_if_the_app_retries() {
     assert_eq!(status(&reply)["status"], "held");
     assert_eq!(*tools.locust.attempts.lock().unwrap(), 1);
     assert_eq!(tools.locust.queue.list().unwrap()[0].message_id, "answer-lost");
+    // The sender lives on, so it says so itself: a claim left standing would hide the row from the window for as long.
+    let file = tools.locust.queue.file_for_test();
+    assert!(!std::fs::read_to_string(file).unwrap().contains("claimId"));
 }
 
 // case: keeps a message waiting when its start is refused as busy, and sends it after the next turn ends

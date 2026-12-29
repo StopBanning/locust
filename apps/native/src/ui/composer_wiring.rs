@@ -1666,27 +1666,32 @@ pub(super) fn settle_steer(s: &mut State) -> bool {
     true
 }
 
-/// What apps queued while a turn works, including held rows when opening an idle conversation after restart
-/// (the host's app-queue update, App.tsx@3dd0bca:3431 and :7407-7413).
+/// What apps queued while a turn works, read again at most once a second while there is a turn, a row to show or a message
+/// on its way, and once when a conversation is opened (a held row is there after a restart too; an idle one is not read
+/// again and again) (the host's app-queue update, App.tsx@3dd0bca:3431 and :7407-7413).
 fn read_app_queue(s: &mut State) {
     if let Some(read) = s.app_queue_job.take() {
-        if let Ok(rows) = read {
+        if let Ok((rows, sending)) = read {
             s.app_queued = rows;
+            s.app_queue_sending = sending;
         }
     }
+    let here = (page_shown(s) == pages::Page::Conversation).then(|| queue_key_now(s)).flatten();
+    let opened = here.is_some() && here != s.app_queue_read_for;
     let Some(store) = s.data.as_ref() else {
         return;
     };
     if s.app_queue_job.is_pending()
-        || (page_shown(s) != pages::Page::Conversation && !turn_running(s) && s.app_queued.is_empty())
+        || !(opened || turn_running(s) || s.app_queue_sending || !s.app_queued.is_empty())
     {
         return;
     }
-    if s.app_queue_read.is_some_and(|at| at.elapsed() < APP_QUEUE_LOOK) {
+    if !opened && s.app_queue_read.is_some_and(|at| at.elapsed() < APP_QUEUE_LOOK) {
         return;
     }
     s.app_queue_read = Some(std::time::Instant::now());
-    s.app_queue_job.request(store.root().to_path_buf(), |root| locust_core::app_queue::AppQueue::at(&root).list());
+    s.app_queue_job.request(store.root().to_path_buf(), |root| locust_core::app_queue::AppQueue::at(&root).look());
+    s.app_queue_read_for = here;
 }
 
 /// The app rows for the conversation the box shows the queue of: queued under its id or one of its turns'

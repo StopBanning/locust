@@ -1968,9 +1968,7 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
 pub fn orphaned(mission_id: &str) -> bool {
     let Some(owner)=crate::process_identity::exact_mission_owner(mission_id) else{return false;};
     if owner.pid==std::process::id(){return !owns(mission_id);}
-    let observed=crate::process_identity::observe(owner.pid);
-    let unix=owner.unix_birth.as_ref().and_then(|_|crate::process_identity::unix_birth(owner.pid));
-    owner.gone(observed,unix.as_ref())
+    owner.gone_now()
 }
 
 /// Starts doing admission work before their run has an address. This is

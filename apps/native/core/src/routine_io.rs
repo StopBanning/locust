@@ -395,6 +395,22 @@ mod tests {
         assert_eq!(previous, "Older routine");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_exported_file_keeps_who_may_read_it_and_a_new_one_is_an_ordinary_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (store, dir) = test_store();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let old = dir.join("shared.md");
+        std::fs::write(&old, "Older").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o664)).unwrap();
+        write_export(&old, "New", Some(&store)).unwrap();
+        write_export(&dir.join("fresh.md"), "New", Some(&store)).unwrap();
+        let got = (mode(&old), mode(&dir.join("fresh.md")));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(got, (0o664, 0o644));
+    }
+
     pub(super) fn test_store() -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "locust-rio-{}-{}",

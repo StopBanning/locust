@@ -194,6 +194,11 @@ impl MissionOwner {
         }
         mission_gone(observed,self.nanos,self.windows_birth)
     }
+    /// Whether that process is gone, looked at now.
+    pub(crate) fn gone_now(&self)->bool {
+        let unix=self.unix_birth.as_ref().and_then(|_|unix_birth(self.pid));
+        self.gone(observe(self.pid),unix.as_ref())
+    }
 }
 
 pub(crate) fn exact_mission_owner(id:&str)->Option<MissionOwner>{

@@ -679,7 +679,10 @@ pub(super) struct State {
     pub(super) steering: Latest<(Vec<composer::QueuedRow>, locust_core::mid_turn::Given)>,
     /// What apps queued behind working turns (app_queue.rs), as the file last read.
     pub(super) app_queued: Vec<locust_core::app_queue::Row>,
-    pub(super) app_queue_job: Latest<Result<Vec<locust_core::app_queue::Row>, String>>,
+    pub(super) app_queue_job: Latest<Result<(Vec<locust_core::app_queue::Row>, bool), String>>,
+    /// The conversation the app queue was last read for, and whether a message of it was on its way then.
+    pub(super) app_queue_read_for: Option<String>,
+    pub(super) app_queue_sending: bool,
     pub(super) app_queue_read: Option<std::time::Instant>,
     /// The queued row the queue just sent, until its send lands: refused as busy, it goes back in line (retried_after_busy).
     pub(super) queue_in_flight: Option<composer::QueuedRow>,
@@ -1199,6 +1202,8 @@ impl Default for State {
             app_queued: Vec::new(),
             app_queue_job: Latest::default(),
             app_queue_read: None,
+            app_queue_read_for: None,
+            app_queue_sending: false,
             queue_in_flight: None,
             queue_originals: Vec::new(),
             composer_note: None,

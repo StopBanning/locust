@@ -612,7 +612,16 @@ pub(crate) fn replace_export(path: &Path, bytes: &[u8], store: Option<&Store>) -
         None => std::fs::OpenOptions::new().write(true).create_new(true).open(&sibling),
     }
     .map_err(|err| io::Error::other(format!("Could not create a temporary file beside the export: {err}")))?;
-    let written = write(&mut file);
+    // The file keeps who may read it; a new one is an ordinary file, not one of Locust's private ones.
+    #[cfg(unix)]
+    let moded = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).map_or(0o644, |old| old.permissions().mode() & 0o7777);
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+    };
+    #[cfg(not(unix))]
+    let moded: io::Result<()> = Ok(());
+    let written = moded.and_then(|()| write(&mut file));
     drop(file);
     let published = written.and_then(|()| {
         if let Some(store) = store

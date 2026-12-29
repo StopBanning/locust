@@ -62,6 +62,27 @@ fn a_claim_stays_in_the_version_one_queue_and_reopens_held() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The engine is one process and the window another: the window reads the file while the engine is still sending.
+#[test]
+fn a_message_another_locust_is_sending_is_neither_waiting_nor_in_doubt_until_that_one_is_gone() {
+    let (q, root) = queue("other-process");
+    q.add("c1", "On its way.", "m1", "t").unwrap();
+    drop(q.take("c1").unwrap().unwrap());
+    assert_eq!(q.look().unwrap().0.len(), 1, "this process dropped it: in doubt");
+    let mut engine = crate::process_identity::tests::HeldPeer::new();
+    let file = root.join("app-queued-messages.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["rows"][0]["claimId"] = json!(engine.mission());
+    std::fs::write(&file, saved.to_string()).unwrap();
+    assert_eq!(q.look().unwrap(), (vec![], true), "the engine is sending it");
+    assert!(q.take("c1").unwrap().is_none());
+    engine.release();
+    let (rows, sending) = q.look().unwrap();
+    assert_eq!((rows.len(), sending), (1, false));
+    assert!(rows[0].held.as_deref().unwrap().contains("could not tell"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 // case: a damaged file is kept and refused, never overwritten
 #[test]
 fn a_damaged_file_is_kept() {

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 const FILE: &str = "app-queued-messages.json";
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_ROWS: usize = 200;
-const UNCONFIRMED: &str = "held — Locust could not tell whether it was sent; check the conversation before sending it again";
+pub(crate) const UNCONFIRMED: &str = "held — Locust could not tell whether it was sent; check the conversation before sending it again";
 // A dispatch can add a UUID and a reason of up to 300 UTF-16 units,
 // with up to six JSON bytes per unit. Reserve that space
 // when adding messages, keeping the version-one file within its old limit.
@@ -86,13 +86,20 @@ impl Entry {
         value
     }
 
+    /// Its message is on its way now: sent by this process, or by another Locust that is still running (the engine is one
+    /// process and the window another). Neither waiting nor in doubt yet, so it is shown as neither.
+    fn in_flight(&self, active: &std::collections::BTreeSet<String>) -> bool {
+        self.claim_id.as_ref().is_some_and(|id| active.contains(id) || crate::process_identity::exact_mission_owner(id)
+            .is_some_and(|owner| owner.pid != std::process::id() && !owner.gone_now()))
+    }
+
     fn is_claimed_by(&self, claim: &Claim) -> bool {
         self.row.id == claim.row.id && self.claim_id.as_deref() == Some(claim.token.as_str())
     }
 }
 
-/// While the dispatch is live in this process it owns the row. The durable
-/// hold becomes visible if the answer is lost or the process exits.
+/// While the dispatch is live it owns the row. The durable hold becomes visible once the sender says the answer was
+/// lost, or once its process is gone: the claim's id names that process, as a turn's id does.
 pub struct Claim {
     token: String,
     row: Row,
@@ -130,6 +137,11 @@ impl AppQueue {
         Self {
             path: root.join(FILE),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_for_test(&self) -> &Path {
+        &self.path
     }
 
     fn read(&self) -> Result<Vec<Entry>, String> {
@@ -199,13 +211,16 @@ impl AppQueue {
     }
 
     pub fn list(&self) -> Result<Vec<Row>, String> {
+        self.look().map(|(rows, _)| rows)
+    }
+
+    /// The rows a person sees, and whether another is on its way now.
+    pub fn look(&self) -> Result<(Vec<Row>, bool), String> {
         let _one = crate::invariants::gate(&WRITING);
         let rows = self.read()?;
         let active = crate::invariants::lock(&ACTIVE);
-        Ok(rows.into_iter()
-            .filter(|entry| entry.claim_id.as_ref().is_none_or(|id| !active.contains(id)))
-            .map(|entry| entry.row)
-            .collect())
+        let (going, shown): (Vec<_>, Vec<_>) = rows.into_iter().partition(|entry| entry.in_flight(&active));
+        Ok((shown.into_iter().map(|entry| entry.row).collect(), !going.is_empty()))
     }
 
     pub(crate) fn find(&self, conversation_id: &str, message_id: &str) -> Result<Option<(usize, Row)>, String> {
@@ -271,7 +286,7 @@ impl AppQueue {
 
     /// Claim a conversation's first waiting row before dispatching it.
     pub fn take(&self, conversation_id: &str) -> Result<Option<Claim>, String> {
-        let token = crate::native::uuid_v4().map_err(|err| err.to_string())?;
+        let token = crate::process_identity::new_mission_id();
         self.change(|rows| {
             let Some(entry) = rows.iter_mut().find(|entry| {
                 entry.row.conversation_id == conversation_id && entry.row.held.is_none()
