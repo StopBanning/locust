@@ -309,10 +309,15 @@ impl FileArrivals {
         let watched = self.by_routine.get_mut(routine).ok_or(CHANGED)?;
         let folder = watched_path(&watched.project, &watched.folder).ok_or(CHANGED)?;
         if serde_json::json!(watched.project) != receipt["project"] || receipt["folder"] != watched.folder { return Err(CHANGED.into()); }
-        for arrival in &exact {
+        for arrival in exact.iter().rev() {
             if stamp(&folder.join(&arrival.name)).as_ref() == Some(&arrival.stamp) && !watched.pending.contains(arrival) {
-                watched.pending.push(arrival.clone());
+                watched.pending.insert(0, arrival.clone());
             }
+        }
+        // What came meanwhile makes room for what is given back: it is let go unseen, so a later look finds it again.
+        while watched.pending.len() + watched.held.len() > MAX_PENDING {
+            let Some(newest) = watched.pending.pop() else { break };
+            watched.seen.remove(&newest.name);
         }
         if let Some(at) = watched.fires.iter().rposition(|at| *at == now) { watched.fires.remove(at); }
         let project = watched.project.clone();

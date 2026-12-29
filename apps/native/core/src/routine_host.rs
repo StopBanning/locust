@@ -1207,6 +1207,45 @@ mod tests {
         };
         assert_eq!(runner.recover(&request).unwrap(), Ok(()));
     }
+
+    #[test]
+    fn files_given_back_after_a_refused_start_are_not_lost_when_another_arrived_meanwhile() {
+        // Twenty files wait (the most a watch holds); their run is refused before anything started, and while it was
+        // being refused one more file came and settled. All of them are still waiting after Locust opens again.
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let shared: Arc<std::sync::OnceLock<std::sync::Weak<LiveHost>>> = Arc::default();
+        let inside = shared.clone();
+        let (fixture_rows, inbox) = (rows.clone(), watch.project.join("inbox"));
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |_, _| {
+            let host = inside.get().and_then(std::sync::Weak::upgrade).unwrap();
+            std::fs::write(inbox.join("later.txt"), "came while the start was refused").unwrap();
+            host.watch(&fixture_rows);
+            host.skew(crate::routine_files::SETTLE_MS + 1);
+            host.watch(&fixture_rows);
+            Err("That teammate no longer exists.".into())
+        }));
+        let host = Arc::new(host);
+        let _ = shared.set(Arc::downgrade(&host));
+        assert!(!host.watch(&rows));
+        for n in 0..20 { std::fs::write(watch.project.join(format!("inbox/f{n:02}.txt")), "a file").unwrap(); }
+        assert!(!host.watch(&rows));
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(host.watch(&rows));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host.clone());
+        assert!(runner.tick(host.now()).unwrap().is_empty(), "the start is refused");
+        drop(runner);
+        drop(host);
+        let next = LiveHost::new(store.clone(), Utc::now());
+        next.skew(2 * (crate::routine_files::SETTLE_MS + 1));
+        next.watch(&rows);
+        next.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(next.watch(&rows));
+        let waiting = next.arrivals_ready(&id, next.now().timestamp_millis());
+        assert!(waiting.contains(&"f00.txt".to_owned()) && waiting.contains(&"f19.txt".to_owned()), "{waiting:?}");
+    }
 }
 
 #[cfg(test)]
