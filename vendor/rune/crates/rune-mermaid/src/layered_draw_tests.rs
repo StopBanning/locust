@@ -153,3 +153,17 @@ fn an_edge_runs_straight_through_its_label() {
         }
     }
 }
+
+#[test]
+fn each_edge_is_cut_only_by_the_labels_it_runs_into() {
+    // Every edge cut its line against every other edge's label, wherever it was, so 300 labelled edges cut 90,000 times a
+    // build and a diagram streaming in line by line took most of a minute. It still breaks where a label sits on it.
+    let src = format!("graph TD\n{}", (0..200).map(|i| format!("N{} -->|has {i}| N{}\n", i % 40, (i * 11 + 3) % 40)).collect::<String>());
+    crate::connector::take_cuts();
+    let c = canvas(&src, &paint_at(false, 2000.0));
+    let cuts = crate::connector::take_cuts();
+    assert!(cuts < 200 * 20, "{cuts} cuts for 200 edges");
+    assert_eq!(c.labels.iter().filter(|l| l.text.starts_with("has ")).count(), 200);
+    let c = canvas(CHAT, &paint_at(false, 2000.0));
+    assert!(lines(&c).count() > 7, "the labelled exits still break around their labels");
+}
