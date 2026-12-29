@@ -673,4 +673,19 @@ mod tests {
         assert!(apply(&f.store,f.reviewed(),None).1.is_err());
         assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()),"nothing was moved");
     }
+
+    #[test]
+    fn a_finished_move_pressed_again_after_an_older_folder_list_came_back_moves_nothing() {
+        // The folder list from before the move is put back (an older backup). A second press on the finished move's
+        // card, whose answer was lost, does not move the folder again on its old receipt.
+        let f=Fixture::new();
+        let list=f.store.root().join(crate::folders::FOLDERS_FILE);
+        let before=std::fs::read(&list).unwrap();
+        let p=f.ready();
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
+        std::fs::write(&list,&before).unwrap();
+        assert!(apply(&f.store,f.reviewed(),Some(&p.id)).1.is_err());
+        assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()));
+    }
 }
