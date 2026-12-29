@@ -495,18 +495,32 @@ fn web(frame: &mut Frame, time: f64, tuning: Tuning) {
     }
 }
 
-// Edges measured to find an outline's length, for the test that counts what a picture costs.
+// Edges measured to find an outline's length, for the test that counts what a picture costs, and a switch that
+// measures it again for every point, as the picture once did, so a test can show both draw the same.
 #[cfg(test)]
 thread_local! {
     pub(super) static EDGES_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static MEASURE_EVERY_POINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn outline(points: &[[f64; 2]], fraction: f64) -> [f64; 2] {
-    let edges = points.iter().zip(points.iter().cycle().skip(1));
-    let distance = |a: &[f64; 2], b: &[f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+fn edge_length(a: &[f64; 2], b: &[f64; 2]) -> f64 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+/// The length round a closed outline.
+fn length_of(points: &[[f64; 2]]) -> f64 {
     #[cfg(test)]
     EDGES_MEASURED.with(|c| c.set(c.get() + points.len()));
-    let mut left = fraction * edges.clone().map(|(a, b)| distance(a, b)).sum::<f64>();
+    points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| edge_length(a, b)).sum::<f64>()
+}
+
+/// The point `fraction` of the way round a closed outline `length` long (`length_of`).
+fn outline(points: &[[f64; 2]], length: f64, fraction: f64) -> [f64; 2] {
+    #[cfg(test)]
+    let length = if MEASURE_EVERY_POINT.with(|m| m.get()) { length_of(points) } else { length };
+    let edges = points.iter().zip(points.iter().cycle().skip(1));
+    let distance = edge_length;
+    let mut left = fraction * length;
     for (a, b) in edges {
         let edge = distance(a, b);
         if left <= edge {
@@ -523,22 +537,17 @@ fn morph(frame: &mut Frame, time: f64, tuning: Tuning) {
     let shape = (phase / 2.3).floor() as usize;
     let local = phase - shape as f64 * 2.3;
     let blend = smooth(((local - 1.4) / 0.9).clamp(0.0, 1.0));
+    // Each outline measured once a picture, not once for every point taken along it.
+    const TRIANGLE: [[f64; 2]; 3] = [[0.0, -0.26], [0.24, 0.16], [-0.24, 0.16]];
+    const SQUARE: [[f64; 2]; 5] = [[0.0, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2], [-0.2, -0.2]];
+    let (triangle, square) = (length_of(&TRIANGLE), length_of(&SQUARE));
     let vertex = |shape, u| match shape {
         0 => {
             let angle: f64 = -FRAC_PI_2 + u * TAU;
             [angle.cos() * 0.24, angle.sin() * 0.24]
         }
-        1 => outline(&[[0.0, -0.26], [0.24, 0.16], [-0.24, 0.16]], u),
-        _ => outline(
-            &[
-                [0.0, -0.2],
-                [0.2, -0.2],
-                [0.2, 0.2],
-                [-0.2, 0.2],
-                [-0.2, -0.2],
-            ],
-            u,
-        ),
+        1 => outline(&TRIANGLE, triangle, u),
+        _ => outline(&SQUARE, square, u),
     };
     let points: Vec<_> = (0..160)
         .map(|index| {
@@ -550,8 +559,9 @@ fn morph(frame: &mut Frame, time: f64, tuning: Tuning) {
     let puff = (1.0 + 0.02 * (local * 3.1).sin()) * 1.45;
     let radius = (0.021 * tuning.radius * 1.35 * 1.45 * frame.size).max(0.35);
     let dots = count(34, tuning.density).max(6);
+    let length = length_of(&points);
     for index in 0..dots {
-        let [x, y] = outline(&points, unit(index, dots));
+        let [x, y] = outline(&points, length, unit(index, dots));
         frame.dot(
             [
                 frame.size * (0.5 + x * puff),
