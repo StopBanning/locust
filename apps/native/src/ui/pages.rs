@@ -47,6 +47,9 @@ pub(super) fn show_without_draft(s: &mut State, page: Page) {
     s.page = page;
 }
 
+/// How long a chosen folder waits for a save that is already going on.
+const A_SAVE_ELSEWHERE: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// App.tsx:7275–7280: accept the host's successful workspace change before dropping the shown
 /// conversation and its folder question. The turn itself keeps running in its own folder.
 pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &str, tx: &mut Tx) -> Result<(), String> {
@@ -54,7 +57,17 @@ pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &s
     if !path.is_dir() {
         return Err(format!("{} is not there any more.", path.display()));
     }
-    let entry = native::try_switch_open_folder(store, path, now)?;
+    // Our own background readers hold the folder list for a moment too (Home looks for restored folders on the very press
+    // that opens the chooser), and a person's choice is not refused over that. Another program that keeps it still is.
+    let until = std::time::Instant::now() + A_SAVE_ELSEWHERE;
+    let entry = loop {
+        match native::try_switch_open_folder(store, path, now) {
+            Err(why) if why == native::SAVED_ELSEWHERE && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            answer => break answer?,
+        }
+    };
     land_project_folder(s, entry, tx);
     Ok(())
 }

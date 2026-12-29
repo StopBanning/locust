@@ -196,9 +196,31 @@ fn a_refused_workspace_write_leaves_the_conversation_and_folder_as_they_were() {
 }
 
 #[test]
-fn a_local_picker_refuses_either_held_save_gate_without_waiting_or_switching() {
+fn a_local_picker_refuses_a_save_gate_another_program_keeps_and_switches_nothing() {
     for gate_name in ["folders.json", "workspace.json"] {
         local_picker_with_held_gate(gate_name);
+    }
+}
+
+/// Home looks for restored folders on the press that opens the chooser, and that reader holds the folder list for a
+/// moment: the person's choice waits for it.
+#[test]
+fn a_choice_that_meets_a_save_of_our_own_is_still_taken() {
+    for gate_name in ["folders.json", "workspace.json"] {
+        let (profile, store, _, mut rt) = local_picker_boxed();
+        rt.frame(0.);
+        press(&mut rt, "fixture-choose-folder");
+        let lock = std::fs::OpenOptions::new().read(true).write(true)
+            .open(store.root().join(format!("{gate_name}.lock"))).unwrap();
+        lock.try_lock().unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            lock.unlock().unwrap();
+        });
+        pick(&mut rt, Some(profile.after()));
+        reader.join().unwrap();
+        assert_eq!(rt.state.workspace_notice, None, "{gate_name}");
+        assert_eq!(rt.state.home.folder_path.as_deref(), profile.after().to_str());
     }
 }
 
@@ -224,7 +246,8 @@ fn local_picker_with_held_gate(gate_name: &str) {
     lock.try_lock().unwrap();
     pick(&mut rt, Some(profile.after()));
     // Core's held-gate test proves the nonwaiting road without a timing
-    // assertion. This mounted test proves the real chooser's outcome.
+    // assertion. This mounted test proves the real chooser's outcome once
+    // its short wait is over.
     assert_eq!(rt.state.workspace_notice.as_deref(),
         Some("Another Locust is saving this data. Nothing was changed; please try again."));
     assert!(is(&rt.state, Page::Conversation));
