@@ -405,7 +405,7 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || s.row_menu.is_some() || s.palette_open || s.handoff_menu.is_some()
         || s.edit.editing.is_some() || s.own_commands.ask.is_some()
         || s.cloud_computer.switch || pane.snapshot.turn_metas.iter().any(|m|m.cloud_computer)
-        || !s.draft.focused || s.draft.preedit.is_some()
+        || s.draft.preedit.is_some()
         // The actual Send/hint/placeholder are siblings built in thread_view,
         // not part of this column. Its ordinary edit may cross empty.
         || s.draft.text.trim_start().starts_with(['!','/'])
@@ -1021,6 +1021,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 });
                 let layout_track = move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
                     if !middle {tx.live_only();return;}
+                    // Only the rail reads these places.
+                    tx.only_arrived();
                     let rel_top = r[1] - s.prompt_rail.column_rect[1];
                     if !s.prompt_rail.set_top(ui, rel_top) {
                         tx.live_only();
@@ -1672,6 +1674,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             let next_current = prompt_rail::current_prompt_mark(&s.prompt_rail.tops, view_top);
             let current_changed = next_current != s.prompt_rail.current;
             s.prompt_rail.current = next_current;
+            // The rail beside the conversation reads these, no row in it.
+            tx.only_arrived();
             if !resized && !current_changed {
                 tx.live_only();
             }

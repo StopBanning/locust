@@ -2,11 +2,15 @@
 use rune::{Cx, El, Env, Runtime, Tx, el, row, text};
 
 #[derive(Default)]
-struct App { arrived: u32, more: bool, vouch: bool, clicks: u32 }
+struct App { arrived: u32, more: bool, vouch: bool, clicks: u32, tall: f32, vouch_place: bool, places: u32 }
 
 fn view(s: &App, _: &mut Cx<App>) -> El {
     row().child(el().key("press").size(60.0, 20.0).on_press(|s: &mut App| s.clicks += 1))
         .child(text(format!("{} {}", s.arrived, s.clicks)))
+        .child(el().size(10.0, 10.0 + s.tall).on_layout_tx(|s: &mut App, _, tx| {
+            s.places += 1;
+            if s.vouch_place { tx.only_arrived(); }
+        }))
 }
 
 fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
@@ -52,6 +56,22 @@ fn anything_else_in_the_same_frame_changes_everything() {
         rt.pointer_up(x, y);
     }), (true, true), "a press");
     assert_eq!(arrival(true, |rt| rt.set_viewport((500.0, 200.0), 1.0)), (true, true), "a new size");
+}
+
+/// Words that make something taller: the frame after them hears where it is now.
+fn growth(vouch_place: bool) -> bool {
+    let mut rt = window();
+    (rt.state.more, rt.state.vouch, rt.state.vouch_place, rt.state.tall) = (true, true, vouch_place, 5.0);
+    let (places, before) = (rt.state.places, rune::settled_generation());
+    for _ in 0..3 { rt.frame(0.016); }
+    assert_eq!(rt.state.places, places + 1);
+    rune::settled_generation() != before
+}
+
+#[test]
+fn a_place_a_layout_handler_vouched_for_leaves_what_is_settled() {
+    assert!(!growth(true));
+    assert!(growth(false), "a layout handler that says nothing changed everything");
 }
 
 #[test]

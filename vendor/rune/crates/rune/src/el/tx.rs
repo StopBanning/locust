@@ -41,6 +41,8 @@ pub struct Tx {
     pub(crate) ordinary_edits: u64,
     /// `Tx::only_arrived`.
     pub(crate) only_arrived: bool,
+    /// What the handler merged last said by `only_arrived`.
+    pub(crate) vouched: bool,
     pub(crate) menu_scroll_source: Option<(rune_motion::NodeId, Vec<(rune_motion::NodeId, [f64; 2])>)>,
     pub(crate) shortcut_activation_token: Option<String>,
     pub(crate) key_repeat: bool,
@@ -517,9 +519,9 @@ impl Tx {
         self.live_only = true;
     }
     /// Said by a poll that returns true: all that changed is what is still arriving, and nothing
-    /// a view keeps under [`settled_generation`](crate::settled_generation) reads it. Heard only
-    /// when that poll alone causes the commit. Anything else in the same frame, an event, an
-    /// update or a relayout, counts as a change to everything.
+    /// a view keeps under [`settled_generation`](crate::settled_generation) reads it. A layout
+    /// handler says it of the place it noted. Heard only when nothing else causes the commit:
+    /// another event, an update or a relayout in the same frame counts as a change to everything.
     pub fn only_arrived(&mut self) {
         self.only_arrived = true;
     }

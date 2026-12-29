@@ -65,6 +65,9 @@ impl Pair {
             assert!(pane.items==sent,"{what}: the read landed");
             pane.due=FAR;
         }
+        self.same(what);
+        // Longer words move things: the rows and the column say where they are now, a frame later.
+        self.both(|rt|for _ in 0..3 { rt.frame(TICK); });
         let after=counts(&self.kept);
         self.same(what);
         (after.0-before.0,after.1-before.1)
@@ -109,6 +112,12 @@ fn says(rt:&rune::Runtime<State>,words:&str)->bool {
     rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|text|text.contains(words)))
 }
 
+fn a_group_of_steps(pair:&Pair)->String {
+    pair.kept.elements().iter().filter(|e|!e.inert&&!e.exiting)
+        .filter_map(|e|e.key.clone()).find(|key|key.starts_with("fold/")&&key.contains("/group/"))
+        .expect("a group of steps to open")
+}
+
 #[test]
 fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     let mut pair=Pair::open(3);
@@ -131,6 +140,29 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
         assert!(hits>=7,"words {n}: the running turn's finished rows are kept, not only skipped: {hits}");
     }
     assert!(says(&pair.kept,"and goes on and goes on and goes on and goes on"),"the new words are on screen");
+    // The reply grows line by line, and the conversation with it.
+    let tall=|pair:&Pair|pair.kept.state.prompt_rail.column_rect[3];
+    let before=tall(&pair);
+    for n in 0..4 {
+        let (hits,builds)=pair.read(&format!("line {n}"),more("\n\nAnother paragraph of it."));
+        assert_eq!(builds,0,"line {n}: no finished row is built again");
+        assert!(hits>=7,"line {n}: {hits}");
+    }
+    assert!(tall(&pair)>before+60.0,"the conversation grew: {before} to {}",tall(&pair));
+    // The same while the person is not in the message box.
+    let fold=a_group_of_steps(&pair);
+    pair.both(|rt|press(rt,&fold));
+    pair.settle();
+    pair.read("the first words after leaving the box",more(" Now"));
+    for n in 0..3 {
+        let (hits,builds)=pair.read(&format!("away from the box {n}"),more("\n\nAnd on."));
+        assert!(!pair.kept.state.draft.focused,"the box has no cursor");
+        assert_eq!(builds,0,"away from the box {n}: no finished row is built again");
+        assert!(hits>=7,"away from the box {n}: {hits}");
+    }
+    pair.both(|rt|press(rt,"composer"));
+    pair.settle();
+    pair.read("the first words back in the box",more(" Back"));
     // The live line's clock moves on by itself.
     let before=pair.kept.state.view_memo.row_builds.get();
     pair.both(|rt|{ rt.state.scene_live_now_ms=rt.state.scene_live_now_ms.map(|at|at+1_000); rt.woken(); rt.frame(TICK); });
@@ -146,7 +178,10 @@ fn finished_rows_stay_as_they_are_while_only_the_arriving_words_change() {
     let (_,builds)=pair.read("words beside another answer",more(" and on"));
     assert!(builds>=7,"another answer builds the finished rows again: {builds}");
     let beside:[(&str,fn(&mut State));3]=[
-        ("the engine's answer changed",|s|s.engine_presentation_known=true),
+        ("the engine says something new",|s|{
+            assert!(s.engine_presentation_known,"it answered before");
+            s.engine_presentation=None;
+        }),
         ("the day in the thread's own label changed",|s|{
             let snapshot=&mut s.ledger.as_mut().unwrap().snapshot;
             (snapshot.started_label,snapshot.started_label_minute)=(Some("Long ago".into()),1);
@@ -211,9 +246,7 @@ fn a_reply_that_arrives_is_drawn_exactly_as_if_every_row_were_built_again() {
 fn a_press_while_words_arrive_still_changes_the_row_it_is_in() {
     let mut pair=Pair::open(3);
     for _ in 0..3 { pair.read("words",more(" more")); }
-    let fold=pair.kept.elements().iter().filter(|e|!e.inert&&!e.exiting)
-        .filter_map(|e|e.key.clone()).find(|key|key.starts_with("fold/")&&key.contains("/group/"))
-        .expect("a group of steps to open");
+    let fold=a_group_of_steps(&pair);
     pair.both(|rt|{ press(rt,&fold); for _ in 0..40 { rt.frame(TICK); } });
     pair.same("a group is opened");
     pair.both(|rt|press(rt,"composer"));

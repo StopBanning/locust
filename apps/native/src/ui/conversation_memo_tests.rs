@@ -1132,7 +1132,6 @@ fn job240_real_running_prefix_respects_the_shared_cold_gates(){
             lines:vec!["echo fixture".into()],target:None,at_press:String::new(),context:None})),
         ("cloud enabled",|s|s.cloud_computer.switch=true),
         ("historical cloud meta",|s|s.ledger.as_mut().unwrap().snapshot.turn_metas[0].cloud_computer=true),
-        ("draft unfocused",|s|s.draft.focused=false),
         ("IME preedit",|s|s.draft.preedit=Some(("synthetic composition".into(),None))),
         ("slash draft",|s|s.draft.replace_text("  /fixture")),
         ("shell draft",|s|s.draft.replace_text("  !fixture")),

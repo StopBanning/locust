@@ -12,6 +12,7 @@ fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
     }
     s.prompt_rail.viewport_rect = r;
     if !changed {
+        tx.only_arrived();
         tx.live_only();
     }
 }

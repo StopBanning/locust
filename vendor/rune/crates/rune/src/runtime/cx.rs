@@ -51,8 +51,8 @@ pub fn commit_generation() -> u64 {
 /// is unrelated to that work; this counter does not version external data.
 pub fn non_text_edit_generation() -> u64 { NON_TEXT_EDITS.get() }
 
-/// [`non_text_edit_generation`], except that a commit for nothing but an arrival a poll vouched
-/// for ([`Tx::only_arrived`](crate::Tx::only_arrived)) leaves it where it is.
+/// [`non_text_edit_generation`], except that a commit for nothing but an arrival a poll or a
+/// layout handler vouched for ([`Tx::only_arrived`](crate::Tx::only_arrived)) leaves it where it is.
 pub fn settled_generation() -> u64 { SETTLED.get() }
 
 pub(crate) fn non_text_edit() {

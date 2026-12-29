@@ -192,6 +192,7 @@ fn stall_path(action: &Action) -> Option<&str> {
 
 pub(super) fn merge(tx: &mut Tx, one: Tx) {
     tx.ordinary_edits += one.ordinary_edits;
+    tx.vouched = one.only_arrived;
     if one.menu_scroll_source.is_some() { tx.menu_scroll_source = one.menu_scroll_source; }
     tx.pick_reads.extend(one.pick_reads);
     tx.paste |= one.paste;
@@ -291,11 +292,14 @@ impl<S: 'static> Runtime<S> {
         let edits = tx.ordinary_edits;
         let key_release = matches!(&action, Action::KeyUp(_) |
             Action::Physical(crate::PhysicalInput::Key { pressed: false, .. }, _));
+        let layout = matches!(&action, Action::Layout(..) | Action::DrawnLayout(..));
+        tx.vouched = false;
         let ran = self.dispatch_action(action, tx);
+        let vouched = std::mem::take(&mut tx.vouched) && layout;
         // Even a declined handler may write. A release with no handler
         // is the exception; the release/physical roads count all callbacks
         // themselves, including those returning false.
-        if tx.ordinary_edits == edits && (!key_release || ran) {
+        if tx.ordinary_edits == edits && (!key_release || ran) && !vouched {
             crate::runtime::cx::non_text_edit();
         }
         if ran && let Some(source) = source { tx.menu_scroll_source = Some(source); }
