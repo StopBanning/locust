@@ -1246,6 +1246,38 @@ mod tests {
         let waiting = next.arrivals_ready(&id, next.now().timestamp_millis());
         assert!(waiting.contains(&"f00.txt".to_owned()) && waiting.contains(&"f19.txt".to_owned()), "{waiting:?}");
     }
+
+    #[test]
+    fn a_waiting_file_replaced_before_its_run_runs_once_for_the_new_version() {
+        use std::sync::atomic::AtomicUsize;
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let (count, local_store) = (starts.clone(), store.clone());
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |job, _| {
+            assert!(job.prompt.contains("inbox/fixture.txt"));
+            let mission = format!("m_replaced_{}", count.fetch_add(1, Ordering::SeqCst));
+            let mut writer = crate::ledger_write::LedgerWriter::create(&local_store, &mission, "Read the file", "fixture", "fake-codex").unwrap();
+            writer.append("run.completed", json!({}), None).unwrap();
+            Ok(crate::engine::Started { conversation_id: mission.clone(), mode: "ask".into(), turn: Some(mission) })
+        }));
+        let file = watch.project.join("inbox/fixture.txt");
+        assert!(!host.watch(&rows));
+        std::fs::write(&file, "first version").unwrap();
+        assert!(!host.watch(&rows));
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(host.watch(&rows));
+        // Before its run, the file is replaced by a newer version under the same name.
+        std::fs::write(&file, "the second, longer version").unwrap();
+        host.watch(&rows);
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        host.watch(&rows);
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        assert_eq!(runner.tick(Utc::now()).unwrap(), [id.clone()]);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[cfg(test)]
