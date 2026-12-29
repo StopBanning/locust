@@ -4137,12 +4137,12 @@ fn save_routine_file_dialog(content: String, suggested: String, tx: &mut Tx) {
     .filter("Markdown or JSON", &["md", "json"]);
     tx.save_file(options, move |s: &mut State, answer, _tx| {
         let Ok(Some(path)) = answer else { return };
-        match std::fs::write(&path, &content) {
+        match locust_core::routine_io::write_export(&path, &content, s.data.as_ref()) {
             Ok(()) => {
                 s.routines.error.clear();
                 s.routines.said = format!("Saved routine to {}.", path.display());
             }
-            Err(e) => s.routines.error = e.to_string(),
+            Err(e) => s.routines.error = e,
         }
     });
 }

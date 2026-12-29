@@ -579,6 +579,55 @@ impl Store {
     }
 }
 
+/// Publish an export only after its complete contents are on disk. Resolve
+/// the chosen name first so a symlink keeps pointing at the replacement.
+pub(crate) fn replace_export(path: &Path, bytes: &[u8], store: Option<&Store>) -> io::Result<()> {
+    use std::io::Write;
+
+    let target = match store {
+        Some(store) => store.check(path)?,
+        None => resolved(path)?,
+    };
+    let dir = target
+        .parent()
+        .ok_or_else(|| io::Error::other("The export needs a destination file."))?;
+    if !std::fs::metadata(dir)?.is_dir() {
+        return Err(io::Error::other("The export destination has no parent directory."));
+    }
+    let temporary = format!(".locust-export-{}.tmp", crate::native::uuid_v4()?);
+    let write = |file: &mut std::fs::File| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    #[cfg(windows)]
+    if let Some(store) = store {
+        let name = target.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::other("Invalid export filename."))?;
+        return store.write_checked_replacement(dir, name, &temporary, true, write);
+    }
+
+    let sibling = dir.join(&temporary);
+    let mut file = match store {
+        Some(store) => store.create_new_file_in(dir, &temporary),
+        None => std::fs::OpenOptions::new().write(true).create_new(true).open(&sibling),
+    }
+    .map_err(|err| io::Error::other(format!("Could not create a temporary file beside the export: {err}")))?;
+    let written = write(&mut file);
+    drop(file);
+    let published = written.and_then(|()| {
+        if let Some(store) = store
+            && store.check(&target)? != target
+        {
+            return Err(io::Error::other("The export destination moved while it was being saved."));
+        }
+        std::fs::rename(&sibling, target)
+    });
+    if published.is_err() {
+        let _ = std::fs::remove_file(sibling);
+    }
+    published
+}
+
 /// Every file `Store::seeded_json` copies from Electron's folder the first time the Rust app touches it: people.rs
 /// (teammates, memories), folders.rs, routines.rs, approval_rule_store.rs, references.rs, workspace_settings.rs
 /// (appearance), session_import.rs and runtime_terminal.rs (terminal imports), folder_confirmation.rs (cautions).

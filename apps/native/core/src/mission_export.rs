@@ -1991,7 +1991,7 @@ pub fn write_record_files(
         Some(raw_json) => Some(write_exclusive_raw_json(&safe_target, &raw_json, store)?),
         None => None,
     };
-    if let Err(e) = std::fs::write(&safe_target, &prepared.markdown) {
+    if let Err(e) = crate::store::replace_export(&safe_target, prepared.markdown.as_bytes(), store) {
         if let Some(raw) = &raw_path {
             let _ = std::fs::remove_file(raw);
         }
@@ -2953,6 +2953,28 @@ mod tests {
         assert!(write_record_files(&target, &prepared, true, "0.1.0", None).is_err());
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_export_refuses_to_overwrite_when_it_cannot_create_a_sibling() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = TestDir::new("read-only-parent");
+        let target = folder.0.join("record.md");
+        std::fs::write(&target, "Older record").unwrap();
+        let prepared = PreparedRecord {
+            suggested_file_name: "record.md".into(),
+            markdown: "# New record".into(),
+            missions: vec![],
+            saved_at: SAVED_AT.into(),
+        };
+        std::fs::set_permissions(&folder.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let saved = write_record_files(&target, &prepared, false, "0.1.0", None);
+        std::fs::set_permissions(&folder.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "Older record");
+        assert!(saved.unwrap_err().contains("Permission denied"));
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 
     // case: keeps the original in the raw record, and warns that it does
