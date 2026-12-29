@@ -1340,7 +1340,7 @@ fn waiting_says_so_when_every_card_is_already_in_the_chat() {
 }
 
 #[test]
-fn sleep_keeps_an_unsent_answer_and_replays_only_messages_from_the_sleep_interval() {
+fn sleep_keeps_an_unsent_answer_and_starts_nothing_from_an_old_message() {
     let h = make_harness("wake-answer", two_mates());
     h.clock.store(3_600_000, Ordering::SeqCst);
     pair_chat(&h);
@@ -1366,10 +1366,19 @@ fn sleep_keeps_an_unsent_answer_and_replays_only_messages_from_the_sleep_interva
     h.link.on_run_ended("m_1");
     assert_eq!(h.app.transport.sent.lock().unwrap().len(), sent_before + 1);
 
+    // Hours old: said, and left to the person, as one that came while Locust was closed.
+    let said = || h.app.transport.sent.lock().unwrap().last().unwrap().text.clone();
+    let count = h.app.transport.sent.lock().unwrap().len();
     for _ in 0..2 {
         events.message(incoming("user_1", "chat_1", "during", Some("/ada while asleep"), 4_000_000));
     }
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), count + 1, "delivered twice, answered once");
+    assert!(said().starts_with("This came while this computer was asleep (sent "), "{}", said());
     events.message(incoming("user_1", "chat_1", "old", Some("/ada before open"), 2_000_000));
+    assert!(said().starts_with("This came while Locust was closed (sent "), "{}", said());
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+    // One from the last minutes of the sleep still starts.
+    events.message(incoming("user_1", "chat_1", "late", Some("/ada just before waking"), 10_700_000));
     assert_eq!(h.started.lock().unwrap().len(), 2);
 }
 

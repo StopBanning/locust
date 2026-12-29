@@ -2560,10 +2560,11 @@ impl ChatLink {
             }
         }
 
-        let stale = !during_sleep && self.now().saturating_sub(incoming.sent_at) > CHAT_STALE_MS;
+        let stale = self.now().saturating_sub(incoming.sent_at) > CHAT_STALE_MS;
         let stale_msg = || {
             format!(
-                "This came while Locust was closed (sent {}), so nothing was started. Send it again to start it now.",
+                "This came while {} (sent {}), so nothing was started. Send it again to start it now.",
+                if during_sleep { "this computer was asleep" } else { "Locust was closed" },
                 local_time_at(incoming.sent_at)
             )
         };
