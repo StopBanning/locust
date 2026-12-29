@@ -421,3 +421,37 @@ fn standalone_pathless_edits_keep_electrons_tool_words_without_counting_them_as_
     assert_eq!(line(&[tool("edit_file", ""), edited("first.ts"), edited("next.ts"), created("new.ts")]),
         "Edited 2 files, created a file");
 }
+
+// Big Brother, 29 Dec: the live line and the finished one name the same command, both past its set-up. The names come
+// through the ledger, as Codex and Claude Code send them.
+fn both_lines(command: &str) -> (String, String) {
+    let mut turn = crate::ledger::Transcript::default();
+    turn.apply(vec![
+        serde_json::json!({"event": {"sequence": 1, "type": "tool.started", "payload": {"itemId": "c", "name": "Bash", "command": command}}}),
+        serde_json::json!({"event": {"sequence": 2, "type": "tool.completed", "payload": {"itemId": "c", "name": "Bash", "command": command, "exitCode": 0}}}),
+    ]);
+    let tools: Vec<Item> = turn.items.into_iter().filter(|i| matches!(i, Item::Tool { .. })).collect();
+    (crate::thread_view::live_action(None, "tool_use", "Bash", Some(command)).unwrap(), steps_line(&tools, true, None, false).segments[0].text.clone())
+}
+
+#[test]
+fn a_command_is_named_past_its_set_up_while_it_runs_and_after() {
+    for (command, live, after) in [
+        ("export CARGO_TARGET_DIR=/x\ncargo check --tests", "Running cargo check --tests", "Ran cargo check --tests"),
+        ("/bin/zsh -lc 'set -e\ncd /x\nnpm test'", "Running npm test", "Ran npm test"),
+        ("cd /x && rg -n foo src", "Searching for foo", "Searched for foo"),
+        ("cd /x/dot254 && cat AGENTS.md", "Reading AGENTS.md", "Read AGENTS.md"),
+        ("cd /x && cat > notes.md <<'EOF'\nhello\nEOF", "Running cat > notes.md <<'EOF'", "Ran cat > notes.md <<'EOF'"),
+        ("sed -n 1,9p a.rs", "Reading a.rs", "Read a.rs"),
+        ("cd /x && sed -i '' s/a/b/ a.rs", "Running sed -i '' s/a/b/ a.rs", "Ran sed -i '' s/a/b/ a.rs"),
+        ("cat notes.md > copy.md", "Running cat notes.md > copy.md", "Ran cat notes.md > copy.md"),
+        ("A=\"a && b\" npm test", "Running npm test", "Ran npm test"),
+        ("X=$(make key) npm test", "Running X=$(make key) npm test", "Ran X=$(make key) npm test"),
+        ("cd /x", "Running cd /x", "Ran cd /x"),
+        // missionView.ts liveActionLine, 3f8b2e0b2: a long script by its program, and a phrase said once.
+        ("cd /x && python3 -c \"import json; print(json.dumps({'a': 1}))\"", "Running a python3 script", "Ran a python3 script"),
+        ("Running the tests", "Running the tests", "Running the tests"),
+    ] {
+        assert_eq!(both_lines(command), (live.to_owned(), after.to_owned()), "{command}");
+    }
+}

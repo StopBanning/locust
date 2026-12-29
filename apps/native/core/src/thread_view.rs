@@ -148,52 +148,6 @@ fn capital(text: &str) -> String {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-/// A command's program, without its folder or `.exe`.
-fn command_head(command: &str) -> String {
-    let first = command.split_whitespace().next().unwrap_or("").trim_matches(['"', '\'']);
-    let name = first.rsplit(['/', '\\']).next().unwrap_or(first).to_lowercase();
-    name.strip_suffix(".exe").map(str::to_owned).unwrap_or(name)
-}
-
-/// What a command looks at (missionView.ts `commandLooksAt`).
-fn command_looks_at(command: &str) -> Option<&'static str> {
-    let head = command_head(command);
-    if ["cat", "head", "tail", "less", "more", "type", "get-content", "gc", "bat", "nl", "sed"].contains(&head.as_str()) {
-        return Some("read");
-    }
-    if head == "rg" && command.split_whitespace().any(|w| w == "--files") {
-        return Some("list");
-    }
-    if ["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls", "ag", "ack"].contains(&head.as_str()) {
-        return Some("search");
-    }
-    ["ls", "dir", "tree", "find", "fd", "get-childitem", "gci", "ll", "la"].contains(&head.as_str()).then_some("list")
-}
-
-fn first_command(command: &str) -> &str {
-    let line = command.lines().next().unwrap_or("");
-    line.split("||").next().unwrap_or("").split("&&").next().unwrap_or("").split(';').next().unwrap_or("").split('|').next().unwrap_or("")
-}
-
-fn is_line_range(word: &str) -> bool {
-    let w = word.strip_suffix('p').unwrap_or(word);
-    w.split_once(',').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
-}
-
-/// The last path-looking word of the first command, as its file name (`commandTarget`).
-fn command_target(command: &str) -> Option<String> {
-    let words = first_command(command).split_whitespace().skip(1).map(|w| w.trim_start_matches(['"', '\'']).trim_end_matches(['"', '\'', ',', ';']));
-    let last = words.filter(|w| w.len() > 1 && !w.starts_with('-') && w.contains(['.', '/', '\\']) && !is_line_range(w)).last()?;
-    last.split(['/', '\\']).rfind(|p| !p.is_empty()).map(str::to_owned)
-}
-
-/// What a search looked for: its first word that is not a flag (`commandPattern`).
-fn command_pattern(command: &str) -> Option<String> {
-    let word = first_command(command).split_whitespace().skip(1).find(|w| !w.starts_with('-') && w.chars().any(|c| c.is_ascii_alphanumeric()))?;
-    let bare = word.trim_matches(['"', '\'']);
-    (!bare.is_empty()).then(|| bare.to_owned())
-}
-
 /// The open call in words, as Claude Code's status line says it (missionView.ts `liveActionLine`, 0.569): the model's
 /// own title, else what a command looks at or runs, else a helper call ("Asking a helper"), else the skill a Skill call
 /// uses, else the file a writing or reading tool touches.
@@ -204,14 +158,22 @@ pub fn live_action(title: Option<&str>, kind: &str, name: &str, command: Option<
     }
     let shell = kind == "command_execution" || (kind == "tool_use" && name.eq_ignore_ascii_case("bash")) || name == "shell";
     if shell && let Some(command) = command {
-        let command = crate::shell_words::without_shell_wrapper(command);
-        return Some(match command_looks_at(&command) {
-            Some("read") => command_target(&command).map_or_else(|| "Reading a file".into(), |t| format!("Reading {}", clip(&t, 40))),
-            Some("search") => command_pattern(&command).map_or_else(|| "Searching the files".into(), |t| format!("Searching for {}", clip(&t, 32))),
+        use crate::steps_line::{command_looks_at, command_pattern, command_target, first_line, is_a_phrase, script_in_line};
+        return Some(match command_looks_at(command) {
+            Some("read") => command_target(command).map_or_else(|| "Reading a file".into(), |t| format!("Reading {}", clip(&t, 40))),
+            Some("search") => command_pattern(command).map_or_else(|| "Searching the files".into(), |t| format!("Searching for {}", clip(&t, 32))),
             Some(_) => "Listing files".into(),
             None => {
-                let first = command.lines().next().unwrap_or("").trim();
-                if first.chars().filter(char::is_ascii_alphabetic).count() < 3 { "Running a script".into() } else { format!("Running {}", clip(first, 40)) }
+                let first = first_line(command);
+                if is_a_phrase(&first) {
+                    clip(&first, 56)
+                } else if first.chars().filter(char::is_ascii_alphabetic).count() < 3 {
+                    "Running a script".into()
+                } else if let Some(program) = script_in_line(&first) {
+                    format!("Running a {program} script")
+                } else {
+                    format!("Running {}", clip(&first, 40))
+                }
             }
         });
     }

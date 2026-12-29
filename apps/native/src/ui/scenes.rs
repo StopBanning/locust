@@ -2556,6 +2556,8 @@ pub(super) fn thread_stopped_scene(s: &mut State) {
         ("run.cancelled", serde_json::json!({})),
     ];
     let mut transcript = ledger::Transcript::default();
+    // Ask, as Electron's is (electron-refs.mjs `stopped`): nothing could write, so its foot says nothing was changed.
+    transcript.metadata = Some(ledger::Metadata { sandbox: "read-only".into(), ..Default::default() });
     transcript.apply(
         rows.into_iter()
             .enumerate()

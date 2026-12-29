@@ -77,6 +77,126 @@ pub fn without_shell_wrapper(command: &str) -> String {
     rest.to_owned()
 }
 
+/// The command without the set-up in front of it: `cd`, `export`, `set -e` and `X=…`, each ended by `&&`, `;` or a new
+/// line, and `X=…` straight before a program. Only for a line that names the command: the step it opens shows all of
+/// it. It stops at a value that runs something (`X=$(make key)`), and a command that is all set-up stays whole.
+pub fn without_setup(command: &str) -> &str {
+    let whole = command.trim();
+    let mut rest = whole;
+    while let Some(after) = past_setup(rest) {
+        rest = after.trim_start();
+        if rest.is_empty() {
+            return whole;
+        }
+    }
+    rest
+}
+
+/// Where the first word that begins at `from` ends. None when it runs something, or its quote never closes.
+fn end_of_word(text: &str, from: usize) -> Option<usize> {
+    let mut chars = text[from..].char_indices().peekable();
+    let mut inside = None;
+    while let Some((at, c)) = chars.next() {
+        let runs = c == '`' || c == '$' && chars.peek().is_some_and(|(_, next)| *next == '(');
+        match (inside, c) {
+            (Some(quote), c) if c == quote => inside = None,
+            (Some('\''), _) => {}
+            _ if runs => return None,
+            (_, '\\') => { chars.next(); }
+            (Some(_), _) => {}
+            (None, '"' | '\'') => inside = Some(c),
+            (None, c) if c.is_whitespace() || ";&|<>()".contains(c) => return Some(from + at),
+            (None, _) => {}
+        }
+    }
+    inside.is_none().then_some(text.len())
+}
+
+/// What follows the one piece of set-up `text` begins with; None when it begins with anything else.
+fn past_setup(text: &str) -> Option<&str> {
+    let assigns = |word: &str| word.split_once('=').is_some_and(|(name, _)| {
+        let name = name.strip_suffix('+').unwrap_or(name);
+        !name.starts_with(|c: char| c.is_ascii_digit()) && !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    let mut words: Vec<&str> = Vec::new();
+    let mut at = 0;
+    loop {
+        let left = &text[at..];
+        if let Some(c) = left.chars().next() && (c == ' ' || c == '\t') {
+            at += 1;
+            continue;
+        }
+        if left.starts_with("\\\n") {
+            at += 2;
+            continue;
+        }
+        let ended = if left.is_empty() { Some(0) }
+            else if left.starts_with("&&") { Some(2) }
+            else if left.starts_with([';', '\n', '\r']) { Some(1) }
+            else { None };
+        if let Some(mark) = ended {
+            let sets_up = match words.first()?.to_ascii_lowercase().as_str() {
+                "cd" | "pushd" | "chdir" | "set-location" | "sl" => true,
+                "export" => words.len() > 1,
+                "set" => words.get(1).is_some_and(|flag| flag.starts_with(['-', '+'])),
+                _ => assigns(words[0]),
+            };
+            return sets_up.then_some(&left[mark..]);
+        }
+        let end = end_of_word(text, at)?;
+        let word = &text[at..end];
+        if word.is_empty() {
+            return None;
+        }
+        // `X=1 npm test`: the program starts here.
+        if words.first().is_some_and(|first| assigns(first)) && !assigns(word) {
+            return Some(left);
+        }
+        words.push(word);
+        at = end;
+    }
+}
+
+/// Whether a command's line writes a file: `> notes.md`, `>>`, `sed -i`, `tee`, `patch`. Its errors (`2>`) and
+/// anything sent to nowhere are not a file.
+pub fn writes_a_file(line: &str) -> bool {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let (mut inside, mut piece, mut i) = (None, 0, 0);
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        i += 1;
+        match (inside, c) {
+            (Some(quote), c) if c == quote => inside = None,
+            (Some('\''), _) => {}
+            (_, '\\') => i += 1,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => inside = Some(c),
+            (None, '|' | ';' | '&') => {
+                if crate::mission_export::is_edit_command(&line[piece..at]) {
+                    return true;
+                }
+                piece = at + 1;
+            }
+            (None, '>') => {
+                let before = line[..at].trim_end_matches('>');
+                let errors = before.strip_suffix('2').is_some_and(|b| b.is_empty() || b.ends_with(char::is_whitespace));
+                let to = line[at + 1..].trim_start_matches(['>', '|']);
+                while chars.get(i).is_some_and(|(_, c)| matches!(c, '>' | '|')) { i += 1; }
+                let (to, joined) = to.strip_prefix('&').map_or((to, false), |to| { i += 1; (to, true) });
+                let target = to.trim_start().split(|c: char| c.is_whitespace() || ";&|<>".contains(c)).next().unwrap_or("").trim_matches(['"', '\'']);
+                let nowhere = target.is_empty() || target.starts_with('(') || target.starts_with("/dev/")
+                    || target.eq_ignore_ascii_case("$null") || target.eq_ignore_ascii_case("nul")
+                    || joined && target.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+                if !errors && !nowhere {
+                    return true;
+                }
+            }
+            (None, _) => {}
+        }
+    }
+    crate::mission_export::is_edit_command(&line[piece..])
+}
+
 /// The text of one quoted word, as a POSIX shell reads it, when the whole of `rest` is that word: Codex writes
 /// `/bin/zsh -lc "sed -n '1,9p' a; rg \"x\" b"`. A long command is cut before its closing quote; what is left is read
 /// the same way. None when more follows the word, or it does not begin with a quote.
