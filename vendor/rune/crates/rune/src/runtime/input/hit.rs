@@ -125,7 +125,7 @@ impl<S: 'static> Runtime<S> {
     }
 
     pub(super) fn is_exiting(&self, id: NodeId) -> bool {
-        matches!(self.scene.phase(id), Some(PresencePhase::Exiting { .. }))
+        self.scene.may_be_exiting() && matches!(self.scene.phase(id), Some(PresencePhase::Exiting { .. }))
     }
 
     /// The single reachable editor in a textbox. Only resolve descendants on presses;

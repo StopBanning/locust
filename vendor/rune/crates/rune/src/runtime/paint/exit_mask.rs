@@ -25,17 +25,21 @@ impl<S: 'static> Runtime<S> {
     /// Fills the mask for this frame's paint and reports. Call [`Self::end_exit_mask`] once
     /// they're done, so nothing reads it after a phase changes.
     pub(super) fn begin_exit_mask(&mut self) {
-        let mut mask = std::mem::take(&mut self.exit_mask);
-        mask.commit = None;
-        mask.exiting.clear();
-        mask.exiting.reserve(self.nodes.len());
-        for i in 0..self.nodes.len() {
-            let n = &self.nodes[i];
-            let up = n.parent.is_some_and(|p| if p < i { mask.exiting[p] } else { self.subtree_exiting(p) });
-            mask.exiting.push(up || self.is_exiting(n.id));
+        self.exit_mask.commit = None;
+        let mut exiting = std::mem::take(&mut self.exit_mask.exiting);
+        exiting.clear();
+        if self.scene.may_be_exiting() {
+            exiting.reserve(self.nodes.len());
+            for i in 0..self.nodes.len() {
+                let n = &self.nodes[i];
+                let up = n.parent.is_some_and(|p| if p < i { exiting[p] } else { self.subtree_exiting(p) });
+                exiting.push(up || self.is_exiting(n.id));
+            }
+        } else {
+            exiting.resize(self.nodes.len(), false);
         }
-        mask.commit = Some(self.commit_gen);
-        self.exit_mask = mask;
+        self.exit_mask.exiting = exiting;
+        self.exit_mask.commit = Some(self.commit_gen);
     }
 
     pub(super) fn end_exit_mask(&mut self) {
@@ -46,6 +50,7 @@ impl<S: 'static> Runtime<S> {
         if let Some(exiting) = self.exit_mask.get(i, self.nodes.len(), self.commit_gen) {
             return exiting;
         }
+        if !self.scene.may_be_exiting() { return false; }
         loop {
             if self.is_exiting(self.nodes[i].id) { return true; }
             let Some(parent) = self.nodes[i].parent else { return false };

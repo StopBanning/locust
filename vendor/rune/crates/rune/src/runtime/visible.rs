@@ -25,7 +25,8 @@ impl<S: 'static> Runtime<S> {
         // A page draws a band that starts above the window and ends below it; what's on screen is
         // the window inside the band, not the band.
         let (top, view) = self.page_window();
-        for i in 0..self.nodes.len() {
+        for &i in self.found().askers.iter() {
+            let i = i as usize;
             let n = &self.nodes[i];
             let Some(h) = n.handlers.get().filter(|h| h.on_visible.is_some()) else { continue };
             if self.subtree_exiting(i) { continue; }

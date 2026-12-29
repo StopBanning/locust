@@ -155,7 +155,8 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn step_scroll(&mut self, dt: f32) -> bool {
         let slack_dt = std::mem::take(&mut self.slack_dt);
         let mut moving = false;
-        for i in 0..self.nodes.len() {
+        for &i in self.found().viewports.iter() {
+            let i = i as usize;
             let Some(sp) = self.nodes[i].scroll else { continue };
             if self.subtree_exiting(i) { continue; }
             let id = self.nodes[i].id;

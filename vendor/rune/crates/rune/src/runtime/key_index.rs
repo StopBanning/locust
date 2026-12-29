@@ -29,7 +29,7 @@ pub(super) struct KeyIndex {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct NodesId {
+pub(super) struct NodesId {
     commit: u64,
     len: usize,
     at: *const Node,
@@ -39,6 +39,72 @@ impl NodesId {
     fn of(nodes: &[Node], commit: u64) -> Self {
         NodesId { commit, len: nodes.len(), at: nodes.as_ptr() }
     }
+}
+
+/// The few nodes a frame looks for among all of them, found once for the same nodes. A long conversation holds
+/// thousands, and each question about them walked every one, several times a picture.
+#[derive(Default)]
+pub(super) struct NodeLists {
+    built: Option<NodesId>,
+    found: Rc<Found>,
+    children: HashMap<u32, Rc<[u32]>>,
+    times: usize,
+}
+
+/// Each list in the order the nodes stand in.
+#[derive(Default)]
+pub(super) struct Found {
+    /// Nodes that scroll.
+    pub(super) viewports: Vec<u32>,
+    /// Nodes that are told where they are scrolled to.
+    pub(super) offset_watchers: Vec<u32>,
+    /// Nodes that asked to hear where they are, whether they show, or that they reached an end.
+    pub(super) askers: Vec<u32>,
+    /// Nodes that change under the pointer or a press.
+    pub(super) touched: Vec<u32>,
+    /// `hover_alone` nodes.
+    pub(super) alone: Vec<u32>,
+    /// `hover_group_shared` nodes.
+    pub(super) shared: Vec<u32>,
+    /// Menus, popovers and cards: nodes laid out above another.
+    pub(super) anchored: Vec<u32>,
+}
+
+/// Which of `Found`'s lists `n` belongs in, in their order.
+fn kinds(n: &Node) -> [bool; 7] {
+    let handlers = n.handlers.get();
+    [
+        n.scroll.is_some(),
+        handlers.is_some_and(|h| h.on_scroll_offset.is_some()),
+        handlers.is_some_and(|h| h.asks_for_reports()),
+        n.vis.hover_track() || n.vis.press.a > 0.0 || handlers.is_some_and(|h| h.press_scale.is_some()),
+        n.vis.hover_alone,
+        n.vis.hover_share.is_some(),
+        n.above.is_some(),
+    ]
+}
+
+impl Found {
+    fn among(nodes: &[Node]) -> Self {
+        let mut lists: [Vec<u32>; 7] = Default::default();
+        for (i, n) in nodes.iter().enumerate() {
+            for (list, is) in lists.iter_mut().zip(kinds(n)) {
+                if is { list.push(i as u32); }
+            }
+        }
+        let [viewports, offset_watchers, askers, touched, alone, shared, anchored] = lists;
+        Found { viewports, offset_watchers, askers, touched, alone, shared, anchored }
+    }
+
+    /// Whether these are still the lists of `nodes`, asked by debug builds. Allocates nothing.
+    fn holds_for(&self, nodes: &[Node]) -> bool {
+        [&self.viewports, &self.offset_watchers, &self.askers, &self.touched, &self.alone, &self.shared, &self.anchored].iter().enumerate()
+            .all(|(k, list)| nodes.iter().enumerate().filter(|(_, n)| kinds(n)[k]).map(|(i, _)| i as u32).eq(list.iter().copied()))
+    }
+}
+
+fn children_of(nodes: &[Node], i: usize) -> impl Iterator<Item = u32> + '_ {
+    (i + 1..nodes.len()).take_while(move |&j| nodes[j].parent >= Some(i)).filter(move |&j| nodes[j].parent == Some(i)).map(|j| j as u32)
 }
 
 fn hash(key: &str) -> u64 {
@@ -145,9 +211,52 @@ impl<S: 'static> Runtime<S> {
         self.key_index.get(nodes, self.commit_gen)
     }
 
+    /// The lists of the current nodes, those of others dropped.
+    fn node_lists(&self) -> std::cell::RefMut<'_, NodeLists> {
+        let mut lists = self.node_lists.borrow_mut();
+        let now = Some(NodesId::of(&self.nodes, self.commit_gen));
+        if lists.built != now {
+            *lists = NodeLists { built: now, found: Rc::new(Found::among(&self.nodes)), children: HashMap::default(), times: lists.times + 1 };
+        }
+        lists
+    }
+
+    /// How often the lists were found again. For tests.
+    #[doc(hidden)]
+    pub fn lists_found(&self) -> usize { self.node_lists.borrow().times }
+
+    pub(super) fn found(&self) -> Rc<Found> {
+        let found = self.node_lists().found.clone();
+        debug_assert!(found.holds_for(&self.nodes), "the kept lists are those of other nodes");
+        found
+    }
+
+    /// The nodes are the ones the last picture was built from.
+    pub(super) fn built_these(&self) -> bool {
+        self.built_as == Some(NodesId::of(&self.nodes, self.commit_gen))
+            || self.nodes.iter().map(|n| n.id).eq(self.built_ids.iter().copied())
+    }
+
+    pub(super) fn note_built(&mut self) {
+        let now = Some(NodesId::of(&self.nodes, self.commit_gen));
+        if self.built_as == now { return; }
+        self.built_ids.clear();
+        self.built_ids.extend(self.nodes.iter().map(|n| n.id));
+        self.built_as = now;
+    }
+
+    /// Node `i`'s direct children, in order, exiting ones included.
+    pub(super) fn direct_children(&self, i: usize) -> Rc<[u32]> {
+        let found = self.node_lists().children.entry(i as u32).or_insert_with(|| children_of(&self.nodes, i).collect()).clone();
+        debug_assert!(children_of(&self.nodes, i).eq(found.iter().copied()), "the kept children of {} are those of other nodes", self.nodes[i].path);
+        found
+    }
+
     /// `self.nodes` changed without a commit: kept per-node answers no longer hold.
     pub(super) fn nodes_replaced(&mut self) {
         self.key_index.forget();
+        self.node_lists.get_mut().built = None;
+        self.built_as = None;
         self.exit_mask.forget();
     }
 }

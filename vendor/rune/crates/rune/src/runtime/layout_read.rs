@@ -476,7 +476,8 @@ impl<S: 'static> Runtime<S> {
         let quiet = !self.layout_feedback_open();
         let last = std::mem::take(&mut self.drawn_fired);
         let mut fired = HashMap::with_capacity_and_hasher(last.len(), Default::default());
-        for i in 0..self.nodes.len() {
+        for &i in self.found().askers.iter() {
+            let i = i as usize;
             let n = &self.nodes[i];
             if n.handlers.get().is_none_or(|h| h.on_drawn_layout.is_none()) || self.subtree_exiting(i) { continue; }
             let Some(&drawn) = self.drawn.get(i) else { continue };
@@ -512,7 +513,9 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn write_drawn_rects(&mut self) -> bool {
         if !self.has_drawn_layout { return false; }
         let mut wrote = false;
-        for (i, n) in self.nodes.iter().enumerate() {
+        for &i in self.found().askers.iter() {
+            let i = i as usize;
+            let n = &self.nodes[i];
             let Some(live) = n.handlers.get().and_then(|h| h.drawn_rect.as_ref()) else { continue };
             if let Some(&drawn) = self.drawn.get(i) && !self.subtree_exiting(i) { wrote |= live.set(drawn); }
         }
@@ -542,7 +545,8 @@ impl<S: 'static> Runtime<S> {
         let (ox, oy) = if screen { self.window_origin } else { (0.0, 0.0) };
         let mut fired = HashMap::with_capacity_and_hasher(last.len(), Default::default());
         let mut queued = false;
-        for i in 0..self.nodes.len() {
+        for &i in self.found().askers.iter() {
+            let i = i as usize;
             let n = &self.nodes[i];
             if n.handlers.get().is_none_or(|h| if screen { h.on_screen_layout.is_none() } else { h.on_layout.is_none() }) || self.subtree_exiting(i) { continue; }
             let id = n.id;

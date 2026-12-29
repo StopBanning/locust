@@ -24,7 +24,8 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn tell_scroll_offsets(&mut self, instant: bool) -> bool {
         let now = self.t;
         let mut calls = Vec::new();
-        for n in &self.nodes {
+        for &i in &self.found().offset_watchers {
+            let Some(n) = self.nodes.get(i as usize) else { continue };
             let Some(f) = n.handlers.get().and_then(|h| h.on_scroll_offset.as_ref()) else { continue };
             let Some(st) = self.scrolls.get_mut(&n.id) else { continue };
             let viewport = [n.local.w, n.local.h];

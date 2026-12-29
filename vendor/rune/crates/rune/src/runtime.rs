@@ -507,6 +507,8 @@ pub struct Runtime<S: 'static> {
     built: bool,
     /// The node ids the last build indexed its scratch by.
     built_ids: Vec<NodeId>,
+    /// The nodes `built_ids` was taken from, while they stand.
+    built_as: Option<key_index::NodesId>,
     #[cfg(debug_assertions)]
     matched_warned: HashSet<Rc<str>>,
     layer_scratch: Vec<(usize, usize, usize)>,
@@ -525,6 +527,7 @@ pub struct Runtime<S: 'static> {
     dissolve_scratch: Vec<bool>,
     exit_mask: exit_mask::ExitMask,
     key_index: key_index::KeyIndex,
+    node_lists: std::cell::RefCell<key_index::NodeLists>,
     has_dissolve: bool,
     cache_live_scratch: Vec<bool>,
     cache_check_scratch: Vec<bool>,
@@ -791,6 +794,8 @@ pub struct Runtime<S: 'static> {
     window_focused: Option<bool>,
     /// `keys_lost` queued its `FocusLost` since the window last had focus.
     keys_lost: bool,
+    /// The nodes with a bound value or bound words, found when the bindings were subscribed.
+    live_at: Vec<u32>,
     live_subscriptions: Vec<Arc<crate::live::Subscription>>,
     live_dirty: bool,
     /// Events whose handler said `Tx::live_only`, and so didn't commit.
@@ -946,6 +951,7 @@ impl<S: 'static> Runtime<S> {
             flying: Vec::new(),
             built: false,
             built_ids: Vec::new(),
+            built_as: None,
             #[cfg(debug_assertions)]
             matched_warned: HashSet::default(),
             layer_scratch: Vec::new(),
@@ -953,6 +959,7 @@ impl<S: 'static> Runtime<S> {
             dissolve_scratch: Vec::new(),
             exit_mask: Default::default(),
             key_index: Default::default(),
+            node_lists: Default::default(),
             has_dissolve: false,
             cache_live_scratch: Vec::new(),
             cache_check_scratch: Vec::new(),
@@ -1118,6 +1125,7 @@ impl<S: 'static> Runtime<S> {
             on_mods: None,
             mods_heard: Default::default(),
             app_ime: Default::default(),
+            live_at: Vec::new(),
             live_subscriptions: Vec::new(),
             live_dirty: false,
             live_only_skips: 0,

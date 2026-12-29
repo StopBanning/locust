@@ -1326,8 +1326,7 @@ impl<S: 'static> Runtime<S> {
         self.layer_scratch = layers;
         self.built = true;
         self.land_unseen_entrances();
-        self.built_ids.clear();
-        self.built_ids.extend(self.nodes.iter().map(|n| n.id));
+        self.note_built();
         if video_signature != self.video_signature {
             // A video loaded, ended or failed: views reading its state re-run next frame.
             self.video_signature = video_signature;

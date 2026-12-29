@@ -146,6 +146,7 @@ impl Scene {
         let n = &mut self.nodes[i];
         n.generation += 1;
         n.phase = Phase::Exiting { generation: n.generation };
+        self.may_exit = true;
         if p >= 0.999 {
             n.fx_a = target;
             n.fx_b = FX_ID;
