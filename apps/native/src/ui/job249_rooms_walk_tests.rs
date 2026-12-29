@@ -734,6 +734,27 @@ fn job259_room_refused_owner_read_holds_the_shown_answer_until_checked_again(){
     assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("unknown"));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"Later words."));
 }
+/// A room first opened while the engine gives no answer: nothing is known yet, so it is asked again by itself.
+#[test]
+fn a_room_opened_while_the_engine_gives_no_answer_asks_again_by_itself(){
+    let(dirs,store,_hook)=room_setup();let mid="m_room_checked_late_owner";
+    let(id,post,_writer)=room_checked_record(&store,mid,Some("Some words."));
+    let owner=RoomCheckedOwner::new(Err("Fixture: owner read refused".into()));
+    let mut rt=open_checked_room(&store,&dirs.0,&id,mid,owner.clone());
+    let phase=|rt:&Runtime<State>|node(rt,&format!("room-answer-phase-{post}-tm_codec")).text;
+    assert_eq!(phase(&rt).as_deref(),Some("unknown"));
+    let asked=owner.calls.load(std::sync::atomic::Ordering::SeqCst);
+    *owner.answer.lock().unwrap()=Ok(vec![mid.into()]);
+    rt.state.rooms.last_refresh=std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60));
+    for _ in 0..200 {
+        rt.update(|s,tx|{crate::room_screen::poll(s,tx);});
+        rt.frame(0.016);
+        if has_in(&rt,&format!("room-answer-phase-{post}-tm_codec"),"running"){break;}
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(owner.calls.load(std::sync::atomic::Ordering::SeqCst)>asked,"asked again");
+    assert!(has_in(&rt,&format!("room-answer-phase-{post}-tm_codec"),"running"));
+}
 #[test]
 fn job259_room_checked_live_silent_turn_does_not_become_unknown_with_age(){
     let(dirs,store,_hook)=room_setup();let mid="m_room_checked_silent";

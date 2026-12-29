@@ -126,6 +126,8 @@ pub(super) struct RoomsState {
     // immediately before reading rooms.json, after any action's own write.
     read_order:std::sync::Arc<std::sync::atomic::AtomicU64>,
     last_room_read:Option<u64>,
+    /// The engine did not say what runs: an answer that is "unknown" for that alone is asked about again.
+    owner_unread: bool,
     answer_clock_ms: Option<i64>,
     /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
     answer_clock_wake: Option<i64>,
@@ -818,6 +820,7 @@ fn apply_snapshot(s: &mut State, mut snap: RoomsSnapshot) -> bool {
     s.rooms.readable = snap.readable;
     // A refused read says nothing about whether a known room still exists.
     if !snap.readable { return true; }
+    s.rooms.owner_unread = !snap.checked_live;
     // A refused exact owner read cannot turn a held positive answer into
     // absence, nor replace its already shown words. Merge only records the
     // current room snapshot actually names; never resurrect a removed post.
@@ -1021,7 +1024,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 || room.posts.iter().any(|post| {
                     !post.queued.is_empty()
                         || post.missions.values().any(|mid| {
-                            s.rooms.transcripts.get(mid).is_none_or(|t|t.phase=="running")
+                            s.rooms.transcripts.get(mid).is_none_or(|t| t.phase == "running" || s.rooms.owner_unread && t.phase == "unknown")
                         })
                         || room_exchange_for(s, room, post).is_some_and(|(ex, _)| {
                             ex.items.iter().any(|item| match item {
