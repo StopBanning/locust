@@ -190,8 +190,11 @@ fn an_engine_that_has_its_lock_is_waited_for_and_one_that_never_took_it_is_not()
     let other = t.0.join("other");
     let _engine = Server::start(&other).unwrap();
     std::fs::rename(other.join(SOCKET), dir.join(SOCKET)).unwrap();
-    assert_eq!(waiting.join().unwrap(), Ok(()));
+    let answered = waiting.join().unwrap();
+    // Back where it listens, for its own ending reaches it there.
+    std::fs::rename(dir.join(SOCKET), other.join(SOCKET)).unwrap();
     drop(starting);
+    assert_eq!(answered, Ok(()));
 }
 
 // The separate engine server listens on a private 0600 Unix socket.
