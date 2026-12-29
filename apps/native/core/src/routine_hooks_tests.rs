@@ -1113,6 +1113,7 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
     };
     let refused = f.runner.recover(&request).unwrap().unwrap_err();
     assert!(refused.contains("old arrival receipt"), "{refused}");
+}
 
 #[test]
 fn a_waiting_batch_that_names_one_call_twice_is_not_started() {
