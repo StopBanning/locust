@@ -186,6 +186,8 @@ impl<S: 'static> Runtime<S> {
     /// Scrolls the horizontal viewport latched for the gesture (or the innermost one at (x, y))
     /// by `dx` points, 1:1.
     fn wheel_x(&mut self, x: f32, y: f32, dx: f32) {
+        // As `Self::wheel`: a delta that is not a number would leave the offset one for good.
+        if !dx.is_finite() { return; }
         self.release_hover_hold();
         self.dismiss_help();
         let latched = self.wheel_lock.scroller.filter(|id| {
