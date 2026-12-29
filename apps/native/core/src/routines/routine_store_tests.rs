@@ -204,6 +204,44 @@ fn a_step_does_not_start_without_room_to_say_that_it_did() {
     other(2000).expect("the step has said how it went");
 }
 
+/// The receipt of a step that starts leaves out the turn and run of the one before it, so it can be the shorter one: a
+/// save that takes less room is no proof that there is room for what the step still has to write.
+#[test]
+fn a_later_step_does_not_start_without_room_either() {
+    let t = Temp::new();
+    let rows = seven_large_routines(&t);
+    let id = rows[0]["routineId"].as_str().unwrap();
+    let at = "2026-09-05T00:00:00.000Z";
+    let receipt = |step: u64, status: &str| json!({
+        "attemptId": "attempt_large", "status": status, "step": step,
+        "of": 12, "steps": rows[0]["steps"], "route": rows[0]["route"],
+        "workspaceId": "ws_fixture", "startedAt": at, "updatedAt": at
+    });
+    let mut running = receipt(1, "running");
+    running["missionId"] = json!("m".repeat(64));
+    running["runId"] = json!("r".repeat(64));
+    let mut file = list(&t.store).unwrap();
+    let place = |file: &Value, n: usize| file["routines"].as_array().unwrap().iter().position(|r| r["routineId"] == rows[n]["routineId"]).unwrap();
+    let (first, second) = (place(&file, 0), place(&file, 1));
+    file["routines"][first]["execution"] = running.clone();
+    file["routines"][second]["steps"] = json!(["a"]);
+    // The second routine is filled until 200 bytes are left.
+    let mut fill = crate::store::most_bytes("routines.json") as usize - file.to_string().len() - 200;
+    let mut steps = vec!["a".to_owned()];
+    while fill > 3 {
+        let step = (fill - 3).min(7900);
+        steps.push("a".repeat(step));
+        fill = fill.saturating_sub(step + 3);
+    }
+    file["routines"][second]["steps"] = json!(steps);
+    t.store.save_json("routines.json", &file).unwrap();
+    let before = fs::read(t.routines_path()).unwrap();
+    let next = receipt(2, "dispatching");
+    assert!(next.to_string().len() < running.to_string().len());
+    assert_eq!(progress::save_progress(&t.store, id, &next, Some("attempt_large")).unwrap_err(), crate::store::ROUTINES_FULL);
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
+}
+
 #[test]
 // case: a name is one line of printable text, bounded
 fn a_name_is_one_line_of_printable_text_bounded() {

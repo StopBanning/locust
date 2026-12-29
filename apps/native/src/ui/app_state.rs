@@ -657,6 +657,9 @@ pub(super) struct State {
     pub(super) draft_return_note: Option<String>,
     /// Why the last refused send was refused: beside the box, these words are a failure and not a note.
     pub(super) send_refusal: Option<String>,
+    /// The reasons sends came back with to the box they were written in, wherever the person was by then: read beside
+    /// that box later, they are still failures.
+    pub(super) refused_notes: std::collections::HashSet<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
@@ -1184,6 +1187,7 @@ impl Default for State {
             ledger_reveal: Latest::default(),
             draft_return_note: None,
             send_refusal: None,
+            refused_notes: Default::default(),
             #[cfg(test)]
             test_send: None,
             waiting: Latest::default(),

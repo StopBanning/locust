@@ -1072,7 +1072,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // A known send refusal speaks as a failure. A draft transfer or a
             // plain host note is a fact, not an unsuccessful send.
             let retry = crate::send_away::first_retry(s);
-            let failure=refused.is_some() || retry.is_some() || note.starts_with("Not sent:") || s.send_refusal.as_ref() == Some(note);
+            let failure=refused.is_some() || retry.is_some() || note.starts_with("Not sent:") || s.send_refusal.as_ref() == Some(note) || s.refused_notes.contains(note);
             let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
             composer_stack = composer_stack.child(apart(|| {
                 composer_notice(p, "composer-refusal", note, icon, failure).children(retry.map(|receipt| {

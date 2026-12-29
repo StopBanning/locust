@@ -136,14 +136,22 @@ pub(crate) fn most_bytes(name: &str) -> u64 {
 /// Without room for that the agent would work while its routine says it never began.
 const ROOM_TO_SAY_HOW_IT_WENT: usize = 4096;
 
-/// Whether the routines may be saved so: within what is read back, and, unless this very save says how a step went,
-/// with room left for every step that has yet to say it.
+/// Whether the routines may be saved so: within what is read back, and with room left for every step that has yet to
+/// say how it went. Without that room it may still say it, or take less than it did; never start another step, whose
+/// receipt can be shorter than the one of the step before it.
 fn routines_fit(body: &str, saved: &Path) -> bool {
     // As it stands in the record; in a person's own words the quotes are escaped.
-    let starting = |body: &str| body.matches(r#""status":"dispatching""#).count();
-    let (most, now) = (most_bytes("routines.json") as usize, starting(body));
-    body.len() <= most && (now == 0 || body.len() + now * ROOM_TO_SAY_HOW_IT_WENT <= most
-        || std::fs::read_to_string(saved).is_ok_and(|before| starting(&before) > now || body.len() <= before.len()))
+    let (most, now) = (most_bytes("routines.json") as usize, body.matches(r#""status":"dispatching""#).count());
+    if body.len() > most { return false }
+    if body.len() + now * ROOM_TO_SAY_HOW_IT_WENT <= most { return true }
+    let starting = |body: &str| -> Option<Vec<String>> {
+        let file: serde_json::Value = serde_json::from_str(body).ok()?;
+        Some(file["routines"].as_array()?.iter().map(|row| &row["execution"]).filter(|one| one["status"] == "dispatching")
+            .map(|one| format!("{} {}", one["attemptId"], one["step"])).collect())
+    };
+    let Ok(before) = std::fs::read_to_string(saved) else { return false };
+    let (Some(was), Some(is)) = (starting(&before), starting(body)) else { return false };
+    is.iter().all(|one| was.contains(one)) && (is.len() < was.len() || body.len() <= before.len())
 }
 
 impl Store {

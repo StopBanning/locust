@@ -32,6 +32,7 @@ use locust_core::compare_score::{
 };
 use locust_core::ledger;
 use locust_core::native::{self, Origin, SlotOrigin};
+use locust_core::compare_copies::NotBrought;
 use locust_core::routine_copy::BringIn;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1014,6 +1015,7 @@ struct HeldLaunch {
     project: Option<String>,
     visit: u64,
     words: String,
+    files: usize,
 }
 
 impl HeldLaunch {
@@ -1026,11 +1028,15 @@ impl HeldLaunch {
 }
 
 fn hold_launch_words(s:&mut State,request:&FileRequest){
-    let Some(words)=request.draft_words.as_ref().filter(|w|!w.is_empty()) else{return};
+    let files=match &request.action {
+        FileAction::Launch{packet:Some(draft),..}|FileAction::Ask(draft) => draft.files.len(),
+        _ => return,
+    };
+    let Some(words)=request.draft_words.as_ref().filter(|w|!w.is_empty()||files>0) else{return};
     s.compare.held_launches.push(HeldLaunch{
         id:locust_core::invariants::unique_nanos(),
         profile:(request.store.root().to_owned(),request.store.electron().to_owned()),
-        draft_key:request.draft_key.clone(),project:request.project.clone(),visit:request.page_visit,words:words.clone(),
+        draft_key:request.draft_key.clone(),project:request.project.clone(),visit:request.page_visit,words:words.clone(),files,
     });
 }
 
@@ -1059,6 +1065,7 @@ pub(super) fn held_launch_panel(s:&State,p:&Palette)->Option<El>{
             .child(text("Original message (send not confirmed)").font(type_::LABEL).color(p.amber).wrap())
             .child(text(one.words.clone()).key(format!("compare-held-words-{id}"))
                 .font(type_::BODY).color(p.text).min_w(0.0).wrap_anywhere().selectable(true))
+            .children((one.files>0).then(|| text(composer::attachment_label(one.files)).font(type_::LABEL).color(p.muted)))
             .child(row().justify_end().child(crate::look::controls::ghost_button(&l,"Discard")
                 .key(format!("compare-held-discard-{id}")).label("Discard this unconfirmed comparison message")
                 .on_press(move |s:&mut State| {
@@ -1078,6 +1085,8 @@ struct FileReceipt {
     admission: DraftAdmission,
     refused_now:Vec<(CompareSlotId,String)>,
     uncertain_columns:Vec<CompareSlotId>,
+    /// Some column may have the message, and none is known to: no record can be counted on to show its words.
+    known_nowhere: bool,
 }
 
 // Neither a missing mission id nor a missing worker reply is a refusal.
@@ -1161,17 +1170,17 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
     let Some(mut request) = s.compare.file_request.take() else { return false };
     let answer = s.compare.file_work.take();
     // A late unknown belongs to the profile and box that made the press,
-    // even if the person has since gone elsewhere. A durable comparison
-    // receipt already carries the words; a certain refusal has its own
-    // draft-return road. Never create an editable draft here.
+    // even if the person has since gone elsewhere. A started comparison's
+    // own record already carries the words, and so does a column that took a
+    // follow-up; one that none is known to have taken is written nowhere.
+    // A certain refusal has its own draft-return road. Never create an
+    // editable draft here.
     let no_receipt = match &answer {
-        Some(Ok(Some(_))) => false,
+        Some(Ok(Some(receipt))) => matches!(request.action, FileAction::Ask(_)) && receipt.known_nowhere,
         Some(Err(why)) => unknown_comparison(why) || crate::send_away::unconfirmed(why),
         _ => true,
     };
-    if no_receipt && matches!(&request.action,FileAction::Launch{packet:Some(_),..}) {
-        hold_launch_words(s,&request);
-    }
+    if no_receipt { hold_launch_words(s,&request); }
     let same_store = s.data.as_ref().is_some_and(|store| {
         store.root() == request.store.root() && store.electron() == request.store.electron()
     });
@@ -1478,7 +1487,7 @@ fn create_and_start_columns_with_engine(
     }
 
     let admission = draft_admission(admitted, !uncertain_columns.is_empty(), refused_now.first().map(|(_, why)| why.clone()));
-    Ok(FileReceipt { admission, compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, refused_now,uncertain_columns })
+    Ok(FileReceipt { admission, compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, refused_now, known_nowhere: !admitted && !uncertain_columns.is_empty(), uncertain_columns })
 }
 
 fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
@@ -1492,7 +1501,7 @@ fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
     s.compare.file_work.request((store,cmp_id.to_owned()),|(store,id)|{
         let compare=locust_core::compare::acknowledge_unknown(&store,&id)?;
         Ok(Some(FileReceipt{admission:DraftAdmission::Accepted,compare,initial_list:None,receipt_problems:vec![locust_core::compare::ACKNOWLEDGED_UNKNOWN.into()],
-            refused_now:vec![],uncertain_columns:vec![]}))
+            refused_now:vec![],uncertain_columns:vec![],known_nowhere:false}))
     });
 }
 
@@ -1615,7 +1624,10 @@ fn keep_files_with_engine(
     {
         let _turn = store.hold_folders()?;
         let res = if cmp.changes_in == Some(ChangesIn::Copy) {
-            bring_in_copy(f, &cmp.compare_id, slot, &copy_root)
+            bring_in_copy(f, &cmp.compare_id, slot, &copy_root).map_err(|why| {
+                // Its changes go in all or none, unless what they had replaced could not be put back.
+                if why.contains("could not be put back") { NotBrought::PartlyIn(why) } else { NotBrought::Failed(why) }
+            })
         } else {
             bring_in_compare_worktree(f, &cmp.compare_id, slot, &copy_root, cmp.base.as_deref())
         };
@@ -1628,12 +1640,7 @@ fn keep_files_with_engine(
             }
             Ok(BringIn::Brought(files)) => brought = Some(files),
             Ok(BringIn::Nothing) => brought = Some(Vec::new()),
-            Err(e) => {
-                let said: String = e.chars().take(200).collect();
-                return Err(format!(
-                    "Its changes no longer fit your folder, which has changed since the comparison began, so nothing was put in. ({said})"
-                ));
-            }
+            Err(why) => return Err(not_brought(&why)),
         }
     }
 
@@ -1645,7 +1652,24 @@ fn keep_files_with_engine(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { admission:DraftAdmission::Accepted, compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), refused_now:vec![],uncertain_columns:vec![] }))
+    Ok(Some(FileReceipt { admission:DraftAdmission::Accepted, compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), refused_now:vec![],uncertain_columns:vec![],known_nowhere:false }))
+}
+
+/// Why Keep put nothing in, or not all of it. Only git saying that the change does not apply is about a folder that has
+/// moved on (main/index.ts:8134); Electron says that of every failure.
+fn not_brought(why: &NotBrought) -> String {
+    // Where the person's own files are is said whole.
+    let most = if matches!(why, NotBrought::PartlyIn(_)) { 1_000 } else { 200 };
+    let said: String = why.to_string().chars().take(most).collect();
+    match why {
+        NotBrought::NoLongerFits(_) => format!(
+            "Its changes no longer fit your folder, which has changed since the comparison began, so nothing was put in. ({said})"
+        ),
+        NotBrought::Failed(_) => format!("Its changes could not be put into your folder, so nothing was put in. ({said})"),
+        NotBrought::PartlyIn(_) => format!(
+            "Putting its changes into your folder was cut short, so some of them may be there. Its own copy still has all of them: look at your folder, then keep it again. ({said})"
+        ),
+    }
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -2945,7 +2969,7 @@ fn admit_ask_guarded(
     }
     let ask_refusal = (eligible>0 && refused.len() >= eligible).then(|| refused.swap_remove(0));
     let admission = draft_admission(admitted, !uncertain_columns.is_empty(), ask_refusal.clone());
-    Ok(FileReceipt { admission, compare: current, initial_list: None, receipt_problems, refused_now,uncertain_columns })
+    Ok(FileReceipt { admission, compare: current, initial_list: None, receipt_problems, refused_now, known_nowhere: !admitted && !uncertain_columns.is_empty(), uncertain_columns })
 }
 
 #[cfg(test)]
@@ -7582,6 +7606,56 @@ mod tests {
         assert!(problem.contains("mission_1") && problem.contains("mission_2"), "{problem}");
         assert_eq!(std::fs::read(&file).unwrap(), b"not JSON");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A follow-up that no column is known to have taken stands in no record: its words and files wait beside the box.
+    /// One that a column took is in that column's own conversation.
+    #[test]
+    fn a_follow_up_nobody_is_known_to_have_taken_keeps_its_words() {
+        for took in [false, true] {
+            let root = std::env::temp_dir().join(format!("locust-compare-ask-lost-{}", locust_core::invariants::unique_nanos()));
+            std::fs::create_dir_all(&root).unwrap();
+            let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+            let cmp = locust_core::compare::CompareStore::from_store(&store).unwrap().create(CreateCompareInput {
+                teammate_id: None, prompt: "Read this".into(),
+                routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+                changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+            }).unwrap();
+            let mut s = State::default();
+            s.data = Some(store.clone());
+            s.compare.compares = vec![cmp.clone()];
+            let teammates = cmp.slots.iter().map(|col| (col.slot, synthetic_teammate(&s, None, &col.route))).collect();
+            let mut first = took;
+            let receipt = admit_ask(&store, &cmp.compare_id, "Follow up", None, teammates, |_, _, _, _, _| {
+                if std::mem::take(&mut first) {
+                    return Ok(locust_core::engine::Started { conversation_id: "mission_1".into(), mode: "ask".into(), turn: None });
+                }
+                Err(locust_core::compare::UNKNOWN_COMPARISON.into())
+            }).unwrap();
+            let mut draft = empty_packet();
+            draft.files = vec!["notes.md".into()];
+            s.compare.file_request = Some(FileRequest {
+                store: store.clone(), page_visit: s.page_visit, draft_key: None, project: None,
+                draft_words: Some("Follow up".into()), compare: Some(cmp.compare_id.clone()), action: FileAction::Ask(draft),
+            });
+            s.compare.file_work.request((), move |()| Ok(Some(receipt)));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !poll_file_work(&mut s) { assert!(std::time::Instant::now() < until); std::thread::sleep(std::time::Duration::from_millis(5)); }
+            let held: Vec<_> = s.compare.held_launches.iter().map(|one| (one.words.as_str(), one.files)).collect();
+            assert_eq!(held, if took { vec![] } else { vec![("Follow up", 1)] }, "taken by one: {took}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn keep_says_what_really_stopped_it() {
+        let said = |why: NotBrought| not_brought(&why);
+        assert!(said(NotBrought::NoLongerFits("x".into())).starts_with("Its changes no longer fit your folder"));
+        let failed = said(NotBrought::Failed("git status: took longer than 900 s and was stopped.".into()));
+        assert!(failed.contains("nothing was put in") && !failed.contains("has changed"), "{failed}");
+        let aside = "/a/long/place".repeat(30);
+        let partly = said(NotBrought::PartlyIn(format!("why. Some of your files could not be put back; they are in {aside}")));
+        assert!(!partly.contains("nothing was put in") && partly.contains(&aside), "{partly}");
     }
 
     // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them

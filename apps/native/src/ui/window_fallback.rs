@@ -76,6 +76,7 @@ fn reload(s: &mut State) {
     fresh.attached = std::mem::take(&mut s.attached);
     fresh.draft_return_note = s.draft_return_note.take();
     fresh.send_refusal = s.send_refusal.take();
+    fresh.refused_notes = std::mem::take(&mut s.refused_notes);
     // What waits with a draft: page parts, notes on a change, tagged teammates, and the warning on a link's words.
     fresh.page_points = std::mem::take(&mut s.page_points);
     fresh.diff_notes = std::mem::take(&mut s.diff_notes);

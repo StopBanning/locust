@@ -326,6 +326,7 @@ pub mod secrets;
 pub mod session_import;
 pub mod session_lock;
 pub mod shell_path;
+pub(crate) mod sed_words;
 pub mod shell_words;
 #[cfg(test)]
 mod shell_wrapper_tests;

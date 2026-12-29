@@ -2640,3 +2640,21 @@ fn a_buttons_own_message_does_not_take_the_scout_card_that_waits_on_the_box() {
         assert_eq!(s.draft.text, WORDS);
     });
 }
+
+/// The person was elsewhere when the refusal came: beside the box it belongs to it still looks like one.
+#[test]
+fn a_refusal_that_came_while_the_person_was_elsewhere_still_looks_like_one() {
+    let mut rt = refusal_fixture();
+    let receipt = schedule_refusal(&mut rt, WORDS, &[]);
+    move_box(&mut rt, pages::Page::Home);
+    finish_refusal(&mut rt, receipt);
+    move_box(&mut rt, pages::Page::Conversation);
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
+    let fill = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-refusal")).unwrap().fill;
+    let refused = fill(&rt);
+    rt.state.draft_return_note = Some("A plain note.".into());
+    rt.invalidate();
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_ne!(fill(&rt), refused, "a failure, not a note");
+}

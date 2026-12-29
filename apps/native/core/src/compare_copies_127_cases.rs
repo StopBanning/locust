@@ -143,7 +143,12 @@ fn discarding_a_column_never_takes_a_branch_the_person_made() {
     discard_compare_worktrees(&folder, "cmp_1", &[CompareSlotId::A], &copies);
     assert!(!a.exists());
     let left = run_git_text(&["branch", "--list", "--format=%(refname:short)", "locust/*"], &folder).unwrap();
-    assert_eq!(left.lines().collect::<Vec<_>>(), ["locust/cmp_1-b", "locust/fix-login"], "only the column's own is gone");
+    assert_eq!(left.lines().collect::<Vec<_>>(), ["locust/cmp_1-b", "locust/compare-cmp_1-a", "locust/fix-login"],
+        "a branch with a column's name that no column is on is the person's too");
+    // Nor is one taken when git no longer knows of the column at all.
+    run_git_text(&["branch", "locust/cmp_1-a"], &folder).unwrap();
+    discard_compare_worktrees(&folder, "cmp_1", &[CompareSlotId::A], &copies);
+    assert!(run_git_text(&["branch", "--list", "locust/cmp_1-a"], &folder).unwrap().contains("cmp_1-a"));
 }
 
 /// One whose name begins with the column's is the person's all the same.

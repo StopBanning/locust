@@ -1108,7 +1108,8 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             true
         }
         composer::KeyAction::StopRun => {
-            stop(s);
+            // A key still held down from closing a menu does not go on to stop the turn: that takes a press of its own.
+            if !tx.key_repeat() { stop(s); }
             true
         }
         composer::KeyAction::CycleMode => {

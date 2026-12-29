@@ -157,14 +157,6 @@ fn past_setup(text: &str) -> Option<&str> {
     }
 }
 
-/// Whether a sed script writes a file or runs a command: `1w out`, `s/a/b/w out`, `s/a/b/e`, `1e date`.
-fn sed_writes(piece: &str) -> bool {
-    static ACTS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    // After an address, a flag of `s`, a brace, a semicolon or the script's own quote.
-    ACTS.get_or_init(|| crate::invariants::regex(r#"(?:^|[;{}'"!$\d/|,#])\s*[gpiIM\d]*(?:[wW]\s+[^\s'"/]|[wW]\s+/(?:[^d]|d[^e])|e(?:['";}]|\s+[^\s'"]))"#).clone())
-        .is_match(piece)
-}
-
 /// Whether one command of a line is there to change something: `rm`, `xargs rm`, PowerShell's `Set-Content`.
 fn changes_something(piece: &str) -> bool {
     if crate::mission_export::is_edit_command(piece) {
@@ -181,10 +173,14 @@ fn changes_something(piece: &str) -> bool {
         }
     }
     let name = word.rsplit(['/', '\\']).next().unwrap_or("");
-    if matches!(name, "sed" | "gsed") && sed_writes(piece) {
-        return true;
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    if matches!(name, "sed" | "gsed") {
+        // Past the program itself, however it was reached: `sudo sed`, `/usr/bin/sed`, `sed.exe`.
+        let from = piece.to_ascii_lowercase().find("sed").map_or(piece.len(), |at| at + 3);
+        let words = piece[from..].trim_start_matches(|c: char| !c.is_whitespace());
+        return crate::mission_export::is_edit_command(&format!("sed{words}")) || crate::sed_words::acts(words);
     }
-    matches!(name.strip_suffix(".exe").unwrap_or(name),
+    matches!(name,
         "rm" | "rmdir" | "unlink" | "shred" | "mv" | "cp" | "ln" | "mkdir" | "touch" | "chmod" | "chown" | "truncate" | "dd" | "install" | "rsync"
         | "del" | "erase" | "rd" | "ren" | "rename" | "move" | "copy" | "xcopy" | "robocopy" | "md"
         | "set-content" | "add-content" | "clear-content" | "out-file" | "tee-object" | "export-csv" | "export-clixml"

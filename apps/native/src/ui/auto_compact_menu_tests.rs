@@ -322,3 +322,36 @@ fn escape_with_the_context_menu_open_closes_it_and_leaves_the_run_going() {
     }
     assert!(takes(&mut rt), "the next one stops the run");
 }
+
+/// A key held a moment too long repeats: what closed the menu does not go on to stop the run.
+#[test]
+fn escape_held_down_closes_the_menu_and_never_stops_the_run() {
+    let (_temp, mut s) = setup("codex", 400_000, None);
+    s.demo = false;
+    s.ledger.as_mut().unwrap().snapshot.running = true;
+    let mut rt = menu_window(s);
+    rt.on_key = Some(crate::on_key);
+    press(&mut rt, "composer");
+    rt.update(|s, _| {
+        s.runtime_commands.ring_open = true;
+        // A run still starting: a Stop is remembered for it, and seen here.
+        let pane = s.ledger.as_ref().unwrap();
+        s.flight = Some(Flight { teammate_id: pane.header.id.clone(), conversation_id: pane.conversation.conversation_id.clone(),
+            header: None, after_tip: None, message: Some("Go".into()) });
+    });
+    settle(&mut rt);
+    let stops = |s: &State| s.stop_when_named.is_some();
+    assert!(!stops(&rt.state));
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert!(!rt.state.runtime_commands.ring_open);
+    for _ in 0..3 {
+        rt.repeat_key(rune::Key::Escape.into());
+        settle(&mut rt);
+    }
+    assert!(!stops(&rt.state), "still the same press");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused), "still in the message box");
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert!(stops(&rt.state), "a press of its own stops it");
+}

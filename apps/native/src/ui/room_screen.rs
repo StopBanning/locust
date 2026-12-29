@@ -122,12 +122,15 @@ pub(super) struct RoomsState {
     /// (Electron holds only the post box meanwhile, RoomScreen.tsx:1648).
     pub change_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
-    // One window's room readers (load, post and change) take their order
-    // immediately before reading rooms.json, after any action's own write.
-    read_order:std::sync::Arc<std::sync::atomic::AtomicU64>,
+    // One window's room readers (load, post and change) read rooms.json one
+    // at a time, after any action's own write, and are numbered as they read:
+    // the one with the higher number never read an older file.
+    read_order:std::sync::Arc<std::sync::Mutex<u64>>,
     last_room_read:Option<u64>,
     /// The engine did not say what runs: an answer that is "unknown" for that alone is asked about again.
     owner_unread: bool,
+    /// How many times in a row it did not say: each asks later than the last.
+    owner_refusals: u32,
     answer_clock_ms: Option<i64>,
     /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
     answer_clock_wake: Option<i64>,
@@ -683,10 +686,15 @@ pub(super) fn load_snapshot_for(
 fn load_snapshot_checked_for(
     store: &locust_core::store::Store,
     peer_links: &[(String, Vec<String>)],
-    read_order:Option<u64>,
+    order:Option<&std::sync::Mutex<u64>>,
     checked: impl FnOnce()->Result<Vec<String>,String>,
 ) -> Result<RoomsSnapshot, String> {
-    let (rooms, readable) = match room_store::list(store) {
+    let (listed,read_order)={
+        let mut last=order.map(|order|order.lock().unwrap_or_else(|e|e.into_inner()));
+        let listed=room_store::list(store);
+        (listed,last.as_mut().map(|last|{**last+=1;**last}))
+    };
+    let (rooms, readable) = match listed {
         Ok(list) => (list, true),
         Err(e) if e == room_store::UNREADABLE => (Vec::new(), false),
         Err(e) => return Err(e),
@@ -790,9 +798,13 @@ fn snapshot_reader(s:&State)->impl FnOnce(&locust_core::store::Store)->Result<Ro
     move |store|{
         #[cfg(test)] let engine:&dyn locust_core::engine_api::EngineApi=stand_in.as_deref().unwrap_or_else(||locust_core::engine_api::api());
         #[cfg(not(test))] let engine=locust_core::engine_api::api();
-        let read_order=order.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-        load_snapshot_checked_for(store,&peer_links,Some(read_order),||engine.running_missions_now())
+        load_snapshot_checked_for(store,&peer_links,Some(&order),||engine.running_missions_now())
     }
+}
+
+/// Once a second while something runs; an engine that does not say is asked 2, 4, 8 and 16 seconds on, then every 32.
+fn ask_again_after(refusals: u32) -> Duration {
+    Duration::from_secs(1 << refusals.min(5))
 }
 
 /// Trigger a background reload of `rooms.json` and active mission transcripts.
@@ -821,6 +833,7 @@ fn apply_snapshot(s: &mut State, mut snap: RoomsSnapshot) -> bool {
     // A refused read says nothing about whether a known room still exists.
     if !snap.readable { return true; }
     s.rooms.owner_unread = !snap.checked_live;
+    s.rooms.owner_refusals = if snap.checked_live { 0 } else { s.rooms.owner_refusals.saturating_add(1) };
     // A refused exact owner read cannot turn a held positive answer into
     // absence, nor replace its already shown words. Merge only records the
     // current room snapshot actually names; never resurrect a removed post.
@@ -1019,20 +1032,19 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
     let viewing_live = if crate::pages::is(s, crate::pages::Page::Rooms)
         && let RoomView::Room(id) = &s.rooms.active
     {
+        // Not known to be over: running, or not said by an engine that did not answer.
+        let open = |mid: &String| s.rooms.transcripts.get(mid)
+            .is_none_or(|t| t.phase == "running" || s.rooms.owner_unread && t.phase == "unknown");
         s.rooms.rooms.iter().find(|r| &r.room_id == id).is_some_and(|room| {
             s.relay_live.starting.is_some()
                 || room.posts.iter().any(|post| {
                     !post.queued.is_empty()
-                        || post.missions.values().any(|mid| {
-                            s.rooms.transcripts.get(mid).is_none_or(|t| t.phase == "running" || s.rooms.owner_unread && t.phase == "unknown")
-                        })
+                        || post.missions.values().any(open)
                         || room_exchange_for(s, room, post).is_some_and(|(ex, _)| {
                             ex.items.iter().any(|item| match item {
                                 RoomExchangeItem::Replying { .. } => true,
                                 RoomExchangeItem::Said { mission_id, .. }
-                                | RoomExchangeItem::Silent { mission_id, .. } => {
-                                    !s.rooms.transcripts.contains_key(mission_id)
-                                }
+                                | RoomExchangeItem::Silent { mission_id, .. } => open(mission_id),
                                 RoomExchangeItem::Waiting { .. } => true,
                             })
                         })
@@ -1051,7 +1063,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         let stale = s
             .rooms
             .last_refresh
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            .is_none_or(|t| t.elapsed() >= ask_again_after(s.rooms.owner_refusals));
         if stale {
             need_refresh = true;
         }

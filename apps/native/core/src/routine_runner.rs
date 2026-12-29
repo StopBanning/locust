@@ -409,6 +409,8 @@ fn started_plan(held: &Value, execution: &Value) -> Value {
 }
 
 /// A refusal that proves no dispatch: only these clear a first step's receipt.
+/// A held step's reason when the full one has no room left in the store.
+const SHORT_REASON: usize = 200;
 const PREFLIGHT: &[&str] = &["INVALID_PROMPT", "RUN_ALREADY_ACTIVE", "CODEX_UNAVAILABLE", "SPEND_LIMIT_REACHED", "POLICY_REFUSED", "SESSION_HELD"];
 
 struct Refusal {
@@ -554,7 +556,15 @@ impl Inner {
             next["waitsForOk"] = json!(true);
         }
         let id = text(&routine["routineId"]).to_owned();
-        self.routines.save_progress(&id, &next, Some(text(&execution["attemptId"])))?;
+        let attempt = text(&execution["attemptId"]);
+        match self.routines.save_progress(&id, &next, Some(attempt)) {
+            // The room kept for this holds a short reason, not every long one: a step held for less is still held.
+            Err(why) if why == crate::store::ROUTINES_FULL => {
+                next["reason"] = json!(format!("{}\u{2026}", hand_off::head16(&reason, SHORT_REASON)));
+                self.routines.save_progress(&id, &next, Some(attempt))?;
+            }
+            said => said?,
+        }
         self.forget(&id);
         self.changed();
         Ok(())

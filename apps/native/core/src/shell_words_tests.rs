@@ -165,13 +165,13 @@ fn a_line_that_writes_a_file_is_told_from_one_that_only_reads() {
         "cat a; rm b", "ls && rm -rf build", "ls | xargs -0 rm", "ls | xargs -n 1 mv -t /x", "cat a\nrm b", "ls; sudo /bin/rm b", "(cat a; mkdir b)",
         r"Get-Content .\in.txt | Set-Content .\out.txt", "dir | Out-File list.txt", "ls | Remove-Item", "type a & del b",
         "sed -n 'w output.txt' a", "sed -n '1,9w out' a", "sed '/x/ w out' a", "sed 's/a/b/gw out' a", "sed 's/a/b/e' a", "sed '1e date' a",
-        "cat a | sed -n '1W /tmp/out'",
+        "cat a | sed -n '1W /tmp/out'", r"C:\tools\sed.exe -n 'w out' a", "gsed -i s/a/b/ a", "sed -f change.sed a", "sudo sed 'w out' a",
     ] {
         assert!(writes_a_file(writes), "{writes}");
     }
     for reads in [
         "cat a", "cat a 2>/dev/null", "cat a > /dev/null", "cat a 2>&1", "cat a >&2", "cat a >&-", "sed -n '1,9p' a",
-        "sed 's/a/>b/' a", "sed -n '/one w two/p' a", "sed 's/new/old/' we.txt", "sed -n 'w /dev/stdout' a", "sed -n '1,5p;/end/q' e.rs", "cat \"a > b\"", r"cat a\>b", "cat a > $null", "cat a | grep x", "cat <<EOF",
+        "sed 's/a/>b/' a", "sed -n '/one w two/p' a", "sed 's/new/old/' we.txt", "sed -n '/w two/p' a", "sed.exe -n 1,9p a", "sed -n 'w /dev/stdout' a", "sed -n '1,5p;/end/q' e.rs", "cat \"a > b\"", r"cat a\>b", "cat a > $null", "cat a | grep x", "cat <<EOF",
         "cat rm", "ls | xargs", "ls | xargs -0 cat", "cat a; ls", "grep mv a", "Get-Content a | Select-String rm",
     ] {
         assert!(!writes_a_file(reads), "{reads}");

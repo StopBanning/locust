@@ -213,7 +213,7 @@ thread_local! { static GIT_LIMIT: std::cell::Cell<Option<Duration>> = const { st
 fn git_limit(args: &[&str]) -> Duration {
     #[cfg(test)]
     if let Some(limit) = GIT_LIMIT.get() { return limit; }
-    let works_on_the_files = matches!(args.first(), Some(&("add" | "apply"))) || args.starts_with(&["worktree", "add"])
+    let works_on_the_files = matches!(args.first(), Some(&("add" | "apply" | "status"))) || args.starts_with(&["worktree", "add"])
         || args.iter().any(|arg| arg.starts_with("--output="));
     Duration::from_secs(if works_on_the_files { 15 * 60 } else { 2 * 60 })
 }
@@ -566,13 +566,12 @@ pub fn discard_compare_worktrees(
             let recorded = crate::worktrees::recorded_branch_of(&porcelain, &target);
             // Only the names a column's branch is ever given are its own: `locust/<id>-<slot>`, and Electron's two
             // (worktree-name.ts `branchNameFor`, `distinctBranchNameFor`). A column starts on no branch, so any other
-            // `locust/` one it was switched to is the person's, one that begins with the column's name included.
+            // `locust/` one it was switched to is the person's, one that begins with the column's name included. So is
+            // one with such a name that git does not record this column on: none is ever guessed at.
             let id = name.to_lowercase();
             let own = [format!("locust/{name}"), format!("locust/compare-{id}"), format!("locust/compare-{id}-{id}")];
             if own.contains(&recorded) {
                 branches.push(recorded);
-            } else {
-                branches.extend(own);
             }
             let _ = run_git_text(&["worktree", "remove", "--force", &target_str], folder);
         }
@@ -733,11 +732,43 @@ fn spelled_so(root: &Path, rel: &str) -> bool {
     })
 }
 
+/// Why a column's changes were not put into the folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotBrought {
+    /// The folder has moved on, so they no longer apply: git's reason. Nothing was put in.
+    NoLongerFits(String),
+    /// They could not be read or compared. Nothing was put in.
+    Failed(String),
+    /// Putting them in was cut short, and some of them are in the folder.
+    PartlyIn(String),
+}
+
+impl From<String> for NotBrought {
+    fn from(why: String) -> Self { Self::Failed(why) }
+}
+
+impl std::fmt::Display for NotBrought {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NoLongerFits(why) | Self::Failed(why) | Self::PartlyIn(why)) = self;
+        f.write_str(why)
+    }
+}
+
+/// A name git gives that is not text. Read as if it were, it names a file that is nowhere, in the copy or the folder:
+/// Keep would take it for one already brought in, and remove the only copy there is.
+pub const UNREADABLE_NAME: &str = "One of its files has a name that cannot be read as text.";
+
+/// The files git names between NUL bytes.
+fn names_of(listed: &[u8]) -> Result<Vec<String>, String> {
+    listed.split(|&b| b == 0).filter(|name| !name.is_empty())
+        .map(|name| std::str::from_utf8(name).map(str::to_owned).map_err(|_| UNREADABLE_NAME.to_owned())).collect()
+}
+
 /// Keep this one, for a column that worked in a git worktree (Electron's `bringIn`): its changes from where it was cut
 /// go into the folder uncommitted, as a teammate editing the folder leaves them. It refuses, touching nothing, when the
 /// person has changed a file it changes (`YourChanges`), or when the folder has moved on so the change no longer
 /// applies (an error carrying git's reason). Never a file copied over the person's own: `git apply --check` first.
-pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareSlotId, root: &Path, base: Option<&str>) -> Result<BringIn, String> {
+pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareSlotId, root: &Path, base: Option<&str>) -> Result<BringIn, NotBrought> {
     let name = safe_name(compare_id, slot)?;
     let target = root.join(&name);
     let base = worktree_base(base)?;
@@ -748,9 +779,9 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     // A diff git could not make is a refusal, never "nothing changed": Keep would remove the column's work.
     let (code, out, stderr) = run_git_output(&changed, &target)?;
     if code != 0 {
-        return Err(if stderr.trim().is_empty() { format!("git exited with {code}") } else { stderr.trim().to_owned() });
+        return Err(NotBrought::Failed(if stderr.trim().is_empty() { format!("git exited with {code}") } else { stderr.trim().to_owned() }));
     }
-    let files: Vec<String> = out.split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+    let files = names_of(&out)?;
     if files.is_empty() {
         return Ok(BringIn::Nothing);
     }
@@ -766,8 +797,11 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     if coming.is_empty() {
         return Ok(BringIn::Brought(files));
     }
-    let status = run_git_text(&["status", "--porcelain", "-z", "--untracked-files=all"], folder)?;
-    let yours: Vec<String> = crate::worktrees::status_entries_of(&status).into_iter().map(|(_, path)| path).filter(|p| coming.contains(&p)).collect();
+    let changed_there = || -> Result<Vec<String>, String> {
+        let status = run_git_text(&["status", "--porcelain", "-z", "--untracked-files=all"], folder)?;
+        Ok(crate::worktrees::status_entries_of(&status).into_iter().map(|(_, path)| path).filter(|p| coming.contains(&p)).collect())
+    };
+    let yours = changed_there()?;
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }
@@ -779,17 +813,22 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     let left_out: Vec<String> = there.iter().map(|path| format!(":(top,exclude,literal){path}")).collect();
     // From the repository's top: from a folder inside it, `git apply` skips every file outside that folder and says it is done.
     let top = PathBuf::from(run_git_text(&["rev-parse", "--show-toplevel"], folder)?.trim_end_matches(['\r', '\n']));
-    let result = (|| {
+    let result = (|| -> Result<(), NotBrought> {
         let mut diff = vec!["diff"];
         diff.extend_from_slice(&PLAIN_DIFF);
         diff.extend_from_slice(&["--cached", "--binary", "--no-renames", output.as_str(), base, "--"]);
         diff.extend_from_slice(&NOT_BYPRODUCTS);
         diff.extend(left_out.iter().map(String::as_str));
         run_git_text(&diff, &target)?;
-        if let Err(why) = run_git_text(&["apply", "--check", &patch_str], &top) {
-            return Err(why.trim_start_matches("git apply:").trim().to_owned());
+        let (code, _, stderr) = run_git_output(&["apply", "--check", &patch_str], &top)?;
+        if code != 0 {
+            return Err(NotBrought::NoLongerFits(if stderr.trim().is_empty() { format!("git exited with {code}") } else { stderr.trim().to_owned() }));
         }
-        run_git_text(&["apply", &patch_str], &top).map(|_| ())
+        // Git writes file by file: one that ends part-way has put some in. None of them was changed here before.
+        run_git_text(&["apply", &patch_str], &top).map(|_| ()).map_err(|why| match changed_there() {
+            Ok(now) if now.is_empty() => NotBrought::Failed(why),
+            _ => NotBrought::PartlyIn(why),
+        })
     })();
     let _ = fs::remove_file(&patch);
     result?;
@@ -1280,7 +1319,7 @@ mod worktree_keep_tests {
         let began = std::time::Instant::now();
         let kept = bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base));
         GIT_LIMIT.set(None);
-        assert_eq!(kept.unwrap_err(), "git add: took longer than 1 s and was stopped.");
+        assert_eq!(kept.unwrap_err(), NotBrought::Failed("git add: took longer than 1 s and was stopped.".into()), "not said of a folder that has moved on");
         assert!(began.elapsed() < Duration::from_secs(30));
         assert!(status(&t.folder).is_empty(), "nothing came into the project");
     }
@@ -1330,6 +1369,66 @@ mod worktree_keep_tests {
         assert_eq!(bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap(), BringIn::Brought(vec!["cart.py".into(), "notes.md".into()]));
         assert!(!t.folder.join("__pycache__").exists());
         assert!(!t.folder.join("node_modules").exists());
+    }
+
+    #[test]
+    fn looking_through_a_big_project_for_the_persons_changes_has_the_long_limit() {
+        assert_eq!(git_limit(&["status", "--porcelain"]), Duration::from_secs(15 * 60));
+        assert_eq!(git_limit(&["rev-parse", "HEAD"]), Duration::from_secs(2 * 60));
+    }
+
+    #[test]
+    fn a_change_that_no_longer_applies_is_told_from_one_that_failed() {
+        let t = two_columns();
+        fs::write(t.folder.join("cart.py"), "a different program\n").unwrap();
+        git(&["commit", "-qam", "moved on"], &t.folder);
+        let kept = bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base));
+        assert!(matches!(&kept, Err(NotBrought::NoLongerFits(why)) if why.contains("cart.py")), "{kept:?}");
+    }
+
+    /// Git checks the whole change first, then writes file by file: a folder that cannot be written stops it part-way.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_went_in_part_way_is_never_said_not_to_have_gone_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = two_columns();
+        let locked = t.folder.join("locked");
+        for dir in [&locked, &t.a.join("locked")] { fs::create_dir_all(dir).unwrap(); }
+        fs::write(t.a.join("locked/z.md"), "new\n").unwrap();
+        let lock = |mode: u32| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o555);
+        if fs::write(locked.join("probe"), "").is_ok() { return; } // Run as root: nothing is locked to it.
+        let kept = bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base));
+        lock(0o755);
+        assert!(matches!(kept, Err(NotBrought::PartlyIn(_))), "{kept:?}: {:?}", status(&t.folder));
+        assert_eq!(fs::read_to_string(t.folder.join("cart.py")).unwrap(), "def total(items):\n    return sum(items)\n");
+        // Kept again, it finishes what is missing.
+        assert!(matches!(bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)), Ok(BringIn::Brought(_))));
+        assert_eq!(fs::read_to_string(locked.join("z.md")).unwrap(), "new\n");
+    }
+
+    /// Read as text it is `new-\u{FFFD}`, which is nowhere: Keep called it brought in, and the only copy went.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_is_not_text_is_never_called_kept() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = two_columns();
+        // A commit that has the file, made without the disk: a Mac's refuses such a name. The column has not.
+        let blob = git(&["rev-parse", "HEAD:README.md"], &t.folder);
+        let entry = [format!("100644,{},", blob.trim()).as_bytes(), b"new-\xFF"].concat();
+        let index = t.root.join("other-index");
+        let with_it = |args: &[&std::ffi::OsStr]| {
+            let out = std::process::Command::new("git").args(args).env("GIT_INDEX_FILE", &index).current_dir(&t.folder).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        with_it(&["read-tree".as_ref(), "HEAD".as_ref()]);
+        with_it(&["update-index".as_ref(), "--add".as_ref(), "--cacheinfo".as_ref(), std::ffi::OsStr::from_bytes(&entry)]);
+        let tree = with_it(&["write-tree".as_ref()]);
+        let base = git(&["commit-tree", &tree, "-m", "with it"], &t.folder);
+        let kept = bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(base.trim()));
+        assert_eq!(kept, Err(NotBrought::Failed(UNREADABLE_NAME.into())));
+        assert!(status(&t.folder).is_empty(), "nothing came into the project");
     }
 
     #[test]
