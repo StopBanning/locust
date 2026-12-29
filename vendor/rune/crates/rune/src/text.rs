@@ -35,6 +35,10 @@ mod language;
 pub use language::set_language;
 mod line_break;
 mod span;
+mod span_index;
+#[doc(hidden)]
+pub use span_index::span_lookup_steps;
+pub(crate) use span_index::step;
 mod system_fonts;
 mod default_fonts;
 #[cfg(all(test, target_os = "macos"))]
