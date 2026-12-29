@@ -1335,6 +1335,36 @@ mod works_in_a_copy {
     }
 
     #[test]
+    fn job258_a_copy_with_too_many_staged_files_is_held_and_another_routine_goes_on() {
+        let Set { mem, host, _dirs, .. } = set_up(true);
+        let r = runner(&mem, &host);
+        r.lock().staged_file_limit = 1; // the same production bound, on two small files
+        ok(r.run("rt_inbox", None));
+        let copy = host.copies.as_ref().unwrap().path("rt_inbox").unwrap();
+        std::fs::write(copy.join("another.md"), "Another synthetic file.").unwrap();
+        host.phase("mission_1", Phase::Completed);
+        r.on_run_ended("mission_1").unwrap();
+        assert!(copy.join("receipt.md").exists());
+        assert!(copy.join("another.md").exists());
+        assert!(mem.runs().is_empty(), "an unlistable copy cannot be counted as settled");
+        let e = mem.execution("rt_inbox");
+        assert_eq!(e["status"], "held");
+        assert!(e["reason"].as_str().unwrap().contains("it changed 2 files, more than Locust can list"));
+        assert!(!r.following());
+        let mut other = mem.get_one("rt_inbox");
+        remove(&mut other, &["execution", "inCopy"]);
+        other["routineId"] = json!("rt_other");
+        other["name"] = json!("Independent routine");
+        mem.held.lock().unwrap().push(other);
+        ok(r.run("rt_other", None));
+        host.phase("mission_2", Phase::Completed);
+        r.on_run_ended("mission_2").unwrap();
+        assert_eq!(mem.runs(), ["rt_other"]);
+        assert_eq!(mem.execution("rt_inbox")["attemptId"], e["attemptId"]);
+        assert!(copy.join("another.md").exists());
+    }
+
+    #[test]
     fn abandoning_a_held_copy_run_takes_its_copy_with_it() {
         let Set { mem, host, _dirs, .. } = set_up(true);
         let r = runner(&mem, &host);

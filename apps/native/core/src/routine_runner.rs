@@ -419,6 +419,7 @@ struct Inner {
     active: Vec<Progress>,
     /// routineId -> ms before which a scheduled start is not tried again.
     held_off: HashMap<String, i64>,
+    staged_file_limit: usize,
 }
 
 /// `createRoutineRunner`.
@@ -430,7 +431,7 @@ pub struct RoutineRunner {
 
 impl RoutineRunner {
     pub fn new(routines: Arc<dyn Routines>, host: Arc<dyn Host>) -> Self {
-        Self { door_offer: Mutex::new(None), inner: Mutex::new(Inner { routines, host, active: Vec::new(), held_off: HashMap::new() }) }
+        Self { door_offer: Mutex::new(None), inner: Mutex::new(Inner { routines, host, active: Vec::new(), held_off: HashMap::new(), staged_file_limit: crate::routine_copy::MAX_COPY_FILES as usize }) }
     }
 
     /// The callback advertisement takes the same owner as the runner.
@@ -600,7 +601,7 @@ impl Inner {
                 let left = json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
                     "folder": folder.to_string_lossy(), "changed": changes.changed, "deleted": changes.deleted});
                 // More than the store keeps: the store would refuse the whole run, on every look from now on.
-                if !crate::routines::progress::valid_staged(&left) {
+                if !crate::routines::progress::valid_staged_with_limit(&left, self.staged_file_limit) {
                     let routine = self.routines.get(routine_id)?.ok_or("That routine is no longer here.")?;
                     let why = format!("it changed {count} files, more than Locust can list");
                     let reason = format!("The run finished, but {why}. The copy is kept as it is.");
