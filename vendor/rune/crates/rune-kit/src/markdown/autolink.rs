@@ -91,8 +91,12 @@ fn scan_bare_urls(text: &str, seg_start: usize, seg_end: usize, out: &mut Vec<(u
     }
 }
 
-/// GFM 6.9 extended autolink path trailing-punctuation trimming.
+/// GFM 6.9 extended autolink path trailing-punctuation trimming. The brackets are counted once
+/// and each step looks only at the bytes it trims, so a long run of closing marks trims in one pass.
 fn trim_gfm_autolink(text: &str, start: usize, prefix_len: usize, end: &mut usize) {
+    let body_start = start + prefix_len;
+    let count = |b: u8| text.as_bytes().get(body_start..*end).map_or(0, |body| body.iter().filter(|&&x| x == b).count());
+    let (mut parens, mut brackets) = (count(b'(') as isize - count(b')') as isize, count(b'[') as isize - count(b']') as isize);
     loop {
         let slice = &text[start..*end];
         if slice.len() <= prefix_len {
@@ -104,33 +108,29 @@ fn trim_gfm_autolink(text: &str, start: usize, prefix_len: usize, end: &mut usiz
             continue;
         }
         if last == ')' {
-            let body = &slice[prefix_len..];
-            let opens = body.bytes().filter(|&b| b == b'(').count();
-            let closes = body.bytes().filter(|&b| b == b')').count();
-            if closes > opens {
+            if parens < 0 {
+                parens += 1;
                 *end -= 1;
                 continue;
             }
             break;
         }
         if last == ']' {
-            let body = &slice[prefix_len..];
-            let opens = body.bytes().filter(|&b| b == b'[').count();
-            let closes = body.bytes().filter(|&b| b == b']').count();
-            if closes > opens {
+            if brackets < 0 {
+                brackets += 1;
                 *end -= 1;
                 continue;
             }
             break;
         }
         if last == ';' {
-            let before_semi = &slice[..slice.len() - 1];
-            if let Some(amp) = before_semi.rfind('&') {
-                let entity = &before_semi[amp + 1..];
-                if !entity.is_empty() && entity.bytes().all(|b| b.is_ascii_alphanumeric()) && amp >= prefix_len {
-                    *end = start + amp;
-                    continue;
-                }
+            // `&name;` at the end goes with the `;`: the letters and digits straight before it, after an `&`.
+            let before_semi = &slice.as_bytes()[..slice.len() - 1];
+            let letters = before_semi.iter().rev().take_while(|b| b.is_ascii_alphanumeric()).count();
+            let amp = before_semi.len() - letters;
+            if letters > 0 && amp > 0 && before_semi[amp - 1] == b'&' && amp - 1 >= prefix_len {
+                *end = start + amp - 1;
+                continue;
             }
             *end -= 1;
             continue;
