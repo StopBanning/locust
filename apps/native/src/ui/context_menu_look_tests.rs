@@ -249,3 +249,24 @@ fn refused_rows_keep_the_same_padding_and_radius_and_say_why_below() {
         assert!(rt.find("row-menu-item-assign-to-key").is_none(), "a refusal never exposes a dead key");
     }
 }
+
+/// `.lc-context__item:focus-visible` (shell.css): the row the keyboard is on carries the pointer's wash, and only it.
+#[test]
+fn the_row_the_keyboard_is_on_is_drawn_as_the_one_under_the_pointer() {
+    assert!(SHELL.contains(".lc-context__item:hover:not(:disabled),\n.lc-context__item:focus-visible,"));
+    let mut rt = menu(short_items(), (40.0, 40.0));
+    let lit = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| !e.exiting && e.role == "menuitem" && e.hover > 0.0)
+        .filter_map(|e| e.key).collect::<Vec<_>>();
+    assert!(lit(&rt).is_empty());
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        rt.key(rune::KeyEvent { key: rune::Key::Down, mods: Default::default() });
+        for _ in 0..12 {
+            rt.frame(0.05);
+        }
+        let on = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).expect("no row has the keyboard");
+        assert_eq!(lit(&rt), [on.clone()]);
+        seen.push(on);
+    }
+    assert_ne!(seen[0], seen[1]);
+}

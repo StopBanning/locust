@@ -26,6 +26,7 @@ fn check_replay(temp: &Temp, kept: &mut Session, shown: &mut Snapshot) {
     let replayed = fresh.poll().unwrap();
     assert_eq!(*shown, replayed, "{}", kept.anchor());
     assert_eq!(kept.snapshot(), Some(&replayed));
+    assert_eq!(*shown.person_turns(), *person_turn_indices(&shown.turn_metas));
     let warm = kept.history_projection().unwrap();
     let cold = fresh.history_projection().unwrap();
     for running in [false, true] {
@@ -256,4 +257,88 @@ fn any_mix_of_pieces_shows_what_a_fresh_read_shows() {
             assert_eq!(kept.snapshot(), Some(&fresh), "seed {seed}, step {step}");
         }
     }
+}
+
+#[test]
+fn a_reply_longer_than_is_shown_stops_where_a_fresh_read_stops() {
+    let temp = Temp::new();
+    write(&temp.path("long"), &[created("long", "Prompt"), reply_piece(1, "r", &"x".repeat(MAX_ASSISTANT - 6), false)]);
+    let mut kept = reader(&temp, "long");
+    let mut shown = Snapshot::default();
+    check_replay(&temp, &mut kept, &mut shown);
+    for (n, words) in ["abc", " \u{1f997}\u{1f997}", " and on", " and on"].into_iter().enumerate() {
+        append_bytes(&temp.path("long"), format!("{}\n", reply_piece(n as u64 + 2, "r", words, false)).as_bytes());
+        check_replay(&temp, &mut kept, &mut shown);
+    }
+    let Some(Item::Assistant { text, .. }) = shown.items.last() else { panic!("no reply") };
+    assert!(text.encode_utf16().count() <= MAX_ASSISTANT);
+}
+
+/// A new minute changes what the start's label says, also when only words arrived, or nothing did.
+#[test]
+fn a_new_minute_is_a_whole_new_picture() {
+    let temp = Temp::new();
+    write(&temp.path("work"), &[created("work", "Prompt"), reply_piece(1, "r", "Words", false)]);
+    let mut kept = reader(&temp, "work");
+    kept.poll_update(false).unwrap();
+    let mut sequence = 1;
+    for (minute, words) in [(4, true), (5, false), (6, true)] {
+        let now = Some(format!("2026-01-01T00:0{minute}:00Z").parse().unwrap());
+        kept.replay_now = now;
+        if words {
+            sequence += 1;
+            append_bytes(&temp.path("work"), format!("{}\n", reply_piece(sequence, "r", " more", false)).as_bytes());
+        }
+        let SnapshotUpdate::Full(shown) = kept.poll_update(false).unwrap() else { panic!("minute {minute} kept the old picture") };
+        let mut fresh = reader(&temp, "work");
+        fresh.replay_now = now;
+        assert_eq!(*shown, fresh.poll().unwrap(), "minute {minute}");
+        assert!(matches!(kept.poll_update(false).unwrap(), SnapshotUpdate::Unchanged));
+    }
+}
+
+/// The follow-ups an agent offers in its reply are not words of it: nothing on screen may count them as such.
+#[test]
+fn offered_follow_ups_are_not_arriving_words() {
+    let temp = Temp::new();
+    write(&temp.path("work"), &[created("work", "Prompt"), reply_piece(1, "r", "Words", false)]);
+    let mut kept = reader(&temp, "work");
+    let mut shown = Snapshot::default();
+    check_replay(&temp, &mut kept, &mut shown);
+    append_bytes(&temp.path("work"), format!("{}\n", reply_piece(2, "r", " and more", false)).as_bytes());
+    assert!(matches!(kept.poll_update(false).unwrap(), SnapshotUpdate::Words(words) if matches!(words.edit, ReplyEdit::Append(_))));
+    append_bytes(&temp.path("work"), format!("{}\n", reply_piece(3, "r", "<locust-next>\nGo :: On.\n</locust-next>", false)).as_bytes());
+    assert!(matches!(kept.poll_update(false).unwrap(), SnapshotUpdate::Words(words) if matches!(words.edit, ReplyEdit::Replace { .. })));
+}
+
+/// An earlier turn can still get a note while the newest one is answering, and another agent can take a turn over.
+#[test]
+fn a_late_note_and_a_handoff_show_beside_arriving_words() {
+    let temp = Temp::new();
+    write(&temp.path("m1"), &[created("m1", "First ask"), delta(1, "First answer", "replace", true), event(2, "run.completed", json!({}))]);
+    let mut second = created("m2", "Second ask");
+    second["metadata"]["continuesFrom"] = json!({"missionId": "m1", "reason": "follow-up"});
+    write(&temp.path("m2"), &[second, reply_piece(1, "r", "Words", false)]);
+    let mut kept = reader(&temp, "m1");
+    let mut shown = Snapshot::default();
+    check_replay(&temp, &mut kept, &mut shown);
+    let note = event(3, "adapter.diagnostic", json!({"level": "warning", "message": "A late remark"}));
+    append_bytes(&temp.path("m1"), format!("{note}\n").as_bytes());
+    append_bytes(&temp.path("m2"), format!("{}\n", reply_piece(2, "r", " more", false)).as_bytes());
+    check_replay(&temp, &mut kept, &mut shown);
+
+    // The next agent starts once the turn before it has ended.
+    append_bytes(&temp.path("m2"), format!("{}\n", event(3, "run.completed", json!({}))).as_bytes());
+    check_replay(&temp, &mut kept, &mut shown);
+    let mut handed = created("m3", "Briefing");
+    handed["metadata"]["continuesFrom"] = json!({"missionId": "m2", "reason": "route-switch"});
+    write(&temp.path("m3"), &[handed, reply_piece(1, "s", "From the next agent", false)]);
+    check_replay(&temp, &mut kept, &mut shown);
+    for n in 2..5 {
+        append_bytes(&temp.path("m3"), format!("{}\n", reply_piece(n, "s", " and on", false)).as_bytes());
+        check_replay(&temp, &mut kept, &mut shown);
+        append_bytes(&temp.path("m3"), format!("{}\n", event(n + 10, "tool.started", json!({"itemId": format!("t{n}"), "name": "Read"}))).as_bytes());
+        check_replay(&temp, &mut kept, &mut shown);
+    }
+    assert_eq!(shown.turn_metas.len(), 2);
 }
