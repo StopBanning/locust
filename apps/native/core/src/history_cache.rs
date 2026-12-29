@@ -899,3 +899,7 @@ mod shelf_reader_tests;
 #[cfg(test)]
 #[path = "attachment_title_history_tests.rs"]
 mod attachment_title_history_tests;
+
+#[cfg(test)]
+#[path = "read_back_tests.rs"]
+mod read_back_tests;
