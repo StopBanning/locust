@@ -716,4 +716,21 @@ mod tests {
         assert!(apply(&f.store,f.reviewed(),Some(&p.id)).1.is_err());
         assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()));
     }
+
+    #[test]
+    fn a_conversation_replaced_after_the_move_was_reviewed_is_not_written_to() {
+        // The plan names each conversation by its run. One put back from another computer under the same name since is
+        // not the one reviewed, and gets no note of this move.
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        // Same conversation name, another run: written somewhere else and put here since.
+        let text=std::fs::read_to_string(&ledger).unwrap().replace("\"runId\":\"run_mission_sample\"","\"runId\":\"run_from_elsewhere\"");
+        assert!(text.contains("run_from_elsewhere"));
+        std::fs::remove_file(&ledger).unwrap();
+        std::fs::write(&ledger,&text).unwrap();
+        let (replaced,bytes)=(ledger.clone(),text.into_bytes());
+        let _=apply(&f.store,f.reviewed(),Some(&p.id));
+        assert_eq!(std::fs::read(&replaced).unwrap(),bytes);
+    }
 }
