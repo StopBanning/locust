@@ -171,6 +171,8 @@ struct FakeRunnerHost {
     starts: Mutex<Vec<StartRequest>>,
     live: Mutex<HashSet<String>>,
     refuse: AtomicBool,
+    /// The engine's answer to a start is lost: nothing says whether it began.
+    lose_start: AtomicBool,
     updates: Mutex<Vec<Update>>,
 }
 
@@ -186,6 +188,9 @@ impl Host for FakeRunnerHost {
     }
     fn start(&self, request: StartRequest) -> Result<Begun, StartError> {
         self.starts.lock().unwrap().push(request);
+        if self.lose_start.load(Ordering::SeqCst) {
+            return Err(StartError::Threw("Locust's engine did not answer.".into()));
+        }
         if self.refuse.load(Ordering::SeqCst) {
             return Err(StartError::Refused {
                 code: "SPEND_LIMIT_REACHED".into(),
@@ -282,6 +287,7 @@ impl Fixture {
             starts: Mutex::default(),
             live: Mutex::default(),
             refuse: AtomicBool::new(false),
+            lose_start: AtomicBool::new(false),
             updates: Mutex::default(),
         });
         let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host.clone());
@@ -621,7 +627,7 @@ fn job256_f1311_two_link_owners_cannot_start_one_cached_exact_batch_twice() {
     let hooks=make_hooks(&f.hooks_file,f.secrets.clone(),f.relay.clone(),&f.store,f.now_ms.clone(),f.protection.clone());
     assert_eq!(hooks.ready(&f.routine_id).unwrap().unwrap().ids,first.ids);
     let host=Arc::new(FakeRunnerHost {
-        hooks, now_ms:f.now_ms.clone(), starts:Mutex::default(), live:Mutex::default(), refuse:AtomicBool::new(false), updates:Mutex::default(),
+        hooks, now_ms:f.now_ms.clone(), starts:Mutex::default(), live:Mutex::default(), refuse:AtomicBool::new(false), lose_start:AtomicBool::new(false), updates:Mutex::default(),
     });
     let second=RoutineRunner::new(Arc::new(StoreRoutines(f.store.clone())),host.clone());
     assert_eq!(f.tick(),[f.routine_id.clone()]);
@@ -1044,4 +1050,24 @@ fn job249_c0_routine_link_entropy_failure_does_not_register_or_write() {
     assert_eq!(*f.relay.hashes.lock().unwrap(), hashes);
     assert_eq!(std::fs::read(&f.hooks_file).unwrap(), before);
     assert_eq!(f.hooks.state(&f.routine_id, false).unwrap().url.as_deref(), Some(old.as_str()));
+}
+
+#[test]
+fn a_link_routine_run_by_hand_whose_start_went_unanswered_can_be_kept_or_put_down() {
+    // Run now on a link routine is no link call: it names none, so there is no old receipt to protect.
+    for decision in [crate::routine_runner::Decision::Keep, crate::routine_runner::Decision::Abandon] {
+        let f = Fixture::new(&["Summarize the event."]);
+        f.host.lose_start.store(true, Ordering::SeqCst);
+        assert!(f.runner.run(&f.routine_id, None).is_err(), "the start's answer is lost");
+        f.runner.reconcile().unwrap();
+        let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+        assert_eq!(r["execution"]["status"], "held");
+        let request = crate::routine_runner::RecoveryRequest {
+            routine_id: f.routine_id.clone(),
+            attempt_id: r["execution"]["attemptId"].as_str().unwrap().to_owned(),
+            step: 1,
+            decision,
+        };
+        assert_eq!(f.runner.recover(&request).unwrap(), Ok(()), "{decision:?} is the way out of a held run");
+    }
 }

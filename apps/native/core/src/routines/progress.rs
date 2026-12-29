@@ -121,6 +121,7 @@ pub fn parsed_execution(item: &Value, steps: &Value, route: &Value) -> Value {
         && opt("waitsForOk", &|v| v == true)
         && opt("inCopy", &|v| v == true)
         && opt("hook", &|v| v == true)
+        && opt("byHand", &|v| v == true)
         && opt("arrivalFiles", &crate::routine_files::FileArrivals::valid_receipt)
         && opt("arrivalFileAt", &Value::is_i64)
         && (item.get("arrivalFiles").is_some() == item.get("arrivalFileAt").is_some())

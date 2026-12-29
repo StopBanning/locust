@@ -832,6 +832,12 @@ impl Inner {
         if let Some(f) = &follow_up_of {
             intent.insert("followUpOf".into(), json!(f));
         }
+        // Run now names no arrival: there is no file or call to protect when the person later keeps or puts it down.
+        if self.host.requires_exact_arrivals()
+            && ((fresh && arrived.is_none()) || (!fresh && prior.as_ref().is_some_and(|p| p["byHand"] == true)))
+        {
+            intent.insert("byHand".into(), json!(true));
+        }
         if let Some(Arrival::Files { files, .. }) = arrived {
             if let Some(receipt) = self.host.arrival_file_receipt(&id, files)? {
                 intent.insert("arrivalFiles".into(), receipt);
@@ -979,7 +985,7 @@ impl Inner {
         }
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&execution["attemptId"]).to_owned();
-        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none()
+        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true
             && matches!(request.decision, Decision::Keep | Decision::Abandon)
             && (((execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none())
                 || (routine["schedule"]["kind"] == "files" && execution.get("arrivalFiles").is_none()))
