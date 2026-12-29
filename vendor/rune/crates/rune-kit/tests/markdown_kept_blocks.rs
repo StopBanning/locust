@@ -146,3 +146,27 @@ fn a_paragraph_the_app_has_a_say_in_is_never_kept() {
         assert!(!kept(asks), "{asks:?} was kept");
     }
 }
+
+#[test]
+fn a_finished_table_of_plain_words_is_built_once() {
+    // A finished table was built again with every few words a reply added below it, and with every reply above the one
+    // arriving: 2,000 rows took 60 ms each time. One whose cells ask the app nothing is now kept like a paragraph.
+    keep_finished_blocks(true);
+    let table: String = "| File | Change |\n|---|:-:|\n".to_owned() + &(0..200).map(|i| format!("| f{i}.rs | **+{i}** `x` |\n")).collect::<String>();
+    let mut rt = Runtime::new(Reply { src: format!("{table}\nThe last"), ..Reply::default() }, view, (420.0, 800.0), Env::new(true, 1.0));
+    take_finished_blocks_built();
+    rt.frame(0.0);
+    assert_eq!(take_finished_blocks_built(), 1, "the table is kept");
+    for _ in 0..40 {
+        rt.update(|s, _| s.src.push_str(" word"));
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(take_finished_blocks_built(), 0, "forty more words built the table again");
+    // A cell the app has a say in still asks it each time.
+    for asks in ["| a |\n|---|\n| [it](https://example.com/a) |", "| a |\n|---|\n| `src/main.rs` |"] {
+        let mut rt = Runtime::new(Reply { src: format!("{asks}\n\nThe last"), ..Reply::default() }, view, (420.0, 800.0), Env::new(true, 1.0));
+        take_finished_blocks_built();
+        rt.frame(0.0);
+        assert_eq!(take_finished_blocks_built(), 0, "{asks:?} was kept");
+    }
+}
