@@ -755,8 +755,10 @@ fn a_relayed_reply_left_unknown_by_a_silent_engine_is_asked_about_again_ever_lat
         s.rooms.owner_unread = unread;
         s.rooms.owner_refusals = refusals;
         s.rooms.last_refresh = Instant::now().checked_sub(Duration::from_secs(waited));
+        let before = s.rooms.last_refresh;
         poll(&mut s, &mut Tx::default());
-        let asked = s.rooms.load_job.is_pending();
+        // Not `is_pending`: the answer to a question just asked may be back already.
+        let asked = s.rooms.last_refresh != before;
         let _ = std::fs::remove_dir_all(root);
         asked
     };

@@ -89,7 +89,8 @@ fn marks_a_running_run_cancelling_clearing_its_error() {
     rt.frame(0.016);
     assert_eq!(rt.state.composer_note, None, "Stop press clears transient error on named run");
     assert_eq!(rt.state.stopped_by_you, ["synthetic-ledger".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
-    assert!(rt.state.stopping.is_pending(), "Stop press starts cancellation");
+    // Not `stopping.is_pending()`: its answer may be back already.
+    assert!(rt.state.stopping_receipt_pending, "Stop press starts cancellation");
     rt.state.stopping.cancel();
 }
 
