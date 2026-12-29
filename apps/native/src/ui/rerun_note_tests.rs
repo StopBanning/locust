@@ -47,7 +47,7 @@ fn an_offer_under_a_turn_is_electrons_ruled_note() {
 fn every_offer_under_a_turn_is_drawn_by_the_shared_note() {
     for (file, source, uses) in [
         ("messages.rs", include_str!("messages.rs"), 4), ("free_offer.rs", include_str!("free_offer.rs"), 2),
-        ("busy_continue.rs", include_str!("busy_continue.rs"), 1), ("failure_offers.rs", include_str!("failure_offers.rs"), 2),
+        ("busy_continue.rs", include_str!("busy_continue.rs"), 1), ("failure_offers.rs", include_str!("failure_offers.rs"), 3),
     ] {
         assert_eq!(source.matches("rerun_note::view(").count() + source.matches("rerun_note::ruled(").count(), uses, "{file}");
     }

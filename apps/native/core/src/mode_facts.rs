@@ -314,7 +314,9 @@ mod tests {
         assert!(cases.len() >= 300);
         for case in cases {
             let (runtime, mode) = (case["runtime"].as_str().unwrap(), case["mode"].as_str().unwrap());
-            assert_eq!(runs_on(mode, runtime), case["offered"].as_bool().unwrap(), "{}", case["id"]);
+            // Over `agy acp`, which the grid's Electron does not speak, Antigravity asks before each action.
+            let offered = case["offered"].as_bool().unwrap() || (runtime, mode) == ("antigravity", "approve-each");
+            assert_eq!(runs_on(mode, runtime), offered, "{}", case["id"]);
         }
     }
 
