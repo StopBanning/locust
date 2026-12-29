@@ -230,7 +230,8 @@ fn prepare(store: &Store, reviewed: &[FolderMove]) -> Result<Plan, String> {
             let file = file.map_err(|_| NOT_SAVED)?;
             if file.path().extension().is_none_or(|ext| ext != "jsonl") { continue; }
             if !file.file_type().map_err(|_| NOT_SAVED)?.is_file() { return Err(NOT_SAVED.into()); }
-            let meta = crate::ledger::read_metadata(&file.path()).ok_or(NOT_SAVED)?;
+            // A conversation whose first record cannot be read names no folder (an empty file Locust stopped writing).
+            let Some(meta) = crate::ledger::read_metadata(&file.path()) else { continue };
             let Some(one) = moves.iter_mut().find(|m| meta.workspace_id.as_deref() == Some(m.reviewed.id.as_str())) else { continue };
             let mission = meta.mission_id;
             let run = meta.run_id.ok_or(NOT_SAVED)?;
@@ -652,5 +653,16 @@ mod tests {
         assert!(directory_identity(Path::new("a/relative/one")).is_err());
         assert!(run_lease(&f.store,&[Path::new("a/relative/one")]).unwrap().is_empty());
         assert_eq!(run_lease(&f.store,&[Path::new("a/relative/one"),Path::new(&f.moved.path),Path::new(&f.moved.path)]).unwrap().len(),1);
+    }
+
+    #[test]
+    fn an_empty_conversation_file_of_another_folder_does_not_stop_the_move() {
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        // Another conversation whose file was made but never written (Locust stopped at that moment).
+        std::fs::write(f.store.ledger_dir().unwrap().join("mission_other.jsonl"),b"").unwrap();
+        apply(&f.store,f.reviewed(),None).1.unwrap();
+        assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
+        assert!(std::fs::read_to_string(ledger).unwrap().contains("host.folder_moved"));
     }
 }
