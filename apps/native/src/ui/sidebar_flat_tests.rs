@@ -1013,6 +1013,34 @@ fn job259_project_actions_keyboard_returns_to_project_and_renames_in_place() {
     assert_eq!(org::load_org(&store).groups.iter().find(|g|g.group_id==gid).unwrap().name,"Old project");
 }
 
+// ContextMenu.tsx:27: "a menu that outlives the row it points at is pointing at nothing". The narrow sidebar has no
+// project rows, so a menu left open there would be out of sight and still take the letter R.
+#[test]
+fn a_project_menu_whose_button_is_gone_is_closed_and_takes_no_keys() {
+    let (_dir, _store, mut rt, gid) = job207_naming_window();
+    let (trigger, panel) = (format!("group-menu-{gid}"), format!("group-menu-panel-{gid}"));
+    rt.state.layout_pref = "auto".into();
+    rt.invalidate();
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, &trigger);
+    assert!(rt.find(&panel).is_some());
+    // A web page in the conversation makes way for this menu where it lies, not for a menu it can't find anywhere.
+    let layout = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+    assert_eq!(crate::page_card_ui::covered_by(&rt.state, layout).map(|parts| parts.len()), Some(1));
+    rt.set_viewport((600.0, 850.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    assert!(rt.state.layout_compact.get() && rt.find(&trigger).is_none(), "the narrow sidebar has no such button");
+    assert!(rt.find(&panel).is_none());
+    job207_name_key(&mut rt, Key::Text("r".into()));
+    assert!(rt.state.rename_id.is_none(), "a menu nobody sees renames nothing");
+    assert!(!crate::context_menu::is_open(&rt.state), "nor does it hold back the narrow sidebar's cards");
+    rt.set_viewport((1240.0, 860.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    assert!(rt.find(&trigger).is_some() && rt.find(&panel).is_none(), "and it does not come back by itself");
+    press(&mut rt, &trigger);
+    assert!(rt.find(&panel).is_some(), "one press opens it again");
+}
+
 // Project removal is the shared two-decision menu, not a delete of conversations.
 #[test]
 fn job259_project_remove_requires_two_deliberate_choices_and_keeps_contents() {

@@ -108,6 +108,11 @@ pub(super) struct MenuState {
     pub(super) items: Vec<Item>,
     pub(super) armed: Option<String>,
     pub(super) open_sub: Option<String>,
+    /// The project button it hung from is no longer drawn: "a menu that outlives the row it points at is pointing at
+    /// nothing" (ContextMenu.tsx:27), so it is over, and does not come back with the button.
+    pub(super) lost: std::cell::Cell<bool>,
+    /// Where that button is has been read once: before that it is only not known yet.
+    pub(super) placed: std::cell::Cell<bool>,
 }
 
 impl MenuState {
@@ -261,7 +266,7 @@ pub(super) fn conversation_menu_at(s: &State, mission_id: &str, title: &str, at:
             .danger("Delete for good?")
             .refused(live.then_some("This is still running. Stop it first.")),
     );
-    MenuState { x: at.0, y: at.1, title: title.to_owned(), target: mission_id.to_owned(), anchor: None, items, armed: None, open_sub: None }
+    MenuState { x: at.0, y: at.1, title: title.to_owned(), target: mission_id.to_owned(), anchor: None, items, armed: None, open_sub: None, ..Default::default() }
 }
 
 /// The teammate's three shared actions, from App.tsx:966–992.
@@ -298,9 +303,14 @@ fn teammate_active(s: &State, id: &str) -> bool {
         || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && locust_core::cover_activity::is_stoppable(&row.phase))
 }
 
+/// Whether a menu is open: one whose button is gone is over, though nothing has pressed it shut.
+pub(super) fn is_open(s: &State) -> bool {
+    s.row_menu.as_ref().is_some_and(|m| !m.lost.get())
+}
+
 /// Whether the window's menu is currently hung from `anchor`.
 pub(super) fn is_anchored_to(s: &State, anchor: &str) -> bool {
-    s.row_menu.as_ref().and_then(|m| m.anchor.as_deref()) == Some(anchor)
+    is_open(s) && s.row_menu.as_ref().and_then(|m| m.anchor.as_deref()) == Some(anchor)
 }
 
 // Sidebar.tsx:750–764 and App.tsx:1135–1165: project actions use
@@ -370,6 +380,7 @@ pub(super) fn toggle_add_menu(s: &mut State, anchor: &str, box_rect: [f32; 4]) {
         items,
         armed: None,
         open_sub: None,
+        ..Default::default()
     });
 }
 
@@ -395,6 +406,7 @@ pub(super) fn toggle_tidy_menu(s: &mut State, anchor: &str, box_rect: [f32; 4]) 
         items,
         armed: None,
         open_sub: None,
+        ..Default::default()
     });
 }
 
@@ -550,7 +562,7 @@ pub(super) fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx
 /// row is not a keyboard destination. Move actual Rune focus, not just the
 /// painted selection. A pointer-opened submenu does not take focus.
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(menu) = s.row_menu.as_ref() else { return false };
+    let Some(menu) = s.row_menu.as_ref().filter(|m| !m.lost.get()) else { return false };
     if event.mods.ctrl || event.mods.alt || event.mods.cmd {
         return false;
     }
@@ -724,7 +736,11 @@ pub(super) fn view_at(s: &State, p: &Palette, win: (f32, f32), measured: Option<
     let menu = s.row_menu.as_ref()?;
     let l = crate::look::controls::Look::of(p);
     let size = measured.unwrap_or_else(|| estimated_size(&menu.items));
-    let at = if project_anchor(s).is_some() { project_at? } else { (menu.x, menu.y) };
+    let at = if project_anchor(s).is_none() { (menu.x, menu.y) } else {
+        menu.lost.set(menu.lost.get() || (menu.placed.get() && project_at.is_none()));
+        menu.placed.set(menu.placed.get() || project_at.is_some());
+        project_at.filter(|_| !menu.lost.get())?
+    };
     let (left, top) = place_menu(at, size, win);
     let mut list = crate::window_glass::frosted_surface(s, p.dark, surface(&l, col().key(panel_key(s)).role("menu").label(menu.title.clone())))
         .absolute(left, top)

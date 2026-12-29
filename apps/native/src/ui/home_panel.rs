@@ -2667,11 +2667,11 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(away_card(s, summary, &l, now_ms));
     }
 
-    // Optional native design: show the first ready agent's missing folder
-    // before team templates. The established order resumes on a chosen folder.
+    // The first conversation can't start without a folder, so with an agent ready and no team yet that step comes first
+    // (docs/KNOWN-DIFFERENCES.md, 29 Dec). Every other time the strip follows the team, as in Electron.
     let folder_first = s.home.folder_path.is_none() && templates_reachable(s) && ready_for_changelog(s);
-    if folder_first {
-        if let Some(strip) = home_folder_strip(s, &l) { body = body.child(strip); }
+    if folder_first && let Some(strip) = home_folder_strip(s, &l) {
+        body = body.child(strip);
     }
     // Team / templates
     if s.teammates.is_empty() && s.org.teammates_org_unreadable {
@@ -2686,10 +2686,9 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         body = body.child(home_team(s, &l, p));
     }
 
-    // FirstLaunch.tsx:425–460,972–985: the ordinary folder strip follows the team
-    // (and its roster notice). Only the approved first-ready proposal above changes that order.
-    if !folder_first {
-        if let Some(strip) = home_folder_strip(s, &l) { body = body.child(strip); }
+    // FirstLaunch.tsx:972-985: the folder strip is part of `teamAndFolder`, drawn after the team (and its roster notice).
+    if !folder_first && let Some(strip) = home_folder_strip(s, &l) {
+        body = body.child(strip);
     }
 
     if !accounts_above && s.settings_panel.agents.is_some() {

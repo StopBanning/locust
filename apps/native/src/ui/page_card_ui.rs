@@ -372,6 +372,7 @@ fn over(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) -> Over {
     let p = Palette::new(s.appearance.unwrap_or(true));
     let mut over = Over { whole: dialog_open(s, &p), parts: Vec::new() };
     if over.whole { return over; }
+    let menu = crate::context_menu::panel_key(s);
     let sub = s.row_menu.as_ref().and_then(|menu| menu.sub_key());
     let note = crate::voice_panel::mic_notice_key(s);
     let room = crate::pages::is(s, crate::pages::Page::Rooms);
@@ -394,7 +395,7 @@ fn over(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) -> Over {
         (task.is_some(), &[task.as_deref().unwrap_or_default()]),
         // The window's.
         (s.find_open && crate::pages::is(s, crate::pages::Page::Conversation), &["find-box"]),
-        (s.row_menu.is_some(), &["row-menu"]),
+        (crate::context_menu::is_open(s), &[menu.as_str()]),
         (sub.is_some(), &[sub.as_deref().unwrap_or_default()]),
         (s.rail_open.is_some(), &["rail-flyout"]),
         (s.prompt_rail.hovered.is_some(), &["prompt-rail-tip"]),
@@ -412,6 +413,13 @@ fn over(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) -> Over {
         }
     }
     over
+}
+
+/// The places [`over`] finds, or None when it takes the whole window.
+#[cfg(test)]
+pub(super) fn covered_by(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) -> Option<Vec<[f32; 4]>> {
+    let over = over(s, rect_of);
+    (!over.whole).then_some(over.parts)
 }
 
 /// How much of its page the card at `key` gives up to what lies over it, or to the picture it starts again behind.

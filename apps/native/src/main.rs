@@ -4986,7 +4986,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).
         app = app.children(sidebar::source_menu_layer(s, &p));
     }
-    if s.row_menu.is_some() {
+    if context_menu::is_open(s) {
         // The right-click menu over everything, kept inside the window (context_menu.rs, ContextMenu.tsx placeMenu).
         let win = cx.layout("app-body").map(|r| (r[0] + r[2], r[1] + r[3])).unwrap_or((f32::MAX, f32::MAX));
         if let Some(anchor) = context_menu::project_anchor(s) {

@@ -29,6 +29,7 @@ fn drawn() -> Runtime<State> {
         items: electron_items(),
         armed: None,
         open_sub: None,
+        ..Default::default()
     });
     let mut rt = Runtime::new(
         s,
@@ -292,6 +293,7 @@ fn the_list_beside_a_row_is_looked_for_by_the_key_it_is_drawn_with() {
         let s = State { row_menu: Some(MenuState {
             x: 10.0, y: 10.0, title: "A row".into(), target: "m_1".into(), anchor: None, items: lists.into(), armed: None,
             open_sub: Some(open.into()),
+            ..Default::default()
         }), ..State::default() };
         let key = s.row_menu.as_ref().unwrap().sub_key().expect("a list is open");
         let mut rt = Runtime::new(s, |s, _| col().w_full().h_full().children(view(s, &Palette::new(true), VIEW, None)), VIEW, Env::new(true, 1.0));

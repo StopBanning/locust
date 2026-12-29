@@ -46,7 +46,7 @@ fn menu(items: Vec<Item>, at: (f32, f32)) -> Runtime<State> {
 
 fn menu_in(items: Vec<Item>, at: (f32, f32), dark: bool) -> Runtime<State> {
     let mut s = State::default();
-    s.row_menu = Some(MenuState { x: at.0, y: at.1, title: "Rows".into(), target: "m_one".into(), anchor: None, items, armed: None, open_sub: None });
+    s.row_menu = Some(MenuState { x: at.0, y: at.1, title: "Rows".into(), target: "m_one".into(), anchor: None, items, armed: None, open_sub: None, ..Default::default() });
     let mut rt = Runtime::new(
         s,
         |s, cx| {
