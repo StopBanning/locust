@@ -603,3 +603,123 @@ fn job231_room_exchange_uses_the_one_measured_gutter_and_continuation_gap() {
     let replying = rect_of(&rt, "room-exchange-turn-post_1-replying_m_gem2");
     near(replying[1]-silent[1]-silent[3], 12.0, "non-speech rows");
 }
+
+// Job259 A14. Electron RoomScreen.tsx:1332–1368 puts the task board after
+// the newest post, never shows an empty task heading; :1508–1553 replaces
+// the quiet add link with the editor. The stock room-exchange picture reaches
+// the same room_screen::view as an actual Room page. The second post and a
+// populated task are made-up local state; no worker, file write, or Add press.
+#[inline(never)]
+fn task_board_a14_state(dark: bool, populated: bool) -> State {
+    let mut s = State::default();
+    crate::scenes::job232_scenes::room_exchange(&mut s);
+    s.appearance = Some(dark);
+    if populated {
+        let room = &mut s.rooms.rooms[0];
+        room.posts.push(RoomPost {
+            post_id: "post_a14_newest".into(), text: "A later release note.".into(),
+            at: "2026-12-20T12:01:00Z".into(), missions: BTreeMap::new(),
+            queued: vec![], starting: vec![], refused: BTreeMap::new(), to: vec![],
+        });
+        room.tasks.push(RoomTask {
+            task_id: "fixture_a14".into(), text: "Read the release checklist".into(),
+            owner_id: None, state: "open".into(), mission_id: None, handed_by: None,
+            handed_without_note: false, at: "2026-12-20T12:01:00Z".into(),
+        });
+    }
+    s
+}
+
+#[inline(never)]
+fn task_board_a14_window(dark: bool, populated: bool, size: (f32, f32)) -> Box<Runtime<State>> {
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(Runtime::with_text(
+        task_board_a14_state(dark, populated), crate::view, size, Env::new(dark, 1.0), fonts,
+    ));
+    rt.set_system_reduced_motion(true);
+    for _ in 0..8 { rt.frame(0.125); }
+    rt
+}
+
+#[test]
+fn job259_a14_room_task_board_follows_the_newest_post_in_both_themes() {
+    for (dark, size) in [(true, (1120.0, 720.0)), (false, (1240.0, 860.0))] {
+        let rt = task_board_a14_window(dark, true, size);
+        let newest = rect_of(&rt, "room-post-post_a14_newest");
+        let tasks = rect_of(&rt, "room-tasks");
+        let row = rect_of(&rt, "room-task-fixture_a14");
+        assert!(tasks[1] >= newest[1] + newest[3] - 0.5,
+            "the task board follows the newest post; newest={newest:?}, tasks={tasks:?}");
+        assert!(row[1] >= tasks[1] && row[1] + row[3] <= tasks[1] + tasks[3] + 0.5,
+            "the saved task is actually drawn in the board; row={row:?}, tasks={tasks:?}");
+    }
+}
+
+#[test]
+fn job259_a14_empty_room_task_board_has_no_count_header() {
+    let rt = task_board_a14_window(true, false, (1120.0, 720.0));
+    assert!(rt.find("room-task-add-open").is_some(), "there is still a way to add a task");
+    let task_text = shown(&rt).into_iter()
+        .filter(|e| e.path.contains("/room-tasks/"))
+        .filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
+    assert!(!task_text.to_lowercase().contains("tasks") && !task_text.contains("0 of 0 done"),
+        "an empty board says only how to add a task, not a count/header: {task_text}");
+}
+
+#[test]
+fn job259_a14_add_task_replaces_its_link_without_moving_the_post() {
+    let mut rt = task_board_a14_window(true, false, (1120.0, 720.0));
+    let before = rect_of(&rt, "room-post-post_release");
+    let (x,y) = rt.find("room-task-add-open").expect("the add-task link is reachable at this viewport");
+    rt.pointer_down(x,y); rt.pointer_up(x,y);
+    for _ in 0..8 { rt.frame(0.125); }
+    let input = shown(&rt).into_iter().find(|e| e.key.as_deref()==Some("room-task-add-input")).expect("add input");
+    assert!(input.focused, "opening the add link focuses the actual field");
+    assert!(rt.find("room-task-add-submit").is_some(), "the Add control still exists");
+    let after = rect_of(&rt, "room-post-post_release");
+    assert!((after[1] - before[1]).abs() <= 0.5,
+        "opening the editor below must not push an already drawn post down; before={before:?}, after={after:?}");
+    assert!(rt.find("room-task-add-open").is_none(), "the opener is replaced rather than duplicated above the edit field");
+}
+
+#[test]
+fn job259_a14_open_add_task_does_not_leave_a_second_opener() {
+    let mut rt = task_board_a14_window(false, false, (1240.0, 860.0));
+    let (x,y) = rt.find("room-task-add-open").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y);
+    for _ in 0..8 { rt.frame(0.125); }
+    assert!(rt.find("room-task-add-input").is_some());
+    assert!(rt.find("room-task-add-open").is_none(),
+        "Electron substitutes its editor for the Add a task link (RoomScreen.tsx:1515–1553)");
+}
+
+// Separate witnesses for the later Add link geometry and retained populated
+// row. ElementInfo's fill and border_width are drawn values, not builder
+// source or an internal style constant.
+#[test]
+fn job259_a14_empty_board_and_add_link_have_no_card_chrome() {
+    let rt = task_board_a14_window(true, false, (1120.0, 720.0));
+    let elements = shown(&rt);
+    let board = elements.iter().find(|e| e.key.as_deref()==Some("room-tasks")).unwrap();
+    let add = elements.iter().find(|e| e.key.as_deref()==Some("room-task-add-open")).unwrap();
+    assert_eq!(board.fill, rune::Color::TRANSPARENT, "empty board has no raised painted card");
+    assert!(board.border_width <= 0.01, "empty board has no painted frame");
+    assert_eq!(add.fill, rune::Color::TRANSPARENT, "Add is a quiet line");
+    assert!(add.border_width <= 0.01, "Add is not a bordered button");
+    assert!((add.rect[0]-board.rect[0]).abs() < 0.5, "quiet Add is aligned to the board's left edge");
+    assert!(add.focusable && add.label.as_deref()==Some("Add a task"));
+    assert!(elements.iter().any(|e| e.text.as_deref()==Some("+ Add a task") && e.path.contains("/room-task-add-open/")));
+}
+
+#[test]
+fn job259_a14_populated_board_keeps_its_task_above_the_add_link() {
+    let rt = task_board_a14_window(false, true, (1240.0, 860.0));
+    let post = rect_of(&rt, "room-post-post_a14_newest");
+    let board = rect_of(&rt, "room-tasks");
+    let task = rect_of(&rt, "room-task-fixture_a14");
+    let add = rect_of(&rt, "room-task-add-open");
+    assert!((board[1]-(post[1]+post[3])-16.0).abs() < 0.5,
+        "the board follows the newest post at shell.css:4252–4256's space-6 gap");
+    assert!((add[1]-(task[1]+task[3])-6.0).abs() < 0.5,
+        "the Add link follows the actual saved task at shell.css:4758–4765's space-3 gap");
+}
