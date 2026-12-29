@@ -14,7 +14,7 @@ use locust_core::bot_rig::{
 };
 use locust_core::bot_spec::{
     anchors_of, body_color_of, draw_size_for, glyph_shape, hue_hex, is_locust_bot,
-    mix_phosphor_rgba, outline_of, parse_css_rgb, part_pieces, parse_svg_subpaths, phosphor_rgba, same_hue_rgba,
+    mix_phosphor_rgba, outline_of, outline_polys, parse_css_rgb, parse_svg_subpaths, phosphor_rgba, same_hue_rgba,
     shade_css, visor_of, visor_outline, BodyBox, BotFace, ChestMarkKind, Phosphor, BOT_SHAPES,
     screen_eye_layout, CLAUDE_MARK_RAYS,
     SUPERSAMPLE_AT_OR_BELOW, VisorBox,
@@ -1036,8 +1036,10 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     let body_col = color_from_css(&body_css, 1.0);
     let shade_col = color_from_css(&shade_css_str, 1.0);
 
-    let subpaths = parse_svg_subpaths(&outline.body);
-    let bounds = bounds_of_subpaths(&subpaths);
+    // Read from the outline's text once per shape, not at every redraw.
+    let polys = outline_polys(shape_key);
+    let subpaths = &polys.body;
+    let bounds = bounds_of_subpaths(subpaths);
     let anchor = anchors_of(bounds);
 
     let mut s = Shape::new().view_box(draw_size, draw_size);
@@ -1059,20 +1061,19 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     }
 
     // Separate parts (e.g. hopper antennae/wings, critter/cat ears, swarm orbiters) extruded cleanly.
-    if !body_lit && let Some(parts_str) = &outline.parts {
-        let pieces = part_pieces(parts_str);
+    if !body_lit && outline.parts.is_some() {
         let depth = outline.parts_depth.unwrap_or(2.8);
         let part_col = if is_locust_bot(shape_key) {
             shade_col
         } else {
             body_col
         };
-        for piece in pieces {
-            for poly in parse_svg_subpaths(piece) {
+        for piece in &polys.parts {
+            for poly in piece {
                 if poly.len() >= 3 {
                     s = draw_extruded_poly(
                         s,
-                        &poly,
+                        poly,
                         &vt,
                         part_col,
                         shade_col,
@@ -1086,7 +1087,7 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
 
     // Main body contour(s) extruded in depth layers.
     if !body_lit {
-        for poly in &subpaths {
+        for poly in subpaths {
             s = draw_extruded_poly(s, poly, &vt, body_col, shade_col, 4.2, spec.snap.plush);
         }
         if !spec.snap.plush {
