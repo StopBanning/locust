@@ -71,6 +71,9 @@ pub(super) struct RoomsSnapshot {
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
     pub(super) records:HashMap<String,RoomAnswerRecord>,
+    // A lost live-list receipt cannot replace an already shown answer.
+    pub(super) checked_live: bool,
+    pub(super) read_order:Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +122,10 @@ pub(super) struct RoomsState {
     /// (Electron holds only the post box meanwhile, RoomScreen.tsx:1648).
     pub change_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
+    // One window's room readers (load, post and change) take their order
+    // immediately before reading rooms.json, after any action's own write.
+    read_order:std::sync::Arc<std::sync::atomic::AtomicU64>,
+    last_room_read:Option<u64>,
     answer_clock_ms: Option<i64>,
     /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
     answer_clock_wake: Option<i64>,
@@ -399,6 +406,7 @@ pub enum MemberPostState {
     Completed,
     Running { replied: bool },
     Failed,
+    Unknown,
     Queued,
     Absent,
     NotAsked,
@@ -440,6 +448,8 @@ pub fn post_headline(members: &[PostMemberStatus]) -> String {
         .filter(|m| m.state == MemberPostState::Failed)
         .map(|m| m.name.clone())
         .collect();
+    let unknown: Vec<String> = active.iter().filter(|m|m.state==MemberPostState::Unknown)
+        .map(|m|m.name.clone()).collect();
     let queued = active
         .iter()
         .filter(|m| m.state == MemberPostState::Queued)
@@ -473,6 +483,10 @@ pub fn post_headline(members: &[PostMemberStatus]) -> String {
             failed.len().to_string()
         };
         parts.push(format!("{who} failed"));
+    }
+    if !unknown.is_empty() {
+        let who=if unknown.len()<=2 {names_said(&unknown)} else {unknown.len().to_string()};
+        parts.push(format!("{who} unknown"));
     }
     if queued > 0 {
         parts.push(format!("{queued} waiting for a slot"));
@@ -652,18 +666,29 @@ fn peer_links_from_state(s: &State) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// Load `rooms.json` and read transcripts for every run (and any relayed reply reachable from it) off the UI thread.
+// Existing fixtures name exact live missions explicitly; the real window uses
+// snapshot_reader and the current checked engine, never stop aliases.
+#[cfg(test)]
 pub(super) fn load_snapshot_for(
     store: &locust_core::store::Store,
     live_ids: &[String],
     peer_links: &[(String, Vec<String>)],
+) -> Result<RoomsSnapshot, String> {
+    load_snapshot_checked_for(store,peer_links,None,||Ok(live_ids.to_vec()))
+}
+
+/// Load rooms and their reachable records on the existing room worker.
+fn load_snapshot_checked_for(
+    store: &locust_core::store::Store,
+    peer_links: &[(String, Vec<String>)],
+    read_order:Option<u64>,
+    checked: impl FnOnce()->Result<Vec<String>,String>,
 ) -> Result<RoomsSnapshot, String> {
     let (rooms, readable) = match room_store::list(store) {
         Ok(list) => (list, true),
         Err(e) if e == room_store::UNREADABLE => (Vec::new(), false),
         Err(e) => return Err(e),
     };
-    let live_set: HashSet<&str> = live_ids.iter().map(String::as_str).collect();
     let mut mission_ids: HashSet<String> = HashSet::new();
     for room in &rooms {
         for post in &room.posts {
@@ -700,68 +725,72 @@ pub(super) fn load_snapshot_for(
     let mut transcripts = HashMap::new();
     let mut records=HashMap::new();
     let ledger_dir = store.ledger_dir().ok();
+    // rooms.json already names exactly which records to reread. Ask the
+    // owner before reading those ledgers, including previously held open
+    // headers. That closes the end-during-owner-read race without parsing
+    // the whole history twice on each existing clock tick.
+    let live=if mission_ids.is_empty(){Ok(Vec::new())}else{checked()};
+    let checked_live=live.is_ok();
+    let live_set:HashSet<&str>=live.as_ref().ok().into_iter().flatten().map(String::as_str).collect();
     for mid in mission_ids {
-        let Some(ref dir) = ledger_dir else {
-            continue;
-        };
-        let path = dir.join(format!("{mid}.jsonl"));
-        if !path.is_file() {
-            continue;
-        }
-        let tr = ledger::read_transcript(&path);
-        let is_live = live_set.contains(mid.as_str()) || tr.running;
-        let phase = if is_live {
-            "running"
-        } else if tr.metadata.is_none() {
-            // No readable mission header, so history cannot establish an ending (App.tsx:4607).
-            "unknown"
-        } else if tr.ended_cancelled() {
-            // Recovered phaseFor (mission-store/src/index.ts:1439).
-            "cancelled"
-        } else if tr.failed {
-            "failed"
-        } else {
-            "completed"
-        }
-        .to_owned();
-        let answer_text = locust_core::thread_view::said_in_a_room(&tr.items);
-        let note_error = if phase == "failed" && answer_text.is_empty() {
-            tr.items.iter().rev().find_map(|item| {
-                let Item::Note { level, text } = item else {
-                    return None;
-                };
-                (level == "error" || level == "warning").then(|| text.clone())
-            })
-        } else {
-            None
-        };
-        let (started_at, runtime, model) = match tr.metadata.as_ref() {
-            Some(m) => (m.created_at.clone(), m.runtime.clone(), m.model.clone()),
-            None => (String::new(), String::new(), String::new()),
-        };
-        let live = is_live.then(|| tr.live.map(live_turn_from_line)).flatten();
-        // A malformed or foreign header never grants the room a file root.
-        let meta=tr.metadata.filter(|m|tr.error.is_none() && tr.issues.is_empty() && m.mission_id==mid);
-        records.insert(mid.clone(),RoomAnswerRecord::new(meta,tr.items,is_live));
-        transcripts.insert(
-            mid,
-            RoomTranscriptView {
-                phase,
-                answer_text,
-                note_error,
-                started_at,
-                runtime,
-                model,
-                live,
-            },
-        );
+        let path=ledger_dir.as_ref().map(|dir|dir.join(format!("{mid}.jsonl")));
+        let tr=path.as_ref().map(ledger::read_transcript).unwrap_or_default();
+        let (view,record)=room_answer_from_record(&mid,tr,live_set.contains(mid.as_str()));
+        transcripts.insert(mid.clone(),view);
+        records.insert(mid,record);
     }
     Ok(RoomsSnapshot {
         rooms,
         readable,
         transcripts,
         records,
+        checked_live,
+        read_order,
     })
+}
+
+fn room_answer_from_record(mid:&str,tr:ledger::Transcript,live:bool)->(RoomTranscriptView,RoomAnswerRecord){
+    // The file name is not proof that the record belongs to this answer.
+    // Even a complete foreign ledger supplies neither its words nor its end.
+    if tr.metadata.as_ref().is_none_or(|m|m.mission_id!=mid){
+        return (RoomTranscriptView{phase:if live{"running"}else{"unknown"}.into(),..Default::default()},
+            RoomAnswerRecord::new(None,Vec::new(),live));
+    }
+    let valid=tr.error.is_none()&&tr.issues.is_empty();
+    let phase=match valid.then(||tr.recorded_end()).flatten(){
+        Some(ledger::RunEnd::Completed)=>"completed",
+        Some(ledger::RunEnd::Cancelled)=>"cancelled",
+        Some(ledger::RunEnd::Failed{..})=>"failed",
+        None if live=>"running",
+        None=>"unknown",
+    }.to_owned();
+    let is_live=phase=="running";
+    let answer_text=locust_core::thread_view::said_in_a_room(&tr.items);
+    let note_error=if phase=="failed"&&answer_text.is_empty(){
+        tr.items.iter().rev().find_map(|item|{
+            let Item::Note{level,text}=item else{return None;};
+            (level=="error"||level=="warning").then(||text.clone())
+        })
+    }else{None};
+    let (started_at,runtime,model)=tr.metadata.as_ref().map(|m|(m.created_at.clone(),m.runtime.clone(),m.model.clone())).unwrap_or_default();
+    let live=is_live.then(||tr.live.map(live_turn_from_line)).flatten();
+    // A malformed or foreign header never grants the room a file root.
+    let record=RoomAnswerRecord::new(tr.metadata.filter(|_|valid),tr.items,is_live);
+    (RoomTranscriptView{phase,answer_text,note_error,started_at,runtime,model,live},record)
+}
+
+/// Capture the current window's existing read context, then do all IO and
+/// the checked owner call on the same room worker as before.
+fn snapshot_reader(s:&State)->impl FnOnce(&locust_core::store::Store)->Result<RoomsSnapshot,String>+Send+'static {
+    let peer_links=peer_links_from_state(s);
+    let order=s.rooms.read_order.clone();
+    #[cfg(test)] let stand_in=s.phone_anywhere_link.room_test_engine();
+    move |store|{
+        #[cfg(test)] let engine:&dyn locust_core::engine_api::EngineApi=stand_in.as_deref().unwrap_or_else(||locust_core::engine_api::api());
+        #[cfg(not(test))] let engine=locust_core::engine_api::api();
+        let read_order=order.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        load_snapshot_checked_for(store,&peer_links,Some(read_order),||engine.running_missions_now())
+    }
 }
 
 /// Trigger a background reload of `rooms.json` and active mission transcripts.
@@ -772,18 +801,54 @@ pub(super) fn refresh(s: &mut State) {
     if s.rooms.load_job.is_pending() {
         return;
     }
-    let live_ids = s.seen_live.clone();
-    let peer_links = peer_links_from_state(s);
+    let snapshot=snapshot_reader(s);
     s.rooms.last_refresh = Some(Instant::now());
     s.rooms
         .load_job
-        .request((), move |()| load_snapshot_for(&store, &live_ids, &peer_links));
+        .request((), move |()| snapshot(&store));
 }
 
-fn apply_snapshot(s: &mut State, snap: RoomsSnapshot) {
+fn apply_snapshot(s: &mut State, mut snap: RoomsSnapshot) -> bool {
+    // A newer room-file receipt can land while the older one is held at
+    // the engine. It must never be replaced by that older room list.
+    if let Some(order)=snap.read_order {
+        if s.rooms.last_room_read.is_some_and(|newer|newer>order){return false;}
+        s.rooms.last_room_read=Some(order);
+    }
     s.rooms.readable = snap.readable;
     // A refused read says nothing about whether a known room still exists.
-    if !snap.readable { return; }
+    if !snap.readable { return true; }
+    // A refused exact owner read cannot turn a held positive answer into
+    // absence, nor replace its already shown words. Merge only records the
+    // current room snapshot actually names; never resurrect a removed post.
+    if !snap.checked_live {
+        for (mid,view) in &mut snap.transcripts {
+            if let Some(held)=s.rooms.transcripts.remove(mid){
+                *view=held;
+                if let Some(mut record)=s.rooms.records.remove(mid){
+                    // A newly unreadable/foreign header must not keep a file grant.
+                    if snap.records.get(mid).and_then(|r|r.meta.as_ref())!=record.meta.as_ref(){record.meta=None;}
+                    snap.records.insert(mid.clone(),record);
+                }else{snap.records.remove(mid);}
+            }
+        }
+    }else{
+        // The fresh owner can settle liveness, not recreate the words of a
+        // ledger that has since become unreadable. Keep only previously
+        // verified words and items, with the checked phase and no file root.
+        for (mid,view) in &mut snap.transcripts {
+            if snap.records.get(mid).is_none_or(|r|r.meta.is_none())
+                && let Some(held)=s.rooms.transcripts.get(mid).filter(|v|!v.answer_text.is_empty()) {
+                view.answer_text=held.answer_text.clone();
+                view.started_at=held.started_at.clone();view.runtime=held.runtime.clone();view.model=held.model.clone();
+                if let Some(mut record)=s.rooms.records.remove(mid){
+                    record.meta=None;record.running=view.phase=="running";
+                    record.pieces=locust_core::steps_fold::thread_pieces(&record.items,record.running);
+                    snap.records.insert(mid.clone(),record);
+                }else{snap.records.remove(mid);}
+            }
+        }
+    }
     s.rooms.rooms = snap.rooms;
     s.rooms.transcripts = snap.transcripts;
     s.rooms.records = snap.records;
@@ -796,6 +861,7 @@ fn apply_snapshot(s: &mut State, snap: RoomsSnapshot) {
             s.rooms.active = RoomView::None;
         }
     }
+    true
 }
 
 /// Room notices from the engine: said on the room screen at once, and gathered per room for the desk (index.ts's
@@ -829,6 +895,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     poll_at(s, tx, Utc::now().timestamp_millis())
 }
 
+#[cfg(test)]
+pub(super) fn poll_room_clock_for_test(s:&mut State,tx:&mut Tx,now_ms:i64){let _=poll_at(s,tx,now_ms);}
+
 fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
     let mut changed = false;
     let mut need_refresh = false;
@@ -848,8 +917,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         changed = true;
         match res {
             Ok(snap) => {
-                apply_snapshot(s, snap);
-                s.rooms.load_error = None;
+                if apply_snapshot(s,snap){s.rooms.load_error=None;}
             }
             Err(e) => s.rooms.load_error = Some(e),
         }
@@ -953,11 +1021,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 || room.posts.iter().any(|post| {
                     !post.queued.is_empty()
                         || post.missions.values().any(|mid| {
-                            s.seen_live.contains(mid)
-                                || s.rooms
-                                    .transcripts
-                                    .get(mid)
-                                    .is_none_or(|t| t.phase == "running")
+                            s.rooms.transcripts.get(mid).is_none_or(|t|t.phase=="running")
                         })
                         || room_exchange_for(s, room, post).is_some_and(|(ex, _)| {
                             ex.items.iter().any(|item| match item {
@@ -1018,11 +1082,10 @@ pub(super) fn submit_create(s: &mut State) {
     if s.rooms.change_job.is_pending() {
         return;
     }
-    let live_ids = s.seen_live.clone();
-    let peer_links = peer_links_from_state(s);
+    let snapshot=snapshot_reader(s);
     s.rooms.change_job.request((), move |()| {
         let room = room_store::create(&store, &name, &picks)?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        let snapshot = snapshot(&store)?;
         Ok(RoomActionOutcome::Created { room, snapshot })
     });
 }
@@ -1068,11 +1131,10 @@ pub(super) fn submit_rename(s: &mut State, room_id: String) {
         return;
     }
     s.rooms.rename_sent = Some(room_id.clone());
-    let live_ids = s.seen_live.clone();
-    let peer_links = peer_links_from_state(s);
+    let snapshot=snapshot_reader(s);
     s.rooms.change_job.request((), move |()| {
         room_store::rename(&store, &room_id, &name)?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        let snapshot = snapshot(&store)?;
         Ok(RoomActionOutcome::Renamed { snapshot })
     });
 }
@@ -1084,11 +1146,10 @@ pub(super) fn submit_remove(s: &mut State, room_id: String) {
     if s.rooms.change_job.is_pending() {
         return;
     }
-    let live_ids = s.seen_live.clone();
-    let peer_links = peer_links_from_state(s);
+    let snapshot=snapshot_reader(s);
     s.rooms.change_job.request((), move |()| {
         room_store::remove(&store, &room_id)?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        let snapshot = snapshot(&store)?;
         Ok(RoomActionOutcome::Removed { snapshot })
     });
 }
@@ -1116,8 +1177,7 @@ pub(super) fn submit_post(s: &mut State) {
         return;
     }
     let to = (!naming.is_empty()).then_some(naming);
-    let live_ids = s.seen_live.clone();
-    let peer_links = peer_links_from_state(s);
+    let snapshot=snapshot_reader(s);
     s.rooms.notice = None;
     s.rooms.error = None;
     // The box empties now, not when every member has been asked: that can be seconds away, and until then the words read
@@ -1135,7 +1195,7 @@ pub(super) fn submit_post(s: &mut State) {
         #[cfg(not(test))]
         let engine=locust_core::engine_api::api();
         let outcome = engine.room_post(&store,&room_id,&text,to.as_deref(),None)?;
-        let snapshot = load_snapshot_for(&store,&live_ids,&peer_links).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
+        let snapshot = snapshot(&store).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
         Ok(RoomActionOutcome::Posted { outcome, snapshot })
     });
 }
@@ -1155,11 +1215,10 @@ pub(super) fn submit_task(s: &mut State, request: RoomTaskRequest) {
         RoomTaskRequest::Add { room_id, text, .. } => Some((room_id.clone(), text.trim().to_owned())),
         _ => None,
     };
-    let live_ids = s.seen_live.clone();
-    let peer_links = peer_links_from_state(s);
+    let snapshot=snapshot_reader(s);
     s.rooms.change_job.request((), move |()| {
         room_store::update_task(&store, request)?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        let snapshot = snapshot(&store)?;
         Ok(RoomActionOutcome::TaskUpdated { added, snapshot })
     });
 }
@@ -1998,18 +2057,11 @@ fn view_post(
         }
         if let Some(mission_id) = post.missions.get(member_id) {
             let tr = s.rooms.transcripts.get(mission_id);
-            let live = s.seen_live.contains(mission_id)
-                || tr.is_none_or(|t| t.phase == "running");
-            let phase = if live {
-                "running".to_owned()
-            } else {
-                tr.map(|t| t.phase.clone())
-                    .unwrap_or_else(|| "completed".to_owned())
-            };
+            let phase=tr.map(|t|t.phase.clone()).unwrap_or_else(||"unknown".to_owned());
             let text = tr.map(|t| t.answer_text.clone()).unwrap_or_default();
             let tm = s.teammates.iter().find(|t| &t.id == member_id);
             let started_at = tr.map(|t| t.started_at.as_str()).unwrap_or("");
-            let elapsed_s = elapsed_seconds(started_at, &post.at, now_ms);
+            let elapsed_s = (phase=="running").then(||elapsed_seconds(started_at, &post.at, now_ms)).flatten();
             statuses.push(PostMemberStatus {
                 teammate_id: member_id.clone(),
                 name: name.clone(),
@@ -2019,10 +2071,10 @@ fn view_post(
                     MemberPostState::Failed
                 } else if phase == "completed" {
                     MemberPostState::Completed
-                } else {
-                    MemberPostState::Running {
-                        replied: !text.is_empty(),
-                    }
+                } else if phase=="running" {
+                    MemberPostState::Running { replied:!text.is_empty() }
+                }else{
+                    MemberPostState::Unknown
                 },
             });
             answers.push(BuiltAnswer {
@@ -2097,6 +2149,7 @@ fn view_post(
             MemberPostState::NotAsked => format!("{}, not asked", st.name),
             MemberPostState::Completed => format!("{}, answered", st.name),
             MemberPostState::Running { .. } => format!("{}, running", st.name),
+            MemberPostState::Unknown => format!("{}, unknown", st.name),
             MemberPostState::Failed => format!("{}, failed", st.name),
             MemberPostState::Queued => format!("{}, waiting for a slot", st.name),
             MemberPostState::Absent => format!("{}, not asked", st.name),
@@ -2126,6 +2179,7 @@ fn view_post(
             MemberPostState::Queued => (0.45, 0.45, Some((rune::Color::TRANSPARENT, l.c("border-strong")))),
             MemberPostState::Completed => (0.85, 1.0, Some((l.c("green"), l.c("bg-terminal")))),
             MemberPostState::Running { .. } => (0.85, 1.0, Some((l.c("amber"), l.c("bg-terminal")))),
+            MemberPostState::Unknown => (0.85,1.0,Some((rune::Color::TRANSPARENT,l.c("border-strong")))),
             MemberPostState::Failed => (0.85, 1.0, Some((l.c("red"), l.c("bg-terminal")))),
         };
         pip = pip.hover_group().group_opacity(rest, hovered);
@@ -2252,7 +2306,6 @@ fn view_post(
 }
 
 fn exchange_missions_from_state(s: &State, post: &RoomPost) -> Vec<ExchangeMission> {
-    let live_set: HashSet<&str> = s.seen_live.iter().map(String::as_str).collect();
     let owner_name = |tid: Option<&str>| -> Option<String> {
         let tid = tid?;
         s.teammates.iter().find(|t| t.id == tid).map(|t| t.name.clone())
@@ -2271,7 +2324,7 @@ fn exchange_missions_from_state(s: &State, post: &RoomPost) -> Vec<ExchangeMissi
                     message_id: l.message_id.clone(),
                 })
                 .collect();
-            let live = live_set.contains(sum.mission_id.as_str()) || sum.running;
+            let live = s.rooms.transcripts.get(&sum.mission_id).is_some_and(|t|t.phase=="running");
             let owner_id = s.mission_owners.get(&sum.mission_id).cloned();
             ExchangeMission {
                 mission_id: sum.mission_id.clone(),
@@ -2292,7 +2345,7 @@ fn exchange_missions_from_state(s: &State, post: &RoomPost) -> Vec<ExchangeMissi
             continue;
         }
         let tr = s.rooms.transcripts.get(mid);
-        let live = live_set.contains(mid.as_str()) || tr.is_some_and(|t| t.phase == "running");
+        let live = tr.is_some_and(|t| t.phase == "running");
         missions.push(ExchangeMission {
             mission_id: mid.clone(),
             runtime: tr.map(|t| t.runtime.clone()).unwrap_or_default(),
@@ -2393,13 +2446,9 @@ fn room_exchange_for(
                 .map(str::to_owned)
         }),
         finished_of: Box::new(|mid| {
-            let is_live = s.seen_live.iter().any(|id| id == mid)
-                || s.rooms
-                    .transcripts
-                    .get(mid)
-                    .is_some_and(|t| t.phase == "running")
-                || s.ledger_summaries.get(mid).is_some_and(|m| m.running);
-            !is_live
+            // This binary input distinguishes an animated line from prose.
+            // Unknown is not a durable end; the renderer below says unknown.
+            !s.rooms.transcripts.get(mid).is_some_and(|t|t.phase=="running")
         }),
         name_of: Box::new(|tid| {
             s.teammates
@@ -2523,6 +2572,9 @@ fn view_exchange(
                             .color(l.c("text-muted")),
                     );
                 }
+                if s.rooms.transcripts.get(mission_id).is_none_or(|t|t.phase=="unknown") {
+                    body=body.child(text("unknown").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")));
+                }
                 body = body.child(
                     Markdown::new(said_text)
                         .selectable(true)
@@ -2572,11 +2624,13 @@ fn view_exchange(
                 key,
                 teammate_id,
                 name,
-                ..
+                mission_id,
             } => {
-                let msg = format!(
+                let msg = if s.rooms.transcripts.get(mission_id).is_none_or(|t|t.phase=="unknown"){
+                    format!("{name} · unknown")
+                }else{format!(
                     "{name}\u{2019}s turn ended without a reply \u{2014} the runtime finished and wrote nothing back. Nothing was changed."
-                );
+                )};
                 list = list.child(
                     row()
                         .key(format!("room-exchange-turn-{}-{key}", post.post_id))
@@ -2807,7 +2861,7 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
                     Item::Assistant{item_id,text,r#final}=>{
                         // A room draws no card for a question, so its words stay in the answer.
                         let shown:std::rc::Rc<str>=if text.contains("<locust-ask"){protocol_tags::shown_text_question_kept(text).into()}else{protocol_tags::shown_text_shared(text)};
-                        let finished=*r#final||!record.running;
+                        let finished=*r#final||(!record.running&&ans.phase!="unknown");
                         let live=locust_core::thread_view::streaming(*r#final,record.running);
                         if !shown.is_empty(){
                             let wrote=&p.for_client(record.meta.as_ref().map_or("",|meta|meta.runtime.as_str()));

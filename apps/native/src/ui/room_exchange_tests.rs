@@ -723,3 +723,21 @@ fn job259_a14_populated_board_keeps_its_task_above_the_add_link() {
     assert!((add[1]-(task[1]+task[3])-6.0).abs() < 0.5,
         "the Add link follows the actual saved task at shell.css:4758–4765's space-3 gap");
 }
+
+#[test]
+fn job259_relayed_unknown_answers_keep_words_but_never_animate_or_claim_an_ending(){
+    let mut turns=argument_turns();
+    turns[2].phase="unknown";
+    turns[3].phase="unknown";turns[3].text="";
+    let mut s=room_state(vec![base_post()],turns,6,None);
+    // Older cached presentation/summary can still claim these IDs; the
+    // room's checked record takes precedence over both.
+    for id in ["m_wren2","m_gem2"] {s.seen_live.push(id.into());s.ledger_summaries.get_mut(id).unwrap().running=true;}
+    let rt=render(s);
+    assert!(rt.presented("room-exchange-post_1").is_some());
+    let said=text_in(&rt,"room-exchange-turn-post_1-said_m_wren2");
+    assert!(said.contains("Do not align past the indent.")&&said.contains("unknown"),"{said}");
+    let silent=text_in(&rt,"room-exchange-turn-post_1-silent_m_gem2");
+    assert!(silent.contains("unknown")&&!silent.contains("ended without a reply"),"{silent}");
+    assert!(rt.presented("room-exchange-turn-post_1-replying_m_gem2").is_none());
+}

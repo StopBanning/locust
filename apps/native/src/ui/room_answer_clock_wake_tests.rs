@@ -98,3 +98,18 @@ fn a_live_rooms_answer_clocks_wake_the_window_once_a_second() {
         assert!(seconds.contains(&second), "the answer clocks missed second {}: {seconds:?}", second - first);
     }
 }
+
+#[test]
+fn job259_unknown_room_answer_has_no_clock_even_with_a_stale_presentation_alias(){
+    let _engine=locust_core::native::hooks::no_saved_rules();
+    let mut rt=live_room();
+    assert!(rt.state.rooms.answer_clock_ms.is_some());
+    rt.update(|s,tx|{
+        s.rooms.transcripts.get_mut("m1").unwrap().phase="unknown".into();
+        s.seen_live.push("m1".into());
+        room_poll(s,90.0,tx);
+    });
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("room-answer-phase-post_1-tm_wren")&&e.text.as_deref()==Some("unknown")&&!e.exiting));
+    assert!(rt.state.rooms.answer_clock_ms.is_none(),"a stale presentation alias must not keep the room clock running");
+}
