@@ -341,4 +341,15 @@ fn growing_fur_blurs_its_pile_without_a_new_list_for_every_row_and_column() {
     let lists = super::bot_fur::LINE_LISTS.with(|c| c.get()) - before;
     assert!(lit.rgba.chunks(4).any(|p| p[3] > 0), "the fur was grown and lit");
     assert!(lists <= 2, "one plush body's blur made {lists} lists");
+    // Drawn as it was with a new list for every row and column: the same pixels.
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(true));
+    let plain = bot_material::light_body(&key, &outlines);
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(false));
+    assert!(lit.rgba == plain.rgba, "the fur's pixels changed");
+    let short = BodyKey { short_pile: true, dev: 60, ..key };
+    let lit = bot_material::light_body(&short, &outlines);
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(true));
+    let plain = bot_material::light_body(&short, &outlines);
+    super::bot_fur::PLAIN_LINES.with(|p| p.set(false));
+    assert!(lit.rgba == plain.rgba, "the short pile's pixels changed");
 }
