@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-29T18:10Z): **round 48 is rewritten and longer** (to-duet/2026-12-29-round48.md): two queues, Track A duet/text-layout-1, Track B duet/diagrams-2, base f0d96d1b0. Round 47 is merged. Free credits only, no repeating check.
-- Duet Track A (2026-12-29T19:34Z): round 48 part 3 done (folder_commit fault 31 test 537f42c40); part 4 soak tests started. Head 537f42c40.
+- Duet Track A (2026-12-29T21:36Z): round 48 checkpoint: parts 1-4 done, head 58e4dfaba (part 3 537f42c40; part 4 797fd68a3 c628ad3cf 793479cb7 58e4dfaba). Next: part 5 planted mistakes.
 - Duet Track B (2026-12-29T21:31Z): round 48 checkpoint after part 5: duet/diagrams-2 head 9b55357ae, 13 commits since the last. Part 4: rune made-up text tests f5b564bee; NaN wheel repairs 5c8a95cc5 d21b5bcfb; 1e89696b8 span-inside-a-character test fails on purpose (repair in text.rs, Track A's). Part 5: reader harness b88c2d4d0 26cf3ad34 (8 readers, nothing to repair); Claude thinking list that only grew f3aa83846; Claude stdout splitter quadratic 4d8dcc0c5. Next part 6.
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
