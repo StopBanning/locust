@@ -17,6 +17,8 @@ pub(super) struct HoverHold {
     pub(super) held: bool,
     /// Scratch for the hover tracks `update_interaction` would change.
     flips: Vec<Flip>,
+    /// The elements whose press track was sent to pressed and not yet back to rest.
+    pressed: Vec<NodeId>,
 }
 
 /// Node `i`'s hover track: where it would go, how, whether that changes it, and whether it
@@ -290,7 +292,7 @@ impl<S: 'static> Runtime<S> {
     /// pointer through, and one on its way out has let go.
     fn overlay_under_pointer(&self) -> Option<usize> {
         let (x, y) = self.pointer?;
-        (0..self.nodes.len())
+        self.found().anchored.iter().map(|&i| i as usize)
             .filter(|&i| {
                 self.nodes[i].above.is_some() && self.allowed(i) && !self.subtree_exiting(i) && !self.subtree_unmounted(i)
                     && self.inh_scratch.get(i).is_some_and(|h| h.opacity > 0.0) && self.anchored_contains(i, x, y)
@@ -323,7 +325,7 @@ impl<S: 'static> Runtime<S> {
     /// hover.
     fn hovered_alone(&self, overlay: Option<usize>) -> Option<usize> {
         let (x, y) = self.pointer?;
-        (0..self.nodes.len())
+        self.found().alone.iter().map(|&i| i as usize)
             .filter(|&i| self.nodes[i].vis.hover_alone && !self.is_exiting(self.nodes[i].id) && self.allowed(i) && self.node_contains(i, x, y) && !self.covered(i, overlay))
             .max_by_key(|&i| self.nodes[i].path.len())
     }
@@ -331,7 +333,7 @@ impl<S: 'static> Runtime<S> {
     /// The `hover_group_shared` keys of the elements under the pointer.
     fn shared_hovered(&self, overlay: Option<usize>) -> Vec<Rc<str>> {
         let Some((x, y)) = self.pointer else { return Vec::new() };
-        (0..self.nodes.len())
+        self.found().shared.iter().map(|&i| i as usize)
             .filter_map(|i| {
                 let key = self.nodes[i].vis.hover_share.as_ref()?;
                 (!self.is_exiting(self.nodes[i].id) && self.allowed(i) && self.node_contains(i, x, y) && !self.covered(i, overlay)).then(|| key.clone())
@@ -387,7 +389,7 @@ impl<S: 'static> Runtime<S> {
         // Hit tests read last frame's drawn rects and clips by index. When a commit moved the
         // indices (a commit's focus pass runs before the frame is built again), they belong to
         // other elements until the build re-evaluates from fresh geometry.
-        if !self.nodes.iter().map(|n| n.id).eq(self.built_ids.iter().copied()) {
+        if !self.built_these() {
             return false;
         }
         let mut changed = false;
@@ -396,12 +398,20 @@ impl<S: 'static> Runtime<S> {
         let overlay = self.overlay_under_pointer();
         let alone = self.hovered_alone(overlay);
         let shared = self.shared_hovered(overlay);
-        for i in 0..self.nodes.len() {
+        let mut pressed_now = std::mem::take(&mut self.hover_hold.pressed);
+        pressed_now.retain(|&id| self.scene.store().target(id, P_PRESS).is_some_and(|t| t > 0.0));
+        let found = self.found();
+        let mut touched = std::borrow::Cow::Borrowed(&found.touched[..]);
+        for i in pressed_now.iter().filter_map(|id| self.node_index.get(id)) {
+            if let Err(at) = touched.binary_search(&(*i as u32)) { touched.to_mut().insert(at, *i as u32); }
+        }
+        for &i in touched.iter() {
+            let i = i as usize;
             let n = &self.nodes[i];
             let press_scale = n.handlers.get().and_then(|h| h.press_scale);
             // A press track whose colour was dropped while held still goes back to rest here, or it would stay
             // pressed and show at once when a press colour comes back.
-            let press_left = n.vis.press.a <= 0.0 && self.scene.store().target(n.id, P_PRESS).is_some_and(|t| t > 0.0);
+            let press_left = n.vis.press.a <= 0.0 && pressed_now.contains(&n.id);
             if !n.vis.hover_track() && n.vis.press.a <= 0.0 && press_scale.is_none() && !press_left { continue; }
             if self.is_exiting(n.id) { continue; }
             match self.hover_flip(i, captured, alone, &shared, overlay) {
@@ -436,6 +446,7 @@ impl<S: 'static> Runtime<S> {
             if paint_tracks::ready_from_rest(&mut self.scene, id, P_PRESS, 0.0, pressed as u8 as f32) {
                 let out = release.unwrap_or_else(|| motion::SNAPPY.into());
                 self.scene.animate(id, P_PRESS, pressed as u8 as f32, if pressed { land } else { out });
+                if pressed && !pressed_now.contains(&id) { pressed_now.push(id); }
             }
             if let Some(k) = press_scale {
                 // Down follows the hand; the release springs back with a little life.
@@ -446,6 +457,7 @@ impl<S: 'static> Runtime<S> {
                 }
             }
         }
+        self.hover_hold.pressed = pressed_now;
         let held = held.unwrap_or_else(|| {
             let within = self.within_next();
             let hovered = self.pointer.filter(|_| self.hover_may_hold()).and_then(|(x, y)| self.primary_target(x, y));

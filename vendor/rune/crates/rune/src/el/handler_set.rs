@@ -90,6 +90,19 @@ impl Handlers {
             || self.drag_out.is_some()
     }
 
+    /// Whether one of a frame's reports calls this element: a report added to the frame belongs here too.
+    #[inline]
+    pub(crate) fn asks_for_reports(&self) -> bool {
+        self.on_layout.is_some()
+            || self.on_screen_layout.is_some()
+            || self.on_drawn_layout.is_some()
+            || self.drawn_rect.is_some()
+            || self.on_visible.is_some()
+            || self.on_visible_rows.is_some()
+            || self.on_at_bottom.is_some()
+            || self.on_far_from_bottom.is_some()
+    }
+
     #[inline]
     pub(crate) fn takes_hit(&self) -> bool {
         self.on_pointer_move.is_some()

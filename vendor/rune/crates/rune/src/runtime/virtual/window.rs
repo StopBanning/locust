@@ -15,7 +15,8 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn report_visible_rows(&mut self) -> bool {
         if self.virtuals.is_empty() { return false; }
         let mut queued = false;
-        for i in 0..self.nodes.len() {
+        for &i in self.found().askers.iter() {
+            let i = i as usize;
             if self.nodes[i].handlers.get().is_none_or(|h| h.on_visible_rows.is_none()) || self.subtree_exiting(i) { continue; }
             let path = &self.nodes[i].path;
             let Some(v) = self.virtuals.get_mut(path) else { continue };

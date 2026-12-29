@@ -118,6 +118,24 @@ fn an_exit_unmounts_once_it_fades_out_of_sight() {
     }
 }
 
+#[test]
+fn a_scene_knows_when_nothing_is_leaving() {
+    let mut s = Scene::new();
+    for id in [NodeId(1), NodeId(2)] {
+        s.insert(id, spec(0.0, 0.0, 120.0, 40.0).transition(Transition::opacity()), Mount::Initial);
+    }
+    s.frame_at(0.0);
+    assert!(!s.may_be_exiting());
+    s.remove(NodeId(1));
+    assert!(s.may_be_exiting(), "from the moment it begins");
+    s.frame_at(0.01);
+    assert!(s.may_be_exiting(), "and for as long as it runs");
+    let (_, gone) = run(&mut s, 0.01, 1.0, NodeId(1));
+    assert!(gone.is_some());
+    s.frame_at(1.1);
+    assert!(!s.may_be_exiting(), "and no longer than that");
+}
+
 fn same_look(a: &Presented, b: &Presented) {
     let close = |x: f32, y: f32| (x - y).abs() < 2e-3;
     assert!(close(a.opacity, b.opacity), "opacity {} → {}", a.opacity, b.opacity);

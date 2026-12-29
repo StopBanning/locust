@@ -42,7 +42,7 @@ impl<S: 'static> Runtime<S> {
 
     /// Ends the exits that drew nothing last frame. A flight paints outside its clips, so it stays.
     pub(super) fn end_unseen_exits(&mut self) {
-        if !self.built { return; }
+        if !self.built || !self.scene.may_be_exiting() { return; }
         let mut hid: Option<Vec<bool>> = None;
         for i in 0..self.nodes.len() {
             let id = self.nodes[i].id;

@@ -767,6 +767,32 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_does_not_own_routines_changes_nothing_about_a_waiting_file() {
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let owner = LiveHost::new(store.clone(), Utc::now());
+        assert!(!owner.watch(&rows));
+        std::fs::write(watch.project.join("inbox/fixture.txt"), "new file").unwrap();
+        assert!(!owner.watch(&rows));
+        owner.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(owner.watch(&rows));
+        let names = ["fixture.txt".to_owned()];
+        let receipt = owner.arrival_file_receipt(&id, &names).unwrap().unwrap();
+        let saved = || std::fs::read(store.root().join("routine-arrivals.json")).unwrap();
+        let before = saved();
+
+        let other = LiveHost::new(store.clone(), Utc::now());
+        let now = Utc::now().timestamp_millis();
+        assert!(other.arrival_file_receipt(&id, &names).is_err());
+        assert_eq!(other.consume_file_receipt(&id, &receipt, now, true).unwrap_err(), "Routines are owned by another Locust window.");
+        assert!(other.restore_file_receipt(&id, &receipt, now).is_err());
+        assert_eq!(saved(), before);
+        owner.consume_file_receipt(&id, &receipt, now, false).unwrap();
+        assert_ne!(saved(), before, "the owner's own claim is kept");
+    }
+
+    #[test]
     fn job257_f1311_claim_survives_owner_drop_and_the_same_file_returning() {
         let (_profile, store, id, watch) = f1311_profile();
         let _hook = crate::native::hooks::install(store.clone(), None);

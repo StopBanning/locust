@@ -81,13 +81,15 @@ impl<S: 'static> Runtime<S> {
         // Pixels only wake: each frame's build uploads their current image, so unlike bound
         // values they leave nothing to sample on a later visible frame.
         let mut sampled = false;
-        for node in &self.nodes {
+        self.live_at.clear();
+        for (i, node) in self.nodes.iter().enumerate() {
             let text = node.text.as_ref().and_then(|t| t.live.as_ref()).map(|t| &t.source);
             let pixels = node.vis.cold.get().and_then(|v| v.pixels.as_ref()).map(|p| &p.source);
             let has_live = node.cold.get().is_some_and(|c| !c.live.is_empty());
             if !has_live && text.is_none() && pixels.is_none() {
                 continue;
             }
+            if has_live || text.is_some() { self.live_at.push(i as u32); }
             // An element removed outright leaves the scene now but `nodes` only at the next
             // prune. Exiting elements and their children are still drawn, so their text and
             // pixels keep waking until the exit ends (commit already dropped their bindings).
@@ -122,7 +124,14 @@ impl<S: 'static> Runtime<S> {
         if !self.surface_visible || self.live_subscriptions.is_empty() { return false; }
         if !pending && !self.live_dirty { return false; }
         self.live_dirty = false;
-        for node in &mut self.nodes {
+        debug_assert!(
+            self.nodes.iter().enumerate()
+                .filter(|(_, n)| n.cold.get().is_some_and(|c| !c.live.is_empty()) || n.text.as_ref().is_some_and(|t| t.live.is_some()))
+                .map(|(i, _)| i as u32).eq(self.live_at.iter().copied()),
+            "the kept list of bound elements is that of other nodes",
+        );
+        for &i in &self.live_at {
+            let node = &mut self.nodes[i as usize];
             if let Some(spec) = &mut node.text
                 && let Some(live) = &spec.live
             {

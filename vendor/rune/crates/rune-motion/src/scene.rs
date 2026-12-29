@@ -331,6 +331,10 @@ pub struct Scene {
     exited_seen: usize,
     to_remove: Vec<u32>,
     travelling: Vec<u32>,
+    /// Whether a node may be exiting: set where an exit begins, looked at again once a frame while it is.
+    may_exit: bool,
+    /// Scratch for the nodes `present_dirty` presented.
+    presented_now: Vec<u32>,
     trace: Option<MotionTrace>,
     intents: Vec<(NodeId, u32, f32)>,
     /// `keep_flights`: landings leave motion already on its way to the same value.
@@ -361,6 +365,8 @@ impl Scene {
             exited: Vec::new(),
             exited_seen: 0,
             to_remove: Vec::new(),
+            may_exit: false,
+            presented_now: Vec::new(),
             travelling: Vec::new(),
             trace: None,
             intents: Vec::new(),
@@ -445,6 +451,10 @@ impl Scene {
 
     pub fn contains(&self, id: NodeId) -> bool {
         self.index.contains_key(&id.0)
+    }
+    /// Whether any node may be exiting. False is certain, so a pass that asks every node for its exit can be left out.
+    pub fn may_be_exiting(&self) -> bool {
+        self.may_exit
     }
     pub fn phase(&self, id: NodeId) -> Option<Phase> {
         self.slot(id).map(|i| self.nodes[i].phase)
@@ -698,6 +708,7 @@ impl Scene {
     /// every node that changed. Apply this frame's commits (insert/remove/set_frame/animate)
     /// between `set_time` and `frame`.
     pub fn frame(&mut self) -> FrameOutput<'_> {
+        self.may_exit = self.may_exit && self.nodes.iter().any(|n| n.alive && matches!(n.phase, Phase::Exiting { .. }));
         self.store.tick();
         // Keep removals made since the last frame (matched geometry), drop last frame's.
         self.exited.drain(..self.exited_seen);
@@ -817,6 +828,7 @@ impl Scene {
     fn present_dirty(&mut self) {
         let scale = self.store.pixel_scale();
         let reduced = self.store.reduced_motion();
+        self.presented_now.clear();
         for k in 0..self.order.len() {
             let i = self.order[k] as usize;
             let parent = self.nodes[i].parent;
@@ -831,11 +843,11 @@ impl Scene {
                 if self.moved.len() <= MOVED_KEPT && !self.nodes[i].last.is_some_and(|was| was.stands_as(&p)) { self.moved.push(p.node); }
                 self.nodes[i].last = Some(p);
                 self.out.push(p);
+                self.presented_now.push(i as u32);
             }
         }
-        for k in 0..self.order.len() {
-            let i = self.order[k] as usize;
-            self.nodes[i].dirty = false;
+        for &i in &self.presented_now {
+            self.nodes[i as usize].dirty = false;
         }
     }
 

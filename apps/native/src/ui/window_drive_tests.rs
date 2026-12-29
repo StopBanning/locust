@@ -4311,6 +4311,25 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     assert!(!rt.state.from_link && rt.find("from-a-link").is_none());
 }
 
+#[test]
+fn a_links_words_left_on_home_keep_their_warning_while_another_page_is_open() {
+    let (_dirs, _store, mut rt) = window();
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=from%20a%20link"));
+    settle(&mut rt);
+    assert!(rt.find("from-a-link").is_some());
+    rt.update(|s, _| {
+        s.ledger = Some(crate::messages::a_page_runs_tests::pane(s, "mission_open", vec![]));
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "", "the open conversation has a box of its own");
+    rt.update(|s, _| { crate::link_open::poll(s); });
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "from a link");
+    assert!(rt.find("from-a-link").is_some(), "the words came back without saying where they are from");
+}
+
 // case: is taken once, and let go after a minute nobody took it
 // apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50.
 #[test]

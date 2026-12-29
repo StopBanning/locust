@@ -747,6 +747,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_replaced_before_its_run_is_neither_bound_to_it_nor_given_back() {
+        let p = project();
+        let (w, file) = (watching(&p.0), p.0.join("inbox/report.csv"));
+        let mut arrivals = FileArrivals::new();
+        arrivals.poll(&w, T0, false);
+        fs::write(&file, "the first report\n").unwrap();
+        arrivals.poll(&w, T0 + 1, false);
+        arrivals.poll(&w, T0 + SETTLE_MS + 2, false);
+        let names = ["report.csv".to_owned()];
+        let receipt = arrivals.receipt("rt_1", &names).unwrap();
+        arrivals.consume("rt_1", &receipt, T0 + SETTLE_MS + 3, false).unwrap();
+        let mut as_it_was = arrivals.clone();
+        as_it_was.restore("rt_1", &receipt, T0 + SETTLE_MS + 3).unwrap();
+        assert_eq!(as_it_was.by_routine["rt_1"].pending.len(), 1, "the same file is given back");
+
+        fs::write(&file, "another report, longer than the first\n").unwrap();
+        // Waiting still, but no longer the file on the disk.
+        assert!(as_it_was.receipt("rt_1", &names).is_err());
+        // A refused run gives back only what is still there.
+        arrivals.restore("rt_1", &receipt, T0 + SETTLE_MS + 3).unwrap();
+        assert!(arrivals.by_routine["rt_1"].pending.is_empty());
+    }
+
+    #[test]
     fn the_saved_record_of_files_already_run_for_stays_bounded_in_a_busy_folder() {
         let p = project();
         let w = watching(&p.0);

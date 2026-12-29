@@ -495,6 +495,22 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_with_another_run_or_folder_gets_no_note_about_the_move() {
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        let one=&p.moves[0];
+        let run=one.missions[0].run.as_str();
+        let before=std::fs::read(&ledger).unwrap();
+        let note=|run:&str,workspace:&str|crate::ledger_write::append_folder_move_once(&ledger,"mission_sample",run,workspace,&p.id,"Folder moved.");
+        assert_eq!(note("run_of_another",&one.reviewed.id).unwrap_err().kind(),io::ErrorKind::InvalidData);
+        assert_eq!(note(run,"ws_another").unwrap_err().kind(),io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&ledger).unwrap(),before);
+        note(run,&one.reviewed.id).unwrap();
+        assert_ne!(std::fs::read(&ledger).unwrap(),before);
+    }
+
+    #[test]
     fn unrelated_new_settings_and_team_members_survive_the_exact_plan() {
         let f=Fixture::new();
         let p=f.ready();

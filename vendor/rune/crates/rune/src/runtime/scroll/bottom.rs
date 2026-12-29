@@ -179,9 +179,9 @@ impl<S: 'static> Runtime<S> {
 
     /// Scroll viewport `i`'s present direct children.
     pub(super) fn scroll_children(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        (i + 1..self.nodes.len())
-            .take_while(move |&j| self.nodes[j].parent >= Some(i))
-            .filter(move |&j| self.nodes[j].parent == Some(i) && !self.is_exiting(self.nodes[j].id) && self.scene.contains(self.nodes[j].id))
+        let children = self.direct_children(i);
+        (0..children.len()).map(move |k| children[k] as usize)
+            .filter(move |&j| !self.is_exiting(self.nodes[j].id) && self.scene.contains(self.nodes[j].id))
     }
 
     /// Scroll viewport `i`'s growth-stack child, or the child that supplies its content end.
@@ -277,7 +277,8 @@ impl<S: 'static> Runtime<S> {
     /// Queues `on_at_bottom` and `on_far_from_bottom` for viewports whose state changed this
     /// frame.
     pub(super) fn report_at_bottom(&mut self) {
-        for i in 0..self.nodes.len() {
+        for &i in self.found().askers.iter() {
+            let i = i as usize;
             let n = &self.nodes[i];
             let Some(h) = n.handlers.get().filter(|h| h.on_at_bottom.is_some() || h.on_far_from_bottom.is_some()) else { continue };
             if self.subtree_exiting(i) { continue; }
