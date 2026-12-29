@@ -1462,7 +1462,7 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
     }
     if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
     s.queue_send_now = Some((key.to_owned(),id.to_owned()));
-    if stop_now { stop(s); } else { let _ = drain_queue_after_turn(s, tx); }
+    if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
 }
 
 /// Send now on a queued message that cannot go until the person changes something says why and lets go of the press:
@@ -1477,11 +1477,15 @@ fn disarm_blocked_send(s: &mut State, key: &str, forced: bool) {
     }
 }
 
-/// True when what apps queued reads differently now, so the window is drawn again.
-pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) -> bool {
+/// The window's own look: true when what apps queued reads differently now, so it is drawn again.
+pub(super) fn poll_queues(s: &mut State, tx: &mut Tx) -> bool {
     let read = read_app_queue(s);
     drain_queued(s, tx);
     read
+}
+
+pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
+    poll_queues(s, tx);
 }
 
 fn drain_queued(s: &mut State, tx: &mut Tx) {
