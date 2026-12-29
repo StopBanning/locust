@@ -348,3 +348,16 @@ fn an_outlined_table_header_rounds_inside_the_outline() {
         assert_eq!(rune::render::unpack_clip_radii(fill.fade[3]), [5.5, 5.5, bottom, bottom], "{src:?}");
     }
 }
+
+#[test]
+fn a_wide_header_over_short_rows_draws_a_bounded_number_of_cells() {
+    // Every row drew a cell for every column of the header, so 800 columns over 800 rows of one word each drew 640,000
+    // cells from 6 KB of text. A row's empty cells past its last word now share one stretch of room.
+    let src = format!("{}|\n{}|\n{}", "| h ".repeat(800), "|---".repeat(800), "| x |\n".repeat(800));
+    for (style, scroll_wide) in [(card as fn(&Kit) -> MarkdownStyle, false), (plain, false), (plain, true)] {
+        let rt = run_with(Doc { src: src.clone(), style, width: 600.0, streaming: false, scroll_wide });
+        assert!(rt.stats.layout_nodes < 60_000, "{} layout nodes", rt.stats.layout_nodes);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("x")));
+        assert_eq!(by_key(&rt, "r0").rect[2], by_key(&rt, "th").rect[2], "the row is as wide as the header");
+    }
+}

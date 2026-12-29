@@ -8,6 +8,9 @@ use super::style::{TableBody, TableFrame};
 const WIDTHS_BYTES: usize = 1 << 20;
 
 /// A setter's points: zero when negative, NaN or infinite, so a width never goes non-finite.
+/// How many columns every body row draws a cell of its own for, empty or not.
+const OWN_CELLS: usize = 32;
+
 fn pts(x: f32) -> f32 {
     if x.is_finite() { x.max(0.0) } else { 0.0 }
 }
@@ -417,7 +420,13 @@ impl Renderer {
         let empty = Inline::default();
         let total: f32 = cols.natural.iter().sum();
         let mut r = row().role("row").w_full();
-        for (j, (natural, min)) in cols.natural.iter().zip(&cols.min).enumerate() {
+        // Past the first columns, a row's empty cells after its last word share one stretch of
+        // room: a wide header over short rows would otherwise draw columns times rows cells.
+        let drawn = match cells.iter().rposition(|c| !c.text.is_empty()) {
+            _ if cols.natural.len() <= OWN_CELLS || cell_role != "cell" => cols.natural.len(),
+            last => last.map_or(0, |j| j + 1).max(OWN_CELLS),
+        };
+        for (j, (natural, min)) in cols.natural.iter().zip(&cols.min).enumerate().take(drawn) {
             let inl = cells.get(j).unwrap_or(&empty);
             let align = if self.s.table_align { t.align.get(j).copied().unwrap_or_default() } else { Align::Start };
             let content = self
@@ -450,6 +459,21 @@ impl Renderer {
                 // not run into the next column.
                 cell.pl(self.pad_left(j, pad_x)).pr(pad_x).py(pad_y).clip_soft(0.0).child(self.select_inline(content, inl, maps.get(j), font.size)),
             );
+        }
+        if drawn < cols.natural.len() {
+            let sum = |v: &[f32]| v[drawn..].iter().sum::<f32>();
+            let (natural, min) = (sum(&cols.natural), sum(&cols.min));
+            let rest = el().key("c-rest").a11y_hidden();
+            r = r.child(match (widths, self.s.table_full_width && total > 0.0, self.scroll_wide) {
+                (Some(w), ..) if self.s.table_unwrapped && self.s.table_wraps => {
+                    let (w, fit) = (sum(w), (drawn..w.len()).map(|j| cols.fit[j].min(w[j])).sum::<f32>());
+                    rest.w(w).min_w(fit).shrink_weight(if w > 0.0 { (w - fit) / w * 1000.0 } else { 0.0 })
+                }
+                (Some(w), ..) => rest.w(sum(w)),
+                (None, false, _) => rest.w(natural).shrink().min_w(min),
+                (None, true, false) => rest.w_frac(natural / total).shrink().min_w(min),
+                (None, true, true) => rest.w_frac(natural / total).shrink().min_w(natural),
+            });
         }
         r
     }
