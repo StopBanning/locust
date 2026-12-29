@@ -260,6 +260,12 @@ impl Default for GrowthSpec {
 /// The selection highlight until [`El::selection_color`] or [`El::caret`] sets one.
 pub(crate) const DEFAULT_SELECTION: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 0.2 };
 
+/// The highlight behind selected text of `ink`: the one chosen for it, else the ink itself, thin. A white one of its own
+/// accord is lost on a light window.
+pub(crate) fn selection_over(chosen: Color, ink: Color) -> Color {
+    if chosen == DEFAULT_SELECTION { ink.alpha(DEFAULT_SELECTION.a) } else { chosen }
+}
+
 /// A text field bound to a [`TextEdit`] in app state.
 #[derive(Clone)]
 pub struct InputSpec {
@@ -273,7 +279,8 @@ pub struct InputSpec {
     /// One unwrapped line that scrolls sideways to keep the caret visible, like `<input>`.
     pub single_line: bool,
     /// `placeholder_color`, and `caret` with `selection`, came from [`El::placeholder`] and
-    /// [`El::caret`]; the others follow the window's foreground ([`Cx::foreground`](crate::Cx::foreground)).
+    /// [`El::caret`]; else the first follows the window's foreground ([`Cx::foreground`](crate::Cx::foreground)), the
+    /// others the field's own text.
     pub(crate) placeholder_inked: bool,
     /// [`El::fits_placeholder`]: an empty field is as tall as its placeholder's lines.
     pub(crate) fits_placeholder: bool,

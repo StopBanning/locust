@@ -106,3 +106,32 @@ fn caret_rect_tracks_grapheme_steps() {
     assert_eq!(rt.state.draft.text, ["a", "🇯🇵", "👋🏽", "❤️", "b"].concat());
     assert!((c[0] - xs[1]).abs() < 0.01, "back after \"a\": {} vs {}", c[0], xs[1]);
 }
+
+// CSS: `caret-color: auto` is the field's own `color`, and a highlight nobody chose has to show on that text's ground.
+// White of its own accord, both were lost on a light window.
+#[test]
+fn a_caret_and_a_highlight_nobody_coloured_follow_the_texts_own_ink() {
+    struct S { draft: TextEdit, ink: rune::Color }
+    let ink = rune::color::hex("#1a1b1c").unwrap();
+    for ink in [ink, rune::Color::WHITE] {
+        let view = |s: &S, _: &mut Cx<S>| col().w_full().h_full()
+            .child(text_input(&s.draft, TextStyle::new(14.0, 400.0)).key("input").w_full().color(s.ink).on_edit(|s: &mut S| &mut s.draft))
+            .child(rune::text("Words of a reply").font(TextStyle::new(14.0, 400.0)).key("reply").color(s.ink).selectable(true));
+        let mut draft = TextEdit::new("hello");
+        draft.focused = true;
+        let mut rt = Runtime::new(S { draft, ink }, view, (300.0, 200.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+        // Black and white have the same red, green and blue, so a drawn colour is told by its red against its alpha.
+        let drawn = |rt: &Runtime<S>, alpha: f32, wide: bool| rt.instances.iter()
+            .filter(|i| i.params[1] == 0.0 && (i.fill[3] - alpha).abs() < 0.01 && (i.rect[2] > 4.0) == wide && i.rect[3] > 10.0)
+            .map(|i| i.fill[0] / i.fill[3] > 0.5).collect::<Vec<_>>();
+        let white = ink == rune::Color::WHITE;
+        assert_eq!(drawn(&rt, 1.0, false), [white], "the caret is the field's ink");
+        rt.update(|s, _| s.draft.set_selection(0, 5));
+        rt.frame(0.02);
+        assert_eq!(drawn(&rt, 0.2, true), [white], "what is selected in a field");
+        rt.update(|s, tx| { s.draft.focused = false; tx.select_text("reply", 0..5); });
+        rt.frame(0.02);
+        assert_eq!(drawn(&rt, 0.2, true), [white], "what is selected in a reply");
+    }
+}

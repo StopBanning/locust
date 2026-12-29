@@ -256,29 +256,28 @@ fn lay_out_border(style: &mut CompactStyle, vis: &Visual, scale: f32) {
     style.set_border(sides.map(|w| crate::runtime::pixel_snap::line_width(w * scale) / scale));
 }
 
-/// Text, an icon, and a text field's placeholder, caret and selection that weren't given a
-/// colour take the window's foreground ([`Cx::foreground`]), as CSS text takes `color`.
+/// Text, an icon, and a text field's placeholder that weren't given a colour take the window's
+/// foreground ([`Cx::foreground`]), as CSS text takes `color`. A field's caret and selection take
+/// the field's own ink (CSS `caret-color: auto`), so they show on whatever its text shows on.
 fn take_foreground(
     text: &mut Option<crate::cold::SharedBox<TextSpec>>,
     input: Option<&mut InputSpec>,
     vis: &mut Visual,
     foreground: Option<Color>,
 ) {
-    let Some(fg) = foreground else { return };
-    if let Some(t) = text && !t.inked && t.color != fg {
+    if let Some(fg) = foreground && let Some(t) = text && !t.inked && t.color != fg {
         t.color = fg;
     }
     if let Some(i) = input {
-        if !i.placeholder_inked {
+        if let Some(fg) = foreground && !i.placeholder_inked {
             i.placeholder_color = fg.alpha(0.4);
         }
-        if !i.caret_inked {
-            i.caret = fg;
-            if i.selection == crate::el::DEFAULT_SELECTION {
-                i.selection = fg.alpha(0.2);
-            }
+        if !i.caret_inked && let Some(ink) = text.as_ref().map(|t| t.color).or(foreground) {
+            i.caret = ink;
+            i.selection = crate::el::selection_over(i.selection, ink);
         }
     }
+    let Some(fg) = foreground else { return };
     if !vis.icon_inked && vis.icon.is_some_and(|(_, c)| c != fg) && let Some((_, c)) = &mut vis.cold_mut().icon {
         *c = fg;
     }
