@@ -229,3 +229,7 @@ mod windows_pipe;
 
 #[cfg(any(windows, test))]
 mod permission_wire;
+
+#[cfg(test)]
+#[path = "made_up_records_tests.rs"]
+mod made_up_records_tests;
