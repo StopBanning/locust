@@ -21,6 +21,65 @@ pub struct File {
     pub hunks: Vec<Hunk>,
 }
 impl File {
+    /// This file's change followed by a later one in the same turn: every edit of a file counts, not only its first.
+    /// A new file stays new, with the later edit made in it wherever its lines are where that edit says they are, so
+    /// it still reads as the file it became; otherwise the later lines follow the earlier ones.
+    pub fn then(&mut self, later: File) {
+        match later.status.as_str() {
+            // Written whole again, or gone: what came before is no longer in it.
+            "DELETED" => *self = later,
+            "ADDED" if self.status == "DELETED" => {
+                self.status = "MODIFIED".into();
+                self.hunks.extend(later.hunks);
+            }
+            "ADDED" => *self = later,
+            _ => {
+                if self.status == "ADDED" && let Some(whole) = self.new_file_after(&later.hunks) {
+                    self.hunks = vec![whole];
+                } else {
+                    self.hunks.extend(later.hunks);
+                }
+            }
+        }
+    }
+
+    /// A new file's one hunk with `later` made in it; None when a line is not where `later` says it is.
+    fn new_file_after(&self, later: &[Hunk]) -> Option<Hunk> {
+        let [first] = self.hunks.as_slice() else { return None };
+        if first.rows.iter().any(|r| r.kind != '+') {
+            return None;
+        }
+        let was: Vec<&str> = first.rows.iter().map(|r| r.text.as_str()).collect();
+        let (mut out, mut at): (Vec<&str>, usize) = (Vec::new(), 0);
+        for hunk in later {
+            // `@@ -3,0 +4 @@` adds after line 3; every other hunk starts at its first line.
+            let adds_only = hunk.rows.iter().all(|r| r.kind == '+');
+            let start = if adds_only { hunk.old } else { hunk.old.checked_sub(1)? };
+            out.extend(was.get(at..start)?);
+            at = start;
+            for row in &hunk.rows {
+                match row.kind {
+                    '+' => out.push(&row.text),
+                    ' ' | '-' => {
+                        if *was.get(at)? != row.text {
+                            return None;
+                        }
+                        if row.kind == ' ' {
+                            out.push(&row.text);
+                        }
+                        at += 1;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        out.extend(was.get(at..)?);
+        let rows = out.into_iter().enumerate()
+            .map(|(i, text)| Row { kind: '+', old: None, new: Some(first.new + i), text: text.to_owned() })
+            .collect();
+        Some(Hunk { old: first.old, new: first.new, heading: first.heading.clone(), rows })
+    }
+
     pub fn counts(&self) -> (usize, usize) {
         self.hunks
             .iter()
@@ -698,7 +757,8 @@ pub enum NewDocument {
 /// DocPreview.tsx `isNewDocument`: an ADDED Markdown file, table (csv, tsv) or web page (html, htm); never a changed
 /// one, and never code.
 pub fn new_document(file: &File) -> Option<NewDocument> {
-    if file.status != "ADDED" {
+    // A new file is one hunk; more mean a later edit could not be placed in it, and its lines are not the document's.
+    if file.status != "ADDED" || file.hunks.len() > 1 {
         return None;
     }
     if crate::text_files::viewer_mode(&file.path) == crate::text_files::ViewerMode::Markdown {
