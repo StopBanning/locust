@@ -500,6 +500,7 @@ pub(super) struct State {
     pub(super) window_focused: bool,
     /// When motion rests (useCoverActivity's rule): made at the first poll, fed by `cover_watch::observe`.
     pub(super) cover: Option<locust_core::cover_activity::CoverActivity>,
+    pub(super) cover_work_inputs: Option<crate::cover_watch::WorkInputs>,
     /// The platform's last input (`rune::last_input`) the cover has been told of.
     pub(super) cover_input_seen: Option<rune::time::Instant>,
     pub(super) told_cards: std::collections::HashSet<String>,
@@ -1084,6 +1085,7 @@ impl Default for State {
             reference_work: Default::default(),
             window_focused: true,
             cover: None,
+            cover_work_inputs: None,
             cover_input_seen: None,
             told_cards: std::collections::HashSet::new(),
             live_turns: std::collections::HashSet::new(),

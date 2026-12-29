@@ -7,8 +7,8 @@ pub(super) fn composing<S: 'static>(comp: Option<&dyn Compositor<S>>) -> bool {
     comp.is_some_and(|c| c.animating())
 }
 
-/// What an idle window's last frame drew. A timer that wakes the window builds a frame before
-/// taking a drawable; when it would draw these same pixels, nothing is acquired or presented.
+/// What a window's last frame drew when only a timer could ask for another. A timer frame
+/// builds before taking a drawable; when it would draw these same pixels, nothing is acquired or presented.
 /// A compositor's frame lets the window rest but never counts as the same: it may draw
 /// differently from the same instances.
 pub(crate) struct Presented {
@@ -30,10 +30,14 @@ impl Presented {
     /// a compositor may update or invalidate the state while it draws.
     pub(super) fn settle<S: 'static>(this: &mut Option<Self>, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration,
         moving: bool, next_tick: Option<crate::time::Instant>, rests: bool, composed: bool) -> bool {
-        let idle = !(moving || rt.stale() || rt.live_pending() || rt.window_frame.is_some()
-            || super::timer_wants_frame(rt, next_tick));
-        if idle && rests { Self::record(this, rt, config, composed) } else { *this = None }
-        idle
+        let busy = moving || rt.stale() || rt.live_pending() || rt.window_frame.is_some();
+        let timer = !busy && super::timer_wants_frame(rt, next_tick);
+        if rests && !busy && (!timer || (!composed && !rt.steps_frames() && Self::timer_can_compare(rt))) {
+            Self::record(this, rt, config, composed);
+        } else {
+            *this = None;
+        }
+        !busy && !timer
     }
 
     pub(crate) fn record<S: 'static>(this: &mut Option<Self>, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration, composed: bool) {
@@ -43,6 +47,16 @@ impl Presented {
         });
         if composed { p.instances.clear() } else { p.instances.clone_from(&rt.instances) }
         (p.clear, p.size, p.format, p.srgb, p.scale, p.transparent, p.composed) = (clear, size, config.format, srgb, scale, transparent, composed);
+    }
+
+    /// Before the runtime consumes the events that may have joined a paced timer.
+    pub(super) fn timer_can_compare<S: 'static>(rt: &Runtime<S>) -> bool {
+        !rt.has_pending_input() && !rt.live_pending() && rt.surfaces.is_empty() && rt.materials.is_empty()
+    }
+
+    pub(super) fn timer_unchanged<S: 'static>(&self, rt: &Runtime<S>, config: &wgpu::SurfaceConfiguration, animating: bool,
+        next_tick: Option<crate::time::Instant>) -> bool {
+        !rt.stale() && !rt.frame_had_live_wake && self.unchanged(rt, config, animating, next_tick)
     }
 
     /// Whether a timer frame `rt` built before taking a drawable can go without one: nothing

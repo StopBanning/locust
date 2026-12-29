@@ -363,6 +363,76 @@ fn a_frame_that_leaves_work_for_the_next_does_not_settle() {
     assert!(idle && host.presented.is_none());
 }
 
+#[test]
+fn a_paced_timer_presents_only_when_the_follow_up_has_something_to_show() {
+    #[derive(Clone, Copy, Debug)]
+    enum Reason { TimerOnly, Picture, Input, Live, LiveDuringPoll, Native, NextFrame }
+    type TestState = (bool, Reason, crate::Live<f32>);
+
+    let config = CompHost::new(None, still).config;
+    for (reason, expected) in [
+        (Reason::TimerOnly, 1),
+        (Reason::Picture, 2),
+        (Reason::Input, 2),
+        (Reason::Live, 2),
+        (Reason::LiveDuringPoll, 2),
+        (Reason::Native, 2),
+        (Reason::NextFrame, 2),
+    ] {
+        let mut rt = Runtime::new((false, reason, crate::Live::new(1.0)), |(fired, reason, opacity), _| {
+            let color = if *fired && matches!(reason, Reason::Picture) { crate::Color::BLACK } else { crate::Color::WHITE };
+            let tile = crate::el().size(20.0, 20.0).fill(color).instant_changes()
+                .live_opacity(opacity).on_press_tx(|_: &mut TestState, tx| tx.live_only());
+            if *fired && matches!(reason, Reason::Native) { tile.system_material(crate::SystemMaterial::Glass) } else { tile }
+        }, (20.0, 20.0), crate::Env::default());
+        rt.set_live_waker(Arc::new(|| {}));
+        rt.update(|_, tx| tx.wake_after(if matches!(reason, Reason::NextFrame) {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(8)
+        }));
+        rt.frame(0.0);
+        rt.poll = Some(|(fired, reason, opacity), _, _| {
+            *fired = true;
+            if matches!(reason, Reason::LiveDuringPoll) {
+                opacity.set(0.5);
+                opacity.set(1.0);
+            }
+            true
+        });
+
+        let start = Instant::now();
+        let tick = start + Duration::from_millis(16);
+        let mut presented = None;
+        let mut presents = 1;
+        // Map the headless runtime's deadlines onto a synthetic display timeline.
+        rt.wall_start = Some(start);
+        assert!(!Presented::settle(&mut presented, &rt, &config, false, Some(tick), true, false));
+        rt.wall_start = None;
+        if matches!(reason, Reason::Input) {
+            rt.pointer_down(10.0, 10.0);
+            rt.pointer_up(10.0, 10.0);
+            assert!(rt.has_pending_input());
+        }
+        if matches!(reason, Reason::Live) {
+            rt.state.2.set(0.5);
+            rt.state.2.set(1.0);
+            assert!(rt.live_pending());
+        }
+        let compare = presented.as_ref().filter(|_| Presented::timer_can_compare(&rt));
+        let animating = rt.frame((tick - start).as_secs_f64());
+        assert!(rt.state.0, "the timer's poll ran");
+        if matches!(reason, Reason::Native) {
+            assert!(!rt.materials.is_empty(), "the timer mounted a native material");
+        }
+        rt.wall_start = Some(start);
+        if !compare.is_some_and(|p| p.timer_unchanged(&rt, &config, animating, Some(tick + Duration::from_millis(16)))) {
+            presents += 1;
+        }
+        assert_eq!(presents, expected, "{reason:?}");
+    }
+}
+
 /// The same frames, timers and settling with `App::on_frame_encoded` as without: a window
 /// reports what it decided and nothing it decides reads the reports.
 #[test]

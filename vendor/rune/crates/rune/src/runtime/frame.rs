@@ -758,6 +758,7 @@ impl<S: 'static> Runtime<S> {
         // must keep its own pending bit). A resized picture's layout wake
         // is different and may still be needed on the next frame.
         let paint_woke = self.take_live_paint_wake();
+        self.frame_had_live_wake = live_woke || paint_woke;
         let live_animating = self.latch_live(live_woke || paint_woke || self.live_pending());
         #[cfg(test)]
         if let Some(publish) = tests::POST_LATCH.with(|hook| hook.borrow_mut().take()) { publish(); }

@@ -98,6 +98,7 @@ pub(super) struct Panel {
     cover_lit_at: Option<f64>,
     /// The lighting playing and its frame at the faces' 30 a second, or `None` at rest (PoweredLockup.tsx `lighting`).
     cover_power_frame: Option<(crate::look::lockup::Lighting, u32)>,
+    cover_power_paint: CoverPowerPaint,
     /// The frame step of the cover's clock its lighting has a wake for (`working_shimmer::next_grid_wake`).
     cover_frame_wake: Option<i64>,
     cover_lighting_kind: Option<crate::look::lockup::Lighting>,
@@ -117,6 +118,37 @@ pub(super) struct Panel {
     template_problem: Option<String>,
     #[cfg(test)]
     template_test_save: Option<std::sync::Arc<TemplateSave>>,
+}
+
+struct CoverPowerPaint {
+    ink: rune::Live<f32>,
+    lit: rune::Live<f32>,
+    tube: rune::Live<f32>,
+    sweep: rune::Live<[f32; 4]>,
+    /// The mounted tube's width and sweep height in layout points.
+    sweep_size: std::cell::Cell<[f32; 2]>,
+}
+
+impl Default for CoverPowerPaint {
+    fn default() -> Self {
+        Self {
+            ink: rune::Live::new(1.0),
+            lit: rune::Live::new(0.0),
+            tube: rune::Live::new(0.0),
+            sweep: rune::Live::new([0.0; 4]),
+            sweep_size: std::cell::Cell::default(),
+        }
+    }
+}
+
+impl CoverPowerPaint {
+    fn publish(&self, frame: crate::look::lockup::LockupFrame) {
+        self.ink.set(frame.ink);
+        self.lit.set(frame.lit);
+        self.tube.set(frame.tube);
+        let [w, h] = self.sweep_size.get();
+        self.sweep.set([0.0, frame.sweep * h, w, h]);
+    }
 }
 
 /// The sleeper's three z's as drawn: each one's opacity and offset in points, on live values the poll sets from the
@@ -1066,10 +1098,11 @@ fn starter_icon(label: &str) -> &'static rune::Icon {
 /// Home's banner: the Locust lockup and its line on the boot screen's dark glass, dark in both themes as Electron's.
 /// HomeCover.tsx's glass line while work runs (0.610): who waits on you, then who is working, by the same facts the
 /// cards below say (`teammate_status`). None: the glass keeps its claim.
-fn cover_status(s: &State) -> Option<String> {
+fn cover_status(s: &State, work: &HashMap<&str, TeammateWork<'_>>) -> Option<String> {
     let (mut working, mut waiting) = (Vec::new(), Vec::new());
     for mate in &s.teammates {
-        match teammate_status(s, &mate.id, mate.busy, mate.runtime.as_deref(), &mate.role).status {
+        let runtime = work[mate.id.as_str()].runtime.resolve(mate.runtime.as_deref());
+        match teammate_status_for_runtime(s, &mate.id, mate.busy, runtime, &mate.role).status {
             "working" => working.push(mate.name.as_str()),
             "approval-needed" => waiting.push(mate.name.as_str()),
             _ => {}
@@ -1083,6 +1116,9 @@ thread_local! {
     /// A test's frozen cover clock: the age a test sets is the age the next frame draws, however long the machine
     /// takes to get there (the lockup read 0.39 at "age 0" under a full gate's load).
     pub(super) static COVER_CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    // Headless reference for the same lighting rendered through a whole Home build.
+    static COVER_STATIC_LIGHTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HOME_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1150,6 +1186,11 @@ fn cover_lighting_now(s: &State, now: f64) -> Option<(crate::look::lockup::Light
     let kind = s.home.cover_lighting_kind?;
     let age = now - s.home.cover_lit_at?;
     (0.0..kind.seconds()).contains(&age).then_some((kind, age))
+}
+
+fn lockup_frame(frame: Option<(crate::look::lockup::Lighting, u32)>) -> Option<crate::look::lockup::LockupFrame> {
+    let (kind, step) = frame?;
+    crate::look::lockup::lockup_frame(kind, f64::from(step) / 30.0)
 }
 
 /// The pointer in Home's pane is measured against the sleeper's drawn box, in window coordinates.
@@ -1258,8 +1299,20 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         #[cfg(test)]
         COVER_FRAME_WAKES.with(|n| n.set(n.get() + 1));
     }
-    let changed = presence_changed || frame != s.home.cover_power_frame || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
-    s.home.cover_power_frame = frame;
+    let old_frame = s.home.cover_power_frame;
+    let mut lighting_changed = false;
+    if frame != old_frame {
+        let lighting = lockup_frame(frame);
+        // Mount and remove the lighting layers as before. The steps within a
+        // lighting update only the paint properties of the mounted layers.
+        let was_lit = old_frame.is_some_and(|(kind, step)| f64::from(step) / 30.0 < kind.seconds());
+        lighting_changed = lighting.is_some() != was_lit;
+        if let Some(lit) = lighting {
+            s.home.cover_power_paint.publish(lit);
+        }
+        s.home.cover_power_frame = frame;
+    }
+    let changed = presence_changed || lighting_changed || previous != s.home.cover_sleeper || previous_pleased != s.home.cover_pleased_at;
     step_zzz(s, now, tx);
     changed | step_cover_bots(s, now, tx)
 }
@@ -1402,9 +1455,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     let elapsed = s.home.cover_clock.elapsed(now);
     // The lighting's frame, which the poll keeps only while the plan lights: reduced motion and Off draw none, so the
     // lockup is the still, lit one.
-    let lighting = s.home.cover_power_frame
-        .filter(|_| ready)
-        .and_then(|(kind, frame)| crate::look::lockup::lockup_frame(kind, f64::from(frame) / 30.0));
+    let lighting = lockup_frame(s.home.cover_power_frame.filter(|_| ready));
     let (worker, thinker, _) = script::cover_beats(elapsed);
     s.home.cover_last_beats.set(Some((worker.name, thinker.name)));
     let beat_of = |part: CoverPart| -> CoverBeat {
@@ -1436,6 +1487,14 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
     let glass_h = m.height as f32 - 2.0 * bezel_inset;
     let tube_w = glass_w - 2.0 * rim;
     let tube_h = glass_h - 2.0 * rim;
+    let power_paint = lighting.map(|lit| {
+        let paint = &s.home.cover_power_paint;
+        paint.sweep_size.set([glass_w, 0.46 * glass_h]);
+        paint.publish(lit);
+        paint
+    });
+    #[cfg(test)]
+    let power_paint = power_paint.filter(|_| !COVER_STATIC_LIGHTING.with(std::cell::Cell::get));
     // The 10.5 floor is the stylesheet's, and the scale takes it down with the rest.
     let claim_px = (claim_size(at.drawn / fit) * fit) as f32;
     let shout = line.to_uppercase();
@@ -1481,15 +1540,18 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .child(lockup(ink).key("home-cover-lockup"));
     if let Some(lit) = lighting {
         // The tube catches in the lime, holds, then cools back to the glass's ink (`.lc-lockup__lit`).
-        lockup_layer = lockup_layer.child(
-            lockup(l.c("lime"))
-                .absolute(0.0, 0.0)
-                .shadow(0.0, 24.0, l.c("boot-glow-soft"))
-                .opacity(lit.lit)
-                .transition(rune::Transition::none())
-                .key(format!("home-cover-power-{}", s.home.cover_replays))
-                .a11y_hidden(),
-        );
+        let mut glow = lockup(l.c("lime"))
+            .absolute(0.0, 0.0)
+            .shadow(0.0, 24.0, l.c("boot-glow-soft"))
+            .opacity(lit.lit)
+            .transition(rune::Transition::none())
+            .key(format!("home-cover-power-{}", s.home.cover_replays))
+            .a11y_hidden();
+        if let Some(paint) = power_paint {
+            lockup_layer = lockup_layer.live_opacity(&paint.ink);
+            glow = glow.live_opacity(&paint.lit);
+        }
+        lockup_layer = lockup_layer.child(glow);
     }
     let screen = col().center().gap(16.0 * k).child(lockup_layer).child(claim);
     // `.lc-cover__scan` (shell.css:5131–5142 at 3f8b2e0b2): boot-scan from 0 to 1px, clear through 3px,
@@ -1543,7 +1605,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         })
         .child(screen)
         .child(scan)
-        .children(lighting.map(|lit| lockup_tube(l, lit, glass_w, glass_h)));
+        .children(lighting.map(|lit| lockup_tube(l, lit, glass_w, glass_h, power_paint)));
     let machine = col()
         .absolute(m.x as f32, m.y as f32)
         .w(m.width as f32)
@@ -1771,7 +1833,7 @@ fn lockup_name(size: f32) -> rune::TextStyle {
 
 /// The boot screen's tube laid over the glass while the lockup lights: its scanlines, and one sweep down it
 /// (`.lc-lockup__tube`, `__scan`, `__sweep`). Drawn only while a lighting plays.
-fn lockup_tube(l: &crate::look::controls::Look, lit: crate::look::lockup::LockupFrame, w: f32, h: f32) -> El {
+fn lockup_tube(l: &crate::look::controls::Look, lit: crate::look::lockup::LockupFrame, w: f32, h: f32, paint: Option<&CoverPowerPaint>) -> El {
     let scan_ink = l.c("boot-scan");
     let scan = rune::canvas({
         let mut shape = rune::Shape::new().view_box(w, h);
@@ -1788,21 +1850,24 @@ fn lockup_tube(l: &crate::look::controls::Look, lit: crate::look::lockup::Lockup
     let glow = l.c("boot-glow-soft");
     #[cfg(test)]
     DRAWN_LOCKUP.with(|d| d.set(LockupDrawn { scan: Some(scan_ink), sweep: Some(glow), ..d.get() }));
-    let sweep = col()
+    let mut sweep = col()
         .absolute(0.0, lit.sweep * sweep_h)
         .w(w)
         .h(sweep_h)
         .linear_gradient(std::f32::consts::PI, [(0.0, glow.alpha(0.0)), (0.5, glow), (1.0, glow.alpha(0.0))])
         .key("home-cover-lockup-sweep");
-    col()
+    let mut tube = col()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .opacity(lit.tube)
         .instant_changes()
         .transition(rune::Transition::none())
         .key("home-cover-lockup-tube")
-        .a11y_hidden()
-        .child(scan)
-        .child(sweep)
+        .a11y_hidden();
+    if let Some(paint) = paint {
+        sweep = sweep.live_rect(&paint.sweep);
+        tube = tube.live_opacity(&paint.tube);
+    }
+    tube.child(scan).child(sweep)
 }
 
 /// Use the latest discovery answer without turning a pending probe into a sign-in wall.
@@ -1818,26 +1883,96 @@ pub(super) fn runtime_blocked_label(s: &State, runtime: Option<&str>) -> Option<
         .and_then(|p| match p.outcome { Some("missing") => Some("AI agent not installed"), Some("needs-signin") => Some("Sign-in needed"), _ => None })
 }
 
+#[derive(Default)]
+struct RuntimeChoice<'a> {
+    running: Option<&'a ledger::Summary>,
+    named: Option<&'a ledger::Summary>,
+}
+
+impl<'a> RuntimeChoice<'a> {
+    fn record(&mut self, mission: &'a ledger::Summary) {
+        fn prefers(mission: &ledger::Summary, previous: Option<&ledger::Summary>) -> bool {
+            previous.is_none_or(|prev| mission.updated > prev.updated
+                || (mission.updated == prev.updated && mission.mission_id < prev.mission_id))
+        }
+        if mission.running && prefers(mission, self.running) {
+            self.running = Some(mission);
+        }
+        if !mission.runtime.is_empty() && prefers(mission, self.named) {
+            self.named = Some(mission);
+        }
+    }
+
+    fn resolve(&self, route: Option<&'a str>) -> Option<&'a str> {
+        self.running.filter(|m| !m.runtime.is_empty()).or(self.named)
+            .map(|m| m.runtime.as_str())
+            .or(route)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HOME_SUMMARY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn summaries_for_runtime(s: &State) -> impl Iterator<Item = &ledger::Summary> {
+    let summaries = s.ledger_summaries.values();
+    #[cfg(test)]
+    let summaries = summaries.inspect(|_| HOME_SUMMARY_VISITS.with(|n| n.set(n.get() + 1)));
+    summaries
+}
+
+#[derive(Default)]
+struct TeammateWork<'a> {
+    runtime: RuntimeChoice<'a>,
+    last_worked: Option<&'a str>,
+}
+
+/// One projection shared by the cover caption and all the cards on this build.
+fn home_teammate_work(s: &State) -> HashMap<&str, TeammateWork<'_>> {
+    let mut work: HashMap<_, TeammateWork<'_>> =
+        s.teammates.iter().map(|mate| (mate.id.as_str(), TeammateWork::default())).collect();
+    if work.is_empty() {
+        return work;
+    }
+    let owners = &s.people_panel.team["missionOwners"];
+    for mission in summaries_for_runtime(s) {
+        if let Some(entry) = owners[mission.mission_id.as_str()].as_str().and_then(|id| work.get_mut(id)) {
+            entry.runtime.record(mission);
+        }
+    }
+    crate::teammate_faces::visit_last_worked(s, |id| owners[id].as_str(), |owner, at| {
+        if let Some(entry) = work.get_mut(owner) {
+            entry.last_worked = entry.last_worked.max(Some(at));
+        }
+    });
+    work
+}
+
 /// The live mission's runtime, then the newest recorded runtime, then the saved route.
 /// Owners come from the cached roster record, so drawing never reads the store.
 pub(super) fn runtime_of_teammate<'a>(s: &'a State, id: &str, route: Option<&'a str>) -> Option<&'a str> {
-    let mut owned: Vec<_> = s.ledger_summaries.values().filter(|m|
-        s.people_panel.team["missionOwners"][&m.mission_id].as_str() == Some(id)
-    ).collect();
-    owned.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.mission_id.cmp(&b.mission_id)));
-    owned.iter().find(|m| m.running).map(|m| m.runtime.as_str()).filter(|r| !r.is_empty())
-        .or_else(|| owned.iter().find(|m| !m.runtime.is_empty()).map(|m| m.runtime.as_str()))
-        .or(route)
+    let owners = &s.people_panel.team["missionOwners"];
+    let mut choice = RuntimeChoice::default();
+    for mission in summaries_for_runtime(s) {
+        if owners[mission.mission_id.as_str()].as_str() == Some(id) {
+            choice.record(mission);
+        }
+    }
+    choice.resolve(route)
 }
 
 /// The same projected state supplies both roster surfaces and the board group.
 pub(super) fn teammate_status(s: &State, id: &str, busy: bool, runtime: Option<&str>, role: &str) -> locust_core::teammate_reach::StatusView {
+    teammate_status_for_runtime(s, id, busy, runtime_of_teammate(s, id, runtime), role)
+}
+
+fn teammate_status_for_runtime(s: &State, id: &str, busy: bool, runtime: Option<&str>, role: &str) -> locust_core::teammate_reach::StatusView {
     use locust_core::teammate_reach::{Reach, runtime_reach, status_view};
     let owns = |mission: &str| s.people_panel.team["missionOwners"][mission].as_str() == Some(id);
     let approvals = s.home.waiting_for.keys().filter(|key| owns(key)).count();
     let running = busy || s.flight.as_ref().is_some_and(|f| f.teammate_id == id)
         || s.ledger.as_ref().is_some_and(|p| p.header.id == id && p.snapshot.running);
-    let runtime = runtime_of_teammate(s, id, runtime);
     if let Some(agents) = &s.settings_panel.agents {
         return status_view(runtime.and_then(|id| agents.iter().find(|a| a.id == id)), runtime_reach(agents, true), running, approvals, role);
     }
@@ -1978,10 +2113,9 @@ fn live_line_for(s: &State, teammate: &str) -> Option<String> {
 
 /// When a teammate last worked: the newest conversation recorded as theirs (by owner id), or, newer still, the newest
 /// event of a run of theirs the window watched end (a-teammate-who-just-finished-last-worked-just-now).
+#[cfg(test)]
 pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
-    let owners = &s.people_panel.team["missionOwners"];
-    let listed = s.recent.iter().filter(|r| owners[r.id.as_str()].as_str() == Some(teammate)).map(|r| r.updated.clone()).max();
-    listed.into_iter().chain(crate::teammate_faces::last_worked_for(s, teammate)).max()
+    home_teammate_work(s).get(teammate)?.last_worked.map(str::to_owned)
 }
 
 /// Home's AI agents: the whole list, or, once they are all ready (`agents_fold`), one line -- "Connected accounts",
@@ -2185,7 +2319,7 @@ fn home_roster_notice(l: &crate::look::controls::Look) -> El {
 /// HomeTeam.tsx's section (main 3f8b2e0b2): "Your team" and its count over one grid of cards, three to a row (one when
 /// the section is 600 wide or less), New teammate as the chip in the head. Every size and colour is shell.css's
 /// `.lc-hometeam*` rules (7276-7600, the 0.862 group rule at 25913 and Home's 13px at 26060).
-fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
+fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette, work: &HashMap<&str, TeammateWork<'_>>) -> El {
     // `.lc-hometeam__top`: the head, and New teammate at the far end (`justify-content: space-between`).
     let head = row()
         .w_full()
@@ -2222,7 +2356,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
     // (Working, Needs you, Ready) are the Team roster's (Screens.tsx `teamBoard`), not Home's.
     let mut one = grid().key("home-team-grid");
     for mate in &s.teammates {
-        one = one.child(home_team_card(s, l, p, mate, &faces));
+        one = one.child(home_team_card(s, l, p, mate, &faces, &work[mate.id.as_str()]));
     }
     if crate::scout_cards::invite_offer_active(s) {
         one = one.child(crate::scout_cards::invite_team_tile(s, l));
@@ -2297,6 +2431,7 @@ fn home_team_card(
     p: &Palette,
     mate: &Teammate,
     faces: &HashMap<String, locust_core::face_status::StatusView>,
+    work: &TeammateWork<'_>,
 ) -> El {
     // main shell.css:7339–7351,23856–23860,24001–24011, in cascade order.
     let runtime = mate.runtime.as_deref().unwrap_or("codex");
@@ -2347,7 +2482,8 @@ fn home_team_card(
     }
     let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
     let live = live_line_for(s, &mate.id);
-    let status = teammate_status(s, &mate.id, mate.busy || live.is_some(), mate.runtime.as_deref(), &mate.role);
+    let recorded_runtime = work.runtime.resolve(mate.runtime.as_deref());
+    let status = teammate_status_for_runtime(s, &mate.id, mate.busy || live.is_some(), recorded_runtime, &mate.role);
     // HomeTeam.tsx (0.606/0.609/0.610): the state beside the name, the same fact the sidebar face draws; while they
     // wait, what on, under the name in the role's place; idle, what they last did on hover.
     let activity = faces.get(&mate.id).map_or(locust_core::bot_rig::FaceActivity::Idle, |v| v.activity);
@@ -2459,7 +2595,7 @@ fn home_team_card(
         card = card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"));
     }
     if state.is_none() {
-        let last_worked = locust_core::home_team_state::last_worked_phrase(last_worked_at(s, &mate.id).as_deref(), chrono::Utc::now());
+        let last_worked = locust_core::home_team_state::last_worked_phrase(work.last_worked, chrono::Utc::now());
         card = card.help(last_worked);
     }
     let _ = p;
@@ -2636,14 +2772,17 @@ fn away_card(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
 }
 
 pub(super) fn home_view(s: &State, p: &Palette) -> El {
+    #[cfg(test)]
+    HOME_BUILDS.with(|n| n.set(n.get() + 1));
     let l = crate::look::controls::Look::of(p);
+    let work = home_teammate_work(s);
     // Home's spacing: normal, or tight when even the smallest cover does not fit (FirstLaunch.tsx `homeIsShort`).
     let (pad, gap) = locust_core::home_cover::home_spacing(s.home.fit.tight);
     // The sections in an inner column that is only as tall as they are: in the window, the scroll pane stretches its
     // content to its own height, so the outer column read as the pane's height and Home was always short.
     let mut body = HomeColumn { el: col().w_full().gap(gap as f32), count: 0 };
     // FirstLaunch.tsx: Home opens on the cover; it has no close button of its own (the rail and the sidebar leave it).
-    body = body.child(cover(s, &l, cover_status(s)));
+    body = body.child(cover(s, &l, cover_status(s, &work)));
     if let Some(claim) = home_discovery_claim(s, &l) {
         body = body.child(claim);
     }
@@ -2683,7 +2822,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         if let Some(scout) = crate::scout_cards::home_section(s, &l) {
             body = body.child(scout);
         }
-        body = body.child(home_team(s, &l, p));
+        body = body.child(home_team(s, &l, p, &work));
     }
 
     // FirstLaunch.tsx:972-985: the folder strip is part of `teamAndFolder`, drawn after the team (and its roster notice).
@@ -4118,6 +4257,61 @@ mod renderer_runtime_tests {
     fn runtime_ownership_uses_ids_even_when_another_teammate_has_the_same_name() {
         let s = with_missions(&[("running", "codex")]);
         assert_eq!(runtime_of_teammate(&s, "tm_other", Some("claude")), Some("claude"));
+    }
+
+    #[test]
+    fn home_caption_and_cards_share_one_summary_pass() {
+        let mut s = State::default();
+        crate::team_scene(&mut s);
+        for (id, owner, updated, running, runtime) in [
+            ("a", "codec", "2", true, "claude"),
+            ("b", "codec", "2", true, "opencode"),
+            ("c", "codec", "3", false, "cursor"),
+            ("d", "argon", "4", true, ""),
+            ("e", "argon", "3", true, "codex"),
+            ("f", "argon", "5", false, "cursor"),
+            ("g", "someone_else", "9", true, "codex"),
+        ] {
+            s.people_panel.team["missionOwners"][id] = serde_json::json!(owner);
+            s.ledger_summaries.insert(id.into(), ledger::Summary {
+                mission_id: id.into(),
+                updated: updated.into(),
+                runtime: runtime.into(),
+                running,
+                ..Default::default()
+            });
+        }
+        s.recent = [("a", "4"), ("d", "2"), ("e", "6")].into_iter().map(|(id, updated)| ConversationRow {
+            id: id.into(),
+            updated: updated.into(),
+            teammate: String::new(),
+            title: String::new(),
+            started_by: String::new(),
+            state: "completed".into(),
+        }).collect();
+        s.mission_owners.insert("a".into(), "codec".into());
+        s.mission_owners.insert("e".into(), "scout".into());
+        s.live_faces.last_at_by_mission.insert("a".into(), "5".into());
+        s.live_faces.last_at_by_mission.insert("e".into(), "3".into());
+
+        let work = home_teammate_work(&s);
+        assert_eq!(work["codec"].runtime.resolve(None), Some("claude"), "the lower id wins the running tie");
+        assert_eq!(work["argon"].runtime.resolve(None), Some("cursor"), "an unnamed newest run falls back to the newest named record");
+        assert_eq!(work["scout"].runtime.resolve(Some("opencode")), Some("opencode"));
+        assert_eq!(work["codec"].last_worked, Some("5"), "the live event wins over the list");
+        assert_eq!(work["argon"].last_worked, Some("6"), "a listed owner still gets the row");
+        assert_eq!(work["scout"].last_worked, Some("6"), "the live owner also gets that row");
+
+        let summaries = s.ledger_summaries.len();
+        let mut rt = rune::Runtime::new(s, |s, _| home_view(s, &Palette::new(true)), (1200.0, 1800.0), rune::Env::new(true, 1.0));
+        HOME_SUMMARY_VISITS.with(|n| n.set(0));
+        HOME_BUILDS.with(|n| n.set(0));
+        rt.invalidate();
+        rt.frame(0.0);
+        assert!(rt.find("home-card-codec").is_some() && rt.find("home-card-argon").is_some() && rt.find("home-card-scout").is_some());
+        let builds = HOME_BUILDS.with(std::cell::Cell::get);
+        assert!(builds > 0);
+        assert_eq!(HOME_SUMMARY_VISITS.with(std::cell::Cell::get), summaries * builds);
     }
     #[test]
     fn home_and_team_draw_the_signed_out_warning_and_presence_from_the_same_status() {
