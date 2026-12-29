@@ -127,7 +127,10 @@ fn may_define(src: &str) -> bool {
 /// so a source that may hold one parses whole. A stream's parse may have left its last lines
 /// out, so a cut is only ever at or before `base_len`.
 fn extend(base: &Parsed, base_len: usize, src: &str, parse: fn(&str, bool) -> ParsedDoc) -> Option<Parsed> {
-    let i = base.cuts.iter().rposition(|c| c.at <= base_len && src[c.at..base_len].contains('\n'))?;
+    // A table is one only once its delimiter row is finished too: until then more on that line
+    // can turn it back into lines of the paragraph above it.
+    let lines = |c: &Cut| if matches!(base.doc.0.get(c.blocks), Some(Block::Table(_))) { 2 } else { 1 };
+    let i = base.cuts.iter().rposition(|c| c.at <= base_len && src[c.at..base_len].matches('\n').nth(lines(c) - 1).is_some())?;
     let cut = base.cuts[i];
     if cut.at == 0 || cut.blocks >= base.doc.0.len() || may_define(src) {
         return None;

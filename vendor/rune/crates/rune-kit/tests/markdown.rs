@@ -1021,3 +1021,15 @@ fn a_growing_reply_with_brackets_before_a_colon_grows_its_parse() {
         assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io"], "{def:?}");
     }
 }
+
+#[test]
+fn a_table_that_turns_back_into_text_rejoins_the_paragraph_above_it() {
+    // Under a paragraph, `| a |` over `|-` starts a table; one more letter on the dash line makes it text again, which
+    // runs on in the paragraph above. A reply growing its parse kept that paragraph as it was and parsed the lines below
+    // it as a paragraph of their own.
+    for doc in ["i\n|`\n|-[", "d\n|i\n|-b", "Some text\n| a | b |\n|---|--x and more", "x\n\ny\n| a |\n|-:x"] {
+        for (cut, _) in doc.char_indices().skip(1).chain([(doc.len(), ' ')]) {
+            assert_eq!(*parse_cached(&doc[..cut]), parse(&doc[..cut]), "{:?}", &doc[..cut]);
+        }
+    }
+}
