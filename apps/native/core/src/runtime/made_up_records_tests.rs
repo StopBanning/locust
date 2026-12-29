@@ -1,8 +1,8 @@
-//! Made-up input for every reader of what an agent sends (Kilo's runs are read by OpenCode's reader): the records each agent wrote in a recorded run (the
-//! Electron adapters' fixtures), then the same run with its lines cut in the middle, records twice, in the wrong
-//! order, with values of the wrong type, very long and very deep values. Whatever comes, a reader must not panic, must
-//! answer each record with a bounded number of events of bounded size, must end its turn exactly once when told the
-//! process is gone, and must read nothing after that.
+//! Made-up input for every reader of what an agent sends (Kilo's runs are read by the ACP reader): the records each
+//! agent wrote in a recorded run (the Electron adapters' fixtures), then the same run with its lines cut in the middle,
+//! records twice, in the wrong order, with values of the wrong type, very long and very deep values. Whatever comes, a
+//! reader must not panic, must answer each record with a bounded number of events of bounded size, must end its turn
+//! exactly once when told the process is gone, and must read nothing after that.
 use serde_json::{Value, json};
 
 use super::Event;
