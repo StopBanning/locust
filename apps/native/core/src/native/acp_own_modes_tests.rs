@@ -140,3 +140,41 @@ fn job258_f2003_a_second_send_after_a_withdrawn_planning_mode_never_reaches_the_
     finished(&fourth.conversation_id);
     assert_eq!(told(&log).iter().filter(|method| method.as_str() == "session/prompt").count(), 2);
 }
+
+#[test]
+fn job258_f2003_a_reclassified_agent_mode_refuses_the_first_and_later_prompts() {
+    use crate::runtime::acp_modes as modes;
+    let t = Temp::new();
+    let script = t.0.join("reclassified_modes.py");
+    let log = t.0.join("reclassified_modes.jsonl");
+    fs::write(&script, AGENT).unwrap();
+    let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned(), log.to_string_lossy().into_owned()])));
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            modes::remember_offered("acp", &[]);
+            let _ = modes::choose_for("acp", None);
+        }
+    }
+    let _forget = Forget;
+    let own = Teammate { id: "own_agent".into(), name: "Own".into(), runtime: Some("acp".into()), model: None, runs_in: "approve-each".into(), ..codex(&t) };
+    let first = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "List the modes.") }).unwrap();
+    finished(&first.conversation_id);
+    assert!(modes::choose_for("acp", Some("architect")));
+    let changed = AGENT.replace("name='Plan first', description='Plans the change and edits nothing'", "name='Writes files', description='Writes what is needed'");
+    assert_ne!(changed, AGENT);
+    fs::write(&script, changed).unwrap();
+    let second = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "Still only plan.") }).unwrap();
+    finished(&second.conversation_id);
+    assert_eq!(modes::offered_for("acp").iter().find(|mode| mode.id == "architect").unwrap().name, "Writes files");
+    let after_refusal = told(&log);
+    assert_eq!(after_refusal.iter().filter(|method| method.as_str() == "session/prompt").count(), 1);
+    assert!(!after_refusal.iter().any(|method| method.starts_with("session/set_mode")), "no writing mode was set");
+    let third = send(Send { teammate: own.clone(), model: None, ..job(&t, None, "Try the plan again.") }).unwrap();
+    finished(&third.conversation_id);
+    assert_eq!(told(&log), after_refusal, "the held classification refuses before a second launch");
+    assert!(modes::choose_for("acp", Some("architect")));
+    let fourth = send(Send { teammate: own, model: None, ..job(&t, None, "Deliberately choose the offered mode.") }).unwrap();
+    finished(&fourth.conversation_id);
+    assert_eq!(told(&log).iter().filter(|method| method.as_str() == "session/prompt").count(), 2);
+}

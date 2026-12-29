@@ -249,6 +249,7 @@ pub struct Acp {
     prompt_started: Option<Instant>,
     /// The agent's own mode the person chose for it, set before the prompt (round 32, Colin's ask 50).
     agent_mode: Option<String>,
+    agent_mode_reads_only: bool,
     /// The modes the agent offered when its session opened, in its own words.
     modes_offered: Vec<super::acp_modes::AgentMode>,
     modes_observed: bool,
@@ -375,6 +376,7 @@ impl Acp {
             stderr,
             prompt_started: None,
             agent_mode: None,
+            agent_mode_reads_only: false,
             modes_offered: Vec::new(),
             modes_observed: false,
             reads_only: false,
@@ -383,6 +385,12 @@ impl Acp {
     /// Runs the turn in one of the agent's own modes (`session/set_mode`); None leaves it in its own current mode.
     pub fn with_agent_mode(mut self, mode: Option<String>) -> Self {
         self.agent_mode = mode;
+        self
+    }
+
+    pub fn with_agent_choice(mut self, chosen: Option<super::acp_modes::ChosenMode>) -> Self {
+        self.agent_mode_reads_only = chosen.as_ref().is_some_and(|mode| mode.read_only);
+        self.agent_mode = chosen.map(|mode| mode.id);
         self
     }
     /// The modes the agent offered when its session opened, for the mode menu.
@@ -807,6 +815,9 @@ impl Acp {
             let Some(mode) = self.modes_offered.iter().find(|m| m.id == id).cloned() else {
                 return Err(err(super::acp_modes::WITHDRAWN_MODE));
             };
+            if self.agent_mode_reads_only && !super::acp_modes::reads_only(&mode) {
+                return Err(err(super::acp_modes::CHANGED_MODE));
+            }
             if session["modes"]["currentModeId"] != id.as_str() {
                 self.request("session/set_mode", json!({"sessionId":self.normal.thread,"modeId":id}), deadline)?;
             }

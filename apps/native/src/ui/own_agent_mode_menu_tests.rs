@@ -23,6 +23,7 @@ struct Forget;
 impl Drop for Forget {
     fn drop(&mut self) {
         locust_core::runtime::acp_modes::remember_offered("acp", &[]);
+        let _ = locust_core::runtime::acp_modes::choose_for("acp", None);
     }
 }
 
@@ -160,6 +161,8 @@ fn job258_f2003_a_withdrawn_mode_needs_an_explicit_new_menu_choice() {
     open_menu(&mut rt);
     assert!(modes::chosen_for_launch("acp").is_err(), "an ordinary second Send would refuse");
     assert!(rt.find("mode-own-architect").is_none(), "an absent mode is not offered");
+    assert_eq!(chip_label(&rt), "Mode: Choose a mode again");
+    assert!(texts(&rt).iter().any(|line| line == modes::WITHDRAWN_MODE));
     press(&mut rt, "mode-own-code");
     assert_eq!(modes::chosen_for_launch("acp").unwrap().as_deref(), Some("code"));
 
@@ -173,4 +176,42 @@ fn job258_f2003_a_withdrawn_mode_needs_an_explicit_new_menu_choice() {
     press(&mut rt, "mode-own-default");
     assert_eq!(modes::chosen_for_launch("acp"), Ok(None));
     assert!(!rt.state.mode_menu);
+    // The stale default press is refused if the agent has offered modes
+    // since the draw. A keyboard pick is also a deliberate choice.
+    modes::remember_offered("acp", &list);
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    modes::remember_offered("acp", &list[..1]);
+    press(&mut rt, "mode-own-default");
+    assert!(modes::chosen_for_launch("acp").is_err(), "the old default button cannot clear the new offering");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("1".into()), mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(modes::chosen_for_launch("acp"), Ok(None));
+    assert!(!rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_reclassified_mode_has_no_check_until_deliberately_chosen() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    let mut changed = list.clone();
+    changed[1].name = "Writes files".into();
+    modes::remember_offered("acp", &changed);
+    open_menu(&mut rt);
+    assert_eq!(chip_label(&rt), "Mode: Choose a mode again");
+    assert!(!checked(&rt, "mode-own-architect"), "new writing semantics are not checked as chosen");
+    assert!(modes::chosen_for_launch("acp").is_err());
+    press(&mut rt, "mode-own-architect");
+    assert_eq!(modes::chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+    assert_eq!(chip_label(&rt), "Mode: Writes files");
 }

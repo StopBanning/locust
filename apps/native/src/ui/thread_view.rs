@@ -2467,13 +2467,12 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
     let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
-    let (offered, chosen) = if runtime == "acp" {
-        locust_core::runtime::acp_modes::snapshot_for(&runtime)
+    let (offered, chosen, problem) = if runtime == "acp" {
+        locust_core::runtime::acp_modes::menu_snapshot(&runtime)
     } else { Default::default() };
     let own = locust_core::mode_facts::own_modes_from(&offered);
-    let withdrawn = chosen.as_ref().is_some_and(|id| !offered.iter().any(|mode| mode.id == *id));
-    if withdrawn {
-        menu = menu.child(text(locust_core::runtime::acp_modes::WITHDRAWN_MODE)
+    if let Some(problem) = problem {
+        menu = menu.child(text(problem)
             .font(type_::BODY).color(l.c("text-muted")).wrap().px(l.t.px("space-5")));
         if own.is_empty() {
             // The agent offered nothing: only an explicit default press
@@ -2487,9 +2486,11 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
             let said = mode.description.clone().unwrap_or_default();
             let desc = (!said.is_empty()).then(|| (said.as_str(), l.c("text-muted")));
             let id = mode.id.clone();
-            let item = menu_item(l, &format!("mode-own-{}", mode.id), &mode.label, desc, chosen.as_deref() == Some(mode.id.as_str()), true)
+            let read_only = mode.read_only;
+            let item = menu_item(l, &format!("mode-own-{}", mode.id), &mode.label, desc,
+                problem.is_none() && chosen.as_deref() == Some(mode.id.as_str()), true)
                 .role("menuitemradio")
-                .on_press(move |s: &mut State| choose_own_mode(s, &id));
+                .on_press(move |s: &mut State| choose_own_mode(s, &id, read_only));
             menu = menu.child(item);
         }
         return menu;
@@ -2547,8 +2548,8 @@ fn choose_mode(s: &mut State, mode: &str) {
 
 /// One of your own agent's modes chosen in the menu, by a press or by its digit: kept for its next turn, which sets it
 /// with session/set_mode (core native.rs `with_agent_mode`). Locust's own mode for the run is left as it was.
-fn choose_own_mode(s: &mut State, id: &str) {
-    if locust_core::runtime::acp_modes::choose_for("acp", Some(id)) {
+fn choose_own_mode(s: &mut State, id: &str, read_only: bool) {
+    if locust_core::runtime::acp_modes::choose_offered_mode("acp", id, read_only) {
         s.mode_menu = false;
     } else {
         s.status = "The agent's mode could not be saved. Choose an offered mode again.".into();
@@ -2568,8 +2569,9 @@ fn choose_own_default(s: &mut State) {
 /// The name of the mode your own agent was set to from the menu, while it still offers it: what the chip says.
 fn own_mode_chosen(runtime: &str) -> Option<String> {
     if runtime != "acp" { return None; }
-    let (offered, chosen) = locust_core::runtime::acp_modes::snapshot_for(runtime);
+    let (offered, chosen, problem) = locust_core::runtime::acp_modes::menu_snapshot(runtime);
     let chosen = chosen?;
+    if problem.is_some() { return Some("Choose a mode again".into()); }
     Some(locust_core::mode_facts::own_modes_from(&offered).into_iter()
         .find(|mode| mode.id == chosen).map(|mode| mode.label).unwrap_or_else(|| "Choose a mode again".into()))
 }
@@ -2598,7 +2600,7 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     if !own.is_empty() {
         let Some(mode) = own.get(nth) else { return false };
         let id = mode.id.clone();
-        choose_own_mode(s, &id);
+        choose_own_mode(s, &id, mode.read_only);
         return true;
     }
     let policy = locust_core::org_policy::current();

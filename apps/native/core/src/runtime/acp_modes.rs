@@ -15,6 +15,38 @@ const LONGEST_ID: usize = 256;
 const FILE_NAME: &str = "acp-modes.json";
 const SCHEMA_VERSION: u64 = 1;
 pub const WITHDRAWN_MODE: &str = "The agent no longer offers the mode chosen for it, so it was not started. Choose one of its modes again.";
+pub const CHANGED_MODE: &str = "The agent's chosen mode no longer reads only. Nothing was started. Choose one of its modes again.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenMode {
+    pub id: String,
+    pub read_only: bool,
+}
+
+fn held_choice(entry: &Value, offered: &[AgentMode]) -> Result<Option<ChosenMode>, String> {
+    let id = match &entry["chosen"] {
+        Value::Null => return Ok(None),
+        Value::String(id) => id.clone(),
+        _ => return Err("The saved agent modes could not be read.".into()),
+    };
+    let read_only = match &entry["chosenReadOnly"] {
+        Value::Bool(value) => *value,
+        // Old records did not store the classification. Use the old
+        // offering before replacing it; an absent old choice is uncertain.
+        Value::Null => offered.iter().find(|mode| mode.id == id).map_or(true, reads_only),
+        _ => return Err("The saved agent modes could not be read.".into()),
+    };
+    Ok(Some(ChosenMode { id, read_only }))
+}
+
+fn choice_problem(offered: &[AgentMode], chosen: Option<&ChosenMode>) -> Option<&'static str> {
+    let chosen = chosen?;
+    match offered.iter().find(|mode| mode.id == chosen.id) {
+        None => Some(WITHDRAWN_MODE),
+        Some(mode) if chosen.read_only && !reads_only(mode) => Some(CHANGED_MODE),
+        _ => None,
+    }
+}
 
 /// One mode an agent offers, in its own words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,16 +145,23 @@ impl AcpModesStore {
         if modes.is_empty() && !known.contains_key(agent) { return Ok(()); }
         // A withdrawn explicit choice is not an invitation to use the
         // agent's default (which may write). Hold it until the person chooses.
-        let chosen = known.get(agent).and_then(|e| e["chosen"].as_str()).map(str::to_owned);
-        known.insert(agent.into(), json!({"offered": modes.iter().map(mode_json).collect::<Vec<_>>(), "chosen": chosen}));
+        let chosen = match known.get(agent) {
+            Some(entry) => {
+                let old: Vec<_> = entry["offered"].as_array().ok_or("The saved agent modes could not be read.")?.iter().filter_map(mode_of).collect();
+                held_choice(entry, &old)?
+            }
+            None => None,
+        };
+        known.insert(agent.into(), json!({"offered": modes.iter().map(mode_json).collect::<Vec<_>>(),
+            "chosen": chosen.as_ref().map(|choice| &choice.id), "chosenReadOnly": chosen.as_ref().map(|choice| choice.read_only)}));
         self.persist(known)
     }
     /// The person's choice of one of the modes currently offered. A stale menu
     /// cannot overwrite a newer offering, and a failed save is not success.
     pub fn choose(&mut self, agent: &str, id: Option<&str>) -> bool {
-        self.choose_checked(agent, id).unwrap_or(false)
+        self.choose_checked(agent, id, None).unwrap_or(false)
     }
-    fn choose_checked(&mut self, agent: &str, id: Option<&str>) -> Result<bool, String> {
+    fn choose_checked(&mut self, agent: &str, id: Option<&str>, expected_read_only: Option<bool>) -> Result<bool, String> {
         let _gate = crate::shared_write::lock(&self.store, FILE_NAME)?;
         let mut known = self.read()?;
         let Some(entry) = known.get_mut(agent) else { return Ok(id.is_none()) };
@@ -131,19 +170,25 @@ impl AcpModesStore {
         if id.map_or(!offered.is_empty(), |id| !offered.iter().any(|m| m["id"] == id)) {
             return Ok(false);
         }
+        let chosen_mode = id.and_then(|id| offered.iter().find(|mode| mode["id"] == id)).and_then(mode_of);
+        if id.is_some() && chosen_mode.is_none() { return Ok(false); }
+        let read_only = chosen_mode.as_ref().map(reads_only);
+        if expected_read_only.is_some() && read_only != expected_read_only { return Ok(false); }
         entry["chosen"] = json!(id);
+        entry["chosenReadOnly"] = json!(read_only);
         self.persist(known)?;
         Ok(true)
     }
-    fn snapshot(&self, agent: &str) -> Result<(Vec<AgentMode>, Option<String>), String> {
+    fn checked_snapshot(&self, agent: &str) -> Result<(Vec<AgentMode>, Option<ChosenMode>), String> {
         let known = self.read()?;
-        let modes = known.get(agent);
-        if modes.is_some_and(|e| !e["offered"].is_array() || !(e["chosen"].is_null() || e["chosen"].is_string())) {
-            return Err("The saved agent modes could not be read.".into());
-        }
-        let offered = modes.and_then(|e| e["offered"].as_array()).into_iter().flatten().filter_map(mode_of).collect();
-        let chosen = modes.and_then(|e| e["chosen"].as_str()).map(str::to_owned);
+        let Some(entry) = known.get(agent) else { return Ok(Default::default()); };
+        let offered = entry["offered"].as_array().ok_or("The saved agent modes could not be read.")?
+            .iter().filter_map(mode_of).collect::<Vec<_>>();
+        let chosen = held_choice(entry, &offered)?;
         Ok((offered, chosen))
+    }
+    fn snapshot(&self, agent: &str) -> Result<(Vec<AgentMode>, Option<String>), String> {
+        self.checked_snapshot(agent).map(|(offered, chosen)| (offered, chosen.map(|choice| choice.id)))
     }
     pub fn chosen(&self, agent: &str) -> Option<String> {
         self.snapshot(agent).ok()?.1
@@ -201,16 +246,30 @@ pub fn snapshot_for(agent: &str) -> (Vec<AgentMode>, Option<String>) {
 /// An unreadable mode file must not launch an agent in its own default mode,
 /// which may be a writing mode. The runner refuses before starting the agent.
 pub fn chosen_for_launch(agent: &str) -> Result<Option<String>, String> {
-    with_store(|s| s.snapshot(agent))
+    checked_choice_for_launch(agent).map(|chosen| chosen.map(|choice| choice.id))
+}
+
+/// Carry the saved classification to the real session, whose offering can
+/// have changed after this read, or before the agent next starts.
+pub fn checked_choice_for_launch(agent: &str) -> Result<Option<ChosenMode>, String> {
+    with_store(|s| s.checked_snapshot(agent))
         .ok_or_else(|| "The saved agent modes could not be read.".to_owned())?
         .map_err(|_| "The saved agent modes could not be read, so the agent was not started.".to_owned())
         .and_then(|(offered, chosen)| {
-            if chosen.as_ref().is_some_and(|id| !offered.iter().any(|mode| mode.id == *id)) {
-                Err(WITHDRAWN_MODE.to_owned())
+            if let Some(why) = choice_problem(&offered, chosen.as_ref()) {
+                Err(why.to_owned())
             } else {
                 Ok(chosen)
             }
         })
+}
+
+/// The menu's chosen ID and possible refusal are from the same held snapshot.
+pub fn menu_snapshot(agent: &str) -> (Vec<AgentMode>, Option<String>, Option<&'static str>) {
+    with_store(|s| s.checked_snapshot(agent)).and_then(Result::ok).map(|(offered, chosen)| {
+        let problem = choice_problem(&offered, chosen.as_ref());
+        (offered, chosen.map(|choice| choice.id), problem)
+    }).unwrap_or_default()
 }
 
 /// The mode the person chose for `agent`, including a withdrawn choice awaiting a new pick.
@@ -221,6 +280,11 @@ pub fn chosen_for(agent: &str) -> Option<String> {
 /// The person's choice from the mode menu (None: the agent's own default); false for a mode the agent never offered.
 pub fn choose_for(agent: &str, id: Option<&str>) -> bool {
     with_store(|store| store.choose(agent, id)).unwrap_or(false)
+}
+
+/// A pointer press offers the classification that was actually drawn.
+pub fn choose_offered_mode(agent: &str, id: &str, read_only: bool) -> bool {
+    with_store(|store| store.choose_checked(agent, Some(id), Some(read_only)).unwrap_or(false)).unwrap_or(false)
 }
 
 /// The modes `agent` offered at its last session, for the mode menu.
