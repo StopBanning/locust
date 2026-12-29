@@ -2,6 +2,7 @@
 //! persists cloud tasks started from Locust and drives start, refresh, diff,
 //! and apply through injected `codex` and `git` runners.
 
+use crate::runtime::process::spawn_when_free;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -141,11 +142,16 @@ fn without_window(command: &mut Command) -> &mut Command {
 
 fn run_codex(path: &Path, args: &[&str], cwd: &Path) -> Result<Ran, String> {
     crate::cloud_tasks::run_leaving_no_log(args, cwd, |args, cwd| {
-        let out = without_window(&mut Command::new(path))
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .map_err(|err| err.to_string())?;
+        let out = spawn_when_free(
+            without_window(&mut Command::new(path))
+                .args(args)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .and_then(|child| child.wait_with_output())
+        .map_err(|err| err.to_string())?;
         Ok(Ran::new(
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout),
@@ -160,14 +166,15 @@ fn run_cloud_exec(
     cwd: &Path,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Ran, String> {
-    let mut child = without_window(&mut Command::new(path))
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| err.to_string())?;
+    let mut child = spawn_when_free(
+        without_window(&mut Command::new(path))
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|err| err.to_string())?;
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
     let mut stderr = child.stderr.take().expect("piped stderr");
     let (status, stderr) = std::thread::scope(|scope| {
