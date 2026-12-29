@@ -26,7 +26,7 @@ impl Scene {
         self.end_path(i);
         self.nodes[i].frame = frame;
         self.track_set(i, prop::FRAME, frame);
-        self.nodes[i].dirty = true;
+        self.mark(i);
     }
 
     /// Sets a property immediately (direct manipulation).
@@ -112,7 +112,9 @@ impl Scene {
         if let Some(slot) = self.nodes[i].tracks.get_mut(p.0 as usize) {
             *slot = Some(id);
         }
-        self.nodes[i].dirty |= changed;
+        if changed {
+            self.mark(i);
+        }
     }
 
     pub(super) fn intent(&mut self, id: NodeId, bits: u32, seconds: f32) {

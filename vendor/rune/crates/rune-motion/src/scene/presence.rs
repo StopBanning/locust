@@ -77,6 +77,7 @@ impl Scene {
             ride_trailing: false,
             tracks: [None; B],
             dirty: true,
+            queued: false,
             world: Rect::ZERO,
             origin: Vec2::ZERO,
             last: None,
@@ -103,6 +104,7 @@ impl Scene {
         }
         if parent == NONE { self.root_tail = i; } else { self.nodes[parent as usize].last_child = i; }
         self.index.insert(id.0, i);
+        self.marked.push(i);
         self.order_dirty = true;
         let enter = spec.transition.entry();
         if animate {
@@ -169,7 +171,10 @@ impl Scene {
         if rem.reveal.is_some() {
             n.reveal = rem.reveal;
         }
-        n.dirty = true;
+        if !n.dirty {
+            n.dirty = true;
+            self.marked.push(i as u32);
+        }
         let exit = n.transition.springs.exit;
         if unplayed {
             self.track_set(i, prop::PRESENCE, 1.0);
@@ -236,7 +241,10 @@ impl Scene {
             }
         }
         n.fx_b = FX_ID;
-        n.dirty = true;
+        if !n.dirty {
+            n.dirty = true;
+            self.marked.push(i as u32);
+        }
         let enter = n.transition.entry();
         let id = n.id;
         self.track_animate(i, prop::PRESENCE, 1.0, Anim::from(enter));
