@@ -101,6 +101,10 @@ fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_w
     press(&mut rt, "missing-model-picker");
     rt.frame(0.05);
     rt.frame(0.05);
+    // A first look at the models takes a moment; the search has the cursor as soon as they are there.
+    rt.update(|s, _| { s.models.insert("tm_codec".into(), crate::engine::parse_models(r#"[{"runtime":"antigravity","models":[{"id":"gemini-new","name":"Gemini New","efforts":[]}]}]"#).unwrap()); });
+    rt.frame(0.05);
+    rt.frame(0.05);
     assert!(rt.elements().into_iter().any(|e| !e.exiting && e.focused && e.key.as_deref() == Some("model-search")));
     assert_eq!(rt.state.model_menu.as_deref(), Some("tm_codec"));
     assert_eq!(rt.state.draft.text, WORDS);
