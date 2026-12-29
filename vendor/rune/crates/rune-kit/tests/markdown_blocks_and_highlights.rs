@@ -735,3 +735,16 @@ fn a_bare_url_with_a_long_run_of_closing_marks_parses_in_one_pass() {
     let urls: Vec<_> = p.links.iter().map(|l| l.2.as_str()).collect();
     assert_eq!(urls, ["https://a.io/(x)", "https://a.io/[x]", "https://a.io/x", "https://a.io/x"]);
 }
+
+#[test]
+fn a_long_word_full_of_would_be_links_parses_in_one_pass() {
+    // Every `www.` or `https://` that could start a link read the rest of its word again, so a few hundred kilobytes of
+    // them in one word took minutes. A word gives up after a few that aren't links; a real one after a false start links.
+    for piece in ["(www.", "_www.", "*https://", "[http://"] {
+        let src = format!("x {}", piece.repeat(40_000));
+        let Block::Para(p) = &parse(&src)[0] else { panic!() };
+        assert!(p.links.is_empty(), "{piece}");
+    }
+    let Block::Para(p) = &parse("see (www.(https://a.io/x)")[0] else { panic!() };
+    assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io/x"]);
+}
