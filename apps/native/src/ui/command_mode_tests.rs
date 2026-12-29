@@ -112,3 +112,54 @@ fn shows_the_persons_command_its_output_and_its_exit_code_and_stop_only_while_it
     assert!(said.iter().any(|w| w.starts_with("Exit 0")), "{said:?}");
     assert!(stop_button(&rt).is_none(), "{said:?}");
 }
+
+// Job 259: OwnCommand.tsx:5–10, shell.css:24853–24859. The mode
+// explanation is ordinary muted text, not the amber mark's colour.
+#[test]
+fn command_mode_explanation_has_readable_drawn_light_ink_after_typing_bang() {
+    fn light_thread(s: &mut State) {
+        crate::scenes::thread_end_scene(s);
+        s.appearance = Some(false);
+    }
+    const SCENES: &[(&str, fn(&mut State))] = &[("command-mode-contrast",light_thread)];
+    static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let n=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    let dir=Dir(std::env::temp_dir().join(format!("locust-command-contrast-{}-{n}",std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let png=dir.0.join("screen.png");let tree=dir.0.join("tree.json");let script=dir.0.join("keys.json");
+    // No Enter: this is only a person writing the next command in the box.
+    std::fs::write(&script,serde_json::to_vec(&serde_json::json!([
+        {"t":0.25,"type":"tap","key":"composer"},{"t":0.6,"type":"type","text":"!printf sample"}
+    ])).unwrap()).unwrap();
+    crate::picture_render(SCENES,vec![
+        "--scene".into(),"command-mode-contrast".into(),"--theme".into(),"light".into(),
+        "--size".into(),"1240x860".into(),"--scale".into(),"1".into(),"--at".into(),"1.25".into(),
+        "--snap".into(),png.to_string_lossy().into_owned(),"--tree".into(),tree.to_string_lossy().into_owned(),
+        "--script".into(),script.to_string_lossy().into_owned()
+    ]);
+    let tree:serde_json::Value=serde_json::from_slice(&std::fs::read(tree).unwrap()).unwrap();
+    let all=tree["elements"].as_array().unwrap();
+    let draft=all.iter().find(|e| e["key"]=="composer").unwrap();
+    assert_eq!(draft["text"],"!printf sample");assert_eq!(draft["focused"],true);
+    let note=all.iter().find(|e| e["text"]==own_command::MODE_NOTE).expect("actual mode explanation");
+    assert_eq!(note["role"],"status");
+    assert!(!all.iter().any(|e|e["key"].as_str().is_some_and(|k|k.starts_with("command-stop-"))),"no command was started");
+    let image=rune::text::pixel_compare::Image::read_png(&png).expect("actual drawn command mode");
+    let rect:[f64;4]=std::array::from_fn(|i|note["rect"][i].as_f64().unwrap());
+    let (x0,y0)=(rect[0].ceil().max(0.0) as usize,rect[1].ceil().max(0.0) as usize);
+    let x1=(rect[0]+rect[2]).floor().min(image.width as f64) as usize;
+    let y1=(rect[1]+rect[3]).floor().min(image.height as f64) as usize;
+    assert!(x1>x0&&y1>y0);
+    let mut colors=std::collections::HashMap::<[u8;3],usize>::new();
+    for y in y0..y1{for x in x0..x1{
+        let at=(y*image.width as usize+x)*3;
+        *colors.entry([image.rgb[at],image.rgb[at+1],image.rgb[at+2]]).or_default()+=1;
+    }}
+    let lum=|rgb:[u8;3]|{let d=rgb.map(|v|{let v=f64::from(v)/255.0;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
+        0.2126*d[0]+0.7152*d[1]+0.0722*d[2]};
+    let bg=*colors.iter().max_by_key(|(_,n)|**n).unwrap().0;
+    let fg=*colors.keys().min_by(|a,b|lum(**a).total_cmp(&lum(**b))).unwrap();
+    let contrast=(lum(bg)+0.05)/(lum(fg)+0.05);
+    assert!(contrast>=4.5&&fg.iter().zip([95,101,99]).all(|(&a,b)|a.abs_diff(b)<=12),
+        "actual command-mode explanation {fg:?} against {bg:?}: {contrast:.3}:1, must be readable muted text");
+}
