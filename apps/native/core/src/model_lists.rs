@@ -231,13 +231,14 @@ mod model_choice_tests {
         offers.acp.insert("acp_pebble".into(), offered(now, "Pebble", ["replacement".into()].into_iter()));
         for runtime in ["cursor", "opencode", "antigravity"] {
             let agent = crate::failure_words::runtime_display_name(runtime);
-            assert_eq!(missing(&offers, now, runtime, "old"), Some(format!("{agent} no longer offers old.")));
-            assert_eq!(missing(&offers, now, runtime, "replacement"), None);
+            assert_eq!(missing(&offers, now, runtime, "old", ""), Some(format!("{agent} no longer offers old.")));
+            assert_eq!(missing(&offers, now, runtime, "replacement", ""), None);
         }
-        assert_eq!(missing(&offers, now, "antigravity", "replacement-high"), None, "its level is part of the name");
-        assert_eq!(missing(&offers, now, "acp", "acp_pebble::old").as_deref(), Some("Pebble no longer offers old."));
-        assert_eq!(missing(&offers, now, "acp", "acp_other::old"), None);
-        assert_eq!(missing(&offers, now, "acp", "acp_pebble"), None);
+        assert_eq!(missing(&offers, now, "antigravity", "replacement-high", ""), None, "its level is part of the name");
+        assert_eq!(missing(&offers, now, "antigravity", "old", "Old One").as_deref(), Some("Antigravity no longer offers Old One."), "as the chip names it");
+        assert_eq!(missing(&offers, now, "acp", "acp_pebble::old", "").as_deref(), Some("Pebble no longer offers old."));
+        assert_eq!(missing(&offers, now, "acp", "acp_other::old", ""), None);
+        assert_eq!(missing(&offers, now, "acp", "acp_pebble", ""), None);
     }
 
     #[test]
@@ -254,11 +255,11 @@ mod model_choice_tests {
             ..Offers::default()
         };
         for runtime in ["codex", "cursor", "opencode", "claude", "copilot"] {
-            assert_eq!(missing(&offers, now, runtime, "old"), None, "{runtime}");
+            assert_eq!(missing(&offers, now, runtime, "old", ""), None, "{runtime}");
         }
-        assert_eq!(missing(&offers, now + CATALOG_TTL, "antigravity", "old"), None);
-        assert_eq!(missing(&offers, now, "antigravity", "account-default"), None);
-        assert_eq!(missing(&offers, now, "opencode", "own-my-model"), None);
+        assert_eq!(missing(&offers, now + CATALOG_TTL, "antigravity", "old", ""), None);
+        assert_eq!(missing(&offers, now, "antigravity", "account-default", ""), None);
+        assert_eq!(missing(&offers, now, "opencode", "own-my-model", ""), None);
     }
 
     #[test]
