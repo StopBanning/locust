@@ -772,6 +772,11 @@ fn active_folder(s: &State) -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// The project a comparison asked here works in: a teammate's own folder comes before Home's.
+fn active_project(s: &State) -> Option<String> {
+    active_folder(s).map(|folder| folder.to_string_lossy().into_owned())
+}
+
 fn synthetic_teammate(s: &State, teammate_id: Option<&str>, route: &CompareRoute) -> locust_core::engine::Teammate {
     if let Some(tid) = teammate_id
         && let Some(t) = s.teammates.iter().find(|t| t.id == tid)
@@ -1016,7 +1021,7 @@ impl HeldLaunch {
         s.data.as_ref().is_some_and(|store| store.root()==self.profile.0.as_path() && store.electron()==self.profile.1.as_path())
             && self.draft_key.as_deref()==key
             && (self.draft_key.is_some() || self.visit==s.page_visit)
-            && (!self.draft_key.as_deref().is_some_and(|key|key.starts_with("pending:")) || self.project==s.home.folder_path)
+            && (!self.draft_key.as_deref().is_some_and(|key|key.starts_with("pending:")) || self.project==active_project(s))
     }
 }
 
@@ -1296,7 +1301,7 @@ fn launch_compare(
     let tune = if composer.is_none() { s.tune_card.clone() } else { None };
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
-        draft_key: crate::composer_wiring::conversation_draft_key(s), project: s.home.folder_path.clone(),
+        draft_key: crate::composer_wiring::conversation_draft_key(s), project: active_project(s),
         draft_words: composer.map(|draft| draft.words.clone()),
         compare: s.compare.active_id.clone(),
         action: FileAction::Launch { tune, packet: composer.map(|draft| capture_packet(s, draft.files.clone(), &prompt)) },
@@ -1481,7 +1486,7 @@ fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
     if !s.compare.problem.as_deref().is_some_and(|why|why.lines().any(unknown_comparison)){return;}
     let Some(store)=s.data.clone() else{return;};
     s.compare.file_request=Some(FileRequest{
-        store:store.clone(),page_visit:s.page_visit,draft_key:crate::composer_wiring::conversation_draft_key(s),project:s.home.folder_path.clone(),
+        store:store.clone(),page_visit:s.page_visit,draft_key:crate::composer_wiring::conversation_draft_key(s),project:active_project(s),
         draft_words:None,compare:Some(cmp_id.to_owned()),action:FileAction::AcknowledgeUnknown,
     });
     s.compare.file_work.request((store,cmp_id.to_owned()),|(store,id)|{
@@ -1521,7 +1526,7 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
     let project = s.home.folder_path.as_deref().filter(|path| !path.is_empty()).map(PathBuf::from);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
-        draft_key: crate::composer_wiring::conversation_draft_key(s), project: s.home.folder_path.clone(),
+        draft_key: crate::composer_wiring::conversation_draft_key(s), project: active_project(s),
         draft_words: None,
         compare: Some(cmp_id.to_owned()),
         action: FileAction::Keep(slot),
@@ -2865,7 +2870,7 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<()
     let draft = capture_packet(s, s.attached.clone(), prompt);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
-        draft_key: crate::composer_wiring::conversation_draft_key(s), project: s.home.folder_path.clone(),
+        draft_key: crate::composer_wiring::conversation_draft_key(s), project: active_project(s),
         draft_words: Some(typed.to_owned()), compare: Some(id.clone()),
         action: FileAction::Ask(draft),
     });

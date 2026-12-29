@@ -655,6 +655,8 @@ pub(super) struct State {
     /// What to say when the ledger folder could not be shown.
     pub(super) ledger_reveal: Latest<Option<String>>,
     pub(super) draft_return_note: Option<String>,
+    /// Why the last refused send was refused: beside the box, these words are a failure and not a note.
+    pub(super) send_refusal: Option<String>,
     #[cfg(test)]
     pub(super) test_send: Option<Arc<dyn Fn(Option<String>, String) -> Result<Started, String> + Send + Sync>>,
     pub(super) waiting: Latest<Result<Reply, String>>,
@@ -1181,6 +1183,7 @@ impl Default for State {
             carry_refusals: Default::default(),
             ledger_reveal: Latest::default(),
             draft_return_note: None,
+            send_refusal: None,
             #[cfg(test)]
             test_send: None,
             waiting: Latest::default(),

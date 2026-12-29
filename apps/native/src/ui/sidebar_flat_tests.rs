@@ -1041,6 +1041,33 @@ fn a_project_menu_whose_button_is_gone_is_closed_and_takes_no_keys() {
     assert!(rt.find(&panel).is_some(), "one press opens it again");
 }
 
+/// In a list that is scrolled, the menu opens at its button and not where the button lay before.
+#[test]
+fn a_project_menu_opens_at_its_button_in_a_scrolled_list() {
+    let (_dir, _store, mut rt, gid) = job207_naming_window();
+    let (trigger, panel) = (format!("group-menu-{gid}"), format!("group-menu-panel-{gid}"));
+    rt.state.recent = (0..60).map(|n| conv(&format!("m_{n}"), "Example conversation", "Wren", n)).collect();
+    rt.invalidate();
+    for _ in 0..16 { rt.frame(0.05); }
+    // The menu's top, from the bottom of its button.
+    let open = |rt: &mut Runtime<State>| {
+        press(rt, &trigger);
+        for _ in 0..16 { rt.frame(0.05); }
+        let (button, menu) = (rect(rt, &trigger), rect(rt, &panel));
+        job207_name_key(rt, Key::Escape);
+        for _ in 0..16 { rt.frame(0.05); }
+        assert!(rt.find(&panel).is_none());
+        (button[1], menu[1] - (button[1] + button[3]))
+    };
+    let (before, gap) = open(&mut rt);
+    let list = rect(&rt, "team-list");
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -12.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    let (after, scrolled) = open(&mut rt);
+    assert!((before - after).abs() > 10.0, "the list was scrolled: {before} {after}");
+    assert!((gap - scrolled).abs() < 1.0, "{gap} {scrolled}");
+}
+
 // Project removal is the shared two-decision menu, not a delete of conversations.
 #[test]
 fn job259_project_remove_requires_two_deliberate_choices_and_keeps_contents() {

@@ -2053,8 +2053,11 @@ fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
     let (dirs,store,mut rt)=boxed_window();
     let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
     let mut other=teammate(&dirs.0);other.id="tm_other".into();other.name="Other".into();
-    // Both have a conversation, so both have a box: a page without one could show no words anyway.
-    rt.update(|s,_|{let mut team=s.teammates.clone();team.push(other);apply_team(s,team);});settle(&mut rt);
+    // Both have a conversation, so both have a box: a page without one could show no words anyway. Neither has a folder
+    // of its own, so they work where Home is.
+    rt.update(|s,_|{let mut team=s.teammates.clone();team.push(other);for one in &mut team{one.folder=None;}apply_team(s,team);});
+    let work=dirs.0.join("work").to_string_lossy().into_owned();
+    rt.update(move |s,_|s.home.folder_path=Some(work));settle(&mut rt);
     let original=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
     click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
     let words="A second made-up comparison whose answer is lost.";
@@ -2085,6 +2088,26 @@ fn job259_unknown_compare_words_remain_in_their_own_box_across_a_visit(){
     assert!(job259_visible_held_compare(&rt,words));
     assert!(rt.state.draft.text.is_empty());
     assert!(locust_core::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty());
+}
+
+/// A teammate's own folder comes before the project Home shows, for the words as for the comparison itself.
+#[test]
+fn unknown_compare_words_stay_with_the_teammates_own_folder(){
+    let (dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    let mut own=teammate(&dirs.0);own.folder=Some(dirs.0.join("work").to_string_lossy().into_owned());
+    rt.update(move |s,_|{s.home.folder_path=Some("/made/up/first-project".into());apply_team(s,vec![own]);});settle(&mut rt);
+    click(&mut rt,"compare-mode-chip");click(&mut rt,"compare-mode-compare");
+    rt.update(|s,_|s.compare.file_work_test_gate=Some(Box::new(||panic!("made-up unknown receipt"))));
+    let words="A made-up comparison in the teammate's folder.";
+    type_and_send(&mut rt,words);
+    pump(&mut rt,"the unknown receipt landed",|s|!compare_view::file_work_busy(s));settle(&mut rt);
+    assert!(crate::composer_wiring::conversation_draft_key(&rt.state).unwrap().starts_with("pending:"));
+    assert!(job259_visible_held_compare(&rt,words));
+    rt.update(|s,_|s.home.folder_path=Some("/made/up/other-project".into()));settle(&mut rt);
+    assert!(rt.find("composer").is_some()&&job259_visible_held_compare(&rt,words),"it still works in its own folder");
+    rt.update(|s,_|{let mut team=s.teammates.clone();team[0].folder=Some("/made/up/moved".into());apply_team(s,team);});settle(&mut rt);
+    assert!(rt.find("composer").is_some()&&!job259_visible_held_compare(&rt,words),"not in another folder's box");
 }
 
 #[test]

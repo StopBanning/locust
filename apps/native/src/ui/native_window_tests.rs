@@ -419,6 +419,12 @@ fn a_stale_completed_pane_cannot_send_beside_a_turn_started_elsewhere() {
     for _ in 0..5 { rt.frame(0.05); }
     let said: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).filter(|words| words.contains(&why)).collect();
     assert_eq!(said, [why], "a refusal is shown, not swallowed, and shown once: beside the box (App.tsx:5946)");
+    let fill = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("composer-refusal")).unwrap().fill;
+    let refused = fill(&rt);
+    rt.state.draft_return_note = Some("A plain note.".into());
+    rt.invalidate();
+    for _ in 0..5 { rt.frame(0.05); }
+    assert_ne!(fill(&rt), refused, "a refusal looks like a failure, not like a note");
     assert!(
         !dirs.0.join("native/mission-ledger").exists()
             || std::fs::read_dir(dirs.0.join("native/mission-ledger"))

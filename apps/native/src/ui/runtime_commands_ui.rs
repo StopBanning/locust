@@ -441,6 +441,12 @@ pub(super) fn compact(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// Whether the ring's menu is on screen.
+pub(super) fn ring_menu_shown(s: &State) -> bool {
+    s.runtime_commands.ring_open && crate::pages::is(s, crate::pages::Page::Conversation)
+        && s.ledger.is_some() && (offer(s).is_some() || compact_settings_possible(s))
+}
+
 /// The ring's menu: what it says, and Compact now beneath (`ContextRing.tsx`).
 pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
     if !s.runtime_commands.ring_open {

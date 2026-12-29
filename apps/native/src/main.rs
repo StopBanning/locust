@@ -3069,17 +3069,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         // The box's pickers float above everything else, so Escape puts them away first (Big Brother's side-by-side
         // drive, 29 Nov: the model picker stayed open over Home after Escape; Electron's closes).
-        if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || compare_view::compare_menu_open(s) {
-            thread_view::close_composer_menus(s);
-            return true;
-        }
-        // Composer.tsx:835–836, useDismissOnOutsidePress.ts:35–37. Dismiss
-        // the context menu before Escape can clear the draft behind its ring.
-        if s.runtime_commands.ring_open && pages::is(s, pages::Page::Conversation)
-            && s.ledger.is_some() && (runtime_commands_ui::offer(s).is_some()
-                || runtime_commands_ui::compact_settings_possible(s))
-        {
-            s.runtime_commands.ring_open = false;
+        if thread_view::escape_closes_a_menu(s) {
             return true;
         }
         if s.terminal.open && s.terminal.menu {
@@ -4276,7 +4266,8 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         if origin.is_none() && let Some((who, pick)) = s.turn_undo.resume_pick.take() {
                             s.picks.entry(who).or_insert(pick);
                         }
-                        if s.draft_return_note.as_deref() == Some(error.as_str()) {
+                        s.send_refusal = Some(error.clone());
+                        if s.draft_return_note == s.send_refusal {
                             // Said beside the box the words are back in, and only there.
                             s.status.clear();
                         } else {
@@ -4995,7 +4986,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The right-click menu over everything, kept inside the window (context_menu.rs, ContextMenu.tsx placeMenu).
         let win = cx.layout("app-body").map(|r| (r[0] + r[2], r[1] + r[3])).unwrap_or((f32::MAX, f32::MAX));
         if let Some(anchor) = context_menu::project_anchor(s) {
-            let at = cx.layout(anchor).map(|r| (r[0] + r[2], r[1] + r[3]));
+            // Where the button is now, in a list that may be scrolled.
+            let at = cx.window_layout(anchor).map(|r| (r[0] + r[2], r[1] + r[3]));
             let measured = cx.layout(&context_menu::panel_key(s)).map(|r| (r[2], r[3]));
             app = app.children(context_menu::view_at(s, &p, win, measured, at));
         } else {

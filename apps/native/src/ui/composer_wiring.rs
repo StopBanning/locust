@@ -1021,7 +1021,9 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             running: turn_running(s),
             // Composer.tsx:1565 `!modeOpen && !pickerOpen`: the mode menu, the comparison's included (Composer.tsx:2507),
             // and the picker, the comparison's checklist included (Composer.tsx:2884).
-            menu_open: s.model_menu.is_some() || s.mode_menu || crate::compare_view::checklist_open(s),
+            // The menus over this box that Electron leaves out count too: one Escape must not both close one and stop
+            // the run.
+            menu_open: crate::thread_view::a_menu_is_open(s),
             value_empty: s.draft.text.is_empty(),
             recalling: s.recall_at >= 0,
             history_len: s.sent_history.len(),

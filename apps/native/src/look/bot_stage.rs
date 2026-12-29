@@ -301,6 +301,7 @@ struct BotSlot {
 }
 
 struct BuddySlot {
+    id: String,
     seed: f64,
     desired: DesiredState,
     /// The handoff glance and when it was given (PetSprite.tsx `glanced`).
@@ -1074,7 +1075,7 @@ impl BotStage {
             screen,
             plush,
         };
-        let entry = inner.buddies.entry(slot_key.to_owned()).or_insert_with(|| {
+        let fresh = || {
             let seed = seed_of(id);
             let ask = PetScreenAsk::from_activity(
                 activity.as_str(),
@@ -1099,6 +1100,7 @@ impl BotStage {
                 s_seconds: 0.0,
             };
             let mut slot = BuddySlot {
+                id: id.to_owned(),
                 seed,
                 desired,
                 glance: GlanceHold::default(),
@@ -1118,7 +1120,18 @@ impl BotStage {
             slot.glance.give(glance, now_s);
             slot.cached = build_buddy_snapshot(&mut slot, now_s, reduced_motion, false);
             slot
-        });
+        };
+        // Another teammate where this one was, as in `snapshot`: its own animation, in the place it had.
+        if let Some(held) = inner.buddies.get_mut(slot_key).filter(|slot| slot.id != id) {
+            let old = std::mem::replace(held, fresh());
+            held.visible = old.visible;
+            held.hovered = old.hovered;
+            held.hover_started_s = old.hover_started_s;
+            held.hover_noticed_s = old.hover_noticed_s;
+            held.hover_until_s = old.hover_until_s;
+            held.drawn = old.drawn;
+        }
+        let entry = inner.buddies.entry(slot_key.to_owned()).or_insert_with(fresh);
         entry.seen_this_frame = true;
         // The hold starts when a glance is given (ScreenPet 738-742). A new glance is also a new `desired`, so the
         // pet is rebuilt and woken below, and its conductor is not settled while he is turned.
@@ -1744,6 +1757,27 @@ mod head_turn_tests {
         frame(&stage, FaceActivity::Working, None, 0.55);
         assert_eq!(target(&stage), (0.0, 0.0, 0.0));
     }
+}
+
+/// The pet that takes another one's place in the window begins its own animation, as every other face does.
+#[cfg(test)]
+#[test]
+fn another_pet_in_the_same_place_begins_afresh() {
+    let stage = BotStage::default();
+    let draw = |who: &str, now_s: f64| {
+        stage.begin_frame();
+        stage.snapshot_buddy("p", who, FaceActivity::Working, None, BotMotionLevel::Full, true, false, false);
+        stage.poll(now_s, false, true, &mut rune::Tx::default());
+    };
+    for n in 0..=30 { draw("pip", f64::from(n) / 10.0); }
+    let now = |stage: &BotStage| { let inner = stage.inner.borrow(); let slot = &inner.buddies["p"]; (slot.start_s, slot.seed, slot.visible) };
+    let first = now(&stage);
+    draw("pip", 3.1);
+    assert_eq!(now(&stage), first, "the same pet goes on");
+    draw("moss", 3.2);
+    let second = now(&stage);
+    assert!(second.0 >= 3.0 && second.1 == seed_of("moss"), "{second:?}");
+    assert_eq!(second.2, first.2, "in the place the other had");
 }
 
 /// A pet's glance (PetSprite.tsx 117-120 and 183-187; ScreenPet 738-742 and 779-784): it holds `GLANCE_HOLD_MS` from

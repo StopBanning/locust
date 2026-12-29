@@ -498,11 +498,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         || matches!(event.key, Key::Backspace | Key::Delete));
                 let handled = composer_input_key(s, event, tx);
                 // Composer.tsx:831–833 and useDismissOnOutsidePress.ts:36–38,66:
-                // Escape dismisses the open permission menu without blurring
+                // Escape dismisses the open menu without blurring
                 // the draft. Leave the existing command, slash, mention, and
                 // Stop handling above it; Rune gives IME Escape first refusal.
-                if !handled && s.mode_menu && event.key == Key::Escape {
-                    s.mode_menu = false;
+                if !handled && event.key == Key::Escape && escape_closes_a_menu(s) {
                     return true;
                 }
                 if text_key && !handled {
@@ -1073,7 +1072,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // A known send refusal speaks as a failure. A draft transfer or a
             // plain host note is a fact, not an unsuccessful send.
             let retry = crate::send_away::first_retry(s);
-            let failure=refused.is_some() || retry.is_some() || note.starts_with("Not sent:");
+            let failure=refused.is_some() || retry.is_some() || note.starts_with("Not sent:") || s.send_refusal.as_ref() == Some(note);
             let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
             composer_stack = composer_stack.child(apart(|| {
                 composer_notice(p, "composer-refusal", note, icon, failure).children(retry.map(|receipt| {
@@ -3084,6 +3083,25 @@ fn droplet(l: &crate::look::controls::Look) -> El {
         drop = drop.box_shadow(shadow);
     }
     drop
+}
+
+/// Whether a menu over the message box is open: Escape is for it, and stops no run.
+pub(super) fn a_menu_is_open(s: &State) -> bool {
+    s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu
+        || crate::compare_view::compare_menu_open(s) || crate::runtime_commands_ui::ring_menu_shown(s)
+}
+
+/// Composer.tsx:828–840, useDismissOnOutsidePress.ts:35–37: Escape puts the open menu away before it does anything else.
+pub(super) fn escape_closes_a_menu(s: &mut State) -> bool {
+    if !a_menu_is_open(s) {
+        return false;
+    }
+    if crate::runtime_commands_ui::ring_menu_shown(s) {
+        s.runtime_commands.ring_open = false;
+    } else {
+        close_composer_menus(s);
+    }
+    true
 }
 
 /// One menu over the box at a time: Electron's close on a press outside them (Composer.tsx:835-850

@@ -291,3 +291,34 @@ fn a_breakdown_from_an_older_turn_cannot_supply_the_current_turns_numbers() {
     s.runtime_commands.breakdown_tip = Some(scope.1.clone());
     assert_eq!(context_counts(&s, &scope), (Some(135_000), Some(1_000_000)));
 }
+
+/// Composer.tsx:1558: "a keystroke that both dismissed a menu and killed a mission would be the worst kind of surprise".
+#[test]
+fn escape_with_the_context_menu_open_closes_it_and_leaves_the_run_going() {
+    let (_temp, mut s) = setup("codex", 400_000, None);
+    s.ledger.as_mut().unwrap().snapshot.running = true;
+    let mut rt = menu_window(s);
+    rt.on_key = Some(crate::on_key);
+    // Whether the message box takes an Escape for itself: that is the one that stops the run.
+    let takes = |rt: &mut rune::Runtime<State>| {
+        let took = std::rc::Rc::new(std::cell::Cell::new(false));
+        let told = took.clone();
+        rt.update(move |s, tx| told.set(crate::composer_wiring::composer_input_key(s, &rune::Key::Escape.into(), tx)));
+        settle(rt);
+        took.get()
+    };
+    press(&mut rt, "composer");
+    rt.update(|s, _| s.runtime_commands.ring_open = true);
+    settle(&mut rt);
+    assert!(ring_menu_shown(&rt.state));
+    assert!(!takes(&mut rt), "one key does one thing");
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert!(!rt.state.runtime_commands.ring_open);
+    for menu in [|s: &mut State| &mut s.plus_menu, |s: &mut State| &mut s.reference_menu] as [fn(&mut State) -> &mut bool; 2] {
+        *menu(&mut rt.state) = true;
+        assert!(!takes(&mut rt));
+        *menu(&mut rt.state) = false;
+    }
+    assert!(takes(&mut rt), "the next one stops the run");
+}
