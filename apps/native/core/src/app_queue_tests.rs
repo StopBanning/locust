@@ -200,3 +200,45 @@ fn a_full_queue_from_before_can_still_be_sent() {
     assert_eq!(q.list().unwrap().len(), i - 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Each message added keeps room for what sending it writes back beside it (a claim, or the reason it is held), so a
+/// queue filled by adding stays within the size the version-one readers take, however each send turns out.
+#[test]
+fn a_queue_filled_by_adding_stays_within_the_old_size_whatever_becomes_of_each_send() {
+    let (q, root) = queue("room-for-answers");
+    let mut added = 0;
+    while q.add("c1", &"x".repeat(7_000), &format!("m{added}"), "t").is_ok() {
+        added += 1;
+        assert!(added < MAX_ROWS, "the size, not the count, ends this queue");
+    }
+    assert!(added > 10);
+    let size = || std::fs::metadata(q.file_for_test()).unwrap().len();
+    // The longest reason a row can be held with: 300 UTF-16 units, each written as six bytes of JSON.
+    let reason = "\u{1}".repeat(400);
+    for _ in 0..added {
+        let claim = q.take("c1").unwrap().expect("a waiting message");
+        assert!(size() <= MAX_BYTES, "{} bytes under a claim", size());
+        q.put_back(claim, Some(reason.clone())).unwrap();
+        assert!(size() <= MAX_BYTES, "{} bytes once held", size());
+    }
+    assert!(q.take("c1").unwrap().is_none());
+    assert_eq!(q.list().unwrap().len(), added);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A row that names a claim is in doubt even when the file gives it no hold (a writer that keeps fields it does not
+/// know may drop the hold and keep the claim): it is shown held and never sent again on its own.
+#[test]
+fn a_row_with_a_claim_and_no_hold_is_read_as_held() {
+    let (q, root) = queue("claim-without-hold");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = json!({"schemaVersion": 1, "rows": [
+        {"id": "a1", "conversationId": "c1", "text": "Sent once, maybe.", "messageId": "m1", "queuedAt": "t", "claimId": "mission_gone"},
+    ]});
+    std::fs::write(root.join("app-queued-messages.json"), file.to_string()).unwrap();
+    let rows = q.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].held.as_deref(), Some(UNCONFIRMED));
+    assert!(q.take("c1").unwrap().is_none(), "a message that may have gone is never sent again on its own");
+    let _ = std::fs::remove_dir_all(root);
+}
