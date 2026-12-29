@@ -400,7 +400,6 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     s.picks.remove(&teammate);
     s.model_menu = None;
     s.mode_menu = false;
-    s.tagged.clear();
     s.at_dismissed = None;
     s.selected = index;
     s.conversations.insert(teammate.clone(), Conversation::default());

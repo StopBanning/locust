@@ -302,6 +302,9 @@ pub(crate) const LOCUST_GUARD_SAID: &str = "Locust stopped this command before i
 /// What Claude Code is told when a card's wait ran out (permission_bridge.rs), and how its call is known again here.
 pub(crate) const NOBODY_ANSWERED: &str = "Nobody answered in 10 minutes.";
 
+/// What Claude Code is told when a request was too large for a card (permission_bridge.rs): nobody was asked.
+pub(crate) const TOO_LARGE_TO_ASK: &str = "Locust could not ask about this: it was too large to show, so it did not run. Do it in smaller parts.";
+
 /// claude-events.ts claudeFilePatch: the change a file call made, from the record that answers it (`tool_use_result`):
 /// its hunks written out, or, for a new or rewritten file, its text compared with what it was.
 fn claude_file_patch(result: &Value) -> Option<Value> {
@@ -1470,10 +1473,11 @@ impl ClaudeNormalizer {
                     refused_for = Some(reason);
                 }
                 let asked = self.asked.remove(&item_id);
-                let ran_out = failed
-                    && claude_tool_result_text(block).is_some_and(|said| said.trim().ends_with(NOBODY_ANSWERED));
-                if ran_out {
-                    refused_for = Some(NOBODY_ANSWERED.to_owned());
+                let unasked = [NOBODY_ANSWERED, TOO_LARGE_TO_ASK].into_iter().find(|words| failed
+                    && claude_tool_result_text(block).is_some_and(|said| said.trim().ends_with(words)));
+                let (ran_out, too_large) = (unasked == Some(NOBODY_ANSWERED), unasked == Some(TOO_LARGE_TO_ASK));
+                if let Some(words) = unasked {
+                    refused_for = Some(words.to_owned());
                     self.unanswered.insert(item_id.clone());
                 }
                 let subagent_kind = self.subagent_kinds.remove(&item_id);
@@ -1531,9 +1535,9 @@ impl ClaudeNormalizer {
                     payload["output"] = json!(text(&printed, 16384));
                 }
                 events.push(self.event(if failed { "tool.failed" } else { "tool.completed" }, payload));
-                // The card is gone, so the conversation says what was asked and that nobody answered it.
-                if ran_out {
-                    let message = match asked.filter(|asked| !asked.is_empty()) {
+                // The card is gone, or never came: the conversation says what was asked and why the answer was no.
+                if ran_out || too_large {
+                    let message = match asked.filter(|asked| ran_out && !asked.is_empty()) {
                         Some(question) => format!("Claude asked: {question} {NOBODY_ANSWERED} Send your answer as a message."),
                         None => {
                             let tool = named_tool(&name);
@@ -1541,7 +1545,11 @@ impl ClaudeNormalizer {
                                 Some(target) => format!("{tool} `{}`", briefly_put(target)),
                                 None => tool,
                             };
-                            format!("Claude asked to use {what}. Nobody answered in 10 minutes, so Locust said no. Ask Claude to try again.")
+                            if too_large {
+                                format!("Claude asked to use {what}. It was too large to show you, so Locust said no. Ask Claude to do it in smaller parts.")
+                            } else {
+                                format!("Claude asked to use {what}. Nobody answered in 10 minutes, so Locust said no. Ask Claude to try again.")
+                            }
                         }
                     };
                     events.push(self.diagnostic("claude.permission_denied", &message));

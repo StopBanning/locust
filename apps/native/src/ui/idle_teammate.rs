@@ -182,10 +182,10 @@ fn description(role: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-/// App.tsx:9966 (3f8b2e0b2) `canStart={busyRun === undefined}`: nothing of theirs, and no turn in this window, is
-/// running.
-fn can_start(s: &State, mate: &Teammate) -> bool {
-    !mate.busy && !turn_running(s)
+/// App.tsx:9966 (3f8b2e0b2) `canStart={busyRun === undefined}`, and `busyRun` is the run on screen (7363): a teammate
+/// at work in another conversation can be given a second one.
+fn can_start(s: &State) -> bool {
+    !turn_running(s)
 }
 
 /// Why this teammate cannot start at all, as App.tsx:9979-9996 (3f8b2e0b2) words it (`blocked`): a route on an added
@@ -291,7 +291,7 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
             .wrap(),
         );
     let blocked = blocked_sentence(s, mate);
-    let able = can_start(s, mate);
+    let able = can_start(s);
     let mut choices = col().key("idle-starters").w_full().gap(l.t.px("space-4"));
     for (i, prompt) in starters(entry, role, folder_holds_nothing_yet(s, mate))
         .into_iter()
@@ -330,7 +330,7 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
                 // The drawn button may be a frame old: a run that started, or a sign-in that lapsed, since it was drawn
                 // leaves it disabled in Electron (`disabled` is re-rendered with the state), so it does nothing here.
                 let Some(mate) = s.teammates.iter().find(|t| t.id == teammate_id).cloned() else { return };
-                if !can_start(s, &mate) || blocked_sentence(s, &mate).is_some() {
+                if !can_start(s) || blocked_sentence(s, &mate).is_some() {
                     return;
                 }
                 // App.tsx:10062 starts it without touching the box. Held or refused, it waits in the box only if that is empty.

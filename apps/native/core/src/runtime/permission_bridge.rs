@@ -405,7 +405,7 @@ fn peer_closed(stream: &UnixStream) -> bool {
 // limit as before. This is a transport refusal, not a permission decision.
 #[cfg(any(unix, windows, test))]
 const REQUEST_FRAME_LIMIT: usize = 256 * 1024;
-const REQUEST_TOO_LARGE: &str = "This change was too large for Locust to show, so it was refused.";
+use super::claude_events::TOO_LARGE_TO_ASK as REQUEST_TOO_LARGE;
 
 #[derive(Debug)]
 struct RequestTooLarge;
@@ -618,7 +618,7 @@ mod tests {
         let answer: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(reply["id"], 17);
         assert_eq!(answer["behavior"], "deny");
-        assert_eq!(answer["message"], "This change was too large for Locust to show, so it was refused.");
+        assert_eq!(answer["message"], "Locust could not ask about this: it was too large to show, so it did not run. Do it in smaller parts.");
     }
 
     /// Electron the-permission-bridge-keeps-its-characters.test.ts: one tools/call line fed in two reads, split inside
