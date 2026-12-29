@@ -721,3 +721,17 @@ fn a_bare_url_before_an_image_with_no_alt_text_parses_and_streams() {
         assert_eq!(urls.len(), 1, "{src:?}: {urls:?}");
     }
 }
+
+#[test]
+fn a_bare_url_with_a_long_run_of_closing_marks_parses_in_one_pass() {
+    // Each trailing `)`, `]` or `;` trimmed off a bare URL counted every bracket or looked for an `&` in the whole URL again,
+    // so a few hundred thousand of them took minutes. They still trim as GitHub trims them.
+    for tail in [")", "]", ";"] {
+        let src = format!("see https://a.io/x{}", tail.repeat(200_000));
+        let Block::Para(p) = &parse(&src)[0] else { panic!() };
+        assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io/x"], "{tail}");
+    }
+    let Block::Para(p) = &parse("https://a.io/(x)) and https://a.io/[x]] and https://a.io/x\\&amp; and https://a.io/x;")[0] else { panic!() };
+    let urls: Vec<_> = p.links.iter().map(|l| l.2.as_str()).collect();
+    assert_eq!(urls, ["https://a.io/(x)", "https://a.io/[x]", "https://a.io/x", "https://a.io/x"]);
+}
