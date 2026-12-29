@@ -2335,6 +2335,14 @@ fn screen_header(s: &State, l: &crate::look::controls::Look) -> El {
             .font(type_::SCREEN_META).color(l.c("text-muted")))
 }
 
+const SEARCH_CLEAR: &str = "Clear search";
+const SEARCH_CLEAR_GLYPH: f32 = 13.0;
+
+fn clear_search(s: &mut State, tx: &mut Tx) {
+    s.settings_panel.search.clear();
+    land(s, tx);
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> El {
     crate::look::configure_fonts(&s.settings_panel.settings, fonts_preview_mounted(s));
     let query = s.settings_panel.search.text.trim().to_owned();
@@ -2346,13 +2354,36 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .key("settings-search").role("searchbox").label(SEARCH_PLACEHOLDER).single_line().w_full()
         .px(10.0).py(6.0).border_layout().border(1.0, l.c("border-control"))
         .radius(css.px("radius-control")).fill(l.c("bg-control")).color(l.c("text-primary"))
-        .focus_ring(2.0, 1.0, l.c("border-hover")).mb(css.px("space-4"))
+        .focus_ring(2.0, 1.0, l.c("border-hover"))
         // Screens.tsx:2005–2011 uses type=search; shell.css:5926–5935 leaves placeholder ink
         // to Chromium. The referee computes #757575 in both themes.
         .placeholder(SEARCH_PLACEHOLDER, rune::color::hex("#757575").unwrap())
         .on_edit(|s: &mut State| &mut s.settings_panel.search)
-        .on_input_change(|s: &mut State, tx| land(s, tx));
-    let mut nav = col().w_full().gap(css.px("space-2")).pb(22.0).child(search);
+        .on_input_change(|s: &mut State, tx| land(s, tx))
+        // Chromium's own search field: Escape empties it first. With nothing in it, Escape takes the cursor out.
+        .on_input_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+            let clears = event.key == Key::Escape && !s.settings_panel.search.text.is_empty();
+            if clears { clear_search(s, tx); }
+            clears
+        });
+    let mut field = col().w_full().mb(css.px("space-4"));
+    field = if s.settings_panel.search.text.is_empty() {
+        field.child(search)
+    } else {
+        // Its × stands over the right end of the field while there is text, and words stop before it.
+        field.child(search.pr(10.0 + SEARCH_CLEAR_GLYPH + 6.0)).child(
+            row().key("settings-search-clear").pin(None, Some(0.0), Some(4.0), Some(0.0)).px(5.0).center()
+                .hover_group().cursor(rune::Cursor::Pointer).focusable(true).focus_ring(2.0, -2.0, l.c("focus-ring"))
+                .role("button").label(SEARCH_CLEAR).help(SEARCH_CLEAR)
+                .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, SEARCH_CLEAR_GLYPH, Some(l.c("text-muted")))
+                    .group_color(l.c("text-primary")))
+                .on_press_tx(|s: &mut State, tx| {
+                    clear_search(s, tx);
+                    tx.focus_key("settings-search");
+                }),
+        )
+    };
+    let mut nav = col().w_full().gap(css.px("space-2")).pb(22.0).child(field);
     let mut last_group: Option<SettingsGroup> = None;
     for entry in SETTINGS_PAGES {
         if !query.is_empty() && !settings_pages::page_matches(entry, &query) {
