@@ -1052,6 +1052,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .child(apart(|| crate::look::controls::ghost_button(&l, "Discard").key("send-unanswered-discard")
                         .on_press(move |s: &mut State| { crate::send_away::forget_unanswered(s, handle); })))));
         }
+        if let Some(held) = apart(|| crate::compare_view::held_launch_panel(s,p)) {
+            composer_stack = composer_stack.child(held);
+        }
         if let Some(note) = crate::claude_cloud_panel::pending_note(s) {
             composer_stack = composer_stack.child(apart(|| composer_notice(p, "claude-cloud-start-note", note, &crate::look::icons::FILE, false)));
         }

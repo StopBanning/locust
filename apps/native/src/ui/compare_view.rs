@@ -286,6 +286,9 @@ pub(super) struct CompareState {
     pub(super) file_work_test_gate: Option<Box<dyn FnOnce() + Send>>,
     file_work: rune::Latest<Result<Option<FileReceipt>, String>>,
     file_request: Option<FileRequest>,
+    // A missing launch receipt may never have made a comparison. Keep the
+    // original words in the box that asked, not in an editable draft.
+    held_launches: Vec<HeldLaunch>,
     pub(super) composer_mode: CompareComposerMode,
     pub(super) mode_menu: bool,
     pub(super) picks: Vec<ComparePick>,
@@ -994,6 +997,66 @@ struct FileRequest {
     action: FileAction,
 }
 
+/// An unconfirmed launch has no usable comparison id. Window-local like
+/// the ordinary unanswered-send card, with the exact originating profile
+/// and composer seat. A later deliberate send cannot erase these words.
+struct HeldLaunch {
+    id: u128,
+    profile: (PathBuf, PathBuf),
+    draft_key: Option<String>,
+    visit: u64,
+    words: String,
+}
+
+impl HeldLaunch {
+    fn here(&self,s:&State,key:Option<&str>)->bool {
+        s.data.as_ref().is_some_and(|store| store.root()==self.profile.0.as_path() && store.electron()==self.profile.1.as_path())
+            && self.draft_key.as_deref()==key
+            && (self.draft_key.is_some() || self.visit==s.page_visit)
+    }
+}
+
+fn hold_launch_words(s:&mut State,request:&FileRequest){
+    let Some(words)=request.draft_words.as_ref().filter(|w|!w.is_empty()) else{return};
+    s.compare.held_launches.push(HeldLaunch{
+        id:locust_core::invariants::unique_nanos(),
+        profile:(request.store.root().to_owned(),request.store.electron().to_owned()),
+        draft_key:request.draft_key.clone(),visit:request.page_visit,words:words.clone(),
+    });
+}
+
+/// Deliberately not a draft, a retry button or a comparison result. Like the
+/// unanswered-send card's text, these are the person's words, not an agent's.
+/// Use the composer's own height limit and a scroll lane rather than clip them.
+pub(super) fn held_launch_panel(s:&State,p:&Palette)->Option<El>{
+    if s.compare.held_launches.is_empty(){return None}
+    let key=crate::composer_wiring::conversation_draft_key(s);
+    let mut held=s.compare.held_launches.iter().filter(|one|one.here(s,key.as_deref())).peekable();
+    held.peek()?;
+    let l=crate::look::controls::Look::of(p);
+    let mut list=col().key("compare-held-launches").w_full().min_w(0.0).min_h(0.0).shrink()
+        .max_h(composer::COMPOSER_MAX_HEIGHT_PX).gap(l.t.px("space-3"))
+        .scroll(ScrollSpec{stick_bottom:false}).auto_scrollbar_lane(crate::look::content_scrollbar(l.dark).strip());
+    for one in held {
+        let id=one.id;
+        list=list.child(col().key(format!("compare-held-launch-{id}")).w_full().min_w(0.0)
+            .role("group").label("Unconfirmed comparison message")
+            .gap(l.t.px("space-2"))
+            .child(text("Original message (send not confirmed)").font(type_::LABEL).color(p.amber).wrap())
+            .child(text(one.words.clone()).key(format!("compare-held-words-{id}"))
+                .font(type_::BODY).color(p.text).min_w(0.0).wrap_anywhere().selectable(true))
+            .child(row().justify_end().child(crate::look::controls::ghost_button(&l,"Discard")
+                .key(format!("compare-held-discard-{id}")).label("Discard this unconfirmed comparison message")
+                .on_press(move |s:&mut State| {
+                    let key=crate::composer_wiring::conversation_draft_key(s);
+                    if let Some(at)=s.compare.held_launches.iter().position(|one|one.id==id&&one.here(s,key.as_deref())){
+                        s.compare.held_launches.remove(at);
+                    }
+                }))));
+    }
+    Some(list)
+}
+
 struct FileReceipt {
     compare: Compare,
     initial_list: Option<Vec<Compare>>,
@@ -1083,6 +1146,18 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
     if s.compare.file_work.is_pending() { return false }
     let Some(mut request) = s.compare.file_request.take() else { return false };
     let answer = s.compare.file_work.take();
+    // A late unknown belongs to the profile and box that made the press,
+    // even if the person has since gone elsewhere. A durable comparison
+    // receipt already carries the words; a certain refusal has its own
+    // draft-return road. Never create an editable draft here.
+    let no_receipt = match &answer {
+        Some(Ok(Some(_))) => false,
+        Some(Err(why)) => unknown_comparison(why) || crate::send_away::unconfirmed(why),
+        _ => true,
+    };
+    if no_receipt && matches!(&request.action,FileAction::Launch{packet:Some(_),..}) {
+        hold_launch_words(s,&request);
+    }
     let same_store = s.data.as_ref().is_some_and(|store| {
         store.root() == request.store.root() && store.electron() == request.store.electron()
     });
