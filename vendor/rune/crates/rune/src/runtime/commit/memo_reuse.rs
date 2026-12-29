@@ -768,7 +768,7 @@ impl crate::memo::MemoCache {
         // Nested memos inside an outer memo that was reused whole stay live at their rebased index.
         if !self.flattened.is_empty() {
             self.flattened.retain(|_, flat| {
-                let Some(span) = reused.iter().find(|s| {
+                let Some(span) = reused.iter().inspect(|_| crate::memo::reuse_step(1)).find(|s| {
                     flat.start >= s.old_start && flat.start + flat.len <= s.old_start + s.len
                 }) else {
                     return false;

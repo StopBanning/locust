@@ -605,6 +605,30 @@ fn keyed(el: El, key: String) -> El {
     el.key(key)
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static REUSE_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` steps of keeping reused memos' places across a commit on this thread.
+#[inline]
+pub(crate) fn reuse_step(n: usize) {
+    #[cfg(debug_assertions)]
+    REUSE_STEPS.with(|s| s.set(s.get().wrapping_add(n as u64)));
+    #[cfg(not(debug_assertions))]
+    let _ = n;
+}
+
+/// Steps this thread has taken keeping reused memos' places across commits, so tests can show
+/// that twice the rows cost about twice the steps (always 0 in release builds).
+#[doc(hidden)]
+pub fn reuse_steps() -> u64 {
+    #[cfg(debug_assertions)]
+    return REUSE_STEPS.with(|s| s.get());
+    #[cfg(not(debug_assertions))]
+    0
+}
+
 /// The subtree `build` returns, keyed `id`, built again only when `version` (or the window's
 /// environment) differs from the last build's. Otherwise `build` isn't called and the
 /// previous subtree is reused, with the same node ids and state.
