@@ -195,6 +195,66 @@ fn job104_recovery_refusal_is_in_the_card_not_the_page() {
     assert!(!element(&rt, "routine-keep-schedule-rt_fixture").focusable);
 }
 
+#[inline(never)]
+fn job258_recovery_saved_state(store: &crate::store::Store) -> State {
+    let mut s = recovery_fixture(true);
+    s.data = Some(store.clone());
+    s.browser.initialized = true;
+    let row = &mut s.routines.file["routines"][0];
+    row.as_object_mut().unwrap().remove("staged");
+    row["steps"] = json!(["First fixture", "Second fixture"]);
+    row["route"] = json!({"runtime":"codex","mode":"ask"});
+    row["createdAt"] = json!("2026-10-01T00:00:00Z");
+    row["runs"] = json!(0);
+    row["workspaceId"] = json!("ws_fixture");
+    row["execution"]["workspaceId"] = json!("ws_fixture");
+    row["execution"]["updatedAt"] = json!("2026-10-02T18:00:00Z");
+    s.routines.file["schemaVersion"] = json!(1);
+    store.save_json("routines.json", &s.routines.file).unwrap();
+    s.routines.cadence = Cadence { tick: std::time::Duration::from_secs(3600), watch: std::time::Duration::from_secs(3600), ended: std::time::Duration::from_secs(3600) };
+    s
+}
+
+#[inline(never)]
+fn job258_recovery_window(store: &crate::store::Store) -> Box<Runtime<State>> {
+    Box::new(Runtime::new(job258_recovery_saved_state(store), crate::view, (1215.0, 1800.0), Env::new(true, 1.0)))
+}
+
+#[test]
+fn job258_the_recovery_button_returns_after_a_refused_worker_answer() {
+    use locust_core::routine_runner::Host;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!("locust-recovery-owner-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let owner = locust_core::routine_host::LiveHost::new(store.clone(), chrono::Utc::now());
+    assert!(owner.arrival_owner());
+    let mut rt = job258_recovery_window(&store);
+    rt.frame(0.0);
+    let review = "routine-reviewed-rt_fixture";
+    let keep = "routine-keep-schedule-rt_fixture";
+    click(&mut rt, review);
+    click(&mut rt, keep);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.0);
+        if present(&rt, "routine-recovery-error-rt_fixture") { break; }
+        assert!(std::time::Instant::now() < deadline, "the worker's refusal never reached the card");
+        std::thread::yield_now();
+    }
+    assert_eq!(element(&rt, "routine-recovery-error-rt_fixture").text.as_deref(),
+        Some("Routines are owned by another Locust window."));
+    assert!(element(&rt, review).focusable, "review is no longer held by the refused answer");
+    assert!(!element(&rt, keep).focusable, "review itself has been cleared");
+    click(&mut rt, review);
+    assert!(element(&rt, keep).focusable, "a deliberate new review re-enables the decision");
+    assert_eq!(locust_core::routines::progress::get(&store,"rt_fixture").unwrap().unwrap()["execution"]["attemptId"],"attempt-fixture");
+    drop(rt);
+    drop(owner);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 // case: AutomationsScreen.tsx:425–431 — changes precede the recovery card if both are present.
 #[test]
 fn job104_changes_appears_before_recovery() {
