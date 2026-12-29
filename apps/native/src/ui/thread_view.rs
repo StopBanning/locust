@@ -180,7 +180,7 @@ fn composer_model_name(
 /// The model's name as the box's chip gives it, without the account's.
 pub(super) fn model_on_the_chip(s: &State, target: &ComposerTarget) -> String {
     let ComposerRoute { runtime, model, account, shown_effort, family, .. } = composer_route(s, target);
-    let current = s.models.get(&target.teammate().id).and_then(|agents| agents.iter().find(|agent| agent.runtime == runtime));
+    let current = s.models.get(&target.teammate.id).and_then(|agents| agents.iter().find(|agent| agent.runtime == runtime));
     let resolved = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
     composer_model_name(runtime, model, family.as_ref(), model_chip_name(model, current), resolved, None,
         shown_effort.as_deref(), account.is_some()).0

@@ -7,7 +7,7 @@ use crate::chat_link::{
     ChatApp, ChatBot, ChatCommand, ChatEvents, ChatIncoming, ChatLink, ChatLinkOptions, ChatPress, ChatSendExtra,
     ChatTransport, ChatWords, ParsedCommand, TokenInput, create_chat_link, random_base64url,
 };
-use crate::chat_sleep::{Retry, SAMPLE_EVERY, SleepCheck, TELEGRAM_GRACE};
+use crate::chat_sleep::{Retry, SAMPLE_EVERY, SleepCheck, SleepGap, TELEGRAM_GRACE};
 use crate::chat_telegram_fmt::{
     TELEGRAM_MESSAGE_MAX, answer_messages, is_telegram_token, parsed_command, plain_of, telegram_escape, telegram_whole,
 };
@@ -176,7 +176,6 @@ mod mac_poll {
     use super::*;
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::AnyThread;
     use objc2_foundation::{
         NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSString, NSURL,
         NSURLResponse, NSURLSession, NSURLSessionConfiguration,

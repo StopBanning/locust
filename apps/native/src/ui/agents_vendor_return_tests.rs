@@ -148,14 +148,13 @@ fn agents_vendor_browser_refusal_uses_electrons_words() {
 #[cfg(not(windows))]
 #[test]
 fn a_missing_cursor_gives_its_own_line_to_copy_and_no_page_that_installs_another_program() {
-    for home in [true, false] {
+    let home_view: fn(&State, &mut rune::Cx<State>) -> El = |s, _| home_section(s, &Palette::new(true));
+    let settings_view: fn(&State, &mut rune::Cx<State>) -> El = |s, _| section(s, &Palette::new(true));
+    for (home, view) in [(true, home_view), (false, settings_view)] {
         let mut s = State::default();
         s.home.others_open = true;
         s.settings_panel.agents = Some(vec![missing("cursor", "Cursor Agent")]);
-        let mut rt = Runtime::new(s, move |s, _| {
-            let p = Palette::new(true);
-            if home { home_section(s, &p) } else { section(s, &p) }
-        }, (1100., 1400.), Env::new(true, 1.));
+        let mut rt = Runtime::new(s, view, (1100., 1400.), Env::new(true, 1.));
         settle(&mut rt);
         let board = rune::clipboard::memory();
         rt.use_clipboard(&board);
