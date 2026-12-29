@@ -596,6 +596,39 @@ fn cloud_task_drains_large_stderr_before_its_receipt() {
     check_streaming_cloud_task("stderr", CloudState::Ready);
 }
 
+// Linux will not start a program file that anything still holds open for writing: "Text file busy". Another thread's fork
+// can hold a freshly written one for a moment, and the start of a cloud task was then refused with "Locust could not check
+// the installed Codex CLI version."
+#[cfg(unix)]
+#[test]
+fn a_codex_program_that_is_busy_for_a_moment_is_waited_for() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("locust-cloud-busy");
+    let program = dir.path.join("codex");
+    std::fs::write(&program, "#!/bin/sh\necho 'codex-cli 0.179.0'\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let held_for_a_moment = || {
+        let held = std::fs::OpenOptions::new().append(true).open(&program).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        })
+    };
+
+    let holder = held_for_a_moment();
+    let checked = super::run_codex(&program, &["--version"], &dir.path);
+    holder.join().unwrap();
+    assert_eq!(checked.expect("the version check waits").stdout.trim(), "codex-cli 0.179.0");
+
+    let holder = held_for_a_moment();
+    let mut lines = Vec::new();
+    let ran = super::run_cloud_exec(&program, &["exec"], &dir.path, &mut |line| lines.push(line.trim().to_owned()));
+    holder.join().unwrap();
+    assert_eq!(ran.expect("the cloud start waits").code, 0);
+    assert_eq!(lines, ["codex-cli 0.179.0"]);
+}
+
 #[cfg(unix)]
 fn check_streaming_cloud_task(mode: &str, expected: CloudState) {
     with_cloud_exec_program(
