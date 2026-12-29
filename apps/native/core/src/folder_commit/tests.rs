@@ -591,3 +591,27 @@ fn job256_commit_refuses_the_panel_branch_that_is_no_longer_current() {
     assert_eq!(sh(&["rev-parse", "other"], &folder.0), before);
     assert_eq!(fs::read(folder.0.join("cart.py")).unwrap(), b"made-up edit\n");
 }
+
+// A clean filter runs inside `git add`, after every earlier branch read: the branch is read again just before
+// `git commit`, so the commit never lands on a branch the person did not see.
+#[cfg(unix)]
+#[test]
+fn a_branch_switched_while_the_files_are_added_gets_no_commit() {
+    let (folder, _bare) = repository();
+    sh(&["branch", "other"], &folder.0);
+    let before = sh(&["rev-parse", "HEAD"], &folder.0);
+    // Only the new file goes through the filter, and status never reads an untracked file's contents.
+    fs::write(folder.0.join(".git/info/attributes"), "coupon.py filter=flip\n").unwrap();
+    sh(&["config", "filter.flip.clean", "git symbolic-ref HEAD refs/heads/other && cat"], &folder.0);
+    fs::write(folder.0.join("coupon.py"), "SAVE = 5\n").unwrap();
+    let (c, _) = commits();
+    let FolderChanges::Changes { branch, files, .. } = c.changes(&folder.0) else { panic!("reviewed files") };
+    assert_eq!(branch, "main");
+    let result = c.commit_shown_on_branch(&folder.0, "Add a coupon", Then::Commit, &files, &branch, None);
+    assert_eq!(sh(&["branch", "--show-current"], &folder.0).trim(), "other", "the filter ran during git add");
+    let CommitResult::Refused(words) = result else { panic!("committed on a branch nobody saw: {result:?}") };
+    assert!(words.contains("main") && words.contains("other") && words.contains("Nothing was committed"), "{words}");
+    assert_eq!(sh(&["rev-parse", "main"], &folder.0), before);
+    assert_eq!(sh(&["rev-parse", "other"], &folder.0), before);
+    assert_eq!(fs::read(folder.0.join("coupon.py")).unwrap(), b"SAVE = 5\n");
+}
