@@ -481,7 +481,7 @@ impl RoutineRunner {
 
     pub fn recover(&self, request: &RecoveryRequest) -> Answer<()> {
         let mut inner = self.lock();
-        if !inner.host.arrival_owner() { return Ok(Err("Routines are owned by another Locust window.".into())); }
+        if !inner.host.arrival_owner() { return Ok(Err(crate::routine_hooks::RUN_BY_ANOTHER_WINDOW.into())); }
         inner.recover(request)
     }
 
@@ -499,7 +499,7 @@ impl RoutineRunner {
         folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
     ) -> Answer<Begun> {
         let mut inner = self.lock();
-        if !inner.host.arrival_owner() { return Ok(Err("Routines are owned by another Locust window.".into())); }
+        if !inner.host.arrival_owner() { return Ok(Err(crate::routine_hooks::RUN_BY_ANOTHER_WINDOW.into())); }
         inner.run_with_inputs(routine_id, arrived, given, folder_was_chosen)
     }
 
@@ -1020,11 +1020,11 @@ impl Inner {
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&execution["attemptId"]).to_owned();
         if self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true
-            && matches!(request.decision, Decision::Keep | Decision::Abandon)
+            && request.decision == Decision::Keep
             && (((execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none())
                 || (routine["schedule"]["kind"] == "files" && execution.get("arrivalFiles").is_none()))
         {
-            return Ok(Err("This may already have started. The old arrival receipt does not identify its files or calls; it cannot safely be cleared.".into()));
+            return Ok(Err("This may already have started, and Locust can't tell which call or file it was for. Check what it did, then abandon this attempt.".into()));
         }
         if matches!(request.decision, Decision::Keep | Decision::Abandon)
             && let Some(receipt) = execution.get("arrivalFiles")

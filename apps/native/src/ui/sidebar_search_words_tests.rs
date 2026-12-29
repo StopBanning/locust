@@ -121,9 +121,9 @@ fn job235_sidebar_meta_notes_keep_their_own_type_insets_and_wrapping() {
     });
     settle(&mut rt);
     check(&rt,"group-empty-g_test","Nothing in here yet.",true);
-    // The second search-empty rendering road with a group present.
+    // One sentence and no project headings while there are words in the box.
     rt.update(|s,_|s.sidebar_query.replace_text("not in this project"));
     settle(&mut rt);
     check(&rt,"sidebar-empty-list","No conversations match that.",false);
-    check(&rt,"group-empty-g_test","No conversations match that.",true);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref().is_some_and(|key|key.contains("g_test"))));
 }

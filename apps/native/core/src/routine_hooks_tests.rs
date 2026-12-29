@@ -1134,7 +1134,21 @@ fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_it
         routine_id: f.routine_id.clone(), attempt_id: attempt, step: 1, decision: crate::routine_runner::Decision::Keep,
     };
     let refused = f.runner.recover(&request).unwrap().unwrap_err();
-    assert!(refused.contains("old arrival receipt"), "{refused}");
+    assert_eq!(refused, "This may already have started, and Locust can't tell which call or file it was for. Check what it did, then abandon this attempt.");
+    // Abandon takes the schedule away, so it is the way out; the old call does not start anything afterwards.
+    let schedule = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap()["schedule"].clone();
+    let request = crate::routine_runner::RecoveryRequest { decision: crate::routine_runner::Decision::Abandon, ..request };
+    f.runner.recover(&request).unwrap().unwrap();
+    let after = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert_eq!(after["execution"]["status"], "abandoned");
+    assert!(after.get("schedule").is_none());
+    let started = f.host.starts.lock().unwrap().len();
+    let mut file = crate::routines::list(&f.store).unwrap();
+    file["routines"][0]["schedule"] = schedule;
+    f.store.save_json("routines.json", &file).unwrap();
+    f.hooks.sync().unwrap();
+    let _ = f.runner.tick(now);
+    assert_eq!(f.host.starts.lock().unwrap().len(), started, "the call from before is not run again when the schedule is put back");
 }
 
 #[test]

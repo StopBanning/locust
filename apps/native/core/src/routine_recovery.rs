@@ -81,8 +81,9 @@ fn settle_current(store: &Store, copies: &RoutineCopies, routine_id: &str, expec
     };
     let name = routine["name"].as_str().unwrap_or("");
     let said = match decision {
+        // A copy that is gone, or is another run's, is no reason to hold the routine up: only the note goes, and
+        // `discard_settled_copy` leaves such a copy alone.
         Settle::Discard => {
-            copies.source_for(routine_id, staged)?;
             format!("Discarded. Nothing from that run of \"{name}\" reached the folder.")
         }
         Settle::Keep => match copies.keep_staged(routine_id, staged)? {

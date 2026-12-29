@@ -247,8 +247,13 @@ fn says_what_to_do_next_not_only_what_is_missing() {
     );
     assert_eq!(
         install_sentence("cursor", "Cursor Agent"),
-        "Cursor Agent was not found on this machine. It installs from https://cursor.com/cli.",
+        format!("Cursor Agent was not found on this machine. Cursor is now Grok Build. Locust runs Cursor\u{2019}s own program, cursor-agent, and can\u{2019}t run the new grok yet.{}",
+            if cfg!(windows) { "" } else { " This line installs Cursor\u{2019}s own; run it in a terminal." }),
     );
+    assert_eq!(by_hand_line("cursor").is_some(), !cfg!(windows));
+    assert_eq!(by_hand_line("codex"), None);
+    // It is for the person to run: Install never runs it by itself.
+    assert_eq!(install_line("cursor", false), None);
 }
 
 #[test]

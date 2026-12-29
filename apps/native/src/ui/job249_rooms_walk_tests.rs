@@ -677,18 +677,18 @@ fn refresh_checked_room(rt:&mut Runtime<State>){
     settle(rt);
 }
 #[test]
-fn job259_room_open_header_without_a_live_owner_is_unknown_not_running(){
+fn job259_room_open_header_without_a_live_owner_is_interrupted_not_running(){
     let(dirs,store,_hook)=room_setup();let mid="m_room_checked_absent";
     let(id,post,mut writer)=room_checked_record(&store,mid,Some("The first sample words were recorded."));
     writer.append("message.delta",json!({"itemId":"draft","text":"The unfinished sample.\n\n<locust-file>\nsample.txt :: unfinished\n</locust-file>",
         "operation":"replace","final":false}),Some(mid)).unwrap();
     let owner=RoomCheckedOwner::new(Ok(vec!["m_unrelated_exact".into()]));
     let mut rt=open_checked_room(&store,&dirs.0,&id,mid,owner.clone());
-    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("unknown"));
+    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("interrupted"));
     // A stale presentation/Stop alias is not the exact checked live ID.
     rt.update(|s,_|s.seen_live.push(mid.into()));rt.frame(0.016);
-    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("unknown"));
-    assert_eq!(node(&rt,&format!("room-posthead-face-{post}-tm_codec")).label.as_deref(),Some("Codec, unknown"));
+    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("interrupted"));
+    assert_eq!(node(&rt,&format!("room-posthead-face-{post}-tm_codec")).label.as_deref(),Some("Codec, interrupted"));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"The first sample words were recorded."));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"The unfinished sample."));
     assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k.starts_with("handed-file-room/"))),
@@ -731,7 +731,7 @@ fn job259_room_refused_owner_read_holds_the_shown_answer_until_checked_again(){
     assert!(!has_in(&rt,&format!("room-answer-{post}-tm_codec"),"Later words."));
     *owner.answer.lock().unwrap()=Ok(vec![]);
     refresh_checked_room(&mut rt);
-    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("unknown"));
+    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("interrupted"));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"Later words."));
 }
 /// A room first opened while the engine gives no answer: nothing is known yet, so it is asked again by itself.
@@ -754,6 +754,10 @@ fn a_room_opened_while_the_engine_gives_no_answer_asks_again_by_itself(){
     }
     assert!(owner.calls.load(std::sync::atomic::Ordering::SeqCst)>asked,"asked again");
     assert!(has_in(&rt,&format!("room-answer-phase-{post}-tm_codec"),"running"));
+    // The engine answers that nothing runs, and the record is sound without an end: the word the conversation itself says.
+    *owner.answer.lock().unwrap()=Ok(vec![]);
+    refresh_checked_room(&mut rt);
+    assert_eq!(phase(&rt).as_deref(),Some("interrupted"));
 }
 #[test]
 fn job259_room_checked_live_silent_turn_does_not_become_unknown_with_age(){
@@ -778,7 +782,7 @@ fn job259_room_legacy_limit_without_a_terminal_receipt_is_not_completed(){
     writer.append("route.limit_detected",json!({"message":"The made-up limit."}),Some(mid)).unwrap();
     let owner=RoomCheckedOwner::new(Ok(vec![]));
     let rt=open_checked_room(&store,&dirs.0,&id,mid,owner);
-    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("unknown"));
+    assert_eq!(node(&rt,&format!("room-answer-phase-{post}-tm_codec")).text.as_deref(),Some("interrupted"));
     assert!(has_in(&rt,&format!("room-answer-{post}-tm_codec"),"Words before the limit."));
     assert!(rt.find(&format!("room-answer-build-{post}-tm_codec")).is_none());
 }

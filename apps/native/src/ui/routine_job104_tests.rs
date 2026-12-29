@@ -244,7 +244,7 @@ fn job258_the_recovery_button_returns_after_a_refused_worker_answer() {
         std::thread::yield_now();
     }
     assert_eq!(element(&rt, "routine-recovery-error-rt_fixture").text.as_deref(),
-        Some("Routines are owned by another Locust window."));
+        Some("Another Locust window is running your routines. Do this there."));
     assert!(element(&rt, review).focusable, "review is no longer held by the refused answer");
     assert!(!element(&rt, keep).focusable, "review itself has been cleared");
     click(&mut rt, review);

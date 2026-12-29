@@ -363,11 +363,69 @@ fn a_staged_decision_leaves_a_copy_with_a_different_generation_alone() {
     let folder = f.root.join("project");
     copies.make_for_run(&f.id, &folder).unwrap();
     std::fs::write(copy.join("second.txt"), "Second run").unwrap();
-    for decision in [Settle::Keep, Settle::Discard] {
-        assert!(settle_exact(&f.store, copies, &f.id, &staged, decision).unwrap_err().contains("no longer matches"));
-        assert_eq!(f.read()["staged"], staged);
+    let untouched = || {
         assert!(!folder.join("second.txt").exists());
         assert_eq!(std::fs::read_to_string(copy.join("second.txt")).unwrap(), "Second run");
+    };
+    assert_eq!(settle_exact(&f.store, copies, &f.id, &staged, Settle::Keep).unwrap_err(), "That copy no longer matches the saved run. Nothing was kept.");
+    assert_eq!(f.read()["staged"], staged);
+    untouched();
+    // Discard lets the routine go; the other run's copy is not its to remove.
+    settle_exact(&f.store, copies, &f.id, &staged, Settle::Discard).unwrap();
+    assert!(f.read().get("staged").is_none());
+    untouched();
+}
+
+/// A restored backup brings the note back without the copy: Keep has nothing to write, and Discard frees the routine.
+#[test]
+fn waiting_changes_whose_copy_is_gone_can_still_be_let_go() {
+    use crate::routine_recovery::{Settle, settle_exact};
+
+    let f = copy_fixture();
+    let runner = f.restart();
+    ok(runner.run(&f.id, None));
+    let copies = f.host.copies.as_ref().unwrap();
+    std::fs::write(copies.path(&f.id).unwrap().join("first.txt"), "First run").unwrap();
+    f.complete("mission_1");
+    runner.on_run_ended("mission_1").unwrap();
+    let staged = f.read()["staged"].clone();
+    copies.discard(&f.id).unwrap();
+    let refused = settle_exact(&f.store, copies, &f.id, &staged, Settle::Keep).unwrap_err();
+    assert_eq!(refused, "The copy with these changes is not on this computer. Nothing was kept. Discard lets the routine run again.");
+    assert_eq!(f.read()["staged"], staged);
+    assert!(settle_exact(&f.store, copies, &f.id, &staged, Settle::Discard).unwrap().starts_with("Discarded."));
+    assert!(f.read().get("staged").is_none());
+    assert!(!f.root.join("project/first.txt").exists());
+    ok(runner.run(&f.id, None));
+}
+
+/// A routine brought over from Electron with changes waiting: they are in Electron's own copy, which Keep reads and
+/// nothing here touches.
+#[test]
+fn changes_left_waiting_in_electron_can_be_kept_from_its_copy() {
+    use crate::routine_recovery::{Settle, settle_exact};
+
+    for (another_run, decision) in [(false, Settle::Keep), (false, Settle::Discard), (true, Settle::Keep)] {
+        let f = copy_fixture();
+        let copies = crate::routine_copy::RoutineCopies::in_store(&f.store);
+        let folder = f.root.join("project");
+        let electrons = crate::routine_copy::RoutineCopies::new(f.store.root().join("electrons-routine-copies"));
+        let copy = electrons.make(&f.id, &folder).unwrap();
+        std::fs::write(copy.join("first.txt"), "From Electron").unwrap();
+        let staged = json!({"attemptId": "attempt_e", "finishedAt": "2026-12-20T10:00:00.000Z", "folder": folder, "changed": ["first.txt"], "deleted": []});
+        let mut file = crate::routines::list(&f.store).unwrap();
+        file["routines"][0]["staged"] = staged.clone();
+        f.store.save_json("routines.json", &file).unwrap();
+        assert_eq!(f.read()["staged"], staged, "the fixture's note is a sound one");
+        assert_eq!(copies.staged_path(&f.id, &staged).unwrap(), copy);
+        if another_run {
+            std::fs::write(copy.join("second.txt"), "A later run there").unwrap();
+        }
+        let answer = settle_exact(&f.store, &copies, &f.id, &staged, decision);
+        assert_eq!(answer.is_err(), another_run, "{answer:?}");
+        assert_eq!(f.read().get("staged").is_some(), another_run);
+        assert_eq!(folder.join("first.txt").exists(), decision == Settle::Keep && !another_run);
+        assert_eq!(std::fs::read_to_string(copy.join("first.txt")).unwrap(), "From Electron", "Electron's copy stays");
     }
 }
 

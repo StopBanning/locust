@@ -246,6 +246,15 @@ pub fn maker_line(id: &str) -> Option<&'static str> {
     MAKER_LINES.iter().find(|(agent, _)| *agent == id).map(|(_, line)| *line)
 }
 
+/// Cursor's page has installed Grok Build's `grok` since Cursor took that name (30 Nov 2026), and Locust runs
+/// `cursor-agent`. Cursor's older address still gives that one, on a Mac and Linux.
+pub const CURSOR_LINE: &str = "curl https://cursor.com/install -fsS | bash";
+
+/// The line a person runs themselves for an agent whose page installs another program; None where there is none.
+pub fn by_hand_line(id: &str) -> Option<&'static str> {
+    (id == "cursor" && !cfg!(windows)).then_some(CURSOR_LINE)
+}
+
 /// Whether `line` is one of the makers' own, whole.
 pub(crate) fn is_maker_line(line: &str) -> bool {
     MAKER_LINES.iter().any(|(_, own)| *own == line)
@@ -267,6 +276,10 @@ pub fn install_sentence(id: &str, display_name: &str) -> String {
     let Some(facts) = runtime_install_facts(id) else {
         return format!("{display_name} was not found on this machine.");
     };
+    if id == "cursor" {
+        let line = if by_hand_line(id).is_some() { " This line installs Cursor\u{2019}s own; run it in a terminal." } else { "" };
+        return format!("{display_name} was not found on this machine. Cursor is now Grok Build. Locust runs Cursor\u{2019}s own program, cursor-agent, and can\u{2019}t run the new grok yet.{line}");
+    }
     if let RuntimeInstall::Vendor(url) = facts.install {
         let optional = match (facts.sign_in_optional, facts.sign_in) {
             (true, Some(sign_in)) => format!(" Auto Free needs no account; run {sign_in} only for a paid model."),

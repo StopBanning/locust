@@ -380,3 +380,37 @@ fn the_worker_redacts_a_secret_split_over_reply_fragments_before_cropping() {
     finish(&mut rt, &wake);
     assert!(rows(&rt).is_empty());
 }
+
+/// "No conversations match that." waits until every answer has been read, and no project heading stands beside it.
+#[test]
+fn nothing_is_said_to_match_nothing_before_the_answers_are_read() {
+    let said = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-empty-list")).and_then(|e| e.text);
+    for found in [false, true] {
+        let mut f = Fixture::new();
+        f.row("m_one", "Kestrel plans", "", 10);
+        answer(&f.root, "m_one", if found { "The heron nests here." } else { "Nothing of it." });
+        f.state.org.groups.push(locust_core::groups::Group::new("g_birds".into(), "Birds".into(), AT.into(), String::new(), None));
+        let (files, release) = hold_file(&mut f.state, "m_one");
+        let (mut rt, wake) = f.window();
+        assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|key| key.contains("g_birds"))), "the project is in the list");
+        rt.update(|s, _| s.sidebar_query.replace_text("heron"));
+        rt.frame(0.016);
+        assert_eq!(said(&rt).as_deref(), Some("Looking through answers\u{2026}"), "also before the reading has begun");
+        rt.update_if(|s, _| poll(s, true));
+        files.recv_timeout(WAIT).unwrap();
+        rt.frame(0.016);
+        assert_eq!(said(&rt).as_deref(), Some("Looking through answers\u{2026}"));
+        release.send(()).unwrap();
+        finish(&mut rt, &wake);
+        assert_eq!(said(&rt).as_deref(), (!found).then_some("No conversations match that."));
+        assert_eq!(rows(&rt).len(), found as usize);
+        for _ in 0..30 { rt.frame(0.05); }
+        assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.contains("g_birds"))), "no headings while there are words in the box");
+        // A chat that changes is read again; until then what was said stands.
+        if !found {
+            rt.update(|s, _| s.sidebar_search.look_again());
+            rt.frame(0.016);
+            assert_eq!(said(&rt).as_deref(), Some("No conversations match that."));
+        }
+    }
+}

@@ -59,6 +59,8 @@ pub(super) struct SidebarSearch {
     hits: HashMap<String, SearchHit>,
     /// Rows read for this query, each as new as it was then: read again only once it changed.
     looked: HashMap<String, Option<String>>,
+    /// Every row was read once for this query: only now can the list say that nothing matches.
+    read_through: bool,
     worker: Latest<()>,
     waker: Option<Waker>,
     #[cfg(test)]
@@ -72,6 +74,7 @@ impl Default for SidebarSearch {
             scan: None,
             hits: HashMap::new(),
             looked: HashMap::new(),
+            read_through: false,
             worker: Latest::default().own_workers(),
             waker: None,
             #[cfg(test)]
@@ -91,6 +94,7 @@ impl SidebarSearch {
         self.worker.cancel();
         self.request = None;
         self.looked.clear();
+        self.read_through = false;
         !std::mem::take(&mut self.hits).is_empty()
     }
 
@@ -123,6 +127,7 @@ impl SidebarSearch {
         let needle = request.query.trim().to_lowercase();
         self.request = Some(request);
         if candidates.is_empty() {
+            self.read_through = true;
             return;
         }
         let (send, looked) = mpsc::channel();
@@ -193,6 +198,7 @@ impl SidebarSearch {
         }
         if done {
             self.scan = None;
+            changed |= !std::mem::replace(&mut self.read_through, true);
         }
         changed
     }
@@ -202,6 +208,13 @@ struct Candidate {
     row: String,
     at: Option<String>,
     turns: Vec<(String, Option<bool>)>,
+}
+
+/// Whether the answers are still being read for what is in the search box, so that nothing matching yet means nothing.
+pub(super) fn still_looking(s: &State) -> bool {
+    let query = &s.sidebar_query.text;
+    s.data.is_some() && !query.trim().is_empty()
+        && !(s.sidebar_search.read_through && s.sidebar_search.request.as_ref().is_some_and(|request| request.query == *query))
 }
 
 pub(super) fn newest_first(rows: &mut [&SidebarMission]) {
@@ -258,8 +271,9 @@ pub(super) fn poll(s: &mut State, shown: bool) -> bool {
                 (!turns.is_empty()).then(|| Candidate { row: m.mission_id.clone(), at: m.last_at.clone(), turns })
             }).collect();
         let changed = !s.sidebar_search.hits.is_empty() && !s.sidebar_search.goes_on_as(&request);
+        let read_through = s.sidebar_search.read_through;
         s.sidebar_search.start(request, store.clone(), candidates);
-        return changed;
+        return changed || s.sidebar_search.read_through != read_through;
     }
     s.sidebar_search.take_hits()
 }

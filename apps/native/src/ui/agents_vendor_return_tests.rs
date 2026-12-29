@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const CURSOR_PAGE: &str = "https://cursor.com/cli";
+const MUSE_PAGE: &str = "https://dev.meta.ai";
 
 fn missing(id: &str, name: &str) -> Found {
     Found {
@@ -58,11 +58,11 @@ fn agents_vendor_page_rechecks_every_agent_once_on_return() {
 fn check_vendor_page_return(overlapping_sweep: bool) {
     let calls = Arc::new(AtomicUsize::new(0));
     let installed = Arc::new(AtomicBool::new(false));
-    let cursor = missing("cursor", "Cursor Agent");
+    let muse = missing("muse", "Muse Code");
     let kilo = missing("kilo", "Kilo");
     let service = use_discovery(DiscoveryService::new(Seams {
         probe: Box::new({
-            let (calls, installed, cursor, kilo) = (calls.clone(), installed.clone(), cursor.clone(), kilo.clone());
+            let (calls, installed, muse, kilo) = (calls.clone(), installed.clone(), muse.clone(), kilo.clone());
             move || {
                 calls.fetch_add(1, Ordering::SeqCst);
                 let find = |name: &str| (installed.load(Ordering::SeqCst) && name == "kilo").then(|| "/fixture/kilo".into());
@@ -78,7 +78,7 @@ fn check_vendor_page_return(overlapping_sweep: bool) {
                     find: &find, run: &run, exists: &|_| false, home: None, xdg_config_home: None, recall: None,
                 };
                 let checked = agents::discover_one("kilo", &seams).unwrap();
-                vec![cursor.clone(), if checked.installed { checked } else { kilo.clone() }]
+                vec![muse.clone(), if checked.installed { checked } else { kilo.clone() }]
             }
         }),
         now: Box::new(|| 0),
@@ -98,11 +98,11 @@ fn check_vendor_page_return(overlapping_sweep: bool) {
     assert!(!rt.state.settings_panel.agents_job.is_pending());
     assert_eq!(calls.load(Ordering::SeqCst), 1, "plain focus does not start a sweep");
 
-    let (x, y) = rt.find("agents-get-it-cursor").expect("Home offers Get it for Cursor");
+    let (x, y) = rt.find("agents-get-it-muse").expect("Home offers Get it for Muse");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(&mut rt);
-    assert_eq!(rt.state.opened_links, [CURSOR_PAGE], "Get it opens only Cursor's approved vendor URL");
+    assert_eq!(rt.state.opened_links, [MUSE_PAGE], "Get it opens only Muse's approved vendor URL");
     assert!(!rt.state.settings_panel.agents_job.is_pending(), "opening a page does not probe until focus returns");
 
     let blocked = overlapping_sweep.then(|| {
@@ -136,10 +136,35 @@ fn check_vendor_page_return(overlapping_sweep: bool) {
 fn agents_vendor_browser_refusal_uses_electrons_words() {
     let mut s = State::default();
     s.home.others_open = true;
-    s.settings_panel.agents = Some(vec![missing("cursor", "Cursor Agent")]);
+    s.settings_panel.agents = Some(vec![missing("muse", "Muse Code")]);
     // The shell's failure is delivered through the same window field as a blocked external link.
-    s.link_refusal = Some((CURSOR_PAGE.into(), locust_core::published_links::NO_BROWSER.into()));
+    s.link_refusal = Some((MUSE_PAGE.into(), locust_core::published_links::NO_BROWSER.into()));
     let mut rt = Runtime::new(s, |s, _| home_section(s, &Palette::new(true)), (1100., 1400.), Env::new(true, 1.));
     settle(&mut rt);
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Your browser could not be opened.")));
+}
+
+/// Cursor's page installs another program since it took the name Grok Build: the row gives the line for Cursor's own.
+#[cfg(not(windows))]
+#[test]
+fn a_missing_cursor_gives_its_own_line_to_copy_and_no_page_that_installs_another_program() {
+    for home in [true, false] {
+        let mut s = State::default();
+        s.home.others_open = true;
+        s.settings_panel.agents = Some(vec![missing("cursor", "Cursor Agent")]);
+        let mut rt = Runtime::new(s, move |s, _| {
+            let p = Palette::new(true);
+            if home { home_section(s, &p) } else { section(s, &p) }
+        }, (1100., 1400.), Env::new(true, 1.));
+        settle(&mut rt);
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        assert!(say(&rt).contains(locust_core::agents::CURSOR_LINE), "home {home}: {}", say(&rt));
+        assert!(rt.find("agents-get-it-cursor").is_none());
+        let (x, y) = rt.find("agents-copy-line-cursor").expect("Copy");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(board.text().as_deref().map(String::as_str), Some(locust_core::agents::CURSOR_LINE));
+    }
 }

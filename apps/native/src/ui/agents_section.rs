@@ -1907,6 +1907,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 && s.agents_install.id.as_deref() == Some(f.id.as_str()) {
                 words = words.child(install_detail(s, &l, &f, command, for_home));
             }
+        } else if status.tag == "NOT INSTALLED" && let Some(line) = agents::by_hand_line(&f.id) {
+            words = words.child(copy_line(&l, format!("agents-copy-line-{}", f.id), line.to_owned()));
         } else if for_home && status.tag == "NOT INSTALLED"
             && let Some(agents::RuntimeInstallFacts { install: agents::RuntimeInstall::Vendor(url), .. }) =
                 agents::runtime_install_facts(&f.id)

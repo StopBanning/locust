@@ -74,7 +74,7 @@ pub(crate) fn remember_acp_lists(agents: &[crate::acp_agents::AcpAgent]) {
     crate::invariants::lock(&OFFERS).acp = lists;
 }
 
-fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str) -> Option<String> {
+fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str, shown: &str) -> Option<String> {
     if model.is_empty() || model == crate::models::ACCOUNT_DEFAULT || model.starts_with("own-") {
         return None;
     }
@@ -92,18 +92,19 @@ fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str) -> Option<
         || runtime == "cursor" && crate::models::split_cursor_model_id(id).0 == model
         // `agy models` ends each name with its level; the list keeps the name and its levels apart.
         || runtime == "antigravity" && model.strip_prefix(id.as_str()).is_some_and(|level| level.starts_with('-')));
-    (!found).then(|| no_longer_offers(&list.agent, &model))
+    (!found).then(|| no_longer_offers(&list.agent, if shown.is_empty() { &model } else { shown }))
 }
 
 /// Said beside the box when the agent's own recent list has the model no more. Never a reason to refuse a send: the
 /// agent decides that. Claude Code and Codex are not asked about, for they run models they do not list. This read never
 /// launches an agent.
-pub fn missing_model(runtime: &str, model: &str) -> Option<String> {
+/// `shown` is the name the chip gives the model.
+pub fn missing_model(runtime: &str, model: &str, shown: &str) -> Option<String> {
     #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(answer) = FIXTURE.with_borrow(|fixture| fixture.as_ref().map(|lists| missing(lists, Instant::now(), runtime, model))) {
+    if let Some(answer) = FIXTURE.with_borrow(|fixture| fixture.as_ref().map(|lists| missing(lists, Instant::now(), runtime, model, shown))) {
         return answer;
     }
-    missing(&crate::invariants::lock(&OFFERS), Instant::now(), runtime, model)
+    missing(&crate::invariants::lock(&OFFERS), Instant::now(), runtime, model, shown)
 }
 
 fn no_longer_offers(agent: &str, model: &str) -> String {

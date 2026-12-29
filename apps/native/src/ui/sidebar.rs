@@ -1705,6 +1705,8 @@ fn list_more_button(l: &crate::look::controls::Look, remaining: usize, budget: u
 /// Sidebar.tsx: a search that matches nothing says so, rather than emptying into what reads as "you have none". The
 /// noun is the list's own: it holds conversations, which the Missions screen does not filter.
 const NO_MATCH: &str = "No conversations match that.";
+/// Said instead while the answers are still being read.
+const LOOKING: &str = "Looking through answers\u{2026}";
 
 /// `.lc-sidebar__nav.lc-sidebar__places` (shell.css:9562 at 3f8b2e0b2): `padding: var(--lc-space-2) var(--lc-space-3)
 /// var(--lc-space-3)` (4 6 6). The pinned rows' own `padding-top: 0` (:9623) is one class against two, so it loses and
@@ -1964,7 +1966,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let all_rows: Vec<SidebarMission> = recent_missions(s).iter().filter(|m| comparison_row_visible(s, m)).cloned().collect();
     let all_count = all_rows.len();
     let owned: Vec<(Option<String>, Option<String>)> = all_rows.iter().map(|m| (row_owner(s, m), m.last_at.clone())).collect();
-    let flat_search = !s.sidebar_query.text.trim().is_empty() && !missions.is_empty();
+    let flat_search = !s.sidebar_query.text.trim().is_empty();
     let (waiting, pinned, recent_rows) = if flat_search {
         (Vec::new(), Vec::new(), missions.clone())
     } else {
@@ -2078,8 +2080,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         // Sidebar.tsx:1928–1963. "Below" means the composer, never a page without it.
         let words = if s.recents.is_pending() && s.recent.is_empty() {
             "Loading…".to_owned()
-        } else if !s.sidebar_query.text.trim().is_empty() {
-            NO_MATCH.to_owned()
+        } else if flat_search {
+            if conversation_search::still_looking(s) { LOOKING } else { NO_MATCH }.to_owned()
         } else if !s.recent.is_empty() {
             // A face/source filter can hide every held row; its narrowing already says why.
             "Nothing in here yet.".to_owned()
@@ -2216,7 +2218,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     if in_group.is_empty() {
                         recent = recent.child(
                             sidebar_meta_note(
-                                if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH }.into(),
+                                "Nothing in here yet.".into(),
                                 format!("group-empty-{gid}"), true, p, &l),
                         );
                     } else {

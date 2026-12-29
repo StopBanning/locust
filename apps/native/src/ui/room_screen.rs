@@ -745,7 +745,7 @@ fn load_snapshot_checked_for(
     for mid in mission_ids {
         let path=ledger_dir.as_ref().map(|dir|dir.join(format!("{mid}.jsonl")));
         let tr=path.as_ref().map(ledger::read_transcript).unwrap_or_default();
-        let (view,record)=room_answer_from_record(&mid,tr,live_set.contains(mid.as_str()));
+        let (view,record)=room_answer_from_record(&mid,tr,live_set.contains(mid.as_str()),checked_live);
         transcripts.insert(mid.clone(),view);
         records.insert(mid,record);
     }
@@ -759,7 +759,9 @@ fn load_snapshot_checked_for(
     })
 }
 
-fn room_answer_from_record(mid:&str,tr:ledger::Transcript,live:bool)->(RoomTranscriptView,RoomAnswerRecord){
+/// `asked`: the engine said what runs, so a sound record with no end is of a turn that was cut off, as its own
+/// conversation says; without that answer nobody knows.
+fn room_answer_from_record(mid:&str,tr:ledger::Transcript,live:bool,asked:bool)->(RoomTranscriptView,RoomAnswerRecord){
     // The file name is not proof that the record belongs to this answer.
     // Even a complete foreign ledger supplies neither its words nor its end.
     if tr.metadata.as_ref().is_none_or(|m|m.mission_id!=mid){
@@ -772,6 +774,7 @@ fn room_answer_from_record(mid:&str,tr:ledger::Transcript,live:bool)->(RoomTrans
         Some(ledger::RunEnd::Cancelled)=>"cancelled",
         Some(ledger::RunEnd::Failed{..})=>"failed",
         None if live=>"running",
+        None if valid&&asked=>"interrupted",
         None=>"unknown",
     }.to_owned();
     let is_live=phase=="running";
@@ -787,6 +790,15 @@ fn room_answer_from_record(mid:&str,tr:ledger::Transcript,live:bool)->(RoomTrans
     // A malformed or foreign header never grants the room a file root.
     let record=RoomAnswerRecord::new(tr.metadata.filter(|_|valid),tr.items,is_live);
     (RoomTranscriptView{phase,answer_text,note_error,started_at,runtime,model,live},record)
+}
+
+/// The word for a turn whose record holds no end and that is not running.
+fn without_an_end(s:&State,mission_id:&str)->Option<&'static str>{
+    match s.rooms.transcripts.get(mission_id).map_or("unknown",|t|t.phase.as_str()){
+        "unknown"=>Some("unknown"),
+        "interrupted"=>Some("interrupted"),
+        _=>None,
+    }
 }
 
 /// Capture the current window's existing read context, then do all IO and
@@ -2080,9 +2092,9 @@ fn view_post(
             statuses.push(PostMemberStatus {
                 teammate_id: member_id.clone(),
                 name: name.clone(),
-                state: if phase == "failed" || phase == "cancelled" {
+                state: if phase == "failed" || phase == "cancelled" || phase == "interrupted" {
                     // The member's index/headline count a stop as failed,
-                    // while the answer itself says cancelled (RoomScreen.tsx:1038,1067).
+                    // while the answer itself says cancelled (RoomScreen.tsx:1038,1067) or interrupted.
                     MemberPostState::Failed
                 } else if phase == "completed" {
                     MemberPostState::Completed
@@ -2587,8 +2599,8 @@ fn view_exchange(
                             .color(l.c("text-muted")),
                     );
                 }
-                if s.rooms.transcripts.get(mission_id).is_none_or(|t|t.phase=="unknown") {
-                    body=body.child(text("unknown").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")));
+                if let Some(word)=without_an_end(s,mission_id) {
+                    body=body.child(text(word).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")));
                 }
                 body = body.child(
                     Markdown::new(said_text)
@@ -2641,8 +2653,8 @@ fn view_exchange(
                 name,
                 mission_id,
             } => {
-                let msg = if s.rooms.transcripts.get(mission_id).is_none_or(|t|t.phase=="unknown"){
-                    format!("{name} · unknown")
+                let msg = if let Some(word)=without_an_end(s,mission_id){
+                    format!("{name} · {word}")
                 }else{format!(
                     "{name}\u{2019}s turn ended without a reply \u{2014} the runtime finished and wrote nothing back. Nothing was changed."
                 )};

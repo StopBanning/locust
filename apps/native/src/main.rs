@@ -1352,7 +1352,7 @@ enum NoEngine {
 }
 
 #[cfg(any(not(windows),test))]
-const ENGINE_ELSEWHERE: &str = "Locust's engine is still starting, or does not answer. Nothing was started here. Open Locust again in a minute.";
+const ENGINE_ELSEWHERE: &str = "Locust's engine is still starting, or does not answer. Nothing was started here. Try again in a minute.";
 
 /// The selection gate is also used with a stand-in transport in mounted
 /// tests. A pending declaration must not skip the actual join.

@@ -2488,3 +2488,20 @@ fn job232_empty_finished_judge_has_its_quiet_sentence_not_before(){
 
 #[path="job241_c2_compare.rs"]
 mod job241_c2_compare;
+
+#[test]
+fn an_unconfirmed_comparison_message_can_go_back_in_the_box(){
+    let (_dirs,store,mut rt)=boxed_window();
+    let _hooks=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    click(&mut rt,"compare-mode-chip");
+    click(&mut rt,"compare-mode-compare");
+    let words="Compare these made-up designs.";
+    job259_lose_comparison_receipt(&mut rt,words);
+    click(&mut rt,"composer");
+    rt.paste("A newer thought");settle(&mut rt);
+    let restore=rt.elements().iter().find_map(|e|e.key.as_ref().filter(|k|k.starts_with("compare-held-restore-")).cloned()).unwrap();
+    click(&mut rt,&restore);
+    assert_eq!(rt.state.draft.text,format!("{words}\n\nA newer thought"),"above what is being written, which stays");
+    assert_eq!(compare_view::held_launch_count(&rt.state),0);
+    assert!(!compare_view::file_work_busy(&rt.state)&&rt.state.compare.active_id.is_none(),"nothing is sent by it");
+}

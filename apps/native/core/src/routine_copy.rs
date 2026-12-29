@@ -361,16 +361,27 @@ pub struct RoutineCopies {
     /// Whose folders a Keep takes turns over (`Store::hold_folders`).
     store: Option<crate::store::Store>,
     limits: Limits,
+    /// Where Electron keeps its copies. A routine brought over from it can have changes waiting there: Keep reads them,
+    /// and nothing here ever changes or removes them.
+    electrons: Option<PathBuf>,
+}
+
+/// `ROUTINE_COPY_ROOT` (main/routine-copy.ts); in tests a folder beside the data, never the person's own.
+fn electrons_copies(store: &crate::store::Store) -> Option<PathBuf> {
+    if cfg!(any(test, feature = "test-hooks")) {
+        return Some(store.root().join("electrons-routine-copies"));
+    }
+    crate::home_folder::path().map(|home| home.join(".locust").join("routines"))
 }
 
 impl RoutineCopies {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), store: None, limits: LIMITS }
+        Self { root: root.into(), store: None, limits: LIMITS, electrons: None }
     }
 
     /// The copies of this data folder: `<native data>/routine-copies`.
     pub fn in_store(store: &crate::store::Store) -> Self {
-        Self { store: Some(store.clone()), ..Self::new(store.root().join("routine-copies")) }
+        Self { store: Some(store.clone()), electrons: electrons_copies(store), ..Self::new(store.root().join("routine-copies")) }
     }
 
     /// Copies kept outside a data folder, whose Keep takes turns with that data folder's others.
@@ -493,7 +504,7 @@ impl RoutineCopies {
         if source.get("copyId") != receipt.get("copyId")
             || receipt["folder"].as_str().is_some_and(|path| crate::store::resolved(Path::new(path)).ok().as_ref() != Some(&folder))
         {
-            return Err("That copy no longer matches the saved run. Nothing was removed.".into());
+            return Err("That copy no longer matches the saved run. Nothing was kept.".into());
         }
         Ok(folder)
     }
@@ -515,8 +526,44 @@ impl RoutineCopies {
     }
 
     pub(crate) fn keep_staged(&self, routine_id: &str, staged: &serde_json::Value) -> Result<BringIn, String> {
-        let folder = self.source_for(routine_id, staged)?;
-        self.keep_at(routine_id, folder, false, true, true)
+        match self.source_for(routine_id, staged) {
+            Ok(folder) => self.keep_at(routine_id, folder, false, true, true),
+            Err(why) => match self.electrons_for(routine_id, staged) {
+                Some((copies, folder)) => copies.keep_at(routine_id, folder, false, true, true),
+                None if self.path(routine_id)?.exists() => Err(why),
+                None => Err("The copy with these changes is not on this computer. Nothing was kept. Discard lets the routine run again.".into()),
+            },
+        }
+    }
+
+    /// Where the waiting changes can be looked at.
+    pub fn staged_path(&self, routine_id: &str, staged: &serde_json::Value) -> Result<PathBuf, String> {
+        if self.source_for(routine_id, staged).is_err() && let Some((copies, _)) = self.electrons_for(routine_id, staged) {
+            return copies.path(routine_id);
+        }
+        self.path(routine_id)
+    }
+
+    /// Electron's copy for a run it left waiting. Its notes carry no copy id, so the folder and the very files the note
+    /// lists have to be the copy's own: a later run there may have replaced it.
+    fn electrons_for(&self, routine_id: &str, staged: &serde_json::Value) -> Option<(Self, PathBuf)> {
+        if staged.get("copyId").is_some() {
+            return None;
+        }
+        let copies = Self { root: self.electrons.clone()?, electrons: None, ..self.clone() };
+        let folder = copies.source(routine_id)?.canonicalize().ok()?;
+        if crate::store::resolved(Path::new(staged["folder"].as_str()?)).ok()? != folder {
+            return None;
+        }
+        let listed = |key: &str| {
+            let mut names: Vec<String> = staged[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            names.sort();
+            names
+        };
+        let mut now = copies.changes(routine_id).ok()?;
+        now.changed.sort();
+        now.deleted.sort();
+        (now.changed == listed("changed") && now.deleted == listed("deleted")).then_some((copies, folder))
     }
 
     pub(crate) fn checked_source(&self,routine_id:&str,expected:&Path)->Result<PathBuf,String>{
