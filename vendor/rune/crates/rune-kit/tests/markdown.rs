@@ -970,3 +970,27 @@ fn link_ring_frames_chosen_links_merges_inner_runs_and_stays_on_hover() {
     assert_eq!(hovered.len(), 1);
     assert_eq!((hovered[0].rect, hovered[0].params[0], hovered[0].border), (ringed[0].rect, 1.0, want_ring));
 }
+
+#[test]
+fn very_deep_quotes_and_lists_draw_without_running_out_of_stack() {
+    // A reply can nest quotes or lists thousands deep; each level drew one more level of the tree, until drawing ran out
+    // of stack. Drawn on a thread with the main thread's 8 MiB, the deepest words still show.
+    let docs = [
+        format!("{}deepest", "> ".repeat(5000)),
+        format!("{}deepest", "- ".repeat(5000)),
+        format!("{}deepest", "> 1. ".repeat(2500)),
+        (0..3000).map(|d| format!("{}- level\n", "  ".repeat(d))).collect::<String>() + &"  ".repeat(3000) + "- deepest\n",
+    ];
+    for src in docs {
+        let drawn = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || {
+                let rt = laid_out(&src);
+                rt.elements().into_iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("deepest")))
+            })
+            .unwrap()
+            .join()
+            .expect("drawing a deep reply ended");
+        assert!(drawn);
+    }
+}
