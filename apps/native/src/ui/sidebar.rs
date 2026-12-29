@@ -1126,7 +1126,11 @@ fn source_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         // Search stands 14 in (`.lc-search { margin: 0 14px }`); the inline select's own padding takes eight of those
         // points, so its words start on the search box's edge (`.lc-sidebar__source`: 14px less the control's padding).
         row().key("sidebar-source-row").w_full().pl(SEARCH_SIDE - SOURCE_TRIGGER_PAD).pr(SEARCH_SIDE)
-            .child(source_select(s).trigger(&quiet).on_key(source_key))
+            .child(source_select(s).trigger(&quiet)
+                // Select.tsx:333; shell.css:13476–13480: the quiet
+                // trigger has no layout border, but its keyboard glow stays.
+                .focus_ring(3.0, 0.0, l.c("focus-glow"))
+                .on_key(source_key))
     })
 }
 
