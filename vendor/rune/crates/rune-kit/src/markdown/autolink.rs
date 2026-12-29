@@ -14,6 +14,8 @@ pub(super) fn autolink_inline(inl: &mut Inline, image_ranges: &[(usize, usize)])
         .filter(|(_, _, st)| matches!(st, Style::Code | Style::CodePad | Style::Link))
         .map(|&(a, b, _)| (a, b))
         .chain(image_ranges.iter().copied())
+        // A block trims its trailing space after an image's range was taken, so a range can end past the text.
+        .map(|(a, b)| (a.min(inl.text.len()), b.min(inl.text.len())))
         .collect();
     excluded.sort_unstable_by_key(|&(a, _)| a);
 
