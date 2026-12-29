@@ -716,6 +716,22 @@ mod tests {
     }
 
     #[test]
+    fn a_file_replaced_since_the_last_look_is_not_the_one_that_was_ready() {
+        let p = project();
+        let file = p.0.join("inbox/report.csv");
+        let mut arrivals = FileArrivals::new();
+        let w = watching(&p.0);
+        arrivals.poll(&w, T0, false);
+        fs::write(&file, "first").unwrap();
+        arrivals.poll(&w, T0 + 1, false);
+        let now = T0 + SETTLE_MS + 2;
+        arrivals.poll(&w, now, false);
+        assert_eq!(arrivals.checked_ready("rt_1", now).unwrap(), ["report.csv"]);
+        fs::write(&file, "another one, still being written").unwrap();
+        assert!(arrivals.checked_ready("rt_1", now).unwrap().is_empty(), "it settles in its own right first");
+    }
+
+    #[test]
     fn step_one_is_told_the_files_by_name() {
         let ready = vec!["invoice-1043.pdf".to_owned(), "invoice-1051.pdf".to_owned()];
         assert_eq!(

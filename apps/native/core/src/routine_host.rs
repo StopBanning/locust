@@ -708,6 +708,45 @@ mod tests {
     }
 
     #[test]
+    fn an_arrival_that_could_not_be_written_down_starts_nothing_yet() {
+        let (_profile, store, _id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let host = LiveHost::new(store.clone(), Utc::now());
+        f1311_observe_arrival(&[&host], &watch);
+        let file = store.root().join("routine-arrivals.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        assert!(!host.watch(&rows), "nothing on disk says this file was seen");
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(host.watch(&rows), "it is still waiting once it can be written down");
+    }
+
+    #[test]
+    fn a_file_whose_run_was_refused_before_it_started_waits_for_the_next_one() {
+        use std::sync::atomic::AtomicUsize;
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let calls = starts.clone();
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |job, _| {
+            assert!(job.prompt.contains("inbox/fixture.txt"));
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("That teammate no longer exists.".into())
+        }));
+        f1311_observe_arrival(&[&host], &watch);
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        for round in 1..=2 {
+            // A refused start is left alone for a while before the next try.
+            let later = chrono::Duration::hours(round as i64 - 1);
+            assert!(runner.tick(Utc::now() + later).unwrap().is_empty());
+            assert_eq!(starts.load(Ordering::SeqCst), round, "the file was put back");
+            assert!(crate::routines::progress::get(&store, &id).unwrap().unwrap().get("execution").is_none());
+        }
+    }
+
+    #[test]
     fn job257_f1311_second_window_does_not_collect_while_the_owner_is_alive() {
         let (_profile, store, _id, watch) = f1311_profile();
         let _hook = crate::native::hooks::install(store.clone(), None);

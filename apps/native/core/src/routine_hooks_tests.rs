@@ -656,6 +656,22 @@ fn job257_f1311_link_capacity_never_acknowledges_an_unkept_call() {
 }
 
 #[test]
+fn calls_put_back_beside_a_full_batch_are_refused_and_drop_none_of_it() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("the first call");
+    f.hooks.sync().unwrap();
+    let first = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    f.hooks.fired(&f.routine_id, &first).unwrap();
+    for _ in 0..200 { f.call("a later call"); }
+    f.hooks.sync().unwrap();
+    let full = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_eq!(full.ids.len(), 200);
+    assert!(f.hooks.restore(&f.routine_id, &first).is_err());
+    assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().ids, full.ids);
+}
+
+#[test]
 fn job257_f1311_active_link_claim_is_not_forgotten_under_seen_pressure() {
     let f = Fixture::new(&["Summarize the event."]);
     f.hooks.sync().unwrap();

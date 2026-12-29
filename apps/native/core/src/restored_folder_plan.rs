@@ -619,6 +619,34 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_that_can_be_read_is_never_set_aside() {
+        let f=Fixture::new();
+        let p=f.ready();
+        assert!(set_aside(&f.store).is_err());
+        assert_eq!(pending(&f.store).unwrap().unwrap().0,p.id,"the move still waits to be finished");
+    }
+
+    #[test]
+    fn a_teammate_given_another_folder_while_the_rest_waits_keeps_it() {
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let healthy=std::fs::read(&ledger).unwrap();
+        let p=f.ready();
+        std::fs::write(&ledger,b"not a record").unwrap();
+        assert!(apply(&f.store,f.reviewed(),Some(&p.id)).1.is_err());
+        let waiting=read(&f.store).unwrap().unwrap();
+        assert!(waiting.moves[0].team_done&&!waiting.moves[0].missions[0].done);
+        let mut team=crate::people::team(&f.store).unwrap();
+        assert_eq!(team["teammates"][0]["folder"],f.moved.path);
+        team["teammates"][0]["folder"]=json!(f.other);
+        f.store.save_json("teammates.json",&team).unwrap();
+        std::fs::write(&ledger,healthy).unwrap();
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert_eq!(crate::people::team(&f.store).unwrap()["teammates"][0]["folder"],json!(f.other));
+        assert!(pending(&f.store).unwrap().is_none());
+    }
+
+    #[test]
     fn a_folder_that_cannot_be_identified_does_not_stop_a_message() {
         let f=Fixture::new();
         assert!(directory_identity(Path::new("a/relative/one")).is_err());
