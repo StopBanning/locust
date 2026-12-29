@@ -18,6 +18,13 @@ use std::path::Path;
 const MAX_FOLDERS: usize = 100;
 const MAX_PREVIEWS: usize = 8;
 
+// Test the interval after the real checked save released its shared lock,
+// but before the importer gives the person its answer. One shot per thread.
+#[cfg(test)]
+thread_local! {
+    static AFTER_IMPORT_SAVE: std::cell::Cell<Option<fn(&Store)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Save the prepared export at the path selected by the person.
 pub fn write_export(target: &Path, content: &str, store: Option<&Store>) -> Result<(), String> {
     crate::store::replace_export(target, content.as_bytes(), store).map_err(|err| err.to_string())
@@ -305,14 +312,12 @@ impl RoutineIO {
                 .collect();
             entry["handOffs"] = Value::Array(hos);
         }
-        routines::save(store, entry)?;
-        let saved = routines::list(store)?;
-        let last = saved["routines"]
-            .as_array()
-            .and_then(|arr| arr.last())
-            .cloned()
-            .unwrap_or(Value::Null);
-        Ok(last)
+        let saved = routines::save_with_receipt(store, entry)?;
+        #[cfg(test)]
+        AFTER_IMPORT_SAVE.with(|hook| {
+            if let Some(after) = hook.take() { after(store); }
+        });
+        Ok(saved)
     }
 
     pub fn prepare_export(
@@ -513,6 +518,69 @@ mod tests {
             io.import_preview(&store, &preview.token, &tm_id, Some("ws_test"))
                 .is_err()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_receipt_names_its_own_routine_even_when_another_owner_appends() {
+        let (store, dir) = test_store();
+        let team = people::team(&store).unwrap();
+        let tm_id = team["teammates"][0]["teammateId"].as_str().unwrap().to_owned();
+        let mut io = RoutineIO::new();
+        let preview = io.preview_template("draft-a-reply", Some("ws_test"), &[]).unwrap();
+
+        // A second owner acts after the real import save, before its answer.
+        AFTER_IMPORT_SAVE.with(|hook| {
+            assert!(hook.replace(Some(|store: &Store| {
+                let other = Store::new(store.root().to_path_buf(), store.electron().to_path_buf()).unwrap();
+                let roster = people::team(&other).unwrap();
+                routines::save(&other, json!({
+                    "name": "Another routine", "steps": ["Read"], "workspaceId": "ws_test",
+                    "teammateId": roster["teammates"][0]["teammateId"]
+                })).unwrap();
+            })).is_none());
+        });
+
+        let imported = io.import_preview(&store, &preview.token, &tm_id, Some("ws_test")).unwrap();
+        let listed = routines::list(&store).unwrap();
+        let rows = listed["routines"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "both real writes survived");
+        assert_eq!(rows[0]["name"], "Draft a reply");
+        assert_eq!(rows[1]["name"], "Another routine");
+        assert_eq!(imported, rows[0], "the receipt belongs to the routine imported, not the last row");
+        assert!(io.import_preview(&store, &preview.token, &tm_id, Some("ws_test")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_receipt_does_not_refuse_a_committed_import_when_later_read_is_unavailable() {
+        let (store, dir) = test_store();
+        let team = people::team(&store).unwrap();
+        let tm_id = team["teammates"][0]["teammateId"].as_str().unwrap().to_owned();
+        let mut io = RoutineIO::new();
+        let preview = io.preview_template("draft-a-reply", Some("ws_test"), &[]).unwrap();
+
+        // Preserve the committed bytes, but make a subsequent read fail on
+        // every OS (a directory, not a permission test that root could pass).
+        AFTER_IMPORT_SAVE.with(|hook| {
+            assert!(hook.replace(Some(|store: &Store| {
+                let path = store.root().join("routines.json");
+                std::fs::rename(&path, store.root().join("held-routines.json")).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                assert!(routines::list(store).is_err(), "the fresh read is genuinely unavailable");
+            })).is_none());
+        });
+
+        let imported = io.import_preview(&store, &preview.token, &tm_id, Some("ws_test"));
+        let path = store.root().join("routines.json");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(store.root().join("held-routines.json"), &path).unwrap();
+        let listed = routines::list(&store).unwrap();
+        let rows = listed["routines"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "the first save had already committed");
+        assert_eq!(rows[0]["name"], "Draft a reply");
+        assert_eq!(imported.unwrap(), rows[0], "a failed later read cannot turn a committed import into a refusal");
+        assert!(io.import_preview(&store, &preview.token, &tm_id, Some("ws_test")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
