@@ -2075,6 +2075,19 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_settings_save_over_words_changed_somewhere_else_keeps_the_newer_words() {
+        // The dialog was opened on the old words; another window saved newer ones since. Save does not put them back.
+        let (_dir, store) = temp_store();
+        let g = create_group(&store, "Writers").unwrap();
+        set_group_instructions(&store, &g.group_id, "The old words.").unwrap();
+        set_group_instructions(&store, &g.group_id, "Newer words from another window.").unwrap();
+        let answer = save_group_settings(&store, &g.group_id, "The old words.", &None, Some("Mine."), None).unwrap();
+        assert!(matches!(answer, GroupSettingsSave::Changed(_)));
+        let saved = load_groups(&store).unwrap().groups.into_iter().find(|one| one.group_id == g.group_id).unwrap();
+        assert_eq!(saved.instructions, "Newer words from another window.");
+    }
 }
 
 #[cfg(test)]
