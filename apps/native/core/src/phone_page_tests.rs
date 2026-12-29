@@ -553,3 +553,9 @@ fn job257_phone_says_a_read_failed_or_the_conversation_is_gone() {
 fn job257_phone_keeps_the_start_number_of_separated_ordered_steps() {
     phone_ui_case("job257PhoneOrderedSteps");
 }
+
+
+#[test]
+fn job258_f2305_expanded_approval_stays_open_only_for_its_exact_words_and_pairing() {
+    phone_ui_case("expandedApprovalKeepsItsExactWordsAcrossReads");
+}

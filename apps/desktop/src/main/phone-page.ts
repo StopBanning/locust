@@ -936,6 +936,8 @@ const UI = `
   // A held note's dispatch receipt survives all redraws in this pairing.
   // A confirmed send may only remove this exact note afterwards.
   var noteSendReceipts = new Map();
+  // A disclosure belongs to the current approval's exact words and this pairing.
+  var expandedApprovals = new Map();
   function draftFor(id) {
     if (!drafts.has(id)) drafts.set(id, { words: '', edited: 0, pending: false });
     return drafts.get(id);
@@ -1030,13 +1032,14 @@ const UI = `
     ]));
   }
   // The whole of what Allow once allows, folded behind Show all when it is longer than six lines (13 Dec 2026).
-  function exactBlock(text) {
+  function exactBlock(item) {
+    var text = item.exact;
     var block = el('div', { class: 'exact', text: text });
     var lines = text.split('\\n').length;
-    if (lines <= 6 && text.length <= 480) return [block];
+    if (lines <= 6 && text.length <= 480 || expandedApprovals.get(item.approvalId) === text) return [block];
     block.setAttribute('data-folded', '');
     var more = el('button', { class: 'show-all', type: 'button', text: lines > 6 ? 'Show all ' + lines + ' lines' : 'Show all' });
-    more.addEventListener('click', function () { block.removeAttribute('data-folded'); more.remove(); });
+    more.addEventListener('click', function () { expandedApprovals.set(item.approvalId, text); block.removeAttribute('data-folded'); more.remove(); });
     return [block, more];
   }
   function waitingCard(item) {
@@ -1055,7 +1058,7 @@ const UI = `
       });
     });
     card.append.apply(card, [el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),
-      el('div', { class: 'what', text: item.summary })].concat(item.exact ? exactBlock(item.exact) : [], [
+      el('div', { class: 'what', text: item.summary })].concat(item.exact ? exactBlock(item) : [], [
       item.plain ? el('div', { class: 'plain', 'data-careful': item.plain.careful === true, text: item.plain.said }) : '',
       el('div', { class: 'row' }, buttons)]));
     return card;
@@ -1402,7 +1405,11 @@ const UI = `
       : transport.api('/api/state').then(function (r) {
           if (!currentRead()) return;
           readTrouble = '';
-          state = r; if (transport.keepState) transport.keepState(r); render();
+          state = r;
+          expandedApprovals.forEach(function (words, id) {
+            if (!state.waiting.some(function (item) { return item.approvalId === id && item.exact === words && item.answerOnComputer !== true; })) expandedApprovals.delete(id);
+          });
+          if (transport.keepState) transport.keepState(r); render();
         });
     work.catch(function (e) {
       if (!currentRead() || e.message === 'unpaired') return;
@@ -1430,7 +1437,7 @@ const UI = `
     if (reset) {
       visit += 1; pairingVisit += 1;
       open = null; turns = null; state = null; readTrouble = ''; draft = null; composer = null;
-      drafts.clear(); noteSendReceipts.clear();
+      drafts.clear(); noteSendReceipts.clear(); expandedApprovals.clear();
     }
     render(); refresh();
   });

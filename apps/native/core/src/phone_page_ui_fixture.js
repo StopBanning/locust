@@ -17,6 +17,7 @@ function phoneFixture(source) {
       this.selectionDirection = 'none';
     }
     setAttribute(name, value) { this.attrs[name] = String(value); }
+    removeAttribute(name) { delete this.attrs[name]; }
     addEventListener(name, body) { this.handlers[name] = body; }
     fire(name) { this.handlers[name]?.({ preventDefault() {} }); }
     appendChild(node) { assert(!node.parent); node.parent = this; this.children.push(node); }
@@ -490,4 +491,33 @@ async function job257PhoneOrderedSteps(source) {
   assert.equal(lists.length, 4);
   assert.deepEqual(lists.map(list => Number(list.attrs.start || 1)), [1, 2, 3, 7]);
   assert.equal(lists[3].querySelectorAll('li').length, 2);
+}
+
+async function expandedApprovalKeepsItsExactWordsAcrossReads(source) {
+  const f = phoneFixture(source);
+  const approval = { approvalId: 'approval-local', name: 'Made-up teammate',
+    summary: 'Read the report', exact: Array.from({length: 8}, (_, i) => 'Line ' + i).join('\n') };
+  f.transport.waitingCards = [approval];
+  f.page.refresh(); await f.flush();
+  const block = () => f.root.querySelector('.exact');
+  const more = () => f.root.querySelector('.show-all');
+  assert(more(), 'the card starts folded');
+  more().fire('click');
+  assert.equal(block().attrs['data-folded'], undefined);
+  assert.equal(more(), null);
+  f.page.refresh(); await f.flush();
+  assert.equal(block().attrs['data-folded'], undefined, 'a refresh must not fold the words the person is reading');
+  assert.equal(more(), null);
+  f.transport.waitingCards = [{ ...approval, exact: approval.exact + '\nAnother line' }];
+  f.page.refresh(); await f.flush();
+  assert(more(), 'changed words are a new disclosure');
+  more().fire('click');
+  f.transport.waitingCards = [];
+  f.page.refresh(); await f.flush();
+  f.transport.waitingCards = [approval];
+  f.page.refresh(); await f.flush();
+  assert(more(), 'a departed approval does not preserve disclosure indefinitely');
+  more().fire('click');
+  f.reset(); await f.flush();
+  assert(more(), 'a new pairing cannot inherit the previous disclosure');
 }
