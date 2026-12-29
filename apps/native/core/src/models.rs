@@ -739,7 +739,7 @@ fn output_of(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     let path = crate::runtime::discovery::find_named(program).ok()?;
     let mut command = Command::new(path);
     crate::runtime::process::no_window(&mut command);
-    let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut child = crate::runtime::process::spawn_when_free(command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).ok()?;
     let (tx, rx) = mpsc::channel();
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -889,7 +889,7 @@ fn codex_session(mut command: Command, limit: Duration) -> Option<(Value, Option
     // the server running after the launcher was killed: a background process nobody asked for.
     crate::runtime::process::own_group(&mut command);
     crate::runtime::process::no_window(&mut command);
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = crate::runtime::process::spawn_when_free(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
     let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();

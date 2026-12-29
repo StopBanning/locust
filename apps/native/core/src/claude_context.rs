@@ -304,15 +304,14 @@ pub const NOT_AVAILABLE: &str = "Context was not available.";
 /// `runClaudeContext`: the lines the process printed, or "Context was not available." when it failed, printed more than
 /// a megabyte, or was stopped. Stopping kills the process.
 pub fn run_claude_context(command: &ContextCommand, stop: &Stop) -> Result<String, String> {
-    let mut child = std::process::Command::new(&command.program)
-        .args(&command.args)
+    let mut line = std::process::Command::new(&command.program);
+    line.args(&command.args)
         .current_dir(&command.cwd)
         .envs(command.env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|_| NOT_AVAILABLE.to_owned())?;
+        .stderr(std::process::Stdio::null());
+    let mut child = crate::runtime::process::spawn_when_free(&mut line).map_err(|_| NOT_AVAILABLE.to_owned())?;
     let mut stdout = child.stdout.take().ok_or_else(|| NOT_AVAILABLE.to_owned())?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();

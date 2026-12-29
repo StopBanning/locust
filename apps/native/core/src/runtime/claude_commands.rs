@@ -61,7 +61,7 @@ pub fn listed_models_from(value: &Value) -> Vec<Value> {
 /// is told the models an answer lists, when it lists any.
 pub fn read_commands(mut claude: Command, folder: &Path, wait: Wait, on_models: &mut dyn FnMut(Vec<Value>)) -> Result<Vec<CommandInfo>, String> {
     claude.args(LIST_ARGS).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = claude.spawn().map_err(|e| format!("Claude Code could not be started: {e}"))?;
+    let mut child = super::process::spawn_when_free(&mut claude).map_err(|e| format!("Claude Code could not be started: {e}"))?;
     if let Some(stdin) = child.stdin.as_mut() {
         // An older Claude Code announces its list unasked; the wait below still hears it.
         let _ = stdin.write_all(format!("{REQUEST}\n").as_bytes()).and_then(|_| stdin.flush());

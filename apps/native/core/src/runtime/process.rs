@@ -536,6 +536,11 @@ pub(crate) fn spawn_when_free(command: &mut Command) -> io::Result<std::process:
     }
 }
 
+/// `Command::output`, waiting out a busy program the same way: both outputs are read whole. The caller sets stdin.
+pub(crate) fn output_when_free(command: &mut Command) -> io::Result<std::process::Output> {
+    spawn_when_free(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()
+}
+
 /// Configure each runtime's pipe policy, then isolate the child from the host process group.
 pub fn spawn(command: &mut Command, stdin: Stdio, stderr: Stdio) -> io::Result<OwnedChild> {
     own_group(command);
@@ -1320,4 +1325,44 @@ mod ownership_rules_tests{
         assert!(startup_exit_unconfirmed(&unknown));
         assert!(unknown.to_string().contains("did not confirm"));
     }
+}
+
+// The starts beside a conversation's own (a version, a list, GitHub's tool, Claude Code's own commands) ask a program that
+// is still held open for writing again too: Linux answers "Text file busy", and the list or the answer was then missing.
+#[cfg(all(test, unix))]
+#[test]
+fn the_starts_beside_a_conversation_wait_for_a_busy_program_too() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("locust-busy-starts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("agent");
+    std::fs::write(&program, "#!/bin/sh\necho here\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let while_busy = |start: &dyn Fn() -> String| {
+        let held = std::fs::OpenOptions::new().append(true).open(&program).unwrap();
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        let said = start();
+        let_go.join().unwrap();
+        said.trim().to_owned()
+    };
+
+    let own_command = while_busy(&|| super::claude::run_background_cli(Command::new(&program), &dir, &[]).stdout);
+    let github = while_busy(&|| {
+        crate::github_account::run_bounded(&mut Command::new(&program), Duration::from_secs(10)).stdout
+    });
+    let context = while_busy(&|| {
+        let command = crate::claude_context::ContextCommand {
+            program: program.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            cwd: dir.clone(),
+            env: Vec::new(),
+        };
+        crate::claude_context::run_claude_context(&command, &Default::default()).unwrap_or_else(|e| e)
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!([own_command, github, context], ["here", "here", "here"]);
 }

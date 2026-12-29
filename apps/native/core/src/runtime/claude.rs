@@ -452,7 +452,7 @@ pub fn run_background_cli(
     args: &[String],
 ) -> crate::claude_background::ClaudeCliOutput {
     prepare_background_command(&mut cmd, folder, args);
-    match cmd.output() {
+    match super::process::output_when_free(&mut cmd) {
         Ok(out) => crate::claude_background::ClaudeCliOutput {
             code: out.status.code().unwrap_or(1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -478,7 +478,7 @@ pub fn start_background_with(
         }
     })?;
     prepare_background_command(&mut cmd, folder, &args);
-    let output = cmd.output().map_err(|e| BackgroundStartError {
+    let output = super::process::output_when_free(&mut cmd).map_err(|e| BackgroundStartError {
         message: e.to_string(),
         needs_trust: false,
     })?;
@@ -531,7 +531,7 @@ pub fn poll_background_with(
         "--all".to_string(),
     ];
     prepare_background_command(&mut cmd, folder, &args);
-    let parsed = cmd.output().ok().and_then(|out| {
+    let parsed = super::process::output_when_free(&mut cmd).ok().and_then(|out| {
         if out.status.success() {
             crate::claude_background::parse_background_agents(&String::from_utf8_lossy(&out.stdout))
         } else {

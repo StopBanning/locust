@@ -103,7 +103,7 @@ fn run_bounded_json(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().ok()?;
+    let mut child = crate::runtime::process::spawn_when_free(&mut cmd).ok()?;
     let mut out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

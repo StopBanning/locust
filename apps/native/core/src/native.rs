@@ -6536,7 +6536,7 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
         let mut cmd = self.background_command(cwd, account).map_err(|out| out.stderr)?;
         crate::runtime::claude::prepare_background_command(&mut cmd, cwd, args);
         cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        let child = crate::runtime::process::spawn_when_free(&mut cmd).map_err(|e| e.to_string())?;
         Ok(match child.wait_with_output() {
             Ok(out) => BackgroundLaunchAnswer {
                 returned: out.status.code().is_some(),

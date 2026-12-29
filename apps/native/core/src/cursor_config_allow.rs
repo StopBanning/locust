@@ -723,13 +723,8 @@ pub fn run_cursor_mcp_list() -> Option<String> {
     let exe = crate::runtime::discovery::find_named("cursor-agent").ok()?;
     let mut command = Command::new(exe);
     crate::runtime::process::no_window(&mut command);
-    let mut child = command
-        .args(["mcp", "list"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    command.args(["mcp", "list"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = crate::runtime::process::spawn_when_free(&mut command).ok()?;
     let deadline = Instant::now() + Duration::from_millis(LIST_TIMEOUT_MS);
     loop {
         match child.try_wait() {
