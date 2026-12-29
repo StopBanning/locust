@@ -440,6 +440,90 @@ fn job253_a_room_task_receipt_does_not_erase_words_accepted_while_saving() {
     assert!(rt.find("room-task-add-input").is_some());
 }
 
+// RoomScreen.tsx:1361–1365,1438–1485,1514–1553. Walk the task's
+// ordinary controls, including the destructive confirmation's cancellation.
+fn job259_task_wait(rt:&mut Runtime<State>,store:&Store,tid:&str,state:&str,owner:Option<&str>){
+    pump(rt,"task mutation saved and received",|s|
+        !s.rooms.change_job.is_pending() && s.rooms.rooms.iter().any(|r|
+            r.tasks.iter().any(|t|t.task_id==tid&&t.state==state&&t.owner_id.as_deref()==owner)));
+    settle(rt);
+    let saved=room_read(store);
+    assert_eq!(saved.tasks.len(),1);
+    assert_eq!(saved.tasks[0].task_id,tid);
+    assert_eq!(saved.tasks[0].state,state);
+    assert_eq!(saved.tasks[0].owner_id.as_deref(),owner);
+    assert_eq!(saved.tasks[0].text,"Check the made-up changes");
+    assert_eq!(node(rt,&format!("room-task-marker-{tid}")).label.as_deref(),
+        Some(if state=="in-hand"{"in hand"}else{state}));
+}
+#[test]
+fn job259_room_task_lifecycle_uses_the_board_menu_and_survives_reopen(){
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    rt.set_system_reduced_motion(true);
+    let room=create(&mut rt,&store);
+    click(&mut rt,"room-task-add-open");
+    replace_focused(&mut rt,"room-task-add-input","Discard this draft");
+    type_key(&mut rt,Key::Escape);
+    assert!(rt.find("room-task-add-input").is_none());
+    assert!(room_read(&store).tasks.is_empty());
+    click(&mut rt,"room-task-add-open");
+    replace_focused(&mut rt,"room-task-add-input","Check the made-up changes");
+    click(&mut rt,"room-task-add-submit");
+    pump(&mut rt,"new task saved and read",|s|!s.rooms.change_job.is_pending()
+        &&s.rooms.rooms.iter().any(|r|r.tasks.len()==1));
+    settle(&mut rt);
+    let tid=room_read(&store).tasks[0].task_id.clone();
+    job259_task_wait(&mut rt,&store,&tid,"open",None);
+    let menu=format!("room-task-actions-{tid}");
+    click(&mut rt,&menu);
+    assert!(has_in(&rt,"room-task-assign-tm_codec","Assign to Codec"));
+    click(&mut rt,"room-task-assign-tm_codec");
+    job259_task_wait(&mut rt,&store,&tid,"in-hand",Some("tm_codec"));
+    assert!(has_in(&rt,&format!("room-task-{tid}"),"Codec"));
+    click(&mut rt,&menu);
+    assert!(has_in(&rt,"room-task-toggle","Mark done"));
+    click(&mut rt,"room-task-toggle");
+    job259_task_wait(&mut rt,&store,&tid,"done",Some("tm_codec"));
+    assert!(has_in(&rt,"room-tasks","TASKS"));
+    assert!(has_in(&rt,"room-tasks","1 of 1 done"));
+    drop(rt);
+
+    let mut rt=mounted(&store,&dirs.0);
+    rt.set_system_reduced_motion(true);
+    click(&mut rt,"sidebar-place-rooms");
+    pump(&mut rt,"fresh window lists task's room",|s|!s.rooms.load_job.is_pending()
+        &&s.rooms.rooms.iter().any(|r|r.room_id==room));
+    click(&mut rt,&format!("room-list-card-{room}"));
+    job259_task_wait(&mut rt,&store,&tid,"done",Some("tm_codec"));
+    click(&mut rt,&menu);
+    assert!(has_in(&rt,"room-task-toggle","Reopen"));
+    click(&mut rt,"room-task-toggle");
+    job259_task_wait(&mut rt,&store,&tid,"in-hand",Some("tm_codec"));
+    click(&mut rt,&menu);
+    assert!(has_in(&rt,"room-task-unassign","Leave it unassigned"));
+    click(&mut rt,"room-task-unassign");
+    job259_task_wait(&mut rt,&store,&tid,"open",None);
+    assert!(has_in(&rt,&format!("room-task-{tid}"),"unassigned"));
+    click(&mut rt,&menu);
+    assert!(has_in(&rt,"room-task-remove","Take it off the board"));
+    click(&mut rt,"room-task-remove");
+    assert!(has_in(&rt,"room-task-remove","Remove for good?"));
+    assert_eq!(room_read(&store).tasks.len(),1,"first press is only a confirmation");
+    type_key(&mut rt,Key::Escape);
+    assert!(rt.find("room-task-remove").is_none());
+    click(&mut rt,&menu);
+    assert!(has_in(&rt,"room-task-remove","Take it off the board"));
+    click(&mut rt,"room-task-remove");
+    assert!(has_in(&rt,"room-task-remove","Remove for good?"));
+    click(&mut rt,"room-task-remove");
+    pump(&mut rt,"confirmed removal saved and received",|s|!s.rooms.change_job.is_pending()
+        &&s.rooms.rooms.iter().any(|r|r.room_id==room&&r.tasks.is_empty()));
+    settle(&mut rt);
+    assert!(room_read(&store).tasks.is_empty());
+    assert!(rt.find(&menu).is_none());
+}
+
 // A stored room still names the mission, but there is no recoverable
 // history row. App.tsx:4597–4608; RoomScreen.tsx:314,1044–1046,1278–1290.
 #[test]
