@@ -3299,6 +3299,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.is_command('k') {
+        // App.tsx:4154–4157: the same chord dismisses an open palette,
+        // just like Escape. Rune's modal returns focus to its opener.
+        if s.palette_open {
+            s.palette_open = false;
+            return true;
+        }
         let missions = sidebar_missions_now(s);
         s.palette_actions =
             default_palette_actions(&missions, can_stop(s), active_record_mission_id(s).is_some());
