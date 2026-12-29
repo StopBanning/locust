@@ -303,6 +303,16 @@ pub fn redact_secrets(text: &str) -> String {
     redacted_text(text).into_owned()
 }
 
+// The longest possible start below is 23 bytes.
+pub(crate) const DISPLAY_SCRUB_SEAM_BYTES: usize = 22;
+
+/// A conservative gate for appending without rerunning the display scrub.
+pub(crate) fn display_scrub_may_match(text: &str) -> bool {
+    // Keep these possible starts in step with RULES below.
+    crate::static_regex!(r"(?i:bearer|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|authorization|password|secret|cookie|credential)|\x00|-----BEGIN |[0-9]{5}:|AKIA|ASIA|AIza|eyJ|sk-|pk-|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_|[MNO][A-Za-z0-9_-]{22}")
+        .is_match(text)
+}
+
 /// A no-match regex pass can keep the exact input buffer, including a previous pass's result.
 pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();

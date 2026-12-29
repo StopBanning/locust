@@ -81,11 +81,6 @@ fn live_thread_face_for(s:&State,live:&locust_core::thread_view::LiveLine,p:&Pal
     ))
 }
 
-/// Where the ui-th bubble's turn is among the conversation's turns: every turn but the fixes Locust sent back.
-pub(super) fn person_turn_at(metas: &[ledger::Metadata], ui: usize) -> Option<usize> {
-    metas.iter().enumerate().filter(|(_, m)| locust_core::conversation_turns::fix_of_turn(m).is_none()).nth(ui).map(|(i, _)| i)
-}
-
 /// Thread.tsx, 0.495: said as what happens. "Started without the earlier messages" read as the history gone.
 pub(super) const COLD_START_NOTE: &str =
     "A fresh session: the turn before could not be picked up again, so the teammate was given the conversation so far";
@@ -561,6 +556,15 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let middle=side.is_none();
     let snapshot=match side{Some((beside,_))=>beside.snapshot.as_ref(),None=>s.ledger.as_ref().map(|pane|&pane.snapshot)};
     let metas=match side{Some((beside,_))=>beside.metas.as_slice(),None=>snapshot.map_or(&[][..],|snap|snap.turn_metas.as_slice())};
+    let person_turns = std::cell::OnceCell::new();
+    let person_turn_at = |ui: usize| person_turns.get_or_init(|| {
+        if let Some(snap) = snapshot.filter(|snap| middle || snap.person_turn_indices.is_some()) {
+            snap.person_turns()
+        } else {
+            Cow::Owned(ledger::person_turn_indices(metas))
+        }
+    }).get(ui).copied();
+    let stopped_person_turns = std::cell::OnceCell::new();
     let owner=match side{Some((_,owner))=>owner,None=>selected_conversation(s).map(|(t,_)|t)}.filter(|t|t.id!=LEDGER_TARGET);
     let running=side.map_or_else(||turn_running(s),|(beside,_)|beside.running);
     let conversation=side.map(|(beside,_)|format!("beside/{}",beside.mission_id))
@@ -660,8 +664,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let cloud_places = if middle{cloud_places(s)}else{CloudPlaces::default()};
     let cloud_readout = |ui: usize| {
         if !middle{return None;}
-        let metas = metas;
-        let mission = &metas.get(person_turn_at(metas, ui)?)?.mission_id;
+        let mission = &metas.get(person_turn_at(ui)?)?.mission_id;
         cloud_places.get(mission)?;
         cloud_turn::in_thread(s, mission, p)
     };
@@ -944,10 +947,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 if turn > first_shown { messages = emit_turn_peers(messages, turn - 1, false); }
                 if turn > first_shown || !opened_here { messages = emit_turn_peers(messages, turn, true); }
                 // The ui-th bubble's own turn: a fix turn Locust sent draws a line, not a bubble, so it is passed over.
-                let at=person_turn_at(metas,ui);
+                let at=person_turn_at(ui);
                 let this_meta=at.and_then(|i|metas.get(i));
                 if ui > hidden_turns {
-                    if let Some(previous)=person_turn_at(metas,ui-1).and_then(|at|metas.get(at)) {
+                    if let Some(previous)=person_turn_at(ui-1).and_then(|at|metas.get(at)) {
                         messages = messages.children(call_at(Place::After(&previous.mission_id)));
                     }
                 }
@@ -972,7 +975,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 }
                 // An edit this turn began, or one that touched it, says so above it (0.498).
                 if middle
-                    && let Some(meta)=person_turn_at(metas,ui).and_then(|i|metas.get(i))
+                    && let Some(meta)=this_meta
                     && let Some(note) = crate::edit_message::note_above(s, meta, p)
                 {
                     after_note = true;
@@ -1016,7 +1019,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     None
                 };
                 let turn_edited:Option<&[locust_core::changes::File]>=snapshot.and_then(|snap|{
-                    let meta=metas.get(person_turn_at(metas,ui)?)?;
+                    let meta=this_meta?;
                     snap.turn_edits.get(&meta.mission_id)?.as_deref()
                 });
                 let layout_track = move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
@@ -1289,7 +1292,13 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     items[from_user..index].iter().rev().find_map(|item| {
                         if let ledger::Item::Handoff { to, .. } = item { Some(to.as_ref()) } else { None }
                     }).or_else(|| user_index.checked_sub(1)
-                        .and_then(|ui| person_turn_at(&snap.turn_metas, ui))
+                        .and_then(|ui| {
+                            if middle || snap.person_turn_indices.is_some() {
+                                person_turn_at(ui)
+                            } else {
+                                stopped_person_turns.get_or_init(|| snap.person_turns()).get(ui).copied()
+                            }
+                        })
                         .and_then(|at| snap.turn_metas.get(at)))
                 });
                 let teammate=owner;

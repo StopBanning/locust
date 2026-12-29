@@ -518,7 +518,7 @@ fn wake_ledger_pane(s: &mut State, now: f64, tx: &mut Tx) {
 
 // Return the Session on both Ok and Err so transient errors never rebuild the Session.
 type LedgerAnswer = Result<
-    (ledger::Session, ledger::Snapshot, bool, Vec<serde_json::Value>),
+    (ledger::Session, ledger::SnapshotUpdate, bool, Vec<serde_json::Value>),
     Box<(ledger::Session, String)>,
 >;
 
@@ -879,7 +879,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = s.ledger_job.take() {
         match result {
-            Ok((worker, mut snapshot, cold, calls)) => {
+            Ok((worker, update, cold, calls)) => {
                 if cloud_window::tracks_receipts(s) {
                     let markers: Vec<_> = worker.window_send_ids().map(str::to_owned).collect();
                     changed |= cloud_window::reconcile_uncertain(s, &markers);
@@ -887,33 +887,86 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 // The ledger terminal event precedes native checkpoint/memory persistence.
                 let was_live = s.ledger.as_ref().is_some_and(|pane|
                     pane.conversation.conversation_id.as_deref() == Some(worker.anchor()) && pane.snapshot.running);
+                let recorded = match &update {
+                    ledger::SnapshotUpdate::Full(snapshot) => snapshot.as_ref(),
+                    _ => worker.snapshot().expect("an incremental read has a recorded snapshot"),
+                };
                 let held_live = engine.as_ref().map_or_else(
-                    || was_live || s.engine_presentation.as_ref().is_some_and(|last| last.owns(worker.anchor()) || last.owns(&snapshot.tip)),
-                    |known| known.owns(worker.anchor()) || known.owns(&snapshot.tip));
-                if (s.engine == Some(Kind::Native) || owner_waiting) && held_live {
-                    snapshot.running = true;
-                    if !snapshot.tip.is_empty() {
-                        snapshot.turn_edits.insert(snapshot.tip.clone(), None);
-                    }
-                }
+                    || was_live || s.engine_presentation.as_ref().is_some_and(|last| last.owns(worker.anchor()) || last.owns(&recorded.tip)),
+                    |known| known.owns(worker.anchor()) || known.owns(&recorded.tip));
+                let engine_running = (s.engine == Some(Kind::Native) || owner_waiting) && held_live;
                 // Ignore a worker result if the open ledger changed while the job was running.
                 let mut focus_decision = false;
                 let mut completed_route = None;
                 if let Some(pane) = s.ledger.as_mut()
                     && pane.conversation.conversation_id.as_deref() == Some(worker.anchor())
                 {
-                    only_words = !changed && !pane.loading && pane.after_tip.is_none() && s.calls.saved == calls
-                        && pane.snapshot.only_words_arrived(&pane.items, &snapshot);
+                    let was_running = pane.snapshot.running;
+                    let tip_changed = pane.snapshot.tip != recorded.tip;
+                    let was_empty = pane.snapshot.tip.is_empty();
+                    // The rows on screen may be another read's by now (the conversation opened again, a card hidden).
+                    let moved = tip_changed || pane.items.len() != recorded.items.len()
+                        || pane.snapshot.items.len() != recorded.items.len();
+                    let update = match update {
+                        ledger::SnapshotUpdate::Words(words) if moved || !words.fits(&pane.items) || !words.fits(&pane.snapshot.items) =>
+                            worker.snapshot().expect("an incremental read has a recorded snapshot").clone().into(),
+                        ledger::SnapshotUpdate::Unchanged if moved =>
+                            worker.snapshot().expect("an incremental read has a recorded snapshot").clone().into(),
+                        update => update,
+                    };
+                    let can_keep_rows = !changed && !pane.loading && pane.after_tip.is_none() && s.calls.saved == calls;
+                    let (snapshot, words_update) = match update {
+                        ledger::SnapshotUpdate::Full(snapshot) => {
+                            let mut snapshot = *snapshot;
+                            if engine_running {
+                                snapshot.running = true;
+                                if !snapshot.tip.is_empty() {
+                                    snapshot.turn_edits.insert(snapshot.tip.clone(), None);
+                                }
+                            }
+                            only_words = can_keep_rows && pane.snapshot.only_words_arrived(&pane.items, &snapshot);
+                            changed |= pane.snapshot != snapshot;
+                            if pane.items != snapshot.items {
+                                pane.items = snapshot.items.clone();
+                            }
+                            (snapshot, false)
+                        }
+                        update => {
+                            let recorded = worker.snapshot().expect("an incremental read has a recorded snapshot");
+                            let mut snapshot = std::mem::take(&mut pane.snapshot);
+                            snapshot.running = engine_running || recorded.running;
+                            if was_running != snapshot.running {
+                                changed = true;
+                                if engine_running && !snapshot.tip.is_empty() {
+                                    snapshot.turn_edits.insert(snapshot.tip.clone(), None);
+                                } else if let Some(edits) = recorded.turn_edits.get(&snapshot.tip) {
+                                    snapshot.turn_edits.insert(snapshot.tip.clone(), edits.clone());
+                                } else {
+                                    snapshot.turn_edits.remove(&snapshot.tip);
+                                }
+                            }
+                            let words_update = if let ledger::SnapshotUpdate::Words(words) = update {
+                                only_words = can_keep_rows && !changed && was_running && words.added_words();
+                                words.apply_to_items(&mut pane.items);
+                                words.apply_to(&mut snapshot);
+                                changed = true;
+                                true
+                            } else {
+                                false
+                            };
+                            (snapshot, words_update)
+                        }
+                    };
                     let stood = (s.own_turn.is_some(), s.stop_acknowledged.is_some(), s.carry_offer.clone());
-                    changed |= pane.loading || pane.snapshot != snapshot || s.calls.saved != calls;
+                    changed |= pane.loading || s.calls.saved != calls;
                     s.calls.saved = calls;
-                    let finished = pane.snapshot.running && !snapshot.running;
+                    let finished = was_running && !snapshot.running;
                     // A switch's first read finds the tip the list already lists: no new turn to read the list for (round 34).
-                    let new_tip = pane.snapshot.tip != snapshot.tip
-                        && !(pane.snapshot.tip.is_empty() && s.recent.iter().any(|row| row.id == snapshot.tip));
+                    let new_tip = tip_changed
+                        && !(was_empty && s.recent.iter().any(|row| row.id == snapshot.tip));
                     let waiting_for_child = pane.after_tip.is_some();
                     if !snapshot.running && snapshot.run_end == Some(ledger::RunEnd::Completed)
-                        && (finished || (pane.snapshot.tip != snapshot.tip && s.flight.is_some()))
+                        && (finished || (tip_changed && s.flight.is_some()))
                         && let Some(meta) = snapshot.turn_metas.last().filter(|meta| meta.mission_id == snapshot.tip)
                     {
                         completed_route = Some((meta.runtime.clone(), meta.resolved_route_id.clone(), meta.cloud_computer));
@@ -978,15 +1031,12 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if pane.loading {
                         tx.settle();
                     }
-                    // A read that found the same thread leaves the list where it is: what the column kept is kept by the
-                    // list's address (messages.rs), and a long conversation is not copied four times a second.
-                    if pane.items != snapshot.items {
-                        pane.items = snapshot.items.clone();
-                    }
                     s.ledger_history = worker.history_projection()
                         .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
-                    s.changes.invalidate_history_turns();
-                    s.carry_offer = carry_offer_for(s, &snapshot);
+                    if !words_update {
+                        s.changes.invalidate_history_turns();
+                        s.carry_offer = carry_offer_for(s, &snapshot);
+                    }
                     only_words &= stood == (s.own_turn.is_some(), s.stop_acknowledged.is_some(), s.carry_offer.clone());
                     let pane = s.ledger.as_mut().expect("the pane being updated");
                     pane.loading = false;
@@ -1058,7 +1108,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if finished || new_tip {
                         refresh_recent(s);
                     }
-                    reply_actions::history::refresh(s);
+                    if !words_update {
+                        reply_actions::history::refresh(s);
+                    }
                     // stick_bottom follows new text while the listener stays at the bottom.
                 }
                 if let Some((runtime, route, cloud)) = completed_route {
@@ -1175,8 +1227,11 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     // Whether the tip started cold is read once per tip: its first record says.
                     let known = pane.cold_tip.clone();
                     let call_store = s.data.clone();
-                    s.ledger_job.request((), move |()| match worker.poll() {
-                        Ok(snapshot) => {
+                    // Sending again can hide a Carry on card before the reader catches up.
+                    let full = pane.items.len() != pane.snapshot.items.len();
+                    s.ledger_job.request((), move |()| match worker.poll_update(full) {
+                        Ok(update) => {
+                            let snapshot = worker.snapshot().expect("a successful poll has a snapshot");
                             let cold = match known {
                                 Some((tip, cold)) if tip == snapshot.tip => cold,
                                 _ => !snapshot.tip.is_empty() && native::turn_started_cold(&snapshot.tip),
@@ -1184,7 +1239,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             let calls = call_store.as_ref().map_or_else(Vec::new, |store| {
                                 call_words::read(store, &snapshot.turn_metas)
                             });
-                            Ok((worker, snapshot, cold, calls))
+                            Ok((worker, update, cold, calls))
                         }
                         Err(_) => Err(Box::new((
                             worker,

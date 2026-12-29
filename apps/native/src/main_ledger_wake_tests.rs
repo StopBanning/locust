@@ -23,7 +23,7 @@ fn ledger_worker_results_share_the_next_minute_wake() {
                 started_at: "2026-11-27T05:00:00Z".into(),
                 started_label: Some("Started 1 min ago".into()),
                 ..Default::default()
-            }, false, Vec::new()))
+            }.into(), false, Vec::new()))
         });
         woke.recv_timeout(Duration::from_secs(20)).expect("the ledger worker landed");
         rt.frame(0.1);
