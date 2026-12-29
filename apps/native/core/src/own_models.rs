@@ -214,7 +214,6 @@ impl OwnModels {
     }
 
     pub fn add(&self, name: &str, base_url: &str, model: &str, key: Option<&str>, chat_only: bool) -> Result<PublicOwnModel, String> {
-        let _one = self.changing()?;
         let name = own_name(name).ok_or("Give it a name of up to 60 characters.")?;
         let base_url = own_model_address(base_url).ok_or("The address must be an http:// or https:// address, like https://llm.example.com/v1.")?;
         let model = own_model_id(model).ok_or("The model is the id the endpoint knows it by, like acme-70b or llama3:8b.")?;
@@ -225,21 +224,35 @@ impl OwnModels {
         if key.is_some() && !self.secrets.available() {
             return Err("This machine cannot protect a key, so it was not kept. Add the model without one, or on a machine that can.".into());
         }
-        let mut models = self.read()?;
-        if models.len() >= MAX_OWN_MODELS {
-            return Err(format!("Up to {MAX_OWN_MODELS} models of your own can be kept."));
-        }
-        if models.iter().any(|m| m.name.to_lowercase() == name.to_lowercase()) {
-            return Err(format!("You already have a model called {name}."));
-        }
+        let room_for_it = |models: &[OwnModel]| {
+            if models.len() >= MAX_OWN_MODELS {
+                return Err(format!("Up to {MAX_OWN_MODELS} models of your own can be kept."));
+            }
+            if models.iter().any(|m| m.name.to_lowercase() == name.to_lowercase()) {
+                return Err(format!("You already have a model called {name}."));
+            }
+            Ok(())
+        };
+        room_for_it(&self.read()?)?;
+        // The keychain can take as long as it likes to answer: no other change waits behind it. A key whose model is then
+        // not kept is taken back out.
         let sealed_key = match key {
             Some(k) => Some(self.secrets.seal(k).map_err(|_| "This machine could not protect the key, so it was not kept. Nothing was added.".to_owned())?),
             None => None,
         };
-        let added = OwnModel { own_id: (self.create_id)(), name, base_url, model, created_at: (self.now)(), sealed_key, chat_only };
-        models.push(added.clone());
-        self.write(&models)?;
-        Ok(added.public())
+        let kept = (|| {
+            let _one = self.changing()?;
+            let mut models = self.read()?;
+            room_for_it(&models)?;
+            let added = OwnModel { own_id: (self.create_id)(), name: name.clone(), base_url, model, created_at: (self.now)(), sealed_key: sealed_key.clone(), chat_only };
+            models.push(added.clone());
+            self.write(&models)?;
+            Ok(added.public())
+        })();
+        if let (Err(_), Some(sealed)) = (&kept, &sealed_key) {
+            self.secrets.forget(sealed);
+        }
+        kept
     }
 
     pub fn set_chat_only(&self, own_id: &str, chat_only: bool) -> Result<PublicOwnModel, String> {
@@ -253,10 +266,11 @@ impl OwnModels {
     }
 
     pub fn remove(&self, own_id: &str) -> Result<(), String> {
-        let _one = self.changing()?;
+        let one = self.changing()?;
         let models = self.read()?;
         let (gone, kept): (Vec<OwnModel>, Vec<OwnModel>) = models.into_iter().partition(|m| m.own_id == own_id);
         self.write(&kept)?;
+        drop(one);
         for model in gone {
             if let Some(sealed) = &model.sealed_key {
                 self.secrets.forget(sealed);
