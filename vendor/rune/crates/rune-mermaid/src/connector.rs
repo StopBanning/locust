@@ -84,8 +84,18 @@ pub(crate) fn edges(c: &mut Canvas, ctx: &Ctx, edges: &[Edge], labels: &[Option<
             Some((r, gap)) => {
                 let others = routes.iter().enumerate().filter(|&(j, _)| j != i).filter_map(|(_, o)| o.as_ref().and_then(|o| o.1));
                 let mut runs = vec![r.curve.clone()];
+                // A label clear of the whole line cuts nothing from it, but a short run, which still goes.
+                let span = r.curve.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+                let mut any = false;
                 for rect in gap.iter().copied().chain(titles.iter().copied()).chain(others) {
+                    any = true;
+                    if rect[0] > span[2] || rect[2] < span[0] || rect[1] > span[3] || rect[3] < span[1] {
+                        continue;
+                    }
                     runs = runs.iter().flat_map(|run| outside(run, rect)).collect();
+                }
+                if any {
+                    runs.retain(|run| run.len() >= 2);
                 }
                 connector(c, &runs, [(r.tip_start, r.dir_start), (r.tip_end, r.dir_end)], e, paint);
                 if let (Some(m), Some(at), Some(g)) = (&labels[i], r.label, *gap) {
@@ -105,8 +115,21 @@ pub(crate) fn edges(c: &mut Canvas, ctx: &Ctx, edges: &[Edge], labels: &[Option<
     c.part(None);
 }
 
+#[cfg(test)]
+thread_local! {
+    static CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`outside`] has cut a line on this thread since it was last asked.
+#[cfg(test)]
+pub(crate) fn take_cuts() -> usize {
+    CUTS.with(|n| n.replace(0))
+}
+
 /// The runs of `curve` outside `rect` (`[x0, y0, x1, y1]`), cut where they cross its edge.
 pub(crate) fn outside(curve: &[[f32; 2]], rect: [f32; 4]) -> Vec<Vec<[f32; 2]>> {
+    #[cfg(test)]
+    CUTS.with(|n| n.set(n.get() + 1));
     let mut runs: Vec<Vec<[f32; 2]>> = vec![Vec::new()];
     for w in curve.windows(2) {
         let (a, b) = (w[0], w[1]);
