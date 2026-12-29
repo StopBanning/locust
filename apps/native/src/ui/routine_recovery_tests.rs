@@ -219,3 +219,139 @@ fn recovery_words_and_decisions_are_on_the_card_below_its_compact_metadata() {
     }
     assert_eq!(all[keep].parent, all[abandon].parent, "the recovery decisions share their own action row");
 }
+
+// Job 259: actual rendered light ink, not a declaration of a colour.
+// Each scene uses the real shelf/editor and the same headless renderer as
+// the picture locks; the test finds the text's drawn box by its words.
+struct RecoveryContrastScratch(std::path::PathBuf);
+impl RecoveryContrastScratch {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("locust-routine-contrast-{}-{n}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for RecoveryContrastScratch {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn light_recovery(s: &mut State, asked: bool) {
+    crate::scenes::team_scene(s);
+    s.teammates[0].id = "tm_one".to_owned();
+    crate::pages::show(s, crate::pages::Page::Routines);
+    s.appearance = Some(false);
+    s.routines.file = json!({"schemaVersion": 1, "routines": [with_execution(json!({"waitsForOk": asked}))]});
+}
+fn light_recovery_held(s: &mut State) { light_recovery(s, false); }
+fn light_recovery_asked(s: &mut State) { light_recovery(s, true); }
+fn light_routine_editor(s: &mut State) {
+    super::editor_scene(s);
+    s.appearance = Some(false);
+}
+
+#[inline(never)]
+fn render_routine_contrast(
+    scene: &str, script: Option<&serde_json::Value>,
+) -> (rune::text::pixel_compare::Image, serde_json::Value) {
+    const SCENES: &[(&str, fn(&mut State))] = &[
+        ("held-recovery-contrast", light_recovery_held),
+        ("asked-recovery-contrast", light_recovery_asked),
+        ("routine-editor-contrast", light_routine_editor),
+    ];
+    let scratch = RecoveryContrastScratch::new();
+    let out = scratch.0.join("screen.png");
+    let tree_path = scratch.0.join("tree.json");
+    let mut args = vec![
+        "--scene".into(), scene.into(), "--snap".into(), out.to_string_lossy().into_owned(),
+        "--tree".into(), tree_path.to_string_lossy().into_owned(), "--theme".into(), "light".into(),
+        "--size".into(), "1240x860".into(), "--scale".into(), "1".into(),
+        "--at".into(), if script.is_some() {"1.1".into()} else {"1".into()},
+    ];
+    if let Some(script) = script {
+        let path = scratch.0.join("steps.json");
+        std::fs::write(&path, serde_json::to_vec(script).unwrap()).unwrap();
+        args.extend(["--script".into(), path.to_string_lossy().into_owned()]);
+    }
+    crate::picture_render(SCENES, args);
+    let image = rune::text::pixel_compare::Image::read_png(&out).expect("actual drawn routine image");
+    let tree = serde_json::from_slice(&std::fs::read(tree_path).unwrap()).unwrap();
+    (image, tree)
+}
+
+fn drawn_contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let luminance = |rgb: [u8; 3]| {
+        let c = rgb.map(|v| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
+    };
+    let (a,b)=(luminance(a),luminance(b));
+    (a.max(b)+0.05)/(a.min(b)+0.05)
+}
+
+/// A peak of the requested hue must actually be drawn at readable contrast.
+/// Other dark text, the tinted card, and the antialiased edges cannot pass
+/// for amber text. The local background is read from the same image region.
+fn assert_readable_pixel_ink(
+    image: &rune::text::pixel_compare::Image, rect: [f64; 4],
+    expected: [u8;3], label: &str,
+) {
+    let x0=rect[0].ceil().max(0.0) as usize;
+    let y0=rect[1].ceil().max(0.0) as usize;
+    let x1=(rect[0]+rect[2]).floor().min(image.width as f64) as usize;
+    let y1=(rect[1]+rect[3]).floor().min(image.height as f64) as usize;
+    assert!(x1>x0&&y1>y0,"{label}: drawn text is visible");
+    let mut colors=std::collections::HashMap::<[u8;3],usize>::new();
+    for y in y0..y1 { for x in x0..x1 {
+        let at=(y*image.width as usize+x)*3;
+        let pixel=[image.rgb[at],image.rgb[at+1],image.rgb[at+2]];
+        *colors.entry(pixel).or_default()+=1;
+    }}
+    let bg=*colors.iter().max_by_key(|(_,n)|**n).expect("local painted plate").0;
+    let readable:usize=colors.iter().filter(|(c,_)|
+        c.iter().zip(expected).all(|(&a,b)|a.abs_diff(b)<=12)
+            && drawn_contrast(**c,bg)>=4.5
+    ).map(|(_,n)|*n).sum();
+    assert!(readable>=2,"{label}: no readable pixels of {expected:?} against the actual {bg:?} plate (found {readable})");
+}
+
+fn recovery_heading_has_drawn_tones(scene: &str, lead: &str) {
+    let (image, tree)=render_routine_contrast(scene,None);
+    let heading=tree["elements"].as_array().unwrap().iter().find(|e|
+        e["text"].as_str().is_some_and(|t|t.starts_with(lead)&&t.contains(" · Step ")))
+        .expect("the actual recovery heading");
+    let rect: [f64;4]=std::array::from_fn(|i|heading["rect"][i].as_f64().unwrap());
+    let advance=f64::from(rune::text::advance(lead,type_::BODY));
+    assert!(advance>30.0&&advance<rect[2]/2.0,"heading has separate lead and tail");
+    // RoutineRecovery.tsx:66–69,91–94; shell.css:17787–17789,
+    // 19019–19021; tokens.css:846/867. Check both actual parts of the line.
+    assert_readable_pixel_ink(&image,[rect[0],rect[1],advance,rect[3]],[138,90,0],"recovery lead");
+    assert_readable_pixel_ink(&image,[rect[0]+advance+5.0,rect[1],rect[2]-advance-5.0,rect[3]],[95,101,99],"recovery tail");
+}
+
+#[test]
+fn held_recovery_head_has_readable_drawn_light_tones() {
+    recovery_heading_has_drawn_tones("held-recovery-contrast","Waiting for your review");
+}
+
+#[test]
+fn asked_recovery_head_has_readable_drawn_light_tones() {
+    recovery_heading_has_drawn_tones("asked-recovery-contrast","Waiting for your OK");
+}
+
+#[test]
+fn overlong_routine_step_warning_has_readable_drawn_light_ink() {
+    // Real field press and paste, no save or run. RoutineDialog.tsx:535,
+    // shell.css:17229–17234,19019–19021 gives the text-specific amber.
+    let script=json!([{"t":0.25,"type":"tap","key":"routine-step-0"},
+        {"t":0.6,"paste":"sample ".repeat(1200)}]);
+    let (image,tree)=render_routine_contrast("routine-editor-contrast",Some(&script));
+    let warning=tree["elements"].as_array().unwrap().iter().find(|e|e["key"]=="routine-step-too-long-0")
+        .expect("the actual warning after a real paste");
+    assert!(warning["text"].as_str().unwrap().contains("characters too long"));
+    let rect: [f64;4]=std::array::from_fn(|i|warning["rect"][i].as_f64().unwrap());
+    assert_readable_pixel_ink(&image,rect,[138,90,0],"routine too-long warning");
+}

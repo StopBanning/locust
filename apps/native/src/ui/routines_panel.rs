@@ -1682,7 +1682,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
             .child(step_choices(s, i, p));
         if let Some(warning) = warning {
             field = field.child(text(warning).key(format!("routine-step-too-long-{i}")).role("status")
-                .font(type_::BODY.lh(type_::BODY.size * 1.4)).color(p.amber).wrap());
+                // RoutineDialog.tsx:535, shell.css:17229–17234,19019–19021.
+                .font(type_::BODY.lh(type_::BODY.size * 1.4)).color(l.c("amber-text")).wrap());
         }
         let held = step.text.clone();
         let remove = crate::look::controls::ghost_button(&l, "Remove").px(0.5 * type_::BODY_INHERITED.size)
@@ -2894,6 +2895,17 @@ fn recovery_action(label: &str, key: String, off: bool, p: &Palette, press: impl
     if off { control.disabled(true).focusable(false) } else { control.focusable(true).on_press(press) }
 }
 
+// RoutineRecovery.tsx:66–69,91–94; shell.css:17787–17789,19019–19021.
+// The warning words take the readable amber TEXT token, not the mark hue;
+// the step and time are the muted remainder of the same line. Keep its
+// existing wrapping and metrics (this is a colour-only correction).
+fn recovery_heading(l: &crate::look::controls::Look, lead: &str, tail: String) -> El {
+    text(format!("{lead}{tail}")).font(type_::BODY.lh(type_::BODY.size * 1.45))
+        .color(l.c("text-muted"))
+        .spans(vec![rune::Span::new(0, lead.len()).color(l.c("amber-text"))])
+        .wrap()
+}
+
 fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let step = e["step"].as_u64().unwrap_or(1);
@@ -2914,7 +2926,8 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
     if e["status"] == "held" && e["waitsForOk"] == true {
         let next = step + 1;
         card = card
-            .child(text(format!("Waiting for your OK · Step {next} of {of} · Run started {}", local_time(&e["startedAt"]))).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.amber).wrap())
+            .child(recovery_heading(&l, "Waiting for your OK",
+                format!(" · Step {next} of {of} · Run started {}", local_time(&e["startedAt"]))))
             .child(text(e["reason"].as_str().map_or_else(|| format!("Step {next} waits for your OK."), str::to_owned)).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.text).wrap());
         if let Some(words) = e["steps"][step as usize].as_str() {
             let shown = if words.chars().count() > 280 { format!("{}…", words.chars().take(279).collect::<String>().trim_end()) } else { words.to_owned() };
@@ -2945,16 +2958,9 @@ fn recovery_body(s: &State, r: &Value, e: &Value, p: &Palette) -> El {
         None => reason.to_owned(),
     };
     card = card
-        .child(
-            text(format!(
-                "{} · Step {step} of {of} · Attempt started {}",
-                if abandoned { "Attempt abandoned" } else { "Waiting for your review" },
-                local_time(&e["startedAt"])
-            ))
-            .font(type_::BODY.lh(type_::BODY.size * 1.45))
-            .color(p.amber)
-            .wrap(),
-        )
+        .child(recovery_heading(&l,
+            if abandoned { "Attempt abandoned" } else { "Waiting for your review" },
+            format!(" · Step {step} of {of} · Attempt started {}", local_time(&e["startedAt"]))))
         .child(text(reason).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(p.text).wrap());
     if let Some(m) = mission {
         card = card.child(open_button("Open the saved conversation", m, p));
