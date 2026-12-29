@@ -660,4 +660,17 @@ mod tests {
         assert!(pending(&f.store).unwrap().is_none(),"the move finishes");
         assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok(),"a message in the moved folder can be sent");
     }
+
+    #[test]
+    fn a_saved_move_written_by_another_version_is_not_acted_on() {
+        let f=Fixture::new();
+        f.ready();
+        let path=f.store.root().join(PLAN_FILE);
+        let mut saved: Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["version"]=json!(2);
+        std::fs::write(&path,serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(pending(&f.store),Err(UNREADABLE.to_owned()));
+        assert!(apply(&f.store,f.reviewed(),None).1.is_err());
+        assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()),"nothing was moved");
+    }
 }
