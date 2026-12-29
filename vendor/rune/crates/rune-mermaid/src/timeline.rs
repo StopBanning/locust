@@ -23,7 +23,7 @@ pub(crate) struct Timeline {
     pub down: bool,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Timeline> {
+pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Timeline> {
     let mut t = Timeline { title: None, sections: Vec::new(), periods: Vec::new(), down: header.trim() == "TD" || header.trim() == "TB" };
     let mut items = 0;
     for &l in body {
@@ -44,6 +44,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Timeline> {
         let events: Vec<String> = parts.filter(|e| !e.is_empty()).collect();
         items += events.len() + usize::from(!time.is_empty());
         if items > MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(l));
             return None;
         }
         // `: event` on its own line adds to the period above.

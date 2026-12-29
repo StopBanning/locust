@@ -23,7 +23,7 @@ pub(crate) struct Journey {
     pub tasks: Vec<Task>,
 }
 
-pub(crate) fn parse(body: &[&str]) -> Option<Journey> {
+pub(crate) fn parse<'a>(body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Journey> {
     let mut j = Journey { title: None, sections: Vec::new(), actors: Vec::new(), tasks: Vec::new() };
     for &l in body {
         if let Some(rest) = word(l, "title") {
@@ -44,6 +44,7 @@ pub(crate) fn parse(body: &[&str]) -> Option<Journey> {
             continue;
         }
         if j.tasks.len() + j.sections.len() >= MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(l));
             return None;
         }
         let mut actors = Vec::new();

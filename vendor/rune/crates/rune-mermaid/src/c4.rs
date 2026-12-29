@@ -72,7 +72,7 @@ enum Way {
     Back,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<C4> {
+pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<C4> {
     let dynamic = header == "C4Dynamic";
     let mut d = C4::default();
     let mut ids: HashMap<String, usize> = HashMap::new();
@@ -93,6 +93,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<C4> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         if let Some(kind) = boundary(name) {
             if stack.len() >= MAX_DEPTH {
+                *rejected = Some(crate::Rejected::Limit(l));
                 return None;
             }
             let ty = args.get(2).cloned().filter(|t| !t.is_empty()).or_else(|| kind.map(str::to_owned));
@@ -119,6 +120,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<C4> {
             rels.push(Rel { from: get(0), to: get(1), label: get(2), techn, both, way });
         }
         if d.elements.len() + d.boundaries.len() + rels.len() > MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(l));
             return None;
         }
     }

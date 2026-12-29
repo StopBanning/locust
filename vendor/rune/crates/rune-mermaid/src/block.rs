@@ -67,7 +67,7 @@ struct Parser {
     over: bool,
 }
 
-pub(crate) fn parse(body: &[&str]) -> Option<BlockDiagram> {
+pub(crate) fn parse<'a>(body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<BlockDiagram> {
     let root = Block { id: String::new(), label: String::new(), shape: NodeShape::Rect, span: 1, kind: Kind::Group { columns: None, children: Vec::new() }, style: NodeStyle::default() };
     let mut p = Parser {
         d: BlockDiagram { blocks: vec![root], edges: Vec::new() },
@@ -80,6 +80,7 @@ pub(crate) fn parse(body: &[&str]) -> Option<BlockDiagram> {
         for s in statements(line) {
             p.statement(s);
             if p.over {
+                *rejected = Some(crate::Rejected::Limit(s));
                 return None;
             }
         }

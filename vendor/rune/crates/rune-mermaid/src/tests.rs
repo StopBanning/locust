@@ -230,3 +230,42 @@ fn clean_looks_at_most_six_bytes_past_each_mark() {
     assert!(lowered <= 6 * 3 * 8000, "{lowered} bytes lowercased");
     assert_eq!(clean("<BR>中 a<br/>é b<br />文"), "\n中 a\né b\n文");
 }
+
+#[test]
+fn every_kind_refused_for_its_size_says_it_is_too_big() {
+    // Each kind, `n` items long: the small one draws, the big one is refused for its size and says so,
+    // naming a line of its source instead of "could not read the … diagram".
+    let lines = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(|i| f(i) + "\n").collect::<String>();
+    let kinds: Vec<(&str, Box<dyn Fn(usize) -> String>)> = vec![
+        ("sequence", Box::new(move |n| format!("sequenceDiagram\n{}", lines(n, &|i| format!("A->>B: m{i}"))))),
+        ("sequence frames", Box::new(move |n| format!("sequenceDiagram\nA->>B: hi\n{}", lines(n, &|_| "loop again".into())))),
+        ("state", Box::new(move |n| format!("stateDiagram-v2\n{}", lines(n, &|i| format!("S{i} --> T{i}"))))),
+        ("state nesting", Box::new(move |n| format!("stateDiagram-v2\nA --> B\n{}", lines(n, &|i| format!("state C{i} {{"))))),
+        ("class", Box::new(move |n| format!("classDiagram\n{}", lines(n, &|i| format!("class C{i}"))))),
+        ("er", Box::new(move |n| format!("erDiagram\n{}", lines(n, &|i| format!("E{i} ||--o{{ F{i} : has"))))),
+        ("gantt", Box::new(move |n| format!("gantt\ndateFormat YYYY-MM-DD\n{}", lines(n, &|i| format!("t{i} : 2024-01-01, 1d"))))),
+        ("pie", Box::new(move |n| format!("pie\n{}", lines(n, &|i| format!("\"s{i}\" : 1"))))),
+        ("mindmap", Box::new(move |n| format!("mindmap\nroot\n{}", lines(n, &|i| format!("  c{i}"))))),
+        ("mindmap depth", Box::new(move |n| format!("mindmap\nroot\n{}", lines(n, &|i| format!("{}c{i}", " ".repeat(i + 1)))))),
+        ("timeline", Box::new(move |n| format!("timeline\n{}", lines(n, &|i| format!("{i} : e"))))),
+        ("journey", Box::new(move |n| format!("journey\nsection S\n{}", lines(n, &|i| format!("t{i}: 5: Me"))))),
+        ("git", Box::new(move |n| format!("gitGraph\n{}", lines(n, &|_| "commit".into())))),
+        ("quadrant", Box::new(move |n| format!("quadrantChart\n{}", lines(n, &|i| format!("P{i}: [0.5, 0.5]"))))),
+        ("xychart", Box::new(move |n| format!("xychart-beta\nbar [{}]\n", vec!["1"; n].join(", ")))),
+        ("sankey", Box::new(move |n| format!("sankey-beta\n{}", lines(n, &|i| format!("a{i},b{i},1"))))),
+        ("block", Box::new(move |n| format!("block-beta\n{}", lines(n, &|i| format!("b{i}"))))),
+        ("block nesting", Box::new(move |n| format!("block-beta\nb\n{}", lines(n, &|i| format!("block:g{i}"))))),
+        ("requirement", Box::new(move |n| format!("requirementDiagram\n{}", lines(n, &|i| format!("a{i} - satisfies -> b{i}"))))),
+        ("c4", Box::new(move |n| format!("C4Context\n{}", lines(n, &|i| format!("Person(p{i}, \"P{i}\")"))))),
+        ("c4 nesting", Box::new(move |n| format!("C4Context\nPerson(p, \"P\")\n{}", lines(n, &|i| format!("Boundary(b{i}, \"B\") {{"))))),
+    ];
+    for (kind, make) in &kinds {
+        let (small, big) = if kind.ends_with("nesting") || kind.ends_with("depth") || kind.ends_with("frames") { (3, 12) } else { (20, 2 * MAX_ITEMS) };
+        assert!(supported(&make(small)), "{kind}: {small} draw");
+        let big = make(big);
+        assert!(!supported(&big), "{kind}: too many to draw");
+        let reason = unreadable_reason(&big).unwrap_or_default();
+        let line: usize = reason.strip_prefix("Line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        assert!(reason.ends_with(": the diagram is too big to draw here") && (2..=big.lines().count()).contains(&line), "{kind}: {reason:?}");
+    }
+}
