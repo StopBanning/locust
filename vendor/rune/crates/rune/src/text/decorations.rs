@@ -69,6 +69,15 @@ impl TextSystem {
             return;
         }
         let mut last_bg = None;
+        // Each background span's ring, the latest one sharing a byte with it, found once per
+        // span by search rather than through every ring for every run. Empty or reversed rings
+        // or spans can still touch, so those few are checked one by one as before.
+        let ringed: Vec<usize> = (0..rings.len()).filter(|&j| rings[j].3 > 0.0).collect();
+        let ring_index = (!ringed.is_empty() && !plain()).then(|| {
+            LatestOver::new(ringed.iter().map(|&j| (rings[j].0, rings[j].1, j)))
+        });
+        let odd_rings: Vec<usize> = ringed.iter().copied().filter(|&j| rings[j].0 >= rings[j].1).collect();
+        let mut ring_of: Vec<Option<Option<usize>>> = vec![None; if ring_index.is_some() { spans.len() } else { 0 }];
         let has_edges = spans.iter().any(|s| s.bg_inline_radius.is_some());
         let mut edges = Vec::new();
         for (line_index, line) in layout.lines().enumerate() {
@@ -92,12 +101,25 @@ impl TextSystem {
                 let w = gr.advance();
                 if let Some(bg) = s.bg {
                     let radius = s.bg_inline_radius.unwrap_or(4.0) * scale;
-                    let ring = rings
-                        .iter()
-                        .rev()
-                        .inspect(|_| step(1))
-                        .find(|&&(ra, rb, _, rw)| rw > 0.0 && ra < s.end && s.start < rb)
-                        .map(|&(_, _, c, rw)| (c, rw * scale));
+                    let touches = |j: &usize| {
+                        let (ra, rb, _, _) = rings[*j];
+                        ra < s.end && s.start < rb
+                    };
+                    let found = match &ring_index {
+                        Some(index) => *ring_of[ink as usize - 1].get_or_insert_with(|| {
+                            let latest = if s.start < s.end { index.latest_over(s.start, s.end) } else { ringed.iter().rev().copied().find(touches) };
+                            step(odd_rings.len());
+                            latest.into_iter().chain(odd_rings.iter().copied().filter(touches)).max()
+                        }),
+                        None => rings
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .inspect(|_| step(1))
+                            .find(|&(_, &(ra, rb, _, rw))| rw > 0.0 && ra < s.end && s.start < rb)
+                            .map(|(j, _)| j),
+                    };
+                    let ring = found.map(|j| (rings[j].2, rings[j].3 * scale));
                     let pad = if s.bg_inline_radius.is_some() { 0.0 } else { s.bg_pad * scale };
                     let fm = gr.run().font_metrics();
                     let base = origin[1] + m.baseline;
@@ -179,12 +201,21 @@ impl TextSystem {
         if strikes.is_empty() {
             return;
         }
+        // Spans in order and apart (as a text element's are) hold a stretch only in the last one
+        // starting at or before it, found by search; others are scanned as before.
+        let apart = !plain() && spans.windows(2).all(|w| w[0].start < w[0].end && w[0].end <= w[1].start)
+            && spans.last().is_none_or(|s| s.start < s.end);
         for &(s_start, s_end, sc) in strikes {
             let (a, b) = (s_start as usize, s_end as usize);
             if a >= b {
                 continue;
             }
             let span_color = sc.or_else(|| {
+                if apart {
+                    step(1);
+                    let j = spans.partition_point(|sp| sp.start as usize <= a);
+                    return j.checked_sub(1).map(|j| &spans[j]).filter(|sp| b <= sp.end as usize).and_then(|sp| sp.color);
+                }
                 spans
                     .iter()
                     .inspect(|_| step(1))

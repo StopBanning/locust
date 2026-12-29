@@ -213,12 +213,13 @@ fn page(p: &Page, _: &mut rune::Cx<Page>) -> rune::El {
     col().w_full().h_full().padding(8.0).gap(8.0)
         .child(rich(short, short_spans).key("short").font(style).w(300.0)
             .link(Link::new(at(short, "docs"), "docs").hover(paint))
-            .span_ring(4, 16, ink(7), 1.0)
+            .span_ring(7, 12, ink(7), 1.0)
             .on_link(|_: &mut Page, _, _| {}))
         .child(long_el)
         .child(rich(RTL, rtl_spans).key("rtl").font(style).w(260.0)
             .link(Link::new(at(RTL, "English"), "english").hover(paint))
             .on_link(|_: &mut Page, _, _| {}))
+        .child(chips_of(p.pieces + 30))
         .child(rich(grown, grown_spans).key("grown").font(style).w(400.0)
             .link(Link::new(0..4.min(p.pieces * 3), "grown").hover(paint))
             .on_link(|_: &mut Page, _, _| {}))
@@ -249,7 +250,7 @@ fn framed(plain: bool, rt: &mut rune::Runtime<Page>, pieces: usize, hover: Optio
 fn indexed_span_lookups_draw_every_glyph_line_and_link_where_scanning_every_span_did() {
     let new = |plain: bool| {
         rune::text::set_plain_span_lookups(plain);
-        let mut rt = rune::Runtime::new(Page { pieces: 1 }, page, (640.0, 1400.0), rune::Env::new(true, 2.0));
+        let mut rt = rune::Runtime::new(Page { pieces: 1 }, page, (640.0, 1800.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         rune::text::set_plain_span_lookups(false);
         rt
@@ -281,8 +282,12 @@ struct Chips { pieces: usize }
 /// A paragraph of `n` pieces: inline code on a background with a ring round it, struck-out bold
 /// words, and plain ones.
 fn chips(c: &Chips, _: &mut rune::Cx<Chips>) -> rune::El {
+    chips_of(c.pieces)
+}
+
+fn chips_of(pieces: usize) -> rune::El {
     let (mut text, mut spans, mut rings, mut strikes) = (String::new(), Vec::new(), Vec::new(), Vec::new());
-    for i in 0..c.pieces {
+    for i in 0..pieces {
         let start = text.len();
         match i % 3 {
             0 => { text.push_str("code"); spans.push(Span::new(start, text.len()).mono().bg(ink(i), 2.0)); rings.push((start, text.len(), ink(i + 1), 1.0)); }

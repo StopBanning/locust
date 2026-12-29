@@ -38,7 +38,7 @@ mod span;
 mod span_index;
 #[doc(hidden)]
 pub use span_index::{set_plain_span_lookups, span_lookup_steps};
-pub(crate) use span_index::{Latest, plain, step};
+pub(crate) use span_index::{Latest, LatestOver, plain, step};
 mod system_fonts;
 mod default_fonts;
 #[cfg(all(test, target_os = "macos"))]

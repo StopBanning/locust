@@ -225,12 +225,23 @@ impl TextSpec {
         // Ring boundaries need distinct brushes even when the surrounding styles match.
         // Do this once before shaping, not once per glyph run at paint time.
         if !self.rings.is_empty() {
+            // Every ring edge once, sorted, so each span takes the ones inside it by search.
+            let mut edges: Vec<u32> = self.rings.iter().flat_map(|&(a, b, _, _)| [a, b]).collect();
+            edges.sort_unstable();
+            edges.dedup();
             let mut spans = Vec::new();
             for span in &self.spans {
                 let mut bounds = vec![span.start, span.end];
-                for &(a, b, _, _) in &self.rings {
-                    crate::text::step(1);
-                    bounds.extend([a, b].into_iter().filter(|&p| span.start < p && p < span.end));
+                if crate::text::plain() {
+                    for &(a, b, _, _) in &self.rings {
+                        crate::text::step(1);
+                        bounds.extend([a, b].into_iter().filter(|&p| span.start < p && p < span.end));
+                    }
+                } else {
+                    let from = edges.partition_point(|&p| p <= span.start);
+                    let to = edges.partition_point(|&p| p < span.end).max(from);
+                    crate::text::step(1 + to - from);
+                    bounds.extend_from_slice(&edges[from..to]);
                 }
                 bounds.sort_unstable();
                 bounds.dedup();
