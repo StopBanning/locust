@@ -1089,3 +1089,27 @@ fn a_waiting_batch_saved_by_the_earlier_version_with_more_calls_than_names_still
     let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
     assert_eq!(r["execution"]["arrivalLinkIds"], json!([letter]));
 }
+
+#[test]
+fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_its_calls() {
+    // The earlier version's receipt for a link run did not name the calls it took. Keeping it could drop calls that
+    // never ran, or run some twice, so it is refused until the person looks at what ran.
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("a synthetic call");
+    f.hooks.sync().unwrap();
+    f.host.lose_start.store(true, Ordering::SeqCst);
+    let now = DateTime::from_timestamp_millis(f.now_ms.load(Ordering::SeqCst)).unwrap();
+    assert!(f.runner.tick(now).is_err(), "the start's answer is lost");
+    f.runner.reconcile().unwrap();
+    let mut file = crate::routines::list(&f.store).unwrap();
+    let execution = &mut file["routines"][0]["execution"];
+    assert_eq!(execution["status"], "held");
+    execution.as_object_mut().unwrap().remove("arrivalLinkIds");
+    let attempt = execution["attemptId"].as_str().unwrap().to_owned();
+    f.store.save_json("routines.json", &file).unwrap();
+    let request = crate::routine_runner::RecoveryRequest {
+        routine_id: f.routine_id.clone(), attempt_id: attempt, step: 1, decision: crate::routine_runner::Decision::Keep,
+    };
+    let refused = f.runner.recover(&request).unwrap().unwrap_err();
+    assert!(refused.contains("old arrival receipt"), "{refused}");
