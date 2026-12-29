@@ -102,6 +102,8 @@ pub fn codex_app_server_policy(mode: Mode, sandbox_hint: Option<&str>) -> CodexP
     }
 }
 
+pub const PHONE_QUESTION: &str = "Answer this one in Locust on your computer.";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Command,
@@ -1520,7 +1522,26 @@ impl Channel {
 
     /// The person's answer. False when nothing was waiting, or the turn already ended.
     pub fn decide(&self, answer: Answer) -> Result<Recorded, String> {
+        self.decide_inner(answer, false)
+    }
+
+    /// A phone has no question-answer controls. It may authorize or deny an
+    /// approval, but the question must remain for the desktop's own answer.
+    pub fn decide_phone(&self, approval_id: &str, approve: bool) -> Result<Recorded, String> {
+        self.decide_inner(Answer::Decision {
+            approval_id: approval_id.into(),
+            decision: if approve { Decision::ApproveOnce } else { Decision::Deny },
+            reason: None,
+        }, true)
+    }
+
+    fn decide_inner(&self, answer: Answer, phone: bool) -> Result<Recorded, String> {
         let mut guard = crate::invariants::lock(&self.inner);
+        // Check the actual pending kind under the same lock as its removal;
+        // an older phone reading cannot consume a question.
+        if phone && guard.pending.get(answer.approval_id()).is_some_and(|p| p.request.kind == Kind::Question) {
+            return Err(PHONE_QUESTION.into());
+        }
         let pending = match guard.pending.remove(answer.approval_id()) {
             Some(p) => p,
             None => {

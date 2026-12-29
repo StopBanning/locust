@@ -253,6 +253,10 @@ them takes about 20 GB of memory, so use a large machine.
   every frosted menu (18 Dec). `tests/backdrop_blur.rs` `over_a_see_through_ground_the_blur_replaces_what_is_behind`.
 - `Tx::settles` reads whether a change asked `Tx::settle`, so the app's tests can hold which handlers open a screen with
   no fade (`src/ui/a_conversation_opens_at_once_tests.rs`, `switch_work_tests.rs`).
+- Rows out of sight: a row nothing can show is placed without the long walk (`runtime/paint/unseen.rs`), and between two
+  pictures of one commit whole runs of such rows keep what the last picture wrote, until a node in or above them moves
+  (`runtime/paint/still_runs.rs`, `Scene::take_moved`). `RUNE_UNSEEN_ROAD=check` (debug builds) draws both ways and
+  compares. Tests: `vendor/rune/crates/rune/tests/unseen_rows.rs`.
 
 The two notes below were written for the first
 two; the later ones are additive in the same way.

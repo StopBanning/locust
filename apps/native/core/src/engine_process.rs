@@ -593,6 +593,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         "decide" => engine
             .decide(&needed(request, "approvalId")?, decision_from(&needed(request, "decision")?)?, text(request, "reason"))
             .map(|()| Value::Null),
+        "decide-phone" => engine.decide_phone(&needed(request, "approvalId")?,
+            request["approve"].as_bool().ok_or("Invalid phone approval decision.")?).map(|()| Value::Null),
         "answer" => {
             // Bounded as Electron bounds them: words a person typed, not a file.
             let answers: Vec<(String, Vec<String>)> = request["answers"]
@@ -1813,6 +1815,9 @@ impl EngineApi for Client {
     fn decide(&self, approval_id: &str, decision: Decision, reason: Option<String>) -> Result<(), String> {
         self.changing(self.call(json!({"op": "decide", "approvalId": approval_id, "decision": decision_word(&decision), "reason": reason})))
             .map(|_| ())
+    }
+    fn decide_phone(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        self.changing(self.call(json!({"op":"decide-phone","approvalId":approval_id,"approve":approve}))).map(|_| ())
     }
     fn answer(&self, approval_id: &str, answers: Vec<(String, Vec<String>)>) -> Result<(), String> {
         let answers: Vec<Value> = answers.into_iter().map(|(id, given)| json!([id, given])).collect();

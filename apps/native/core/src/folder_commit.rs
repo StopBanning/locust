@@ -744,26 +744,48 @@ impl FolderCommits {
         }
     }
 
+    fn branch_now(folder: &Path) -> Option<String> {
+        git(folder, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()
+            .map(|s| s.trim().to_owned()).filter(|branch| safe_branch(branch))
+    }
+
+    fn branch_refusal(shown: &str, actual: Option<&str>) -> String {
+        format!("The branch changed from {shown} to {}. Nothing was committed. Look at the list again, then commit.", actual.unwrap_or("an unknown branch"))
+    }
+
     /// Commit what was shown, then push or open a pull request if asked (`commit`). `shown` binds the commit to the
     /// list the person saw: a file that changed or appeared since is not taken unseen.
     pub fn commit(&self, folder: &Path, message: &str, then: Then, shown: Option<&[String]>, fixes: Option<u32>) -> CommitResult {
-        self.commit_seen(folder, message, then, fixes, |now| {
+        self.commit_seen(folder, message, then, fixes, None, |now| {
             shown.is_none_or(|shown| same_files(shown, &now.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
         })
     }
 
     /// `commit`, bound to each file's letter too, for a list that showed them (the commit panel).
     pub fn commit_shown(&self, folder: &Path, message: &str, then: Then, shown: &[ChangedFile], fixes: Option<u32>) -> CommitResult {
-        self.commit_seen(folder, message, then, fixes, |now| same_letters(shown, now))
+        self.commit_seen(folder, message, then, fixes, None, |now| same_letters(shown, now))
     }
 
-    fn commit_seen(&self, folder: &Path, message: &str, then: Then, fixes: Option<u32>, seen: impl Fn(&[ChangedFile]) -> bool) -> CommitResult {
+    /// The native panel also binds its consent to the branch it showed.
+    pub fn commit_shown_on_branch(&self, folder: &Path, message: &str, then: Then, shown: &[ChangedFile], branch: &str, fixes: Option<u32>) -> CommitResult {
+        self.commit_seen(folder, message, then, fixes, Some(branch), |now| same_letters(shown, now))
+    }
+
+    fn commit_seen(&self, folder: &Path, message: &str, then: Then, fixes: Option<u32>, reviewed: Option<&str>, seen: impl Fn(&[ChangedFile]) -> bool) -> CommitResult {
         let mut stage_paths=Vec::new();
         let (branch_now, files_now, remote) = match self.changes_for_commit(folder,&mut stage_paths) {
             FolderChanges::Changes { branch, files, remote } => (branch, files, remote),
             FolderChanges::None(_) => return CommitResult::Refused("There is nothing to commit in this folder now.".into()),
             FolderChanges::Blocked { why, .. } => return CommitResult::Refused(blocked_sentence(why).into()),
         };
+        if let Some(shown) = reviewed && shown != branch_now {
+            return CommitResult::Refused(Self::branch_refusal(shown, Some(&branch_now)));
+        }
+        // Remote/account checks may have taken time since the branch read.
+        let checked = Self::branch_now(folder);
+        if checked.as_deref() != Some(branch_now.as_str()) {
+            return CommitResult::Refused(Self::branch_refusal(reviewed.unwrap_or(&branch_now), checked.as_deref()));
+        }
         if !seen(&files_now) {
             return CommitResult::Refused(
                 "The folder changed since this was opened, so nothing was committed. Look at the list again, then commit.".into(),
@@ -804,7 +826,7 @@ impl FolderCommits {
             new_branch = Some(name);
         }
         let back_to_start = |made: &Option<String>| {
-            if let Some(made) = made {
+            if let Some(made) = made && Self::branch_now(folder).as_deref() == Some(made.as_str()) {
                 let _ = git(folder, &["switch", "-q", &branch_now]);
                 let _ = git(folder, &["branch", "-q", "-D", made]);
             }
@@ -819,8 +841,10 @@ impl FolderCommits {
         };
         let mut left_out: Vec<String> = Vec::new();
         let mut staged: Option<String> = None;
-        let head = || git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|sha| sha.trim().to_owned());
+        let expected_ref = format!("refs/heads/{branch}");
+        let head = || git(folder, &["rev-parse", "--verify", "-q", &expected_ref]).ok().map(|sha| sha.trim().to_owned());
         let head_before = head();
+        let mut branch_failure = None;
         let attempt = (|| -> Result<(), String> {
             // Already staged under .locust/: taken off the index, never committed.
             let staged_names = git_names(folder,&["diff","--cached","--no-renames","--name-only","-z"])?;
@@ -844,6 +868,13 @@ impl FolderCommits {
                 git_paths(folder,&["reset","-q"],&left_out,LOCAL_TIMEOUT,false)?;
             }
             staged = Some(git(folder, &["write-tree"])?.trim().to_owned());
+            // Immediately before the command, not only before the staging work.
+            let checked = Self::branch_now(folder);
+            if checked.as_deref() != Some(branch.as_str()) {
+                let why = Self::branch_refusal(&branch, checked.as_deref());
+                branch_failure = Some(why.clone());
+                return Err(why);
+            }
             git_with(folder, &["commit", "-q", "-m", text], commit_limit())?;
             Ok(())
         })();
@@ -851,19 +882,21 @@ impl FolderCommits {
         // taking its branch away would lose it.
         let made = || head().is_some_and(|now| {
             Some(&now) != head_before.as_ref()
-                && git(folder, &["rev-parse", "--verify", "-q", "HEAD^"]).ok().map(|sha| sha.trim().to_owned()) == head_before
+                && git(folder, &["rev-parse", "--verify", "-q", &format!("{expected_ref}^")]).ok().map(|sha| sha.trim().to_owned()) == head_before
         });
-        let attempt = if attempt.is_err() && staged.is_some() && made() { Ok(()) } else { attempt };
+        let attempt = if attempt.is_err() && branch_failure.is_none() && staged.is_some() && made() { Ok(()) } else { attempt };
         if let Err(said) = attempt {
             // Put back only if the index is still what Locust staged: a person who staged something else while a
             // slow hook ran keeps it, and is told.
             let current = git(folder, &["write-tree"]).ok().map(|t| t.trim().to_owned());
-            let ours = staged.is_none() || current == staged;
+            let ours = branch_failure.is_none() && (staged.is_none() || current == staged);
             if ours {
                 let _ = git(folder, &["read-tree", &saved]);
             }
             back_to_start(&new_branch);
-            let kept = if ours { "" } else { " What is staged changed while the commit ran, so Locust left it as it is." };
+            let kept = if branch_failure.is_some() { " Locust left what was staged as it is." }
+                else if ours { "" } else { " What is staged changed while the commit ran, so Locust left it as it is." };
+            if let Some(why) = branch_failure { return CommitResult::Refused(format!("{why}{kept}")); }
             let lower = said.to_lowercase();
             let message = if lower.contains("tell me who you are") || lower.contains("user.email") || lower.contains("user.name") {
                 "git does not know your name and email yet, so it cannot make the commit as you. Set them with git config user.name and user.email, then commit again.".to_owned()
@@ -880,7 +913,15 @@ impl FolderCommits {
             };
             return CommitResult::Refused(format!("{message}{kept}"));
         }
-        let sha = git(folder, &["rev-parse", "HEAD"]).map(|s| s.trim().to_owned()).unwrap_or_default();
+        // A post-commit hook may switch HEAD. The receipt comes from the
+        // branch we admitted, never from whatever HEAD happens to name now.
+        let sha = head().unwrap_or_default();
+        let after_branch = Self::branch_now(folder);
+        let moved = (after_branch.as_deref() != Some(branch.as_str())).then(||
+            format!("The branch changed from {branch} to {} while the commit ran. Check your branch before continuing.", after_branch.as_deref().unwrap_or("an unknown branch")));
+        if moved.is_some() && !made() {
+            return CommitResult::Refused(format!("{} Locust could not confirm where the commit was made. It may already have been committed.", moved.unwrap()));
+        }
         let files = files_now.len() - left_out.len();
         let done = |pushed: Option<bool>, pull_request_url: Option<String>, after: Option<String>| CommitResult::Done {
             sha: sha.clone(),
@@ -892,6 +933,7 @@ impl FolderCommits {
             pull_request_url,
             after,
         };
+        if moved.is_some() { return done(None, None, moved); }
         if then == Then::Commit {
             return done(None, None, None);
         }

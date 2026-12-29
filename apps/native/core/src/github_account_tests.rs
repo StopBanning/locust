@@ -25,6 +25,30 @@ fn reads_the_active_account_its_scopes_and_an_account_github_no_longer_takes() {
     assert!(matches!(account_of("not json"), GithubAccount::Unknown { .. }));
 }
 
+/// gh 2.103.3's own answers with a made-up sign-in: no connection, no such name, and GitHub saying no.
+#[test]
+fn only_githubs_own_refusal_makes_a_sign_in_expired() {
+    let said = |error: &str| account_of(&serde_json::json!({"hosts": {"github.com": [
+        {"state": "error", "error": error, "active": true, "login": "octo-cat"}]}}).to_string());
+    for offline in [
+        "Get \"https://api.github.com/\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused",
+        "Get \"https://api.github.com/\": dial tcp: lookup api.github.com: no such host",
+    ] {
+        assert!(status_check_unconfirmed(&said(offline)), "{offline}");
+        assert!(!may_sign_in(&said(offline)));
+    }
+    let refused = said("non-200 OK status code: 401 Unauthorized body: \"{\\r\\n  \\\"message\\\": \\\"Bad credentials\\\"}\"");
+    assert_eq!(refused, GithubAccount::Expired { login: Some("octo-cat".into()) });
+    assert!(may_sign_in(&refused));
+}
+
+#[test]
+fn an_older_gh_that_does_not_say_why_offers_both_ways_on() {
+    let unsaid = account_of_text("X github.com: authentication failed", false);
+    assert!(may_sign_in(&unsaid) && !status_check_unconfirmed(&unsaid));
+    assert_eq!(account_line(&unsaid), "The GitHub CLI could not confirm your sign-in. Check again, or sign in again.");
+}
+
 #[test]
 fn never_names_a_login_github_could_not_have_issued() {
     assert_eq!(account_of(r#"{"hosts":{"github.com":[{"state":"success","active":true,"login":"<img src=x>"}]}}"#), GithubAccount::Expired { login: None });

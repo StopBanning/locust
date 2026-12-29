@@ -300,7 +300,8 @@ fn a_send_is_claimed_before_its_first_read_so_a_second_one_waits() {
     let first = send_from_another_thread(&tools, "first");
     wait_for("the first read", || tools.locust.reads.load(Ordering::SeqCst) == 1);
     let second = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "second"}));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     release.send(()).unwrap();
     assert!(!first.join().unwrap().is_error);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
@@ -319,7 +320,8 @@ fn a_conversation_stays_claimed_until_its_next_turn_has_started() {
     release.send(()).unwrap();
     let first = first.join().unwrap();
     assert_eq!((reply(&first)["conversation_id"].as_str(), reply(&first)["mode"].as_str()), (Some("mission_1"), Some("ask")));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     assert_eq!(poll.text, STARTING);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
     // That turn ends; the next send starts the one after it.
@@ -342,7 +344,8 @@ fn a_conversation_stays_claimed_while_its_next_turns_mode_is_looked_up() {
     release.send(()).unwrap();
     let first = first.join().unwrap();
     assert_eq!((reply(&first)["conversation_id"].as_str(), reply(&first)["mode"].as_str()), (Some("mission_1"), Some("auto")));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
 }
 
@@ -359,7 +362,8 @@ fn a_claim_is_let_go_when_the_next_turn_cannot_start() {
     release.send(()).unwrap();
     let first = first.join().unwrap();
     assert_eq!((first.is_error, first.text.as_str()), (true, "start unavailable"));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
     let after = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "after failure"}));
     assert_eq!((reply(&after)["conversation_id"].as_str(), reply(&after)["mode"].as_str()), (Some("mission_1"), Some("ask")));
@@ -597,4 +601,23 @@ fn a_voice_calls_own_conversation_is_refused_a_mode_or_model_in_the_same_words()
     // Left out, the call's own conversation goes on.
     assert!(!send(json!({})).is_error);
     assert_eq!(on_call.locust.starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn job256_f610_starting_refuses_only_a_second_send_not_a_read() {
+    let tools = tools(false);
+    mission_1(&tools);
+    let release = gate(&tools.locust.start_gate);
+    let first = send_from_another_thread(&tools, "first");
+    wait_for("the first start is held", || tools.locust.starts.load(Ordering::SeqCst) == 1);
+    let second = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "second"}));
+    let read = tools.call("read_reply", &json!({"conversation_id": "mission_1"}));
+    release.send(()).unwrap();
+    assert!(!first.join().unwrap().is_error);
+    assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
+    assert!(second.is_error, "an unadmitted message is not success");
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(!read.is_error);
+    assert_eq!(read.text, STARTING);
+    assert_eq!(read.structured.as_ref().unwrap()["status"], "working");
 }

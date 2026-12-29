@@ -692,3 +692,36 @@ fn the_look_after_a_failed_change_runs_no_program_the_folder_names() {
         assert!(args.iter().any(|a| a == "--no-ext-diff") && args.iter().any(|a| a == "--no-textconv"), "{args:?}");
     }
 }
+
+#[test]
+// case: applies the change in the folder the task was started from
+fn applies_the_change_in_the_folder_the_task_was_started_from() {
+    let dir = TempDir::new("locust-cloud-svc-where");
+    let asked: RefCell<Vec<(Vec<String>, PathBuf)>> = RefCell::new(Vec::new());
+    let codex = |args: &[&str], cwd: &Path| -> Result<Ran, String> {
+        asked.borrow_mut().push((args.iter().map(|s| (*s).to_string()).collect(), cwd.to_path_buf()));
+        Ok(match args.get(1).copied() {
+            Some("exec") => ran("https://chatgpt.com/codex/tasks/task_e_abc123\n", 0, ""),
+            Some("status") => ran("[READY] Update greeting in greet.js acme/widgets  •  1m ago +2/-2 • 2 files\n", 0, ""),
+            Some("diff") => ran("diff --git a/greet.js b/greet.js\n--- a/greet.js\n+++ b/greet.js\n@@ -1 +1 @@\n-a\n+b\n", 0, ""),
+            _ => ran("Applied.\n", 0, ""),
+        })
+    };
+    let git = |args: &[&str], _cwd: &Path| -> Result<Ran, String> {
+        Ok(match args.first().copied().unwrap_or("") {
+            "remote" => ran("https://github.com/acme/widgets.git\n", 0, ""),
+            "rev-parse" => ran("main\n", 0, ""),
+            "rev-list" => ran("0\n", 0, ""),
+            _ => ran("", 0, ""),
+        })
+    };
+    let service = CloudTaskService::new(dir.path.join("cloud-tasks.json"), &codex, &git)
+        .with_now(|| "2026-09-30T12:00:00.000Z".into());
+    let started = service.start(CloudStartInput { folder: "/w".into(), prompt: "x".into(), teammate_id: None });
+    assert!(matches!(started, CloudStartResult::Ok { .. }), "{started:?}");
+    service.refresh("task_e_abc123").expect("refreshed");
+    assert!(matches!(service.apply("task_e_abc123"), CloudApplyResult::Ok { .. }));
+    let asked = asked.borrow();
+    let applied: Vec<&PathBuf> = asked.iter().filter(|(args, _)| args.get(1).map(String::as_str) == Some("apply")).map(|(_, cwd)| cwd).collect();
+    assert_eq!(applied, [&PathBuf::from("/w")]);
+}

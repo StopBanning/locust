@@ -240,3 +240,24 @@ fn memory_disclosure_keeps_the_pane_color_when_pointed_at() {
         }));
     }
 }
+
+#[test]
+fn job256_a3_the_settings_count_waits_for_the_real_memory_receipt() {
+    let root = std::env::temp_dir().join(format!("locust-memory-unknown-{}", locust_core::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    std::fs::write(store.root().join("memories.json"), serde_json::json!({"schemaVersion":1,"memories":[
+        {"memoryId":"memory_fixture", "text":"A saved thought", "scope":"global", "status":"kept"}
+    ]}).to_string()).unwrap();
+    let mut rt = Box::new(render(true, FontSmoothing::Off, |s| {
+        s.data = Some(store.clone()); s.settings_panel.page = Some(SettingsPageId::App);
+    }));
+    press(&mut rt, "settings-nav-memory");
+    assert_eq!(node(&rt, "settings-memory-receipt").text.as_deref(), Some("Memory has not been read yet."));
+    rt.update(|s,tx| crate::settings_panel::land(s,tx));
+    crate::people_panel::wait_for_profile_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
+    assert_eq!(node(&rt, "settings-memory-receipt").text.as_deref(), Some("1 memory kept."));
+    drop(rt);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -465,6 +465,9 @@ impl MacUpdater {
 }
 
 impl UpdaterLike for MacUpdater {
+    // The signed release-list reader chooses newer_mac_release from one
+    // feed; its stored Electron-like channel does not select another list.
+    fn supports_update_lanes(&self) -> bool { false }
     fn auto_download(&self) -> bool {
         self.inner
             .lock()

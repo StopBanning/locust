@@ -473,13 +473,15 @@ fn post_and_start(
                         }
                     }
                     StartMemberOutcome::Started { mission_id } => {
-                        let _ = room_store::start_queued(
+                        if room_store::start_queued(
                             store,
                             room_id,
                             &added.post_id,
                             &teammate_id,
                             mission_id,
-                        );
+                        ).is_err() {
+                            remember_exact(store, room_id, &added.post_id, &teammate_id, mission_id, false);
+                        }
                         let roster_info: Vec<RoomMemberInfo> = roster_entries(store)
                             .unwrap_or_default()
                             .into_iter()
@@ -650,7 +652,9 @@ impl RoomTasksHost for NativeRoomHost<'_> {
         teammate_id: &str,
         mission_id: &str,
     ) -> Result<(), String> {
-        room_store::start_queued(self.store, room_id, post_id, teammate_id, mission_id)
+        let result = room_store::start_queued(self.store, room_id, post_id, teammate_id, mission_id);
+        if result.is_err() { remember_exact(self.store, room_id, post_id, teammate_id, mission_id, false); }
+        result
     }
     fn mark_refuse_queued(
         &self,
@@ -787,22 +791,147 @@ fn reconcile_starting_from(store:&Store,rooms:&[PublicRoom],receipts:&RoomReceip
         for post in &room.posts{
             for member in &post.starting{
                 if let Some(mission)=exact_marked_receipt(receipts,room,post,member){
-                    let _=room_store::settle_starting(store,&room.room_id,&post.post_id,member,&mission);
+                    if room_store::settle_starting(store,&room.room_id,&post.post_id,member,&mission).is_err() {
+                        remember_exact(store,&room.room_id,&post.post_id,member,&mission,false);
+                    }
+                } else if let Some(found) = receipts.get(&(room.room_id.clone(),post.post_id.clone())) {
+                    // Preserve an ambiguous startup observation. An end for just
+                    // one of those ledgers is not permission to choose it later.
+                    for (mission,owner,marked) in found {
+                        if *marked && owner.as_deref()==Some(member) {
+                            remember_exact(store,&room.room_id,&post.post_id,member,mission,false);
+                        }
+                    }
                 }
             }
         }
     }
 }
-/// Existing end/startup wakes only; no timer or new reader. A successful
-/// save whose reply was lost can be reconciled by the ledger on the next
-/// existing wake, while a damaged or absent receipt leaves the mark.
-fn reconcile_starting(store:&Store){
-    let Ok(rooms)=room_store::list(store) else{return};
-    if !rooms.iter().any(|room|room.posts.iter().any(|post|!post.starting.is_empty())){return;}
-    if let Ok(receipts)=room_receipts(store,&rooms){reconcile_starting_from(store,&rooms,&receipts);}
-}
 
 type StartupReceiptKey = (std::path::PathBuf, String, String, String);
+/// Only exact mission IDs heard through a start answer, startup or an end.
+/// An unresolved mark with no ID takes no entry and costs no ledger scan.
+#[derive(Default,Clone,PartialEq,Eq)]
+struct ExactReceipts { missions: BTreeMap<String,bool> }
+type ExactReceiptMap = BTreeMap<StartupReceiptKey,ExactReceipts>;
+type ExactReceiptLane = std::sync::Arc<std::sync::Mutex<ExactReceiptMap>>;
+static EXACT_RECEIPTS: std::sync::LazyLock<std::sync::Mutex<BTreeMap<std::path::PathBuf,ExactReceiptLane>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn exact_receipt_lane(store:&Store)->ExactReceiptLane {
+    crate::invariants::lock(&EXACT_RECEIPTS).entry(store.root().to_path_buf()).or_default().clone()
+}
+fn retire_empty_lane(store:&Store,lane:&ExactReceiptLane) {
+    let mut lanes=crate::invariants::lock(&EXACT_RECEIPTS);
+    // Only the registry and this caller hold it, so no in-flight caller
+    // can be about to publish into an empty lane that we retire.
+    if std::sync::Arc::strong_count(lane)==2 && crate::invariants::lock(lane).is_empty() {
+        if lanes.get(store.root()).is_some_and(|current|std::sync::Arc::ptr_eq(current,lane)){lanes.remove(store.root());}
+    }
+}
+
+fn remember_exact(store:&Store,room:&str,post:&str,member:&str,mission:&str,ended:bool) {
+    if ![room,post,member,mission].iter().all(|id|crate::ledger::safe_id(id)) {return;}
+    let key=(store.root().to_path_buf(),room.to_owned(),post.to_owned(),member.to_owned());
+    let lane=exact_receipt_lane(store);
+    let mut receipts=crate::invariants::lock(&lane);
+    let held=&mut receipts.entry(key).or_default().missions;
+    // Two different exact IDs already prove ambiguity; later ones cannot
+    // make either safe to choose. Keep the evidence without growing it.
+    if held.len()>=2&&!held.contains_key(mission){return;}
+    let saved=held.entry(mission.to_owned()).or_default();
+    *saved|=ended;
+}
+
+/// Run-end is this engine's own native ledger, not a search through older
+/// imported records. Validate the name, file and exact member in its first
+/// bounded record; a wrong/unreadable record is not a receipt.
+fn exact_end_header(store:&Store,mission:&str)->Option<(String,String,String)> {
+    use std::io::{BufRead,Read};
+    if !crate::ledger::safe_id(mission) { return None; }
+    let path=store.ledger_dir().ok()?.join(format!("{mission}.jsonl"));
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {return None;}
+    let file=std::fs::File::open(store.write_path(mission).ok()?).ok()?;
+    store.check_open_file(&file).ok()?;
+    let mut first=Vec::new();
+    std::io::BufReader::new(file).take(crate::ledger::MAX_RECORD_BYTES as u64 + 2)
+        .read_until(b'\n',&mut first).ok()?;
+    if first.last()!=Some(&b'\n')||first.len()>crate::ledger::MAX_RECORD_BYTES+1{return None;}
+    let header:Value=serde_json::from_slice(&first).ok()?;
+    let metadata=&header["metadata"];
+    let origin=&metadata["startedBy"];
+    if header["recordType"]!="mission.created"||metadata["missionId"]!=mission||origin["kind"]!="room"{return None;}
+    let exact=|v:&Value|v.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned);
+    Some((exact(&origin["roomId"])?,exact(&origin["postId"])?,exact(&metadata["roomMemberId"])?))
+}
+
+#[cfg(test)]
+thread_local! {
+    static F1005_AFTER_ROOM_READ: std::cell::RefCell<Option<Box<dyn FnOnce(&Store)>>> = Default::default();
+}
+
+/// Retry only held exact starts. The existing room store owns reservation
+/// mutation; a successful retry is one decision and retires its candidate.
+fn retry_exact_receipts(store:&Store,current_end:Option<&str>)->Vec<String> {
+    // Only entries known before the room read may be retired from that
+    // snapshot. Another start can reserve and return while it is read.
+    let lane=exact_receipt_lane(store);
+    let before=crate::invariants::lock(&lane).iter()
+        .filter(|((root,_,_,_),_)|root==store.root()).map(|(key,value)|(key.clone(),value.clone()))
+        .collect::<BTreeMap<_,_>>();
+    let rooms=match room_store::list(store) {
+        Ok(rooms)=>rooms,
+        Err(_)=>{
+            // A room save may be temporarily unreadable at a real end.
+            // Retain its exact header receipt, not a scan of other ledgers.
+            if let Some(mission)=current_end
+                && let Some((room,post,member))=exact_end_header(store,mission)
+            {remember_exact(store,&room,&post,&member,mission,true);}
+            retire_empty_lane(store,&lane);
+            return Vec::new();
+        }
+    };
+    #[cfg(test)]
+    F1005_AFTER_ROOM_READ.with(|hook| { if let Some(hook)=hook.borrow_mut().take(){hook(store);} });
+    let marked=|room:&str,post:&str,member:&str|rooms.iter().find(|r|r.room_id==room)
+        .and_then(|r|r.posts.iter().find(|p|p.post_id==post))
+        .is_some_and(|p|p.starting.iter().any(|id|id==member));
+    if rooms.iter().any(|room|room.posts.iter().any(|post|!post.starting.is_empty()))
+        && let Some(mission)=current_end
+        && let Some((room,post,member))=exact_end_header(store,mission)
+        && marked(&room,&post,&member)
+    {
+        remember_exact(store,&room,&post,&member,mission,true);
+    }
+    let pending={
+        let mut receipts=crate::invariants::lock(&lane);
+        receipts.retain(|key,value| {
+            let (root,room,post,member)=key;
+            root!=store.root()||marked(room,post,member)||before.get(key)!=Some(value)
+        });
+        receipts.iter().filter(|((root,room,post,member),_)|root==store.root()&&marked(room,post,member))
+            .map(|(key,value)|(key.clone(),value.clone())).collect::<Vec<_>>()
+    };
+    let mut late=Vec::new();
+    for (key,receipt) in pending {
+        let (_,room,post,member)=&key;
+        if receipt.missions.len()!=1 { continue; }
+        let (mission,ended)=receipt.missions.iter().next().unwrap();
+        if exact_end_header(store,mission).as_ref()!=Some(&(room.clone(),post.clone(),member.clone())) {continue;}
+        // The held map serializes competing candidate observations through
+        // settlement; the durable room writer still checks exact ownership.
+        let mut receipts=crate::invariants::lock(&lane);
+        if receipts.get(&key).is_none_or(|now|now.missions.len()!=1||!now.missions.contains_key(mission)){continue;}
+        let ended=receipts[&key].missions[mission]||*ended;
+        if room_store::settle_starting(store,room,post,member,mission).is_ok(){
+            receipts.remove(&key);
+            if ended&&current_end!=Some(mission.as_str()){late.push(mission.clone());}
+        }
+    }
+    retire_empty_lane(store,&lane);
+    late
+}
+
 static STARTUP_RECEIPTS: std::sync::LazyLock<std::sync::Mutex<BTreeMap<StartupReceiptKey, StartMemberOutcome>>> =
     std::sync::LazyLock::new(Default::default);
 static RECOVERING_ROOMS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
@@ -881,15 +1010,15 @@ pub(crate) fn resume_after_restart(store: &Store) {
 
 /// A side's slot is shared by rooms; its reply is not.
 pub fn on_slot_released(store: &Store) {
-    reconcile_starting(store);
     let host = NativeRoomHost { store, engine:&InProcess };
+    for ended in retry_exact_receipts(store,None) { room_tasks::finish_room_end(&host,&ended); }
     room_tasks::on_slot_released(&host);
 }
 
 /// Called from `native.rs` when any non-side run finishes (`roomTasks.onRunEnded`).
 pub fn on_run_ended(store: &Store, mission_id: &str) {
-    reconcile_starting(store);
     let host = NativeRoomHost { store, engine:&InProcess };
+    for ended in retry_exact_receipts(store,Some(mission_id)) { room_tasks::finish_room_end(&host,&ended); }
     room_tasks::on_run_ended(&host, mission_id);
 }
 

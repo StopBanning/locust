@@ -75,6 +75,9 @@ pub struct CliVersions {
 
 const STATUS_UNKNOWN: &str = "The GitHub CLI could not confirm your sign-in. Check again.";
 
+/// An older gh failed and did not say why: GitHub may have refused the sign-in, so both ways on are offered.
+const STATUS_UNSAID: &str = "The GitHub CLI could not confirm your sign-in. Check again, or sign in again.";
+
 const UNREADABLE: &str = "The GitHub CLI answered in a way Locust could not read.";
 
 /// A GitHub login: letters, digits and single hyphens, as GitHub allows (at most 39 characters).
@@ -104,7 +107,11 @@ pub fn account_of(json: &str) -> GithubAccount {
     let Some(&first) = accounts.first() else { return GithubAccount::SignedOut };
     let active = accounts.iter().copied().find(|e| e["active"] == true).unwrap_or(first);
     let login = active["login"].as_str().filter(|l| is_login(l)).map(str::to_owned);
-    if active["state"] == "timeout" {
+    // gh says "timeout" only for a real timeout: Wi-Fi off, a refused connection and a name that does not resolve are
+    // "error" with their own words. Only GitHub's own refusal makes a sign-in expired. Without words, as before.
+    let unconfirmed = active["state"] == "timeout"
+        || active["state"] == "error" && active["error"].as_str().is_some_and(|said| !said.is_empty() && !github_refused(said));
+    if unconfirmed {
         return GithubAccount::Unknown { message: STATUS_UNKNOWN.into() };
     }
     if active["state"] != "success" || login.is_none() {
@@ -114,6 +121,11 @@ pub fn account_of(json: &str) -> GithubAccount {
     GithubAccount::SignedIn { login: login.unwrap_or_default(), scopes }
 }
 
+/// gh 2.103.3: `non-200 OK status code: 401 Unauthorized body: …`; its REST calls say `HTTP 401: Bad credentials (…)`.
+fn github_refused(said: &str) -> bool {
+    said.contains("status code: 401") || said.contains("HTTP 401") || said.contains("401 Unauthorized")
+}
+
 /// gh's plain `auth status`, for a gh too old for `--json`: an unsuccessful exit is not proof of sign-out, and its first
 /// account line names who.
 pub fn account_of_text(text: &str, signed_in: bool) -> GithubAccount {
@@ -121,7 +133,8 @@ pub fn account_of_text(text: &str, signed_in: bool) -> GithubAccount {
         if text.contains("You are not logged into any GitHub hosts.") {
             return GithubAccount::SignedOut;
         }
-        return GithubAccount::Unknown { message: STATUS_UNKNOWN.into() };
+        let offline = ["error connecting", "no such host", "connection refused", "timeout"].iter().any(|said| text.contains(said));
+        return GithubAccount::Unknown { message: if offline { STATUS_UNKNOWN } else { STATUS_UNSAID }.into() };
     }
     let login = ["Logged in to github.com account ", "Logged in to github.com as "].iter().find_map(|marker| {
         let at = text.find(marker)? + marker.len();
@@ -169,6 +182,22 @@ pub fn sign_in_code_of(text: &str) -> Option<SignInCode> {
         return None;
     }
     Some(SignInCode { code: code?, url: GITHUB_DEVICE_PAGE.into() })
+}
+
+/// The status was not confirmed; the card must offer a retry, not a
+/// fresh sign-in. Keep the existing generic protocol words for callers
+/// which consume the core account result directly.
+pub fn status_check_unconfirmed(account: &GithubAccount) -> bool {
+    matches!(account, GithubAccount::Unknown { message } if message == STATUS_UNKNOWN)
+}
+
+/// Whether a fresh sign-in is one of the ways on.
+pub fn may_sign_in(account: &GithubAccount) -> bool {
+    match account {
+        GithubAccount::SignedOut | GithubAccount::Expired { .. } => true,
+        GithubAccount::Unknown { message } => message == STATUS_UNSAID,
+        _ => false,
+    }
 }
 
 /// What the card says, in a line.

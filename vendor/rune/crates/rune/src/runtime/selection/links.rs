@@ -294,21 +294,39 @@ impl<S: 'static> Runtime<S> {
         self.nodes[i].text.as_ref().map_or(0, |t| t.links.len())
     }
 
-    /// Tab inside the focused text's links: moves to its next (or previous) link and returns
-    /// true, or false at its last (first) link so Tab leaves it.
+    /// Only spans with a drawn range survive an ellipsis. Non-elided text
+    /// keeps its ordinary order without asking the layout for extra boxes.
+    fn link_keyboard_seats(&self, i: usize) -> Vec<usize> {
+        if self.nodes[i].elided.is_none() { return (0..self.link_count(i)).collect(); }
+        let mut visible: Vec<_> = self.link_boxes(i, self.drawn_box(i)).into_iter().map(|(k,_)| k).collect();
+        visible.sort_unstable(); visible.dedup(); visible
+    }
+
+    pub(super) fn elided_links_only(&self, i: usize) -> bool {
+        self.nodes[i].elided.is_some() && self.link_count(i) > 0 && self.link_keyboard_seats(i).is_empty()
+    }
+
+    fn link_keyboard_visible(&self, i: usize, k: usize) -> bool {
+        k < self.link_count(i) && (self.nodes[i].elided.is_none()
+            || self.link_boxes(i, self.drawn_box(i)).iter().any(|(visible,_)| *visible == k))
+    }
+
+    /// Tab inside the focused text's links: move to the next *drawn* link,
+    /// or let Tab leave the text when no such link remains.
     pub(super) fn link_tab(&mut self, backward: bool) -> bool {
         let Some(i) = self.focused_index() else { return false };
-        let count = self.link_count(i);
-        let Some(k) = self.links.focus.filter(|_| count > 0) else { return false };
-        let next = if backward { k.checked_sub(1) } else { Some(k + 1).filter(|&j| j < count) };
+        let Some(k) = self.links.focus else { return false };
+        let seats = self.link_keyboard_seats(i);
+        let next = if backward { seats.into_iter().rev().find(|&j| j < k) }
+                   else { seats.into_iter().find(|&j| j > k) };
         if next.is_some() { self.links.focus = next; }
         next.is_some()
     }
 
-    /// Tab focused node `i`: start at its first link, or its last going backward.
+    /// Tab focused node `i`: begin at the first or last drawn link.
     pub(super) fn enter_links(&mut self, i: usize, backward: bool) {
-        let count = self.link_count(i);
-        self.links.focus = (count > 0).then(|| if backward { count - 1 } else { 0 });
+        let seats = self.link_keyboard_seats(i);
+        self.links.focus = if backward { seats.last().copied() } else { seats.first().copied() };
     }
 
     pub(super) fn blur_links(&mut self) {
@@ -323,19 +341,19 @@ impl<S: 'static> Runtime<S> {
 
     /// Whether focused node `i` has a link focused, which takes Return.
     pub(super) fn link_focused(&self, i: usize) -> bool {
-        self.links.focus.is_some_and(|k| k < self.link_count(i))
+        self.links.focus.is_some_and(|k| self.link_keyboard_visible(i, k))
     }
 
     /// The id of focused node `i`'s focused link, which tools list as its own element.
     pub(super) fn focused_link_id(&self, i: usize) -> Option<String> {
-        let k = self.links.focus?;
+        let k = self.links.focus.filter(|&k| self.link_keyboard_visible(i, k))?;
         self.nodes[i].text.as_ref()?.links.get(k).map(|l| l.id.clone())
     }
 
     /// The Menu key on focused node `i`'s focused link: its `on_link_secondary`, at the
     /// bottom-left of its first line box.
     pub(super) fn focused_link_menu(&mut self, i: usize, tx: &mut Tx) -> bool {
-        let Some(k) = self.links.focus.filter(|&k| k < self.link_count(i)) else { return false };
+        let Some(k) = self.links.focus.filter(|&k| self.link_keyboard_visible(i, k)) else { return false };
         if self.nodes[i].text.as_ref().is_none_or(|t| t.on_link_secondary.is_none()) { return false; }
         let Some((_, r)) = self.link_boxes(i, self.drawn_box(i)).into_iter().find(|(j, _)| *j == k) else { return false };
         let path = self.nodes[i].path.clone();
@@ -345,7 +363,7 @@ impl<S: 'static> Runtime<S> {
 
     /// Enter or Space on a focused link presses it.
     pub(super) fn link_key(&mut self, i: usize, tx: &mut Tx) -> bool {
-        let Some(k) = self.links.focus.filter(|&k| k < self.link_count(i)) else { return false };
+        let Some(k) = self.links.focus.filter(|&k| self.link_keyboard_visible(i, k)) else { return false };
         let path = self.nodes[i].path.clone();
         self.press_link(&path, k, tx);
         true

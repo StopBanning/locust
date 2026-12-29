@@ -78,6 +78,7 @@ impl Client {
             }
         }
         if let Some(target) = rt.paste_request.take() { self.read_for(Purpose::paste(rt, target)); }
+        if let Some(seat)=rt.field_paste_request.take(){self.read_for(Purpose::field_paste(rt,seat));}
         for purpose in reads {
             if matches!(purpose, Purpose::Confirm(..)) {
                 if let Some(result) = purpose.reply(None) && self.sender.send(result).is_ok() { (self.wake)(); }

@@ -6,6 +6,39 @@ use super::*;
 /// hidden or its drawable never arrives. A covered or occluded window doesn't wait for it.
 pub(super) const READY_FALLBACK: Duration = Duration::from_secs(1);
 
+/// A surface may not be used after its configuration was refused. The
+/// stand-in uses this owner, not a separate model of its lifetime.
+pub(super) struct SurfaceSlot<S>(Option<S>);
+impl<S> SurfaceSlot<S> {
+    pub(super) fn new(surface:S)->Self{Self(Some(surface))}
+    pub(super) fn get(&self)->Option<&S>{self.0.as_ref()}
+    fn discard(&mut self){drop(self.0.take());}
+    fn refill<C,E>(&mut self,make:impl FnOnce()->Result<(S,C),E>)->Result<Option<C>,E>{
+        if self.0.is_some(){return Ok(None);}
+        let (surface,config)=make()?;
+        self.0=Some(surface);
+        Ok(Some(config))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn refused_surface_is_dropped_before_any_retry_and_failed_new_one_is_not_retained(){
+    use std::{cell::Cell,rc::Rc};
+    struct Surface(Rc<Cell<u32>>);
+    impl Drop for Surface {fn drop(&mut self){self.0.set(self.0.get()+1);}}
+    let drops=Rc::new(Cell::new(0));
+    let mut slot=SurfaceSlot::new(Surface(drops.clone()));
+    slot.discard();
+    assert!(slot.get().is_none());
+    assert_eq!(drops.get(),1);
+    let refused=slot.refill(|| {let _candidate=Surface(drops.clone()); Err::<(Surface,u32),_>("driver refused")});
+    assert_eq!(refused,Err("driver refused"));
+    assert!(slot.get().is_none()); assert_eq!(drops.get(),2);
+    let accepted=slot.refill(|| Ok::<_,()>( (Surface(drops.clone()),7) )).unwrap();
+    assert_eq!(accepted,Some(7)); assert!(slot.get().is_some());
+}
+
 /// The open window. Fields drop in order: what's native to the OS, then the surface before its
 /// window.
 pub(super) struct Win {
@@ -14,7 +47,7 @@ pub(super) struct Win {
     #[cfg_attr(not(any(target_os = "macos", all(unix, not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
     pub(super) native: Native,
     pub(super) first_frame: FirstFrame,
-    pub(super) surface: wgpu::Surface<'static>,
+    pub(super) surface: SurfaceSlot<wgpu::Surface<'static>>,
     pub(super) config: wgpu::SurfaceConfiguration,
     pub(super) window: Arc<Window>,
     /// False while hidden (platforms that can hide a window keep it for the next open).
@@ -50,9 +83,16 @@ impl Win {
     pub(super) fn resize_surface(&mut self, device: &wgpu::Device, size: winit::dpi::PhysicalSize<u32>) -> bool {
         let (width, height) = (size.width.max(1), size.height.max(1));
         if (self.config.width, self.config.height) == (width, height) { return false; }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(device, &self.config);
+        let mut proposed = self.config.clone();
+        proposed.width = width;
+        proposed.height = height;
+        let Some(surface)=self.surface.get() else {return true;};
+        if let Err(error)=super::accept_configuration(&mut self.config, proposed, |next| super::configure(surface,device,next)) {
+            eprintln!("rune: resize configuration refused: {error}");
+            self.discard_surface();
+            self.retry=Some(Instant::now()+OCCLUDED_RETRY);
+            return true;
+        }
         if let Some(alpha) = &mut self.alpha { alpha.resize(device, (width, height)); }
         #[cfg(target_os = "macos")]
         if let Some(shadow) = &self.native.shadow { shadow.redraw(); }
@@ -317,14 +357,58 @@ impl Win {
     /// Presents drawables inside Core Animation transactions, while the frame moves.
     #[cfg(target_os = "macos")]
     pub(super) fn present_with_transaction(&mut self, on: bool) {
-        self.native.materials.set_moving(&self.surface, on);
+        if let Some(surface)=self.surface.get(){self.native.materials.set_moving(surface, on);}
     }
 
     /// Presents the frame in the transaction that resizes the window while the user drags its
     /// edge. Before the drawable is acquired: wgpu reads `presentsWithTransaction` then.
     #[cfg(target_os = "macos")]
     pub(super) fn set_live_resize(&mut self, on: bool) {
-        self.native.materials.set_live(&self.window, &self.surface, on);
+        if let Some(surface)=self.surface.get(){self.native.materials.set_live(&self.window, surface, on);}
+    }
+
+    /// Drop the driver-refused surface and any hooks on its native layer.
+    /// Keep the actual window, keyboard, and content state for the next try.
+    pub(super) fn discard_surface(&mut self) {
+        self.stop_pacing();
+        #[cfg(target_os = "macos")]
+        {
+            drop(self.native.present.take());
+            self.native.materials=crate::system_material::macos::Materials::new();
+        }
+        self.surface.discard();
+        self.presented=None;
+    }
+
+    pub(super) fn recover_surface<S:'static>(&mut self,gpu:&Gpu,renderer:&mut Renderer,rt:&mut Runtime<S>,transparent:bool)->Result<(),String>{
+        let window=self.window.clone();
+        let size=window.inner_size();
+        let latency=self.config.desired_maximum_frame_latency;
+        let srgb=rt.srgb_blend();
+        let Some(config)=self.surface.refill(|| {
+            let surface=gpu.instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
+            let (mut config,translucent)=super::surface_config(&surface,&gpu.adapter,(size.width,size.height),srgb)
+                .ok_or("the GPU adapter can't present to this window")?;
+            config.desired_maximum_frame_latency=latency;
+            if transparent {config.alpha_mode=translucent.unwrap_or(wgpu::CompositeAlphaMode::Opaque);}
+            super::configure(&surface,&gpu.device,&config)?;
+            Ok::<_,String>((surface,config))
+        })? else {return Ok(());};
+        let target=if srgb{config.format.remove_srgb_suffix()}else{config.format};
+        rt.transparent=transparent && config.alpha_mode!=wgpu::CompositeAlphaMode::Opaque;
+        super::rebuild_renderer(&gpu.device,renderer,target,rt);
+        self.alpha=(transparent && config.alpha_mode==wgpu::CompositeAlphaMode::PostMultiplied
+             && gpu.adapter.get_info().backend!=wgpu::Backend::Metal)
+             .then(||crate::render::surface_alpha::AlphaSurface::new(&gpu.device,target,(config.width,config.height)));
+        self.config=config;
+        #[cfg(target_os = "macos")]
+        if let Some(surface)=self.surface.get(){
+            crate::platform::macos::pin_contents_top_left(surface);
+            self.native.present=self.native.present_log.clone().and_then(|log|crate::frame::present_time::metal::LayerHook::attach(surface,log));
+            if let Some(shadow)=&self.native.shadow{shadow.redraw();}
+        }
+        self.presented=None;
+        Ok(())
     }
 
     pub(super) fn focus(&self) {

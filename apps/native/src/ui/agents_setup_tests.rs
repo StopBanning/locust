@@ -153,3 +153,33 @@ fn the_project_folders_own_connectors_are_read_again_when_the_folder_changes() {
     sweep(&mut rt);
     assert!(row_words(&rt, "claude").contains("Connectors (MCP): github, robinhood, playwright"), "{}", row_words(&rt, "claude"));
 }
+
+#[test]
+fn job256_s9_an_old_project_setup_is_not_shown_after_a_folder_switch() {
+    let home = home();
+    let next = home.0.join("next");
+    let last = home.0.join("last");
+    std::fs::create_dir_all(&next).unwrap();
+    std::fs::create_dir_all(&last).unwrap();
+    std::fs::write(next.join(".mcp.json"), r#"{"mcpServers":{"second_fixture":{}}}"#).unwrap();
+    std::fs::write(last.join(".mcp.json"), r#"{"mcpServers":{"third_fixture":{}}}"#).unwrap();
+    let answer = Arc::new(Mutex::new(vec![agent("claude", "Claude Code", Probe::Ready)]));
+    let mut rt = Box::new(window(&home, answer));
+    rt.update(|s, _| s.home.folder_path = Some(home.0.join("shop").display().to_string()));
+    sweep(&mut rt);
+    assert!(row_words(&rt, "claude").contains("playwright"));
+    rt.update(|s, _| { s.home.folder_path = Some(next.display().to_string()); read_setup(s); });
+    rt.frame(0.0);
+    assert!(!row_words(&rt, "claude").contains("playwright"), "the former folder is not the new folder's setup");
+    // Let the actual second read finish without taking it, then change again.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rt.state.settings_panel.setup_job.is_pending() {
+        assert!(Instant::now() < deadline); std::thread::yield_now();
+    }
+    rt.update(|s, _| { s.home.folder_path = Some(last.display().to_string()); poll(s); });
+    rt.frame(0.0);
+    assert!(!row_words(&rt, "claude").contains("second_fixture"));
+    sweep(&mut rt);
+    assert!(row_words(&rt, "claude").contains("third_fixture"));
+    assert!(!row_words(&rt, "claude").contains("second_fixture"));
+}

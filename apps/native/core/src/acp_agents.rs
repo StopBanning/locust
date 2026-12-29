@@ -796,6 +796,18 @@ impl AcpAgentsStore {
         Ok(kept)
     }
 
+    /// The row a person confirmed is compared under the existing writer lock.
+    pub fn remove_checked(&self, drawn: &AcpAgent) -> Result<Vec<AcpAgent>, String> {
+        let _lock = crate::shared_write::hold(&self.directory, ACP_AGENTS_FILE)?;
+        let agents = self.read_checked()?;
+        if !agents.iter().any(|agent| agent == drawn) {
+            return Err("That agent changed somewhere else. Nothing was removed.".into());
+        }
+        let kept: Vec<AcpAgent> = agents.into_iter().filter(|a| a.id != drawn.id).collect();
+        self.write_agents(&kept)?;
+        Ok(kept)
+    }
+
     pub fn resolve(&self, agent_id: &str) -> Result<ResolvedAcpAgent, String> {
         let agents = self.read();
         let Some(agent) = agents.into_iter().find(|a| a.id == agent_id) else {

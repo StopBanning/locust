@@ -366,3 +366,50 @@ fn f508_native_phone_reads_the_exact_scout_receipt_without_overwriting_it() {
     assert_eq!(std::fs::read(&kept).unwrap(), b"not JSON");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn f501_phone_projection_says_only_questions_must_be_answered_on_the_computer() {
+    let question = phone_waiting(&request(Kind::Question, "Which option?", "Two options"), None).to_json();
+    assert_eq!(question["answerOnComputer"], true);
+    let approval = phone_waiting(&request(Kind::Command, "Read a file", "echo one"), None).to_json();
+    assert!(approval.get("answerOnComputer").is_none(), "ordinary approval wire shape is unchanged");
+}
+
+#[test]
+fn f501_phone_decisions_never_remove_the_engines_waiting_question() {
+    let root = std::env::temp_dir().join(format!("locust-phone-question-{}", crate::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let _hook = crate::native::hooks::install(store.clone(), None);
+    let channel = crate::native::approvals_channel();
+    let mission = "mission_f501_phone_question";
+    let asking = channel.clone();
+    let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
+    let waiting = std::thread::spawn(move || asking.ask_codex_with_changes(
+        "run_f501_phone_question", mission, "codex", "item/tool/requestUserInput",
+        &json!({"questions":[{"id":"q1","question":"Which option?","options":[{"label":"First"}]}]}),
+        json!(1), None, &|| std::time::Instant::now() >= deadline));
+    let card = loop {
+        if let Some(card) = crate::native::waiting_approvals_for(mission).pop() { break card; }
+        assert!(std::time::Instant::now() < deadline, "the question was never raised");
+        std::thread::yield_now();
+    };
+    let calls = EnginePhoneCalls::new(Arc::new(NativePhoneEngine::new(store)), Arc::new(|| 0));
+    let mut receipts = Vec::new();
+    for approve in [true, false] {
+        let answer = crate::phone_host::answer_phone(&calls, "POST", "/api/decide",
+            Some(&json!({"approvalId":card.approval_id,"approve":approve}))).unwrap();
+        receipts.push((answer.data, crate::native::waiting_approvals_for(mission)));
+    }
+    // Clean up before checking assertions, even with the old behavior that
+    // already removed the pending request and sent an empty answer.
+    let desktop = crate::native::answer_approval(&card.approval_id, vec![("q1".into(), vec!["First".into()])]);
+    let answered = waiting.join().unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    for (receipt, held) in receipts {
+        assert_eq!(receipt, json!({"ok":false,"message":"Answer this one in Locust on your computer."}));
+        assert_eq!(held.len(), 1, "the exact question remains waiting after the phone refuses it");
+        assert_eq!(held[0].approval_id, card.approval_id);
+    }
+    assert!(desktop.is_ok(), "the real desktop answer still reaches the question");
+    assert_eq!(answered, Ok(json!({"answers":{"q1":{"answers":["First"]}}})));
+}

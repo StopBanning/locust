@@ -142,7 +142,7 @@ impl<S: 'static> Host<S> {
         }
         let (gpu, renderer) = self.gpu.as_mut().unwrap();
         rebuild_renderer(&gpu.device, renderer, target_format, &mut self.rt);
-        surface.configure(&gpu.device, &config);
+        super::configure(&surface,&gpu.device,&config)?;
         #[cfg(target_os = "macos")]
         crate::platform::macos::pin_contents_top_left(&surface);
         #[cfg(target_os = "macos")]
@@ -172,7 +172,7 @@ impl<S: 'static> Host<S> {
         #[cfg(target_os = "macos")]
         let present = hook_log.clone().and_then(|log| crate::frame::present_time::metal::LayerHook::attach(&surface, log));
         #[cfg(target_os = "macos")]
-        let shadow = hook_log.filter(|_| resamples && present.is_some())
+        let shadow = hook_log.clone().filter(|_| resamples && present.is_some())
             .and_then(|log| crate::platform::macos::window_shape::Shadow::new(&window, log, visible || launcher));
         #[cfg(target_os = "macos")]
         if self.present_log.is_some() && present.is_none() { eprintln!("rune: trace: this surface reports no present times"); }
@@ -186,6 +186,7 @@ impl<S: 'static> Host<S> {
         let native = Native {
             pacing: crate::platform::display_link::DisplayLink::new(&window, self.frame_wake.clone()),
             present,
+            present_log: hook_log,
             shadow,
             panel,
             materials: crate::system_material::macos::Materials::new(),
@@ -207,7 +208,7 @@ impl<S: 'static> Host<S> {
             a11y,
             native,
             first_frame: FirstFrame::opened(Instant::now()),
-            surface,
+            surface: win::SurfaceSlot::new(surface),
             config,
             window,
             visible,

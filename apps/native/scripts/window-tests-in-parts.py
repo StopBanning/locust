@@ -20,7 +20,8 @@ import sys
 
 # At the start of a line, or in the audits' `shards!` macros, which make several tests from one line.
 TEST = re.compile(r'(?m)(^[ \t]*|\$\()#\[test\]')
-LEFT_OUT = r'\1#[cfg(any())] #[test]'
+LEFT_OUT_WORDS = '#[cfg(any())] #[test]'
+LEFT_OUT = r'\1' + LEFT_OUT_WORDS
 
 
 def files_with_tests(root):
@@ -73,7 +74,10 @@ def build(leave_out, options):
         return program
     finally:
         for path, text in kept.items():
-            pathlib.Path(path).write_text(text, encoding='utf-8')
+            now = pathlib.Path(path).read_text(encoding='utf-8')
+            # A file edited meanwhile keeps the edit: only the marks made here come off.
+            back = text if now == TEST.sub(LEFT_OUT, text) else now.replace(LEFT_OUT_WORDS, '#[test]')
+            pathlib.Path(path).write_text(back, encoding='utf-8')
 
 
 def main():

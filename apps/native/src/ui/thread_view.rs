@@ -1022,7 +1022,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(held) = crate::cloud_window::uncertain_here(s) {
             // Never restore an unconfirmed transport answer as a new send.
             composer_stack = composer_stack.child(col().key("cloud-send-uncertain").w_full()
-                .child(text("Your cloud computer did not answer. Your message may already have been sent — check the conversation before pressing Send.")
+                .child(text("Your cloud computer did not answer. Your message may already have been sent. Check the conversation before pressing Send again.")
                     .font(type_::LABEL).color(p.amber).wrap())
                 .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
                 .children((!held.files.is_empty()).then(|| text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted)))
@@ -1032,7 +1032,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
         if let Some((held,handle)) = crate::named_project_send::unknown_here(s) {
             composer_stack=composer_stack.child(col().key("named-project-send-uncertain").w_full()
-                .child(text("Your message may already have been sent — check the conversation before pressing Send.").font(type_::LABEL).color(p.amber).wrap())
+                .child(text("Your message may already have been sent. Check the conversation before pressing Send again.").font(type_::LABEL).color(p.amber).wrap())
                 .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
                 .children((!held.files.is_empty()).then(||text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted)))
                 .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
@@ -1041,7 +1041,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some((held, handle)) = crate::send_away::unanswered_here(s) {
             let files = held.files.as_ref().map_or(0, Vec::len);
             composer_stack = composer_stack.child(col().key("send-unanswered").w_full()
-                .child(text("Your message may already have been sent — check the conversation before pressing Send.").font(type_::LABEL).color(p.amber).wrap())
+                .child(text("Your message may already have been sent. Check the conversation before pressing Send again.").font(type_::LABEL).color(p.amber).wrap())
                 .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
                 .children((files > 0).then(|| text(composer::attachment_label(files)).font(type_::LABEL).color(p.muted)))
                 .child(row().center_y()

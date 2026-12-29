@@ -85,23 +85,37 @@ fn a_turn_that_ends_stops_its_orbs_and_the_next_turn_turns_again() {
 /// The orb of a conversation beside an idle one, and of a comparison's column, turns as the thread's own does.
 #[test]
 fn an_orb_turns_while_only_the_side_pane_or_a_column_runs() {
-    let beats = |s: &crate::State, from: f64| {
-        tick(s, from);
-        turning_pixels("side/live-step-orb", "working", preset("working", Surface::Live).unwrap(), 40, 2, true);
+    fn mounted(s: &crate::State, _: &mut rune::Cx<crate::State>) -> El {
+        let mut root = rune::col().w_full().h_full();
+        if turning_somewhere(s) {
+            root = root.children(view("side/live-step-orb".into(), "working", Surface::Live, s, true));
+        }
+        root
+    }
+    #[inline(never)]
+    fn make() -> Box<rune::Runtime<crate::State>> {
+        Box::new(rune::Runtime::new(crate::State::default(), mounted, (200., 200.), rune::Env::new(true, 1.)))
+    }
+    let mut rt = make();
+    let beats = |rt: &mut rune::Runtime<crate::State>, from: f64| {
+        rt.frame(0.0);
+        rt.frame(0.0);
+        tick(&rt.state, from);
         let before = frames_drawn();
         for n in 1..=3 {
-            tick(s, from + n as f64 / FPS);
+            tick(&rt.state, from + n as f64 / FPS);
         }
         frames_drawn() - before
     };
-    let mut s = crate::State::default();
-    assert_eq!(beats(&s, 1.0), 0, "nothing runs");
-    s.beside = Some(crate::BesideState { running: true, ..Default::default() });
-    assert_eq!(beats(&s, 2.0), 3, "one orb, three beats");
-    s.beside = None;
-    s.compare.active_id = Some("cmp_1".into());
-    s.compare.snapshots.insert("m_a".into(), locust_core::ledger::Snapshot { running: true, ..Default::default() });
-    assert_eq!(beats(&s, 3.0), 3);
+    assert_eq!(beats(&mut rt, 1.0), 0, "nothing runs");
+    rt.update(|s, _| s.beside = Some(crate::BesideState { running: true, ..Default::default() }));
+    assert_eq!(beats(&mut rt, 2.0), 3, "one orb, three beats");
+    rt.update(|s, _| {
+        s.beside = None;
+        s.compare.active_id = Some("cmp_1".into());
+        s.compare.snapshots.insert("m_a".into(), locust_core::ledger::Snapshot { running: true, ..Default::default() });
+    });
+    assert_eq!(beats(&mut rt, 3.0), 3);
 }
 
 fn asked() -> locust_core::approval::Request {
@@ -154,4 +168,41 @@ fn a_pressed_stop_holds_the_orb_still_until_it_lands() {
     assert!(rt.state.stopping.is_pending());
     assert_eq!(polled(&mut rt, 2.0, 8).0, 0, "no orb frame while the stop is on its way");
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("live-step-orb")), "the orb stays, standing still");
+}
+
+#[inline(never)]
+fn job256_orb_window() -> Box<rune::Runtime<crate::State>> {
+    let mut s = crate::State::default();
+    crate::scenes::native_scene_live(&mut s);
+    Box::new(rune::Runtime::new(s, crate::view, (1215., 800.), rune::Env::new(true, 1.)))
+}
+
+/// Orb.tsx:231–250: a removed canvas cancels its loop even while
+/// other turns run. Switching pages cannot keep a former orb's beat.
+#[test]
+fn job256_removed_orbs_request_no_frames_while_another_turn_runs() {
+    let mut rt = job256_orb_window();
+    rt.frame(0.);
+    rt.frame(0.);
+    let count = |rt: &mut rune::Runtime<crate::State>, from: f64| {
+        let before = frames_drawn();
+        let mut requests = 0;
+        for n in 0..12 {
+            requests += usize::from(tick(&rt.state, from + n as f64 / FPS).is_some());
+            rt.frame(1. / FPS);
+        }
+        (frames_drawn() - before, requests)
+    };
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("live-step-orb")));
+    let (drawn, wakes) = count(&mut rt, 1.);
+    assert!(drawn >= 12 && wakes > 0, "mounted orbs move: {drawn}, {wakes}");
+
+    rt.update(|s, _| {
+        crate::pages::show(s, crate::pages::Page::Settings);
+        s.beside = Some(crate::BesideState { running: true, ..Default::default() });
+    });
+    for _ in 0..20 { rt.frame(0.05); }
+    assert!(turning_somewhere(&rt.state), "a separate turn keeps the global running gate open");
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("live-step-orb")));
+    assert_eq!(count(&mut rt, 2.), (0, 0), "removed orbs may not draw or ask for a beat");
 }

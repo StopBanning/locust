@@ -8,6 +8,7 @@ impl<S: 'static> Runtime<S> {
         let snap_px = |v: f32| grid(v, s) * s;
         self.instances.clear();
         self.unseen_rows = 0;
+        self.still_rows = 0;
         let mut pinned_pages = 0u32;
         for f in &self.flights {
             for q in &f.glyphs {
@@ -42,14 +43,13 @@ impl<S: 'static> Runtime<S> {
         self.loop_wake = None;
         self.overlay_hits.clear();
         let n_nodes = self.nodes.len();
-        self.inh_scratch.clear();
+        // Plain elements out of sight take a short road to the same answers (`unseen`), or none where last time's stand
+        // (`still_runs`).
+        let vp = [0.0, 0.0, self.viewport.0 * s, self.viewport.1 * s];
+        let road = if self.all_on_the_long_road() { unseen::UNSEEN_OFF } else { unseen::road() };
+        self.begin_still_runs(road, vp);
         self.turn_scratch.clear();
         self.unturned_drawn.clear();
-        self.inh_scratch.resize(n_nodes, Inh::default());
-        self.drawn.clear();
-        self.drawn.resize(n_nodes, [0.0; 4]);
-        self.drawn_scale.clear();
-        self.drawn_scale.resize(n_nodes, 1.0);
         self.seen.clear();
         self.seen.resize(n_nodes, false);
         self.stuck.clear();
@@ -64,7 +64,6 @@ impl<S: 'static> Runtime<S> {
         self.refresh_find();
         self.ime_area = None;
         let now = self.t;
-        let vp = [0.0, 0.0, self.viewport.0 * s, self.viewport.1 * s];
         let mut glyph_count = 0usize;
         let mut backdrop_blurs = 0usize;
         let mut ambient: Option<f32> = None;
@@ -97,7 +96,7 @@ impl<S: 'static> Runtime<S> {
 
         let paint_state_hash = self.prepare_cache_layers(&sel_ranges);
 
-        self.place_growth_rows();
+        self.place_growth_rows_under_still_runs();
 
         // Exiting descendants are appended to storage. Bring them back into their subtree
         // only when isolation requires it; the ordinary painter stream stays byte-identical.
@@ -112,11 +111,17 @@ impl<S: 'static> Runtime<S> {
         let default_ring = self.default_ring_owner();
         let mut active_cache: Option<ActiveCache> = None;
         self.pixel_snap.begin_frame(self.t, [vp[2], vp[3]]);
-        // Plain elements out of sight take a short road to the same answers (`unseen`).
-        let road = if self.all_on_the_long_road() { unseen::UNSEEN_OFF } else { unseen::road() };
         if road != unseen::UNSEEN_OFF { self.mark_plain(); }
         let mut under = None;
-        for paint_index in 0..n_nodes {
+        let mut upcoming = 0;
+        while upcoming < n_nodes {
+            let paint_index = upcoming;
+            upcoming += 1;
+            self.check_standing(paint_index);
+            if let Some(end) = self.pass_over(paint_index, road) {
+                upcoming = end;
+                continue;
+            }
             let i = if tree_order { self.layer_paint_order[paint_index] } else { paint_index };
             if let Some(rank) = self.paint_rank.as_mut() {
                 rank.resize(n_nodes, 0);
@@ -125,6 +130,7 @@ impl<S: 'static> Runtime<S> {
             let short = if road == unseen::UNSEEN_OFF { None } else { self.unseen(i, vp, &mut under) };
             if road == unseen::UNSEEN_ON && let Some(short) = &short {
                 self.write_unseen(i, short, &under);
+                self.note_unseen(i);
                 self.unseen_rows += 1;
                 continue;
             }
@@ -1298,9 +1304,11 @@ impl<S: 'static> Runtime<S> {
             if let Some(short) = &short {
                 self.check_unseen(i, short, &under);
                 assert_eq!((self.hits.len(), self.instances.len(), self.surfaces.len(), layers.len()), before, "a row out of sight draws nothing and takes no press");
+                self.note_unseen(i);
                 self.unseen_rows += 1;
             }
         }
+        self.check_standing(n_nodes);
         while let Some((_, start, surface_start)) = layers.pop() {
             if active_cache.is_some_and(|ac| ac.instance_start == start) {
                 let ac = active_cache.take().unwrap();

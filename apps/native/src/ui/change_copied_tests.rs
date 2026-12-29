@@ -14,14 +14,14 @@ thread_local! {
 }
 
 fn draw_item(s: &State, _: &mut rune::Cx<State>) -> El {
-    DRAWN_ITEM.with(|item| item.borrow().as_ref().map(|item| activity_item(item, &Palette::new(true), s, "conv")).unwrap_or_else(col))
+    DRAWN_ITEM.with(|item| item.borrow().as_ref().map(|item| crate::activity_drawers::activity_item_for_thread(item, &Palette::new(true), s, "conv", Some("m_edit"))).unwrap_or_else(col))
 }
 
 fn draw_file(s: &State, _: &mut rune::Cx<State>) -> El {
     DRAWN_FILE.with(|file| file.borrow().as_ref().map(|file| crate::review_changes::file_diff(s, None, false, file, false, &Palette::new(true))).unwrap_or_else(col))
 }
 
-/// An edit's file rows drawn, the first opened, in a conversation whose folder is `folder`.
+/// An edit's file rows drawn, the first opened, in a conversation whose turn ran in `folder`.
 fn edited(patch: &str, folder: Option<&str>) -> rune::Runtime<State> {
     let item = ledger::Item::Tool {
         name: "edit".into(),
@@ -37,6 +37,9 @@ fn edited(patch: &str, folder: Option<&str>) -> rune::Runtime<State> {
     s.teammates.push(Teammate { id: "tm".into(), name: "Wren".into(), role: String::new(), runtime: None, model: None, account: None, busy: false, runs_in: "ask".into(), folder: folder.map(str::to_owned) });
     s.conversations.insert("tm".into(), Default::default());
     s.activity_open.insert("conv/c1/file/0".into(), true);
+    let mut pane = crate::messages::a_page_runs_tests::pane(&s, "m_edit", Vec::new());
+    pane.snapshot.turn_metas[0].cwd = folder.map(str::to_owned);
+    s.ledger = Some(pane);
     DRAWN_ITEM.with(|drawn| *drawn.borrow_mut() = Some(item));
     let mut rt = rune::Runtime::new(s, draw_item, (900.0, 1200.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
@@ -103,6 +106,27 @@ fn a_changed_files_row_offers_copy_of_the_whole_file() {
     // The whole file as it is now, read when asked, not the change's lines.
     assert_eq!(pressed_copy(&mut rt, "Copy src/cart.js").as_deref(), Some("function total(items) {\n  return sum(items)\n}\n"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Both projects have a src/cart.js. The turn changed the first one's; the teammate works in the second one now.
+#[test]
+fn a_changed_files_copy_is_the_file_of_the_project_its_turn_ran_in() {
+    let base = std::env::temp_dir().join(format!("locust-copy-project-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    for (project, words) in [("first", "the first project's\n"), ("second", "the second project's\n")] {
+        std::fs::create_dir_all(base.join(project).join("src")).unwrap();
+        std::fs::write(base.join(project).join("src/cart.js"), words).unwrap();
+    }
+    let at = |project: &str| base.canonicalize().unwrap().join(project).to_string_lossy().into_owned();
+    let mut rt = edited(EDIT, Some(&at("first")));
+    let second = at("second");
+    rt.update(move |s, _| s.teammates[0].folder = Some(second));
+    rt.frame(0.016);
+    assert_eq!(pressed_copy(&mut rt, "Copy src/cart.js").as_deref(), Some("the first project's\n"));
+    // A turn that recorded no folder: nothing is guessed.
+    rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas[0].cwd = None);
+    rt.frame(0.016);
+    assert_eq!(pressed_copy(&mut rt, "Copy src/cart.js"), None);
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 // ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50. The

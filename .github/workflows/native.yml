@@ -116,7 +116,7 @@ jobs:
   # test. The list may only shrink.
   linux-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
       # The phone pages' check runs Electron's TypeScript pages (phone_page_tests.rs): node 22.18 or later.

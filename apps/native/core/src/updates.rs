@@ -397,6 +397,9 @@ pub struct UpdateCheck {
 /// What an updater must provide (`UpdaterLike` in `main/updates.ts`). Injected so the service is testable and never
 /// touches a real release feed unless given a fake in tests.
 pub trait UpdaterLike: Send + Sync {
+    /// Whether this updater actually chooses a release lane. Cached by the
+    /// service at creation, so reading it never waits on a check.
+    fn supports_update_lanes(&self) -> bool { true }
     fn auto_download(&self) -> bool;
     fn set_auto_download(&mut self, value: bool);
 
@@ -430,6 +433,7 @@ pub trait UpdaterLike: Send + Sync {
 }
 
 impl<U: UpdaterLike + ?Sized> UpdaterLike for Box<U> {
+    fn supports_update_lanes(&self) -> bool { (**self).supports_update_lanes() }
     fn auto_download(&self) -> bool {
         (**self).auto_download()
     }
@@ -481,6 +485,9 @@ impl<U: UpdaterLike + ?Sized> UpdaterLike for Box<U> {
 }
 
 impl<U: UpdaterLike + ?Sized> UpdaterLike for Arc<Mutex<U>> {
+    fn supports_update_lanes(&self) -> bool {
+        self.lock().unwrap_or_else(|e| e.into_inner()).supports_update_lanes()
+    }
     fn auto_download(&self) -> bool {
         self.lock().unwrap_or_else(|e| e.into_inner()).auto_download()
     }
@@ -544,6 +551,7 @@ pub struct NoFeedUpdater {
 }
 
 impl UpdaterLike for NoFeedUpdater {
+    fn supports_update_lanes(&self) -> bool { false }
     fn auto_download(&self) -> bool {
         self.auto_download
     }
@@ -1048,6 +1056,7 @@ pub struct UpdateService<U: UpdaterLike> {
     updater: Arc<Mutex<U>>,
     current_version: String,
     supported: bool,
+    supports_update_lanes: bool,
     held_back: Option<HeldBack>,
     package_url: Option<PackageUrlFn>,
     live_mission_count: LiveMissionCountFn,
@@ -1064,6 +1073,7 @@ impl<U: UpdaterLike> Clone for UpdateService<U> {
             updater: Arc::clone(&self.updater),
             current_version: self.current_version.clone(),
             supported: self.supported,
+            supports_update_lanes: self.supports_update_lanes,
             held_back: self.held_back,
             package_url: self.package_url.clone(),
             live_mission_count: Arc::clone(&self.live_mission_count),
@@ -1079,6 +1089,7 @@ impl<U: UpdaterLike> Clone for UpdateService<U> {
 pub fn create_update_service<U: UpdaterLike + 'static>(
     mut options: UpdateServiceOptions<U>,
 ) -> UpdateService<U> {
+    let supports_update_lanes = options.updater.supports_update_lanes();
     let every_build = options.every_build;
     options.updater.set_allow_prerelease(every_build);
     options
@@ -1264,6 +1275,7 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
         updater: Arc::new(Mutex::new(options.updater)),
         current_version: options.current_version,
         supported: options.supported,
+        supports_update_lanes,
         held_back: options.held_back,
         package_url: options.package_url,
         live_mission_count: options.live_mission_count,
@@ -1291,6 +1303,8 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
     pub fn state(&self) -> AppUpdateState {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).state.clone()
     }
+
+    pub fn supports_update_lanes(&self) -> bool { self.supported && self.supports_update_lanes }
 
     pub fn set_every_build(&self, next: bool) -> AppUpdateState {
         {

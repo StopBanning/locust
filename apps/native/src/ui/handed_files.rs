@@ -213,7 +213,7 @@ fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
                 }
                 FileAction::ShowViewer(authority) => {
                     let (_, real) = authority.check()?;
-                    show(&real.ok_or_else(|| CANNOT_REACH.to_owned())?).map(|()| None)
+                    show(&real.ok_or_else(|| CANNOT_REACH.to_owned())?.path).map(|()| None)
                 }
                 FileAction::Copy(route, path) => {
                     let (file, roots) = route.resolve(Asked::Copy)?;
@@ -316,12 +316,12 @@ struct CheckedCopy {
     real: Option<PathBuf>,
 }
 impl SaveAuthority {
-    fn check(&self) -> Result<(PathBuf, Option<PathBuf>), String> {
+    fn check(&self) -> Result<(PathBuf, Option<locust_core::file_authority::RootedFile>), String> {
         match self {
             Self::Handed(route) => {
                 let (file, roots) = route.resolve(Asked::Save)?;
-                use locust_core::file_authority::{checked_regular_file,ReadRefusal};
-                match checked_regular_file(&file,&roots) {
+                use locust_core::file_authority::{checked_regular_handle,ReadRefusal};
+                match checked_regular_handle(&file,&roots) {
                     Ok(real)=>Ok((file,Some(real))),
                     Err(ReadRefusal::Missing)=>Ok((file,None)),
                     Err(_)=>Err(format!("{OUTSIDE} not copy it.")),
@@ -331,7 +331,7 @@ impl SaveAuthority {
                 let full = crate::file_menu::rooted_path(path, root.to_str());
                 let roots = [root.clone()];
                 if let crate::file_menu::RevealDecision::Ok { path, .. } = crate::file_menu::decide_reveal(&full, &roots)
-                    && let Ok(real)=locust_core::file_authority::checked_regular_file(&path,&roots)
+                    && let Ok(real)=locust_core::file_authority::checked_regular_handle(&path,&roots)
                 {
                     return Ok((path, Some(real)));
                 }
@@ -341,10 +341,10 @@ impl SaveAuthority {
     }
 }
 impl CheckedCopy {
-    fn recheck(&self) -> Result<PathBuf, String> {
+    fn recheck(&self) -> Result<locust_core::file_authority::RootedFile, String> {
         let (file, real) = self.authority.check()?;
         let real = real.ok_or_else(|| SAVE_FAILED.to_owned())?;
-        if file != self.file || self.real.as_ref().is_some_and(|before| before != &real) || !real.is_file() {
+        if file != self.file || self.real.as_ref().is_some_and(|before| before != &real.path) {
             return Err(SAVE_FAILED.into());
         }
         Ok(real)
@@ -369,7 +369,7 @@ fn check_before_save(s: &mut State, scope: &str, authority: SaveAuthority) {
             #[cfg(test)]
             if let Some(check) = stand_in { check(); }
             let (file, real) = authority.check()?;
-            Ok(CheckedCopy { authority, file, real })
+            Ok(CheckedCopy { authority, file, real: real.map(|checked| checked.path) })
         })).unwrap_or_else(|_| Err(SAVE_FAILED.into()))
     });
     s.handed_copy_checks.push(CopyCheckJob { scope: scope.to_owned(), origin, job });
@@ -430,8 +430,8 @@ fn save_resolved_copy(tx: &mut Tx, scope: String, origin: CopyOrigin, checked: C
                     // roots and canonical file again before opening it.
                     let file = checked.recheck()?;
                     #[cfg(test)]
-                    if let Some(copy) = stand_in { return copy(&file, &dest); }
-                    std::fs::copy(&file, &dest).map(|_| ()).map_err(|_| SAVE_FAILED.into())
+                    if let Some(copy) = stand_in { return copy(&file.path, &dest); }
+                    locust_core::file_authority::save_chosen_copy(file, &dest).map_err(|_| SAVE_FAILED.into())
                 })).unwrap_or_else(|_| Err(SAVE_FAILED.into()))
             });
             s.handed_copy_jobs.push(CopyJob { scope, origin, job });

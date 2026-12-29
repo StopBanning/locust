@@ -247,9 +247,26 @@ struct Fake {
     gate: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
+// A successful fake install really changes the version that the fake
+// command reports. This is setup, not an assertion about Locust's receipt.
+fn discovered_after_installs(mut seen: Vec<Discovered>, installed: &[String]) -> Vec<Discovered> {
+    for agent in &mut seen {
+        if let Some(version) = installed.iter().rev().find_map(|row| {
+            let (runtime, version) = row.split_once('@')?;
+            (runtime == agent.id).then_some(version)
+        }) {
+            agent.version = Some(version.to_owned());
+        }
+    }
+    seen
+}
+
 impl Effects for Arc<Fake> {
     fn discover(&self) -> Vec<Discovered> {
-        vec![self.discovered.clone()]
+        let seen = vec![self.discovered.clone()];
+        if self.install_ok {
+            discovered_after_installs(seen, &self.calls.lock().unwrap().installs)
+        } else { seen }
     }
     fn npm_root(&self) -> Option<String> {
         Some(MAC_ROOT.into())
@@ -845,7 +862,7 @@ fn update_guard_drop_survives_panicking_now_and_allows_next_update() {
 
     impl Effects for Arc<GuardFx> {
         fn discover(&self) -> Vec<Discovered> {
-            vec![
+            discovered_after_installs(vec![
                 codex(),
                 Discovered {
                     id: "copilot".into(),
@@ -856,7 +873,7 @@ fn update_guard_drop_survives_panicking_now_and_allows_next_update() {
                         prefix_args: vec![format!("{MAC_ROOT}/@github/copilot/bin/copilot.js")],
                     }),
                 },
-            ]
+            ], &self.installs.lock().unwrap())
         }
         fn npm_root(&self) -> Option<String> {
             Some(MAC_ROOT.into())
@@ -948,7 +965,7 @@ fn update_guard_drop_survives_panicking_keep_and_allows_next_update() {
 
     impl Effects for Arc<GuardFx> {
         fn discover(&self) -> Vec<Discovered> {
-            vec![
+            discovered_after_installs(vec![
                 codex(),
                 Discovered {
                     id: "copilot".into(),
@@ -959,7 +976,7 @@ fn update_guard_drop_survives_panicking_keep_and_allows_next_update() {
                         prefix_args: vec![format!("{MAC_ROOT}/@github/copilot/bin/copilot.js")],
                     }),
                 },
-            ]
+            ], &self.installs.lock().unwrap())
         }
         fn npm_root(&self) -> Option<String> {
             Some(MAC_ROOT.into())
@@ -1056,7 +1073,7 @@ fn press_update_survives_panicking_final_changed_and_allows_next_update() {
 
     impl Effects for Arc<GuardFx> {
         fn discover(&self) -> Vec<Discovered> {
-            vec![
+            discovered_after_installs(vec![
                 codex(),
                 Discovered {
                     id: "copilot".into(),
@@ -1067,7 +1084,7 @@ fn press_update_survives_panicking_final_changed_and_allows_next_update() {
                         prefix_args: vec![format!("{MAC_ROOT}/@github/copilot/bin/copilot.js")],
                     }),
                 },
-            ]
+            ], &self.installs.lock().unwrap())
         }
         fn npm_root(&self) -> Option<String> {
             Some(MAC_ROOT.into())
@@ -1226,4 +1243,84 @@ fn an_agent_being_replaced_is_seen_from_its_lock_and_only_while_it_is_held() {
     drop(held);
     assert!(!being_replaced(&store, "codex"));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// An installer can exit successfully while the command on PATH remains
+// unchanged. The stored receipt, not npm's process exit, is what the row says.
+#[test]
+fn job256_f1203_unchanged_installed_version_is_not_success_and_retries_only_after_a_day() {
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+    struct ReceiptFx {
+        saved: Mutex<Option<Saved>>,
+        installs: AtomicUsize,
+        changed: AtomicBool,
+        unreadable: bool,
+        time: AtomicI64,
+        reads: AtomicUsize,
+    }
+    impl Effects for Arc<ReceiptFx> {
+        fn discover(&self) -> Vec<Discovered> {
+            self.reads.fetch_add(1,Ordering::SeqCst);
+            let mut seen=codex();
+            if self.changed.load(Ordering::SeqCst) { seen.version=Some("0.156.1".into()); }
+            if self.unreadable && self.installs.load(Ordering::SeqCst)>0 { seen.version=None; }
+            vec![seen]
+        }
+        fn npm_root(&self)->Option<String>{Some(MAC_ROOT.into())}
+        fn real_path(&self,_:&str)->Option<String>{None}
+        fn latest(&self,_:&str)->Option<Release>{Some(released("0.156.1", 40))}
+        fn held_versions(&self)->Option<BTreeMap<String,Vec<String>>>{None}
+        fn in_use(&self,_:&str)->Result<bool,String>{Ok(false)}
+        fn install(&self,_:&str,_:&str)->Result<(),String>{self.installs.fetch_add(1,Ordering::SeqCst);Ok(())}
+        fn load(&self)->Option<Saved>{self.saved.lock().unwrap().clone()}
+        fn save(&self,s:&Saved){*self.saved.lock().unwrap()=Some(s.clone());}
+        fn updated(&self,_:&str){}
+        fn changed(&self){}
+        fn now(&self)->i64{self.time.load(Ordering::SeqCst)}
+    }
+    let f=Arc::new(ReceiptFx {
+        saved:Mutex::new(None), installs:AtomicUsize::new(0), changed:AtomicBool::new(false), unreadable:false,
+        time:AtomicI64::new(now()),reads:AtomicUsize::new(0),
+    });
+    let u=Updates::new(Box::new(f.clone()));
+    u.tick();
+    assert_eq!(f.installs.load(Ordering::SeqCst),1);
+    assert!(f.reads.load(Ordering::SeqCst)>=2,"the actual discovery read is repeated after installer exit");
+    assert_eq!(u.state().view("codex").unwrap().installed,"0.153.0");
+    assert!(matches!(first(&u),Status::Failed {ref version, ref what,..}
+        if version=="0.156.1" && what.contains("0.153.0")));
+    assert!(!u.take_updated());
+    let kept=f.saved.lock().unwrap().as_ref().unwrap().last["codex"].clone();
+    assert_eq!(kept,first(&u));
+    // A new service sees the same saved failure. Its clock advances through
+    // five due looks, but it cannot install the same version again today.
+    let u=Updates::new(Box::new(f.clone()));
+    for elapsed in [0, HOUR, 6*HOUR, 12*HOUR, 24*HOUR-1] {
+        f.time.store(now()+elapsed,Ordering::SeqCst);
+        u.tick();
+        assert_eq!(f.installs.load(Ordering::SeqCst),1);
+        assert_eq!(first(&u),kept);
+    }
+    f.time.store(now()+24*HOUR,Ordering::SeqCst);
+    u.tick();
+    assert_eq!(f.installs.load(Ordering::SeqCst),2);
+    assert!(matches!(first(&u),Status::Failed{..}));
+    // The machine may be updated another way. A fresh read, not an
+    // assumed receipt, then stops the retry entirely.
+    f.changed.store(true,Ordering::SeqCst);
+    f.time.store(now()+25*HOUR,Ordering::SeqCst);
+    u.tick();
+    assert_eq!(u.state().view("codex").unwrap().installed,"0.156.1");
+    assert_eq!(f.installs.load(Ordering::SeqCst),2);
+    assert_eq!(first(&u),Status::Current);
+
+    let missing=Arc::new(ReceiptFx {
+        saved:Mutex::new(None), installs:AtomicUsize::new(0), changed:AtomicBool::new(false), unreadable:true,
+        time:AtomicI64::new(now()),reads:AtomicUsize::new(0),
+    });
+    let u=Updates::new(Box::new(missing.clone()));
+    u.tick();
+    assert_eq!(u.state().view("codex").unwrap().installed,"0.153.0","unknown is not a fabricated new version");
+    assert!(matches!(first(&u),Status::Failed {ref what,..} if what.contains("could not be read")));
+    assert!(!u.take_updated());
 }

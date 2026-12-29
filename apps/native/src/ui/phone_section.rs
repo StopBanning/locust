@@ -11,7 +11,7 @@ use crate::settings_panel::components::{note, segmented, segmented_choice, setti
 use rune::TextStyle;
 use locust_core::phone_anywhere::{
     DEFAULT_RELAY, PHONE_ANYWHERE_FILE, PairedDeviceView, PhoneAnywhere, PhoneAnywhereOptions,
-    PhoneAnywhereSettings, RelayConnector,
+    PhoneAnywhereSettings, RelayConnector, DamagedPhone, SavedPhoneReceipt, PhoneArchiveError,
 };
 use locust_core::chat_http::WsClient;
 use locust_core::desk_host::{
@@ -51,6 +51,9 @@ const CONNECTING_RELAY: &str = "Connecting to Locust\u{2019}s relay\u{2026}";
 const SCAN_ANYWHERE: &str = "Scan it with your phone\u{2019}s camera. It pairs one phone, once, within ten minutes, then a new one takes its place.";
 const ANOTHER_COMPUTER: &str = "On another computer, open this code as a link in its browser instead.";
 const READ_FAILED: &str = "This setting could not be read. It is unchanged.";
+const DAMAGED_PHONE: &str = "The saved phone link is damaged. Turn this on to start a new one; your phones will need to be paired again.";
+const DAMAGE_MOVE_FAILED: &str = "The damaged phone link could not be moved aside. Nothing was changed.";
+const DAMAGE_MOVE_UNKNOWN: &str = "The move of the damaged phone link could not be confirmed. No new link was started.";
 const CHANGE_FAILED: &str = "This setting could not be changed. It is unchanged.";
 const FULL_WINDOW: &str = "With Full window on, open app.locust.lol/desk in that device’s browser: the whole window, while this computer shows that it is open there.";
 const LOST_PHONE: &str = "Lost a phone? Remove it below, and it stops at once.";
@@ -119,6 +122,11 @@ pub(crate) struct PhoneAnywhereLink {
     seen_push: u64,
     waker: Option<Waker>,
     started: bool,
+    // Awaiting a startup receipt, or a saved link that could not be read.
+    // Only a fresh checked answer clears this, not a Settings read of no
+    // live object. A revisit may ask again, never a background retry.
+    restore_unknown: bool,
+    restore_damage: Option<DamagedPhone>,
     connector: Option<RelayConnector>,
     relay_url: Option<String>,
     github_user: Option<Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>>,
@@ -194,7 +202,7 @@ struct PhoneJob {
 }
 
 struct RestoreProbe {
-    saved: bool,
+    saved: SavedPhoneReceipt,
     away_saved: bool,
 }
 
@@ -206,6 +214,7 @@ struct PhoneWorkReply {
     resume_shared_live: bool,
     away_gone: bool,
     probe: Option<RestoreProbe>,
+    damaged: Option<DamagedPhone>,
     // A final read on the same owned worker follows a held load/enable.
     // A pushed snapshot after that read was begun may be newer than its
     // receipt (notably the first successful auth). Do not erase that push.
@@ -526,18 +535,6 @@ fn disabled_anywhere() -> PhoneAnywhereSettings {
         message: None,
         night_approvals: false,
     }
-}
-
-fn has_saved_anywhere(dir: &std::path::Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(dir.join(PHONE_ANYWHERE_FILE)) else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    // A room Off never let go is one too: its reset is asked for again at the next start (phone-anywhere.ts:832).
-    val.get("v").and_then(serde_json::Value::as_u64) == Some(1)
-        && val.get("room").and_then(serde_json::Value::as_str).is_some()
 }
 
 fn relay_url_from_env() -> String {
@@ -1075,7 +1072,7 @@ impl ScoutRelay {
 
 impl ScoutAwayRelay for ScoutRelay {
     fn room(&self) -> Option<(String, String)> { self.live()?.room() }
-    fn connected(&self) -> bool { self.live().is_some_and(|line| line.connected()) }
+    fn connected(&self) -> bool { self.live().is_some_and(|line| line.away_ready()) }
     fn away_open(&self, hash: &str) -> bool { self.live().is_some_and(|line| line.away_open(hash)) }
     fn away_close(&self) -> bool { self.live().is_some_and(|line| line.away_close()) }
     fn keep_away_alerts(&self) -> bool { self.live().is_some_and(|line| line.keep_away_alerts()) }
@@ -1247,7 +1244,7 @@ pub(super) fn land_desk_away(s:&mut State,status:ScoutAwayStatus)->bool{
 }
 
 pub(super) fn scout_away_view(s: &State) -> (Option<&ScoutAwayStatus>, bool) {
-    (s.phone_anywhere_link.away_status.as_ref(), s.phone_anywhere_link.away_job.is_pending())
+    (s.phone_anywhere_link.away_status.as_ref(), s.phone_anywhere_link.away_job.is_pending() || s.phone_anywhere_link.restore_unknown)
 }
 
 #[cfg(test)]
@@ -1256,6 +1253,10 @@ pub(super) fn set_scout_away_test_status(s: &mut State, status: ScoutAwayStatus)
 }
 
 pub(super) fn set_scout_away(s: &mut State, action: ScoutAwaySet) {
+    if s.phone_anywhere_link.restore_unknown {
+        s.scout.setting_message = Some(READ_FAILED.into());
+        return;
+    }
     if let Some(away) = ensure_scout_away(s) {
         s.phone_anywhere_link.away_job.request(action, move |action| {
             away.status_checked(false)?;
@@ -1295,6 +1296,13 @@ pub(super) fn arm_away_mount(s: &mut State, tx: &mut Tx) {
 }
 
 fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<&mut Tx>) -> bool {
+    // Even the checked status refresh can finish cleanup for a closed PR.
+    // Wait for a definite phone receipt before starting any such work.
+    if s.phone_anywhere_link.restore_unknown {
+        s.phone_anywhere_link.away_visible = false;
+        s.phone_anywhere_link.away_check_at = None;
+        return false;
+    }
     let showing = phone_settings_showing(s) && tx.as_ref().is_none_or(|tx| tx.shown())
         && s.scout.state.as_ref().is_some_and(|state| state.settings.on);
     if !showing {
@@ -1401,6 +1409,9 @@ impl PhoneCalls for PhoneScoutCalls {
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool {
         self.engine.answer_card(approval_id, approve)
     }
+    fn answer_card_checked(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        self.engine.answer_card_checked(approval_id, approve)
+    }
 
     fn send(&self, mission_id: &str, text: &str) -> PhoneSent { self.engine.send(mission_id, text) }
 
@@ -1493,29 +1504,61 @@ fn start_saved(s: &mut State) {
     if s.phone_anywhere_link.started || s.demo || s.phone_anywhere_link.phone_busy() {
         return;
     }
-    let Some(dir) = s.data.as_ref().map(|st| st.root().to_path_buf()) else {
-        return;
-    };
+    probe_saved(s);
+}
+
+fn probe_saved(s: &mut State) {
+    if s.phone_anywhere_link.phone_busy() { return; }
+    let Some(store) = s.data.clone() else { return; };
     s.phone_anywhere_link.started = true;
+    s.phone_anywhere_link.restore_unknown = true;
     start_phone_job(s, true, move |_| PhoneWorkReply {
         probe: Some(RestoreProbe {
-            saved: has_saved_anywhere(&dir),
-            away_saved: dir.join(SCOUT_AWAY_FILE).is_file(),
+            saved: locust_core::phone_anywhere::probe_saved_phone(&store),
+            away_saved: store.root().join(SCOUT_AWAY_FILE).is_file(),
         }),
         ..PhoneWorkReply::default()
     });
 }
 
+fn restore_refused(s: &mut State) {
+    s.phone_anywhere_link.restore_unknown = true;
+    s.phone_anywhere_link.restore_damage = None;
+    s.phone_anywhere = None;
+    s.phone_anywhere_link.settings_failure = Some(READ_FAILED);
+}
+
+fn restore_damaged(s: &mut State, damaged: DamagedPhone, failure: Option<&'static str>) {
+    s.phone_anywhere_link.restore_unknown = true;
+    s.phone_anywhere_link.restore_damage = Some(damaged);
+    s.phone_anywhere_link.settings_failure = failure;
+    s.phone_anywhere = None;
+    s.phone_picked_wifi = false;
+}
+
 fn restore_probed(s: &mut State, probe: RestoreProbe) {
-    if !probe.saved {
-        if s.phone_anywhere.is_none() {
+    match probe.saved {
+        SavedPhoneReceipt::Absent => {
+            s.phone_anywhere_link.restore_unknown = false;
+            s.phone_anywhere_link.restore_damage = None;
+            s.phone_anywhere_link.settings_failure = None;
             s.phone_anywhere_link.away_gone |= probe.away_saved;
             s.phone_anywhere = Some(disabled_anywhere());
+            return;
         }
-        return;
+        SavedPhoneReceipt::Unknown => {
+            restore_refused(s);
+            return;
+        }
+        SavedPhoneReceipt::Damaged(damaged) => {
+            restore_damaged(s, damaged, None);
+            return;
+        }
+        SavedPhoneReceipt::Present => s.phone_anywhere_link.restore_damage = None,
     }
+    let Some(store) = s.data.clone() else { restore_refused(s); return; };
     let Some(pa) = make_anywhere(s) else {
-        s.phone_anywhere_link.settings_failure = Some(READ_FAILED);
+        restore_refused(s);
         return;
     };
     // Publish before connect, as before, so routine links receive the first
@@ -1524,23 +1567,28 @@ fn restore_probed(s: &mut State, probe: RestoreProbe) {
     let revision = s.phone_anywhere_link.push_revision.clone();
     start_phone_job(s, true, move |cancelled| {
         if cancelled.load(Ordering::Acquire) { return PhoneWorkReply::default(); }
-        let mut next = pa.load();
-        let closing = pa.closing();
-        let discard = !closing && !next.enabled;
-        let push_floor = if discard {
-            pa.dispose();
-            next = pa.settings();
-            None
-        } else {
-            let floor = revision.load(Ordering::Acquire);
-            next = pa.settings();
-            Some(floor)
+        let was_closing = match pa.load_saved_checked(&store) {
+            Ok((_, closing)) => closing,
+            Err(problem) => {
+                // A second read can find a changed file. Only successfully
+                // read damaged contents authorize the recovery choice.
+                pa.dispose();
+                let damaged = match problem { SavedPhoneReceipt::Damaged(d) => Some(d), _ => None };
+                return PhoneWorkReply { discard_live: true, damaged,
+                    failure: damaged.is_none().then_some(READ_FAILED), ..PhoneWorkReply::default() };
+            }
         };
+        let floor = revision.load(Ordering::Acquire);
+        let next = pa.settings();
+        // A successfully loaded Closing room may already have been reset.
+        // Its actual admitted receipt, not the empty snapshot, proves Off.
+        let discard = was_closing && !next.enabled && !pa.closing();
+        if discard { pa.dispose(); }
         PhoneWorkReply {
             settings: Some(next),
             discard_live: discard,
-            away_gone: closing && probe.away_saved,
-            push_floor,
+            away_gone: was_closing && probe.away_saved,
+            push_floor: (!discard).then_some(floor),
             ..PhoneWorkReply::default()
         }
     });
@@ -1825,7 +1873,7 @@ fn wifi_refusal(s: &State) -> Option<&'static str> {
 }
 
 fn set_mode(s: &mut State, mode: PhoneMode) {
-    if s.phone_anywhere_link.phone_busy() { return; }
+    if s.phone_anywhere_link.phone_busy() || s.phone_anywhere_link.restore_unknown { return; }
     if mode == PhoneMode::Wifi && let Some(why) = wifi_refusal(s) {
         s.phone_anywhere_link.settings_failure = Some(why);
         return;
@@ -1948,6 +1996,19 @@ pub(crate) fn read(s: &mut State) {
         s.phone_anywhere_link.read_again = true;
         return;
     }
+    // Do not infer Off from the absence of a live instance. A new Settings
+    // visit can retry an unknown saved read once, off the window thread.
+    if s.phone_anywhere_link.restore_unknown {
+        probe_saved(s);
+        return;
+    }
+    if !s.phone_anywhere_link.started && !s.demo && s.data.is_some() && s.phone_anywhere.is_none() {
+        start_saved(s);
+        if s.phone_anywhere_link.phone_busy() {
+            s.phone_anywhere_link.read_again = true;
+            return;
+        }
+    }
     let host = wifi_host(s);
     let live = s.phone_anywhere_link.live.clone();
     if host.is_none() && live.is_none() {
@@ -1974,8 +2035,51 @@ pub(crate) fn read(s: &mut State) {
     });
 }
 
+fn recover_damaged(s: &mut State, damaged: DamagedPhone) {
+    if s.phone_anywhere_link.phone_busy() || s.phone_anywhere_link.restore_damage != Some(damaged)
+        || locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
+    { return; }
+    let Some(store) = s.data.clone() else { return; };
+    let Some(pa) = make_anywhere(s) else {
+        s.phone_anywhere_link.settings_failure = Some(CHANGE_FAILED);
+        return;
+    };
+    s.phone_anywhere_link.set_live(Some(pa.clone()));
+    s.phone_anywhere_link.settings_failure = None;
+    let host = wifi_host(s);
+    let wifi = s.settings_panel.phone.clone();
+    let revision = s.phone_anywhere_link.push_revision.clone();
+    start_phone_job(s, true, move |cancelled| {
+        if cancelled.load(Ordering::Acquire) { return PhoneWorkReply::default(); }
+        if let Err(error) = locust_core::phone_anywhere::set_aside_damaged_phone(&store, damaged) {
+            pa.dispose();
+            let damaged = if error == PhoneArchiveError::Unchanged {
+                match locust_core::phone_anywhere::probe_saved_phone(&store) {
+                    SavedPhoneReceipt::Damaged(d) => Some(d), _ => None,
+                }
+            } else { None };
+            let failure = if error == PhoneArchiveError::Unknown { DAMAGE_MOVE_UNKNOWN } else { DAMAGE_MOVE_FAILED };
+            return PhoneWorkReply { discard_live: true, damaged, failure: Some(failure), ..PhoneWorkReply::default() };
+        }
+        // This is the ordinary new Anywhere link, after the old bytes have
+        // been preserved. Do not stop Wi-Fi until the replacement is on.
+        let next = pa.set_enabled(true);
+        let discard = !next.enabled && !pa.closing();
+        let mut reply = PhoneWorkReply { discard_live: discard,
+            push_floor: (!discard).then(|| revision.load(Ordering::Acquire)),
+            settings: Some(if discard { next } else { pa.settings() }), ..PhoneWorkReply::default() };
+        if discard { pa.dispose(); }
+        if reply.settings.as_ref().is_some_and(|next| next.enabled) {
+            reply.wifi = host.map_or_else(|| wifi.map(|mut wifi| { wifi.enabled = false; wifi.url = None; wifi }),
+                |host| Some(host.set_enabled(false)));
+        }
+        reply
+    });
+}
+
 fn toggle(s: &mut State) {
     if s.phone_anywhere_link.phone_busy() { return; }
+    if let Some(damaged) = s.phone_anywhere_link.restore_damage { recover_damaged(s, damaged); return; }
     let mode = current_mode(s);
     if mode != PhoneMode::Off {
         set_mode(s, PhoneMode::Off);
@@ -1998,7 +2102,7 @@ fn new_code(s: &mut State) {
 }
 
 fn pick_way(s: &mut State, wifi: bool) {
-    if s.phone_anywhere_link.phone_busy() { return; }
+    if s.phone_anywhere_link.phone_busy() || s.phone_anywhere_link.restore_unknown { return; }
     if wifi && let Some(why) = wifi_refusal(s) {
         s.phone_anywhere_link.settings_failure = Some(why);
         return;
@@ -2136,6 +2240,13 @@ fn poll_phone_work(s: &mut State, reply: PhoneWorkReply) -> bool {
     } else if reply.resume_shared_live {
         *s.phone_anywhere_link.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = s.phone_anywhere_link.live.clone();
     }
+    // Only the complete restore worker's actual phone snapshot settles the
+    // read. An absent answer or panic keeps it unknown.
+    let refused_restore = s.phone_anywhere_link.restore_unknown && reply.settings.is_none();
+    if s.phone_anywhere_link.restore_unknown && reply.settings.is_some() {
+        s.phone_anywhere_link.restore_unknown = false;
+        s.phone_anywhere_link.restore_damage = None;
+    }
     s.phone_anywhere_link.away_gone |= reply.away_gone;
     if let Some(mut settings) = reply.settings {
         if let Some(note) = reply.local_note { settings.message = Some(note); }
@@ -2143,6 +2254,13 @@ fn poll_phone_work(s: &mut State, reply: PhoneWorkReply) -> bool {
     }
     if let Some(wifi) = reply.wifi { s.settings_panel.phone = Some(wifi); }
     s.phone_anywhere_link.settings_failure = reply.failure;
+    if refused_restore {
+        if let Some(damaged) = reply.damaged { restore_damaged(s, damaged, reply.failure); }
+        else {
+            restore_refused(s);
+            if matches!(reply.failure, Some(DAMAGE_MOVE_FAILED | DAMAGE_MOVE_UNKNOWN)) { s.phone_anywhere_link.settings_failure = reply.failure; }
+        }
+    }
     if std::mem::take(&mut s.phone_anywhere_link.read_again) && phone_settings_showing(s) {
         read(s);
     }
@@ -2166,7 +2284,7 @@ fn wait_for_relay(pa: &PhoneAnywhere, cancelled: &AtomicBool) -> bool {
 /// "Open in your browser" (Electron `PHONE_OPEN_BROWSER_CHANNEL`, 0.838): turns on From anywhere if off,
 /// waits for the relay, asks the live `PhoneAnywhere` for `desk_code`, and opens the link in the browser.
 fn open_in_browser(s: &mut State) {
-    if s.phone_anywhere_link.phone_busy()
+    if s.phone_anywhere_link.phone_busy() || s.phone_anywhere_link.restore_unknown
         || locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
     { return; }
     let already_anywhere = s.phone_anywhere.as_ref().is_some_and(|a| a.enabled);
@@ -2356,13 +2474,20 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     } else {
         PhoneMode::Off
     };
-    let on = !managed && mode != PhoneMode::Off;
-    let shown = if mode == PhoneMode::Off {
+    let damaged = s.phone_anywhere_link.restore_damage.is_some();
+    let on = !managed && mode != PhoneMode::Off && !damaged;
+    let shown = if damaged { PhoneMode::Anywhere } else if mode == PhoneMode::Off {
         if s.phone_picked_wifi { PhoneMode::Wifi } else { PhoneMode::Anywhere }
     } else {
         mode
     };
-    let lede_text = if !on {
+    let refused_restore = s.phone_anywhere_link.restore_unknown && !damaged
+        && matches!(s.phone_anywhere_link.settings_failure, Some(READ_FAILED | DAMAGE_MOVE_FAILED | DAMAGE_MOVE_UNKNOWN));
+    let lede_text = if damaged {
+        DAMAGED_PHONE
+    } else if refused_restore {
+        READ_FAILED
+    } else if !on {
         OFF
     } else if mode == PhoneMode::Anywhere {
         ON_ANYWHERE
@@ -2376,7 +2501,8 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     if managed {
         words = words.child(note(&l, "Set by your organization").key("phone-managed"));
     }
-    words = words.child(note(&l, lede_text).key("phone-lede"));
+    let lede = note(&l, lede_text).key("phone-lede");
+    words = words.child(if refused_restore || damaged { lede.role("status") } else { lede });
     if let Some(message) = &phone.message
         && mode != PhoneMode::Anywhere
     {
@@ -2389,20 +2515,23 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     {
         words = words.child(note(&l, message.clone()).key("phone-anywhere-message").role("status"));
     }
-    if let Some(failure) = s.phone_anywhere_link.settings_failure {
+    if let Some(failure) = s.phone_anywhere_link.settings_failure
+        && (!refused_restore || matches!(failure, DAMAGE_MOVE_FAILED | DAMAGE_MOVE_UNKNOWN)) {
         words = words.child(note(&l, failure).key("phone-error").role("status"));
     }
 
     let busy = s.phone_anywhere_link.phone_busy();
-    let controls_ready = s.settings_panel.phone.is_some() && anywhere.is_some() && !busy;
+    let controls_ready = !busy && (damaged || (s.settings_panel.phone.is_some() && anywhere.is_some()
+        && !s.phone_anywhere_link.restore_unknown));
     let mut switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, managed || !controls_ready)
         .key("phone-switch");
     if !managed && controls_ready {
         switch = switch.on_press(toggle);
     }
     let way_button = |label: &str, key: &str, active: bool, wifi: bool| {
-        let button = segmented_choice(&l, key, label, active).disabled(managed || busy).focusable(!managed && !busy);
-        if managed || busy { button } else { button.on_press(move |s: &mut State| pick_way(s, wifi)) }
+        let disabled = managed || busy || s.phone_anywhere_link.restore_unknown;
+        let button = segmented_choice(&l, key, label, active).disabled(disabled).focusable(!disabled);
+        if disabled { button } else { button.on_press(move |s: &mut State| pick_way(s, wifi)) }
     };
     let ways = segmented(&l, "phone-ways", "How your phone reaches Locust", [
         way_button("From anywhere", "phone-way-anywhere", shown == PhoneMode::Anywhere, false),
@@ -2414,7 +2543,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         .child(setting_row("phone-setting-line", words, switch))
         .child(row().pt(l.t.px("space-3")).child(ways));
 
-    let has_browser_paragraph = !on && !managed && shown == PhoneMode::Anywhere;
+    let has_browser_paragraph = !on && !managed && !s.phone_anywhere_link.restore_unknown && shown == PhoneMode::Anywhere;
     if has_browser_paragraph {
         section = section.child(
             row()
@@ -4008,6 +4137,264 @@ mod tests {
         assert!(!other_store.root().join(SCOUT_AWAY_FILE).exists());
         assert_eq!(sent(&relay, "away-close"), 1);
         assert!(other.calls.lock().unwrap().iter().any(|(args, _)| args.join(" ").starts_with("secret delete")));
+    }
+
+    // Job 256 S1: a real previously configured away owner survives the
+    // startup worker's unreadable phone marker. Do not fake its receipt or
+    // the phone's enable/restore, and never connect either to a real service.
+    #[inline(never)]
+    fn s1_saved_phone_and_away(gh: Arc<ScoutGithubFake>) -> (TempRoot, locust_core::store::Store) {
+        let (root, store, _relay, rt) = away_desk("s1-saved-away", gh.clone());
+        let mut rt = Box::new(rt);
+        enable_phone_for_scout(&mut rt);
+        request_away(&mut rt, ScoutAwaySet::On);
+        gh.merged.store(true, Ordering::Release);
+        probe_away_merge(&mut rt);
+        assert!(matches!(rt.state.phone_anywhere_link.away_status, Some(ScoutAwayStatus::On { .. })));
+        dispose(&mut rt.state);
+        assert!(store.root().join(PHONE_ANYWHERE_FILE).is_file());
+        assert!(store.root().join(SCOUT_AWAY_FILE).is_file());
+        (root, store)
+    }
+
+    #[inline(never)]
+    fn s1_restart_phone(store: &locust_core::store::Store, gh: Arc<ScoutGithubFake>, relay: &FakeRelay) -> Box<rune::Runtime<State>> {
+        let connector = relay.connector();
+        let folder = store.root().parent().unwrap().join("work");
+        let mut rt = Box::new(headless_window(store.clone(), move |link| {
+            link.away_gh = Some(gh);
+            link.set_test_relay(connector, "https://relay.test", None);
+        }));
+        rt.update(|s, _| {
+            s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+            // The Scout setting is visible; this is the same owner its
+            // ordinary poll mounts. Do not start a model look.
+            let mut scout = crate::scout_cards::ensure_host(s).unwrap().scout.state();
+            scout.settings.on = true;
+            s.scout.state = Some(scout);
+            assert!(ensure_scout_away(s).is_some());
+        });
+        poll_once(&mut rt);
+        rt.invalidate(); rt.frame(0.0);
+        rt
+    }
+
+    fn s1_phone_read_settled(rt: &mut rune::Runtime<State>) {
+        // Poll the real receipt and its Scout owner. Latest may have an
+        // untaken answer even with its pending flag already clear.
+        pump_until(rt, "phone and away startup receipt", |s| !s.phone_anywhere_link.phone_busy()
+            && !s.phone_anywhere_link.away_job.is_pending());
+        poll_once(rt);
+        rt.invalidate(); rt.frame(0.0);
+        pump_until(rt, "follow-on phone and away receipt", |s| !s.phone_anywhere_link.phone_busy()
+            && !s.phone_anywhere_link.away_job.is_pending());
+        poll_once(rt);
+        rt.invalidate(); rt.frame(0.0);
+    }
+
+    fn s1_revisit_phone(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            crate::pages::show(s, crate::pages::Page::Settings);
+            s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+            read(s); // Settings panel's actual reload entry
+        });
+        rt.frame(0.0);
+        s1_phone_read_settled(rt);
+    }
+
+    fn s1_refused_phone(rt: &rune::Runtime<State>) {
+        assert!(rt.state.phone_anywhere.is_none(), "an unreadable receipt is not Off");
+        let shown = all_text(&rt.elements());
+        assert!(shown.contains("This setting could not be read. It is unchanged."));
+        assert!(!shown.contains(OFF), "unknown phone has no Off sentence");
+        assert!(!current_phone_control(&rt.elements(), "phone-switch").unwrap().focusable);
+        assert!(current_phone_control(&rt.elements(), "phone-open-browser").is_none_or(|button| !button.focusable));
+    }
+
+    fn s1_damaged_phone(rt: &rune::Runtime<State>) {
+        assert!(rt.state.phone_anywhere.is_none(), "a damaged receipt is not Off");
+        let shown = all_text(&rt.elements());
+        assert!(shown.contains(DAMAGED_PHONE));
+        assert!(!shown.contains(OFF));
+        assert!(current_phone_control(&rt.elements(), "phone-switch").unwrap().focusable);
+        assert!(current_phone_control(&rt.elements(), "phone-open-browser").is_none_or(|button| !button.focusable));
+    }
+
+    #[test]
+    fn job256_s1_an_unreadable_phone_on_start_and_revisit_never_cleans_a_saved_away_look() {
+        // Include malformed bytes, a type/version error, a syntactically
+        // plausible marker whose complete phone record is invalid, and
+        // an occupied non-file name (a deterministic read refusal even
+        // when the test runner has permission to read ordinary files).
+        for damage in ["broken", "version", "no-token", "directory"] {
+            let gh = Arc::new(ScoutGithubFake::default());
+            let (_root, store) = s1_saved_phone_and_away(gh.clone());
+            let marker = store.root().join(PHONE_ANYWHERE_FILE);
+            let saved_phone = std::fs::read(&marker).unwrap();
+            let away = store.root().join(SCOUT_AWAY_FILE);
+            let saved_away = std::fs::read(&away).unwrap();
+            match damage {
+                "broken" => std::fs::write(&marker, b"{broken").unwrap(),
+                "version" => std::fs::write(&marker, b"{\"v\":2}").unwrap(),
+                "no-token" => {
+                    let mut row: serde_json::Value = serde_json::from_slice(&saved_phone).unwrap();
+                    row.as_object_mut().unwrap().remove("token");
+                    std::fs::write(&marker, serde_json::to_vec(&row).unwrap()).unwrap();
+                }
+                "directory" => {
+                    std::fs::remove_file(&marker).unwrap();
+                    std::fs::create_dir(&marker).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            gh.calls.lock().unwrap().clear();
+            let relay = FakeRelay::new();
+            let mut rt = s1_restart_phone(&store, gh.clone(), &relay);
+            s1_phone_read_settled(&mut rt);
+            assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()),
+                "startup did not preserve the away receipt for {damage}");
+            if damage == "directory" { s1_refused_phone(&rt); } else { s1_damaged_phone(&rt); }
+            s1_revisit_phone(&mut rt);
+            if damage == "directory" { s1_refused_phone(&rt); } else { s1_damaged_phone(&rt); }
+            assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()));
+            assert!(gh.calls.lock().unwrap().is_empty(), "unknown phone must not reach GitHub");
+            assert_eq!(sent(&relay, "reset") + sent(&relay, "away-close") + sent(&relay, "pair-open"), 0);
+            assert_eq!(relay.connects.load(Ordering::SeqCst), 0);
+
+            // Deliberate revisit after restoring the real saved bytes
+            // recovers the same link without replacing the away setup.
+            if damage == "directory" { std::fs::remove_dir(&marker).unwrap(); }
+            std::fs::write(&marker, &saved_phone).unwrap();
+            s1_revisit_phone(&mut rt);
+            pump_until(&mut rt, "restored phone link", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+            assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()));
+            assert_eq!(sent(&relay, "reset") + sent(&relay, "away-close"), 0);
+            assert!(all_text(&rt.elements()).contains(ON_ANYWHERE));
+            dispose(&mut rt.state);
+        }
+    }
+
+    fn damaged_copies(store: &locust_core::store::Store) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(store.root()).unwrap().filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{PHONE_ANYWHERE_FILE}.damaged-")))
+            .map(|e| e.path()).collect()
+    }
+
+    #[test]
+    fn job256_s1_recovery_is_only_a_press_and_keeps_the_damaged_bytes() {
+        let gh = Arc::new(ScoutGithubFake::default());
+        let (_root, store) = s1_saved_phone_and_away(gh.clone());
+        let marker = store.root().join(PHONE_ANYWHERE_FILE);
+        let damaged = b"{broken record";
+        std::fs::write(&marker, damaged).unwrap();
+        let away = std::fs::read(store.root().join(SCOUT_AWAY_FILE)).unwrap();
+        gh.calls.lock().unwrap().clear();
+        let relay = FakeRelay::new();
+        let mut rt = s1_restart_phone(&store, gh.clone(), &relay);
+        s1_phone_read_settled(&mut rt);
+        s1_revisit_phone(&mut rt);
+        assert!(damaged_copies(&store).is_empty());
+        assert!(std::fs::read(&marker).unwrap() == damaged);
+        assert!(std::fs::read(store.root().join(SCOUT_AWAY_FILE)).unwrap() == away);
+        assert_eq!(relay.connects.load(Ordering::SeqCst), 0);
+        assert!(all_text(&rt.elements()).contains("The saved phone link is damaged. Turn this on to start a new one; your phones will need to be paired again."));
+        assert!(current_phone_control(&rt.elements(), "phone-switch").unwrap().focusable);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "new phone link after deliberate recovery", |s|
+            s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        s1_phone_read_settled(&mut rt);
+        let kept = damaged_copies(&store);
+        assert_eq!(kept.len(), 1);
+        assert!(std::fs::read(&kept[0]).unwrap() == damaged);
+        assert!(std::fs::read(&marker).unwrap() != damaged);
+        s1_revisit_phone(&mut rt);
+        assert_eq!(damaged_copies(&store), kept);
+        dispose(&mut rt.state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job256_s1_a_failed_archive_move_keeps_the_damaged_file_and_never_connects() {
+        use std::os::unix::fs::PermissionsExt;
+        let gh = Arc::new(ScoutGithubFake::default());
+        let (_root, store) = s1_saved_phone_and_away(gh.clone());
+        let marker = store.root().join(PHONE_ANYWHERE_FILE);
+        let damaged = b"{broken record";
+        std::fs::write(&marker, damaged).unwrap();
+        let away = std::fs::read(store.root().join(SCOUT_AWAY_FILE)).unwrap();
+        gh.calls.lock().unwrap().clear();
+        let relay = FakeRelay::new();
+        let mut rt = s1_restart_phone(&store, gh.clone(), &relay);
+        s1_phone_read_settled(&mut rt);
+        assert!(current_phone_control(&rt.elements(), "phone-switch").unwrap().focusable);
+        struct RestoreMode(std::path::PathBuf, std::fs::Permissions);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) { let _ = std::fs::set_permissions(&self.0, self.1.clone()); }
+        }
+        let old = std::fs::metadata(store.root()).unwrap().permissions();
+        let restore = RestoreMode(store.root().to_path_buf(), old);
+        std::fs::set_permissions(store.root(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        click_key(&mut rt, "phone-switch");
+        s1_phone_read_settled(&mut rt);
+        drop(restore);
+        assert!(rt.state.phone_anywhere.is_none());
+        assert!(std::fs::read(&marker).unwrap() == damaged);
+        assert!(damaged_copies(&store).is_empty());
+        assert!(std::fs::read(store.root().join(SCOUT_AWAY_FILE)).unwrap() == away);
+        assert_eq!(relay.connects.load(Ordering::SeqCst), 0);
+        assert!(all_text(&rt.elements()).contains("The damaged phone link could not be moved aside. Nothing was changed."));
+        assert!(current_phone_control(&rt.elements(), "phone-switch").unwrap().focusable);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
+    fn job256_s1_a_definitely_absent_phone_still_cleans_the_saved_away_look() {
+        let gh = Arc::new(ScoutGithubFake::default());
+        let (_root, store) = s1_saved_phone_and_away(gh.clone());
+        std::fs::remove_file(store.root().join(PHONE_ANYWHERE_FILE)).unwrap();
+        gh.calls.lock().unwrap().clear();
+        let relay = FakeRelay::new();
+        let mut rt = s1_restart_phone(&store, gh.clone(), &relay);
+        pump_until(&mut rt, "definite absent phone cleanup", |s|
+            matches!(s.phone_anywhere_link.away_status.as_ref(), Some(ScoutAwayStatus::Off { message: Some(message), .. })
+                if message.contains("Your phones were turned off")));
+        assert!(rt.state.phone_anywhere.as_ref().is_some_and(|a| !a.enabled));
+        assert!(all_text(&rt.elements()).contains(OFF));
+        assert!(!store.root().join(SCOUT_AWAY_FILE).exists());
+        assert!(gh.calls.lock().unwrap().iter().any(|(args, _)| args.first().is_some_and(|arg| arg == "secret")
+            && args.get(1).is_some_and(|arg| arg == "delete")));
+        assert_eq!(relay.connects.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn job256_s1_unknown_phone_holds_even_the_pending_pr_status_cleanup() {
+        let gh = Arc::new(ScoutGithubFake::default());
+        let (_root, store, _relay, rt) = away_desk("s1-pending-away", gh.clone());
+        let mut first = Box::new(rt);
+        enable_phone_for_scout(&mut first);
+        request_away(&mut first, ScoutAwaySet::On);
+        assert!(matches!(first.state.phone_anywhere_link.away_status, Some(ScoutAwayStatus::Waiting { .. })));
+        dispose(&mut first.state);
+        drop(first);
+        let away = store.root().join(SCOUT_AWAY_FILE);
+        let saved_away = std::fs::read(&away).unwrap();
+        let marker = store.root().join(PHONE_ANYWHERE_FILE);
+        std::fs::write(&marker, b"{damaged").unwrap();
+        // A checked PR refresh would now ordinarily begin cleanup. Unknown
+        // phone ownership must hold that worker, not just skip phone_gone.
+        gh.closed.store(true, Ordering::Release);
+        gh.calls.lock().unwrap().clear();
+        let relay = FakeRelay::new();
+        let mut rt = s1_restart_phone(&store, gh.clone(), &relay);
+        s1_phone_read_settled(&mut rt);
+        s1_damaged_phone(&rt);
+        s1_revisit_phone(&mut rt);
+        assert_eq!(std::fs::read(&away).ok().as_deref(), Some(saved_away.as_slice()));
+        assert!(gh.calls.lock().unwrap().is_empty(), "the due status read was held");
+        assert_eq!(sent(&relay, "away-close"), 0);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"{damaged");
     }
 
     // case: stops, and says why, when the phones were turned off and their room is gone

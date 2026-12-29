@@ -330,6 +330,7 @@ pub(super) struct State {
     pub(super) claude_app: crate::claude_app_card::Card,
     /// The box holds a message a locust:// link brought, not yet sent or cleared.
     pub(super) from_link: bool,
+    pub(super) link_words: Option<crate::link_open::LinkWords>,
     pub(super) pending_link: Option<(locust_core::locust_link::LocustLink, std::time::Instant)>,
     /// The folder a new conversation's `Folder:` line last named (folder_line_pick), so it is opened once.
     pub(super) folder_line_tried: Option<std::path::PathBuf>,
@@ -410,7 +411,7 @@ pub(super) struct State {
     pub(super) issues: crate::issue_list::Picker,
     pub(super) issues_job: Latest<crate::issue_list::Answer>,
     pub(super) connectors: crate::connectors_section::Card,
-    pub(super) connectors_job: Latest<Vec<locust_core::connector_reader::Connector>>,
+    pub(super) connectors_job: Latest<Option<Vec<locust_core::connector_reader::Connector>>>,
     pub(super) github_job: Latest<crate::github_section::Answer>,
     /// Settings › Teammates › Skills from GitHub: the shelf, a look and what is kept.
     pub(super) skills_from_github: crate::skills_from_github::Shelf,
@@ -806,6 +807,8 @@ pub(super) struct State {
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
     pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
+    /// Folder origins read off-thread; one latest receipt per exact folder.
+    pub(super) folder_remote_jobs: HashMap<String, Latest<()>>,
     pub(super) restore_scan: Option<crate::restored_folders_card::Scan>,
     #[cfg(test)]
     pub(super) restore_scan_hold: Option<Box<dyn FnOnce()+Send>>,
@@ -963,6 +966,7 @@ impl Default for State {
             github: Default::default(),
             claude_app: Default::default(),
             from_link: false,
+            link_words: None,
             pending_link: None,
             folder_line_tried: None,
             named_project: Default::default(),
@@ -1281,6 +1285,7 @@ impl Default for State {
             last_restore: None,
             restore_folders: Default::default(),
             restore_apply: Latest::default().own_workers(),
+            folder_remote_jobs: HashMap::new(),
             restore_scan: None,
             #[cfg(test)]
             restore_scan_hold: None,

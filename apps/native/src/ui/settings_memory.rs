@@ -62,9 +62,14 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         .on_press(|s: &mut State| {
             if is_showing(s) { crate::people_panel::open_memory(s); }
         });
+    let memory_words = if s.data.is_some() && !s.people_panel.memories["memories"].is_array() {
+        "Memory has not been read yet.".to_owned()
+    } else {
+        receipt(&s.people_panel.memories)
+    };
     let history = components::setting_row(
         "settings-memory-history",
-        note("settings-memory-receipt", receipt(&s.people_panel.memories)),
+        note("settings-memory-receipt", memory_words),
         browse,
     ).min_h(44.0).gap(row_gap).py(11.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
     let open = s.settings_panel.folds.is_open("memory");

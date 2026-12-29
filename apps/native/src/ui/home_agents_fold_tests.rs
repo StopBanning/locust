@@ -245,3 +245,12 @@ fn only_later_home_runtime_cells_paint_a_top_edge() {
         }
     }
 }
+
+#[test]
+fn job256_s10_home_does_not_call_an_installed_signed_out_cli_uninstalled() {
+    let rt = Box::new(home(vec![agent("claude", "Claude Code", true, false), agent("codex", "Codex CLI", false, false)]));
+    assert!(rt.find("agents-sign-in-claude").is_some());
+    let head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("agents-head-note")).unwrap();
+    assert_eq!(head.text.as_deref(), Some("1 on this machine · none ready"));
+    assert!(!shown(&rt).contains("none installed yet"));
+}

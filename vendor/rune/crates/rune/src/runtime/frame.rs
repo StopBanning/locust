@@ -260,6 +260,7 @@ impl<S: 'static> Runtime<S> {
             self.copy_request = Some(copy);
         }
         if std::mem::take(&mut tx.paste) { self.paste_request = Some(self.paste_target()); }
+        if let Some(seat)=tx.field_paste.take(){self.field_paste_request=Some(seat);}
         for (read, outcome) in tx.clipboard_reads.drain(..).filter_map(|read| read.take()) {
             self.next_clipboard_read += 1;
             self.clipboard_reads.push((self.next_clipboard_read, read));

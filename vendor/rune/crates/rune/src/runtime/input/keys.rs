@@ -322,12 +322,12 @@ impl<S: 'static> Runtime<S> {
     }
 
     pub fn paste(&mut self, text: impl Into<String>) {
-        self.queue.push(Action::Paste(crate::ClipboardContent::new(text), None));
+        self.queue.push(Action::Paste(crate::ClipboardContent::new(text), None,None));
     }
     /// [`Runtime::paste`] with several forms, as from another app's clipboard: its HTML is
     /// sanitised as a real paste's is. For tests and scripts.
     pub fn paste_content(&mut self, content: crate::ClipboardContent) {
-        self.queue.push(Action::Paste(content.untrusted(), None));
+        self.queue.push(Action::Paste(content.untrusted(), None,None));
     }
 
     pub(super) fn app_paste_handler(&self) -> Option<crate::el::PasteFn> {
@@ -356,7 +356,10 @@ impl<S: 'static> Runtime<S> {
         }
     }
     pub(crate) fn paste_result(&mut self, target: Option<String>, content: crate::ClipboardContent) {
-        self.queue.push(Action::Paste(content, Some(target)));
+        self.queue.push(Action::Paste(content, Some(target),None));
+    }
+    pub(crate) fn field_paste_result(&mut self,seat:crate::runtime::field_menu::FieldSeat,content:crate::ClipboardContent){
+        self.queue.push(Action::Paste(content,Some(Some(seat.path.clone())),Some(seat)));
     }
     pub(crate) fn read_result(&mut self, id: u64, content: crate::ClipboardContent) {
         self.queue.push(Action::ClipboardRead(id, content));

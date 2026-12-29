@@ -20,6 +20,7 @@ impl<S: 'static> Host<S> {
         l.timer_frame.drawn();
         l.presented = None;
         let now = Instant::now();
+        if missed == Missed::Unconfigured { l.discard_surface(); }
         if missed == Missed::Occluded {
             // Covered or asleep with no notification yet: rest as if one came, and look
             // again on `retry`.
@@ -76,6 +77,13 @@ impl<S: 'static> Host<S> {
         if !resizing && l.backing_off(Instant::now()) { return; }
         // The frame a due timer asked for is here, drawing or running covered below.
         l.timer_frame.drawn();
+        if l.surface.get().is_none() {
+            let (gpu,renderer)=self.gpu.as_mut().unwrap();
+            if let Err(error)=l.recover_surface(gpu,renderer,&mut self.rt,self.options.transparent) {
+                eprintln!("rune: replacement surface refused: {error}");
+                return self.missed_frame(Missed::Unconfigured,false);
+            }
+        }
         // Starting the display link for a window that isn't on screen would wait for a tick that
         // sleeping displays never send, and a running link holds back its timers (`wake_deadline`).
         #[cfg(target_os = "macos")]
@@ -109,7 +117,7 @@ impl<S: 'static> Host<S> {
         #[cfg(target_os = "macos")]
         let shown = if !hidden && l.native.prime > 0 {
             l.native.prime -= 1;
-            let Some(shown) = crate::platform::macos::PresumeShown::new(&l.surface) else {
+            let Some(shown) = crate::platform::macos::PresumeShown::new(l.surface.get().expect("configured surface")) else {
                 self.meter.skipped();
                 self.missed_frame(Missed::Occluded, false);
                 return;
@@ -132,12 +140,15 @@ impl<S: 'static> Host<S> {
         // the user holds the window's edge in a live resize.
         if !hidden && !live_resize { self.step_frame(target.unwrap_or_else(Instant::now)); }
         let (Some(l), Some((gpu, renderer))) = (self.win.as_mut(), self.gpu.as_mut()) else { return };
+        // A Mac frame step may itself resize and refuse the old surface.
+        // Do not acquire a drawable or assert that it still exists.
+        if l.surface.get().is_none() { return self.missed_frame(Missed::Unconfigured,false); }
         #[cfg(target_os = "macos")]
         l.set_live_resize(resizing && live_resize);
         // Acquire before latching live values so a drawable wait cannot age the input.
         l.retry = None;
         if renderer.srgb_blend() != self.rt.srgb_blend() {
-            if !reblend(&l.surface, gpu, &mut l.config, renderer, &mut l.alpha, &mut self.rt) { return }
+            if !reblend(l.surface.get().expect("configured surface"), gpu, &mut l.config, renderer, &mut l.alpha, &mut self.rt) { return self.missed_frame(Missed::Unconfigured,false) }
         }
         #[cfg(target_os = "macos")]
         { self.rt.native_materials = l.native.materials.native(); }
@@ -173,9 +184,9 @@ impl<S: 'static> Host<S> {
         // It draws: the link starts, and still says draw at once.
         #[cfg(target_os = "macos")]
         if deferred && let Some(pacing) = &mut l.native.pacing { let _ = pacing.next_frame(); }
-        let frame = match acquire(&l.surface, &gpu.device, &l.config, 1, &mut self.meter) {
+        let frame = match acquire(l.surface.get().expect("configured surface"), &gpu.device, &l.config, 1, &mut self.meter) {
             Ok(frame) => frame,
-            Err(_) if hidden => { l.retry = l.first_frame.missed(Instant::now(), &mut l.hidden_wait); self.frame_reports.skipped(); return; }
+            Err(missed) if hidden => { if missed==Missed::Unconfigured {l.discard_surface();} l.retry = l.first_frame.missed(Instant::now(), &mut l.hidden_wait); self.frame_reports.skipped(); return; }
             Err(missed) => return self.missed_frame(missed, built.is_some()),
         };
         if !hidden && !self.rt.live_visible() && { let size = l.window.inner_size(); size.width > 0 && size.height > 0 } {
@@ -218,15 +229,15 @@ impl<S: 'static> Host<S> {
             self.clock.advance(rt, frame_time, composing(self.comp.as_deref()))
         };
         #[cfg(target_os = "macos")]
-        let frame = if l.native.materials.update(rt.transparent, !rt.materials.is_empty(), &l.window, &l.surface) {
+        let frame = if l.native.materials.update(rt.transparent, !rt.materials.is_empty(), &l.window, l.surface.get().expect("configured surface")) {
             // This drawable presents without the views: build again natively into a new one.
             drop(frame);
             rt.native_materials = true;
             animating |= rt.frame(0.0);
-            let frame = match acquire(&l.surface, &gpu.device, &l.config, 1, &mut self.meter) {
+            let frame = match acquire(l.surface.get().expect("configured surface"), &gpu.device, &l.config, 1, &mut self.meter) {
                 Ok(frame) => frame,
                 // Retrying at once is what spins while occluded; wait like any missed frame.
-                Err(_) if hidden => { l.retry = l.first_frame.missed(Instant::now(), &mut l.hidden_wait); self.frame_reports.skipped(); return; }
+                Err(missed) if hidden => { if missed==Missed::Unconfigured {l.discard_surface();} l.retry = l.first_frame.missed(Instant::now(), &mut l.hidden_wait); self.frame_reports.skipped(); return; }
                 Err(missed) => return self.missed_frame(missed, true),
             };
             drawable = l.native.present.as_ref().and(self.present_log.as_ref()).and_then(|log| log.acquired());
@@ -235,10 +246,10 @@ impl<S: 'static> Host<S> {
         // A handler switched blending (`Tx::set_srgb_blend`): this drawable has the old format.
         let frame = if renderer.srgb_blend() != rt.srgb_blend() {
             drop(frame);
-            if !reblend(&l.surface, gpu, &mut l.config, renderer, &mut l.alpha, rt) { return }
-            let frame = match acquire(&l.surface, &gpu.device, &l.config, 1, &mut self.meter) {
+            if !reblend(l.surface.get().expect("configured surface"), gpu, &mut l.config, renderer, &mut l.alpha, rt) { return self.missed_frame(Missed::Unconfigured,true) }
+            let frame = match acquire(l.surface.get().expect("configured surface"), &gpu.device, &l.config, 1, &mut self.meter) {
                 Ok(frame) => frame,
-                Err(_) if hidden => { l.retry = l.first_frame.missed(Instant::now(), &mut l.hidden_wait); self.frame_reports.skipped(); return; }
+                Err(missed) if hidden => { if missed==Missed::Unconfigured {l.discard_surface();} l.retry = l.first_frame.missed(Instant::now(), &mut l.hidden_wait); self.frame_reports.skipped(); return; }
                 Err(missed) => return self.missed_frame(missed, true),
             };
             #[cfg(target_os = "macos")]
@@ -343,8 +354,14 @@ impl<S: 'static> Host<S> {
         self.idle = Presented::settle(&mut l.presented, rt, &l.config, animating || self.frame_anim.is_some(), next_tick, rests, self.comp.is_some());
         #[cfg(target_os = "macos")]
         if !hidden && let Some(latency) = l.native.launch_drawables.settle(self.idle, now) {
-            l.config.desired_maximum_frame_latency = latency;
-            l.surface.configure(&gpu.device, &l.config);
+            let mut proposed=l.config.clone();
+            proposed.desired_maximum_frame_latency=latency;
+            if let Err(error)=super::accept_configuration(&mut l.config,proposed,|candidate|super::configure(l.surface.get().expect("configured surface"),&gpu.device,candidate)) {
+                eprintln!("rune: drawable latency configuration refused: {error}");
+                l.discard_surface();
+                l.retry=Some(now+OCCLUDED_RETRY);
+                return;
+            }
         }
         #[cfg(target_os = "windows")]
         if self.idle && steady {

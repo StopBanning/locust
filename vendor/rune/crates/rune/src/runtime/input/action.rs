@@ -49,7 +49,7 @@ pub(super) enum Action {
     Wheel(u64, Vec<String>, crate::WheelEvent),
     Gesture(Vec<String>, gesture_dispatch::Gesture),
     Ime(Ime),
-    Paste(crate::ClipboardContent, Option<Option<String>>),
+    Paste(crate::ClipboardContent, Option<Option<String>>,Option<crate::runtime::field_menu::FieldSeat>),
     /// A `Tx::read_clipboard` callback's id and what the clipboard held.
     ClipboardRead(u64, crate::ClipboardContent),
     /// A `Tx::open_file` or `Tx::save_file` callback's id and the dialog's answer.
@@ -195,6 +195,7 @@ pub(super) fn merge(tx: &mut Tx, one: Tx) {
     if one.menu_scroll_source.is_some() { tx.menu_scroll_source = one.menu_scroll_source; }
     tx.pick_reads.extend(one.pick_reads);
     tx.paste |= one.paste;
+    if one.field_paste.is_some(){tx.field_paste=one.field_paste;}
     tx.clipboard_reads.extend(one.clipboard_reads);
     if let Some(one) = one.trace {
         let trace = tx.trace.get_or_insert_with(Default::default);
@@ -509,7 +510,8 @@ impl<S: 'static> Runtime<S> {
             Action::Wheel(gesture, chain, ev) => self.run_wheel(gesture, chain, ev, &mut one),
             Action::Gesture(chain, gesture) => self.run_gesture(chain, gesture, &mut one),
             Action::Ime(ev) => self.run_ime(ev, &mut one),
-            Action::Paste(content, target) => {
+            Action::Paste(content, target, seat) => {
+                if let Some(seat)=seat && (self.focused.as_deref()!=Some(seat.path.as_str()) || !self.field_seat_live(&seat)){return false;}
                 if target.is_some_and(|target| target != self.paste_target()) { return false; }
                 let hook = self.focused_input().and_then(|i| i.paste.clone());
                 let own_pills = if cfg!(not(target_arch = "wasm32")) || self.clipboard.is_some() {

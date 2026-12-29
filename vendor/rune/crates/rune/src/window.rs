@@ -704,6 +704,24 @@ pub(crate) fn configure(surface: &wgpu::Surface, device: &wgpu::Device, config: 
     Ok(())
 }
 
+/// Keep the last accepted configuration until the driver accepts its replacement.
+fn accept_configuration<C,E>(kept:&mut C, proposed:C, configure:impl FnOnce(&C)->Result<(),E>)->Result<(),E>{
+    configure(&proposed)?;
+    *kept=proposed;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn refused_surface_format_does_not_publish_the_proposed_configuration(){
+    let mut kept=(12,vec![12]);
+    let refused=accept_configuration(&mut kept,(42,vec![42]),|_|Err::<(),_>("driver refused"));
+    assert_eq!(refused,Err("driver refused"));
+    assert_eq!(kept,(12,vec![12]));
+    accept_configuration(&mut kept,(42,vec![42]),|_|Ok::<(),()>(())).unwrap();
+    assert_eq!(kept,(42,vec![42]));
+}
+
 /// Follows a blend switch (`Tx::set_srgb_blend`) on a configured surface: reconfigures it for
 /// `rt`'s mode at its size and alpha mode, rebuilds `renderer` when its target format changes,
 /// and rebuilds the `alpha` pass (when there is one) for the new format. Returns false when the
@@ -714,8 +732,9 @@ pub(crate) fn reblend<S: 'static>(surface: &wgpu::Surface, gpu: &Gpu, config: &m
     let srgb = rt.srgb_blend();
     let Some((next, _)) = surface_config(surface, &gpu.adapter, (config.width, config.height), srgb) else { return false };
     if (config.format, &config.view_formats) != (next.format, &next.view_formats) {
-        (config.format, config.view_formats) = (next.format, next.view_formats);
-        if let Err(error) = configure(surface, &gpu.device, config) {
+        let mut proposed = config.clone();
+        (proposed.format, proposed.view_formats) = (next.format, next.view_formats);
+        if let Err(error) = accept_configuration(config, proposed, |candidate| configure(surface, &gpu.device, candidate)) {
             eprintln!("rune: could not reconfigure a surface for a blend switch: {error}");
             return false;
         }

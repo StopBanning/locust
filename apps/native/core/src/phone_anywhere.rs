@@ -67,6 +67,137 @@ pub fn away_brief_alert_json() -> Value {
     })
 }
 
+// The saved link may contain private material. Only an opaque digest of a
+// successfully read but invalid record crosses to the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DamagedPhone([u8; 32]);
+
+pub enum SavedPhoneReceipt {
+    Absent,
+    Present,
+    Damaged(DamagedPhone),
+    Unknown,
+}
+
+fn damaged_phone(bytes: &[u8]) -> Option<DamagedPhone> {
+    use sha2::{Digest, Sha256};
+    if serde_json::from_slice::<Value>(bytes).ok().and_then(|v| Saved::from_json(&v)).is_some() {
+        return None;
+    }
+    Some(DamagedPhone(Sha256::digest(bytes).into()))
+}
+
+fn read_phone_bytes(file: &mut fs::File) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    // An incomplete read is unknown, not evidence of damage.
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT { return Err(std::io::Error::other("Saved phone link is too large to read")); }
+    Ok(bytes)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn open_saved_phone_unix(store: &crate::store::Store) -> std::io::Result<(fs::File, fs::File)> {
+    use std::os::{fd::{AsRawFd, FromRawFd}, unix::fs::OpenOptionsExt};
+    let root = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(store.root())?;
+    let name = std::ffi::CString::new(PHONE_ANYWHERE_FILE).expect("fixed filename");
+    // Hold the profile directory and never follow a link at the receipt's name.
+    let fd = unsafe { libc::openat(root.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+    store.check_open_file(&file)?;
+    Ok((root, file))
+}
+
+fn checked_saved_phone(store: &crate::store::Store) -> Result<Saved, SavedPhoneReceipt> {
+    let path = store.root().join(PHONE_ANYWHERE_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(SavedPhoneReceipt::Absent),
+        Ok(meta) if meta.is_file() => {},
+        _ => return Err(SavedPhoneReceipt::Unknown),
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let (_root, mut held) = open_saved_phone_unix(store).map_err(|_| SavedPhoneReceipt::Unknown)?;
+    #[cfg(windows)]
+    let mut held = crate::store_windows::open_import_source(store, store.root(), PHONE_ANYWHERE_FILE, false).map_err(|_| SavedPhoneReceipt::Unknown)?;
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let mut held = return Err(SavedPhoneReceipt::Unknown);
+    let bytes = read_phone_bytes(&mut held).map_err(|_| SavedPhoneReceipt::Unknown)?;
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| Saved::from_json(&v));
+    use sha2::{Digest, Sha256};
+    parsed.ok_or_else(|| SavedPhoneReceipt::Damaged(DamagedPhone(Sha256::digest(&bytes).into())))
+}
+
+pub fn probe_saved_phone(store: &crate::store::Store) -> SavedPhoneReceipt {
+    match checked_saved_phone(store) {
+        Ok(_) => SavedPhoneReceipt::Present,
+        Err(receipt) => receipt,
+    }
+}
+
+/// Only called by the deliberate recovery press. Re-read the exact damaged
+/// record before an exclusive, same-directory move; never replace an aside.
+/// No room or link is started by this function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PhoneArchiveError { Unchanged, Unknown }
+
+pub fn set_aside_damaged_phone(store: &crate::store::Store, reviewed: DamagedPhone) -> Result<(), PhoneArchiveError> {
+    let name = format!("{PHONE_ANYWHERE_FILE}.damaged-{}", crate::native::uuid_v4().map_err(|_| PhoneArchiveError::Unchanged)?);
+    set_aside_damaged_phone_named(store, reviewed, &name)
+}
+
+#[cfg(test)]
+pub(crate) fn set_aside_damaged_phone_named_for_test(store: &crate::store::Store, reviewed: DamagedPhone, name: &str) -> Result<(), PhoneArchiveError> {
+    set_aside_damaged_phone_named(store, reviewed, name)
+}
+
+fn set_aside_damaged_phone_named(store: &crate::store::Store, reviewed: DamagedPhone, name: &str) -> Result<(), PhoneArchiveError> {
+    let _lock = crate::shared_write::lock(store, PHONE_ANYWHERE_FILE).map_err(|_| PhoneArchiveError::Unchanged)?;
+    #[cfg(windows)]
+    {
+        let mut held = crate::store_windows::open_import_source(store, store.root(), PHONE_ANYWHERE_FILE, true).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let bytes = read_phone_bytes(&mut held).map_err(|_| PhoneArchiveError::Unchanged)?;
+        if damaged_phone(&bytes) != Some(reviewed) { return Err(PhoneArchiveError::Unchanged); }
+        // The Windows held-handle rename refuses an existing destination.
+        // Do not clean up this source handle on refusal; it is the old link.
+        if crate::store_windows::publish(&held, std::ffi::OsStr::new(&name), false).is_err() {
+            return Err(if held.publication_succeeded() { PhoneArchiveError::Unknown } else { PhoneArchiveError::Unchanged });
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+        let (root, mut held) = open_saved_phone_unix(store).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let before = held.metadata().map_err(|_| PhoneArchiveError::Unchanged)?;
+        if damaged_phone(&read_phone_bytes(&mut held).map_err(|_| PhoneArchiveError::Unchanged)?) != Some(reviewed) { return Err(PhoneArchiveError::Unchanged); }
+        let source = held.metadata().map_err(|_| PhoneArchiveError::Unchanged)?;
+        if (before.len(), before.ctime(), before.ctime_nsec()) != (source.len(), source.ctime(), source.ctime_nsec()) {
+            return Err(PhoneArchiveError::Unchanged);
+        }
+        let old = std::ffi::CString::new(PHONE_ANYWHERE_FILE).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let new = std::ffi::CString::new(name).map_err(|_| PhoneArchiveError::Unchanged)?;
+        let fd = root.as_raw_fd();
+        // Compare the opened file to the directory entry about to be moved.
+        // The destination is no-replace even on a collision.
+        let mut entry = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstatat(fd, old.as_ptr(), entry.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 { return Err(PhoneArchiveError::Unchanged); }
+        let entry = unsafe { entry.assume_init() };
+        if source.dev() != entry.st_dev as u64 || source.ino() != entry.st_ino as u64
+            || (entry.st_mode & libc::S_IFMT) != libc::S_IFREG { return Err(PhoneArchiveError::Unchanged); }
+        #[cfg(target_os = "linux")]
+        let moved = unsafe { libc::renameat2(fd, old.as_ptr(), fd, new.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(target_os = "macos")]
+        let moved = unsafe { libc::renameatx_np(fd, old.as_ptr(), fd, new.as_ptr(), libc::RENAME_EXCL) };
+        if moved != 0 { return Err(PhoneArchiveError::Unchanged); }
+        // Do not start the new room until the rename has reached the directory.
+        if unsafe { libc::fsync(fd) } != 0 { return Err(PhoneArchiveError::Unknown); }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    { let _ = (name, reviewed); return Err(PhoneArchiveError::Unchanged); }
+    Ok(())
+}
+
 // ---- Public types ---------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +392,7 @@ struct Saved {
     private_key: Option<[u8; 32]>,
     public_key: String,
     devices: Vec<SavedDevice>,
+    pending_removals: Vec<String>,
     night_approvals: bool,
     notes_taken: Vec<String>,
     closing: bool,
@@ -403,6 +535,8 @@ struct PhoneAnywhereInner {
     pending: Mutex<PendingWaiters>,
     write_lock: Mutex<()>,
     serial_lock: Mutex<()>,
+    // Device grants and removals must never pass one another on this link.
+    device_changes: Mutex<()>,
     // Last acknowledged app opening, scoped to a single authenticated socket.
     mcp_opened_on: Mutex<Option<u64>>,
     conn_seq: AtomicU64,
@@ -709,6 +843,9 @@ impl Saved {
             })
             .collect();
         obj.insert("devices".into(), Value::Array(devices));
+        if !self.pending_removals.is_empty() {
+            obj.insert("pendingRemovals".into(), json!(self.pending_removals));
+        }
         if self.night_approvals {
             obj.insert("nightApprovals".into(), json!(true));
         }
@@ -791,6 +928,15 @@ impl Saved {
                 via,
             });
         }
+        let mut pending_removals = Vec::new();
+        if let Some(field) = obj.get("pendingRemovals") {
+            for id in field.as_array()? {
+                let id = id.as_str().filter(|id| is_b64url_len(id, 22, 22))?;
+                if pending_removals.iter().any(|one| one == id) { return None; }
+                pending_removals.push(id.to_owned());
+            }
+        }
+        devices.retain(|device| !pending_removals.contains(&device.id));
         let night_approvals = obj.get("nightApprovals").and_then(Value::as_bool) == Some(true);
         let notes_taken = obj
             .get("notesTaken")
@@ -815,6 +961,7 @@ impl Saved {
             private_key,
             public_key: public_key.to_owned(),
             devices,
+            pending_removals,
             night_approvals,
             notes_taken,
             closing,
@@ -907,6 +1054,7 @@ impl PhoneAnywhere {
                 pending: Mutex::new(PendingWaiters::new()),
                 write_lock: Mutex::new(()),
                 serial_lock: Mutex::new(()),
+                device_changes: Mutex::new(()),
                 mcp_opened_on: Mutex::new(None),
                 conn_seq: AtomicU64::new(1),
                 cmd_seq: AtomicU64::new(1),
@@ -986,28 +1134,59 @@ impl PhoneAnywhere {
 
     pub fn load(&self) -> PhoneAnywhereSettings {
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
+        // Preserve the legacy standalone settings read. The window decides
+        // whether a saved room was actually recovered through the checked
+        // variant below, never from this empty snapshot.
+        let _ = self.load_saved_inner();
+        self.inner.settings_snapshot()
+    }
+
+    /// A previously observed marker must actually load before the window
+    /// can publish a phone setting. Return whether the parsed receipt was
+    /// Closing, even if its relay reset has already removed the room by
+    /// the time the window reads the settings.
+    pub fn load_saved_checked(&self, store: &crate::store::Store) -> Result<(PhoneAnywhereSettings, bool), SavedPhoneReceipt> {
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
+        if store.root() != self.inner.options.directory { return Err(SavedPhoneReceipt::Unknown); }
         {
             let st = self.inner.state.lock().unwrap();
-            if st.disposed || st.saved.is_some() {
-                return self.inner.settings_from(&st);
+            if st.disposed { return Err(SavedPhoneReceipt::Unknown); }
+            if let Some(saved) = st.saved.as_ref() {
+                let closing = saved.closing;
+                drop(st);
+                return Ok((self.inner.settings_snapshot(), closing));
             }
         }
-        if let Ok(text) = fs::read_to_string(&self.inner.file)
-            && let Ok(val) = serde_json::from_str::<Value>(&text)
-            && let Some(held) = Saved::from_json(&val)
+        let closing = self.install_saved(checked_saved_phone(store)?);
+        Ok((self.inner.settings_snapshot(), closing))
+    }
+
+    // Called under serial_lock by both load roads.
+    fn load_saved_inner(&self) -> Option<bool> {
         {
-            if held.closing {
-                {
-                    let mut st = self.inner.state.lock().unwrap();
-                    st.saved = Some(held);
-                    st.refused_by_relay = false;
-                }
-                self.inner.connect();
-            } else {
-                self.inner.start(held);
-            }
+            let st = self.inner.state.lock().unwrap();
+            if st.disposed { return None; }
+            if let Some(saved) = st.saved.as_ref() { return Some(saved.closing); }
         }
-        self.inner.settings_snapshot()
+        let text = fs::read_to_string(&self.inner.file).ok()?;
+        let val = serde_json::from_str::<Value>(&text).ok()?;
+        let held = Saved::from_json(&val)?;
+        Some(self.install_saved(held))
+    }
+
+    fn install_saved(&self, held: Saved) -> bool {
+        let closing = held.closing;
+        if closing {
+            {
+                let mut st = self.inner.state.lock().unwrap();
+                st.saved = Some(held);
+                st.refused_by_relay = false;
+            }
+            self.inner.connect();
+        } else {
+            self.inner.start(held);
+        }
+        closing
     }
 
     pub fn set_enabled(&self, enabled: bool) -> PhoneAnywhereSettings {
@@ -1046,6 +1225,7 @@ impl PhoneAnywhere {
                     private_key: Some(pc.private_key),
                     public_key: pc.public_key,
                     devices: Vec::new(),
+                    pending_removals: Vec::new(),
                     night_approvals: false,
                     notes_taken: Vec::new(),
                     closing: false,
@@ -1296,34 +1476,41 @@ impl PhoneAnywhere {
 
     pub fn remove(&self, device: &str) -> PhoneAnywhereSettings {
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
-        let (found, is_connected) = {
+        let _devices = crate::invariants::gate(&self.inner.device_changes);
+        let found = {
             let mut st = self.inner.state.lock().unwrap();
-            if st.disposed {
-                return self.inner.settings_from(&st);
-            }
-            let Some(held) = st.saved.as_mut() else {
+            if st.disposed { return self.inner.settings_from(&st); }
+            let Some(held) = st.saved.as_mut().filter(|held| !held.closing) else {
                 return self.inner.settings_from(&st);
             };
             let before = held.devices.len();
             held.devices.retain(|d| d.id != device);
-            let found = held.devices.len() != before;
+            let found = before != held.devices.len() || held.pending_removals.iter().any(|id| id == device);
             if found {
+                if !held.pending_removals.iter().any(|id| id == device) {
+                    held.pending_removals.push(device.to_owned());
+                }
                 st.keys.remove(device);
                 st.online.remove(device);
             }
-            (found, st.connected)
+            found
         };
-        if !found {
-            return self.inner.settings_snapshot();
-        }
-        if let Some(desk) = &self.inner.options.desk {
-            desk.forget(device);
-        }
-        let _ = self.inner.persist();
-        if is_connected {
-            let _ = self.inner.command(json!({ "t": "remove", "device": device }));
-        }
+        if !found { return self.inner.settings_snapshot(); }
+        if let Some(desk) = &self.inner.options.desk { desk.forget(device); }
+        self.inner.retry_removals(None);
+        drop(_devices);
+        drop(_guard);
+        if self.away_ready() && let Some(away) = &self.inner.options.away { away.refresh(); }
+        self.inner.tell();
         self.inner.settings_snapshot()
+    }
+
+    /// Away refreshes must not publish more alerts while a removal is waiting for its receipt.
+    /// This is local knowledge: an offline relay cannot be changed until the line returns.
+    pub fn away_ready(&self) -> bool {
+        let st = self.inner.state.lock().unwrap();
+        st.connected && !st.disposed && st.saved.as_ref().is_some_and(|held|
+            !held.closing && held.pending_removals.is_empty())
     }
 
     pub fn alert(&self, alert: &PhoneAlert) -> usize {
@@ -1509,6 +1696,8 @@ impl PhoneAnywhere {
     }
 
     pub fn away_open(&self, hash: &str) -> bool {
+        if !self.away_ready() { return false; }
+        let _devices = crate::invariants::gate(&self.inner.device_changes);
         if self
             .inner
             .state
@@ -1516,7 +1705,7 @@ impl PhoneAnywhere {
             .unwrap()
             .saved
             .as_ref()
-            .is_some_and(|s| s.closing)
+            .is_some_and(|s| s.closing || !s.pending_removals.is_empty())
         {
             return false;
         }
@@ -1528,12 +1717,14 @@ impl PhoneAnywhere {
     }
 
     pub fn keep_away_alerts(&self) -> bool {
+        if !self.away_ready() { return false; }
+        let _devices = crate::invariants::gate(&self.inner.device_changes);
         let devices: Vec<(String, PushSubscriptionKeys)> = {
             let st = self.inner.state.lock().unwrap();
             let Some(held) = st.saved.as_ref() else {
                 return false;
             };
-            if !st.connected {
+            if !st.connected || !held.pending_removals.is_empty() {
                 return false;
             }
             held.devices
@@ -1686,7 +1877,9 @@ impl PhoneAnywhereInner {
         let note = if closing {
             Some("Turning off...".to_owned())
         } else {
-            refusal.or_else(|| st.message.clone())
+            refusal.or_else(|| st.message.clone()).or_else(|| st.saved.as_ref()
+                .filter(|held| !held.pending_removals.is_empty())
+                .map(|_| "This phone has been removed here. Waiting for Locust’s relay to confirm.".to_owned()))
         };
         let enabled = st.saved.is_some() && !closing;
         let code = if enabled {
@@ -1748,15 +1941,18 @@ impl PhoneAnywhereInner {
         }
     }
 
-    fn persist(&self) -> Result<(), String> {
+    fn persist(&self) -> Result<(), String> { self.persist_saved(false, None) }
+
+    fn persist_saved(&self, durable: bool, completed: Option<&str>) -> Result<(), String> {
         let _w = crate::invariants::gate(&self.write_lock);
         let held = {
             let st = self.state.lock().unwrap();
             st.saved.clone()
         };
-        let Some(held) = held else {
+        let Some(mut held) = held else {
             return Ok(());
         };
+        if let Some(id) = completed { held.pending_removals.retain(|pending| pending != id); }
         fs::create_dir_all(&self.options.directory).map_err(|e| e.to_string())?;
         let temp = self.file.with_extension("json.tmp");
         let _ = fs::remove_file(&temp);
@@ -1775,8 +1971,48 @@ impl PhoneAnywhereInner {
         }
         let body = serde_json::to_string(&held.to_json()).map_err(|e| e.to_string())?;
         fs::write(&temp, body).map_err(|e| e.to_string())?;
+        if durable { fs::OpenOptions::new().write(true).open(&temp).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?; }
         fs::rename(&temp, &self.file).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if durable { fs::File::open(&self.options.directory).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?; }
+        // Only now is another device grant allowed to see an empty removal list.
+        // Do this under the write gate: a different persistence cannot reintroduce this mark.
+        if let Some(id) = completed {
+            if let Some(saved) = self.state.lock().unwrap().saved.as_mut() {
+                saved.pending_removals.retain(|pending| pending != id);
+            }
+        }
         Ok(())
+    }
+
+    fn device_removal_pending(&self, id: &str) -> bool {
+        self.state.lock().unwrap().saved.as_ref().is_some_and(|held|
+            held.pending_removals.iter().any(|pending| pending == id))
+    }
+
+    // The caller holds device_changes (and, for a remove/reconnect, serial_lock).
+    // The same idempotent relay removal is retried only while its exact durable mark is kept.
+    fn retry_removals(&self, connection: Option<u64>) {
+        const SAVE_FAILED: &str = "This phone is blocked for now, but its removal could not be saved. It may return if Locust closes.";
+        let pending = {
+            let st = self.state.lock().unwrap();
+            let Some(held) = st.saved.as_ref().filter(|held| !held.closing && !st.disposed) else { return; };
+            held.pending_removals.clone()
+        };
+        if pending.is_empty() { return; }
+        if self.persist_saved(true, None).is_err() {
+            self.state.lock().unwrap().message = Some(SAVE_FAILED.into());
+            return;
+        }
+        for device in pending {
+            if !matches!(self.answer_of_on(json!({"t":"remove", "device":device}), connection), CommandAnswer::Ok) { break; }
+            if self.persist_saved(true, Some(&device)).is_err() {
+                self.state.lock().unwrap().message = Some(SAVE_FAILED.into());
+                return;
+            }
+        }
+        let mut st = self.state.lock().unwrap();
+        if st.message.as_deref() == Some(SAVE_FAILED) { st.message = None; }
     }
 
     fn send_frame(&self, frame: Value) -> bool {
@@ -2196,7 +2432,24 @@ impl PhoneAnywhereInner {
                 }
                 self.open_code();
                 self.tell();
-                if let Some(away) = &self.options.away {
+                let removals_waiting = self.state.lock().unwrap().saved.as_ref()
+                    .is_some_and(|held| !held.pending_removals.is_empty());
+                if removals_waiting {
+                    self.spawn_tracked(move |this| {
+                        let _serial = crate::invariants::gate(&this.serial_lock);
+                        let _devices = crate::invariants::gate(&this.device_changes);
+                        this.retry_removals(Some(conn_id));
+                        drop(_devices);
+                        drop(_serial);
+                        this.tell();
+                        let ready = {
+                            let st = this.state.lock().unwrap();
+                            st.connected && st.socket.as_ref().is_some_and(|(id,_)| *id == conn_id)
+                                && st.saved.as_ref().is_some_and(|held| !held.closing && held.pending_removals.is_empty())
+                        };
+                        if ready && let Some(away) = &this.options.away { away.refresh(); }
+                    });
+                } else if let Some(away) = &self.options.away {
                     away.refresh();
                 }
                 if let Some(hooks) = &self.options.hooks {
@@ -2465,6 +2718,9 @@ impl PhoneAnywhereInner {
         let Some(proof) = hello.get("proof").and_then(Value::as_str) else {
             return;
         };
+        if self.device_removal_pending(&device) { return; }
+        let _devices = crate::invariants::gate(&self.device_changes);
+        if self.device_removal_pending(&device) { return; }
         let now = self.now();
         let desk_flag = {
             let mut st = self.state.lock().unwrap();
@@ -2542,6 +2798,7 @@ impl PhoneAnywhereInner {
         from:&str, device:&str, key:&str, link:LinkKeys, hello:&Map<String,Value>) {
         let attempt=GithubArrival{connection,room,from:from.into(),device:device.into(),key:key.into(),
             link,name:clean_name(hello.get("name"))};
+        if self.device_removal_pending(&attempt.device) { attempt.refuse(self,"This phone is being removed."); return; }
         let account={
             let st=self.state.lock().unwrap();
             if !attempt.same_line(&st){return;}
@@ -2573,6 +2830,9 @@ impl PhoneAnywhereInner {
     }
 
     fn finish_github_signin(&self,attempt:GithubArrival,account:(u64,String),epoch:u64,user:Option<u64>){
+        if self.device_removal_pending(&attempt.device) { attempt.refuse(self,"This phone is being removed."); return; }
+        let _devices = crate::invariants::gate(&self.device_changes);
+        if self.device_removal_pending(&attempt.device) { attempt.refuse(self,"This phone is being removed."); return; }
         // The saved identity may have changed (even out and back to the same
         // account) while the question waited. Never carry that old proof.
         if !attempt.current(self,&account,epoch){attempt.refuse(self,GITHUB_SIGNED_OUT);return;}
@@ -2828,10 +3088,16 @@ impl PhoneAnywhereInner {
                 (200u16, json!({ "ok": true }))
             }
         } else if path == "/api/away" {
-            let away = self.options.away.as_ref().and_then(|a| a.for_phone());
-            match away {
-                None => (200u16, json!({ "off": true })),
-                Some(info) => (200u16, json!({ "key": info.key, "repo": info.repo })),
+            let pending = self.state.lock().unwrap().saved.as_ref()
+                .is_some_and(|held| !held.pending_removals.is_empty());
+            if pending {
+                (503u16, json!({"message":"Waiting for Locust’s relay to confirm a phone’s removal."}))
+            } else {
+                let away = self.options.away.as_ref().and_then(|a| a.for_phone());
+                match away {
+                    None => (200u16, json!({ "off": true })),
+                    Some(info) => (200u16, json!({ "key": info.key, "repo": info.repo })),
+                }
             }
         } else {
             let method = if body.is_none() { "GET" } else { "POST" };

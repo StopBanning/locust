@@ -266,6 +266,68 @@ fn job211_handed_and_viewer_save_copy_keeps_window_alive() {
 }
 
 
+// A person's Save a copy chooser can return the original ordinary file.
+#[inline(never)]
+fn job256_copy_window(work: &Path, viewer: bool, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Box<rune::Runtime<State>> {
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.teammates.push(crate::Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(),
+        model: None, runtime: Some("codex".into()), folder: Some(work.display().to_string()), runs_in: "ask".into(), account: None, busy: false });
+    s.conversations.insert("tm".into(), Default::default());
+    if viewer {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+            path: "docs/report.md".into(), start: 0, end: 0
+        }, Ok("made-up original".into()), Some(work));
+    }
+    s.waiting.set_waker(wake);
+    Box::new(rune::Runtime::new(s, |s, _| {
+        if s.file_view.is_some() { crate::reply_actions::viewer(s, &Palette::new(true)).unwrap() }
+        else { col().w(560.0).child(view(s, &[report()], &[], "r1", &Palette::new(true)).unwrap()) }
+    }, (1000.0, 900.0), rune::Env::new(true, 1.0)))
+}
+
+#[test]
+fn job256_save_copy_refuses_the_original_and_preserves_its_bytes() {
+    use std::sync::{Arc, mpsc};
+    let dir = std::env::temp_dir().join(format!("locust-copy-same-{}", locust_core::invariants::unique_nanos()));
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("docs")).unwrap();
+    let source = work.join("docs/report.md");
+    let bytes = b"made-up original\n";
+    for viewer in [false, true] {
+        std::fs::write(&source, bytes).unwrap();
+        let (wake, landed) = mpsc::channel();
+        let mut rt = job256_copy_window(&work, viewer, Arc::new(move || { let _ = wake.send(()); }));
+        for _ in 0..5 { rt.frame(0.05); }
+        let key = if viewer { "file-reader/save" } else { "handed-file-save-r1-0" };
+        let (x,y) = rt.find(key).unwrap();
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.05);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while rt.file_dialog().is_none() {
+            rt.update_if(poll_copies);
+            rt.frame(0.0);
+            if rt.file_dialog().is_some() { break; }
+            let _ = landed.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+            assert!(std::time::Instant::now() < until, "the real copy chooser appears");
+        }
+        while landed.try_recv().is_ok() {}
+        rt.resolve_file_dialog(Some(source.clone())).unwrap();
+        rt.frame(0.05);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            rt.update_if(poll_copies); rt.frame(0.0);
+            if rt.state.handed_copy_jobs.is_empty() { break; }
+            let _ = landed.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
+            assert!(std::time::Instant::now() < until, "the actual copy worker answers");
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(SAVE_FAILED)), "same-file copy is refused");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // index.ts:6682–6716: the original file is the one offered to the chooser.
 // Recheck that authority after the asynchronous chooser, before copying.
 #[cfg(unix)]

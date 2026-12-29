@@ -3621,6 +3621,8 @@ fn github_signs_in_from_the_connectors_card_with_the_code_gh_prints() {
     let (signed_in, approved) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     crate::github_section::use_gh(Arc::new(FakeGh { signed_in: signed_in.clone(), approved: approved.clone(), asked: Mutex::new(vec![]) }));
     let (_dirs, _store, mut rt) = window();
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
     rt.update(|s, _| {
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("connectors");
@@ -3637,6 +3639,9 @@ fn github_signs_in_from_the_connectors_card_with_the_code_gh_prints() {
     assert!(waiting.contains("AB12-CD34") && waiting.contains("Copy code and open GitHub") && waiting.contains("Stop"), "{waiting}");
     click(&mut rt, "github-copy-code");
     assert_eq!(rt.state.github.opened, vec!["https://github.com/login/device".to_owned()]);
+    // Said once the clipboard has it, not when it was asked.
+    pump(&mut rt, "the copied code", |s| s.github.copied);
+    settle(&mut rt);
     assert!(text_in(&rt, "github-card").join(" ").contains("Copied. Open GitHub again"));
 
     // GitHub says yes: gh's account is read again and named on the card.
@@ -4175,7 +4180,7 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     let link = locust_core::locust_link::locust_link_for(&format!("Explain this project to me.{hidden}"));
     rt.update(|s, _| crate::link_open::open(s, &format!("{link}&send=1&folder=%2Ftmp")));
     settle(&mut rt);
-    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings) && !crate::pages::is(&rt.state, crate::pages::Page::Home));
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings) && crate::pages::is(&rt.state, crate::pages::Page::Home));
     assert_eq!(rt.state.draft.text, "Explain this project to me.");
     assert!(rt.state.draft.focused);
     assert!(rt.state.flight.is_none(), "a link sent its message");
@@ -4206,7 +4211,7 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
 // apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts:50.
 #[test]
 fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
-    let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let (_dirs, _store, mut rt) = boxed_version_window();
     rt.update(|s, _| s.draft.replace_text("already here"));
     // On an empty inbox the real window poll leaves the person's own draft alone.
     rt.update(|s, tx| { poll(s, 0.0, tx); });
@@ -4238,6 +4243,9 @@ fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
     assert_eq!(rt.state.draft.text, "my edits", "an expired link leaves the draft alone");
     assert!(rt.state.pending_link.is_none(), "expiration also consumes the pending link");
 
+    // Start the separate exact-limit check with an empty Home box. Existing Home
+    // words are covered by job256_c308_link_keeps_only_the_home_draft.
+    click(&mut rt, "from-a-link-clear");
     rt.update(move |s, tx| {
         crate::link_open::opened(s, "locust://new?prompt=at-the-limit", at, tx);
         assert!(crate::link_open::poll_at(s, at + Duration::from_secs(60)), "a link exactly one minute old is still eligible");
@@ -4249,7 +4257,7 @@ fn newest_link_waits_for_window_poll_and_expires_after_a_minute() {
 // apps/desktop/src/main/locust-links.ts:43–53.
 #[test]
 fn fix_116_the_real_app_builder_delivers_a_launch_link_to_the_composer() {
-    let (_dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let (_dirs, _store, mut rt) = boxed_version_window();
     let placement = crate::launch_placement(None, &[]);
     let app = crate::main_window_app(&placement, "geist-mono");
     rt.update(|s, _| s.draft.replace_text("already here"));
@@ -4263,6 +4271,119 @@ fn fix_116_the_real_app_builder_delivers_a_launch_link_to_the_composer() {
     assert_eq!(rt.state.draft.text, "from the app builder", "the production app's incoming-link hook stages the draft");
     assert!(rt.find("from-a-link").is_some());
     assert!(rt.state.flight.is_none(), "an incoming link never sends");
+}
+
+
+#[test]
+#[inline(never)]
+fn job256_c308_link_keeps_only_the_home_draft() {
+    let (dirs, _store, mut rt) = boxed_version_window();
+    let home_file = dirs.0.join("work/home-note.txt");
+    let away_file = dirs.0.join("work/other-note.txt");
+    std::fs::write(&home_file, "Home's own attachment").unwrap();
+    std::fs::write(&away_file, "Other draft's attachment").unwrap();
+    let home_file = home_file.to_string_lossy().into_owned();
+    let away_file = away_file.to_string_lossy().into_owned();
+
+    let home = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+    click(&mut rt, home);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    rt.update(|s, _| {
+        s.draft.replace_text("Home's own words");
+        s.attached = vec![home_file.clone()];
+    });
+    settle(&mut rt);
+    assert!(rt.find(&format!("attachment-tile-{home_file}")).is_some());
+    let mate = if rt.find("teammate-tm_codec").is_some() { "teammate-tm_codec" } else { "rail-tm_codec" };
+    click(&mut rt, mate);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+    rt.update(|s, _| {
+        s.draft.replace_text("Other draft's words");
+        s.attached = vec![away_file.clone()];
+        s.diff_notes.waiting.push(locust_core::diff_notes::DiffNote {
+            key: "made-up-note".into(), path: "other-note.txt".into(), line: Some(1),
+            kind: '+', code: "fixture line".into(), text: "other draft's note".into(),
+        });
+        let point = locust_core::browser_point::read_browser_point(&json!({
+            "selector":"button#sample", "html":"<button id=sample>Sample</button>", "htmlLength":33,
+            "rect":{"x":4,"y":8,"width":100,"height":30}, "viewport":{"width":800,"height":600},
+            "styles":{"width":"100px"}
+        }), "https://example.invalid/").expect("local made-up point").point;
+        s.page_points.chips.push(locust_core::browser_point::PagePointChip {
+            id:"made-up-part".into(), note:"other draft's part".into(), attachment:None, point,
+        });
+    });
+    settle(&mut rt);
+    assert!(rt.find(&format!("attachment-tile-{away_file}")).is_some());
+    assert_eq!(rt.state.diff_notes.waiting.len(), 1);
+    assert_eq!(rt.state.page_points.chips.len(), 1);
+
+    let placement = crate::launch_placement(None, &[]);
+    let app = crate::main_window_app(&placement, "geist-mono");
+    app.test_deliver_open_url(&mut rt, "locust://new?prompt=Words%20from%20link", std::time::Instant::now());
+    assert_eq!(rt.state.draft.text, "Other draft's words", "the callback merely stages its answer");
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    assert!(rt.state.teammates.get(rt.state.selected).is_none(), "no teammate chosen by an incoming link");
+    assert!(rt.state.ledger.is_none() && rt.state.compare.active_id.is_none());
+    assert_eq!(rt.state.draft.text, "Words from link\n\nHome's own words");
+    assert_eq!(rt.state.attached, [home_file.clone()]);
+    assert!(rt.find(&format!("attachment-tile-{home_file}")).is_some());
+    assert!(rt.find(&format!("attachment-tile-{away_file}")).is_none());
+    assert!(rt.state.diff_notes.waiting.is_empty() && rt.state.page_points.chips.is_empty());
+    assert!(rt.state.flight.is_none(), "not sent");
+    assert!(rt.state.draft.focused && rt.find("from-a-link").is_some());
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    assert_eq!(rt.state.draft.text, "Words from link\n\nHome's own words", "taken just once");
+    // The same link again: its words once. Clear: only the link's words go.
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Words%20from%20link"));
+    assert_eq!(rt.state.draft.text, "Words from link\n\nHome's own words");
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Another%20link"));
+    assert_eq!(rt.state.draft.text, "Another link\n\nHome's own words");
+    settle(&mut rt);
+    click(&mut rt, "from-a-link-clear");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Home's own words");
+    assert_eq!(rt.state.attached, [home_file.clone()]);
+    assert!(rt.find("from-a-link").is_none());
+    // The link's words were changed: Clear puts back what the box held when the link came.
+    rt.update(|s, _| {
+        crate::link_open::open(s, "locust://new?prompt=Words%20from%20link");
+        s.draft.replace_text("Words changed\n\nHome's own words");
+    });
+    settle(&mut rt);
+    click(&mut rt, "from-a-link-clear");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Home's own words");
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Words%20from%20link"));
+    settle(&mut rt);
+
+    let mate = if rt.find("teammate-tm_codec").is_some() { "teammate-tm_codec" } else { "rail-tm_codec" };
+    click(&mut rt, mate);
+    assert_eq!(rt.state.draft.text, "Other draft's words");
+    assert_eq!(rt.state.attached, [away_file]);
+    assert_eq!(rt.state.diff_notes.waiting.len(), 1, "the note stayed with its draft");
+    assert_eq!(rt.state.page_points.chips.len(), 1, "the part stayed with its draft");
+    assert!(rt.find("from-a-link").is_none(), "the notice belongs to Home, not the other draft");
+    let home = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+    click(&mut rt, home);
+    assert_eq!(rt.state.draft.text, "Words from link\n\nHome's own words");
+    assert_eq!(rt.state.attached, [home_file]);
+    assert!(rt.find("from-a-link").is_some(), "Home's unsent notice returns with its words");
+
+    // A send clears its draft and leaves Home within one handler. Exercise
+    // that navigation boundary without actually sending any words.
+    rt.update(|s, tx| {
+        s.draft.clear();
+        crate::select_teammate(s, "tm_codec", tx);
+    });
+    settle(&mut rt);
+    let home = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+    click(&mut rt, home);
+    rt.update(|s, _| s.draft.replace_text("A later Home draft"));
+    settle(&mut rt);
+    assert!(rt.find("from-a-link").is_none(), "an emptied Home draft cannot lend its notice to new words");
 }
 
 /// ReplyPage (0.553): a reply's whole page gets Open the page, which writes it to a folder of its own and runs it in
@@ -5484,7 +5605,8 @@ fn update_installs_the_newer_version_and_the_row_says_updated() {
         fn discover(&self) -> Vec<updates::Discovered> {
             vec![updates::Discovered {
                 id: "codex".into(),
-                version: Some("0.153.0".into()),
+                // What a real look finds: the version the install put there.
+                version: Some(if self.0.lock().unwrap().is_empty() { "0.153.0" } else { "0.156.1" }.into()),
                 executable: Some(updates::Executable {
                     discovered_path: "/opt/homebrew/bin/codex".into(),
                     executable_path: "/opt/homebrew/bin/node".into(),

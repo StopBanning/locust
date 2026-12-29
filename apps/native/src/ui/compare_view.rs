@@ -4405,8 +4405,13 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
             &name, effort.is_some(), narrow, hovered(&key))
             .key(key.clone())
             .label(format!("Model {letter}: {name}"))
+            .focusable(true)
             .expanded(pick_place(s) == Some(PickPlace::Slot(idx)))
-            .on_press(move |s: &mut State| toggle_slot_picker(s, idx));
+            .on_press(move |s: &mut State| toggle_slot_picker(s, idx))
+            .on_key(move |s: &mut State, event, _| {
+                if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
+                toggle_slot_picker(s, idx); true
+            });
         let said = format!("{} / {name}", runtime_display_name(&pick.runtime));
         let chip = crate::hover::tip(s, l, &format!("{key}-tip"), &said,
             row().min_w(0.0).shrink().child(slot_hover(chip, &key))).min_w(0.0).shrink();
@@ -4419,8 +4424,13 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
             let chip = crate::look::controls::composer_effort_chip(l, filled, fast, hovered(&key))
                 .key(key.clone())
                 .label(eff_label)
+                .focusable(true)
                 .expanded(s.compare.effort_menu == Some(idx))
-                .on_press(move |s: &mut State| toggle_slot_effort(s, idx));
+                .on_press(move |s: &mut State| toggle_slot_effort(s, idx))
+            .on_key(move |s: &mut State, event, _| {
+                if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
+                toggle_slot_effort(s, idx); true
+            });
             group = group.child(crate::hover::tip(s, l, &format!("{key}-tip"), &format!("How hard {name} thinks"),
                 row().child(slot_hover(chip, &key))));
         }
@@ -4436,8 +4446,13 @@ pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow:
         let chip = crate::look::controls::composer_footer_chip(l, Some(plus), "", false, 6.0, hovered(key))
             .key(key)
             .label(said.clone())
+            .focusable(true)
             .expanded(pick_place(s) == Some(PickPlace::Slot(picked)))
-            .on_press(move |s: &mut State| toggle_slot_picker(s, picked));
+            .on_press(move |s: &mut State| toggle_slot_picker(s, picked))
+            .on_key(move |s: &mut State, event, _| {
+                if event.key != rune::Key::Enter || event.mods != rune::Mods::default() { return false; }
+                toggle_slot_picker(s, picked); true
+            });
         slots = slots.child(crate::hover::tip(s, l, "compare-add-model-tip", &said, row().child(slot_hover(chip, key))));
     }
     Some(slots)

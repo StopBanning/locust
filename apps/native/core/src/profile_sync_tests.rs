@@ -334,6 +334,8 @@ fn cuts_a_big_conversation_into_pieces_and_sends_again_only_the_piece_that_grew(
         push_profile(&profile.0, &opts),
         SyncPushed::Ok { sent: 1, bytes: 11, .. }
     ));
+    // Another computer puts its pieces back together.
+    assert_eq!(mission_a(&relay, &mine, &keys), Ok(format!("{}y", "x".repeat(CHUNK_BYTES + 10))));
 }
 
 #[test]
@@ -717,6 +719,8 @@ fn are_called_with_this_computers_token_and_their_refusals_said_in_words() {
             SyncHttpReply { status: 200, body: vec![1, 2] },
             SyncHttpReply { status: 404, body: b"{}".to_vec() },
             SyncHttpReply { status: 507, body: br#"{"error":"quota"}"#.to_vec() },
+            SyncHttpReply { status: 204, body: Vec::new() },
+            SyncHttpReply { status: 204, body: Vec::new() },
         ])),
     });
     let remote = HttpSyncRemote::new("https://app.locust.lol/", "ROOM", "TOKEN", mock.clone());
@@ -725,6 +729,8 @@ fn are_called_with_this_computers_token_and_their_refusals_said_in_words() {
     assert_eq!(remote.get("PC", "GONE").unwrap(), None);
     let err = remote.put("ID", &[9]).unwrap_err();
     assert!(err.message.contains("full (1 GB)"));
+    remote.remove("ID").unwrap();
+    remote.remove_all().unwrap();
     let calls = mock.calls.lock().unwrap();
     let lines: Vec<String> = calls.iter().map(|(m, u, _)| format!("{m} {u}")).collect();
     assert_eq!(
@@ -734,6 +740,8 @@ fn are_called_with_this_computers_token_and_their_refusals_said_in_words() {
             "GET https://app.locust.lol/v1/room/ROOM/sync/PC/ID",
             "GET https://app.locust.lol/v1/room/ROOM/sync/PC/GONE",
             "PUT https://app.locust.lol/v1/room/ROOM/sync/ID",
+            "DELETE https://app.locust.lol/v1/room/ROOM/sync/ID",
+            "DELETE https://app.locust.lol/v1/room/ROOM/sync",
         ]
     );
     assert!(calls.iter().all(|(_, _, a)| a == "Bearer TOKEN"));
@@ -981,4 +989,32 @@ fn a_relay_that_keeps_the_line_open_and_says_nothing_ends_the_wait() {
     });
     let answer = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the wait on a silent relay never ended");
     assert!(answer.is_err());
+}
+
+#[test]
+// case: takes nothing of a deleted conversation away until the list without it is up
+fn takes_nothing_of_a_deleted_conversation_away_until_the_list_without_it_is_up() {
+    let profile = a_profile("remove-after");
+    let relay = MemorySyncRelay::new(7);
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z");
+    let before = relay.held.lock().unwrap().len();
+    fs::remove_file(profile.0.join("mission-ledger/mission_b.jsonl")).unwrap();
+    // The relay takes no more this hour: the new list does not go up.
+    *relay.left.lock().unwrap() = Some(0);
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T19:00:00Z");
+    assert_eq!(res, SyncPushed::Err { reason: "too fast".into() });
+    assert_eq!(relay.held.lock().unwrap().len(), before, "nothing removed until the list is up");
+    assert!(relay.removes.lock().unwrap().is_empty());
+    // The copy there still opens whole, the deleted conversation in it.
+    let dest = TempDir::new("reads-after");
+    let SyncPulled::Ok { folder, .. } = pull_profile(&keys, &relay.remote_for("another"), "pc", &dest.0.join("copy")) else {
+        panic!("the standing copy no longer opens")
+    };
+    assert!(folder.join("profile/mission-ledger/mission_b.jsonl").is_file());
+
+    *relay.left.lock().unwrap() = None;
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T20:00:00Z");
+    assert!(matches!(res, SyncPushed::Ok { removed: 1, .. }), "{res:?}");
+    assert!(mission_a(&relay, "pc", &keys).unwrap().contains("first turn"));
 }

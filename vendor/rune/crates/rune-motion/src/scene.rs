@@ -200,6 +200,12 @@ pub struct Presented {
 }
 
 impl Presented {
+    /// Whether nothing [`Scene::take_moved`] tells of differs between two presentations of one node.
+    fn stands_as(&self, other: &Self) -> bool {
+        (self.rect, self.opacity, self.transform, self.anchor, self.blur, self.mask)
+            == (other.rect, other.opacity, other.transform, other.anchor, other.blur, other.mask)
+    }
+
     /// The 2×3 affine for `transform` about `anchor`.
     pub fn affine(&self) -> [f32; 6] {
         self.transform.to_affine(self.anchor)
@@ -302,6 +308,9 @@ impl D {
     }
 }
 
+/// How many moved nodes the scene names; a painter told of more looks at everything.
+const MOVED_KEPT: usize = 256;
+
 /// The render thread's animated tree.
 pub struct Scene {
     store: AnimationStore,
@@ -316,6 +325,8 @@ pub struct Scene {
     out: Vec<Presented>,
     /// What [`Scene::present`] presented after the motion trace wrote its frame, for the next.
     late: Vec<Presented>,
+    /// What was presented since [`Scene::take_moved`], up to one more than [`MOVED_KEPT`].
+    moved: Vec<NodeId>,
     exited: Vec<NodeId>,
     exited_seen: usize,
     to_remove: Vec<u32>,
@@ -346,6 +357,7 @@ impl Scene {
             order_dirty: false,
             out: Vec::new(),
             late: Vec::new(),
+            moved: Vec::new(),
             exited: Vec::new(),
             exited_seen: 0,
             to_remove: Vec::new(),
@@ -793,6 +805,14 @@ impl Scene {
         }
     }
 
+    /// Puts into `moved` the nodes whose place, opacity, transform, blur or mask changed since the last call, some perhaps
+    /// twice. False when they were too many to keep count of: then anything may have moved.
+    pub fn take_moved(&mut self, moved: &mut Vec<NodeId>) -> bool {
+        moved.clear();
+        std::mem::swap(moved, &mut self.moved);
+        moved.len() <= MOVED_KEPT
+    }
+
     /// Recomputes the presented values of dirty nodes and their subtrees, into `out`.
     fn present_dirty(&mut self) {
         let scale = self.store.pixel_scale();
@@ -807,6 +827,8 @@ impl Scene {
             }
             if self.nodes[i].dirty {
                 let p = self.compute(i, scale, reduced, own, parent_dirty);
+                // A growing row dirties all it stands among, most of it where it was.
+                if self.moved.len() <= MOVED_KEPT && !self.nodes[i].last.is_some_and(|was| was.stands_as(&p)) { self.moved.push(p.node); }
                 self.nodes[i].last = Some(p);
                 self.out.push(p);
             }

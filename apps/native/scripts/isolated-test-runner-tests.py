@@ -83,6 +83,57 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 7, result.stderr)
                 self.assertEqual(list(pathlib.Path(parent).iterdir()), [], 'both entries clean the disposable folder')
 
+    def test_old_unowned_folder_survives_a_runner_and_its_own_root_is_cleaned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = pathlib.Path(directory)
+            other = parent / "locust-native-personal-fixture"
+            other.mkdir()
+            note = other / "kept.txt"
+            note.write_text("another test's work")
+            # Modification time is not ownership or liveness.
+            os.utime(other, (1, 1))
+            env = {k:v for k,v in os.environ.items() if not k.upper().startswith("LOCUST_REAL_")}
+            env["LOCUST_TEST_TMP"] = directory
+            result = subprocess.run([sys.executable, str(path), sys.executable,
+                                     "-c", "import sys; sys.exit(7)"],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertTrue(note.is_file(), "the runner must not delete a directory it never created")
+            self.assertEqual(note.read_text(), "another test's work")
+            self.assertEqual(list(parent.iterdir()), [other], "its own temporary directory is cleaned")
+
+    @unittest.skipIf(runner.fcntl is None, 'needs file locks')
+    def test_only_an_old_folder_its_runner_let_go_of_is_swept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = pathlib.Path(directory)
+            folders = {}
+            for name in ('left', 'running', 'young', 'unmarked'):
+                folders[name] = parent / f'locust-native-{name}'
+                folders[name].mkdir()
+                (folders[name] / 'note.txt').write_text(name)
+            held = {name: runner.hold(folders[name]) for name in ('left', 'running', 'young')}
+            held['left'].close()
+            held['young'].close()
+            for name in ('left', 'running'):
+                os.utime(folders[name] / runner.MARK, (1, 1))
+            os.utime(folders['unmarked'], (1, 1))
+            env = {k:v for k,v in os.environ.items() if not k.upper().startswith('LOCUST_REAL_')}
+            env['LOCUST_TEST_TMP'] = directory
+            probe = f"""
+import fcntl, os
+with open(os.path.join(os.environ['LOCUST_TEST_ROOT'], {runner.MARK!r}), 'r+') as mark:
+    try:
+        fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(0)
+raise SystemExit('nobody holds this run')
+"""
+            subprocess.run([sys.executable, str(path), sys.executable, '-c', probe], env=env, check=True)
+            self.assertFalse(folders['left'].exists(), 'a stopped runner has nobody else to clean up after it')
+            for name in ('running', 'young', 'unmarked'):
+                self.assertEqual((folders[name] / 'note.txt').read_text(), name)
+            held['running'].close()
+
     def test_job249_unix_fake_keeps_standing_environment_contract(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

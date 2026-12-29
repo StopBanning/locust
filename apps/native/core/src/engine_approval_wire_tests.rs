@@ -224,3 +224,48 @@ fn repeated_engine_reads_do_not_crowd_out_another_card_and_incoming_cards_cannot
     assert_eq!(approval::tool_use_of("ap_second_fixture"), None);
     assert_eq!(approval::asked_again_of("ap_second_fixture"), None);
 }
+
+#[test]
+fn f501_checked_phone_wire_keeps_the_question_and_approves_only_ordinary_cards() {
+    let root = std::env::temp_dir().join(format!("locust-f501-wire-{}", crate::invariants::unique_nanos()));
+    let root = Fixture(root);
+    let store = crate::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let _guard = native::hooks::install(store, None);
+    let channel = native::approvals_channel();
+    let mission = "mission_f501_wire";
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    let asking = channel.clone();
+    let question = std::thread::spawn(move || asking.ask_codex_with_changes(
+        "run_f501_wire", mission, "codex", "item/tool/requestUserInput",
+        &json!({"questions":[{"id":"q1","question":"Which option?","options":[{"label":"First"}]}]}),
+        json!(1), None, &|| Instant::now() >= deadline));
+    let card = wait_for(|| channel.waiting_for_mission(mission).pop());
+    let reply = answer(&InProcess, &json!({"op":"decide-phone","approvalId":card.approval_id,"approve":true}));
+    let still = channel.waiting_for_mission(mission);
+    let desktop = answer(&InProcess, &json!({"op":"answer","approvalId":card.approval_id,"answers":[["q1",["First"]]]}));
+    let heard = question.join().unwrap();
+    assert_eq!(reply, json!({"error":"Answer this one in Locust on your computer."}));
+    assert_eq!(still.len(), 1);
+    assert_eq!(still[0].approval_id, card.approval_id);
+    assert_eq!(desktop, json!({"ok":null}));
+    assert_eq!(heard, Ok(json!({"answers":{"q1":{"answers":["First"]}}})));
+
+    for (mission, approve, expected) in [("mission_f501_allow", true, "accept"), ("mission_f501_deny", false, "decline")] {
+        let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+        let asking = channel.clone();
+        let run = format!("run_{mission}");
+        let command = std::thread::spawn(move || asking.ask_codex_with_changes(
+            &run, mission, "codex", "item/commandExecution/requestApproval", &json!({"command":"echo fixture"}),
+            json!(1), None, &|| Instant::now() >= deadline));
+        let card = wait_for(|| channel.waiting_for_mission(mission).pop());
+        let reply = answer(&InProcess, &json!({"op":"decide-phone","approvalId":card.approval_id,"approve":approve}));
+        if reply != json!({"ok":null}) {
+            // Clean up quickly if a planted break refuses the call instead.
+            let _ = native::decide_approval(&card.approval_id, Decision::Deny, None);
+        }
+        let heard = command.join().unwrap();
+        assert_eq!(reply, json!({"ok":null}));
+        assert_eq!(heard.unwrap()["decision"], expected);
+        assert!(channel.waiting_for_mission(mission).is_empty());
+    }
+}

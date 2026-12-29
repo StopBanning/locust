@@ -562,3 +562,47 @@ fn with_nothing_installed_send_points_to_the_list_only_where_the_list_is() {
         assert_eq!(crate::composer_wiring::send_blocked_now(&rt.state), Some("The model this is set to is not ready on this machine. Pick another above, or set it up in Settings."));
     }
 }
+
+/// Composer.tsx:2315–2345,2383: Stop and a page without a composer don't
+/// mount MetalSend. Always motion must not leave a deadline behind.
+fn metal_requests(rt: &mut rune::Runtime<State>, from: f64) -> usize {
+    use crate::look::send_metal::{FPS, tick};
+    let mut requests = 0;
+    for i in 0..12 {
+        requests += usize::from(tick(&rt.state, from + i as f64 / FPS).is_some());
+        rt.frame(1.0 / FPS);
+    }
+    requests
+}
+
+#[test]
+fn job256_stop_replaces_metal_and_requests_no_metal_frames() {
+    let mut rt = metal(ready(), "silver", "standard", "always");
+    assert!(metal_frame(&rt).is_some());
+    assert_eq!(metal_requests(&mut rt, 1.0), 12, "mounted Always metal requests its own beat");
+    rt.update(|s, _| {
+        ledger_live_scene(s);
+        s.demo = false;
+        s.draft.text.clear();
+        s.own_turn = Some(OwnTurn { conversation: "synthetic-ledger".into(), tip: Some("synthetic-ledger".into()), before: None });
+    });
+    settle(&mut rt);
+    assert_eq!(element(&rt, "send").label.as_deref(), Some("Stop the running reply"));
+    assert!(metal_frame(&rt).is_none(), "Stop replaced Send");
+    assert_eq!(metal_requests(&mut rt, 2.0), 0, "the absent Send requests no frames");
+}
+
+#[test]
+fn job256_settings_hides_metal_and_return_restarts_its_beat() {
+    let mut rt = metal(ready(), "silver", "standard", "always");
+    assert!(metal_frame(&rt).is_some());
+    assert_eq!(metal_requests(&mut rt, 1.0), 12, "mounted Always metal requests its own beat");
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+    settle(&mut rt);
+    assert!(metal_frame(&rt).is_none());
+    assert_eq!(metal_requests(&mut rt, 2.0), 0, "Settings has no metal and no metal beat");
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+    settle(&mut rt);
+    assert!(metal_frame(&rt).is_some());
+    assert_eq!(metal_requests(&mut rt, 3.0), 12, "returning to Send restores its beat");
+}

@@ -4,6 +4,7 @@ use crate::phone_anywhere::{
     AwayCallbacks, AwayForPhone, DeskCallbacks, HooksCallbacks, McpCallbacks, NOTE_SENDS_WITHIN_MS,
     NoteDelivery, NotesCallbacks, PHONE_ANYWHERE_FILE, PhoneAnywhere, PhoneAnywhereOptions,
     RelayLetter, RelaySocket, RelaySocketCallbacks, away_found_alert_json,
+    PhoneArchiveError, SavedPhoneReceipt, probe_saved_phone, set_aside_damaged_phone_named_for_test as set_aside_damaged_phone_named,
 };
 use crate::phone_host::{PhoneCalls, PhoneSent, PhoneState, PhoneTurn, PhoneWaiting};
 use crate::relay_crypto::{
@@ -150,6 +151,7 @@ struct RoomState {
     pairing: Option<(String, i64, usize)>,
     hold_pair_close_ack: Option<mpsc::Sender<(u64, Option<String>)>>,
     hold_allow_ack:Option<mpsc::Sender<(u64,Option<String>)>>,
+    hold_remove_ack: Option<mpsc::Sender<(u64,Option<String>)>>,
     away_hash: Option<String>,
     away_alerts: Vec<StoredAwayAlert>,
     hooks: HashMap<String, StoredHook>,
@@ -176,6 +178,7 @@ impl RoomState {
             pairing: None,
             hold_pair_close_ack: None,
             hold_allow_ack:None,
+            hold_remove_ack: None,
             away_hash: None,
             away_alerts: Vec::new(),
             hooks: HashMap::new(),
@@ -322,7 +325,8 @@ impl RoomState {
                             p.deliver_close();
                         }
                     }
-                    self.send_done(peer_id, "remove", cmd_id);
+                    if let Some(gate) = self.hold_remove_ack.take() { gate.send((peer_id, cmd_id)).unwrap(); }
+                    else { self.send_done(peer_id, "remove", cmd_id); }
                 }
             }
             "pair-open" if matches!(role, PeerRole::Pc) => {
@@ -1396,6 +1400,7 @@ impl PhoneCalls for FakeCalls {
                 name: None,
                 exact: None,
                 plain: None,
+                answer_on_computer: false,
             }],
             conversations: Vec::new(),
             scout: None,
@@ -3795,4 +3800,285 @@ fn job220_desk_single_slow_call_leaves_next_sealed_frame_free() {
     assert_eq!(b.reply("quick")["value"],"\"quick\"");
     gate.release();
     assert_eq!(b.reply("slow")["value"],"\"history\"");
+}
+
+#[test]
+fn job256_f503_removal_while_disconnected_is_kept_until_the_relay_has_confirmed_it() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-pending-removal-256");
+    let open = Arc::new(AtomicBool::new(true));
+    let make = || {
+        let open = open.clone();
+        let fake = relay.clone();
+        PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.path().clone(), calls: FakeCalls::new(),
+            relay: Arc::new(|| "https://relay.test".to_owned()), refusal: None, changed: None,
+            connect: Arc::new(move |_| if open.load(Ordering::SeqCst) {
+                Ok(fake.connect_line() as Arc<dyn RelaySocket>)
+            } else { Err("offline".into()) }),
+            now: None, protect_file: Some(Arc::new(|_| Ok(()))), retry_ms: Some(Arc::new(|_| 20)),
+            away: None, hooks: None, desk: None, notes: None, github_user: None, computer_name: None, mcp: None,
+        })
+    };
+    let first = make();
+    let on = first.set_enabled(true);
+    relay.wait_for_pairing_offer();
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    until(3_000, || first.settings().devices.len() == 1);
+    open.store(false, Ordering::SeqCst);
+    relay.drop_all();
+    until(3_000, || !first.connected());
+    assert!(first.remove(&phone.device).devices.is_empty());
+    let disk: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    assert_eq!(disk["pendingRemovals"], json!([phone.device]), "the removal must survive process exit before relay confirmation");
+    assert!(relay.room.lock().unwrap().devices.contains_key(&phone.device));
+    first.dispose();
+    let reopened = make();
+    reopened.load();
+    assert!(reopened.settings().devices.is_empty());
+    open.store(true, Ordering::SeqCst);
+    until(3_000, || !relay.room.lock().unwrap().devices.contains_key(&phone.device));
+    until(3_000, || {
+        let disk: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+        disk.get("pendingRemovals").is_none()
+    });
+    assert!(reopened.settings().devices.is_empty());
+    reopened.dispose();
+}
+
+#[test]
+fn job256_f503_before_a_removal_receipt_away_alerts_pause_and_a_failed_write_sends_nothing() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-held-removal-256");
+    let failing = Arc::new(AtomicBool::new(false));
+    let fail_write = failing.clone();
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(), calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()), refusal: None, changed: None,
+        connect: relay.connector(), now: None,
+        protect_file: Some(Arc::new(move |_| if fail_write.load(Ordering::SeqCst) { Err("made-up write failure".into()) } else { Ok(()) })),
+        retry_ms: Some(Arc::new(|_| 20)), away: None, hooks: None, desk: None, notes: None,
+        github_user: None, computer_name: None, mcp: None,
+    });
+    let on = pc.set_enabled(true);
+    relay.wait_for_pairing_offer();
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    failing.store(true, Ordering::SeqCst);
+    let held = pc.remove(&phone.device);
+    assert!(held.devices.is_empty());
+    assert!(held.message.as_deref().is_some_and(|words| words.contains("could not be saved")));
+    assert!(relay.room.lock().unwrap().devices.contains_key(&phone.device), "no relay removal before the disk write");
+    assert!(!pc.keep_away_alerts(), "while removal is not confirmed no away alert is republished");
+    failing.store(false, Ordering::SeqCst);
+    let (gate, wait) = mpsc::channel();
+    relay.room.lock().unwrap().hold_remove_ack = Some(gate);
+    let pc2 = pc.clone();
+    let id = phone.device.clone();
+    let worker = std::thread::spawn(move || pc2.remove(&id));
+    let (peer, id) = wait.recv_timeout(Duration::from_secs(3)).expect("retry reached the relay");
+    let disk: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    assert_eq!(disk["pendingRemovals"], json!([phone.device]), "an answer not received is not an answer");
+    assert!(!pc.keep_away_alerts());
+    relay.room.lock().unwrap().send_done(peer, "remove", id);
+    assert!(worker.join().unwrap().devices.is_empty());
+    assert!(pc.keep_away_alerts());
+    pc.dispose();
+}
+
+#[test]
+fn job256_s1_archive_refuses_an_existing_name_and_a_changed_damaged_record() {
+    let root = TempDir::new("locust-phone-archive-256");
+    let store = crate::store::Store::new(root.path().join("native"), root.path().join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let marker = store.root().join(PHONE_ANYWHERE_FILE);
+    let old = b"{broken original";
+    std::fs::write(&marker, old).unwrap();
+    let SavedPhoneReceipt::Damaged(reviewed) = probe_saved_phone(&store) else { panic!("the bytes are damaged"); };
+    let target = format!("{PHONE_ANYWHERE_FILE}.damaged-fixture");
+    let kept = store.root().join(&target);
+    std::fs::write(&kept, b"earlier preserved bytes").unwrap();
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &target), Err(PhoneArchiveError::Unchanged)));
+    assert!(std::fs::read(&marker).unwrap() == old);
+    assert!(std::fs::read(&kept).unwrap() == b"earlier preserved bytes");
+    let changed = b"{different damaged record";
+    std::fs::write(&marker, changed).unwrap();
+    let fresh = format!("{PHONE_ANYWHERE_FILE}.damaged-other-fixture");
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &fresh), Err(PhoneArchiveError::Unchanged)));
+    assert!(std::fs::read(&marker).unwrap() == changed);
+    assert!(!store.root().join(fresh).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn job256_s1_archive_held_by_another_program_is_refused_and_unknown_receipt_is_not_repeated() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = TempDir::new("locust-phone-archive-win-256");
+    let store = crate::store::Store::new(root.path().join("native"), root.path().join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let marker = store.root().join(PHONE_ANYWHERE_FILE);
+    let bytes = b"{damaged sample";
+    std::fs::write(&marker, bytes).unwrap();
+    let SavedPhoneReceipt::Damaged(reviewed) = probe_saved_phone(&store) else { panic!("the bytes are damaged"); };
+    let target = format!("{PHONE_ANYWHERE_FILE}.damaged-fixture");
+    let sharing = std::fs::OpenOptions::new().read(true).share_mode(1).open(&marker).unwrap();
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &target), Err(PhoneArchiveError::Unchanged)));
+    assert!(std::fs::read(&marker).unwrap() == bytes);
+    assert!(!store.root().join(&target).exists());
+    drop(sharing);
+    crate::store_windows::after_published_for_test(|| Err(std::io::Error::other("made-up receipt failure")));
+    assert!(matches!(set_aside_damaged_phone_named(&store, reviewed, &target), Err(PhoneArchiveError::Unknown)));
+    assert!(!marker.exists());
+    assert!(std::fs::read(store.root().join(target)).unwrap() == bytes);
+}
+
+// case: never sends one twice, even when the relay hands the same note back after a restart
+#[test]
+fn never_sends_a_note_twice_when_the_relay_hands_it_back_after_a_restart_and_writes_it_down_before_it_sends() {
+    let relay = MemoryRelay::new(None);
+    let mut off = off_with_a_phone(&relay);
+    let nid = random_text(16);
+    let same = json!({ "nid": nid, "missionId": "m1", "text": "Once only", "t": now_ms() });
+    off.session.send_note(same.clone(), None, "n1");
+
+    let file = off.dir.path().join(PHONE_ANYWHERE_FILE);
+    let written_first = Arc::new(AtomicBool::new(false));
+    let seen = written_first.clone();
+    let (file_c, nid_c) = (file.clone(), nid.clone());
+    let deliver = Arc::new(DeliverFn(
+        Box::new(move |_, _| {
+            // Asserting here would be swallowed: the product takes a panic in delivery for "unsure".
+            seen.store(std::fs::read_to_string(&file_c).is_ok_and(|t| t.contains(&nid_c)), Ordering::SeqCst);
+            NoteDelivery::Sent
+        }),
+        Mutex::new(Vec::new()),
+    ));
+    let pc = make_pc(&relay, off.dir.path().clone(), FakeCalls::new(), None, None, None, Some(deliver.clone()));
+    pc.load();
+    let mut ask_n = 1;
+    until(3_000, || {
+        ask_n += 1;
+        off.session.my_notes(&format!("chk{ask_n}")).is_empty()
+    });
+    assert_eq!(deliver.1.lock().unwrap().len(), 1);
+    assert!(written_first.load(Ordering::SeqCst), "delivered before it was written down");
+    pc.dispose();
+    until(3_000, || relay.room.lock().unwrap().pc_peer_id(None).is_none());
+
+    // The relay hands the same note back to a Locust started again from the same folder.
+    off.session.send_note(same, None, "n2");
+    let again = make_pc(&relay, off.dir.path().clone(), FakeCalls::new(), None, None, None, Some(deliver.clone()));
+    again.load();
+    until(3_000, || {
+        ask_n += 1;
+        off.session.my_notes(&format!("chk{ask_n}")).is_empty()
+    });
+    again.dispose();
+    assert_eq!(deliver.1.lock().unwrap().len(), 1, "sent again after a restart");
+}
+
+#[test]
+// case: a removed phone stays removed after a restart
+fn a_removed_phone_is_gone_from_the_file_at_once_and_does_not_come_back_after_a_restart() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-remove-kept");
+    let pc = make_pc(&relay, dir.path().clone(), FakeCalls::new(), None, None, None, None);
+    let on = pc.set_enabled(true);
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    assert!(std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap().contains(&phone.device));
+
+    pc.remove(&phone.device);
+    let saved = std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap();
+    assert!(!saved.contains(&phone.device), "the removed phone and its keys are still on disk");
+    pc.dispose();
+
+    let again = make_pc(&relay, dir.path().clone(), FakeCalls::new(), None, None, None, None);
+    assert!(again.load().devices.is_empty());
+    again.dispose();
+}
+
+#[cfg(unix)]
+#[test]
+// case: keeps the phone link's file readable by this user alone
+fn keeps_the_phone_links_file_readable_by_this_user_alone_with_no_other_protection() {
+    use std::os::unix::fs::PermissionsExt;
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-phone-mode");
+    // The window gives no protect_file of its own, so the file's own mode is all there is.
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()),
+        refusal: None,
+        changed: None,
+        connect: relay.connector(),
+        now: None,
+        protect_file: None,
+        retry_ms: Some(Arc::new(|_| 20)),
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    pc.set_enabled(true);
+    let file = dir.path().join(PHONE_ANYWHERE_FILE);
+    assert!(file.exists());
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    pc.dispose();
+}
+
+#[test]
+// case: does nothing a phone asks, and takes no frame, when its clock is far from this computer's
+fn does_nothing_a_phone_asks_and_takes_no_frame_when_its_clock_is_far_from_this_computers() {
+    struct RecordDesk(Mutex<Vec<Value>>);
+    impl DeskCallbacks for RecordDesk {
+        fn frame(&self, _device: &str, asks: Vec<Value>) {
+            self.0.lock().unwrap().extend(asks);
+        }
+        fn forget(&self, _device: &str) {}
+    }
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-skew");
+    let calls = FakeCalls::new();
+    let desk = Arc::new(RecordDesk(Mutex::new(Vec::new())));
+    let pc = make_pc(&relay, dir.path().clone(), calls.clone(), None, None, Some(desk.clone()), None);
+    let on = pc.set_enabled(true);
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    // A moment in 1970: as far from this computer's clock as a request can be.
+    let long_ago = 1i64;
+    let sealed = |payload: Value| {
+        let boxed = seal_json(&phone.keys.seal, &payload, &aad_of(&phone.room, &phone.device, Direction::DeviceToPc)).unwrap();
+        json!({ "t": "send", "to": "pc", "n": boxed.n, "c": boxed.c }).to_string()
+    };
+
+    let stale = json!({ "v": 1, "kind": "req", "id": "old", "seq": 1, "t": long_ago, "path": "/api/send",
+        "body": { "missionId": "m1", "text": "From a wrong clock" } });
+    device.line.send(sealed(stale)).unwrap();
+    let ans = device.reader.next_matching(3_000, |f| f.get("t").and_then(Value::as_str) == Some("msg")).expect("an answer");
+    let said = open_json(&phone.keys.open, ans["n"].as_str().unwrap(), ans["c"].as_str().unwrap(),
+        &aad_of(&phone.room, &phone.device, Direction::PcToDevice)).unwrap();
+    assert_eq!(said["id"], "old");
+    assert_eq!(said["status"], 400, "{said}");
+    assert!(said["data"]["message"].as_str().unwrap_or_default().contains("clock"), "{said}");
+    // The same phone, with its clock right, is heard.
+    device.seq = 1;
+    assert_eq!(device.ask("/api/send", Some(json!({ "missionId": "m1", "text": "Now" }))).0["status"], 200);
+
+    assert_eq!(pc.set_desk(&phone.device, true).devices[0].desk, Some(true));
+    let session = random_text(9);
+    device.line.send(sealed(json!({ "v": 1, "kind": "desk", "s": session, "q": 1, "t": long_ago,
+        "items": [{ "kind": "hello", "id": "stale" }] }))).unwrap();
+    let frame = sealed(json!({ "v": 1, "kind": "desk", "s": session, "q": 2, "t": now_ms(), "items": [{ "kind": "hello", "id": "fresh" }] }));
+    device.line.send(frame).unwrap();
+    until(3_000, || !desk.0.lock().unwrap().is_empty());
+    pc.dispose();
+    assert_eq!(*desk.0.lock().unwrap(), vec![json!({ "kind": "hello", "id": "fresh" })]);
+    assert_eq!(*calls.sent.lock().unwrap(), vec![("m1".to_owned(), "Now".to_owned())]);
 }

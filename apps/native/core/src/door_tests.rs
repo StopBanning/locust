@@ -413,6 +413,7 @@ fn engine_reads_usage_and_saves_teammate_model_under_org_policy() {
     let denied = engine.save_model("tm_codec", &json!({"runtime": "codex", "model": "gpt-6.2-sol", "mode": "auto", "effort": "high"})).unwrap_err();
     crate::org_policy::use_policy_on_this_thread(None);
     assert!(denied.contains("gpt-6.2-sol") && denied.contains("not allowed"), "{denied}");
+    assert_eq!(crate::people::team(&store).unwrap()["teammates"][0]["route"]["model"], "gpt-6.1-sol", "the refused model was not saved");
 
     // Without policy refusal, the new model is saved to teammates.json.
     engine.save_model("tm_codec", &json!({"runtime": "codex", "model": "gpt-6.2-sol", "mode": "auto", "effort": "high"})).unwrap();

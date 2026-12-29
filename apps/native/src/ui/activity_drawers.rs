@@ -673,10 +673,10 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         .child(list)
 }
 
-/// A changed file's row's Copy: the file as it reads now, from the conversation's folder, read as a handed file's Copy
-/// reads it (`text_files::read_for_copy`); a file that cannot be read says why.
+/// A changed file's row's Copy: the file as it reads now, from the folder its turn ran in (the teammate may work
+/// elsewhere since, where the same path is another project's file), read as a handed file's Copy reads it
+/// (`text_files::read_for_copy`); a file that cannot be read says why.
 fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority, key: &str) {
-    let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
     let (file,roots) = if let Some(side)=&authority.beside {
         super::handed_files::copy_beside_file(s,side,key,path);
         return;
@@ -687,12 +687,14 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
             Err(None) => return,
         }
     } else {
-        let file = match &folder {
-            Some(folder) => std::path::Path::new(folder).join(path),
-            None => std::path::PathBuf::from(path),
+        let ran_in = authority.mission.as_deref()
+            .and_then(|id| s.ledger.as_ref()?.snapshot.turn_metas.iter().find(|turn| turn.mission_id == id))
+            .and_then(|turn| turn.cwd.clone()).filter(|folder| std::path::Path::new(folder).is_absolute());
+        let Some(folder) = ran_in.map(std::path::PathBuf::from) else {
+            return refuse_foot_copy(s, tx, key, UNREACHABLE_FILE);
         };
-        let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
-        if roots.is_empty() || !crate::file_menu::inside_on_disk(&file, &roots) {
+        let (file, roots) = (folder.join(path), vec![folder]);
+        if !crate::file_menu::inside_on_disk(&file, &roots) {
             return refuse_foot_copy(s, tx, key, UNREACHABLE_FILE);
         }
         (file,roots)
@@ -1069,6 +1071,10 @@ fn shell_output_foot(s: &State, key: &str, output: &str, l: &crate::look::contro
 
 pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: &str) -> El {
     activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false, false)
+}
+/// A lone step in the thread, with the turn it belongs to.
+pub(super) fn activity_item_for_thread(item: &ledger::Item, p: &Palette, s: &State, scope: &str, mission: Option<&str>) -> El {
+    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::of(s, mission), false, false)
 }
 pub(super) fn activity_plan_for_column(item: &ledger::Item, p: &Palette, s: &State, scope: &str, column: &super::compare_view::ColumnFiles) -> El {
     activity_item_with_files(item, p, s, scope, Vec::new(), &CloudFileAuthority::column(column), false, false)

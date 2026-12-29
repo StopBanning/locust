@@ -349,6 +349,8 @@ mod paint_content;
 mod hit;
 #[path = "runtime/paint/build.rs"]
 mod build;
+#[path = "runtime/paint/still_runs.rs"]
+mod still_runs;
 #[path = "runtime/paint/unseen.rs"]
 mod unseen;
 #[doc(hidden)]
@@ -514,6 +516,10 @@ pub struct Runtime<S: 'static> {
     /// How many elements the last picture's short road took (`unseen`). For tests.
     #[doc(hidden)]
     pub unseen_rows: usize,
+    /// How many of those stood from the picture before (`still_runs`). For tests.
+    #[doc(hidden)]
+    pub still_rows: usize,
+    still: still_runs::StillRuns,
     /// Sideways scroll of focused single-line fields, in points, keyed by node path.
     input_scroll: HashMap<String, f32>,
     dissolve_scratch: Vec<bool>,
@@ -711,6 +717,7 @@ pub struct Runtime<S: 'static> {
     pub copy_request: Option<crate::ClipboardWrite>,
     // Outer None: no read; inner None: app-level paste rather than a focused editor.
     pub(crate) paste_request: Option<Option<String>>,
+    pub(crate) field_paste_request: Option<crate::runtime::field_menu::FieldSeat>,
     /// `Tx::read_clipboard` reads for the shell to start, by id.
     pub(crate) read_requests: Vec<crate::clipboard::Purpose>,
     /// Their callbacks, until the clipboard answers.
@@ -957,6 +964,8 @@ impl<S: 'static> Runtime<S> {
             plain: Vec::new(),
             plain_at: None,
             unseen_rows: 0,
+            still_rows: 0,
+            still: Default::default(),
             last_dt: 0.0,
             has_pixel_aspect: false,
             has_drawn_layout: false,
@@ -1063,6 +1072,7 @@ impl<S: 'static> Runtime<S> {
             ime_reset: false,
             copy_request: None,
             paste_request: None,
+            field_paste_request: None,
             read_requests: Vec::new(),
             clipboard_reads: Vec::new(),
             pill_copy: None,

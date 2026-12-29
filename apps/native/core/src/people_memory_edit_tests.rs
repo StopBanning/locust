@@ -44,3 +44,22 @@ fn an_edit_holding_a_secret_is_refused_for_the_secret() {
     assert_eq!(change_memory(&store, &id, "edit", Some(words)), Err(crate::secrets::secret_refusal(kind)));
     assert_eq!(memories(&store).unwrap()["memories"][0]["text"], "Tests run with pnpm test.");
 }
+
+#[test]
+fn job256_f1008_persons_punctuation_edit_is_not_learned_memory_deduplication() {
+    let (_t, store, id) = kept_memory();
+    change_memory(&store, &id, "edit", Some("Use C++")).unwrap();
+    change_memory(&store, &id, "edit", Some("Use C#")).unwrap();
+    let file = memories(&store).unwrap();
+    let row = &file["memories"][0];
+    assert_eq!(row["memoryId"], id);
+    assert_eq!(row["text"], "Use C#");
+    assert_eq!(row["previousText"], "Use C++");
+    assert_eq!(row["updatedBy"]["name"], "you");
+    // Learned un-named memories still use the existing punctuation-blind
+    // de-duplication. Only the person's explicit Edit is an exact rewrite.
+    let added = add_memory_for(&store, "Use C++", None, "workspace", "ws_test",
+        json!({"name":"Codec"}), "kept", Some("made-up-turn")).unwrap();
+    assert_eq!(added, Added::Nothing);
+    assert_eq!(memories(&store).unwrap(), file);
+}

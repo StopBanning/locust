@@ -191,6 +191,7 @@ fn request_prepare(folder: &Path, set_up: bool) -> Request {
 fn setup(folder: &Path, consent: SetupConsent) -> Request {
     Request::Setup {
         folder: folder.to_owned(),
+        reviewed_repo: "acme/hearth".into(),
         version: Some("1.18.27".into()),
         agent: None,
         consent,
@@ -834,7 +835,7 @@ fn job213_setup_and_settings_share_the_one_sign_in_controller() {
     }).unwrap();
     started.recv_timeout(Duration::from_secs(30)).unwrap();
     let replacement = service.request(Request::Setup {
-        folder: f.root.clone(), version: Some("1.2.3".into()), agent: Some(CloudAgent::Claude),
+        folder: f.root.clone(), reviewed_repo: "acme/hearth".into(), version: Some("1.2.3".into()), agent: Some(CloudAgent::Claude),
         consent: SetupConsent::Confirmed,
     }).unwrap();
     assert!(prior.was_cancelled(), "Setup and Settings replace the same held sign-in");
@@ -872,4 +873,19 @@ fn job223_f_cloud_browser_reads_fail_closed_and_bind_the_exact_stored_copy(){
     let outside=f.root.join("elsewhere.json");fs::rename(&f.paths.native_turns,&outside).unwrap();
     std::os::unix::fs::symlink(outside,&f.paths.native_turns).unwrap();
     assert!(result(&service,turns(folder)).is_err());
+}
+
+#[test]
+fn job256_c504_setup_refuses_a_repository_other_than_the_one_reviewed() {
+    let f = Fixture::new(EMPTY);
+    let ports = Arc::new(FakePorts::default());
+    let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let old = Request::Setup {
+        folder: f.root.clone(), reviewed_repo: "acme/other".into(),
+        version: Some("1.18.27".into()), agent: None, consent: SetupConsent::Confirmed,
+    };
+    let refused = result(&service, old);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0, "an old review cannot create a different computer");
+    assert_eq!(ports.lists.load(Ordering::SeqCst), 0, "refuse before reading the remote computer list");
+    assert!(matches!(refused, Err(ref message) if message == "The repository changed since you reviewed it. Review it again before setting up your cloud computer."));
 }

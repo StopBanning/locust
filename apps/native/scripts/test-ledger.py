@@ -88,7 +88,7 @@ def main():
           + ", ".join(f"{counts.get(s, 0)} {s}" for s in STATUSES) + ".")
     for f in gone:
         print(f"not in this checkout (kept): {f}")
-    if "--add" in sys.argv[1:]:
+    if "--add" in sys.argv[1:] and not bad:
         for f in new:
             rows[f] = dict(file=f, round="", status="waiting", rust="", note="")
         out = ["\t".join(FIELDS)] + ["\t".join(rows[f][k] for k in FIELDS) for f in sorted(rows)]

@@ -240,10 +240,39 @@ pub fn path_of(store: &Store, id: &str) -> Result<Option<String>, String> {
         .map(|f| f.path))
 }
 
+/// Worker road (folders.ts:178–182): use the folder, then read its origin
+/// from local configuration. A missing/unreadable config cannot undo use.
 pub fn use_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, String> {
+    let entry = use_folder_without_probe(store, path, now)?;
+    Ok(learn_remote(store, &entry).ok().flatten().unwrap_or(entry))
+}
+
+/// The immediate window path records the folder without reading its git
+/// configuration. Its own background receipt can fill the origin later.
+pub fn use_folder_without_probe(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, String> {
     let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
     let folders = load_locked(store)?;
     use_folder_locked(store, path, now, folders)
+}
+
+/// An origin read is not a second folder-choice writer. Keep only a new
+/// origin for the exact observed folder/visit, under the registry gate;
+/// a moved or more recently saved row wins. No git command or network.
+pub fn learn_remote(store: &Store, chosen: &KnownFolder) -> Result<Option<KnownFolder>, String> {
+    if chosen.remote.is_some() { return Ok(None); }
+    let path = Path::new(&chosen.path);
+    let Some(identity) = identity_of(path) else { return Ok(None); };
+    let Some(remote) = crate::restored_folders::folder_remote(path) else { return Ok(None); };
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    if identity_of(path).as_deref() != Some(identity.as_str()) { return Ok(None); }
+    let mut folders = load_locked(store)?;
+    let Some(row) = folders.iter_mut().find(|row| row.id == chosen.id && row.path == chosen.path) else { return Ok(None); };
+    if row.remote.is_some() { return Ok(Some(row.clone())); }
+    if row.last_used_at != chosen.last_used_at || row.previous_path != chosen.previous_path { return Ok(None); }
+    row.remote = Some(remote);
+    let learned = row.clone();
+    save_locked(store, &folders)?;
+    Ok(Some(learned))
 }
 
 /// Caller already holds the remembered workspace choice; the window cannot
@@ -656,6 +685,44 @@ mod tests {
         let matches = crate::restored_folders::find_restored_folders(&list(&store).unwrap(), &home);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].candidate.as_deref(), replacement.to_str());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job256_f1708_worker_learns_new_remote_and_preserves_the_saved_origin() {
+        let (root, store) = temp_pair();
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let remote = "https://example.invalid/team/sample.git";
+        std::fs::write(project.join(".git/config"), format!("[remote \"origin\"]\nurl = {remote}\n")).unwrap();
+        let chosen = try_use_known_folder(&store, &project, "first").unwrap();
+        assert!(chosen.remote.is_none(), "the fast chooser does not read config");
+        let learned = use_folder(&store, &project, "second").unwrap();
+        assert_eq!(learned.remote.as_deref(), Some(remote));
+        assert_eq!(list(&store).unwrap().remove(0), learned);
+        std::fs::write(project.join(".git/config"), "[remote \"origin\"]\nurl = https://example.invalid/team/changed.git\n").unwrap();
+        let reused = use_folder(&store, &project, "third").unwrap();
+        assert_eq!(reused.remote.as_deref(), Some(remote), "a saved origin is never replaced");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job256_f1708_stale_folder_lookup_does_not_replace_a_new_visit_or_moved_row() {
+        let (root, store) = temp_pair();
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::write(project.join(".git/config"), "[remote \"origin\"]\nurl = https://example.invalid/team/sample.git\n").unwrap();
+        let old = try_use_known_folder(&store, &project, "old").unwrap();
+        let newer = try_use_known_folder(&store, &project, "newer").unwrap();
+        assert_eq!(learn_remote(&store, &old).unwrap(), None);
+        assert_eq!(list(&store).unwrap().remove(0), newer);
+        let moved = root.join("moved");
+        std::fs::create_dir(&moved).unwrap();
+        move_folder(&store, &old.id, &moved).unwrap();
+        assert_eq!(learn_remote(&store, &newer).unwrap(), None);
+        let row = list(&store).unwrap().remove(0);
+        assert_eq!(row.path, moved.to_string_lossy());
+        assert!(row.remote.is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -429,6 +429,32 @@ fn says_what_the_run_was_refused_permission_to_do_on_an_otherwise_successful_res
 }
 
 #[test]
+fn a_card_nobody_answered_leaves_one_true_line_where_it_was() {
+    let call = |id: &str, name: &str, input: Value| json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":id,"name":name,"input":input}]}});
+    for (name, input, words) in [
+        ("Bash", json!({"command":"npm publish"}),
+            "Claude asked to use Bash `npm publish`. Nobody answered in 10 minutes, so Locust said no. Ask Claude to try again."),
+        ("AskUserQuestion", json!({"questions":[{"question":"Which runner should the suite use?"}]}),
+            "Claude asked: Which runner should the suite use? Nobody answered in 10 minutes. Send your answer as a message."),
+    ] {
+        let mut claude = normalizer();
+        record(&mut claude, tool_start("toolu_1", name));
+        record(&mut claude, call("toolu_1", name, input.clone()));
+        let events = record(&mut claude, tool_result("toolu_1", true, NOBODY_ANSWERED));
+        assert_eq!(diagnostics(&events), [words]);
+        let row = events.iter().find(|e| e.kind == "tool.failed").unwrap();
+        assert_eq!((&row.payload["status"], &row.payload["output"]), (&json!("refused"), &json!(NOBODY_ANSWERED)));
+        let end = record(&mut claude, json!({"type":"result","subtype":"success","is_error":false,"result":"ok",
+            "permission_denials":[{"tool_name":name,"tool_use_id":"toolu_1","tool_input":input}]}));
+        assert!(diagnostics(&end).is_empty(), "the turn's end does not say it again, or blame a printed run");
+    }
+    // Somebody's own no is not a wait that ran out.
+    let mut claude = normalizer();
+    record(&mut claude, tool_start("toolu_2", "Bash"));
+    assert!(diagnostics(&record(&mut claude, tool_result("toolu_2", true, "The person said no."))).is_empty());
+}
+
+#[test]
 fn stays_quiet_when_nothing_was_refused() {
     // case: stays quiet when nothing was refused
     let events = record(&mut normalizer(), json!({"type":"result","subtype":"success","is_error":false,"result":"ok","permission_denials":[]}));

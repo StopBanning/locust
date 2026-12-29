@@ -3,7 +3,7 @@
 //! panics where they differ.
 use std::sync::{Mutex, MutexGuard};
 
-use rune::{Color, Cx, El, Env, Runtime, ScrollSpec, col, el, row, set_unseen_road, text};
+use rune::{Color, Cx, El, Env, GrowthSpec, Runtime, ScrollSpec, col, el, row, set_unseen_road, text};
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -24,6 +24,8 @@ struct List {
     tall: bool,
     pale: bool,
     more: usize,
+    /// Something above the list opened, which slides the whole of it.
+    pushed: bool,
 }
 
 const INK: Color = Color { r: 0.9, g: 0.9, b: 0.9, a: 1.0 };
@@ -47,6 +49,7 @@ fn one(k: usize, s: &List) -> El {
 fn view(s: &List, _: &mut Cx<List>) -> El {
     let rows: Vec<El> = (0..s.rows + s.more).map(|k| one(k, s)).collect();
     col().size(300.0, 400.0)
+        .child(el().w_full().h(if s.pushed { 90.0 } else { 10.0 }))
         .child(col().key("scroll").size(300.0, 200.0).scroll(ScrollSpec { stick_bottom: false }).child(col().key("list").w_full().children(rows)))
         .child(text("under the list").color(INK))
 }
@@ -75,6 +78,8 @@ fn walk(rt: &mut Runtime<List>) -> Vec<String> {
     rt.update(|s, _| (s.pale, s.more) = (true, 5));
     look(rt, 5);
     look(rt, 60);
+    rt.update(|s, tx| { s.pushed = true; tx.animated(); });
+    look(rt, 30);
     rt.set_view_zoom(1.25);
     look(rt, 2);
     rt.set_view_zoom(1.0);
@@ -87,10 +92,13 @@ fn walk(rt: &mut Runtime<List>) -> Vec<String> {
 
 #[test]
 fn the_picture_and_every_rows_place_are_the_same_on_both_roads() {
-    let long = { let _road = road("off"); walk(&mut list(60)) };
-    let short = { let _road = road("on"); walk(&mut list(60)) };
-    assert_eq!(long.len(), short.len());
-    for (k, (long, short)) in long.iter().zip(&short).enumerate() { assert!(long == short, "look {k} differs"); }
+    // In the longer list more rows glide at once than the scene names one by one.
+    for rows in [60, 400] {
+        let long = { let _road = road("off"); walk(&mut list(rows)) };
+        let short = { let _road = road("on"); walk(&mut list(rows)) };
+        assert_eq!(long.len(), short.len());
+        for (k, (long, short)) in long.iter().zip(&short).enumerate() { assert!(long == short, "look {k} of {rows} rows differs"); }
+    }
 }
 
 #[test]
@@ -111,4 +119,95 @@ fn most_of_a_long_list_takes_the_short_road_and_no_row_in_sight_does() {
     let mut few = list(5);
     few.frame(1.0 / 60.0);
     assert_eq!(few.unseen_rows, 0, "all five rows are in sight");
+}
+
+#[test]
+fn hidden_rows_stand_between_two_pictures_until_something_moves_them() {
+    let _road = road("on");
+    let mut rt = list(600);
+    rt.frame(1.0 / 60.0);
+    let (still, hidden) = (rt.still_rows, rt.unseen_rows);
+    assert!(still * 4 > hidden, "{still} of {hidden} hidden elements stood");
+    rt.wheel(100.0, 100.0, -330.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.still_rows, 0, "every row is somewhere else after a scroll");
+    for _ in 0..90 { rt.frame(1.0 / 60.0); }
+    assert!(rt.still_rows > 0, "they stand again once the scroll has ended");
+    rt.update(|_, _| {});
+    rt.frame(0.0);
+    assert_eq!(rt.still_rows, 0, "a commit may have changed any of them");
+}
+
+/// Six words to a row, in a stack whose rows grow into place; `tall` opens the first row and `pale` fades a hidden one.
+fn growing(s: &List, _: &mut Cx<List>) -> El {
+    let rows = (0..s.rows + s.more).map(|k| {
+        let words = (0..12).map(move |w| text(format!("word {w} of row {k}")).color(INK).opacity(if s.pale && k == 30 && w == 3 { 0.3 } else { 1.0 }));
+        col().key(format!("g{k}")).w_full().h(if s.tall && k == 0 { 400.0 } else { 160.0 }).justify_end().children(words)
+    });
+    col().size(300.0, 400.0)
+        .child(col().key("scroll").size(300.0, 200.0).scroll(ScrollSpec { stick_bottom: false }).child(col().key("list").w_full().growth(GrowthSpec::default()).children(rows)))
+}
+
+#[test]
+fn hidden_rows_that_grow_shift_or_fade_on_their_own_are_walked_again() {
+    let walk = |name: &str| {
+        let _road = road(name);
+        let mut rt = Runtime::new(List { rows: 60, ..List::default() }, growing, (300.0, 400.0), Env::new(true, 2.0));
+        let (mut told, mut stood) = (Vec::new(), 0);
+        let mut look = |rt: &mut Runtime<List>, frames: usize| for _ in 0..frames {
+            rt.frame(1.0 / 60.0);
+            stood += rt.still_rows;
+            told.push(rt.elements().iter().map(|e| format!("{:?} {:?} {}\n", e.key, e.rect, e.opacity)).collect::<String>());
+        };
+        look(&mut rt, 90);
+        // The first row opens above what shows, and its words ride its bottom edge.
+        rt.wheel(100.0, 100.0, -300.0);
+        look(&mut rt, 90);
+        rt.update(|s, _| s.tall = true);
+        look(&mut rt, 90);
+        rt.update(|s, _| s.pale = true);
+        look(&mut rt, 90);
+        rt.update(|s, _| s.more = 3);
+        look(&mut rt, 90);
+        (told, stood)
+    };
+    let (long, short, check) = (walk("off"), walk("on"), walk("check"));
+    for (k, (a, b)) in long.0.iter().zip(&short.0).enumerate() { assert!(a == b, "picture {k} differs"); }
+    assert!(long.1 == 0 && short.1 > 10_000 && check.1 > 10_000, "{} {} {}", long.1, short.1, check.1);
+}
+
+/// Thin bars that slide out of sight together: in a growing row whose padding opens above them, or as a block that glides.
+fn bars(s: &List, _: &mut Cx<List>) -> El {
+    let bar = || el().size(6.0, 3.0).fill(INK);
+    let block = if s.rows > 0 {
+        // More of them side by side than the scene names one by one, the hidden ones last.
+        row().w(120.0).flex_wrap().children((0..900).map(|_| bar())).mt(if s.pushed { 100.0 } else { 0.0 }).animate_layout()
+    } else {
+        col().w_full().growth(GrowthSpec::default())
+            .child(col().key("bars").w_full().pt(if s.pushed { 150.0 } else { 10.0 }).children((0..60).map(|_| bar())))
+    };
+    col().size(300.0, 200.0).scroll(ScrollSpec { stick_bottom: false }).child(block)
+}
+
+#[test]
+fn what_slides_out_of_sight_goes_on_sliding_there() {
+    for rows in [0, 1] {
+        let walk = |name: &str| {
+            let _road = road(name);
+            let mut rt = Runtime::new(List { rows, ..List::default() }, bars, (300.0, 200.0), Env::new(true, 2.0));
+            for _ in 0..30 { rt.frame(1.0 / 60.0); }
+            rt.update(|s, tx| { s.pushed = true; tx.animated(); });
+            let (mut told, mut hidden) = (Vec::new(), 0);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+                hidden = hidden.max(rt.unseen_rows);
+                told.push(rt.elements().iter().map(|e| format!("{:?}\n", e.rect)).collect::<String>());
+            }
+            (told, hidden)
+        };
+        let (long, short) = (walk("off").0, walk("on"));
+        assert!(long[12] != long[13] && short.1 > 8, "{rows}: nothing slid out of sight ({} hidden)", short.1);
+        for (k, (long, short)) in long.iter().zip(&short.0).enumerate() { assert!(long == short, "{rows}: picture {k} differs"); }
+        walk("check");
+    }
 }

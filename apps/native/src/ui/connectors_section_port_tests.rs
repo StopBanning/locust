@@ -403,3 +403,26 @@ fn each_connector_state_word_and_dot_take_its_tone() {
         assert_eq!(dot.fill, l.c(ink), "{name}'s dot");
     }
 }
+
+#[test]
+fn job256_s2_first_unconfirmed_connector_read_is_not_a_known_empty_list() {
+    let mut rt = Box::new(draw(None));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reader = Arc::new(Reader::new(
+        Box::new({ let calls = calls.clone(); move |_| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 { None }
+            else { Some(Read::Text("No MCP servers configured.".into())) }
+        }}), Box::new(|| NOW),
+    ));
+    let wake = attach_reader(&mut rt, reader);
+    press(&mut rt, "connectors-check-again");
+    complete(&mut rt, &wake);
+    assert!(element(&rt, "connector-reading-note").text.unwrap().contains("could not be read just now"));
+    assert!(rt.find("connector-empty-note").is_none());
+    assert!(!element(&rt, "connectors-copy-report").focusable);
+    press(&mut rt, "connectors-check-again");
+    complete(&mut rt, &wake);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(element(&rt, "connector-empty-note").text.as_deref(), Some("Your Claude Code has no connectors."));
+    assert!(element(&rt, "connectors-copy-report").focusable);
+}

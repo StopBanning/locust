@@ -30,19 +30,11 @@ fn privacy_open(s: &State) -> bool {
 }
 
 #[derive(Clone)]
-struct HeldStamp {
-    id: String,
-    deleted_at: String,
-}
+struct HeldStamp(TrashedMission);
 
 impl HeldStamp {
-    fn new(entry: &TrashedMission) -> Self {
-        Self { id: entry.mission_id.clone(), deleted_at: entry.deleted_at.clone() }
-    }
-
-    fn matches(&self, entry: &TrashedMission) -> bool {
-        self.id == entry.mission_id && self.deleted_at == entry.deleted_at
-    }
+    fn new(entry: &TrashedMission) -> Self { Self(entry.clone()) }
+    fn matches(&self, entry: &TrashedMission) -> bool { &self.0 == entry }
 }
 
 fn current_trash(s: &State) -> Option<&[TrashedMission]> {
@@ -60,7 +52,7 @@ fn restore_one(s: &mut State, shown: &HeldStamp, drawn_root: Option<&std::path::
     {
         return;
     }
-    let mission_id = &shown.id;
+    let mission_id = &shown.0.mission_id;
     s.settings_panel.privacy.trash.message = None;
     let Some(store) = s.data.clone() else {
         s.settings_panel.privacy.trash.message = Some(trash::ERR_RESTORE.into());
@@ -112,9 +104,15 @@ fn empty_all(s: &mut State, clicks: u32, reviewed: &[HeldStamp], drawn_root: Opt
         s.settings_panel.privacy.trash.message = Some(trash::ERR_EMPTY.into());
         return;
     };
-    match trash::empty_trash(&store) {
+    let reviewed: Vec<_> = reviewed.iter().map(|seen| seen.0.clone()).collect();
+    match trash::empty_reviewed(&store, &reviewed) {
         Ok(gone) => {
-            s.settings_panel.privacy.trash.message = Some(format!("Deleted {gone} for good."));
+            s.settings_panel.privacy.trash.message = Some(match (gone, reviewed.len().saturating_sub(gone)) {
+                (gone, 0) => format!("Deleted {gone} for good."),
+                (0, _) => "Nothing was deleted. The list changed: look at it again.".into(),
+                (gone, 1) => format!("Deleted {gone} for good. 1 is still here: it changed, or could not be deleted."),
+                (gone, kept) => format!("Deleted {gone} for good. {kept} are still here: they changed, or could not be deleted."),
+            });
             crate::backup_section::reload(s);
             load_team(s);
         }
@@ -155,18 +153,20 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         .child(setting_lede(&l, "trash-lede", "Deleting a conversation takes it out of every list at once. The record itself waits here, so a deletion you did not mean can be undone.").mb(10.0));
 
     let explanation = match &state.held {
-        None => "Reading the trash…".to_owned(),
-        Some(Err(_)) => "Nothing deleted. A conversation you delete waits here until you empty it.".to_owned(),
+        None => Some("Reading the trash…".to_owned()),
+        // What could not be read is not empty: only the reason is shown, below.
+        Some(Err(_)) => None,
         Some(Ok(list)) if list.is_empty() => {
-            "Nothing deleted. A conversation you delete waits here until you empty it.".to_owned()
+            Some("Nothing deleted. A conversation you delete waits here until you empty it.".to_owned())
         }
         Some(Ok(list)) => {
             let count = list.len();
             let suffix = if count == 1 { "" } else { "s" };
-            format!("{count} deleted conversation{suffix}, kept until you empty this.")
+            Some(format!("{count} deleted conversation{suffix}, kept until you empty this."))
         }
     };
-    let mut body = col().w_full().min_w(0.0).items_start().gap(8.0).child(note(&l, explanation).my(12.0));
+    let mut body = col().w_full().min_w(0.0).items_start().gap(8.0);
+    if let Some(words) = explanation { body = body.child(note(&l, words).my(12.0)); }
 
     if let Some(Ok(list)) = &state.held && !list.is_empty() {
         // shell.css:6116–6153: unboxed rows on a shared first baseline, ellipsis and quiet mono date.
@@ -221,7 +221,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     }
 
     let error = state.held.as_ref().and_then(|list| list.as_ref().err());
-    if let Some(msg) = state.message.as_ref().or(error) {
+    if let Some(msg) = error.or(state.message.as_ref()) {
         body = body.child(setting_lede(&l, "trash-message", msg.clone()).my(12.0));
     }
 

@@ -38,7 +38,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
 
 fn fake_mission() -> TrashedMission {
     TrashedMission { mission_id: "mission_privacy".into(), deleted_at: "2026-11-08T16:24:00.000Z".into(),
-        bytes: 10, prompt: Some("Keep the first words\nnot the second line".into()), created_at: None }
+        bytes: 10, prompt: Some("Keep the first words\nnot the second line".into()), created_at: None, receipt: None }
 }
 
 fn near(n: f32, expected: f32) {
@@ -173,9 +173,10 @@ fn with_disk() -> (TestDir, std::path::PathBuf, Runtime<State>) {
     let held = ledger.join(".trash/mission_privacy.jsonl");
     std::fs::create_dir_all(held.parent().unwrap()).unwrap();
     std::fs::write(&held, "{\"metadata\":{\"prompt\":\"Keep the first words\"}}\n").unwrap();
+    let reviewed = locust_core::trash::list_trashed_missions(&ledger).unwrap();
     let rt = fixture(true, FontSmoothing::Off, move |s| {
         s.data = Some(store);
-        s.settings_panel.privacy.trash.held = Some(Ok(vec![fake_mission()]));
+        s.settings_panel.privacy.trash.held = Some(Ok(reviewed));
     });
     (dir, held, rt)
 }
@@ -195,6 +196,18 @@ fn trash_declines_the_second_click_of_one_pair_but_accepts_a_new_click() {
     press_at(&mut rt, point);
     assert!(!held.exists(), "a separate decision really empties trash");
     assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Deleted 1 for good."));
+}
+
+#[test]
+fn a_trash_that_cannot_be_read_is_not_called_empty() {
+    let words = |held: Result<Vec<_>, String>| {
+        let mut rt = fixture(true, FontSmoothing::Off, move |s| s.settings_panel.privacy.trash.held = Some(held));
+        rt.frame(0.0);
+        rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+    };
+    let refused = words(Err("The trash could not be read.".into()));
+    assert!(refused.contains("The trash could not be read.") && !refused.contains("Nothing deleted"), "{refused}");
+    assert!(words(Ok(vec![])).contains("Nothing deleted"));
 }
 
 #[test]
@@ -250,6 +263,42 @@ fn trash_confirmation_refuses_a_replaced_entry_at_the_same_count_before_the_next
         assert!(replacement_file.exists(), "the stale confirmation cannot empty a different reading");
         assert!(rt.state.settings_panel.privacy.trash.message.is_none());
     }
+}
+
+#[test]
+fn job256_trash_confirmation_keeps_a_newly_trashed_conversation() {
+    let (_dir, reviewed, mut rt) = with_disk();
+    press(&mut rt, "trash-empty");
+    rt.frame(1.5);
+    assert_eq!(element(&rt, DELETE).label.as_deref(), Some("Delete 1 for good?"));
+    // Another ordinary window trashes a second made-up ledger after
+    // the first window's confirmation was drawn.
+    let live = reviewed.parent().unwrap().parent().unwrap().join("mission_newer.jsonl");
+    let bytes = b"{\"metadata\":{\"prompt\":\"newer sample\"}}\n";
+    std::fs::write(&live, bytes).unwrap();
+    assert!(locust_core::trash::delete_mission(live.parent().unwrap(), "mission_newer", &[]).unwrap());
+    let newer = reviewed.with_file_name("mission_newer.jsonl");
+    assert_eq!(std::fs::read(&newer).unwrap(), bytes);
+    press(&mut rt, "trash-empty-confirm");
+    assert!(!reviewed.exists(), "the one reviewed conversation was deleted");
+    assert_eq!(std::fs::read(&newer).unwrap(), bytes, "an unseen conversation stays recoverable");
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Deleted 1 for good."));
+}
+
+#[test]
+fn job256_trash_confirmation_keeps_a_replaced_record_of_the_same_conversation() {
+    let (_dir, reviewed, mut rt) = with_disk();
+    press(&mut rt, "trash-empty");
+    rt.frame(1.5);
+    let ledger = reviewed.parent().unwrap().parent().unwrap();
+    assert!(locust_core::trash::restore_mission(ledger, "mission_privacy").unwrap());
+    let live = ledger.join("mission_privacy.jsonl");
+    let bytes = b"{\"metadata\":{\"prompt\":\"newer version of the sample\"}}\n";
+    std::fs::write(&live, bytes).unwrap();
+    assert!(locust_core::trash::delete_mission(ledger, "mission_privacy", &[]).unwrap());
+    press(&mut rt, "trash-empty-confirm");
+    assert_eq!(std::fs::read(&reviewed).unwrap(), bytes, "the replacement was not reviewed");
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some("Nothing was deleted. The list changed: look at it again."));
 }
 
 #[test]
@@ -529,4 +578,25 @@ fn both_privacy_chevrons_turn_over_the_css_transition() {
         near(angle(&rt, marker), std::f32::consts::FRAC_PI_2);
         assert_eq!(angle(&rt, other), 0.0, "only the opened one turns");
     }
+}
+
+#[test]
+fn job256_a2_a_real_unreadable_trash_never_says_nothing_deleted() {
+    let root = std::env::temp_dir().join(format!("locust-trash-unknown-{}", locust_core::invariants::unique_nanos()));
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let unreadable = dir.join(locust_core::trash::TRASH_DIR);
+    std::fs::write(&unreadable, b"not a directory").unwrap();
+    let rt = Box::new(fixture(true, FontSmoothing::Off, |s| {
+        s.data = Some(store.clone());
+        crate::trash_section::reload(s);
+    }));
+    assert_eq!(element(&rt, "trash-message").text.as_deref(), Some(locust_core::trash::ERR_READ));
+    let text = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
+    assert!(!text.contains("Nothing deleted."), "an unreadable store is not empty");
+    assert!(rt.find("trash-empty-action").is_none());
+    assert_eq!(std::fs::read(&unreadable).unwrap(), b"not a directory");
+    drop(rt);
+    let _ = std::fs::remove_dir_all(root);
 }

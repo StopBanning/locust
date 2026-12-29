@@ -597,6 +597,7 @@ pub enum CloudSetupStep {
 
 pub struct CloudComputerSetupInput<'a> {
     pub folder: &'a Path,
+    pub reviewed_repo: &'a str,
     pub open_code_version: Option<&'a str>,
     pub agent: Option<(CloudAgent, Option<&'a str>)>,
     pub open: &'a mut dyn FnMut(&str) -> Result<(), ()>,
@@ -1683,7 +1684,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         open_sign_in: impl FnOnce(&C, &str, CloudAgent, &mut CloudSignInHooks<'_>) -> Result<(), CloudComputerError>,
         hold_computer: impl FnOnce(&str) -> Result<G, CloudComputerError>,
     ) -> Result<CloudFolder, CloudComputerError> {
-        let CloudComputerSetupInput { folder, open_code_version, agent, open, step, cancelled } = input;
+        let CloudComputerSetupInput { folder, reviewed_repo, open_code_version, agent, open, step, cancelled } = input;
         let (runtime, version) = agent.map_or((None, open_code_version), |(rt, v)| (Some(rt), v));
         let who = runtime.map_or("OpenCode", CloudAgent::display_name);
         let version = version.filter(|v| version_re().is_match(v)).ok_or_else(|| {
@@ -1700,6 +1701,9 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         };
         check()?;
         let (repo, branch) = self.github_folder(folder)?;
+        if !repo.eq_ignore_ascii_case(reviewed_repo) {
+            return Err(CloudComputerError::Other("The repository changed since you reviewed it. Review it again before setting up your cloud computer.".into()));
+        }
         let found = self.computers.find(&repo)?;
         check()?;
         let mut computer = match found {

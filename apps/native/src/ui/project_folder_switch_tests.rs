@@ -243,6 +243,30 @@ fn local_picker_with_held_gate(gate_name: &str) {
     assert_eq!(rt.state.workspace_notice, None);
 }
 
+#[test]
+#[inline(never)]
+fn job256_f1708_actual_folder_pick_learns_its_origin_on_the_worker() {
+    let (profile, store, _, mut rt) = local_picker_boxed();
+    rt.frame(0.0);
+    let path = profile.after();
+    std::fs::create_dir_all(path.join(".git")).unwrap();
+    let remote = "https://example.invalid/team/fixture.git";
+    std::fs::write(path.join(".git/config"), format!("[remote \"origin\"]\nurl = {remote}\n")).unwrap();
+    press(&mut rt, "fixture-choose-folder");
+    pick(&mut rt, Some(path.clone()));
+    assert_eq!(rt.state.home.folder_path.as_deref(), path.to_str());
+    let id = locust_core::people::workspace_id(&path);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rt.state.folder_remote_jobs.get(&id).is_some_and(|job| job.is_pending()) {
+        assert!(std::time::Instant::now() < until, "origin worker did not settle");
+        std::thread::yield_now();
+    }
+    let row = locust_core::folders::list(&store).unwrap().into_iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row.remote.as_deref(), Some(remote), "the real pick gave its origin to the saved folder");
+    rt.update(|s, _| poll_folder_remotes(s));
+    assert!(rt.state.folder_remote_jobs.is_empty(), "finished workers do not accumulate");
+}
+
 fn cloud_state(profile: &Profile, s: &mut State) -> crate::claude_cloud_panel::CloudFolder {
     show_old_turn(s);
     s.cloud.open = true;

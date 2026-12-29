@@ -162,6 +162,7 @@ pub(crate) enum Purpose {
     /// Cmd/Ctrl-V or `Tx::request_paste`, for this focused field or (`None`) the app, and the
     /// forms that target takes.
     Paste(Option<String>, Forms),
+    FieldPaste(crate::runtime::field_menu::FieldSeat,Forms),
     /// `Tx::read_clipboard`'s callback with this id. It always hears back, empty or not.
     Read(u64),
     Confirm(u64, Arc<AtomicBool>),
@@ -171,6 +172,7 @@ impl PartialEq for Purpose {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Paste(a, af), Self::Paste(b, bf)) => a == b && af == bf,
+            (Self::FieldPaste(a,af),Self::FieldPaste(b,bf))=>a==b&&af==bf,
             (Self::Read(a), Self::Read(b)) => a == b,
             (Self::Confirm(a, ar), Self::Confirm(b, br)) => a == b && Arc::ptr_eq(ar, br),
             _ => false,
@@ -206,8 +208,11 @@ impl Purpose {
         let forms = rt.paste_forms(target.as_deref());
         Purpose::Paste(target, forms)
     }
+    fn field_paste<S:'static>(rt:&Runtime<S>,seat:crate::runtime::field_menu::FieldSeat)->Self {
+        let forms=rt.paste_forms(Some(&seat.path)); Self::FieldPaste(seat,forms)
+    }
     fn forms(&self) -> Forms {
-        match self { Purpose::Paste(_, forms) => *forms, Purpose::Read(_) => Forms::All, Purpose::Confirm(..) => Forms::Text }
+        match self { Purpose::Paste(_, forms)|Purpose::FieldPaste(_,forms) => *forms, Purpose::Read(_) => Forms::All, Purpose::Confirm(..) => Forms::Text }
     }
     /// Reads what this purpose needs from `cb` and what to send back: a paste skips an empty
     /// clipboard.
@@ -221,7 +226,7 @@ impl Purpose {
     }
     fn reply(self, content: Option<ClipboardContent>) -> Option<Reply> {
         let content = match self {
-            Purpose::Paste(..) => content?,
+            Purpose::Paste(..)|Purpose::FieldPaste(..) => content?,
             Purpose::Read(_) => content.unwrap_or_default(),
             Purpose::Confirm(_, ref outcome) => ClipboardContent::new(if outcome.load(Ordering::Acquire) { "written" } else { "" }),
         };
@@ -262,6 +267,7 @@ impl Client {
 fn deliver<S: 'static>(rt: &mut Runtime<S>, reply: Reply) {
     match reply.purpose {
         Purpose::Paste(target, _) => rt.paste_result(target, reply.content),
+        Purpose::FieldPaste(seat,_)=>rt.field_paste_result(seat,reply.content),
         Purpose::Read(id) | Purpose::Confirm(id, _) => rt.read_result(id, reply.content),
     }
 }
@@ -276,7 +282,8 @@ pub(crate) fn flush_memory<S: 'static>(rt: &mut Runtime<S>) {
         m.handle(Request::Write(copy, None));
     }
     let paste = rt.paste_request.take().map(|target| Purpose::paste(rt, target));
-    let reads = paste.into_iter().chain(std::mem::take(&mut rt.read_requests));
+    let field_paste=rt.field_paste_request.take().map(|seat|Purpose::field_paste(rt,seat));
+    let reads = paste.into_iter().chain(field_paste).chain(std::mem::take(&mut rt.read_requests));
     for purpose in reads.collect::<Vec<_>>() {
         if let Some(reply) = m.answer(purpose) { deliver(rt, reply); }
     }

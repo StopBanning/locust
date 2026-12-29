@@ -191,9 +191,47 @@ fn held_location(file:&fs::File)->io::Result<PathBuf>{
 /// A checked local regular file's actual path. Path-based callers must re-check at
 /// their worker boundary or use RootedFile::file for the actual read.
 pub fn checked_regular_file(path:&Path,roots:&[PathBuf])->Result<PathBuf,ReadRefusal>{
+    checked_regular_handle(path,roots).map(|checked|checked.path)
+}
+
+/// Keep the checked read descriptor for a worker that must not reopen the path.
+pub fn checked_regular_handle(path:&Path,roots:&[PathBuf])->Result<RootedFile,ReadRefusal>{
     let checked=rooted_file(path,roots)?;
     if !checked.file.metadata().map_err(failed_descent)?.is_file(){return Err(ReadRefusal::NotFile);}
-    Ok(checked.path)
+    Ok(checked)
+}
+
+/// Save to the person's chosen destination without truncating a file until
+/// both open descriptors prove that it is not the source. Name equality
+/// alone is insufficient for alternate names of the same ordinary file.
+pub fn save_chosen_copy(mut source: RootedFile, destination: &Path) -> io::Result<()> {
+    let meta = source.file.metadata()?;
+    if !meta.is_file() { return Err(io::Error::other("The source is not a regular file.")); }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut target = options.open(destination)?;
+    let target_meta = target.metadata()?;
+    if !target_meta.is_file() { return Err(io::Error::other("The destination is not a regular file.")); }
+    #[cfg(unix)]
+    let different = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino()) != (target_meta.dev(), target_meta.ino())
+    };
+    #[cfg(windows)]
+    let different = crate::store_windows::file_cache_identity(&source.file)?.0
+        != crate::store_windows::file_cache_identity(&target)?.0;
+    #[cfg(not(any(unix, windows)))]
+    let different = false;
+    if !different { return Err(io::Error::other("The source and destination could not be shown to be different files.")); }
+    target.set_len(0)?;
+    io::copy(&mut source.file, &mut target)?;
+    target.set_permissions(meta.permissions())?;
+    Ok(())
 }
 
 /// Whether a file a read would open is inside one of `roots` on disk, links followed (`insideOnDisk`, 0.543, SEC-01): by

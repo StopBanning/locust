@@ -67,6 +67,25 @@ fn reload(s: &mut State) {
     let mut fresh = State::default();
     fresh.engine = s.engine;
     fresh.native_appearance = s.native_appearance;
+    // The draft owner and its actual words/files are not the failed view.
+    // Normal setup's draft switch will park this box under the *old* key
+    // if it opens a different one, and recover the appropriate saved box.
+    fresh.drafts = std::mem::take(&mut s.drafts);
+    fresh.draft = std::mem::take(&mut s.draft);
+    fresh.draft.focused = false;
+    fresh.attached = std::mem::take(&mut s.attached);
+    fresh.draft_return_note = s.draft_return_note.take();
+    // What waits with a draft: page parts, notes on a change, tagged teammates, and the warning on a link's words.
+    fresh.page_points = std::mem::take(&mut s.page_points);
+    fresh.diff_notes = std::mem::take(&mut s.diff_notes);
+    fresh.tagged = std::mem::take(&mut s.tagged);
+    fresh.from_link = s.from_link;
+    fresh.link_words = s.link_words.take();
+    // An attachment placement already requested still belongs to its
+    // captured DraftTarget; moving the draft map also carries its alias.
+    fresh.text_attachment_jobs = std::mem::take(&mut s.text_attachment_jobs);
+    fresh.attaching = !fresh.text_attachment_jobs.is_empty();
+
     if fresh.engine.is_none() {
         // A first engine choice already under way must not be started twice.
         fresh.team = std::mem::take(&mut s.team);

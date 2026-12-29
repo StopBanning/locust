@@ -840,9 +840,9 @@ fn token_input(
         .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
         .focus_within_glow(3.0, l.c("focus-glow"))
         .color(l.c("text-primary"));
-    // A disabled but bound Rune input still participates in focus. Keep Telegram
-    // genuinely uneditable while its own work is pending.
-    if disabled && submit.0 == ChatAppId::Telegram {
+    // A disabled but bound Rune input still participates in focus. None of
+    // these token inputs is editable while its own work is pending.
+    if disabled {
         return field;
     }
     field.on_edit(pick)

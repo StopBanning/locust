@@ -167,7 +167,8 @@ fn settings_chat_lists_markdown_from_both_origins_then_shows_how_to_write_it() {
 #[test]
 fn settings_chat_two_folder_rows_have_one_hairline_and_the_css_button_geometry() {
     let (_dir, s) = command_fixtures::state();
-    let rt = window(s);
+    let mut rt = window(s);
+    take_jobs(&mut rt, "the known empty command lists for geometry");
     let labels = words(&rt);
     assert!(labels.iter().any(|label| label == "None yet. Add a Markdown file to the folder."));
     assert!(labels.iter().any(|label| label == "None in this folder yet."));
@@ -306,4 +307,20 @@ fn settings_chat_uses_worker_wakes_and_drops_a_refusal_from_the_previous_page() 
     rt.update(|s, tx| { poll(s, tx); });
     assert!(rt.state.own_commands.settings.opening.is_empty());
     assert!(rt.state.own_commands.settings.refusal.is_none());
+}
+
+#[test]
+fn job256_s3_the_command_lists_distinguish_pending_unreadable_and_empty() {
+    let (dir, s) = command_fixtures::state();
+    // A non-directory is a portable unreadable command root; no command is run.
+    std::fs::write(dir.0.join("electron/commands"), b"not a command directory").unwrap();
+    command_fixtures::write(&dir.0.join("work/.locust/commands/status.md"), "Status\n");
+    let mut rt = Box::new(window(s));
+    assert!(words(&rt).iter().any(|label| label == "Reading commands…"));
+    assert!(!words(&rt).iter().any(|label| label.starts_with("None yet.") || label == "None in this folder yet."));
+    take_jobs(&mut rt, "the independent command receipts");
+    assert!(words(&rt).iter().any(|label| label == "The command list could not be read."));
+    assert!(words(&rt).iter().any(|label| label == "/status"));
+    assert!(!words(&rt).iter().any(|label| label.starts_with("None yet.")));
+    assert_eq!(std::fs::read(dir.0.join("electron/commands")).unwrap(), b"not a command directory");
 }

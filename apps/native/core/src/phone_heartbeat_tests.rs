@@ -73,7 +73,7 @@ impl Fixture {
         let keys = new_pc_keys();
         pc.inner.state.lock().unwrap().saved = Some(Saved { relay: "https://relay.test".into(),
             room: random_text(22), token: random_text(43), private_key: Some(keys.private_key), public_key: keys.public_key,
-            devices: vec![], night_approvals: false, notes_taken: vec![], closing: false, github: None });
+            devices: vec![], pending_removals: Vec::new(), night_approvals: false, notes_taken: vec![], closing: false, github: None });
         let (tx, rx) = mpsc::channel();
         *pc.inner.heartbeat_register.lock().unwrap() = Some(Box::new(move |tick| tx.send(tick).unwrap()));
         pc.inner.connect();

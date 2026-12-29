@@ -180,6 +180,16 @@ fn checked_tree(root: &Path, boundary: &Path, source: Source) -> Result<Vec<Stor
 
 /// Own-command-host.ts:102–106. Only already authorized project/profile data;
 /// no permission file, prompt expansion, shell, or command process.
+pub fn commands_checked_for(profile: &Path, folder: Option<&Path>, source: Source) -> Result<Vec<StoredCommand>, String> {
+    match source {
+        Source::Global => checked_tree(&global_dir(profile), profile, source),
+        Source::Project => match folder {
+            Some(folder) => checked_tree(&project_dir(folder), folder, source),
+            None => Ok(Vec::new()),
+        },
+    }
+}
+
 pub(crate) fn commands_checked(profile: &Path, folder: Option<&Path>) -> Result<Vec<StoredCommand>, String> {
     let mut all = checked_tree(&global_dir(profile), profile, Source::Global)?;
     if let Some(folder) = folder {

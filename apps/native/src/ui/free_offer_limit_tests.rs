@@ -105,6 +105,11 @@ fn retired_free_offer_puts_the_words_and_files_back_without_sending() {
         "{said}"
     );
     assert!(said.contains("Switch to Ling 3.0 Flash Fin Free"), "{said}");
+    rt.update(|s, _| {
+        s.draft.replace_text("half a thought");
+        s.attached = vec!["mine.txt".into()];
+    });
+    rt.frame(0.016);
 
     let (x, y) = rt.find("limit-model-switch").unwrap();
     rt.pointer_down(x, y);
@@ -112,8 +117,8 @@ fn retired_free_offer_puts_the_words_and_files_back_without_sending() {
     rt.frame(0.016);
     let teammate = &rt.state.ledger.as_ref().unwrap().header.id;
     assert_eq!(rt.state.picks[teammate].model, NEXT);
-    assert_eq!(rt.state.draft.text, PROMPT);
-    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.draft.text, format!("{PROMPT}\n\nhalf a thought"));
+    assert_eq!(rt.state.attached, ["mine.txt", "notes.md"]);
     assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending());
 }
 

@@ -680,7 +680,7 @@ pub(crate) fn press(s: &mut State, action: crate::cloud_setup::Action) {
                 return;
             }
             let version = version_of(s, setup.agent.map_or("opencode", CloudAgent::as_str));
-            let request = Request::Setup { folder, version, agent: setup.agent, consent: SetupConsent::Confirmed };
+            let request = Request::Setup { folder, reviewed_repo: repo.clone(), version, agent: setup.agent, consent: SetupConsent::Confirmed };
             match ask(s, request) {
                 Ok(answer) => {
                     s.cloud_computer.setup_waits.push(Wait { generation, kind: Kind::SetUp, answer });

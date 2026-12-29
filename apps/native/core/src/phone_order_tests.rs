@@ -88,7 +88,7 @@ impl Fixture {
             let mut state = pc.inner.state.lock().unwrap();
             state.saved = Some(Saved { relay: "https://relay.test".into(), room: room.clone(),
                 token: random_text(32), private_key: Some(pc_key.private_key), public_key: pc_key.public_key,
-                devices, night_approvals: false, notes_taken: vec![], closing: false, github: None });
+                devices, pending_removals: Vec::new(), night_approvals: false, notes_taken: vec![], closing: false, github: None });
             state.keys = keys;
             state.socket = Some((9, socket.clone()));
             state.connected = true;

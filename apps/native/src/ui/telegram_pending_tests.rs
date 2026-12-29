@@ -48,7 +48,11 @@ fn held_for(app: ChatAppId, change: Change) -> (rune::Runtime<State>, Held) {
         a.slack = paired();
         match change {
             Change::Connect => {
-                a.telegram_open = true;
+                match app {
+                    ChatAppId::Discord => { a.discord = ChatAppSettings::default(); a.discord_open = true; }
+                    ChatAppId::Slack => { a.slack = ChatAppSettings::default(); a.slack_open = true; }
+                    ChatAppId::Telegram => a.telegram_open = true,
+                }
                 // A credential-free fake dispatches. Do not create or record a secret.
                 a.has_input_for_test = true;
             }
@@ -174,4 +178,23 @@ fn a_failed_telegram_alert_change_keeps_it_off_and_releases_the_row() {
     assert_eq!(failure.text.as_deref(), Some("This setting may not have been changed. Check what it says now."));
     assert_eq!(rt.state.chat_apps.telegram.alerts, Some(false));
     assert!(focusable(&rt, "chat-app-alerts-telegram"));
+}
+
+#[test]
+fn job256_s7_discord_and_slack_held_tokens_leave_the_keyboard_order() {
+    for (app, keys) in [(ChatAppId::Discord, &["chat-discord-token"][..]),
+                        (ChatAppId::Slack, &["chat-slack-bot-token", "chat-slack-app-token"][..])] {
+        let (rt, work) = held_for(app, Change::Connect);
+        let mut rt = Box::new(rt);
+        for key in keys { assert!(focusable(&rt, key)); }
+        click(&mut rt, &format!("chat-app-connect-{}", app.as_str()));
+        observe(&work, Change::Connect);
+        for key in keys { assert!(!focusable(&rt, key), "{key} is not editable while Connect waits"); }
+        for _ in 0..30 {
+            rt.key(rune::KeyEvent { key:rune::Key::Tab, mods:Default::default() });
+            rt.frame(0.0);
+            for key in keys { assert!(!element(&rt, key).focused, "Tab cannot land on {key}"); }
+        }
+        finish(&mut rt, work, None);
+    }
 }

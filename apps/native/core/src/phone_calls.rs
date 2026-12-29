@@ -3,8 +3,8 @@
 //! person's next turn.
 //!
 //! The rules are here and tested with a fake [`PhoneEngine`]; [`NativePhoneEngine`] is the engine itself, reached
-//! the way the window reaches it (`engine_api::api()`, the shared engine when there is one). A card is answered as the
-//! window's card answers it (`api().decide`, approve once or deny): a paired phone is the person, as in Electron, and
+//! the way the window reaches it (`engine_api::api()`, the shared engine when there is one). The phone's own decision
+//! road (`api().decide_phone`, approve once or deny) keeps questions waiting for the desktop, and
 //! `approvals_from_the_window_tests.rs` names this file for that reason. A message is sent through the engine's send
 //! exactly as the door sends (`door.rs`'s `Engine::start`), with no change to the door.
 
@@ -53,6 +53,9 @@ pub trait PhoneEngine: Send + Sync {
     fn waiting(&self) -> Vec<Request>;
     /// Approve once or deny, as the window's card does. True when the card was still waiting.
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool;
+    fn answer_card_checked(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        self.answer_card(approval_id, approve).then_some(()).ok_or_else(|| "That card was already answered.".into())
+    }
     /// The conversation's newest turn.
     fn newest(&self, mission_id: &str) -> Option<String>;
     fn running(&self, mission_id: &str) -> bool;
@@ -82,6 +85,7 @@ pub fn phone_waiting(request: &Request, name: Option<String>) -> PhoneWaiting {
         name,
         exact,
         plain,
+        answer_on_computer: request.kind == Kind::Question,
     }
 }
 
@@ -147,7 +151,10 @@ impl PhoneCalls for EnginePhoneCalls {
     }
 
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool {
-        self.engine.answer_card(approval_id, approve)
+        self.answer_card_checked(approval_id, approve).is_ok()
+    }
+    fn answer_card_checked(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        self.engine.answer_card_checked(approval_id, approve)
     }
 
     /// The phone's message as the person's next turn (`phoneSend`).
@@ -313,9 +320,12 @@ impl PhoneEngine for NativePhoneEngine {
     }
 
     fn answer_card(&self, approval_id: &str, approve: bool) -> bool {
-        let decision = if approve { crate::approval::Decision::ApproveOnce } else { crate::approval::Decision::Deny };
-        // The window's own press (src/ui/approval_card.rs): a paired phone is the person.
-        crate::engine_api::api().decide(approval_id, decision, None).is_ok()
+        self.answer_card_checked(approval_id, approve).is_ok()
+    }
+    fn answer_card_checked(&self, approval_id: &str, approve: bool) -> Result<(), String> {
+        // The paired person's phone can answer approvals, never questions.
+        // The owner checks the actual pending kind atomically.
+        crate::engine_api::api().decide_phone(approval_id, approve)
     }
 
     fn newest(&self, mission_id: &str) -> Option<String> {
