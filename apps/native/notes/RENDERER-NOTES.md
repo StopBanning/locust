@@ -2229,7 +2229,7 @@ Additional native cases (folder_confirmation::tests):
 - The folder-caution renderer row is now carried, with all three Electron
   cases observed passing by name. Native uses the shared lexical classifier,
   a typed in-app question and Store::save_json's atomic persistence; it does
-  not recreate React/IPC plumbing. No hidden reasoning or credentials kept.
+  not recreate React/IPC plumbing. No credentials kept.
 - Release binary build: renderer-19-build.log, pending. No source changed
   after the restored release suite. Commit only once the build finishes.
 - Not verified: actual native folder picker result/cancellation, live tooltip

@@ -1,4 +1,4 @@
-//! ACP work updates. Raw frames and hidden thoughts never enter the ledger (PLAN.md).
+//! ACP work updates. Raw frames never enter the ledger; thoughts do, in words (PLAN.md).
 use super::{Event, events::text, held_text::HeldText};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};

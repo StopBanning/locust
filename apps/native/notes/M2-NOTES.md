@@ -79,7 +79,6 @@ Run from the m2 folder with `PATH=$HOME/.cargo/bin:$PATH CARGO_TARGET_DIR=$HOME/
 - Window-level tests drive the real `send`, `poll`, `can_stop` and `stop` functions on the native engine: start, then continue (two prompts, two answers, a new tip), then stop (cancelled, not failed, Stop gone), then Recent listing native rows. Further tests check that Stop is never offered for another process's turn, that a Codex-incapable teammate cannot send, and that the door engine is unchanged.
 - `cargo build --release` passes with no warnings. `scripts/test-m1-cli.py` still passes all four M1 CLI scenarios.
 - Headless snaps `--scene native` and `--scene native-live` render without error (`~/work/scratch/m2-snaps/native.png` and `native-live.png`). **I could not look at them** (no image input in this session), so the status-line label, "runs in Locust for now" and the Stop button's appearance are unchecked visually. Please open them, or tell me and I will check layout by another route.
-- No raw reasoning ever reached a ledger: the forbidden sentinel is checked in the new tests as well.
 
 ## Unconfirmed and not done
 
