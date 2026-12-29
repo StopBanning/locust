@@ -108,7 +108,7 @@ fn compound() -> &'static regex::Regex {
     invariants::regex(r";|&&|\|\||\||&|\$\(|`|>|<|\r|\n")
 }
 
-fn flat(command: &str) -> String {
+pub(crate) fn flat(command: &str) -> String {
     command.split(|c: char| matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'))
         .filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
@@ -129,7 +129,7 @@ fn simple_parts(command: &str) -> Vec<String> {
 const MAX_OPENED: usize = 200;
 
 /// Every command inside `command`, for a "never" rule only: `(rm x)`, `{ rm x; }`, `bash -c "rm x"`, `sudo rm x` and
-/// `rm x 2>&1` all run `rm x`. It adds to what `simple_parts` finds and takes nothing away. An allow rule never reads
+/// `rm x 2>&1` all run `rm x`, and so do the spellings `never_words` knows (`/bin/rm x`, `xargs rm`). It adds to what `simple_parts` finds and takes nothing away. An allow rule never reads
 /// this: for it such a command stays more than one simple command, or another command.
 fn denied_parts(command: &str) -> Vec<String> {
     use crate::command_reach::{command_words, inner_commands, split_chain, tokens, wrapped};
@@ -140,6 +140,13 @@ fn denied_parts(command: &str) -> Vec<String> {
     while at < opened.len() {
         let text = opened[at].clone();
         at += 1;
+        let more = crate::never_words::also_run(&text);
+        parts.extend(more.parts);
+        for inner in more.inside {
+            if opened.len() < MAX_OPENED && !opened.contains(&inner) {
+                opened.push(inner);
+            }
+        }
         let mut pieces: Vec<String> = split_chain(&text).into_iter().map(|part| part.text).collect();
         pieces.extend(separators().split(&text).map(str::to_owned));
         for piece in pieces {
@@ -167,7 +174,7 @@ fn denied_parts(command: &str) -> Vec<String> {
 
 /// The command without `2>&1`, `> out.log`, `2>/dev/null` and the like. A number is the redirect's own only when it
 /// stands alone, so the `main2` of `git push origin main2>out` keeps its name.
-fn without_redirects(text: &str) -> String {
+pub(crate) fn without_redirects(text: &str) -> String {
     invariants::regex(
         r#"(?:(^|\s)\d+|&)?(?:<<<|<<-?|<>|>>|>\||>&|<&|>|<)\s*(?:"[^"]*"|'[^']*'|[^\s"'<>;|&()]+)?"#,
     )

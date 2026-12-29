@@ -238,6 +238,7 @@ pub mod file_authority;
 pub mod desk_files;
 pub mod named_folder;
 pub mod npm_check;
+pub(crate) mod never_words;
 pub mod native;
 pub mod org_policy;
 pub mod office;
