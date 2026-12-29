@@ -2131,6 +2131,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 } else {
                     let fold_gid = gid.clone();
                     let menu_gid = gid.clone();
+                    let open_group_menu = move |s: &mut State, _: &mut Tx| crate::context_menu::toggle_project_menu(s, &menu_gid);
+                    let open_group_by_key = enter_on_conversation_button(open_group_menu.clone());
                     // `.lc-convgroup__head` around the `lc-project__head` button: a name, no icon, no count
                     // (Sidebar.tsx:730-748), muted, text-secondary under the pointer (`.lc-project__head:hover`).
                     recent = recent.child(
@@ -2175,83 +2177,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     .role("button").focusable(true)
                                     .focus_ring(2.0, 2.0, l.c("focus-ring"))
                                     .child(crate::look::controls::glyph(&l, &crate::look::icons::DOTS, 13.0, Some(l.c("text-muted"))).a11y_hidden())
-                                    .on_press(move |s: &mut State| {
-                                        s.group_remove_confirm = false;
-                                        s.group_menu_id =
-                                            if s.group_menu_id.as_deref() == Some(menu_gid.as_str())
-                                            {
-                                                None
-                                            } else {
-                                                Some(menu_gid.clone())
-                                            };
-                                    }),
-                            ),
-                    );
-                }
-                if s.group_menu_id.as_deref() == Some(gid.as_str()) {
-                    let settings_gid = gid.clone();
-                    let ren_gid = gid.clone();
-                    let ren_name = gname.clone();
-                    let rem_gid = gid.clone();
-                    let remove_label = if s.group_remove_confirm {
-                        "Remove for good?"
-                    } else {
-                        "Remove project"
-                    };
-                    recent = recent.child(
-                        col()
-                            .key(format!("group-menu-panel-{gid}"))
-                            .w_full()
-                            .mx(10.0)
-                            .padding(8.0)
-                            .gap(6.0)
-                            .radius(crate::look::shape::SIDEBAR_GROUP_MENU_PANEL)
-                            .fill(p.raised)
-                            .border(1.0, p.hairline)
-                            .child(
-                                text("Project settings…")
-                                    .key(format!("group-settings-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .on_press(move |s: &mut State| {
-                                        s.group_menu_id = None;
-                                        s.group_remove_confirm = false;
-                                        crate::group_settings_dialog::open(s, &settings_gid);
-                                    }),
-                            )
-                            .child(
-                                text("Rename")
-                                    .key(format!("group-rename-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.secondary)
-                                    .on_press(move |s: &mut State| {
-                                        s.group_menu_id = None;
-                                        s.group_remove_confirm = false;
-                                        s.rename_id = Some(format!("@rename-group:{ren_gid}"));
-                                        s.rename_draft.replace_text(&ren_name);
-                                        s.rename_draft.focused = true;
-                                    }),
-                            )
-                            .child(
-                                text(remove_label)
-                                    .key(format!("group-remove-{gid}"))
-                                    .font(type_::LABEL)
-                                    .color(p.red)
-                                    .on_press(move |s: &mut State| {
-                                        if !s.group_remove_confirm {
-                                            s.group_remove_confirm = true;
-                                            return;
-                                        }
-                                        if let Some(store) = s.data.clone()
-                                            && let Err(words) =
-                                                org::remove_group(&store, &mut s.org, &rem_gid)
-                                        {
-                                            s.status = words;
-                                            s.status_tone = StatusTone::Amber;
-                                        }
-                                        s.group_menu_id = None;
-                                        s.group_remove_confirm = false;
-                                    }),
+                                    .expanded(crate::context_menu::is_anchored_to(s, &format!("group-menu-{gid}")))
+                                    .on_key(open_group_by_key)
+                                    .on_press_tx(open_group_menu),
                             ),
                     );
                 }

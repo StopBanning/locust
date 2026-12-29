@@ -3161,11 +3161,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.org_menu_id = None;
             return true;
         }
-        if s.group_menu_id.is_some() {
-            s.group_menu_id = None;
-            s.group_remove_confirm = false;
-            return true;
-        }
         if s.rename_id.is_some() {
             s.rename_id = None;
             s.rename_draft.clear();
@@ -4994,8 +4989,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.row_menu.is_some() {
         // The right-click menu over everything, kept inside the window (context_menu.rs, ContextMenu.tsx placeMenu).
         let win = cx.layout("app-body").map(|r| (r[0] + r[2], r[1] + r[3])).unwrap_or((f32::MAX, f32::MAX));
-        let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
-        app = app.children(context_menu::view(s, &p, win, measured));
+        if let Some(anchor) = context_menu::project_anchor(s) {
+            let at = cx.layout(anchor).map(|r| (r[0] + r[2], r[1] + r[3]));
+            let measured = cx.layout(&context_menu::panel_key(s)).map(|r| (r[2], r[3]));
+            app = app.children(context_menu::view_at(s, &p, win, measured, at));
+        } else {
+            let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
+            app = app.children(context_menu::view(s, &p, win, measured));
+        }
     }
     if home_panel::splash_shown(s) {
         app = app.child(home_panel::splash_layer(s, &p));

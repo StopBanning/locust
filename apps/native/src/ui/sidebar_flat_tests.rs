@@ -975,3 +975,68 @@ fn job253_pinning_from_a_held_sidebar_does_not_erase_a_title_saved_elsewhere() {
     assert_eq!(saved.titles.get("m_one").map(String::as_str),Some("Newer title from the engine"),
         "pinning is not permission to discard a newer title");
 }
+
+// Sidebar.tsx:750–764, App.tsx:1135–1165, ContextMenu.tsx:264–302.
+// The old project action keys remain, and the same shared menu owns focus.
+#[test]
+fn job259_project_actions_keyboard_returns_to_project_and_renames_in_place() {
+    let (_dir, store, mut rt, gid) = job207_naming_window();
+    let trigger = format!("group-menu-{gid}");
+    let settings = format!("group-settings-{gid}");
+    let rename = format!("group-rename-{gid}");
+    let remove = format!("group-remove-{gid}");
+    let panel = format!("group-menu-panel-{gid}");
+    // Walk real keyboard focus from the mounted page instead of assigning it.
+    for _ in 0..160 {
+        if rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&trigger)) { break; }
+        job207_name_key(&mut rt, Key::Tab);
+    }
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&trigger)));
+    job207_name_key(&mut rt, Key::Enter);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some(&panel) && e.role=="menu"));
+    job207_name_key(&mut rt, Key::End);
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&remove)));
+    job207_name_key(&mut rt, Key::Down);
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&settings)));
+    job207_name_key(&mut rt, Key::Down);
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&rename)));
+    job207_name_key(&mut rt, Key::Escape);
+    assert!(rt.find(&panel).is_none());
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&trigger)));
+    job207_name_key(&mut rt, Key::Enter);
+    job207_name_key(&mut rt, Key::Text("r".into()));
+    let field = format!("group-rename-input-{gid}");
+    assert!(rt.elements().iter().any(|e|e.focused && e.key.as_deref()==Some(&field)));
+    assert!(rt.find(&panel).is_none());
+    job207_name_key(&mut rt, Key::Escape);
+    assert!(rt.find(&field).is_none());
+    assert_eq!(org::load_org(&store).groups.iter().find(|g|g.group_id==gid).unwrap().name,"Old project");
+}
+
+// Project removal is the shared two-decision menu, not a delete of conversations.
+#[test]
+fn job259_project_remove_requires_two_deliberate_choices_and_keeps_contents() {
+    let (_dir, store, mut rt, gid) = job207_naming_window();
+    let other = org::create_group(&store, &mut rt.state.org, "Other project").unwrap();
+    org::assign_to_group(&store, &mut rt.state.org, "m_one", Some(&gid)).unwrap();
+    for _ in 0..12 { rt.frame(0.05); }
+    let trigger = format!("group-menu-{gid}");
+    let remove = format!("group-remove-{gid}");
+    press(&mut rt, &trigger);
+    assert!(rt.find("recent-m_one").is_some());
+    assert!(rt.find(&remove).is_some());
+    press(&mut rt, &remove);
+    press(&mut rt, &remove);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some(&remove)&&e.label.as_deref()==Some("Remove for good?")));
+    assert_eq!(org::load_org(&store).members["m_one"].group_id,gid);
+    assert_eq!(org::load_org(&store).groups.len(),2);
+    // The active card has a real next press after the double-click interval.
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, &remove);
+    for _ in 0..12 { rt.frame(0.05); }
+    let saved=org::load_org(&store);
+    assert!(saved.groups.iter().any(|g|g.group_id==other));
+    assert!(!saved.groups.iter().any(|g|g.group_id==gid));
+    assert!(!saved.members.contains_key("m_one"));
+    assert!(rt.find("recent-m_one").is_some(),"the conversation is still in the list");
+}
