@@ -634,3 +634,79 @@ fn scrolling_one_list_presents_that_list_and_walks_no_other() {
     eprintln!("scrolling: {small} nodes visited at 30 rows a list, {big} at 120");
     assert!(big < 2 * small, "lists four times as long took {big} steps against {small}");
 }
+
+/// Small numbers from a fixed seed.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+
+fn both(a: &mut Scene, b: &mut Scene, f: impl Fn(&mut Scene)) {
+    f(a);
+    f(b);
+}
+
+#[test]
+fn presenting_from_marked_nodes_presents_what_walking_every_node_did() {
+    for seed in 1..=12 {
+        let mut dice = Dice(seed);
+        let (mut walked, mut marked) = (Scene::new(), Scene::new());
+        let mut alive: Vec<u64> = Vec::new();
+        let mut next = 1;
+        for step in 0..160 {
+            alive.retain(|&a| marked.contains(NodeId(a)));
+            assert!(alive.iter().all(|&a| walked.contains(NodeId(a))), "seed {seed} step {step}: the same nodes");
+            let op = dice.next(12);
+            let pick = (!alive.is_empty()).then(|| alive[dice.next(alive.len() as u64) as usize]);
+            let (x, y) = (dice.next(400) as f32, dice.next(300) as f32);
+            match (op, pick) {
+                (0..=2, _) | (_, None) => {
+                    let parent = pick.filter(|_| dice.next(3) > 0);
+                    let mount = if dice.next(2) == 0 { Mount::Initial } else { Mount::Animated };
+                    let mut spec = spec(x, y, 60.0 + x / 4.0, 20.0);
+                    if let Some(p) = parent { spec = spec.parent(NodeId(p)); }
+                    let id = NodeId(next);
+                    both(&mut walked, &mut marked, |s| s.insert(id, spec.clone(), mount));
+                    alive.push(next);
+                    next += 1;
+                }
+                (3, Some(id)) => {
+                    both(&mut walked, &mut marked, |s| s.remove(NodeId(id)));
+                    alive.retain(|&a| a != id);
+                }
+                (4, Some(id)) => both(&mut walked, &mut marked, |s| s.set_frame(NodeId(id), Rect::new(x, y, 80.0, 24.0), Spring::new(0.3, 0.1))),
+                (5, Some(id)) => both(&mut walked, &mut marked, |s| s.set_frame(NodeId(id), Rect::new(x, y, 80.0, 24.0), LayoutAnim::INSTANT)),
+                (6, Some(id)) => both(&mut walked, &mut marked, |s| s.set(NodeId(id), prop::OFFSET, Vec2::new(0.0, -y))),
+                (7, Some(id)) => both(&mut walked, &mut marked, |s| s.animate(NodeId(id), prop::OPACITY, x / 400.0, Spring::new(0.2, 0.0))),
+                (8, Some(id)) => both(&mut walked, &mut marked, |s| s.set_ride_trailing(NodeId(id), y > 150.0)),
+                (9, _) => { let scale = [1.0, 1.5, 2.0][dice.next(3) as usize]; both(&mut walked, &mut marked, |s| s.set_pixel_scale(scale)); }
+                (10, Some(id)) => both(&mut walked, &mut marked, |s| s.set(NodeId(id), prop::SCALE, 0.5 + x / 400.0)),
+                _ => {}
+            }
+            if dice.next(3) == 0 {
+                let t = step as f64 / HZ;
+                rune_motion::set_plain_scene_walk(true);
+                let shown = |out: rune_motion::FrameOutput<'_>| format!("{:?} {:?} {}", out.changed, out.exited, out.animating);
+                let a = shown(walked.frame_at(t));
+                rune_motion::set_plain_scene_walk(false);
+                let b = shown(marked.frame_at(t));
+                assert_eq!(a, b, "seed {seed} step {step}: frame");
+                if dice.next(2) == 0 {
+                    if let Some(id) = pick.filter(|id| alive.contains(id)) {
+                        both(&mut walked, &mut marked, |s| s.set(NodeId(id), prop::OFFSET, Vec2::new(0.0, -x)));
+                    }
+                    rune_motion::set_plain_scene_walk(true);
+                    walked.present();
+                    rune_motion::set_plain_scene_walk(false);
+                    marked.present();
+                    for &id in &alive {
+                        assert_eq!(walked.presented(NodeId(id)), marked.presented(NodeId(id)), "seed {seed} step {step}: present {id}");
+                    }
+                }
+            }
+        }
+    }
+}

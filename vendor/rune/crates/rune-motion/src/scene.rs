@@ -268,6 +268,8 @@ struct Node {
     ride_trailing: bool,
     tracks: [Option<TrackId>; B],
     dirty: bool,
+    /// In the set `present_dirty` is presenting.
+    queued: bool,
     /// Root-space layout rect this frame (unsnapped) and the origin children ride (with offsets).
     world: Rect,
     origin: Vec2,
@@ -325,6 +327,29 @@ fn walk_step(n: usize) {
     let _ = n;
 }
 
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static PLAIN_WALK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Makes this thread's scenes find what to present by walking every node again, as they did
+/// before they kept a list of marked nodes, so a test can show both present the same (debug
+/// builds only).
+#[doc(hidden)]
+pub fn set_plain_scene_walk(on: bool) {
+    #[cfg(debug_assertions)]
+    PLAIN_WALK.with(|p| p.set(on));
+    #[cfg(not(debug_assertions))]
+    let _ = on;
+}
+
+fn plain_walk() -> bool {
+    #[cfg(debug_assertions)]
+    return PLAIN_WALK.with(|p| p.get());
+    #[cfg(not(debug_assertions))]
+    false
+}
+
 /// Nodes the scenes on this thread have visited to present what changed, so tests can show a
 /// frame costs what changed rather than the whole scene (always 0 in release builds).
 #[doc(hidden)]
@@ -359,6 +384,11 @@ pub struct Scene {
     may_exit: bool,
     /// Scratch for the nodes `present_dirty` presented.
     presented_now: Vec<u32>,
+    /// Nodes marked dirty since they were last presented (some perhaps gone or listed twice),
+    /// so presenting starts from them instead of walking the whole scene.
+    marked: Vec<u32>,
+    /// Each node's place in `order`, by slot.
+    order_pos: Vec<u32>,
     trace: Option<MotionTrace>,
     intents: Vec<(NodeId, u32, f32)>,
     /// `keep_flights`: landings leave motion already on its way to the same value.
@@ -391,6 +421,8 @@ impl Scene {
             to_remove: Vec::new(),
             may_exit: false,
             presented_now: Vec::new(),
+            marked: Vec::new(),
+            order_pos: Vec::new(),
             travelling: Vec::new(),
             trace: None,
             intents: Vec::new(),
@@ -441,32 +473,30 @@ impl Scene {
         let previous = self.store.pixel_scale();
         self.store.set_pixel_scale(s);
         if self.store.pixel_scale() != previous {
-            for node in self.nodes.iter_mut().filter(|n| n.alive) { node.dirty = true; }
+            self.mark_all();
         }
     }
     pub fn set_reduced_motion(&mut self, on: bool) {
         self.store.set_reduced_motion(on);
-        for n in self.nodes.iter_mut().filter(|n| n.alive) {
-            n.dirty = true;
-        }
+        self.mark_all();
     }
 
     /// Records every frame as motion-lint JSONL.
     pub fn set_trace(&mut self, trace: Option<MotionTrace>) {
         self.trace = trace;
-        for node in self.nodes.iter_mut().filter(|n| n.alive) { node.dirty = true; }
+        self.mark_all();
     }
     pub fn tracing(&self) -> bool { self.trace.is_some() }
     pub fn trace_mut(&mut self) -> Option<&mut MotionTrace> { self.trace.as_mut() }
     /// Updates metadata even if the node's geometry has not changed.
     pub fn trace_name(&mut self, id: NodeId, name: Option<&'static str>) {
         if self.trace.as_mut().is_some_and(|trace| trace.name(id, name)) {
-            if let Some(i) = self.slot(id) { self.nodes[i].dirty = true; }
+            if let Some(i) = self.slot(id) { self.mark(i); }
         }
     }
     pub fn trace_namespace(&mut self, id: NodeId, namespace: Option<(&'static str, &'static str)>) {
         if self.trace.as_mut().is_some_and(|trace| trace.namespace(id, namespace)) {
-            if let Some(i) = self.slot(id) { self.nodes[i].dirty = true; }
+            if let Some(i) = self.slot(id) { self.mark(i); }
         }
     }
     pub fn take_trace(&mut self) -> Option<MotionTrace> {
@@ -553,7 +583,7 @@ impl Scene {
             self.end_path(i);
             self.nodes[i].frame = frame;
             self.track_set(i, prop::FRAME, frame);
-            self.nodes[i].dirty = true;
+            self.mark(i);
             return;
         }
         if old == frame && !had_path {
@@ -623,7 +653,7 @@ impl Scene {
             self.store.animate_raw(t, &[e[0], cur[1], e[2], cur[3]], anim.x, None);
             self.store.animate_raw(t, &e, anim.y, None);
         }
-        self.nodes[i].dirty = true;
+        self.mark(i);
     }
 
     fn parent_target_origin(&self, i: usize) -> Vec2 {
@@ -777,7 +807,10 @@ impl Scene {
         for (tid, node, p) in self.store.touched_tracks() {
             if let Some(&i) = self.index.get(&node.0) {
                 let n = &mut self.nodes[i as usize];
-                n.dirty = true;
+                if !n.dirty {
+                    n.dirty = true;
+                    self.marked.push(i);
+                }
                 if (p.0 as usize) < B {
                     n.tracks[p.0 as usize] = Some(tid);
                 }
@@ -848,32 +881,84 @@ impl Scene {
         moved.len() <= MOVED_KEPT
     }
 
+    /// Marks node `i` to present again.
+    pub(super) fn mark(&mut self, i: usize) {
+        if !self.nodes[i].dirty {
+            self.nodes[i].dirty = true;
+            self.marked.push(i as u32);
+        }
+    }
+
+    fn mark_all(&mut self) {
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].alive {
+                self.mark(i);
+            }
+        }
+    }
+
     /// Recomputes the presented values of dirty nodes and their subtrees, into `out`.
     fn present_dirty(&mut self) {
         let scale = self.store.pixel_scale();
         let reduced = self.store.reduced_motion();
         self.presented_now.clear();
-        for k in 0..self.order.len() {
-            walk_step(1);
-            let i = self.order[k] as usize;
-            let parent = self.nodes[i].parent;
-            let parent_dirty = parent != NONE && self.nodes[parent as usize].dirty;
-            let own = self.nodes[i].dirty;
-            if parent_dirty {
-                self.nodes[i].dirty = true;
+        // The marked nodes and everything under them, presented parents first in the scene's
+        // order as a walk over the whole order would; nothing else is visited.
+        let mut set = core::mem::take(&mut self.presented_now);
+        if plain_walk() {
+            for k in 0..self.order.len() {
+                walk_step(1);
+                let i = self.order[k];
+                let parent = self.nodes[i as usize].parent;
+                if self.nodes[i as usize].dirty || (parent != NONE && self.nodes[parent as usize].queued) {
+                    self.nodes[i as usize].queued = true;
+                    set.push(i);
+                }
             }
-            if self.nodes[i].dirty {
+            self.marked.clear();
+        }
+        for &i in &self.marked {
+            let n = &mut self.nodes[i as usize];
+            if n.alive && n.dirty && !n.queued {
+                n.queued = true;
+                set.push(i);
+            }
+        }
+        self.marked.clear();
+        let mut k = 0;
+        while k < set.len() {
+            walk_step(1);
+            let mut c = self.nodes[set[k] as usize].first_child;
+            while c != NONE {
+                let n = &mut self.nodes[c as usize];
+                if !n.queued {
+                    n.queued = true;
+                    set.push(c);
+                }
+                c = n.next_sibling;
+            }
+            k += 1;
+        }
+        set.sort_unstable_by_key(|&i| self.order_pos[i as usize]);
+        for &i in &set {
+            let i = i as usize;
+            let parent = self.nodes[i].parent;
+            let parent_dirty = parent != NONE && self.nodes[parent as usize].queued;
+            let own = self.nodes[i].dirty;
+            {
                 let p = self.compute(i, scale, reduced, own, parent_dirty);
                 // A growing row dirties all it stands among, most of it where it was.
                 if self.moved.len() <= MOVED_KEPT && !self.nodes[i].last.is_some_and(|was| was.stands_as(&p)) { self.moved.push(p.node); }
                 self.nodes[i].last = Some(p);
                 self.out.push(p);
-                self.presented_now.push(i as u32);
             }
         }
-        for &i in &self.presented_now {
-            self.nodes[i as usize].dirty = false;
+        for &i in &set {
+            let n = &mut self.nodes[i as usize];
+            n.dirty = false;
+            n.queued = false;
         }
+        self.presented_now = set;
     }
 
     /// An ancestor still moving or changing how it draws its subtree: a node ending screen travel
@@ -1092,6 +1177,8 @@ impl Scene {
 
     fn rebuild_order(&mut self) {
         self.order.clear();
+        self.order_pos.clear();
+        self.order_pos.resize(self.nodes.len(), u32::MAX);
         let mut r = self.root_head;
         while r != NONE {
             self.order.push(r);
@@ -1105,6 +1192,9 @@ impl Scene {
                 c = self.nodes[c as usize].next_sibling;
             }
             k += 1;
+        }
+        for (k, &i) in self.order.iter().enumerate() {
+            self.order_pos[i as usize] = k as u32;
         }
         self.order_dirty = false;
     }

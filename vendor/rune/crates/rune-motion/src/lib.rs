@@ -99,7 +99,7 @@ pub use scene::Scene;
 pub use scene::Travel;
 pub use scene::WIDTH_LEAD;
 #[doc(hidden)]
-pub use scene::scene_walk_steps;
+pub use scene::{scene_walk_steps, set_plain_scene_walk};
 pub use sequence::Beat;
 pub use sequence::Sequence;
 pub use spring::Spring;
