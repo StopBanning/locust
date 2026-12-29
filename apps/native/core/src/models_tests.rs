@@ -137,3 +137,79 @@ fn the_catalogue_as_read_is_answered_while_another_is_being_read() {
     drop(reading);
     assert!(answered.is_ok(), "it waited for the read");
 }
+
+#[test]
+fn job258_an_incomplete_refresh_does_not_displace_the_last_complete_catalogue() {
+    let cache = std::sync::Mutex::new(None);
+    let first = kept_catalog(&cache, || (Listed { muse: true, ..Default::default() }, false));
+    assert!(!first.is_empty());
+    // Exercise expiry without a running-clock wait. The read still uses the
+    // ordinary catalogue function and retains only a complete answer.
+    {
+        let mut held = crate::invariants::lock(&cache);
+        held.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(601);
+    }
+    let partial = kept_catalog(&cache, || (Listed { copilot: true, ..Default::default() }, true));
+    assert!(!partial.is_empty());
+    assert_ne!(partial, first);
+    assert_eq!(crate::invariants::lock(&cache).as_ref().unwrap().1, first);
+    let complete = kept_catalog(&cache, || (Listed { copilot: true, ..Default::default() }, false));
+    assert_eq!(complete, partial);
+    assert_eq!(kept_catalog(&cache, || panic!("a complete answer must be retained")), complete);
+}
+
+#[test]
+fn job258_a_turn_keeps_the_last_complete_catalogue_while_a_partial_read_lands() {
+    const CHILD: &str = "LOCUST_JOB258_MODEL_RECEIPT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        TEST_CATALOG_READS.with(|reads| {
+            reads.borrow_mut().extend([
+                (Listed { muse: true, ..Default::default() }, false),
+                (Listed { copilot: true, ..Default::default() }, true),
+                (Listed { copilot: true, ..Default::default() }, false),
+            ]);
+        });
+        assert!(local_as_read().is_empty());
+        local();
+        let first = local_as_read();
+        assert_eq!(first, catalog(&Listed { muse: true, ..Default::default() }));
+        assert!(!first.is_empty());
+        // Force an expired picker receipt without a real clock wait.
+        crate::invariants::lock(&LOCAL_CATALOG).as_mut().unwrap().0 =
+            Instant::now() - Duration::from_secs(601);
+        local();
+        assert_eq!(local_as_read(), first, "the turn still receives the previous whole list");
+        local();
+        let second = local_as_read();
+        assert_eq!(second, catalog(&Listed { copilot: true, ..Default::default() }));
+        assert_ne!(second, first);
+        assert!(TEST_CATALOG_READS.with(|reads| reads.borrow().is_empty()));
+        return;
+    }
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = Scratch(std::env::temp_dir().join(format!(
+        "job258-model-receipt-{}", crate::invariants::unique_nanos()
+    )));
+    for folder in ["home", "native", "config", "codex", "bin"] {
+        std::fs::create_dir_all(root.0.join(folder)).unwrap();
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "models::tests::job258_a_turn_keeps_the_last_complete_catalogue_while_a_partial_read_lands", "--nocapture"])
+        .env_clear()
+        .env(CHILD, "1")
+        .env("PATH", root.0.join("bin"))
+        .env("HOME", root.0.join("home"))
+        .env("USERPROFILE", root.0.join("home"))
+        .env("LOCALAPPDATA", root.0.join("config"))
+        .env("APPDATA", root.0.join("config"))
+        .env("XDG_CONFIG_HOME", root.0.join("config"))
+        .env("CODEX_HOME", root.0.join("codex"))
+        .env("LOCUST_NATIVE_DATA", root.0.join("native"))
+        .env("LOCUST_TEST_ROOT", &root.0)
+        .current_dir(&root.0)
+        .output().unwrap();
+    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+}

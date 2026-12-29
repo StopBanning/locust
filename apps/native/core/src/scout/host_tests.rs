@@ -1159,3 +1159,42 @@ fn scout_feed_never_settles_from_a_malformed_or_partial_terminal_record() {
     assert_eq!(host.scout.state().cards[0].take.as_deref(), Some("The recorded answer."));
     crate::engine_process::close_notice_streams_for_test(temp.store.root());
 }
+
+#[test]
+fn job258_reading_a_look_leaves_its_record_in_the_same_place() {
+    let (temp, host) = scout_feed_fixture("look-read-only");
+    let path = temp.store.ledger_dir().unwrap().join("look_feed.jsonl");
+    let before = fs::read(&path).unwrap();
+    assert_eq!(host.deps.look_status("look_feed"), super::LookStatus::Running);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    // A later recorded answer is read through the same host callback.
+    feed_ledger(&temp.store, Some("completed"));
+    let after = fs::read(&path).unwrap();
+    assert_eq!(host.deps.look_status("look_feed"), super::LookStatus::Ended);
+    assert_eq!(fs::read(&path).unwrap(), after);
+    assert!(matches!(host.deps.answer_of("look_feed"), AnswerResult::Text(words) if words.contains("The recorded answer.")));
+    assert_eq!(fs::read(&path).unwrap(), after);
+}
+
+#[test]
+fn job258_reading_scouts_damaged_saved_file_does_not_move_it() {
+    let t = HostTemp::new("read-only-damaged");
+    t.seed_workspace();
+    let path = t.store.root().join("scout.json");
+    let bytes = b"not a Scout record";
+    fs::write(&path, bytes).unwrap();
+    let before = || {
+        let mut files = fs::read_dir(t.store.root()).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        files.sort();
+        files
+    };
+    let names = before();
+    let deps = ScoutHostDeps::new(t.store.clone());
+    assert!(deps.last_teammate().is_none());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(before(), names, "reading must not move the damaged Scout record");
+    assert!(super::host::asking_scout_slot(&t.store, "tm_fixture", None).is_none());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(before(), names);
+}

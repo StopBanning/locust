@@ -1059,11 +1059,20 @@ pub(crate) fn catalog_usage_windows_in(
 /// A test build starts no agent of this machine (their servers and updaters outlive the test: 23 Dec, a `git` Codex had
 /// started was still running 50 minutes later); only a run asked for by a `LOCUST_REAL_` name does.
 pub fn read_listed_checked() -> (Listed, bool) {
+    #[cfg(test)]
+    if let Some(read) = TEST_CATALOG_READS.with(|rows| rows.borrow_mut().pop_front()) {
+        return read;
+    }
     #[cfg(any(test, feature = "test-hooks"))]
     if !std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("LOCUST_REAL_")) {
         return (Listed::default(), true);
     }
     read_after_discovery(crate::agents::held_answer, || read_listed_from(&CatalogSources::machine()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CATALOG_READS: std::cell::RefCell<std::collections::VecDeque<(Listed, bool)>> = Default::default();
 }
 
 /// A catalogue built while a sweep went on without an installed agent is usable now, but not the last word.
