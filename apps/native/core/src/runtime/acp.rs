@@ -144,6 +144,18 @@ pub fn command(profile: &Path, folder: &Path, route: Option<&str>) -> io::Result
     Err(err("The configured ACP agent was not found"))
 }
 
+/// The value to ask for, given what the agent lists for a setting (acp-run.ts `resolveConfigValue`).
+pub type ResolveConfig = Arc<dyn Fn(&str, &str, &[String]) -> String + Send + Sync>;
+/// A failed turn in the runtime's own words (acp-events.ts `failureWords`): what the thread says, the limit card's
+/// words when it is a used-up quota, and whether the session is gone, so the next reply starts fresh.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FailureSaid {
+    pub message: String,
+    pub limit: Option<String>,
+    pub session_ended: bool,
+}
+pub type FailureWords = fn(&str, i64) -> Option<FailureSaid>;
+
 #[derive(Clone)]
 pub struct Profile {
     pub runtime: String,
@@ -153,6 +165,13 @@ pub struct Profile {
     pub named: bool,
     /// When false (Kilo), Locust never raises a card; only Auto allows.
     pub host_permissions: bool,
+    /// Settings set only when the agent offers them and lists the value, after the required ones (acp-run.ts
+    /// `preferredConfig`): agy 1.5.18 offers Flash no `xhigh` and an Orchestrator no effort at all.
+    pub preferred: Vec<(String, String)>,
+    pub resolve: Option<ResolveConfig>,
+    /// The agent's questions go on a question card: forms are offered at `initialize` (acp-run.ts `onElicitation`).
+    pub questions: bool,
+    pub failure_words: Option<FailureWords>,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -163,6 +182,10 @@ impl Default for Profile {
             deadline: None,
             named: false,
             host_permissions: true,
+            preferred: vec![],
+            resolve: None,
+            questions: false,
+            failure_words: None,
         }
     }
 }
@@ -198,6 +221,20 @@ fn listen(child: &mut super::process::OwnedChild, carry: impl FnOnce() + Send + 
         let confirmed=confirmed&&!LISTEN_CONFIRM_UNKNOWN.with(std::cell::Cell::get);
         super::process::startup_error(error,confirmed)
     })
+}
+
+/// The values the agent lists for a setting; none when it does not offer it.
+fn config_choices(session: &Value, id: &str) -> Vec<String> {
+    session["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["id"] == id)
+        .and_then(|c| c["options"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["value"].as_str().map(str::to_owned))
+        .collect()
 }
 pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const STREAM_CLOSED: &str = "The agent's output stream closed before its turn finished.";
@@ -583,6 +620,9 @@ impl Acp {
             return Ok(());
         }
         let id = v["id"].clone();
+        if v["method"] == "elicitation/create" && self.profile.questions {
+            return self.answer_question(id, &v["params"]);
+        }
         if v["method"] != "session/request_permission" {
             return self.send(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Locust offers this agent no files and no terminal."}}));
         }
@@ -664,6 +704,41 @@ impl Acp {
         }
         self.send(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}}))
     }
+    /// A QUESTION, PUT TO THE PERSON (acp-run.ts `ask`, 27 Nov 2026): the form as a question card, its answer back as
+    /// the form takes it; "cancel" once the run is over, never an answer nobody gave. A form that cannot be read whole
+    /// is refused, and the thread says so.
+    fn answer_question(&mut self, id: Value, params: &Value) -> io::Result<()> {
+        let Some(form) = super::acp_elicitation::form_of(params) else {
+            self.queued.push_back(self.normal.event("adapter.diagnostic",json!({"level":"warning","code":"acp.question_unreadable","message":"The agent asked a question in a form Locust cannot show yet, so Locust told it no answer was given.","terminal":false,"evidence":{"runtimeEventType":"elicitation/create","redacted":true}})));
+            return self.send(json!({"jsonrpc":"2.0","id":id,"result":{"action":"cancel"}}));
+        };
+        let t = self.turn.as_ref().ok_or_else(|| err("Turn has not started"))?;
+        let card = match &t.approvals {
+            Some(ch) => {
+                let cancel = self.cancel.clone();
+                let gone = self.gone.clone();
+                let answered = self.answered.clone();
+                let request = super::acp_elicitation::question_request(&form, &t.folder.to_string_lossy());
+                ch.ask_codex_with_changes(&t.run_id, &t.mission_id, &self.profile.runtime, "item/tool/requestUserInput", &request, json!(0), None, &|| {
+                    crate::run_cli::interrupted()
+                        || gone.load(Ordering::Relaxed)
+                        || answered.load(Ordering::Relaxed)
+                        || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+                })
+                .unwrap_or(Value::Null)
+            }
+            None => Value::Null,
+        };
+        if self.gone.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let result = if self.cancelled() || self.answered.load(Ordering::Relaxed) {
+            json!({"action":"cancel"})
+        } else {
+            super::acp_elicitation::form_result(&form, &card)
+        };
+        self.send(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
     /// ACP cannot add to an active prompt; steering waits for the next prompt boundary.
     pub fn steer(&mut self, text: &str) -> bool {
         if self.normal.ended
@@ -714,6 +789,13 @@ impl Acp {
         }
     }
     fn finish(&mut self, stop: &str, usage: Value, failure: Option<&str>) {
+        // The runtime's own words for a failed turn (acp-events.ts `failureWords`), and its limit card's.
+        let own = failure.and_then(|f| self.profile.failure_words.and_then(|words| words(f, chrono::Utc::now().timestamp_millis())));
+        if let Some(said) = &own {
+            self.normal.limit_words = said.limit.clone();
+            self.normal.session_ended = said.session_ended;
+        }
+        let failure = own.as_ref().map(|said| said.message.as_str()).or(failure);
         // This final receipt follows (not precedes) the bounded owned-tree
         // check. The reap lock closes the old watchdog before releasing the
         // root PID, including when descendants remain.
@@ -753,7 +835,12 @@ impl Acp {
             .profile
             .deadline
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(60));
-        let init=self.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}),deadline)?;
+        let mut capabilities = json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
+        // Questions, as forms, only to an agent whose questions go on a card.
+        if self.profile.questions {
+            capabilities["elicitation"] = json!({"form":{}});
+        }
+        let init = self.request("initialize", json!({"protocolVersion":1,"clientCapabilities":capabilities}), deadline)?;
         if init["protocolVersion"] != 1 {
             return Err(err(format!(
                 "The agent speaks version {} of the Agent Client Protocol, and Locust speaks 1.",
@@ -828,7 +915,13 @@ impl Acp {
             required.push(model);
         }
         let mut session = session;
+        let resolve = self.profile.resolve.clone();
+        let resolved = |session: &Value, config: &str, wanted: String| match &resolve {
+            Some(f) => f(config, &wanted, &config_choices(session, config)),
+            None => wanted,
+        };
         for (config, value) in required {
+            let value = resolved(&session, &config, value);
             let current = session["configOptions"]
                 .as_array()
                 .into_iter()
@@ -859,6 +952,20 @@ impl Acp {
                 if let (Some(held), Some(update)) = (session.as_object_mut(), set.as_object()) {
                     held.extend(update.clone());
                 }
+            }
+        }
+        for (config, value) in self.profile.preferred.clone() {
+            let value = resolved(&session, &config, value);
+            if !config_choices(&session, &config).contains(&value) {
+                continue;
+            }
+            let current = session["configOptions"].as_array().into_iter().flatten().find(|c| c["id"] == config.as_str()).and_then(|c| c["currentValue"].as_str());
+            if current == Some(value.as_str()) {
+                continue;
+            }
+            let set = self.request("session/set_config_option", json!({"sessionId":self.normal.thread,"configId":config,"value":value}), deadline)?;
+            if let (Some(held), Some(update)) = (session.as_object_mut(), set.as_object()) {
+                held.extend(update.clone());
             }
         }
         // A stop that came with the last answer of the handshake sends no prompt.
@@ -1003,3 +1110,5 @@ mod stream_close_tests;
 #[cfg(test)]
 #[path = "acp_own_modes_tests.rs"]
 mod own_modes_tests;
+#[path = "antigravity_acp_tests.rs"]
+mod antigravity_acp_tests;
