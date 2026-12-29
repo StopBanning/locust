@@ -219,6 +219,9 @@ pub(crate) fn control(l: &Look, key: &str, words: &str, boxed: bool, disabled: b
 pub(crate) struct SelectState {
     open: Option<&'static str>,
     active: i64,
+    // For a bound (identity-sensitive) picker, highlighting belongs to the
+    // actual option key, not its position after a roster refresh.
+    active_identity: Option<String>,
     typed: (String, Option<std::time::Instant>),
 }
 
@@ -232,6 +235,7 @@ impl SelectState {
     pub(crate) fn close(&mut self, key: &str) {
         if self.is_open(key) {
             self.open = None;
+            self.active_identity = None;
         }
     }
 }
@@ -252,9 +256,42 @@ pub(crate) struct Select<'a> {
     pub choose: fn(&mut State, usize),
 }
 
+/// The same select seating, without the old index-only callback. A caller
+/// can bind a commit to precisely the identities offered in the drawn list.
+pub(crate) struct SelectView<'a> {
+    pub key: &'static str,
+    pub label: &'a str,
+    pub current: Option<usize>,
+    pub options: &'a [SelectOption],
+    pub disabled: bool,
+    pub width: f32,
+}
+
+#[derive(Clone)]
+pub(crate) enum SelectCommit {
+    Index(fn(&mut State, usize)),
+    Bound(std::sync::Arc<dyn Fn(&mut State, usize) + Send + Sync>),
+}
+impl SelectCommit {
+    fn is_bound(&self) -> bool { matches!(self, Self::Bound(_)) }
+    fn choose(&self, s: &mut State, i: usize) {
+        match self {
+            Self::Index(f) => f(s, i),
+            Self::Bound(f) => f(s, i),
+        }
+    }
+}
+
+impl<'a> Select<'a> {
+    fn into_parts(self) -> (SelectView<'a>, SelectCommit) {
+        let Select { key, label, current, options, disabled, width, choose } = self;
+        (SelectView { key, label, current, options, disabled, width }, SelectCommit::Index(choose))
+    }
+}
+
 fn key_input(
     s: &mut State, event: &KeyEvent, key: &'static str, labels: &[String], enabled: &[i64],
-    current: Option<usize>, choose: fn(&mut State, usize),
+    current: Option<usize>, choose: &SelectCommit, identities: Option<&[String]>,
 ) -> bool {
     use crate::look::select_keys::{SelectKeyInput, TYPEAHEAD_SECONDS, apply_select_key, dom_key};
     let Some(dom) = dom_key(&event.key) else { return false; };
@@ -263,17 +300,31 @@ fn key_input(
     let live = state.typed.1.is_some_and(|at| now.saturating_duration_since(at).as_secs_f64() < TYPEAHEAD_SECONDS);
     let labels: Vec<_> = labels.iter().map(String::as_str).collect();
     let open = state.open == Some(key);
+    let mut active = state.active;
+    if open && let Some(ids) = identities {
+        // The active option may have disappeared or changed position between
+        // the last highlight and this key. A confirmation is not a new choice.
+        active = state.active_identity.as_ref().and_then(|id| ids.iter().position(|offered| offered == id))
+            .map_or(-1, |i| i as i64);
+        if active < 0 && matches!(dom.as_str(), "Enter" | " ") {
+            state.open = None;
+            state.active_identity = None;
+            state.typed = Default::default();
+            return true;
+        }
+    }
     let outcome = apply_select_key(&SelectKeyInput {
-        open, active: state.active, selected: current.map_or(-1, |i| i as i64), enabled, labels: &labels,
+        open, active, selected: current.map_or(-1, |i| i as i64), enabled, labels: &labels,
         key: &dom, alt: event.mods.alt, ctrl: event.mods.ctrl, meta: event.mods.cmd, query: &state.typed.0,
         query_live: live,
     });
     if outcome.prevent || outcome.open != open {
         state.open = outcome.open.then_some(key);
         state.active = outcome.active;
+        state.active_identity = if outcome.open { identities.and_then(|ids| usize::try_from(outcome.active).ok().and_then(|i| ids.get(i))).cloned() } else { None };
         state.typed = (outcome.query, Some(now));
         if outcome.choose && let Ok(i) = usize::try_from(outcome.active) && Some(i) != current {
-            choose(s, i);
+            choose.choose(s, i);
         }
     }
     outcome.prevent
@@ -309,32 +360,48 @@ pub(crate) fn select(l: &Look, s: &State, spec: Select<'_>) -> El {
 /// Select.tsx's trigger wearing another class on its button (`className`, as NewTeammateDialog's Voice wears
 /// `lc-input`): `face` is that button's look; it opens, chooses and takes keys as `select` does, and `select_menu`
 /// draws its list.
-pub(crate) fn select_with_face(s: &State, spec: Select<'_>, mut face: El) -> El {
+pub(crate) fn select_with_face(s: &State, spec: Select<'_>, face: El) -> El {
+    let (view, commit) = spec.into_parts();
+    select_with_commit(s, view, face, commit)
+}
+
+pub(crate) fn select_with_commit(s: &State, spec: SelectView<'_>, mut face: El, commit: SelectCommit) -> El {
     // Select.tsx:329–340: the still-focused face points to the currently highlighted
     // option, not necessarily the selected option. Scope the relation to this list.
+    let bound = commit.is_bound();
+    let active = if bound {
+        s.settings_panel.select.active_identity.as_ref().and_then(|id| spec.options.iter().position(|o| &o.key == id))
+    } else { usize::try_from(s.settings_panel.select.active).ok() };
     if !spec.disabled && s.settings_panel.select.open == Some(spec.key)
-        && let Ok(active) = usize::try_from(s.settings_panel.select.active)
-        && let Some(option) = spec.options.get(active).filter(|option| !option.disabled)
+        && let Some(option) = active.and_then(|i| spec.options.get(i)).filter(|option| !option.disabled)
     {
         face = face.active_descendant(format!("{}-menu/{}", spec.key, option.key));
     }
-    let Select { key, current, options, disabled, choose, .. } = spec;
+    let SelectView { key, current, options, disabled, .. } = spec;
     let enabled: Vec<_> = options.iter().enumerate().filter(|(_, o)| !o.disabled).map(|(i, _)| i as i64).collect();
     let selected = current.filter(|&i| enabled.contains(&(i as i64))).map(|i| i as i64);
     let first = selected.or_else(|| enabled.first().copied()).unwrap_or(-1);
     let all_words: Vec<_> = options.iter().map(|o| o.words.clone()).collect();
+    let identities = bound.then(|| options.iter().map(|o| o.key.clone()).collect::<Vec<_>>());
+    let initial_identity = identities.as_ref().and_then(|ids| usize::try_from(first).ok().and_then(|i| ids.get(i))).cloned();
     if disabled { return face; }
     face.on_press(move |s: &mut State| {
             let state = &mut s.settings_panel.select;
             state.open = (state.open != Some(key)).then_some(key);
             state.active = first;
+            state.active_identity = if state.open.is_some() { initial_identity.clone() } else { None };
             state.typed = Default::default();
         })
-        .on_key(move |s: &mut State, event, _| key_input(s, event, key, &all_words, &enabled, current, choose))
+        .on_key(move |s: &mut State, event, _| key_input(s, event, key, &all_words, &enabled, current, &commit, identities.as_deref()))
 }
 
 pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
-    let Select { key, label, current, options, disabled, width, choose } = spec;
+    let (view, commit) = spec.into_parts();
+    select_menu_with_commit(l, s, view, commit)
+}
+
+pub(crate) fn select_menu_with_commit(l: &Look, s: &State, spec: SelectView<'_>, commit: SelectCommit) -> Option<El> {
+    let SelectView { key, label, current, options, disabled, width } = spec;
     if disabled || s.settings_panel.select.open != Some(key) { return None; }
     // Select.tsx: the fixed portal, bounded by viewport and list maximum. The scrim has no paint.
     let mut list = col().role("listbox").label(label).items_stretch().min_w(width.max(192.0))
@@ -342,7 +409,9 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
     for (i, option) in options.iter().enumerate() {
         let checked = Some(i) == current;
         let disabled = option.disabled;
-        let active = !disabled && s.settings_panel.select.active == i as i64;
+        let bound = commit.is_bound();
+        let active = !disabled && if bound { s.settings_panel.select.active_identity.as_deref() == Some(option.key.as_str()) }
+            else { s.settings_panel.select.active == i as i64 };
         let mut e = row().key(option.key.clone()).role("option").label(option.words.clone())
             .checked(checked).focus_selected(checked).disabled(disabled).w_full().px(12.0).py(10.0).gap(8.0).center_y()
             .child(text(option.words.clone()).font(l.ty.control)
@@ -350,13 +419,19 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
         if checked { e = e.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
         if active { e = e.fill(l.c("hover-surface-strong")); }
         if !disabled {
+            let commit = commit.clone();
+            let identity = bound.then(|| option.key.clone());
             // Select.tsx:244–249 ends the choice on the trigger. Options do
             // not take keyboard focus, so keep it there during the mouse press.
             e = e.hover(l.c("hover-surface-strong")).preserve_focus_on_press(true)
-                .on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
+                .on_hover(move |s: &mut State| {
+                    s.settings_panel.select.active = i as i64;
+                    s.settings_panel.select.active_identity = identity.clone();
+                })
                 .on_press(move |s: &mut State| {
                     s.settings_panel.select.open = None;
-                    if !checked { choose(s, i); }
+                    s.settings_panel.select.active_identity = None;
+                    if !checked { commit.choose(s, i); }
                 });
         }
         list = list.child(e);

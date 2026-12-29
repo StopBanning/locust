@@ -391,3 +391,94 @@ fn job259_once_date_and_time_remain_visible_when_picked_and_edited_in_both_theme
             "all choices and edits were only in the open form");
     }
 }
+
+// RoutineDialog.tsx:491–505: open Select before choosing a hand-off; opening
+// alone must not alter the draft. A cancellation is not a save.
+#[test]
+fn job259_step_owner_opens_before_it_changes_and_cancel_keeps_saved_bytes() {
+    let f = Fixture::new(Value::Null);
+    let mut record = crate::routines::list(&f.store).unwrap();
+    record["routines"][0]["handOffs"] = json!([{"check": true}]);
+    f.store.save_json("routines.json", &record).unwrap();
+    let path = f.store.root().join("routines.json");
+    let before = std::fs::read(&path).unwrap();
+
+    let mut rt = window(&f);
+    open(&mut rt);
+    let owner = rt.state.routines.entry["teammateId"].as_str().unwrap().to_owned();
+    let first_other = rt.state.teammates.iter().find(|mate| mate.id != owner).expect("another teammate");
+    let (other_id, other_name) = (first_other.id.clone(), first_other.name.clone());
+    let hand_offs = rt.state.routines.entry["handOffs"].clone();
+    let key = "routine-step-who-0";
+    press(&mut rt, key);
+    assert_eq!(rt.state.routines.entry["handOffs"], hand_offs,
+        "merely opening the step owner's picker cannot reassign the step");
+    assert_eq!(element(&rt, key).role, "combobox");
+    assert_eq!(element(&rt, key).expanded, Some(true));
+
+    let options: Vec<_> = rt.elements().into_iter().filter(|e|
+        !e.exiting && e.role == "option").collect();
+    let option = options.iter().find(|e| e.label.as_deref() == Some(other_name.as_str()))
+        .expect("the first other teammate is offered");
+    assert!(options.first().unwrap().rect[1] < option.rect[1],
+        "the routine's usual runner is offered before another teammate");
+    assert!(options.first().unwrap().item_selected);
+    press(&mut rt, option.key.as_deref().expect("the option has a pointer seat"));
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], other_id.as_str());
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["check"], true);
+    assert_eq!(element(&rt, key).expanded, Some(false));
+
+    press(&mut rt, "routine-editor-cancel");
+    assert!(!present(&rt, "routine-editor"));
+    assert_eq!(std::fs::read(&path).unwrap(), before, "Cancel does not write the routine");
+    drop(rt);
+
+    let mut fresh = window(&f);
+    open(&mut fresh);
+    assert_eq!(fresh.state.routines.entry["handOffs"], hand_offs);
+}
+
+// A Save receipt can close the real editor while the person has a select
+// open. Opening it was not a draft edit, but no open picker may outlive the
+// editor. Deliberate Save here writes only the fixture's own routine.
+#[test]
+fn job259_pending_routine_save_closes_its_open_owner_picker() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let f = Fixture::new(Value::Null);
+    let mut rt = window(&f);
+    open(&mut rt);
+
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    rt.state.routines.write_gate = Some(Arc::new(move || {
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    assert!(element(&rt, "routine-save").focusable);
+    press(&mut rt, "routine-save");
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+
+    let key = "routine-step-who-0";
+    let original = rt.state.routines.entry["handOffs"].clone();
+    press(&mut rt, key);
+    assert_eq!(element(&rt, key).expanded, Some(true));
+    assert!(present(&rt, "routine-step-who-0-menu"));
+    assert_eq!(rt.state.routines.entry["handOffs"], original);
+
+    release.send(()).unwrap();
+    rt.update(|s, _| wait_for_write_test(s));
+    settle(&mut rt);
+    assert!(!present(&rt, "routine-editor"));
+    assert!(!present(&rt, "routine-step-who-0-menu"));
+    assert!(!rt.state.settings_panel.select.is_open(key), "the accepted Save's closing editor returned its picker");
+    let written = crate::routines::list(&f.store).unwrap();
+    assert_eq!(written["routines"].as_array().unwrap().len(), 1);
+    assert_eq!(written["routines"][0]["routineId"], "rt_fixture");
+    assert!(written["routines"][0]["handOffs"][0]["teammateId"].is_null());
+
+    open(&mut rt);
+    assert_eq!(element(&rt, key).expanded, Some(false));
+    assert!(!present(&rt, "routine-step-who-0-menu"));
+}
