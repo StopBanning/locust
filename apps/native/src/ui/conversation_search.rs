@@ -12,10 +12,10 @@ use std::sync::{
     mpsc::{self, Receiver},
 };
 
-fn missions_matching<'a, Name: AsRef<str>>(
+pub(super) fn missions_matching<'a>(
     rows: impl IntoIterator<Item = &'a SidebarMission>,
     query: &str,
-    also_called: Option<impl Fn(&SidebarMission) -> Option<Name>>,
+    also_called: Option<impl Fn(&SidebarMission) -> Option<String>>,
 ) -> Vec<&'a SidebarMission> {
     let rows = rows.into_iter();
     let needle = query.trim().to_lowercase();
@@ -26,7 +26,7 @@ fn missions_matching<'a, Name: AsRef<str>>(
         row.title.to_lowercase().contains(&needle)
             || row.mission_id.to_lowercase().contains(&needle)
             || row.said.to_lowercase().contains(&needle)
-            || also_called.as_ref().and_then(|name| name(row)).is_some_and(|name| name.as_ref().to_lowercase().contains(&needle))
+            || also_called.as_ref().and_then(|name| name(row)).is_some_and(|name| name.to_lowercase().contains(&needle))
     }).collect()
 }
 
@@ -214,7 +214,7 @@ pub(super) fn newest_first(rows: &mut [&SidebarMission]) {
 pub(super) fn immediate<'a>(s: &State, rows: &[&'a SidebarMission]) -> Vec<&'a SidebarMission> {
     let teammates: HashMap<_, _> = s.recent.iter().map(|row| (row.id.as_str(), row.teammate.as_str())).collect();
     missions_matching(rows.iter().copied(), &s.sidebar_query.text, Some(|row: &SidebarMission| {
-        teammates.get(row.mission_id.as_str()).copied()
+        teammates.get(row.mission_id.as_str()).map(|name| (*name).to_owned())
     }))
 }
 

@@ -307,7 +307,7 @@ fn words_read_a_few_at_a_time_show_what_a_whole_read_shows() {
         let (kept,cold)=(shown(&pair.kept),shown(&pair.cold));
         assert_eq!(kept.0,cold.0,"{what}: the rows");
         assert!(kept.1==cold.1,"{what}: the facts");
-        for _ in 0..40 { pair.both(|rt|rt.frame(TICK)); }
+        pair.settle();
         pair.same(what);
         few
     };
