@@ -4,7 +4,7 @@
 //! back. The player answers each request Locust makes with the recorded answer, under Locust's own id; a request the
 //! recording does not hold (Locust reads the settings first in Ask) gets an empty answer. Electron's recorder and its
 //! scrubber (`_tools/record-codex-app-server-fixtures.mjs`) are a JavaScript tool with no Rust counterpart, so the
-//! scrubbing case carries what the native side owes the same records: hidden reasoning is never kept, the public
+//! scrubbing case carries what the native side owes the same records: account data is never kept, the public
 //! summary and the ids are.
 use super::codex_stand_in::{alive, kinds, of, to_the_end, turn_in, turn_with};
 use super::*;
@@ -182,20 +182,21 @@ fn the_recorded_steer_targets_the_live_turn_and_is_accepted() {
 
 // case: Scrubbing removes personal paths, account data and hidden reasoning while preserving public summaries and correlated ids.
 #[test]
-fn hidden_reasoning_is_never_kept_and_summaries_and_ids_are() {
+fn account_data_is_dropped_and_the_thinking_and_its_ids_are_kept() {
+    // Electron drops the thinking itself. Here it is kept, as every agent's is.
     let (mut codex, _told) = turn_with(&[
         ("item/reasoning/textDelta", json!({"threadId": "thread_9", "itemId": "fixture_id_2", "delta": "hidden reasoning"})),
         ("account/rateLimits/updated", json!({"rateLimits": {"planType": "personal-plan"}})),
-        ("item/completed", json!({"threadId": "thread_9", "item": {"id": "fixture_id_2", "type": "reasoning", "summary": ["Checking the fixture"], "content": ["hidden reasoning"]}, "email": "person@example.com", "accessToken": "secret-token"})),
+        ("item/completed", json!({"threadId": "thread_9", "item": {"id": "fixture_id_2", "type": "reasoning", "summary": ["Checking the fixture"], "content": ["The port is read twice."]}, "email": "person@example.com", "accessToken": "secret-token"})),
         ("turn/completed", json!({"threadId": "thread_9"})),
     ]);
     let events = to_the_end(&mut codex);
     let kept = serde_json::to_string(&events.iter().map(|e| &e.payload).collect::<Vec<_>>()).unwrap();
-    for gone in ["hidden reasoning", "personal-plan", "person@example.com", "secret-token"] {
+    for gone in ["personal-plan", "person@example.com", "secret-token"] {
         assert!(!kept.contains(gone), "{gone}");
     }
     let step = of(&events, "step.completed")[0];
-    assert_eq!((&step.payload["itemId"], &step.payload["message"]), (&json!("fixture_id_2"), &json!("Checking the fixture")));
+    assert_eq!((&step.payload["itemId"], &step.payload["message"]), (&json!("fixture_id_2"), &json!("Checking the fixture\n\nThe port is read twice.")));
     assert_eq!(step.thread.as_deref(), Some("thread_9"));
 }
 

@@ -42,6 +42,7 @@ fn is_one_folded_row_per_ai_agent_named_with_how_much_a_card_can_stop() {
         assert!(said.iter().any(|t| t == locust_core::carry_on::display_name(r.runtime)), "{}", r.runtime);
         assert!(!keys.contains(&format!("stops-{}-open", r.runtime)), "folded: {}", r.runtime);
     }
+    // Antigravity differs on purpose: Electron runs it where it cannot ask, and this app through `agy acp`, which asks.
     // Shared runtimes.ts:11–20 and what-locust-can-stop.ts:41–45,50–114 at 3f8b2e0b2.
     for (runtime, name, reach) in [
         ("codex", "Codex CLI", "Each action"),
@@ -49,7 +50,7 @@ fn is_one_folded_row_per_ai_agent_named_with_how_much_a_card_can_stop() {
         ("opencode", "OpenCode", "Each action"),
         ("copilot", "Copilot CLI", "Each action"),
         ("cursor", "Cursor Agent", "Nothing"),
-        ("antigravity", "Antigravity", "Questions only"),
+        ("antigravity", "Antigravity", "Each action"),
         ("kilo", "Kilo", "Nothing"),
         ("muse", "Muse Code", "Nothing"),
         ("acp", "Your own agent", "Some actions"),
@@ -358,12 +359,15 @@ fn shared_stop_facts_use_the_electron_sentences_after_opening() {
         press(&mut rt, &format!("stops-{runtime}"), 1.0 / 60.0);
     }
     let said = texts(&rt);
-    for (runtime, property) in [("copilot", "asks"), ("copilot", "without"), ("antigravity", "asks"), ("muse", "without")] {
+    for (runtime, property) in [("copilot", "asks"), ("copilot", "without"), ("muse", "without")] {
         let want = field(runtime, property);
         assert!(said.iter().any(|text| text == want), "{runtime} {property}: {want}");
     }
-    let want = field("antigravity", "without");
-    assert!(said.iter().any(|text| text == want), "Antigravity: {want}");
+    let row = shown_rows().into_iter().find(|r| r.runtime == "antigravity").unwrap();
+    assert!(row.asks.starts_with("In Approve each action: every command and file change"));
+    for want in [row.asks, row.without] {
+        assert!(said.iter().any(|text| text == want), "Antigravity: {want}");
+    }
 }
 
 #[test]

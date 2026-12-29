@@ -1055,14 +1055,26 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(note) = crate::claude_cloud_panel::pending_note(s) {
             composer_stack = composer_stack.child(apart(|| composer_notice(p, "claude-cloud-start-note", note, &crate::look::icons::FILE, false)));
         }
+        let missing_model = crate::failure_offers::missing_composer_model(s);
         let refused=crate::send_away::refusal(s);
         let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
         if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
             // A known send refusal speaks as a failure. A draft transfer or a
             // plain host note is a fact, not an unsuccessful send.
-            let failure=refused.is_some() || note.starts_with("Not sent:");
+            let retry = crate::send_away::first_retry(s);
+            let failure=refused.is_some() || retry.is_some() || note.starts_with("Not sent:");
             let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
-            composer_stack=composer_stack.child(apart(||composer_notice(p,"composer-refusal",note,icon,failure)));
+            composer_stack = composer_stack.child(apart(|| {
+                composer_notice(p, "composer-refusal", note, icon, failure).children(retry.map(|receipt| {
+                    crate::rerun_note::press(&l, Some(&crate::look::icons::PLAY), "Send again", false)
+                        .key("first-send-again")
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            if crate::send_away::first_retry(s).as_ref() == Some(&receipt) {
+                                submit_composer(s, tx, false);
+                            }
+                        })
+                }))
+            }));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
@@ -1221,6 +1233,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             }),
                     ),
             ));
+        } else if let Some(why) = missing_model {
+            let source = (conversation_draft_key(s), s.page_visit, id.clone());
+            composer_stack = composer_stack.child(apart(|| {
+                composer_notice(p, "missing-model-offer", &why, &crate::look::icons::ROUTE, false)
+                    .child(crate::look::controls::button(&l, "Choose another model", crate::look::controls::Tone::Neutral, false)
+                        .key("missing-model-picker")
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            if conversation_draft_key(s) == source.0 && s.page_visit == source.1
+                                && crate::failure_offers::missing_composer_model(s).as_deref() == Some(why.as_str())
+                            {
+                                crate::failure_offers::choose_model(s, tx, source.2.clone());
+                            }
+                        }))
+            }));
         }
         if blocked.is_some() && s.scene_popup == ComposerScenePopup::Blocked {
             composer_stack = composer_stack.child(

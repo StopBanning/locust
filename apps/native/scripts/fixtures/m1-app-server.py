@@ -31,7 +31,8 @@ base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('succes
 # told what was said up to there.
 rewinding = scenario in ('rewind', 'rewind-edited')
 # `cold`: a follow-up whose session is not on this computer starts again (thread/start), told what was said.
-cold = scenario == 'cold'
+# `cold-earlier`: the same after the turn session_lock_tests writes as Electron's.
+cold = scenario in ('cold', 'cold-earlier')
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario in ('no-model', 'cards-carry-default')
@@ -172,7 +173,8 @@ for line in sys.stdin:
         if rewinding:
             assert 'The person went back to an earlier point in this conversation and changed their message there.' in text and 'Asked: "Synthetic prompt"' in text and 'Hello world' in text, text
         if cold:
-            assert 'Asked: "Synthetic prompt"' in text and 'Hello world' in text and 'went back to an earlier point' not in text, text
+            asked, answered = ('Earlier question', 'Done.') if scenario == 'cold-earlier' else ('Synthetic prompt', 'Hello world')
+            assert f'Asked: "{asked}"' in text and answered in text and 'went back to an earlier point' not in text, text
         assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
         if scenario == 'resume-model-effort':
             assert p['model'] == 'synthetic-model-beta' and p['effort'] == 'high', p
@@ -475,8 +477,8 @@ for line in sys.stdin:
         notify('item/agentMessage/delta', itemId='answer', delta='Hello ')
         time.sleep(0.4)  # CLI test must observe this delta before the turn can end.
         notify('item/agentMessage/delta', itemId='answer', delta='world')
-        item(False, id='thinking', type='reasoning', content=['RAW_REASONING_MUST_NOT_SURVIVE'])
-        item(True, id='thinking', type='reasoning', summary=['Checking the fixture'], content=['RAW_REASONING_MUST_NOT_SURVIVE'])
+        item(False, id='thinking', type='reasoning', content=['THE_THOUGHT_ITSELF'])
+        item(True, id='thinking', type='reasoning', summary=['Checking the fixture'], content=['THE_THOUGHT_ITSELF'])
         notify('turn/plan/updated', turnId='turn_fake', plan=[{'step':'Check fixture','status':'completed'}])
         for kind, fields in [('commandExecution', {'command':'echo hello','aggregatedOutput':'hello','exitCode':0}), ('webSearch', {'query':'fixture'}), ('fileChange', {}), ('mcpToolCall', {'server':'docs','tool':'read'})]:
             item(False, id=kind, type=kind, **fields)
@@ -521,6 +523,10 @@ for line in sys.stdin:
                 'secondary': {'usedPercent': 71, 'windowDurationMins': 43200 if scenario == 'models-usage-month' else 10080, 'resetsAt': 1790363478 + 86400},
                 'credits': {'hasCredits': False, 'unlimited': False, 'balance': '0'},
                 'planType': 'plus'}}))
+    elif method == 'thread/name/set':
+        # What the conversation is called in Locust, for Codex's own list; never the role words the prompt opens with.
+        assert p['threadId'] == thread_id and 0 < len(p['name']) <= 100 and not p['name'].startswith('Your role is'), p
+        send(dict(id=msg['id'], result={}))
     elif method == 'thread/goal/get':
         # A reopened thread asks after its standing goal; this one holds none.
         assert p == {'threadId':thread_id}, p

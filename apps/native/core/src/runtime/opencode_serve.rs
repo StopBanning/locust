@@ -409,6 +409,21 @@ impl Serve {
                 why.push_str(tail.trim());
             }
         }
+        // A turn stopped in the middle of a thought keeps what was thought so far.
+        let cut_short: Vec<Value> = self
+            .parts
+            .iter()
+            .filter(|(id, part)| {
+                part.kind == "reasoning"
+                    && self.roles.get(&part.message).is_some_and(|r| r == "assistant")
+                    && !part.text.is_empty()
+                    && !self.emitted.contains(&format!("reasoning:{id}"))
+            })
+            .map(|(id, part)| json!({"type":"reasoning","part":{"id":id,"type":"reasoning","text":part.text.as_str()}}))
+            .collect();
+        for thought in cut_short {
+            self.push(thought);
+        }
         self.queued.extend(self.normal.finish(
             cancelled,
             if cancelled {
@@ -944,6 +959,9 @@ impl Serve {
                         }
                         return Ok(());
                     }
+                    // Its thinking, as it begins and once it is whole.
+                    "reasoning" if assistant && part["time"]["end"].is_number() => "reasoning",
+                    "reasoning" if assistant => "reasoning_start",
                     _ => return Ok(()),
                 };
                 let signature = part["id"]
@@ -1570,6 +1588,47 @@ mod own_price_wire_tests {
         let done = serve.normal.finish(false, Some(0), "", false);
         let usd = done.last().unwrap().payload["usage"]["usd"].as_f64().unwrap();
         assert!((usd - 0.06).abs() < 1e-9, "got {usd}, expected 0.06 (tiered price)");
+    }
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::*;
+
+    fn told(serve: &mut Serve, kind: &str, properties: Value) {
+        serve.accept(&json!({"type": kind, "properties": properties})).unwrap();
+    }
+
+    /// As OpenCode 1.19.5 writes a thought: the part, its words, then the part again with its end.
+    fn thinking(cancelled: bool, ends: bool) -> Vec<Event> {
+        let mut serve = Serve::new(Command::new("opencode"), Arc::new(AtomicBool::new(cancelled)));
+        serve.session = "ses_1".into();
+        let part = |text: &str, time: Value| json!({"sessionID":"ses_1","part":{"id":"prt_1","messageID":"msg_a","sessionID":"ses_1","type":"reasoning","text":text,"time":time}});
+        told(&mut serve, "message.updated", json!({"info":{"id":"msg_a","role":"assistant","sessionID":"ses_1"}}));
+        told(&mut serve, "message.part.updated", part("", json!({"start":1})));
+        for words in ["Nine are left. ", "He buys eighteen."] {
+            told(&mut serve, "message.part.delta", json!({"sessionID":"ses_1","messageID":"msg_a","partID":"prt_1","field":"text","delta":words}));
+        }
+        if ends {
+            told(&mut serve, "message.part.updated", part("Nine are left. He buys eighteen.", json!({"start":1,"end":9})));
+        }
+        serve.finish(None);
+        serve.queued.drain(..).collect()
+    }
+
+    #[test]
+    fn a_thought_is_kept_once_whether_it_ended_or_stop_cut_it_short() {
+        for (cancelled, ends) in [(false, true), (true, true), (true, false)] {
+            let events = thinking(cancelled, ends);
+            let thought: Vec<_> = events.iter().filter(|e| e.payload["stepKind"] == "reasoning").map(|e| (e.kind.as_str(), e.payload["message"].as_str())).collect();
+            assert_eq!(
+                thought,
+                [("step.started", None), ("step.completed", Some("Nine are left. He buys eighteen."))],
+                "cancelled {cancelled}, ended {ends}"
+            );
+            assert!(events.iter().all(|e| e.kind != "message.delta"), "a thought is not the reply");
+            assert_eq!(events.last().unwrap().kind == "run.cancelled", cancelled);
+        }
     }
 }
 

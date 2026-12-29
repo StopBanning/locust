@@ -355,11 +355,11 @@ fn engine_choice_forced_door_down_door_up_and_door_refusal() {
 }
 
 // ---- continue a conversation ----------------------------------------------------------------------------------
-fn assert_no_reasoning(path: &Path) {
+fn assert_thinking_kept(path: &Path) {
     assert!(
-        !fs::read_to_string(path)
+        fs::read_to_string(path)
             .unwrap()
-            .contains("RAW_REASONING_MUST_NOT_SURVIVE")
+            .contains("THE_THOUGHT_ITSELF")
     );
 }
 
@@ -376,7 +376,7 @@ fn start_then_continue_resumes_the_stored_thread_and_chains_the_ledger() {
         kinds(&one).last().map(String::as_str),
         Some("run.completed")
     );
-    assert_no_reasoning(&one);
+    assert_thinking_kept(&one);
 
     // Continue: thread/resume with the stored runtimeThreadId (the fake fails the turn on thread/start or a wrong id).
     *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("resume"));
@@ -396,7 +396,7 @@ fn start_then_continue_resumes_the_stored_thread_and_chains_the_ledger() {
         "{:?}",
         kinds(child)
     );
-    assert_no_reasoning(child);
+    assert_thinking_kept(child);
     let link = &recs[0]["metadata"]["continuesFrom"];
     assert_eq!(link["missionId"], first.conversation_id.as_str());
     assert_eq!(

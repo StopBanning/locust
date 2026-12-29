@@ -78,6 +78,7 @@ pub(super) fn request(s: &mut State) {
     });
     let Some(service) = discovery() else { return };
     if !s.settings_panel.agents_job.is_pending() {
+        s.settings_panel.agents_check_open = true;
         let first_start = opencode_first_start();
         s.settings_panel.agents_job.request((service, first_start), |(service, first_start)| {
             // Whether npm can run is asked with the agents, off the window's thread, and remembered (npm_check).
@@ -161,7 +162,10 @@ fn read_late_answers(s: &mut State) -> bool {
         s.settings_panel.agents_finished.remove(id);
     }
     let Some(held) = service.held() else { return false };
-    let kept = keep_known(list, held);
+    // Only the checks that finished late have new evidence. Other rows in this
+    // sweep may predate a successful turn.
+    let kept = keep_known(list, held.into_iter().filter(|row| stale.contains(&row.id)).collect());
+    let kept = list.iter().map(|row| kept.iter().find(|fresh| fresh.id == row.id).unwrap_or(row).clone()).collect();
     land_discovery(s, kept);
     true
 }
@@ -227,16 +231,49 @@ fn land_discovery(s: &mut State, found: Vec<Found>) {
     s.settings_panel.agents = Some(found);
 }
 
+pub(super) fn completed_turn(s: &mut State, runtime: &str, route: &str, cloud: bool) -> bool {
+    // A cloud computer, an added account or an added ACP agent cannot prove the local sign-in.
+    if cloud || locust_core::agent_accounts::account_from_route(route).is_some()
+        || agents::display_name_of(runtime).is_empty()
+    {
+        return false;
+    }
+    if s.settings_panel.agents_check_open {
+        s.settings_panel.agents_completed_during_check.insert(runtime.to_owned());
+    }
+    let list = s.settings_panel.agents.get_or_insert_with(Vec::new);
+    let changed = mark_turn_ready(list, runtime);
+    s.nothing_installed = false;
+    changed
+}
+
+fn mark_turn_ready(list: &mut Vec<Found>, runtime: &str) -> bool {
+    if let Some(row) = list.iter_mut().find(|row| row.id == runtime) {
+        let before = row.clone();
+        agents::ready_after_turn(row);
+        return before != *row;
+    }
+    let mut row = agents::pending_found(runtime, agents::display_name_of(runtime));
+    agents::ready_after_turn(&mut row);
+    list.push(row);
+    true
+}
+
 /// The background check's answer, when it lands; and an install's latest line and its end.
 pub(super) fn poll(s: &mut State) -> bool {
     if s.settings_panel.agents_recheck.take().is_some() && !s.settings_panel.agents_gave_up {
         request(s);
     }
-    let mut changed = match s.settings_panel.agents_job.take() {
+    let answer = s.settings_panel.agents_job.take();
+    if answer.is_some() { s.settings_panel.agents_check_open = false; }
+    let mut changed = match answer {
         Some(Ok(found)) => {
             s.settings_panel.agents_discovery_error = false;
             // A re-check does not make the list go backwards (App.tsx: `keepWhatWasKnown(held, response.runtimes)`).
-            let kept = keep_known(s.settings_panel.agents.as_deref().unwrap_or(&[]), found);
+            let mut kept = keep_known(s.settings_panel.agents.as_deref().unwrap_or(&[]), found);
+            for runtime in s.settings_panel.agents_completed_during_check.drain() {
+                mark_turn_ready(&mut kept, &runtime);
+            }
             land_discovery(s, kept);
             after_a_sweep(s);
             true
@@ -244,6 +281,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         Some(Err(_)) => {
             // Keep prior readings and never pass internal error details to the box (Composer.tsx:1181–1182).
             s.settings_panel.agents_discovery_error = true;
+            s.settings_panel.agents_completed_during_check.clear();
             arm_recheck(s);
             true
         }
@@ -1929,6 +1967,57 @@ mod tests {
             through_cli: id == "antigravity",
             checking: false,
         }
+    }
+
+    #[test]
+    fn completed_local_turn_repairs_the_shared_window_readiness() {
+        let mut s = State::default();
+        let mut claude = found_agent("claude", "Claude Code");
+        claude.status = agents::Probe::ProbeFailed;
+        claude.ready = false;
+        s.settings_panel.agents = Some(vec![claude, found_agent("codex", "Codex CLI")]);
+        assert!(!completed_turn(&mut s, "claude", "claude-account:default", true));
+        assert!(!s.settings_panel.agents.as_ref().unwrap()[0].ready);
+        assert!(completed_turn(&mut s, "claude", "claude-account:default", false));
+        assert!(s.settings_panel.agents.as_ref().unwrap().iter().all(crate::composer_wiring::usable));
+        assert!(!s.settings_panel.agents_job.is_pending());
+        assert!(!completed_turn(&mut s, "claude", "claude-account:default", false));
+    }
+
+    #[test]
+    fn another_agents_late_probe_cannot_put_back_a_completed_turns_stale_status() {
+        let mut s = State::default();
+        let mut claude = found_agent("claude", "Claude Code");
+        claude.status = agents::Probe::ProbeFailed;
+        claude.ready = false;
+        s.settings_panel.agents = Some(vec![claude.clone(), agents::pending_found("codex", "Codex CLI")]);
+        assert!(completed_turn(&mut s, "claude", "claude-account:default", false));
+        let held = vec![claude, found_agent("codex", "Codex CLI")];
+        let service = use_discovery(discovery_service::DiscoveryService::new(discovery_service::Seams {
+            probe: Box::new(|| panic!("a late answer must not start a probe")),
+            now: Box::new(|| 0), ttl_ms: 0,
+            held: Box::new(move || Some(held.clone())),
+        }));
+        service.answered_late("codex");
+        assert!(read_late_answers(&mut s));
+        assert!(s.settings_panel.agents.as_ref().unwrap().iter().all(crate::composer_wiring::usable));
+    }
+
+    #[test]
+    fn a_sweep_waiting_in_the_window_cannot_replace_a_newer_completion() {
+        let mut s = State::default();
+        let mut claude = found_agent("claude", "Claude Code");
+        claude.status = agents::Probe::AuthRequired;
+        claude.ready = false;
+        s.settings_panel.agents_check_open = true;
+        let (wake, woke) = std::sync::mpsc::channel();
+        s.settings_panel.agents_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        s.settings_panel.agents_job.request((), move |()| Ok(vec![claude]));
+        woke.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(!s.settings_panel.agents_job.is_pending());
+        assert!(completed_turn(&mut s, "claude", "claude-account:default", false));
+        assert!(poll(&mut s));
+        assert!(crate::composer_wiring::usable(&s.settings_panel.agents.as_ref().unwrap()[0]));
     }
 
     #[test]

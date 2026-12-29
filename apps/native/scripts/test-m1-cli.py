@@ -52,6 +52,5 @@ with tempfile.TemporaryDirectory(prefix='.m1-cli-', dir=root) as tmp:
             assert expected_type in ('run.cancelled', 'run.failed')
         else:
             assert records[-1]['event']['type'] == expected_type
-        assert all('RAW_REASONING_MUST_NOT_SURVIVE' not in json.dumps(r) for r in records)
         timing = f', cancellation {time.monotonic() - cancelled_at:.3f}s' if scenario in ('interrupt', 'flood') else ''
         print(f'{scenario}: exit {expected}, terminal {expected_type}, stdout {out[:80]!r}{timing}')

@@ -579,6 +579,56 @@ impl Store {
     }
 }
 
+/// Publish an export only after its complete contents are on disk. Resolve
+/// the chosen name first so a symlink keeps pointing at the replacement.
+pub(crate) fn replace_export(path: &Path, bytes: &[u8], store: Option<&Store>) -> io::Result<()> {
+    use std::io::Write;
+
+    let target = match store {
+        Some(store) => store.check(path)?,
+        None => resolved(path)?,
+    };
+    let dir = target
+        .parent()
+        .ok_or_else(|| io::Error::other("The export needs a destination file."))?;
+    if !std::fs::metadata(dir)?.is_dir() {
+        return Err(io::Error::other("The export destination has no parent directory."));
+    }
+    let temporary = format!(".locust-export-{}.tmp", crate::native::uuid_v4()?);
+    let sibling = dir.join(&temporary);
+    let old = std::fs::metadata(&target).ok();
+    // A new file is made as any program makes one: the person's umask, or on Windows the folder, says who may read it.
+    // One that takes an older file's place is given that file's own mode before a word is in it.
+    let mut file = match store {
+        #[cfg(not(windows))]
+        Some(store) if old.is_some() => store.create_new_file_in(dir, &temporary),
+        _ => std::fs::OpenOptions::new().write(true).create_new(true).open(&sibling),
+    }
+    .map_err(|err| io::Error::other(format!("Could not create a temporary file beside the export: {err}")))?;
+    #[cfg(unix)]
+    let moded = old.as_ref().map_or(Ok(()), |old| file.set_permissions(old.permissions()));
+    #[cfg(not(unix))]
+    let moded: io::Result<()> = Ok(());
+    let written = moded.and_then(|()| file.write_all(bytes)).and_then(|()| file.sync_all());
+    drop(file);
+    let published = written.and_then(|()| {
+        if let Some(store) = store
+            && store.check(&target)? != target
+        {
+            return Err(io::Error::other("The export destination moved while it was being saved."));
+        }
+        #[cfg(windows)]
+        if old.is_some() && crate::store_windows::take_the_place_of(&target, &sibling) {
+            return Ok(());
+        }
+        std::fs::rename(&sibling, target)
+    });
+    if published.is_err() {
+        let _ = std::fs::remove_file(sibling);
+    }
+    published
+}
+
 /// Every file `Store::seeded_json` copies from Electron's folder the first time the Rust app touches it: people.rs
 /// (teammates, memories), folders.rs, routines.rs, approval_rule_store.rs, references.rs, workspace_settings.rs
 /// (appearance), session_import.rs and runtime_terminal.rs (terminal imports), folder_confirmation.rs (cautions).

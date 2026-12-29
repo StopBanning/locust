@@ -120,6 +120,7 @@ pub fn parsed_execution(item: &Value, steps: &Value, route: &Value) -> Value {
         && opt("settledAtDispatch", &Value::is_boolean)
         && opt("waitsForOk", &|v| v == true)
         && opt("inCopy", &|v| v == true)
+        && opt("copyId", &safe_id)
         && opt("hook", &|v| v == true)
         && opt("byHand", &|v| v == true)
         && opt("arrivalFiles", &crate::routine_files::FileArrivals::valid_receipt)
@@ -432,13 +433,29 @@ pub fn abandon(store: &Store, id: &str, attempt: &str) -> Result<(), String> {
 
 /// A copy run's waiting changes, settled by Keep or Discard.
 pub fn settle_staged(store: &Store, id: &str, attempt: &str) -> Result<(), String> {
+    clear_staged(store, id, |staged| staged["attemptId"] == attempt)
+}
+
+pub(crate) fn settle_staged_exact(store: &Store, id: &str, expected: &Value) -> Result<(), String> {
+    clear_staged(store, id, |staged| staged == expected)
+}
+
+fn clear_staged(store: &Store, id: &str, matches: impl FnOnce(&Value) -> bool) -> Result<(), String> {
     change(store, id, |held| {
-        if held.is_null() || held["staged"]["attemptId"] != attempt {
+        if !held.get("staged").is_some_and(matches) {
             return Err("Those changes were already kept or discarded; reload Routines.".into());
         }
         held.as_object_mut().ok_or(UNREADABLE)?.remove("staged");
         Ok(true)
     })
+}
+
+/// Starting and settling a routine share this OS-held gate across Locust processes.
+pub(crate) fn try_run_gate(store: &Store, id: &str) -> Result<crate::shared_write::Locked, String> {
+    if !safe_id(&json!(id)) {
+        return Err("That routine has an invalid id.".into());
+    }
+    crate::shared_write::try_lock_at(store, &store.root().join("routine-operations"), id)
 }
 
 /// A slot that passed before this process opened: missed, recorded, never started.
@@ -464,6 +481,9 @@ pub fn record_miss(store: &Store, id: &str, due: &str, recorded: &str) -> Result
 pub struct StoreRoutines(pub Store);
 
 impl crate::routine_runner::Routines for StoreRoutines {
+    fn try_run_gate(&self, id: &str) -> Result<Option<crate::shared_write::Locked>, String> {
+        try_run_gate(&self.0, id).map(Some)
+    }
     fn get(&self, id: &str) -> Result<Option<Value>, String> {
         get(&self.0, id)
     }

@@ -51,6 +51,11 @@ fn rust_carries_each_stopped_turn_on_as_electron_does() {
     }
     for r in g["refusals"].as_array().unwrap() {
         let got = carry_on_refusal(r["mode"].as_str().unwrap(), r["to"].as_str().unwrap());
+        // Over `agy acp`, which this Electron does not speak, Antigravity asks before each action.
+        if (r["mode"].as_str(), r["to"].as_str()) == (Some("approve-each"), Some("antigravity")) {
+            assert_eq!(got, None);
+            continue;
+        }
         assert_eq!(got.map(Value::from).unwrap_or(Value::Null), r["refusal"], "{r}");
     }
 }

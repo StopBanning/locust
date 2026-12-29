@@ -481,7 +481,7 @@ impl VoiceScope {
 }
 
 /// Starts own a conversation through the host call, without holding this lock.
-/// An end that looks while the row is out of the queue must survive that claim.
+/// An end that looks while a claim owns the row must survive that claim.
 #[derive(Default)]
 struct Starting(HashMap<String, Option<String>>);
 
@@ -1867,6 +1867,12 @@ impl<L: Locust> Tools<L> {
         }
     }
 
+    fn held_app_message(id: &str, message_id: &str, reason: &str) -> ToolResult {
+        let mut result = ToolResult::ok(format!("Your message is {reason}"));
+        result.structured = Some(json!({"message": result.text, "status": "held", "message_id": message_id, "conversation_id": id}));
+        result
+    }
+
     /// SENT WHILE IT WORKS (locust-mcp-tools.ts `whileWorking`): given to the running turn where its runtime takes a
     /// message at its next step; otherwise queued, to go as the next turn once this one completes. message_id makes a
     /// retry the same message: one already given is found in the turn's record, one already queued in the queue.
@@ -1891,11 +1897,11 @@ impl<L: Locust> Tools<L> {
             if let Some(before) = Self::given_before(turn, &message_id) {
                 return before;
             }
-            if let Ok(rows) = queue.list() {
-                let mine: Vec<_> = rows.iter().filter(|r| r.conversation_id == id).collect();
-                if let Some(at) = mine.iter().position(|r| r.message_id == message_id) {
-                    return queued(at + 1, &message_id);
-                }
+            if let Ok(Some((position, row))) = queue.find(id, &message_id) {
+                return match &row.held {
+                    Some(reason) => Self::held_app_message(id, &message_id, reason),
+                    None => queued(position, &message_id),
+                };
             }
         }
         // A running turn keeps the mode, folder and model it was started with, and a waiting message has no room for
@@ -1958,8 +1964,8 @@ impl<L: Locust> Tools<L> {
     /// next ones waiting behind the turn it starts. Only after a turn that COMPLETED; after a failed or stopped one they
     /// are held for the person, with the reason.
     pub fn drain(&self, ended: &str) {
-        // Publish before looking at disk: the only row may have been taken,
-        // and put_back on Busy has not had a chance to restore it.
+        // Publish before looking at disk: the only row may still be in
+        // flight, and the Busy response has not released its claim yet.
         crate::invariants::lock(&self.starting).wake_all(ended);
         self.drain_waiting(ended);
     }
@@ -2031,12 +2037,17 @@ impl<L: Locust> Tools<L> {
                 return;
             }
         };
-        // A start that panics is one whose outcome is unknown: held, never sent again on its own.
+        // A panic or a lost engine answer leaves the durable claim held.
         let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.started(teammate, &row.text, Some(conversation), &json!({"message_id": row.message_id}), Some(&turn))
         }));
         match started {
-            Ok(result) if !result.is_error => {}
+            Ok(result) if !result.is_error => {
+                let _ = queue.accepted(row);
+            }
+            Ok(result) if crate::desk_actions::unknown(&result.text) => {
+                let _ = queue.put_back(row, Some(crate::app_queue::UNCONFIRMED.into()));
+            }
             // Something else started first (the window's own queue): it waits for that turn to end.
             Ok(result)
                 if crate::native::is_room_teammate_busy_error(&result.text)
@@ -2047,11 +2058,10 @@ impl<L: Locust> Tools<L> {
                 let _ = queue.put_back(row, None);
             }
             Ok(result) => {
-                let why: String = result.text.chars().take(300).collect();
-                let _ = queue.put_back(row, Some(format!("held — {why}")));
+                let _ = queue.put_back(row, Some(format!("held — {}", result.text)));
             }
             Err(_) => {
-                let _ = queue.put_back(row, Some("held — Locust could not tell whether it was sent; check the conversation before sending it again".into()));
+                let _ = queue.put_back(row, Some(crate::app_queue::UNCONFIRMED.into()));
             }
         }
     }
@@ -2122,8 +2132,21 @@ impl<L: Locust> Tools<L> {
             // A retry of a message the turn was handed before it ended -- an app that stopped waiting for the first
             // answer, say -- is answered from that turn's record, never started as a new turn (review 13 Dec 2026, E1;
             // Electron's locust-mcp-tools.ts, PR #208).
-            if let Some(before) = text_arg(&args["message_id"], 200).and_then(|m| Self::given_before(&turn, m.trim())) {
-                return before;
+            if let Some(message_id) = text_arg(&args["message_id"], 200).map(str::trim) {
+                if let Some(before) = Self::given_before(&turn, message_id) {
+                    return before;
+                }
+                if let Some(queue) = self.locust.app_queue()
+                    && let Ok(Some((position, row))) = queue.find(id, message_id)
+                {
+                    if let Some(reason) = &row.held {
+                        return Self::held_app_message(id, message_id, reason);
+                    }
+                    crate::invariants::lock(&self.drain_after).push(turn.mission_id.clone());
+                    let mut result = ToolResult::ok(format!("Your message is already queued. read_reply later, with its full id: {id}."));
+                    result.structured = Some(json!({"message": result.text, "status": "queued", "position": position, "message_id": message_id, "conversation_id": id}));
+                    return result;
+                }
             }
             // No teammate: the conversation's own agent and model, belonging to nobody.
             let teammate = match self.owner_of(&turn) {

@@ -60,34 +60,65 @@ pub fn settle_exact(store: &Store, copies: &RoutineCopies, routine_id: &str, exp
 }
 
 fn settle_current(store: &Store, copies: &RoutineCopies, routine_id: &str, expected: Option<&Value>, decision: Settle) -> Result<String, String> {
-    // One at a time, whoever asks (this window's card, or the phone): the second reads that it was already settled, and
-    // Discard cannot throw the copy away while Keep is writing from it. Nothing starts while a run's changes still wait.
-    static SETTLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
-    let routine = crate::routines::progress::get(store, routine_id)
-        .map_err(|_| "Your routines could not be read, so nothing was kept or discarded. Reload routines, then try again.")?;
-    let Some((routine, staged)) = routine.and_then(|r| r.get("staged").cloned().map(|s| (r, s)))
-        .filter(|(_, staged)| expected.is_none_or(|shown| shown == staged)) else {
+    use crate::routines::progress;
+
+    let read = || progress::get(store, routine_id)
+        .map_err(|_| "Your routines could not be read, so nothing was kept or discarded. Reload routines, then try again.");
+    // The older phone request names only the routine. Snapshot its receipt
+    // before taking the gate, then verify it just like a desktop card.
+    let snapshot;
+    let expected = match expected {
+        Some(shown) => Some(shown),
+        None => {
+            snapshot = read()?.and_then(|mut routine| routine.as_object_mut()?.remove("staged"));
+            snapshot.as_ref()
+        }
+    };
+    let _gate = progress::try_run_gate(store, routine_id)?;
+    let routine = read()?.unwrap_or(Value::Null);
+    let Some(staged) = routine.get("staged").filter(|staged| Some(*staged) == expected) else {
         return Err("Those changes were already kept or discarded.".into());
     };
     let name = routine["name"].as_str().unwrap_or("");
-    let attempt = staged["attemptId"].as_str().unwrap_or("");
-    if decision == Settle::Discard {
-        crate::routines::progress::settle_staged(store, routine_id, attempt)?;
+    let said = match decision {
+        Settle::Discard => {
+            copies.source_for(routine_id, staged)?;
+            format!("Discarded. Nothing from that run of \"{name}\" reached the folder.")
+        }
+        Settle::Keep => match copies.keep_staged(routine_id, staged)? {
+            BringIn::Brought(files) => format!("Kept: {} file{} written into the folder.", files.len(), if files.len() == 1 { "" } else { "s" }),
+            BringIn::YourChanges(files) => {
+                let named = if files.len() <= 3 { files.join(", ") } else { format!("{} and {} more", files[..3].join(", "), files.len() - 3) };
+                return Err(format!("Not kept: you have changed {named} since it ran, so nothing was written. Discard its changes, or put those files back and Keep again."));
+            }
+            BringIn::Nothing => "Nothing to write: the folder already matches.".into(),
+        },
+    };
+    progress::settle_staged_exact(store, routine_id, staged)?;
+    discard_settled_copy(copies, routine_id, staged);
+    Ok(said)
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_SETTLE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn after_settle_save_for_test(f: impl FnOnce() + 'static) {
+    AFTER_SETTLE_SAVE.with(|hook| *hook.borrow_mut() = Some(Box::new(f)));
+}
+
+fn discard_settled_copy(copies: &RoutineCopies, routine_id: &str, staged: &Value) {
+    #[cfg(test)]
+    AFTER_SETTLE_SAVE.with(|hook| {
+        if let Some(f) = hook.borrow_mut().take() {
+            f();
+        }
+    });
+    if copies.source_for(routine_id, staged).is_ok() {
         let _ = copies.discard(routine_id);
-        return Ok(format!("Discarded. Nothing from that run of \"{name}\" reached the folder."));
     }
-    let kept = copies.keep(routine_id)?;
-    if let BringIn::YourChanges(files) = &kept {
-        let named = if files.len() <= 3 { files.join(", ") } else { format!("{} and {} more", files[..3].join(", "), files.len() - 3) };
-        return Err(format!("Not kept: you have changed {named} since it ran, so nothing was written. Discard its changes, or put those files back and Keep again."));
-    }
-    crate::routines::progress::settle_staged(store, routine_id, attempt)?;
-    let _ = copies.discard(routine_id);
-    Ok(match kept {
-        BringIn::Brought(files) => format!("Kept: {} file{} written into the folder.", files.len(), if files.len() == 1 { "" } else { "s" }),
-        _ => "Nothing to write: the folder already matches.".into(),
-    })
 }
 
 #[cfg(test)]

@@ -13,6 +13,29 @@ impl FileEntry {
         }
         (!self.truncated).then_some(self.counts)
     }
+
+    /// A later edit of the same file in the same turn, on this file's row.
+    pub fn then(&mut self, later: FileEntry) {
+        let replaced = matches!(later.file.status.as_str(), "DELETED") || (later.file.status == "ADDED" && self.file.status != "DELETED");
+        let both = self.row_counts().zip(later.row_counts()).map(|((a, d), (x, y))| (a + x, d + y));
+        let cut = self.truncated || later.truncated;
+        if replaced {
+            *self = FileEntry { key: std::mem::take(&mut self.key), ..later };
+            return;
+        }
+        if cut {
+            // Lines are missing from one of them, so nothing can be placed: the counts are the two steps' own.
+            self.file.status = self.file.status_after(&later.file.status);
+            self.file.hunks.extend(later.file.hunks);
+        } else {
+            self.file.then(later.file);
+        }
+        self.counts = self.file.counts();
+        self.reported = both.filter(|_| cut);
+        self.truncated = cut;
+        let total = self.reported.unwrap_or(self.counts);
+        self.large = total.0 + total.1 > 200 || cut;
+    }
 }
 pub fn files(item: &Item) -> Vec<FileEntry> {
     let Item::Tool { detail, .. } = item else { return vec![] };

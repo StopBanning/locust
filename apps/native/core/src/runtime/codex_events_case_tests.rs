@@ -91,23 +91,23 @@ fn an_error_that_will_be_retried_stays_nonterminal() {
 
 // case: preserves unknown/additive provider data after redaction and never stores reasoning text
 #[test]
-fn keeps_no_secret_and_no_reasoning_text() {
+fn keeps_no_secret_and_keeps_the_thinking() {
     // Built at run time: no key-shaped literal in the public source.
     let key = format!("{}-abcdefghijklmnopqrstuvwxyz", "sk");
     // The app server's normalizer is a whitelist: an unknown notification adds nothing, so neither its data nor its
-    // secrets reach the ledger; a reasoning item keeps only its public summary.
+    // secrets reach the ledger. Electron drops the thinking itself; here it is kept, as every agent's is.
     let events = run(&[
         started(),
         line("future/event", json!({"threadId": "thread_9", "feature": {"enabled": true, "access_token": "very-secret-token-value"}, "api_key": key})),
-        line("item/completed", json!({"threadId": "thread_9", "item": {"id": "reasoning-1", "type": "reasoning", "content": ["private chain of thought must never persist"], "text": "also private", "summary": ["Reading the files"], "status": "completed"}})),
+        line("item/completed", json!({"threadId": "thread_9", "item": {"id": "reasoning-1", "type": "reasoning", "content": ["The key is read first."], "text": "also private", "summary": ["Reading the files"], "status": "completed"}})),
         completed(),
     ]);
     let ledger = serde_json::to_string(&events.iter().map(|e| &e.payload).collect::<Vec<_>>()).unwrap();
-    for secret in [key.as_str(), "very-secret-token-value", "private chain of thought", "also private"] {
+    for secret in [key.as_str(), "very-secret-token-value", "also private"] {
         assert!(!ledger.contains(secret), "{secret}");
     }
     let step = of(&events, "step.completed")[0];
-    assert_eq!((&step.payload["itemType"], &step.payload["message"]), (&json!("reasoning"), &json!("Reading the files")));
+    assert_eq!((&step.payload["itemType"], &step.payload["message"]), (&json!("reasoning"), &json!("Reading the files\n\nThe key is read first.")));
 }
 
 // case: turns malformed JSON into a redacted, nonterminal diagnostic

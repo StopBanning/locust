@@ -54,6 +54,9 @@ pub fn without_shell_wrapper(command: &str) -> String {
     if rest.is_empty() {
         return trimmed.to_owned();
     }
+    if wrapper.name("posix").is_some() && let Some(word) = whole_posix_word(rest) {
+        return word.trim().to_owned();
+    }
     for quote in ['"', '\''] {
         if rest.len() > 1 && rest.starts_with(quote) && rest.ends_with(quote) {
             let inner = &rest[1..rest.len() - 1];
@@ -72,6 +75,34 @@ pub fn without_shell_wrapper(command: &str) -> String {
         }
     }
     rest.to_owned()
+}
+
+/// The text of one quoted word, as a POSIX shell reads it, when the whole of `rest` is that word: Codex writes
+/// `/bin/zsh -lc "sed -n '1,9p' a; rg \"x\" b"`. A long command is cut before its closing quote; what is left is read
+/// the same way. None when more follows the word, or it does not begin with a quote.
+fn whole_posix_word(rest: &str) -> Option<String> {
+    if !rest.starts_with(['"', '\'']) {
+        return None;
+    }
+    let mut out = String::with_capacity(rest.len());
+    let mut chars = rest.chars().peekable();
+    let mut inside = None;
+    while let Some(c) = chars.next() {
+        match (inside, c) {
+            (Some(q), c) if c == q => inside = None,
+            (Some('"'), '\\') => match chars.peek() {
+                Some('"' | '\\' | '$' | '`') => out.extend(chars.next()),
+                Some('\n') => { chars.next(); }
+                _ => out.push('\\'),
+            },
+            (Some(_), c) => out.push(c),
+            (None, '"' | '\'') => inside = Some(c),
+            (None, '\\') => out.extend(chars.next()),
+            (None, c) if c.is_whitespace() || "|&;<>()$`".contains(c) => return None,
+            (None, c) => out.push(c),
+        }
+    }
+    (!out.trim().is_empty()).then_some(out)
 }
 
 /// A doubled backslash to one, and an escaped quote to a quote, when every backslash in the text is half of such a

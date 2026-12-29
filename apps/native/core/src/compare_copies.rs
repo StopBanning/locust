@@ -161,7 +161,7 @@ pub fn bring_in_copy(
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }
-    crate::routine_copy::put_in(&target, &changes, &target.with_extension("before"), &place)?;
+    crate::routine_copy::put_in(&target, &changes, &target.with_extension("before"), &place, None)?;
     touched.sort();
     Ok(BringIn::Brought(touched))
 }

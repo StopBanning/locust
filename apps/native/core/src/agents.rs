@@ -898,11 +898,16 @@ pub fn discover_antigravity_concurrent(
     let Some(path) = find("agy") else {
         return antigravity_found(false, None, Auth::Unknown, Probe::Missing, false);
     };
-    let (version_ans, models_ans) = std::thread::scope(|s| {
+    // And whether it speaks the protocol (27 Nov 2026, agy 1.5.18): kept for the turn, which then runs over `agy acp`.
+    let (version_ans, models_ans, acp_ans) = std::thread::scope(|s| {
         let v = s.spawn(|| run(&path, &["--version"]));
         let m = s.spawn(|| run(&path, &["models"]));
-        (v.join().ok().flatten(), m.join().ok().flatten())
+        let a = s.spawn(|| run(&path, &["acp", "--help"]));
+        (v.join().ok().flatten(), m.join().ok().flatten(), a.join().ok().flatten())
     });
+    if let Some(help) = acp_ans.filter(|a| !a.timed_out) {
+        crate::runtime::antigravity::remember_acp_help(&path, &format!("{}\n{}", help.stdout, help.stderr));
+    }
     antigravity_from_answers(version_ans, models_ans)
 }
 
@@ -1405,12 +1410,36 @@ pub fn discover_installed(machine: &Machine, options: &EachOptions) -> Vec<Found
 }
 
 /// The name a row carries while its check is still going, for any agent a sweep asks.
-fn display_name_of(id: &str) -> &'static str {
+pub fn display_name_of(id: &str) -> &'static str {
     match id {
         "antigravity" => "Antigravity",
         _ if id == crate::runtime::apple::APPLE_RUNTIME => crate::runtime::apple::APPLE_DISPLAY_NAME,
         _ => DEFINITIONS.iter().find(|d| d.id == id).map_or("", |d| d.name),
     }
+}
+
+/// A successful turn on this computer's regular account is a readiness receipt.
+pub fn ready_after_turn(row: &mut Found) {
+    row.installed = true;
+    row.ready = true;
+    row.status = Probe::Ready;
+    if row.auth == Auth::Unauthenticated { row.auth = Auth::Authenticated; }
+    row.unsupported_note = None;
+    row.checking = false;
+}
+
+#[cfg(test)]
+#[test]
+fn a_completed_turn_replaces_stale_negative_readiness() {
+    let mut row = pending_found("codex", "Codex CLI");
+    row.status = Probe::AuthRequired;
+    row.auth = Auth::Unauthenticated;
+    row.version = Some("1.2.3".into());
+    ready_after_turn(&mut row);
+    assert!(connected(&row));
+    assert!(!row.checking);
+    assert_eq!(row.auth, Auth::Authenticated);
+    assert_eq!(row.version.as_deref(), Some("1.2.3"));
 }
 
 /// Where an agent sits in the list: Electron's order, Antigravity after Copilot, Apple's model last.

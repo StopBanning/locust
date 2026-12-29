@@ -176,3 +176,27 @@ fn a_name_spells_words_as_the_person_did_and_adds_no_language() {
     assert_eq!(name("lighthouse story in english", "Write a long story about a lighthouse, eight paragraphs"), "Lighthouse story");
     assert_eq!(name("Translate contract in English", "Translate this contract so it is in English please"), "Translate contract in English");
 }
+
+#[test]
+fn an_agent_is_told_the_name_the_conversation_has_here() {
+    let (_dir, store) = store();
+    let turns = |id: &str| match id {
+        "m1" => Some(serde_json::json!({"missionId": "m1", "prompt": "Find the rounding\nand fix it"})),
+        "m2" => Some(serde_json::json!({"missionId": "m2", "prompt": "And the tests?", "continuesFrom": {"missionId": "m1"}})),
+        _ => None,
+    };
+    // Its first words until it has a short name, whichever turn asks; then the short name; then the person's.
+    let named = |now: &str, ours: &[&str]| Some(AgentName { now: now.into(), ours: ours.iter().map(|s| s.to_string()).collect() });
+    assert_eq!(for_agent(&store, "m2", turns), named("Find the rounding", &["Find the rounding"]));
+    keep(&store, "m1", &Named { name: Some("Receipt rounding".into()), tried: 1 }).unwrap();
+    assert_eq!(for_agent(&store, "m2", turns), named("Receipt rounding", &["Find the rounding", "Receipt rounding"]));
+    crate::people::set_mission_title(&store, "m1", "Tax cents").unwrap();
+    assert_eq!(for_agent(&store, "m2", turns), named("Tax cents", &["Find the rounding", "Receipt rounding"]));
+    // The person's own name was told to the agent too, so it is still Locust's to change there; also after a restart.
+    crate::people::set_mission_title(&store, "m1", "Cents").unwrap();
+    assert_eq!(for_agent(&store, "m2", turns), named("Cents", &["Find the rounding", "Receipt rounding", "Tax cents"]));
+    assert_eq!(for_agent(&store, "m2", turns).unwrap().ours[..3], ["Find the rounding", "Receipt rounding", "Tax cents"]);
+    forget(&store, &["m1".into()]).unwrap();
+    assert!(!std::fs::read_to_string(store.root().join(TOLD)).unwrap().contains("Tax cents"));
+    assert_eq!(for_agent(&store, "gone", turns), None);
+}

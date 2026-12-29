@@ -26,6 +26,8 @@ fn drawn_failure(payload: serde_json::Value) -> Runtime<State> {
     snap.next_model = locust_core::failure_words::offers_next_model([&ev], false);
     snap.next_model_down = locust_core::failure_words::offers_next_model_down([&ev], false);
     snap.sign_in = locust_core::failure_words::offers_sign_in([&ev], false);
+    snap.model_selection_failure = locust_core::model_lists::model_selection_failure(
+        "opencode", "opencode/glm-5.3-flash-free", ev["payload"]["message"].as_str().unwrap_or(""));
     snap.turn_metas.push(ledger::Metadata {
         mission_id: "m1".into(),
         prompt: "Check the build status".into(),
@@ -66,6 +68,19 @@ fn drawn_failure(payload: serde_json::Value) -> Runtime<State> {
     rt.frame(0.0);
     rt.frame(0.05);
     rt
+}
+
+#[test]
+fn a_model_refusal_opens_the_picker_and_brings_back_the_failed_prompt() {
+    let mut rt = drawn_failure(json!({ "message": "Model not found: opencode/glm-5.3-flash-free" }));
+    rt.state.draft.replace_text("Words already in the box.");
+    let (x, y) = rt.find("failed-model-picker").expect("a model refusal offers the picker");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    assert_eq!(rt.state.model_menu.as_deref(), Some("tm_1"));
+    assert_eq!(rt.state.draft.text, "Check the build status\n\nWords already in the box.");
+    assert!(rt.state.flight.is_none() && rt.state.picks.is_empty());
 }
 
 fn texts(rt: &Runtime<State>) -> String {

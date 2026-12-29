@@ -898,6 +898,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 // Ignore a worker result if the open ledger changed while the job was running.
                 let mut focus_decision = false;
+                let mut completed_route = None;
                 if let Some(pane) = s.ledger.as_mut()
                     && pane.conversation.conversation_id.as_deref() == Some(worker.anchor())
                 {
@@ -911,6 +912,12 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     let new_tip = pane.snapshot.tip != snapshot.tip
                         && !(pane.snapshot.tip.is_empty() && s.recent.iter().any(|row| row.id == snapshot.tip));
                     let waiting_for_child = pane.after_tip.is_some();
+                    if !snapshot.running && snapshot.run_end == Some(ledger::RunEnd::Completed)
+                        && (finished || (pane.snapshot.tip != snapshot.tip && s.flight.is_some()))
+                        && let Some(meta) = snapshot.turn_metas.last().filter(|meta| meta.mission_id == snapshot.tip)
+                    {
+                        completed_route = Some((meta.runtime.clone(), meta.resolved_route_id.clone(), meta.cloud_computer));
+                    }
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_none() {
                         pane.after_tip_deadline = Some(now + 30.0);
                     }
@@ -1048,6 +1055,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                     reply_actions::history::refresh(s);
                     // stick_bottom follows new text while the listener stays at the bottom.
+                }
+                if let Some((runtime, route, cloud)) = completed_route {
+                    changed |= agents_section::completed_turn(s, &runtime, &route, cloud);
                 }
                 if focus_decision && decision_card::active_decision(s).is_some() {
                     s.draft.focused = false;
@@ -1253,31 +1263,50 @@ fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, V
 /// tests supply a held answer at this same selection boundary. A definite
 /// failure publishes Local before any fallback startup work is started.
 #[cfg(any(not(windows),test))]
-fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>,
+    own: impl FnOnce() -> Result<(), String>) -> Result<(), NoEngine> {
     match answer {
         Ok(engine) => {
             if window { engine.watch_conversation_starts(); }
-            locust_core::engine_api::install(engine)
+            locust_core::engine_api::install(engine).map_err(NoEngine::Elsewhere)
         }
         Err(why) => {
+            if let Err(refused) = own() {
+                let held = refused == locust_core::engine_process::ALREADY_RUNNING;
+                return Err(NoEngine::Elsewhere(if held { ENGINE_ELSEWHERE.into() } else { refused }));
+            }
             locust_core::engine_api::choose_local_after_join();
-            Err(why)
+            Err(NoEngine::Here(why))
         }
     }
 }
+
+/// Why this process has not joined the one engine.
+#[cfg(any(not(windows),test))]
+#[derive(Debug, PartialEq, Eq)]
+enum NoEngine {
+    /// Turns run in this process, which holds the engine's lock from here on.
+    Here(String),
+    /// Another program holds the engine's lock and does not answer. Two would each run the same turns.
+    Elsewhere(String),
+}
+
+#[cfg(any(not(windows),test))]
+const ENGINE_ELSEWHERE: &str = "Locust's engine is still starting, or does not answer. Nothing was started here. Open Locust again in a minute.";
 
 /// The selection gate is also used with a stand-in transport in mounted
 /// tests. A pending declaration must not skip the actual join.
 #[cfg(any(not(windows),test))]
 fn join_engine_with(window: bool, headless: bool,
-    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>,
+    own: impl FnOnce() -> Result<(), String>) -> Result<(), NoEngine> {
     use locust_core::engine_api as owner;
     if headless || owner::joined_shared()
         || (owner::startup_join_expected() && !owner::awaiting_owner())
     {
         return Ok(());
     }
-    finish_engine_join(window, answer())
+    finish_engine_join(window, answer(), own)
 }
 
 // Windows has one local owner. Reserve this native profile before
@@ -1344,15 +1373,22 @@ pub(crate) fn join_engine(window: bool) -> Result<(), String> {
     let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
         (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
         _ => Err("Locust's engine could not be reached.".into()),
+    }, || {
+        static OWNER: std::sync::LazyLock<locust_core::engine_process::LocalOwnerGate> = std::sync::LazyLock::new(Default::default);
+        OWNER.claim(&native::store().ok_or("Native data folder could not be determined.")?)
     });
-    if let Err(why) = joined {
-        eprintln!("{why} Turns run in this process instead.");
-        if window && !locust_core::engine_api::shared() {
-            let _ = std::thread::Builder::new().name("chat-local-startup".into())
-                .spawn(|| locust_core::engine_api::api().chat_startup());
+    match joined {
+        Ok(()) => Ok(()),
+        Err(NoEngine::Elsewhere(why)) => Err(why),
+        Err(NoEngine::Here(why)) => {
+            eprintln!("{why} Turns run in this process instead.");
+            if window && !locust_core::engine_api::shared() {
+                let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                    .spawn(|| locust_core::engine_api::api().chat_startup());
+            }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 /// Tests keep the engine in their own process, with its fakes.
@@ -1469,6 +1505,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.send_waker = Some(waker.clone());
     locust_core::antigravity_usage::set_late_usage_waker(waker.clone());
     s.queue_io.set_waker(waker.clone());
+    s.app_queue_job.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
     s.auto_names.set_waker(waker.clone());
@@ -3462,6 +3499,12 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
                 return;
             };
             conversation.turns.push((who, message));
+            if let Some(header) = s.flight.as_ref().and_then(|flight| flight.header.as_ref())
+                .filter(|header| header.account.is_none())
+                && let Some(runtime) = header.runtime.clone()
+            {
+                agents_section::completed_turn(s, &runtime, "", false);
+            }
             set_status(s, teammate_id, "Ready", StatusTone::Muted);
             s.own_turn = None;
             s.flight = None;
@@ -4206,7 +4249,15 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                             match &origin {
                                 // Its words are the queue's or the card's again, and the pick is for them.
                                 Some(origin) if requeued => send_away::give_back_pick(s, origin, true),
-                                Some(origin) => send_away::return_draft(s, origin, &error),
+                                Some(origin) => {
+                                    send_away::return_draft(s, origin, &error);
+                                    if flight_conv.is_none() && s.queue_in_flight.is_none()
+                                        && s.decision_press.is_none() && !send_away::words_stayed(s)
+                                        && send_away::ordinary_start(s)
+                                    {
+                                        send_away::remember_first_refusal(s, origin, send_away::attempt_on_screen(s));
+                                    }
+                                }
                                 None if requeued => {}
                                 None => restore_failed_draft(s, message),
                             }
@@ -4309,7 +4360,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= read && !words;
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
-    drain_queue_after_turn(s, tx);
+    changed |= crate::composer_wiring::poll_queues(s, tx);
     changed |= handoff_divider::refresh_preview(s, now, tx);
     changed |= runtime_commands_ui::poll_model_retries(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
@@ -4487,6 +4538,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     // Closing a window is not navigation. Preserve existing shutdown authority, not hidden pollers.
     s.detached_sends.clear();
     s.send_refusals.clear();
+    s.first_send_refusals.clear();
     s.draft_return_note = None;
     s.ledger = None;
     s.ledger_history = None;

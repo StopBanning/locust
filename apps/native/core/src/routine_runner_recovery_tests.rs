@@ -299,6 +299,78 @@ fn copy_fixture() -> F {
     f
 }
 
+fn settlement_cannot_delete_the_next_run(decision: crate::routine_recovery::Settle) {
+    use crate::routine_recovery::{Settle, after_settle_save_for_test, settle_exact};
+    use std::{cell::Cell, rc::Rc};
+
+    let f = copy_fixture();
+    let runner = f.restart();
+    ok(runner.run(&f.id, None));
+    let copies = f.host.copies.as_ref().unwrap();
+    let copy = copies.path(&f.id).unwrap();
+    std::fs::write(copy.join("first.txt"), "First run").unwrap();
+    f.complete("mission_1");
+    runner.on_run_ended("mission_1").unwrap();
+    let staged = f.read()["staged"].clone();
+
+    let next = Rc::new(f.restart());
+    let started_during_settlement = Rc::new(Cell::new(false));
+    let (run, started) = (next.clone(), started_during_settlement.clone());
+    let (id, store, next_file) = (f.id.clone(), f.store.clone(), copy.join("second.txt"));
+    after_settle_save_for_test(move || {
+        assert!(progress::get(&store, &id).unwrap().unwrap().get("staged").is_none());
+        if matches!(run.run(&id, None), Ok(Ok(_))) {
+            std::fs::write(&next_file, "Second run").unwrap();
+            started.set(true);
+        }
+    });
+    settle_exact(&f.store, copies, &f.id, &staged, decision).unwrap();
+    assert!(!started_during_settlement.get() || copy.join("second.txt").exists(),
+        "settlement deleted the second run's work after clearing the first receipt");
+    assert!(!started_during_settlement.get(), "starting and settling must take the same gate");
+    assert!(!copy.exists());
+    assert_eq!(f.root.join("project/first.txt").exists(), decision == Settle::Keep);
+    ok(next.run(&f.id, None));
+    std::fs::write(copy.join("second.txt"), "Second run").unwrap();
+    assert_eq!(std::fs::read_to_string(copy.join("second.txt")).unwrap(), "Second run");
+}
+
+#[test]
+fn keep_cannot_delete_the_next_routine_run() {
+    settlement_cannot_delete_the_next_run(crate::routine_recovery::Settle::Keep);
+}
+
+#[test]
+fn discard_cannot_delete_the_next_routine_run() {
+    settlement_cannot_delete_the_next_run(crate::routine_recovery::Settle::Discard);
+}
+
+#[test]
+fn a_staged_decision_leaves_a_copy_with_a_different_generation_alone() {
+    use crate::routine_recovery::{Settle, settle_exact};
+
+    let f = copy_fixture();
+    let runner = f.restart();
+    ok(runner.run(&f.id, None));
+    let copies = f.host.copies.as_ref().unwrap();
+    let copy = copies.path(&f.id).unwrap();
+    std::fs::write(copy.join("first.txt"), "First run").unwrap();
+    f.complete("mission_1");
+    runner.on_run_ended("mission_1").unwrap();
+    let staged = f.read()["staged"].clone();
+    assert!(staged["copyId"].is_string());
+
+    let folder = f.root.join("project");
+    copies.make_for_run(&f.id, &folder).unwrap();
+    std::fs::write(copy.join("second.txt"), "Second run").unwrap();
+    for decision in [Settle::Keep, Settle::Discard] {
+        assert!(settle_exact(&f.store, copies, &f.id, &staged, decision).unwrap_err().contains("no longer matches"));
+        assert_eq!(f.read()["staged"], staged);
+        assert!(!folder.join("second.txt").exists());
+        assert_eq!(std::fs::read_to_string(copy.join("second.txt")).unwrap(), "Second run");
+    }
+}
+
 #[test]
 fn f1303_unread_copy_work_is_held_and_never_counted_as_unchanged() {
     for restarted in [false, true] {

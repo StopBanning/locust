@@ -25,7 +25,7 @@ Measured on 9 Nov 2026 (README, Benchmark; to be measured again with the same co
 4. The product rules in AGENTS.md apply unchanged:
    - Runtime, model, provider route and fallback are separate concepts.
    - Every switch goes into the append-only event stream.
-   - Hidden reasoning is never kept.
+   - The thinking an agent gives us is shown and kept.
    - An irreversible action is never retried.
    - Subscription credentials are never touched.
 

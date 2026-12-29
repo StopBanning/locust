@@ -115,6 +115,7 @@ fn rust_command(case: &Value) -> Result<(Vec<String>, Env), String> {
                 super::copilot::prompt_args("Say hi.", mode, model, effort, resume, session, &references, skills)
             }
         }
+        // An agy without `agy acp` still gets `-p`, which is what this Electron runs. antigravity_tests.rs has the other.
         "antigravity" => {
             if mode == Mode::ApproveEach {
                 return Err("Antigravity does not support Approve-each in the native driver.".into());

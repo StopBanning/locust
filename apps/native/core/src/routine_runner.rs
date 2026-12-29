@@ -27,6 +27,9 @@ pub const SCHEDULE_HOLD_OFF_MS: i64 = 3_600_000;
 
 /// The routine store, as the runner uses it (`RoutineStore`'s run methods). Each write compares attempt ids.
 pub trait Routines: Send + Sync {
+    fn try_run_gate(&self, _id: &str) -> Result<Option<crate::shared_write::Locked>, String> {
+        Ok(None)
+    }
     fn get(&self, id: &str) -> Result<Option<Value>, String>;
     fn list(&self) -> Result<Vec<Value>, String>;
     fn record_run(&self, id: &str, attempt: &str, staged: Option<Value>, failed: Option<String>) -> Result<(), String>;
@@ -581,11 +584,11 @@ impl Inner {
         let mut staged = None;
         let in_copy = execution["inCopy"] == true;
         if in_copy && let Some(copies) = self.host.copies() {
-            let read = copies.changes(routine_id).and_then(|changes| {
+            let read = copies.source_for(routine_id, execution).and_then(|folder| {
+                let changes = copies.changes(routine_id)?;
                 if changes.changed.len() + changes.deleted.len() == 0 {
                     return Ok(None);
                 }
-                let folder = copies.source(routine_id).ok_or("Where this copy came from is not recorded.")?;
                 Ok(Some((changes, folder)))
             });
             // What it did cannot be read: that is not "it did nothing", and its copy is the only place the work is.
@@ -598,8 +601,11 @@ impl Inner {
             }
             if let Ok(Some((changes, folder))) = read {
                 let count = changes.changed.len() + changes.deleted.len();
-                let left = json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
+                let mut left = json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
                     "folder": folder.to_string_lossy(), "changed": changes.changed, "deleted": changes.deleted});
+                if let Some(copy_id) = execution.get("copyId") {
+                    left["copyId"] = copy_id.clone();
+                }
                 // More than the store keeps: the store would refuse the whole run, on every look from now on.
                 if !crate::routines::progress::valid_staged_with_limit(&left, self.staged_file_limit) {
                     let routine = self.routines.get(routine_id)?.ok_or("That routine is no longer here.")?;
@@ -612,7 +618,9 @@ impl Inner {
             }
         }
         self.routines.record_run(routine_id, text(&execution["attemptId"]), staged.clone(), failed)?;
-        if in_copy && staged.is_none() && let Some(copies) = self.host.copies() {
+        if in_copy && staged.is_none() && let Some(copies) = self.host.copies()
+            && copies.source_for(routine_id, execution).is_ok()
+        {
             let _ = copies.discard(routine_id);
         }
         self.forget(routine_id);
@@ -634,8 +642,19 @@ impl Inner {
     fn reconcile_each(&mut self) -> Result<Vec<(String, String)>, String> {
         let mut failed = Vec::new();
         for routine in self.routines.list()? {
-            if let Err(why) = self.reconcile_one(&routine) {
-                failed.push((text(&routine["routineId"]).to_owned(), why));
+            let id = text(&routine["routineId"]);
+            if execution_of(&routine).is_none() {
+                continue;
+            }
+            let result = (|| {
+                let _gate = self.routines.try_run_gate(id)?;
+                if let Some(current) = self.routines.get(id)? {
+                    self.reconcile_one(&current)?;
+                }
+                Ok(())
+            })();
+            if let Err(why) = result {
+                failed.push((id.to_owned(), why));
             }
         }
         Ok(failed)
@@ -812,6 +831,10 @@ impl Inner {
         }
         if routine["inCopy"] == true {
             intent.insert("inCopy".into(), json!(true));
+            let copy_id = if fresh { routine.get("copyId") } else { prior.as_ref().and_then(|p| p.get("copyId")) };
+            if let Some(copy_id) = copy_id {
+                intent.insert("copyId".into(), copy_id.clone());
+            }
         }
         if let Some(tries) = routine["untilCheck"]["tries"].as_u64() {
             intent.insert("untilCheck".into(), json!({"tries": tries}));
@@ -975,6 +998,7 @@ impl Inner {
 
     fn recover(&mut self, request: &RecoveryRequest) -> Answer<()> {
         self.reconcile_for(&request.routine_id)?;
+        let _gate = self.routines.try_run_gate(&request.routine_id)?;
         let routine = self.routines.get(&request.routine_id)?;
         let execution = routine.as_ref().and_then(execution_of);
         let (Some(routine), Some(execution)) = (routine, execution) else {
@@ -1012,7 +1036,9 @@ impl Inner {
             Decision::Abandon => {
                 self.routines.abandon(&id, &attempt)?;
                 // Put down: its copy goes with it. Nothing of it reached the folder.
-                if execution["inCopy"] == true && let Some(copies) = self.host.copies() {
+                if execution["inCopy"] == true && let Some(copies) = self.host.copies()
+                    && copies.source_for(&id, &execution).is_ok()
+                {
                     let _ = copies.discard(&id);
                 }
                 self.changed();
@@ -1070,6 +1096,7 @@ impl Inner {
         folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
     ) -> Answer<Begun> {
         self.reconcile_for(routine_id)?;
+        let _gate = self.routines.try_run_gate(routine_id)?;
         let Some(stored) = self.routines.get(routine_id)? else {
             return Ok(Err("That routine no longer exists.".into()));
         };
@@ -1126,18 +1153,23 @@ impl Inner {
             let (Some(copies), Some(folder)) = (self.host.copies(), self.host.folder_now(&home)) else {
                 return Ok(Err("This routine works in a copy of the folder, which this window cannot make. Nothing was started.".into()));
             };
-            if let Err(error) = copies.make(&id, &folder) {
-                let said = match error.strip_prefix("It answers in a copy of the folder, and") {
-                    Some(rest) => format!("It works in a copy of the folder, and{rest}"),
-                    None => error,
-                };
-                return Ok(Err(format!("{said} Nothing was started.")));
+            match copies.make_for_run(&id, &folder) {
+                Ok(copy_id) => routine["copyId"] = json!(copy_id),
+                Err(error) => {
+                    let said = match error.strip_prefix("It answers in a copy of the folder, and") {
+                        Some(rest) => format!("It works in a copy of the folder, and{rest}"),
+                        None => error,
+                    };
+                    return Ok(Err(format!("{said} Nothing was started.")));
+                }
             }
         }
         let begun = match self.start_step(&routine, &peer, 1, None, None, arrived, None)? {
             Ok(begun) => begun,
             Err(refusal) => {
-                if in_copy && let Some(copies) = self.host.copies() {
+                if in_copy && let Some(copies) = self.host.copies()
+                    && copies.source_for(&id, &routine).is_ok()
+                {
                     let _ = copies.discard(&id);
                 }
                 return Ok(Err(refusal.message));
@@ -1161,6 +1193,7 @@ impl Inner {
 
     fn on_run_ended(&mut self, mission_id: &str) -> Result<(), String> {
         let Some(progress) = self.active.iter().find(|p| p.mission_id == mission_id).cloned() else { return Ok(()) };
+        let _gate = self.routines.try_run_gate(&progress.routine_id)?;
         let phase = self.host.phase_of(mission_id);
         let Some(stored) = self.routines.get(&progress.routine_id)? else {
             self.forget(&progress.routine_id);

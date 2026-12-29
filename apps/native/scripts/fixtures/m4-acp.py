@@ -61,7 +61,7 @@ for line in sys.stdin:
             continue
         # A foreign session's text must not enter this turn.
         send(dict(method='session/update',params=dict(sessionId='other',update=dict(sessionUpdate='agent_message_chunk',content=dict(type='text',text='FOREIGN_MUST_NOT_SURVIVE')))))
-        update(sessionUpdate='agent_thought_chunk',content=dict(type='text',text='RAW_REASONING_MUST_NOT_SURVIVE'))
+        update(sessionUpdate='agent_thought_chunk',content=dict(type='text',text='THE_THOUGHT_ITSELF'))
         update(sessionUpdate='agent_message_chunk',content=dict(type='text',text='Before.'))
         update(sessionUpdate='available_commands_update',availableCommands=[dict(name='PRIVATE_COMMAND_MUST_NOT_SURVIVE')])
         update(sessionUpdate='tool_call',toolCallId='tool1',kind='execute',title='shell',rawInput=dict(cwd='/tmp'),locations=[dict(path='/tmp')])

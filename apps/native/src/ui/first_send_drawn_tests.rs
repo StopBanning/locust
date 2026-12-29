@@ -76,6 +76,33 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_up(x, y);
 }
 
+#[test]
+fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_with_the_draft_intact() {
+    let (_dirs, _hook, mut rt) = fresh_window();
+    let _models = locust_core::model_lists::use_model_list_for_test(&locust_core::models::Listed {
+        antigravity: locust_core::models::parse_agy_model_list("gemini-new\tGemini New"),
+        ..Default::default()
+    }, Duration::ZERO);
+    rt.update(|s, _| {
+        s.teammates[0].runtime = Some("antigravity".into());
+        s.teammates[0].model = Some("gemini-4-argon".into());
+        s.draft.replace_text(WORDS);
+        s.attached = vec!["notes.md".into()];
+    });
+    rt.frame(0.05);
+    assert!(texts(&rt).iter().any(|text| text == "Antigravity no longer offers gemini-4-argon."));
+    press(&mut rt, "missing-model-picker");
+    rt.frame(0.05);
+    assert_eq!(rt.state.model_menu.as_deref(), Some("tm_codec"));
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(rt.state.attached, ["notes.md"]);
+    assert_eq!(rt.state.teammates[0].model.as_deref(), Some("gemini-4-argon"));
+    // Only the agent itself refuses: Send still sends.
+    rt.update(|s, _| s.model_menu = None);
+    rt.update(|s, tx| crate::composer_wiring::submit_composer(s, tx, false));
+    assert!(rt.state.flight.is_some());
+}
+
 /// What the window shows just after a press that sent `words`: the person's words, no welcome, no "Connect a runtime…",
 /// and Electron's line for a turn that is starting.
 fn shows_the_sent_turn(rt: &Runtime<State>, words: &str) {

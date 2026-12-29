@@ -577,11 +577,12 @@ fn cut_off_after(line: String) -> Vec<Event> {
     .unwrap();
     let (sent, lines) = std::sync::mpsc::sync_channel(4);
     sent.send(Ok(line)).unwrap();
-    rt.lines = lines;
+    let Antigravity::Print(run) = &mut rt else { panic!("a program that is not agy runs the -p way") };
+    run.lines = lines;
     rt.terminal_road_for_test("transport");
     let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
     let mut events = vec![];
-    while !(rt.normal.ended && rt.queued.is_empty()) {
+    while !matches!(&rt, Antigravity::Print(run) if run.normal.ended && run.queued.is_empty()) {
         assert!(Instant::now() < deadline, "the turn never ended");
         events.extend(rt.next_event().unwrap());
     }

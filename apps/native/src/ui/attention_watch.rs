@@ -22,6 +22,7 @@ enum Words {
 struct EndRead {
     id: String,
     words: Option<Words>,
+    completed_route: Option<(String, String, bool)>,
 }
 
 pub(super) struct EndReads {
@@ -88,6 +89,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         if let Some(stand_in) = &stand_in { stand_in(title, body, opens); return; }
         crate::notify::show(title, body, opens);
     };
+    let mut changed = false;
     if let Some(snapshot) = crate::read_engine_presentation(s) {
         for card in &snapshot.waiting {
             if !s.approval_delivered.contains(&card.approval_id) {
@@ -100,10 +102,10 @@ pub(super) fn poll(s: &mut State) -> bool {
                 s.attention_reads.pending.push_back(EndTask { id, observed_at: chrono::Utc::now() });
             }
         }
-        poll_end_reads(s, &snapshot, tell, &mut show);
+        changed |= poll_end_reads(s, &snapshot, tell, &mut show);
     }
     say_finishes(s, std::time::Instant::now(), tell, &mut show);
-    false
+    changed
 }
 
 /// The turns that were running at the last look and are not now, read from their records: a limit or a question is
@@ -154,8 +156,8 @@ fn poll_ended_from(
     snapshot: &locust_core::engine_api::PresentationReads,
 ) {
     for id in eligible_ends(s, now, snapshot) {
-        let words = classify_end(&id, chrono::Utc::now(), s.data.as_ref(), &s.teammates, &records);
-        land_words(s, EndRead { id, words }, tell, show);
+        let read = classify_end(id, chrono::Utc::now(), s.data.as_ref(), &s.teammates, &records);
+        land_words(s, read, tell, show);
     }
 }
 
@@ -165,14 +167,29 @@ fn poll_ended_from(
 /// The run's actual end-observation time, not when the worker finally wakes,
 /// determines whether a finish was long enough to tell.
 fn classify_end(
-    id: &str,
+    id: String,
     observed_at: chrono::DateTime<chrono::Utc>,
     store: Option<&locust_core::store::Store>,
     roster: &[Teammate],
     read: &dyn Fn(&str) -> Option<native::TurnRecords>,
+) -> EndRead {
+    let Some(turn) = read(&id).filter(|turn| turn.metadata["missionId"].as_str() == Some(id.as_str())) else {
+        return EndRead { id, words: None, completed_route: None };
+    };
+    let text = |key: &str| turn.metadata[key].as_str().unwrap_or_default().to_owned();
+    let completed_route = turn.events.iter().rev().find(|event| {
+        matches!(event["type"].as_str(), Some("run.completed" | "run.failed" | "run.cancelled" | "run.started"))
+    }).filter(|event| event["type"] == "run.completed")
+        .map(|_| (text("runtime"), text("resolvedRouteId"), turn.metadata.get("cloudComputer")
+            .is_some_and(|mark| !mark.is_null() && mark != &serde_json::Value::Bool(false))));
+    let words = classify_end_words(&id, &turn, observed_at, store, roster, read);
+    EndRead { id, words, completed_route }
+}
+
+fn classify_end_words(
+    id: &str, turn: &native::TurnRecords, observed_at: chrono::DateTime<chrono::Utc>,
+    store: Option<&locust_core::store::Store>, roster: &[Teammate], read: &dyn Fn(&str) -> Option<native::TurnRecords>,
 ) -> Option<Words> {
-    let turn = read(id)?;
-    if turn.metadata["missionId"].as_str() != Some(id) { return None; }
     let owner = store.and_then(|store| locust_core::people::owner_of(store, id));
     let name = owner.as_deref().and_then(|id| roster.iter().find(|mate| mate.id == id)).map(|mate| mate.name.as_str());
     let notice = attention::ended_notice(id, &turn.events, turn.metadata["runtime"].as_str().unwrap_or(""), name, || {
@@ -185,7 +202,7 @@ fn classify_end(
         })
     });
     if let Some(notice) = notice { return Some(Words::Notice(notice)); }
-    finish_of_named(&turn, name, observed_at).map(Words::Finish)
+    finish_of_named(turn, name, observed_at).map(Words::Finish)
 }
 
 /// One reader at a time, in order. A result that arrives while the engine's
@@ -196,25 +213,26 @@ fn poll_end_reads(
     snapshot: &locust_core::engine_api::PresentationReads,
     tell: bool,
     show: &mut impl FnMut(&str, &str, Option<&str>),
-) {
+) -> bool {
+    let mut changed = false;
     if s.attention_reads.active && !s.attention_reads.job.is_pending() {
         s.attention_reads.ready = s.attention_reads.job.take();
         s.attention_reads.active = false;
     }
     if let Some(ready) = s.attention_reads.ready.as_ref() {
         if snapshot.owns(&ready.id) || snapshot.may_tell_of_end(&ready.id).is_none() {
-            return;
+            return false;
         }
         let ready = s.attention_reads.ready.take().unwrap();
         if snapshot.may_tell_of_end(&ready.id) == Some(true) {
-            land_words(s, ready, tell, show);
+            changed |= land_words(s, ready, tell, show);
         }
     }
-    if s.attention_reads.active { return; }
+    if s.attention_reads.active { return changed; }
     while let Some(task) = s.attention_reads.pending.front() {
         // Recheck authority before a queued read, too. No disk work for an
         // ending that was carried on while its predecessor was being read.
-        if snapshot.owns(&task.id) || snapshot.may_tell_of_end(&task.id).is_none() { return; }
+        if snapshot.owns(&task.id) || snapshot.may_tell_of_end(&task.id).is_none() { return changed; }
         let task = s.attention_reads.pending.pop_front().unwrap();
         if snapshot.may_tell_of_end(&task.id) != Some(true) { continue; }
         let store = s.data.clone();
@@ -225,14 +243,14 @@ fn poll_end_reads(
         let read: RecordReader = Arc::new(native::turn_records);
         s.attention_reads.active = true;
         s.attention_reads.job.request((task, store, roster), move |(task, store, roster)| {
-            let words = classify_end(&task.id, task.observed_at, store.as_ref(), &roster, read.as_ref());
-            EndRead { id: task.id, words }
+            classify_end(task.id, task.observed_at, store.as_ref(), &roster, read.as_ref())
         });
         break;
     }
+    changed
 }
 
-fn land_words(s: &mut State, ended: EndRead, tell: bool, show: &mut impl FnMut(&str, &str, Option<&str>)) {
+fn land_words(s: &mut State, ended: EndRead, tell: bool, show: &mut impl FnMut(&str, &str, Option<&str>)) -> bool {
     match ended.words {
         Some(Words::Notice(notice)) if tell => show(&notice.title, &notice.body, notice.opens.as_deref()),
         Some(Words::Finish(finish)) => {
@@ -240,6 +258,9 @@ fn land_words(s: &mut State, ended: EndRead, tell: bool, show: &mut impl FnMut(&
         }
         _ => {}
     }
+    ended.completed_route.is_some_and(|(runtime, route, cloud)| {
+        crate::agents_section::completed_turn(s, &runtime, &route, cloud)
+    })
 }
 
 /// Pull-request watches enter the same four-second burst as ordinary finishes

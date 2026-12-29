@@ -44,7 +44,7 @@ for line in sys.stdin:
         if scenario in ('stop', 'stop-hang'):
             continue
         send(dict(method='session/update', params=dict(sessionId='other', update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='FOREIGN_MUST_NOT_SURVIVE')))))
-        update(sessionUpdate='agent_thought_chunk', content=dict(type='text', text='RAW_REASONING_MUST_NOT_SURVIVE'))
+        update(sessionUpdate='agent_thought_chunk', content=dict(type='text', text='THE_THOUGHT_ITSELF'))
         update(sessionUpdate='agent_message_chunk', content=dict(type='text', text='OpenCode says hi.'))
         update(sessionUpdate='tool_call', toolCallId='tool1', kind='execute', title='shell', rawInput=dict(command='echo hi'))
         send(dict(id='permission', method='session/request_permission', params=dict(toolCall=dict(toolCallId='tool1', kind='execute', title='Run echo', rawInput=dict(command='echo hi')), options=[dict(optionId='yes', kind='allow_once'), dict(optionId='forever', kind='allow_always'), dict(optionId='no', kind='reject_once')])))

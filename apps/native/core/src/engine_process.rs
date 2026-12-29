@@ -54,14 +54,13 @@ mod cloud_wire;
 
 pub const SOCKET: &str = "engine.sock";
 pub const LOCK: &str = "engine.lock";
-/// The Windows window is the engine until a separate local transport is
-/// available. Keep the *same* profile lock for its whole process lifetime.
+pub const ALREADY_RUNNING: &str = "Another Locust engine is already running.";
+/// Held by a program that runs turns itself: the window on Windows, and anywhere else one that could not reach an engine
+/// of its own. It keeps the *same* profile lock as the engine does for its whole life, so there is never a second one.
 /// This is a checked file handle rather than a second window/PID lock.
-#[cfg(any(windows, test))]
 #[derive(Default)]
 pub struct LocalOwnerGate(std::sync::Mutex<Option<(PathBuf, crate::shared_write::Locked)>>);
 
-#[cfg(any(windows, test))]
 impl LocalOwnerGate {
     pub fn claim(&self, store: &crate::store::Store) -> Result<(), String> {
         let mut held = crate::invariants::lock(&self.0);
@@ -76,7 +75,7 @@ impl LocalOwnerGate {
             .map_err(|why| format!("The engine's lock could not be opened: {why}"))?;
         let lease = match file.try_lock() {
             Ok(()) => crate::shared_write::Locked::new(file),
-            Err(std::fs::TryLockError::WouldBlock) => return Err("Another Locust engine is already running.".into()),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(ALREADY_RUNNING.into()),
             Err(why) => return Err(format!("The engine's lock could not be taken: {why}")),
         };
         *held = Some((store.root().to_path_buf(), lease));
@@ -883,9 +882,14 @@ impl Server {
             .write(true)
             .open(dir.join(LOCK))
             .map_err(|e| format!("The engine's lock could not be opened: {e}"))?;
-        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
-        if lock.try_lock().is_err() {
-            return Err("Another Locust engine is already running.".into());
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes. Tried for a moment: a
+        // program waiting for this engine looks at the lock too (`held`), and has it for as long as that takes.
+        let end = std::time::Instant::now() + Duration::from_millis(300);
+        while lock.try_lock().is_err() {
+            if std::time::Instant::now() >= end {
+                return Err(ALREADY_RUNNING.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
         let lock = crate::shared_write::Locked::new(lock);
         // A restore asked for at the last Restore and restart is applied here, holding the lock, before the engine reads
@@ -2012,7 +2016,25 @@ fn engine_log(dir: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().create(true).append(true).open(path)
 }
 
-/// Start `<exe> --engine` in `dir` and wait up to five seconds for it to answer.
+/// Whether a program has `dir`'s engine lock: an engine still starting (a restore, or a Mac short of memory), or one that
+/// does not answer.
+#[cfg(unix)]
+fn held(dir: &Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(dir.join(LOCK)) else { return false };
+    match file.try_lock() {
+        Ok(()) => { drop(crate::shared_write::Locked::new(file)); false }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
+}
+
+#[cfg(all(unix, not(test)))]
+const STARTS_IN: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(60));
+#[cfg(all(unix, test))]
+const STARTS_IN: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(3));
+
+/// Start `<exe> --engine` in `dir` and wait for it to answer: five seconds, and up to a minute while an engine has the
+/// folder's lock, for then it is on its way and nothing else may run turns there.
 #[cfg(unix)]
 fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
     let probe = Client::new(dir.join(SOCKET));
@@ -2031,8 +2053,13 @@ fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
         .map_err(|e| format!("Locust's engine could not be started: {e}"))?;
     // A child that dies writes a line in the diagnostic log (`child-process-gone`); a clean exit writes none.
     crate::diagnostic_log::watch_child(dir.to_path_buf(), "Locust's engine", child);
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < end {
+    await_engine(dir, &probe)
+}
+
+#[cfg(unix)]
+fn await_engine(dir: &Path, probe: &Client) -> Result<(), String> {
+    let began = std::time::Instant::now();
+    while began.elapsed() < STARTS_IN.0 || began.elapsed() < STARTS_IN.1 && held(dir) {
         if probe.answers() {
             return Ok(());
         }
