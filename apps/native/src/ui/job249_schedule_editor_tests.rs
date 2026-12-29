@@ -328,3 +328,66 @@ fn job253_routine_save_omits_blank_step_seats_and_keeps_the_right_handoff() {
     assert_eq!(row["steps"],json!(["Read the fixture","Then read the notes"]));
     assert_eq!(row["handOffs"][1]["askFirst"],true);
 }
+
+
+// Electron RoutineDialog.tsx:622–634,659–669,710–720; shell.css:10821–10830
+// gives every .lc-input its surface and primary ink. Look at the glyph
+// instances inside the real input, not just its value or declared colour.
+fn schedule_control_paints_its_words(rt: &Runtime<State>, key: &str, surface: &str, dark: bool) {
+    let [x, y, w, h] = element(rt, key).rect;
+    let surface_rect = element(rt, surface).rect;
+    let look = crate::look::controls::Look::new(dark);
+    let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a,b)| (*a-b).abs() < 0.005);
+    let ink = look.c("text-primary");
+    let ground = look.c("bg-raised");
+    let painted_surface = rt.instances.iter().find(|i| {
+        i.rect.iter().zip(surface_rect).all(|(a,b)| (*a-b).abs() < 0.75)
+            && [ground.premul(1.0), ground.premul_srgb(1.0)].iter().any(|c| close(*c, i.fill))
+    }).expect("the input's surface is actually painted");
+    let mut count = 0;
+    for glyph in rt.instances.iter().filter(|i| {
+        let [gx, gy, gw, gh] = i.rect;
+        i.params[1] == rune::render::KIND_GLYPH && gx >= x - 1.0 && gx + gw <= x+w+1.0
+            && gy >= y - 1.0 && gy+gh <= y+h+1.0
+    }) {
+        count += 1;
+        assert!([ink.premul(1.0), ink.premul_srgb(1.0)].iter().any(|c| close(*c, glyph.fill)),
+            "{key} dark={dark}: visible glyph paint {:?}, not the primary ink", glyph.fill);
+        assert!(glyph.fill[..3].iter().zip(&painted_surface.fill[..3]).any(|(a,b)| (*a-*b).abs() > 0.3),
+            "{key} dark={dark}: glyph and its painted background must have contrast");
+    }
+    assert!(count >= 4, "{key} dark={dark}: date/time glyphs really drawn ({count})");
+}
+
+#[test]
+fn job259_once_date_and_time_remain_visible_when_picked_and_edited_in_both_themes() {
+    for dark in [false, true] {
+        let fixture = Fixture::new(json!({"kind":"weekly","days":[1],"at":"09:00"}));
+        let mut rt = window(&fixture);
+        rt.update(move |s, _| s.appearance = Some(dark));
+        settle(&mut rt);
+        open(&mut rt);
+        for kind in ["weekly", "daily"] {
+            if kind == "daily" { press(&mut rt, "routine-schedule-kind-daily"); }
+            let key = format!("routine-schedule-value-{kind}");
+            schedule_control_paints_its_words(&rt, &key, &key, dark);
+        }
+        press(&mut rt, "routine-schedule-kind-once");
+        let date = "routine-schedule-value-once";
+        let time = "routine-schedule-once-time";
+        let shell = "routine-schedule-once-clock";
+        schedule_control_paints_its_words(&rt, date, shell, dark);
+        schedule_control_paints_its_words(&rt, time, shell, dark);
+
+        let tomorrow = (chrono::Local::now().date_naive() + chrono::Duration::days(2))
+            .format("%Y-%m-%d").to_string();
+        replace(&mut rt, date, &tomorrow);
+        replace(&mut rt, time, "19:25");
+        assert_eq!(element(&rt, date).text.as_deref(), Some(tomorrow.as_str()));
+        assert_eq!(element(&rt, time).text.as_deref(), Some("19:25"));
+        schedule_control_paints_its_words(&rt, date, shell, dark);
+        schedule_control_paints_its_words(&rt, time, shell, dark);
+        assert_eq!(fixture.saved(), json!({"kind":"weekly","days":[1],"at":"09:00"}),
+            "all choices and edits were only in the open form");
+    }
+}

@@ -1445,6 +1445,7 @@ fn schedule_detail(l: &crate::look::controls::Look, words: &str) -> El {
 /// inside one labelled input shell; neither can reset the other.
 fn clock_seat(l: &crate::look::controls::Look, edit: &TextEdit, width: f32, key: &str, label: &str) -> El {
     text_input(edit, l.ty.control.mono()).single_line().h(26.0).w(width).px(3.0)
+        .color(l.c("text-primary"))
         .key(key).label(label).focus_ring(3.0, 0.0, l.c("focus-glow"))
 }
 
