@@ -474,3 +474,19 @@ fn job250_local_windows_reparse_refuses_before_the_child(){
     assert_eq!(DESCENTS.with(|walk|std::mem::take(&mut *walk.borrow_mut())),[std::ffi::OsString::from("alias")]);
     assert!(checked_regular_file(&root.join("real/words.txt"),&roots).is_ok());
 }
+
+#[cfg(test)]
+#[test]
+fn saving_a_copy_onto_another_name_of_the_same_file_refuses_and_keeps_its_words() {
+    let base=std::env::temp_dir().join(format!("locust-same-copy-{}",crate::invariants::unique_nanos()));
+    fs::create_dir_all(&base).unwrap();
+    let base=base.canonicalize().unwrap();
+    let source=base.join("notes.txt");
+    fs::write(&source,"the words to keep").unwrap();
+    // The place chosen to save to is another name of the very same file.
+    fs::hard_link(&source,base.join("chosen.txt")).unwrap();
+    let held=rooted_file(&source,std::slice::from_ref(&base)).unwrap();
+    assert!(save_chosen_copy(held,&base.join("chosen.txt")).is_err());
+    assert_eq!(fs::read_to_string(&source).unwrap(),"the words to keep");
+    let _=fs::remove_dir_all(base);
+}
