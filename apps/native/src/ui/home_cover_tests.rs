@@ -661,25 +661,26 @@ fn mounted_home_gives_the_cover_cast_and_cards_their_electron_sizes() {
 // leaves the rig's own eyes in its contrasting face ink, not a dark visor.
 #[test]
 fn the_cover_draws_bare_ghost_eyes_and_closed_critter_arcs_with_terminal_faces_off() {
-    let bot = |shape: &rune::Shape, ink: Color| {
+    let bot = |shape: &rune::Shape, ink: Color, mark: &str| {
         let source = format!("{shape:?}");
         assert!(!source.contains(&format!("{:?}", rune::color::hex("#0e121ae8").unwrap())),
             "no dark visor on a bare face");
-        // Rune's paint list is opaque; use the performed stroke operations,
+        // Rune's paint list is opaque; use the performed operations,
         // not the setting or the rig's screen flag as a proxy for paint.
         let needle = format!("color: {ink:?}");
-        source.split("Stroke { points: [").skip(1).filter_map(|op| {
-            let (points, style) = op.split_once("], closed:").unwrap();
+        source.split(mark).skip(1).filter_map(|op| {
+            let (points, style) = op.split_once("]], ").unwrap();
             if !style.split_once('}').unwrap().0.contains(needle.trim_end_matches('}')) { return None; }
             let xy: Vec<_> = points.split("], [").map(|point| {
                 let (x, y) = point.trim_matches(['[', ']']).split_once(", ").unwrap();
                 (x.parse::<f32>().unwrap(), y.parse::<f32>().unwrap())
             }).collect();
-            let (min, max) = xy.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &(x, _)| (min.min(x), max.max(x)));
+            let span = |at: fn(&(f32, f32)) -> f32| xy.iter().map(at).fold(f32::NEG_INFINITY, f32::max)
+                - xy.iter().map(at).fold(f32::INFINITY, f32::min);
             let first = xy.first().unwrap().1;
             let last = xy.last().unwrap().1;
             let middle = xy[xy.len()/2].1;
-            (xy.len() > 2).then_some((max - min, first + last - 2.0 * middle))
+            (xy.len() > 2).then_some((span(|p| p.0), span(|p| p.1), first + last - 2.0 * middle))
         }).collect::<Vec<_>>()
     };
     for dark in [true, false] {
@@ -700,12 +701,13 @@ fn the_cover_draws_bare_ghost_eyes_and_closed_critter_arcs_with_terminal_faces_o
             let body = body_color_of(one.bot, hue_hex(one.hue.unwrap_or(""), !dark));
             crate::look::bots::color_from_css(auto_ink(&body), 1.0)
         };
-        let eyes = bot(&ghost.face_paint, ink(ghost));
+        let eyes = bot(&ghost.face_paint, ink(ghost), "Fill { points: [");
         assert_eq!(eyes.len(), 2, "the ghost paints two exposed rig pupils");
-        let arcs = bot(&sleeper.face_paint, ink(sleeper));
+        assert!(eyes.iter().all(|&(wide, tall, _)| tall > wide * 1.1), "open, so taller than wide: {eyes:?}");
+        let arcs = bot(&sleeper.face_paint, ink(sleeper), "Stroke { points: [");
         assert_eq!(arcs.len(), 2, "the sleeper paints two closed rig eyes");
-        for (width, sag) in arcs {
-            assert!(width > eyes[0].0 + 1.0 && sag < -0.1, "each sleeper lid paints a short closed arc: {width}, {sag}");
+        for (width, _, sag) in arcs {
+            assert!(width > 1.0 && sag < -0.1, "each sleeper lid paints a short closed arc: {width}, {sag}");
         }
         assert!(sleeper.zzz && rt.find("home-cover-z-0").is_some(), "the cast still shows the sleeper's z's");
         rt.state.settings_panel.settings.terminal_faces = true;

@@ -236,7 +236,7 @@ fn a_lit_bodys_face_is_drawn_without_the_vector_body() {
         fills(&whole)
     );
     // Control: the face is still there, its two eyes.
-    assert!(face.matches("Stroke").count() >= 2);
+    assert!(fills(&face) >= 2);
 }
 
 #[test]

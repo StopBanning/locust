@@ -65,25 +65,38 @@ fn a_small_bots_waiting_ring_is_as_heavy_for_its_size_as_a_big_ones() {
     );
 }
 
-#[test]
-fn a_small_bots_shut_eyes_are_as_heavy_for_their_size_as_a_big_ones() {
-    // case: a shut eye is the library's stroke, 2.8 units of the face wide.
-    let mut snap = still_snapshot(false, false);
-    (snap.pose.blink_l, snap.pose.blink_r) = (1.0, 1.0);
-    assert_as_heavy(
-        "shut eye",
-        0.0,
-        |size| face_at("droid", BotFace::Eyes, size, false, &snap),
-        |_| true,
-    );
+/// How wide and how tall each filled mark of `shape` is, as a share of the box it is drawn in.
+fn marks(shape: &Shape, size: f32) -> Vec<[f32; 2]> {
+    format!("{shape:?}").split("Fill { points: [").skip(1).map(|s| {
+        let points: Vec<f32> = s.split_once("], color").unwrap().0.split([',', '[', ']']).map(str::trim)
+            .filter(|p| !p.is_empty()).map(|p| p.parse().unwrap()).collect();
+        std::array::from_fn(|axis| {
+            let at = points.iter().skip(axis).step_by(2);
+            (at.clone().copied().fold(f32::MIN, f32::max) - at.copied().fold(f32::MAX, f32::min)) / draw_size_for(size)
+        })
+    }).collect()
 }
 
+// bot-avatars' `ii`: `scale(sx, sy)` stands before the eye's stroke, so its pen is narrowed too. An open eye 12.6 wide
+// and 14.8 tall at the sphere's front is 11.45 wide where it stands, 12.5 out on a sphere of 30.
 #[test]
-fn a_small_bots_open_eyes_are_as_heavy_for_their_size_as_a_big_ones() {
-    // case: an open eye is the library's stroke, 12.6 units of the face wide; a mouth under it changes no eye.
-    let snap = still_snapshot(false, false);
-    for face in [BotFace::Eyes, BotFace::Mouth] {
-        assert_as_heavy("open eye", 0.0, |size| face_at("droid", face, size, false, &snap), |_| true);
+fn an_eye_is_narrowed_by_the_sphere_as_electrons_is_at_every_size() {
+    let mut snap = still_snapshot(false, false);
+    let of = |snap: &BotSnapshot, face, size| marks(&face_at("clover", face, size, false, snap), size);
+    let scale = locust_core::bot_spec::outline_of("clover").face_scale as f32 / 100.0;
+    let turned = 1.0 - (12.5_f32 / 30.0).powi(2);
+    for (size, face) in [(20.0, BotFace::Eyes), (32.0, BotFace::Mouth), (33.0, BotFace::Eyes), (64.0, BotFace::Mouth)] {
+        let eyes = of(&snap, face, size);
+        for [wide, tall] in &eyes[..2] {
+            assert!((wide / scale - 12.62 * turned.sqrt()).abs() < 0.1, "{size}: {} wide", wide / scale);
+            assert!((tall / scale - 14.8).abs() < 0.15, "{size}: {} tall", tall / scale);
+        }
+    }
+    // Shut, it is the library's line, 2.8 high.
+    (snap.pose.blink_l, snap.pose.blink_r) = (1.0, 1.0);
+    for size in [32.0, 33.0] {
+        let [wide, tall] = of(&snap, BotFace::Eyes, size)[0];
+        assert!((tall / scale - 2.8).abs() < 0.05 && (wide / scale - 13.6 * turned.sqrt()).abs() < 0.1, "{size}: {wide} {tall}");
     }
 }
 

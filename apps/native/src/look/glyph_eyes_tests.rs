@@ -95,9 +95,9 @@ fn is_as_heavy_as_the_eye_it_stands_for() {
 }
 #[test]
 fn blinks_with_the_eye_open_at_its_full_weight_shut_at_its_blink_weight() {
-    assert_eq!(eye_openness(12.6), 1.0);
-    assert_eq!(eye_openness(2.8), 0.0);
-    assert!((eye_openness(7.7) - 0.5).abs() < 0.005);
+    assert_eq!(locust_core::bot_rig::eye_openness(12.6), 1.0);
+    assert_eq!(locust_core::bot_rig::eye_openness(2.8), 0.0);
+    assert!((locust_core::bot_rig::eye_openness(7.7) - 0.5).abs() < 0.005);
 }
 // apps/desktop/src/renderer/src/a-teammates-eyes-are-drawn-not-typed.test.ts:117
 // case: is the two mascots', Prompt's and Spark's (2026-10-05), and no other shape's

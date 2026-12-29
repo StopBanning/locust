@@ -10,7 +10,7 @@
 
 use crate::look::bot_stage::{BotSnapshot, BuddySnapshot, PresenceDot};
 use locust_core::bot_rig::{
-    eye_openness, glyph_motion, BotAvatarPose, PowerOnLight, SCREEN_RESTING_EYES,
+    glyph_motion, BotAvatarPose, PowerOnLight, SCREEN_RESTING_EYES,
 };
 use locust_core::bot_spec::{
     anchors_of, body_color_of, draw_size_for, glyph_shape, hue_hex, is_locust_bot,
@@ -921,14 +921,24 @@ fn draw_bare_face(
         let y = y + pose.look_y * (pupil + 0.5 * shut);
         let (center, sx, sy, depth) = on_sphere(x, y);
         if depth <= 0.02 || weight <= 0.01 { continue; }
-        let arc: Vec<_> = (0..=8).map(|i| {
-            let t = f64::from(i) / 8.0;
-            let x = center[0] + (2.0 * t - 1.0) * half * sx;
-            let y = center[1] + (ends + 2.0 * t * (1.0 - t) * (middle - ends)) * sy;
-            plane.map([outline.face_x + x * outline.face_scale, outline.face_y + y * outline.face_scale], 0.0)
-        }).collect();
-        shape = shape.stroke_with(arc, false, weight as f32 * outline.face_scale as f32 * vt.scale * to_points,
-            LineCap::Round, ink.alpha((depth * 5.0).min(1.0) as f32));
+        let ink = ink.alpha((depth * 5.0).min(1.0) as f32);
+        let place = |[x, y]: [f64; 2]| plane.map([
+            outline.face_x + (center[0] + x * sx) * outline.face_scale,
+            outline.face_y + (center[1] + y * sy) * outline.face_scale,
+        ], 0.0);
+        // The library narrows the pen with the eye (`scale(sx, sy)` before its stroke). An eye that is a dot, a pill or
+        // a line is filled as that outline; a well bent one (laughing, asleep) keeps a round pen of the middle width.
+        let apex = (ends + middle) * 0.5;
+        if (apex - ends).abs() <= 0.15 * weight || half <= 0.3 * weight {
+            shape = shape.fill(pen_outline([[-half, ends], [0.0, apex], [half, ends]], weight * 0.5).map(place).to_vec(), ink);
+        } else {
+            let arc: Vec<_> = (0..=8).map(|i| {
+                let t = f64::from(i) / 8.0;
+                place([(2.0 * t - 1.0) * half, ends + 2.0 * t * (1.0 - t) * (middle - ends)])
+            }).collect();
+            let weight = weight * (sx * sy).sqrt() * outline.face_scale;
+            shape = shape.stroke_with(arc, false, weight as f32 * vt.scale * to_points, LineCap::Round, ink);
+        }
     }
     if spec.face == BotFace::Mouth {
         // The library's mouth (`ii`'s last block): a smile at rest, open at work, a small round one asleep.
@@ -957,6 +967,18 @@ fn draw_bare_face(
         }
     }
     shape
+}
+
+/// The outline a round pen of radius `r` leaves going through `places`, none of them inside the others' bend: for each
+/// way round, the farthest place that way and the pen's own edge beyond it.
+fn pen_outline(places: [[f64; 2]; 3], r: f64) -> [[f64; 2]; 32] {
+    std::array::from_fn(|i| {
+        let (down, across) = (std::f64::consts::TAU * i as f64 / 32.0).sin_cos();
+        let far = places.into_iter().max_by(|a, b| {
+            (a[0] * across + a[1] * down).total_cmp(&(b[0] * across + b[1] * down))
+        }).unwrap_or_default();
+        [far[0] + r * across, far[1] + r * down]
+    })
 }
 
 /// The library's mouth path (`ci` in bot-avatars 0.2.2): half width, half thickness at the corners, and how far the
