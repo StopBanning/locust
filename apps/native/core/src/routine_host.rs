@@ -31,7 +31,7 @@ pub(crate) struct ArrivalOwner {
 }
 
 impl ArrivalOwner {
-    fn new(store: Store) -> Self { Self { store, lease: Mutex::new(None) } }
+    pub(crate) fn new(store: Store) -> Self { Self { store, lease: Mutex::new(None) } }
     pub(crate) fn owns(&self) -> bool {
         let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
         if lease.is_none() {

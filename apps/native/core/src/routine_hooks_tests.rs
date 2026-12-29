@@ -636,6 +636,24 @@ fn job256_f1311_two_link_owners_cannot_start_one_cached_exact_batch_twice() {
 }
 
 #[test]
+fn a_waiting_link_call_is_offered_only_to_the_window_that_owns_routines() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("one call");
+    f.hooks.sync().unwrap();
+    let window = || {
+        let hooks = make_hooks(&f.hooks_file, f.secrets.clone(), f.relay.clone(), &f.store, f.now_ms.clone(), f.protection.clone());
+        let owner = Arc::new(crate::routine_host::ArrivalOwner::new(f.store.clone()));
+        Arc::try_unwrap(hooks).unwrap_or_else(|_| panic!("held once")).with_arrival_owner(owner)
+    };
+    let (first, second) = (window(), window());
+    assert_eq!(first.ready(&f.routine_id).unwrap().unwrap().count, 1);
+    assert!(second.ready(&f.routine_id).unwrap().is_none(), "the other window has it");
+    drop(first);
+    assert_eq!(second.ready(&f.routine_id).unwrap().unwrap().count, 1, "it takes over once that window is gone");
+}
+
+#[test]
 fn job257_f1311_link_capacity_never_acknowledges_an_unkept_call() {
     let f = Fixture::new(&["Summarize the event."]);
     f.hooks.sync().unwrap();
