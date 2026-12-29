@@ -69,7 +69,7 @@ fn judge_reads_only_the_clipped_tail_of_a_failed_check() {
     a.check.as_mut().unwrap().lines = (1..=40).map(|i| format!("line {i} {}", "x".repeat(if i == 40 { 400 } else { 0 }))).collect();
     let text = judge_answer_text(&a, false);
     assert!(!text.contains("line 28 "), "a failure excerpt must drop older lines");
-    assert!(text.contains(&format!("line {} ", 40 - JUDGED_CHECK_LINES + 1)));
+    assert!(text.contains("line 29 "), "its last twelve lines, whatever the constant says");
     assert!(text.contains('…'));
     assert!(!text.contains(&"x".repeat(250)));
 }

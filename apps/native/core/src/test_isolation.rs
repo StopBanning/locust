@@ -102,6 +102,20 @@ fn guard_rejects_non_temporary_store_paths() {
     ));
 }
 
+/// The guard is asked about both folders a store is given, not one of them twice.
+#[test]
+fn a_store_is_refused_when_either_of_its_folders_is_not_temporary() {
+    let root = PathBuf::from(std::env::var_os("LOCUST_TEST_ROOT").unwrap()).canonicalize().unwrap();
+    let (inside, outside) = (root.join("two-folders"), root.parent().unwrap().join("not-the-test-root"));
+    let made = |native: &Path, electron: &Path| {
+        let (native, electron) = (native.to_owned(), electron.to_owned());
+        std::panic::catch_unwind(move || drop(crate::store::Store::new(native, electron)))
+    };
+    assert!(made(&inside.join("native"), &inside.join("electron")).is_ok());
+    assert!(made(&inside.join("native"), &outside).is_err(), "Electron's folder is asked about too");
+    assert!(made(&outside, &inside.join("electron")).is_err());
+}
+
 #[test]
 fn job249_windows_verbatim_spellings_match_only_disk_and_unc_names() {
     for (plain, verbatim) in [
