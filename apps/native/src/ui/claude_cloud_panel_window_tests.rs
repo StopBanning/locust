@@ -480,3 +480,30 @@ fn job257_a_returned_pending_alias_is_not_a_named_receipt() {
     assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(rt.state.draft.text, "Tidy the README");
 }
+
+#[test]
+fn an_unconfirmed_claude_cloud_start_does_not_stop_a_new_request_in_that_box_for_good() {
+    // The person looks at what happened, then writes a different request in the same box: that one can be sent.
+    use locust_core::claude_cloud::{PseudoTerminalResult, PseudoTerminalRun};
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = starts.clone();
+    let make: MakeClaude = Arc::new(move |store, reads| {
+        let count = count.clone();
+        ClaudeCloud::new(locust_core::claude_cloud::store_path_of(store), CloudPlatform::Win32, || {
+            Some(ClaudeLaunch { discovered_path: "C:\\npm\\claude.cmd".into(), executable_path: "C:\\npm\\claude.cmd".into(),
+                prefix_args: Vec::new(), env: None })
+        }).with_reads(reads).with_terminal(move |_: &PseudoTerminalRun| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            PseudoTerminalResult::Ok { drawn: "Claude Code ended without a readable session receipt".into() }
+        }).with_run_window(|_: &WindowRun| panic!("an unconfirmed receipt must never open a second session"))
+    });
+    let (_dirs, mut rt) = window("claude", Some(make));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    pump(&mut rt, "the unconfirmed receipt", |s| words_for_start_unknown(s));
+    rt.update(|s, _| s.draft.replace_text(""));
+    type_and_send(&mut rt, "Write the changelog");
+    pump(&mut rt, "the new request's own start", |_| starts.load(std::sync::atomic::Ordering::SeqCst) == 2);
+}
