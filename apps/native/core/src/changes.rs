@@ -25,14 +25,12 @@ impl File {
     /// A new file stays new, with the later edit made in it wherever its lines are where that edit says they are, so
     /// it still reads as the file it became; otherwise the later lines follow the earlier ones.
     pub fn then(&mut self, later: File) {
+        let status = self.status_after(&later.status);
         match later.status.as_str() {
             // Written whole again, or gone: what came before is no longer in it.
             "DELETED" => *self = later,
-            "ADDED" if self.status == "DELETED" => {
-                self.status = "MODIFIED".into();
-                self.hunks.extend(later.hunks);
-            }
-            "ADDED" => *self = later,
+            "ADDED" if self.status != "DELETED" => *self = later,
+            "ADDED" => self.hunks.extend(later.hunks),
             _ => {
                 if self.status == "ADDED" && let Some(whole) = self.new_file_after(&later.hunks) {
                     self.hunks = vec![whole];
@@ -41,6 +39,18 @@ impl File {
                 }
             }
         }
+        self.status = status;
+    }
+
+    /// What became of the file after a later step: one removed and made again was changed, a new one stays new.
+    pub fn status_after(&self, later: &str) -> String {
+        match (self.status.as_str(), later) {
+            (_, "DELETED") => "DELETED",
+            ("DELETED", "ADDED") => "MODIFIED",
+            (_, "ADDED") => "ADDED",
+            (was, _) => was,
+        }
+        .into()
     }
 
     /// A new file's one hunk with `later` made in it; None when a line is not where `later` says it is.

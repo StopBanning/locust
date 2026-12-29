@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const FILE: &str = "app-queued-messages.json";
+/// The most that may wait here. A file already this full, from before a claim was kept in it, still has to take its
+/// claims and its reasons, or nothing in it could ever be sent: reading and those writes may go to twice this.
 const MAX_BYTES: u64 = 1024 * 1024;
+const MOST_BYTES: u64 = 2 * MAX_BYTES;
 const MAX_ROWS: usize = 200;
 pub(crate) const UNCONFIRMED: &str = "held — Locust could not tell whether it was sent; check the conversation before sending it again";
 // A dispatch can add a UUID and a reason of up to 300 UTF-16 units,
@@ -105,6 +108,18 @@ pub struct Claim {
     row: Row,
 }
 
+/// What became of a claimed row.
+enum Settled {
+    Sent,
+    /// Waiting again, or held with the reason.
+    Back(Option<String>),
+}
+
+#[cfg(not(test))]
+const SETTLE_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(test)]
+const SETTLE_AGAIN: std::time::Duration = std::time::Duration::from_millis(5);
+
 impl std::ops::Deref for Claim {
     type Target = Row;
 
@@ -150,7 +165,7 @@ impl AppQueue {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.to_string()),
         };
-        if meta.len() > MAX_BYTES {
+        if meta.len() > MOST_BYTES {
             return Err("The app queue is too large.".into());
         }
         let text = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
@@ -169,7 +184,7 @@ impl AppQueue {
 
     fn write(&self, rows: &[Entry]) -> Result<(), String> {
         let text = encode(rows);
-        if text.len() as u64 > MAX_BYTES {
+        if text.len() as u64 > MOST_BYTES {
             return Err("The app queue is too large.".into());
         }
         if let Some(dir) = self.path.parent() {
@@ -302,22 +317,49 @@ impl AppQueue {
     /// A refusal releases the exact claim in place, waiting again on Busy
     /// or held with a reason if a person needs to act.
     pub fn put_back(&self, claim: Claim, held: Option<String>) -> Result<(), String> {
-        self.change(|rows| {
-            let Some(entry) = rows.iter_mut().find(|entry| entry.is_claimed_by(&claim)) else {
-                return (false, ());
-            };
-            entry.row.held = held.map(|why| crate::hand_off::head16(&why, 300).to_owned());
-            entry.claim_id = None;
-            (true, ())
-        })
+        self.settle(claim, Settled::Back(held.map(|why| crate::hand_off::head16(&why, 300).to_owned())))
     }
 
     /// Admission succeeded: remove only the row under this claim.
     pub fn accepted(&self, claim: Claim) -> Result<(), String> {
+        self.settle(claim, Settled::Sent)
+    }
+
+    fn settle(&self, claim: Claim, how: Settled) -> Result<(), String> {
+        let settled = self.write_settled(&claim, &how);
+        if settled.is_err() {
+            // A full disk, say. The row stays under its claim, which this process still owns, so no Locust shows it or
+            // sends it: what became of it is written as soon as it can be.
+            let queue = self.clone();
+            let _ = std::thread::Builder::new().name("locust-app-queue-settle".into()).spawn(move || {
+                while queue.write_settled(&claim, &how).is_err() {
+                    std::thread::sleep(SETTLE_AGAIN);
+                }
+                let waits_again = matches!(how, Settled::Back(None));
+                let conversation = claim.row.conversation_id.clone();
+                drop(claim);
+                if waits_again {
+                    // The turn it waits for may have ended meanwhile.
+                    on_run_ended(&conversation);
+                }
+            });
+        }
+        settled
+    }
+
+    fn write_settled(&self, claim: &Claim, how: &Settled) -> Result<(), String> {
         self.change(|rows| {
-            let before = rows.len();
-            rows.retain(|entry| !entry.is_claimed_by(&claim));
-            (rows.len() != before, ())
+            let Some(at) = rows.iter().position(|entry| entry.is_claimed_by(claim)) else {
+                return (false, ());
+            };
+            match how {
+                Settled::Sent => drop(rows.remove(at)),
+                Settled::Back(held) => {
+                    rows[at].row.held.clone_from(held);
+                    rows[at].claim_id = None;
+                }
+            }
+            (true, ())
         })
     }
 
@@ -337,10 +379,12 @@ impl AppQueue {
         })
     }
 
+    /// Discard one. False when it has left the queue, or is being sent at this moment and so cannot be called back.
     pub fn remove(&self, id: &str) -> Result<bool, String> {
         self.change(|rows| {
             let before = rows.len();
-            rows.retain(|entry| entry.row.id != id);
+            let active = crate::invariants::lock(&ACTIVE);
+            rows.retain(|entry| entry.row.id != id || entry.in_flight(&active));
             (rows.len() != before, rows.len() != before)
         })
     }

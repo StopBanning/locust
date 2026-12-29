@@ -1469,6 +1469,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.send_waker = Some(waker.clone());
     locust_core::antigravity_usage::set_late_usage_waker(waker.clone());
     s.queue_io.set_waker(waker.clone());
+    s.app_queue_job.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
     s.auto_names.set_waker(waker.clone());
@@ -4309,7 +4310,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= read && !words;
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
-    drain_queue_after_turn(s, tx);
+    changed |= drain_queue_after_turn(s, tx);
     changed |= handoff_divider::refresh_preview(s, now, tx);
     changed |= runtime_commands_ui::poll_model_retries(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the

@@ -528,6 +528,20 @@ pub(crate) fn create(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<
     Ok(Held{file,chain:Some(chain),protected,id:Some(id),temporary:publish.then(||OsString::from(name)),published:std::sync::atomic::AtomicBool::new(false)})
 }
 
+/// `written` in `old`'s place, with `old`'s access rules and attributes (ReplaceFileW). False when this kind of disk
+/// cannot do it, and then a plain rename still can: it is right whatever a failed try left behind.
+pub(crate) fn take_the_place_of(old:&Path,written:&Path)->bool{
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name="kernel32")]
+    unsafe extern "system"{
+        fn ReplaceFileW(replaced:*const u16,replacement:*const u16,backup:*const u16,flags:u32,exclude:*mut std::ffi::c_void,reserved:*mut std::ffi::c_void)->i32;
+    }
+    let wide=|path:&Path|path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (old,written)=(wide(old),wide(written));
+    // SAFETY: both names are ended with a zero and outlive the call; the other pointers may be null.
+    unsafe{ReplaceFileW(old.as_ptr(),written.as_ptr(),std::ptr::null(),0,std::ptr::null_mut(),std::ptr::null_mut())!=0}
+}
+
 /// Direct, exclusively created file. Retain the same checked source and
 /// ancestor handles as a publisher. DELETE permits cleaning only this
 /// actual incomplete file if the callback fails; no pathname removal.

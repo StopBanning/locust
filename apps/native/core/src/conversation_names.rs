@@ -12,6 +12,9 @@ use std::collections::HashMap;
 pub const FILE: &str = "conversation-names.json";
 /// The newest kept; a conversation past them is called by its first line again.
 const KEEP: usize = 5_000;
+/// What agents' own apps were told to call a conversation, by its first turn, oldest first.
+pub const TOLD: &str = "conversation-names-told.json";
+const MOST_TOLD: usize = 20;
 /// How much of the first message the model reads: it takes in about 8,000 tokens, and what a message is about is said early.
 const READS: usize = 2_500;
 const LONGEST: usize = 60;
@@ -224,8 +227,48 @@ pub fn for_agent(store: &Store, mission: &str, header: impl Fn(&str) -> Option<V
     });
     let first = first.into_inner()?;
     let words = first["prompt"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect::<String>();
-    let short = first["missionId"].as_str().and_then(|id| named.get(id).cloned());
-    (!now.trim().is_empty()).then(|| AgentName { now, ours: std::iter::once(words).chain(short).collect() })
+    let root = first["missionId"].as_str()?;
+    if now.trim().is_empty() {
+        return None;
+    }
+    let before = told(store, root, &now);
+    let mut ours = vec![words];
+    for name in named.get(root).cloned().into_iter().chain(before) {
+        if !ours.contains(&name) {
+            ours.push(name);
+        }
+    }
+    Some(AgentName { now, ours })
+}
+
+/// The names an agent's app was told for this conversation before `now`, which is kept with them: a name of the
+/// person's that Locust passed on is still Locust's to change there once they change it here.
+fn told(store: &Store, root: &str, now: &str) -> Vec<String> {
+    let read = || {
+        let path = store.check(&store.root().join(TOLD)).ok()?;
+        let file = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
+        file["told"].as_array().cloned()
+    };
+    let of = |rows: &[Value]| -> Vec<String> {
+        rows.iter().find(|row| row["missionId"] == root).and_then(|row| row["names"].as_array())
+            .into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect()
+    };
+    let before = of(&read().unwrap_or_default());
+    if before.last().is_some_and(|last| last == now) {
+        return before;
+    }
+    let _ = crate::shared_write::lock(store, TOLD).and_then(|_lock| {
+        let mut rows = read().unwrap_or_default();
+        let mut names = of(&rows);
+        names.retain(|name| name != now);
+        names.push(now.to_owned());
+        names.drain(..names.len().saturating_sub(MOST_TOLD));
+        rows.retain(|row| row["missionId"] != root);
+        rows.push(json!({"missionId": root, "names": names}));
+        rows.drain(..rows.len().saturating_sub(KEEP));
+        store.save_json(TOLD, &json!({"schemaVersion": 1, "told": rows}))
+    });
+    before
 }
 
 /// Keep one, as the newest.
@@ -253,15 +296,24 @@ pub fn keep(store: &Store, mission: &str, named: &Named) -> Result<(), String> {
 
 /// Drop the names of conversations deleted for good.
 pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
-    let _lock = crate::shared_write::lock(store, FILE)?;
-    let path = store.check(&store.root().join(FILE)).map_err(|e| e.to_string())?;
+    forget_in(store, missions, TOLD, "told")?;
+    forget_in(store, missions, FILE, "names")
+}
+
+fn forget_in(store: &Store, missions: &[String], name: &str, list: &str) -> Result<(), String> {
+    // Nothing kept there yet: no lock file is made for it either.
+    if !store.root().join(name).exists() {
+        return Ok(());
+    }
+    let _lock = crate::shared_write::lock(store, name)?;
+    let path = store.check(&store.root().join(name)).map_err(|e| e.to_string())?;
     let Some(mut file) = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
         return Ok(());
     };
-    let Some(rows) = file["names"].as_array_mut() else { return Ok(()) };
+    let Some(rows) = file[list].as_array_mut() else { return Ok(()) };
     let before = rows.len();
     rows.retain(|row| !missions.iter().any(|id| row["missionId"] == id.as_str()));
-    if rows.len() == before { Ok(()) } else { store.save_json(FILE, &file) }
+    if rows.len() == before { Ok(()) } else { store.save_json(name, &file) }
 }
 
 /// Name one conversation from `message`, its `messages`th, and keep what came of it. `ask` is the model: none when it

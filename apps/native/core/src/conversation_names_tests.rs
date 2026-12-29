@@ -192,5 +192,11 @@ fn an_agent_is_told_the_name_the_conversation_has_here() {
     assert_eq!(for_agent(&store, "m2", turns), named("Receipt rounding", &["Find the rounding", "Receipt rounding"]));
     crate::people::set_mission_title(&store, "m1", "Tax cents").unwrap();
     assert_eq!(for_agent(&store, "m2", turns), named("Tax cents", &["Find the rounding", "Receipt rounding"]));
+    // The person's own name was told to the agent too, so it is still Locust's to change there; also after a restart.
+    crate::people::set_mission_title(&store, "m1", "Cents").unwrap();
+    assert_eq!(for_agent(&store, "m2", turns), named("Cents", &["Find the rounding", "Receipt rounding", "Tax cents"]));
+    assert_eq!(for_agent(&store, "m2", turns).unwrap().ours[..3], ["Find the rounding", "Receipt rounding", "Tax cents"]);
+    forget(&store, &["m1".into()]).unwrap();
+    assert!(!std::fs::read_to_string(store.root().join(TOLD)).unwrap().contains("Tax cents"));
     assert_eq!(for_agent(&store, "gone", turns), None);
 }

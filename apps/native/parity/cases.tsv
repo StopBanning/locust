@@ -3749,7 +3749,7 @@ apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	says "each ac
 apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	Codex: asks in Approve each action, and never in the other modes	yes
 apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	Claude Code: asks in every mode but Auto, and has a shell only in Edit	yes
 apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	OpenCode: in Approve each action its server asks about commands, changes, web pages, outside paths and the person's own MCP tools, not searches	yes
-apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	Antigravity: only its questions reach a card	yes
+apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	Antigravity: only its questions reach a card	no
 apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	Cursor and Muse: no path raises a card for them	yes
 apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	an Always is kept by Locust exactly where the request carries a key for it	yes
 apps/desktop/src/main/what-locust-can-stop-is-what-it-asks.test.ts	docs/WHAT-LOCUST-CAN-STOP.md is written from it (rewrite with -u)	yes

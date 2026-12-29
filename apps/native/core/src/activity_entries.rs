@@ -25,6 +25,7 @@ impl FileEntry {
         }
         if cut {
             // Lines are missing from one of them, so nothing can be placed: the counts are the two steps' own.
+            self.file.status = self.file.status_after(&later.file.status);
             self.file.hunks.extend(later.file.hunks);
         } else {
             self.file.then(later.file);

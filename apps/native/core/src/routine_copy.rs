@@ -280,7 +280,7 @@ pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: 
 
 /// Puts a copy's changes into the folder, all of them or none: what they replace is set aside in `aside` first, and put
 /// back when a step fails. What goes is removed before what comes is written, so a file can become a folder.
-pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<(), String> {
+pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>, synced: Option<&Path>) -> Result<(), String> {
     // Only a Keep that could not finish leaves this folder, and it can hold the only copy of the person's files.
     if fs::symlink_metadata(aside).is_ok() {
         let held = aside.with_extension(format!("before-{}", crate::invariants::unique_nanos()));
@@ -314,7 +314,9 @@ pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &d
             }
             fs::copy(at(copy, path), &to).map_err(|e| format!("{path}: {e}"))?;
         }
-        Ok(())
+        // Before the person's own files are let go: a folder that cannot be synced is put back as it was.
+        synced.map_or(Ok(()), |folder| sync_kept_files(folder, changes.deleted.iter().chain(&changes.changed)))
+            .map_err(|err| format!("The changes could not be synced to disk: {err}. The routine copy was kept"))
     };
     let Err(why) = put() else {
         let _ = fs::remove_dir_all(aside);
@@ -501,18 +503,12 @@ impl RoutineCopies {
     /// has since changed any of those same files (`bringInCopy`).
     pub fn keep(&self, routine_id: &str) -> Result<BringIn, String> {
         let folder = self.source(routine_id).ok_or("Where this copy came from is not recorded, so it cannot be kept.")?;
-        self.keep_at(routine_id,folder,false,true)
+        self.keep_at(routine_id,folder,false,true,false)
     }
 
     pub(crate) fn keep_staged(&self, routine_id: &str, staged: &serde_json::Value) -> Result<BringIn, String> {
         let folder = self.source_for(routine_id, staged)?;
-        let kept = self.keep_at(routine_id, folder.clone(), false, true)?;
-        if let BringIn::Brought(files) = &kept {
-            sync_kept_files(&folder, files).map_err(|err| {
-                format!("The changes could not be synced to disk: {err}. The routine copy was kept.")
-            })?;
-        }
-        Ok(kept)
+        self.keep_at(routine_id, folder, false, true, true)
     }
 
     pub(crate) fn checked_source(&self,routine_id:&str,expected:&Path)->Result<PathBuf,String>{
@@ -525,15 +521,15 @@ impl RoutineCopies {
     }
 
     pub(crate) fn keep_in(&self,routine_id:&str,expected:&Path)->Result<BringIn,String>{
-        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true,true)
+        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true,true,false)
     }
 
     /// Everything `keep_in` refuses before it writes, asked without writing anything.
     pub(crate) fn ready_to_keep(&self,routine_id:&str,expected:&Path)->Result<(),String>{
-        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true,false).map(drop)
+        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true,false,false).map(drop)
     }
 
-    fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool)->Result<BringIn,String>{
+    fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool)->Result<BringIn,String>{
         let before: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(self.manifest(routine_id)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let changes = self.changes(routine_id)?;
@@ -561,7 +557,7 @@ impl RoutineCopies {
             return Ok(BringIn::YourChanges(yours));
         }
         if write {
-            put_in(&copy, &changes, &copy.with_extension("before"), &in_folder)?;
+            put_in(&copy, &changes, &copy.with_extension("before"), &in_folder, synced.then_some(folder.as_path()))?;
         }
         touched.sort();
         Ok(BringIn::Brought(touched))
@@ -576,7 +572,7 @@ impl RoutineCopies {
     }
 }
 
-fn sync_kept_files(folder: &Path, files: &[String]) -> std::io::Result<()> {
+fn sync_kept_files<'a>(folder: &Path, files: impl Iterator<Item = &'a String>) -> std::io::Result<()> {
     #[cfg(unix)]
     let mut dirs = std::collections::BTreeSet::from([folder.to_path_buf()]);
     for name in files {
@@ -687,6 +683,27 @@ pub(crate) mod tests {
         let copies = RoutineCopies::new(&root.0);
         let copy = copies.make("rt_abc", &folder.0).unwrap();
         (folder, root, copies, copy)
+    }
+
+    /// A folder that lets a known file be written but cannot be opened, so what was put in it cannot be synced.
+    #[cfg(unix)]
+    #[test]
+    fn a_keep_that_cannot_be_synced_puts_the_persons_files_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, _root, copies, copy) = one_file("notes/plan.md", "the person's\n");
+        fs::write(copy.join("notes/plan.md"), "the routine's\n").unwrap();
+        fs::write(copy.join("notes/new.md"), "new\n").unwrap();
+        let source = copies.source_receipt("rt_abc").unwrap();
+        let mode = |mode| fs::set_permissions(folder.0.join("notes"), fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o300);
+        let kept = copies.keep_staged("rt_abc", &source);
+        mode(0o700);
+        let why = kept.unwrap_err();
+        assert!(why.starts_with("The changes could not be synced to disk: ") && why.ends_with("The routine copy was kept"), "{why}");
+        assert_eq!(fs::read_to_string(folder.0.join("notes/plan.md")).unwrap(), "the person's\n");
+        assert!(!folder.0.join("notes/new.md").exists() && copy.join("notes/new.md").exists());
+        assert_eq!(copies.keep_staged("rt_abc", &source).unwrap(), BringIn::Brought(vec!["notes/new.md".into(), "notes/plan.md".into()]));
+        assert_eq!(fs::read_to_string(folder.0.join("notes/plan.md")).unwrap(), "the routine's\n");
     }
 
     #[test]

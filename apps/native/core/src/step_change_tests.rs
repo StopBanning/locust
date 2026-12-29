@@ -166,3 +166,15 @@ fn a_step_whose_lines_were_cut_adds_the_numbers_it_reported() {
     assert!(entry.truncated && entry.large);
     assert_eq!(entry.file.hunks.len(), 2, "the lines that did arrive are still shown");
 }
+
+#[test]
+fn a_file_removed_and_made_again_was_changed_also_when_lines_were_left_out() {
+    let gone = format!("--- {NOTES}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n");
+    for cut in [false, true] {
+        let mut turn = Turn::new();
+        step(&mut turn, "t1", &gone, cut, 0, 2);
+        step(&mut turn, "t2", &made(&["one", "2"]), false, 2, 0);
+        let entry = only_file(&mut turn);
+        assert_eq!((entry.file.status.as_str(), entry.row_counts()), ("MODIFIED", Some((2, 2))), "cut: {cut}");
+    }
+}

@@ -395,20 +395,34 @@ mod tests {
         assert_eq!(previous, "Older routine");
     }
 
+    /// The umask belongs to the whole process, so each is tried in a process of its own.
     #[cfg(unix)]
     #[test]
-    fn an_exported_file_keeps_who_may_read_it_and_a_new_one_is_an_ordinary_file() {
+    fn an_exported_file_keeps_who_may_read_it_and_the_persons_umask_decides_for_a_new_one() {
         use std::os::unix::fs::PermissionsExt;
-        let (store, dir) = test_store();
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let old = dir.join("shared.md");
-        std::fs::write(&old, "Older").unwrap();
-        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o664)).unwrap();
-        write_export(&old, "New", Some(&store)).unwrap();
-        write_export(&dir.join("fresh.md"), "New", Some(&store)).unwrap();
-        let got = (mode(&old), mode(&dir.join("fresh.md")));
-        std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(got, (0o664, 0o644));
+        const ALONE: &str = "LOCUST_TEST_EXPORT_NEW_MODE";
+        if let Ok(new) = std::env::var(ALONE) {
+            let (store, dir) = test_store();
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            let old = dir.join("shared.md");
+            std::fs::write(&old, "Older").unwrap();
+            std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o664)).unwrap();
+            write_export(&old, "New", Some(&store)).unwrap();
+            write_export(&dir.join("fresh.md"), "New", Some(&store)).unwrap();
+            write_export(&dir.join("plain.md"), "New", None).unwrap();
+            let got = [mode(&old), mode(&dir.join("fresh.md")), mode(&dir.join("plain.md"))].map(|m| format!("{m:o}"));
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(got, ["664", new.as_str(), new.as_str()]);
+            return;
+        }
+        let name = concat!(module_path!(), "::an_exported_file_keeps_who_may_read_it_and_the_persons_umask_decides_for_a_new_one");
+        for (umask, new) in [("022", "644"), ("077", "600")] {
+            let ran = std::process::Command::new("sh").args(["-c", "umask \"$1\"; shift; exec \"$@\"", "sh", umask])
+                .arg(std::env::current_exe().unwrap()).args(["--exact", name.split_once("::").unwrap().1])
+                .env(ALONE, new).output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+            assert!(ran.status.success() && said.contains("1 passed"), "umask {umask}: {said}");
+        }
     }
 
     pub(super) fn test_store() -> (Store, std::path::PathBuf) {

@@ -234,6 +234,27 @@ fn an_idle_conversation_shows_the_message_held_from_before_and_reads_the_queue_o
     assert!(s.app_queued[0].held.as_deref().unwrap().contains("could not tell"));
 }
 
+/// The read answers after the window has settled: it wakes it, and the card is drawn without another reason to.
+#[test]
+fn a_held_message_read_after_the_window_settled_is_drawn_by_itself() {
+    let (_scene, mut s) = scene(false, None);
+    s.ledger.as_mut().unwrap().snapshot.running = false;
+    let queue = locust_core::app_queue::AppQueue::at(s.data.as_ref().unwrap().root());
+    queue.add(CONVERSATION, "Was this sent?", "m1", "2026-12-01T00:00:00.000Z").unwrap();
+    drop(queue.take(CONVERSATION).unwrap().unwrap());
+    let (wake, woke) = std::sync::mpsc::channel();
+    crate::setup_presentation(&mut s, std::sync::Arc::new(move || { let _ = wake.send(()); }), false);
+    s.app_queue_job.cancel();
+    while woke.try_recv().is_ok() {}
+    // Nothing else is asked of a worker here, so the wake is this read's.
+    let first = read_app_queue(&mut s);
+    woke.recv_timeout(Duration::from_secs(5)).expect("the read wakes the window");
+    while s.app_queue_job.is_pending() { std::thread::yield_now(); }
+    assert!(!first && read_app_queue(&mut s), "and says there is something new to draw");
+    assert_eq!(s.app_queued.len(), 1);
+    assert!(!read_app_queue(&mut s), "once");
+}
+
 /// Only messages that go together are counted as one: a second one with a file is sent by itself afterwards.
 #[test]
 fn a_queue_says_sent_as_one_only_of_the_messages_that_are() {

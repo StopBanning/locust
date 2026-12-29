@@ -1462,7 +1462,7 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
     }
     if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
     s.queue_send_now = Some((key.to_owned(),id.to_owned()));
-    if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
+    if stop_now { stop(s); } else { let _ = drain_queue_after_turn(s, tx); }
 }
 
 /// Send now on a queued message that cannot go until the person changes something says why and lets go of the press:
@@ -1477,8 +1477,14 @@ fn disarm_blocked_send(s: &mut State, key: &str, forced: bool) {
     }
 }
 
-pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
-    read_app_queue(s);
+/// True when what apps queued reads differently now, so the window is drawn again.
+pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) -> bool {
+    let read = read_app_queue(s);
+    drain_queued(s, tx);
+    read
+}
+
+fn drain_queued(s: &mut State, tx: &mut Tx) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
     settle_steer(s);
@@ -1669,29 +1675,30 @@ pub(super) fn settle_steer(s: &mut State) -> bool {
 /// What apps queued while a turn works, read again at most once a second while there is a turn, a row to show or a message
 /// on its way, and once when a conversation is opened (a held row is there after a restart too; an idle one is not read
 /// again and again) (the host's app-queue update, App.tsx@3dd0bca:3431 and :7407-7413).
-fn read_app_queue(s: &mut State) {
-    if let Some(read) = s.app_queue_job.take() {
-        if let Ok((rows, sending)) = read {
-            s.app_queued = rows;
-            s.app_queue_sending = sending;
-        }
+fn read_app_queue(s: &mut State) -> bool {
+    let mut news = false;
+    if let Some(Ok((rows, sending))) = s.app_queue_job.take() {
+        news = s.app_queued != rows;
+        s.app_queued = rows;
+        s.app_queue_sending = sending;
     }
     let here = (page_shown(s) == pages::Page::Conversation).then(|| queue_key_now(s)).flatten();
     let opened = here.is_some() && here != s.app_queue_read_for;
     let Some(store) = s.data.as_ref() else {
-        return;
+        return news;
     };
     if s.app_queue_job.is_pending()
         || !(opened || turn_running(s) || s.app_queue_sending || !s.app_queued.is_empty())
     {
-        return;
+        return news;
     }
     if !opened && s.app_queue_read.is_some_and(|at| at.elapsed() < APP_QUEUE_LOOK) {
-        return;
+        return news;
     }
     s.app_queue_read = Some(std::time::Instant::now());
     s.app_queue_job.request(store.root().to_path_buf(), |root| locust_core::app_queue::AppQueue::at(&root).look());
     s.app_queue_read_for = here;
+    news
 }
 
 /// The app rows for the conversation the box shows the queue of: queued under its id or one of its turns'
