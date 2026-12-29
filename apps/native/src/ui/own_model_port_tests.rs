@@ -801,3 +801,19 @@ fn testing_an_address_without_its_beginning_says_what_an_address_looks_like() {
     answer(&mut rt, &rx);
     said(&rt, "own-model-said", false, locust_core::own_models::BAD_ADDRESS);
 }
+
+/// A key this computer no longer opens was "could not be tested", which names nothing to do about it.
+#[test]
+fn a_kept_key_that_no_longer_opens_says_to_add_the_model_again() {
+    let (_dir, mut rt, id, rx) = window(true);
+    let path = rt.state.data.as_ref().unwrap().root().join(locust_core::own_models::FILE);
+    let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    kept["models"][0]["key"] = "keychain:gone".into();
+    std::fs::write(&path, kept.to_string()).unwrap();
+    rt.update(|s, _| { reload(s); finish_list_test(s); });
+    settle(&mut rt);
+    press(&mut rt, &format!("own-model-test-{id}"));
+    answer(&mut rt, &rx);
+    said(&rt, &format!("own-model-said-{id}"), false,
+        "The key kept for Acme Chat could not be opened on this computer. Remove it and add it again with its key.");
+}

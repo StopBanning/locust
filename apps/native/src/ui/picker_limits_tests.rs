@@ -203,8 +203,13 @@ fn a_turn_that_ends_says_whether_its_agents_plan_ran_out() {
     note_ended(&mut s, &[row("m_spent", "failed"), row("m_works", "running")]);
     assert!(land(&mut s));
     assert_eq!(s.limited_runtimes.get("codex").map(String::as_str), Some("5-hour limit reached, resets 2999-01-01T00:00:00.000Z"));
-    // One that completes says the plan works again.
-    note_ended(&mut s, &[row("m_works", "completed")]);
+    // One that completes says the plan works again, by the window's own reading of the list.
+    s.recents.request_staged(row("m_works", "completed"), |row, _| Ok((RecentBatch { rows: vec![row], summaries: Default::default(),
+        workroom_messages: Default::default(), mission_owners: Default::default(), relay_hop_cap: 0, local: false, total: None,
+        damage: Default::default() }, true)));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while s.recents.is_pending() { assert!(std::time::Instant::now() < until); std::thread::yield_now(); }
+    assert!(crate::land_recent(&mut s, &mut Tx::default(), 0.0));
     assert!(land(&mut s));
     assert!(s.limited_runtimes.is_empty());
 }
