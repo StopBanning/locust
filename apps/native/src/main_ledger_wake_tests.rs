@@ -106,3 +106,31 @@ fn a_landed_usage_check_drops_limits_whose_reset_time_has_passed() {
     assert!(!s.limited_runtimes.contains_key("antigravity"), "a limit that reset in 2020 is lifted");
     assert!(s.limited_runtimes.contains_key("codex"), "a limit still in force stays");
 }
+
+/// A turn that failed at once is over when it is first read. Its record still says whether the plan ran out.
+#[test]
+fn a_turn_first_read_when_it_is_over_is_asked_about_its_plan() {
+    let dir = std::env::temp_dir().join(format!("locust-over-at-once-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    let store = locust_core::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let _hook = locust_core::native::hooks::install(store.clone(), None);
+    let mut s = messages::tests_live_state();
+    s.demo = true;
+    s.data = Some(store);
+    let pane = s.ledger.as_mut().unwrap();
+    (pane.snapshot.running, pane.snapshot.tip, pane.due) = (false, "m_1".into(), f64::INFINITY);
+    pane.conversation.conversation_id = Some("m_1".into());
+    let (wake, woke) = std::sync::mpsc::channel();
+    s.ledger_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = rune::Runtime::new(s, |_, _| rune::el(), (100.0, 100.0), rune::Env::new(true, 1.0));
+    rt.poll = Some(ledger_tick);
+    rt.frame(0.0);
+    for (tip, asked) in [("m_1", false), ("m_2", true)] {
+        rt.state.ledger_job.request((), move |()| Ok((ledger::Session::new(std::path::PathBuf::new(), "m_1".into()),
+            ledger::Snapshot { tip: tip.into(), failed: true, ..Default::default() }, false, Vec::new())));
+        woke.recv_timeout(Duration::from_secs(20)).expect("the read landed");
+        rt.frame(0.1);
+        rt.state.ledger.as_mut().unwrap().due = f64::INFINITY;
+        assert_eq!(rt.state.ended_turns.contains(&tip.to_owned()), asked, "{tip}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

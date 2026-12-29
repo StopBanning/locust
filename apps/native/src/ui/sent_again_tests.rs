@@ -578,8 +578,9 @@ fn a_sign_in_that_is_done_says_so_under_the_failed_turn_and_gives_the_message_ba
         one
     };
     let payload = || json!({ "kind": "authentication-failed", "message": SIGNED_OUT });
+    let signed_out = found(Auth::Unauthenticated, Probe::AuthRequired, false);
     let (mut rt, _) = failed_turn("codex", "gpt-5", payload(), |s| {
-        s.settings_panel.agents = Some(vec![found(Auth::Unauthenticated, Probe::AuthRequired, false)]);
+        s.settings_panel.agents = Some(vec![signed_out.clone()]);
     });
     let (wake, woke) = std::sync::mpsc::channel();
     rt.update(|s, _| s.agents_install.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); })));
@@ -592,15 +593,83 @@ fn a_sign_in_that_is_done_says_so_under_the_failed_turn_and_gives_the_message_ba
     let d = drawn(&rt);
     assert!(d.has("Codex CLI is signed in.") && !d.has("is signed out"), "{:?}", d.texts);
     rt.update(|s, _| s.draft.replace_text("half a thought"));
+    rt.frame(0.0);
+    // Pressed just as the page changes, it leaves the box of the new one alone.
+    rt.state.page_visit += 1;
+    let at = rt.find("signed-in-action").expect("the button");
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(0.0);
+    assert_eq!(rt.state.draft.text, "half a thought");
     press(&mut rt, "signed-in-action");
     let prompt = rt.state.ledger.as_ref().unwrap().snapshot.turn_metas.last().unwrap().prompt.clone();
     assert!(!prompt.is_empty());
     assert_eq!(rt.state.draft.text, format!("{prompt}\n\nhalf a thought"));
     assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "nothing is sent without the person");
+    // Signed out since: its button is there again, and the word goes once it is so no more.
+    rt.update(move |s, _| s.settings_panel.agents.as_mut().unwrap()[0] = signed_out);
+    rt.frame(0.0);
+    for _ in 0..40 { rt.frame(0.05); }
+    let d = drawn(&rt);
+    assert!(d.has("Codex CLI is signed out.") && !d.has("is signed in"), "{:?}", d.texts);
     // It was for that turn: one that fails after it asks again.
     rt.update(|s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().mission_id = "failed_after".into());
     rt.frame(0.0);
     assert!(drawn(&rt).has("Codex CLI is signed out."));
+}
+
+/// Two turns failed on one signed-out agent: one sign-in answers both. The person may be back in Locust before the
+/// sign-in shows, and the word still comes.
+#[test]
+fn one_sign_in_answers_every_turn_that_asked_for_it_also_when_it_shows_late() {
+    use locust_core::agents::{Auth, Probe, pending_found};
+    let found = |auth, status, ready| {
+        let mut one = pending_found("codex", "Codex CLI");
+        (one.auth, one.status, one.ready, one.checking) = (auth, status, ready, false);
+        one
+    };
+    let out = found(Auth::Unauthenticated, Probe::AuthRequired, false);
+    let (mut rt, _) = failed_turn("codex", "gpt-5", json!({ "kind": "authentication-failed", "message": SIGNED_OUT }), |s| {
+        s.settings_panel.agents = Some(vec![out.clone()]);
+    });
+    let sweep = |rt: &mut rune::Runtime<State>, answer: locust_core::agents::Found| {
+        rt.update(move |s, _| s.settings_panel.agents_job.request((), move |()| Ok(vec![answer])));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while rt.state.settings_panel.agents_job.is_pending() {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rt.update_if(|s, _| crate::agents_section::poll(s));
+        for _ in 0..40 { rt.frame(0.05); }
+    };
+    let shown = |rt: &mut rune::Runtime<State>, mission: &str| {
+        let mission = mission.to_owned();
+        rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().mission_id = mission);
+        rt.frame(0.0);
+        for _ in 0..40 { rt.frame(0.05); }
+    };
+    crate::agents_section::use_ask_alone(std::sync::Arc::new(|_, _| None));
+    shown(&mut rt, "failed_one");
+    press(&mut rt, "sign-in-action");
+    // While that sign-in is only opening, the other turn's button waits with it.
+    let waits = |rt: &rune::Runtime<State>| !rt.elements().iter().any(|e| e.key.as_deref() == Some("sign-in-action") && !e.exiting && e.focusable);
+    let opened = rt.state.agents_sign_in_rows.get("failure:codex").cloned();
+    rt.update(|s, _| { s.agents_sign_in_rows.insert("failure:codex".into(), crate::agents_section::SignInRow::Opening { again: false }); });
+    shown(&mut rt, "failed_two");
+    assert!(waits(&rt));
+    rt.update(move |s, _| { s.agents_sign_in_rows.insert("failure:codex".into(), opened.expect("it was opened")); });
+    rt.frame(0.0);
+    assert!(!waits(&rt));
+    press(&mut rt, "sign-in-action");
+    rt.update(|s, _| crate::agents_section::window_focused(s, std::time::Instant::now() + std::time::Duration::from_secs(2)));
+    sweep(&mut rt, out.clone());
+    assert!(drawn(&rt).has("Codex CLI is signed out."));
+    sweep(&mut rt, found(Auth::Authenticated, Probe::Ready, true));
+    for mission in ["failed_two", "failed_one"] {
+        shown(&mut rt, mission);
+        let d = drawn(&rt);
+        assert!(d.has("Codex CLI is signed in."), "{mission}: {:?}", d.texts);
+    }
 }
 
 /// The button under a turn that ran on an added account signed this computer's own sign-in in, and left the account out.
@@ -621,8 +690,10 @@ fn a_turn_on_an_added_account_offers_that_accounts_own_sign_in() {
         Ok(Box::new(|| {}))
     }), Box::new(|| None), Box::new(|_, _| false));
     let work = accounts.add("codex", "Work").unwrap().id;
+    let client = accounts.add("claude", "Client").unwrap().id;
     std::fs::write(accounts.root().join("accounts.json"),
-        json!([{ "id": work, "runtime": "codex", "name": "Work", "state": "ready" }]).to_string()).unwrap();
+        json!([{ "id": work, "runtime": "codex", "name": "Work", "state": "ready" },
+            { "id": client, "runtime": "claude", "name": "Client", "state": "ready" }]).to_string()).unwrap();
     crate::agent_accounts_card::use_accounts(accounts);
     let (mut rt, d) = failed_turn("codex", "gpt-5", json!({ "kind": "authentication-failed", "message": SIGNED_OUT }), |s| {
         s.data = Some(store.clone());
@@ -650,9 +721,29 @@ fn a_turn_on_an_added_account_offers_that_accounts_own_sign_in() {
     let d = drawn(&rt);
     assert!(d.has("Finish signing in in your browser.") && d.has("Cancel sign-in"), "{:?}", d.texts);
     assert_eq!(crate::composer_wiring::discovered_ready(&rt.state), Some(false), "no message goes out signed out");
+    // Another failed turn's account is signed in meanwhile: neither forgets the other.
+    let turn = |rt: &mut rune::Runtime<State>, mission: &str, route: String| {
+        let mission = mission.to_owned();
+        rt.update(move |s, _| {
+            let last = s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap();
+            (last.mission_id, last.resolved_route_id) = (mission, route);
+        });
+        rt.frame(0.0);
+        for _ in 0..40 { rt.frame(0.05); }
+    };
+    let first = rt.state.ledger.as_ref().unwrap().snapshot.turn_metas.last().unwrap().mission_id.clone();
+    turn(&mut rt, "another", format!("claude-account:{client}"));
+    press(&mut rt, "sign-in-action");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while asked.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < end, "the second sign-in was started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.update_if(|s, _| crate::agent_accounts_card::poll(s));
+    }
     // The person finishes; no Settings page is open to notice it.
     done(true);
     land(&mut rt, AccountState::Ready);
+    turn(&mut rt, &first, format!("codex-account:{work}"));
     let d = drawn(&rt);
     assert!(d.has("Work is signed in.") && d.key("signed-in-action") && !d.key("sign-in-action"), "{:?}", d.texts);
 }

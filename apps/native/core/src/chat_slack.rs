@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SLACK_FILE: &str = "slack.json";
 pub const SLACK_API: &str = "https://slack.com";
-const TOKEN_REFUSED: &str = "Slack no longer takes the app\u{2019}s tokens. Paste them again from the app\u{2019}s settings: Remove, then set it up again.";
+pub const TOKEN_REFUSED: &str = "Slack no longer takes the app\u{2019}s tokens. Paste them again from the app\u{2019}s settings.";
 const REFUSED: &[&str] = &["invalid_auth", "not_authed", "account_inactive", "token_revoked", "token_expired", "not_allowed_token_type"];
 
 #[derive(Clone)]

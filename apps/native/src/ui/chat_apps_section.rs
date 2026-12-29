@@ -55,6 +55,8 @@ pub(super) struct ChatAppsState {
     asked_link: std::collections::HashSet<ChatAppId>,
     /// When a code that had run out was last asked for again, in milliseconds.
     asked_again: HashMap<ChatAppId, i64>,
+    /// Set up, and its token refused: its row takes a new one.
+    mending: std::collections::HashSet<ChatAppId>,
     #[cfg(test)]
     opened_for_test: Vec<String>,
     pub busy: bool,
@@ -87,13 +89,33 @@ impl ChatAppsState {
     pub fn set_settings(&mut self, app: ChatAppId, next: ChatAppSettings) {
         self.read_revision=self.read_revision.wrapping_add(1);
         let old = self.settings_for(app);
+        let another_bot = old.bot.is_some() && old.bot != next.bot;
         if target_of(old) != target_of(&next) || old.link != next.link || old.code != next.code {
             self.copied.remove(&app);
         }
+        if another_bot {
+            // What was typed was for the bot that stood here.
+            match app {
+                ChatAppId::Discord => self.discord_open = false,
+                ChatAppId::Slack => self.slack_open = false,
+                ChatAppId::Telegram => self.telegram_open = false,
+            }
+            self.forget_typed(app);
+        }
+        // A token that was turned down too says something else: the box stays until one is taken.
+        if token_refused(&next) { self.mending.insert(app); } else if another_bot || next.message.is_none() { self.mending.remove(&app); }
         match app {
             ChatAppId::Discord => self.discord = next,
             ChatAppId::Slack => self.slack = next,
             ChatAppId::Telegram => self.telegram = next,
+        }
+    }
+
+    fn forget_typed(&mut self, app: ChatAppId) {
+        match app {
+            ChatAppId::Discord => self.discord_token = TextEdit::default(),
+            ChatAppId::Slack => { self.slack_bot_token = TextEdit::default(); self.slack_app_token = TextEdit::default(); }
+            ChatAppId::Telegram => self.telegram_token = TextEdit::default(),
         }
     }
 
@@ -448,13 +470,18 @@ fn btn(l: &crate::look::controls::Look, label: &str, disabled: bool) -> El {
 /// Whether a set-up app stopped on something only a new token, or its app's own page, puts right.
 fn token_refused(state: &ChatAppSettings) -> bool {
     state.bot.is_some() && state.message.as_deref().is_some_and(|said|
-        ["takes this bot\u{2019}s token", "then paste its tokens", "Socket Mode is off"].iter().any(|words| said.contains(words)))
+        ["takes this bot\u{2019}s token", "takes the app\u{2019}s tokens", "then paste its tokens", "Socket Mode is off", "could not be read on this computer"].iter().any(|words| said.contains(words)))
 }
 
 /// Whether the steps for a token stand in `app`'s row: it is being set up, or the one it has was refused.
 fn takes_a_token(s: &State, app: ChatAppId) -> bool {
+    s.chat_apps.is_open(app) && (s.chat_apps.settings_for(app).bot.is_none() || wants_a_new_token(s, app))
+}
+
+/// The token a set-up app has was refused, and no other has been taken since.
+fn wants_a_new_token(s: &State, app: ChatAppId) -> bool {
     let state = s.chat_apps.settings_for(app);
-    s.chat_apps.is_open(app) && (state.bot.is_none() || token_refused(state))
+    state.bot.is_some() && (token_refused(state) || s.chat_apps.mending.contains(&app))
 }
 
 // shell.css:24656–24662: 6px vertical padding, no side inset, 4px between the head and its body.
@@ -492,13 +519,13 @@ fn app_row(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatApp
     if let Some(failure) = s.chat_apps.failures.get(&app) {
         card = card.child(chat_note(p, *failure).key(format!("chat-app-failure-{id}")).role("status"));
     }
-    if set && token_refused(state) {
+    if wants_a_new_token(s, app) {
         // Its message says to paste a new token: the box for it is here, and the pairing stays.
         let generation = s.chat_apps.press_generation;
         card = card.child(btn(l, if open { "Hide" } else { "Paste a new token" }, false)
             .key(format!("chat-app-new-token-{id}")).self_start().expanded(open)
             .on_press(move |s: &mut State| {
-                if s.chat_apps.press_generation == generation && s.chat_apps.is_open(app) == open && token_refused(s.chat_apps.settings_for(app)) {
+                if s.chat_apps.press_generation == generation && s.chat_apps.is_open(app) == open && wants_a_new_token(s, app) {
                     s.chat_apps.toggle_open(app);
                 }
             }));
@@ -795,10 +822,12 @@ fn chat_note(p: &Palette, words: impl Into<String>) -> El {
 fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: ChatAppId) -> El {
     let mut body = col().w_full().gap(8.0).items_start();
     let submit = (app, s.chat_apps.press_generation);
+    // One that is set up already keeps its app and its pairing: only the token is new.
+    let again = s.chat_apps.settings_for(app).bot.is_some();
     match app {
         ChatAppId::Discord => {
             body = body
-                .child(text("1. In Discord\u{2019}s Developer Portal, press New Application, name it (Locust will do), and press Create.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
+                .child(text(if again { "1. In Discord\u{2019}s Developer Portal, open this bot\u{2019}s application." } else { "1. In Discord\u{2019}s Developer Portal, press New Application, name it (Locust will do), and press Create." }.to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(setup_link(s, l, "Open the Developer Portal", app, DISCORD_DEVELOPER_PORTAL.to_owned()))
                 .child(text("2. On its Bot page, press Reset Token (Discord may ask for your password) and copy the token. Paste it here. It is kept encrypted on this computer and sent only to Discord.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(
@@ -808,10 +837,10 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
                 );
         }
         ChatAppId::Slack => {
-            let link = slack_manifest_link();
+            let link = if again { locust_core::chat_slack_fmt::SLACK_APPS_PAGE.to_owned() } else { slack_manifest_link() };
             body = body
-                .child(text("1. Make the app in Slack. This opens Slack with everything filled in: pick your workspace, press Next, then Create.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
-                .child(setup_link(s, l, "Create the app in Slack", app, link))
+                .child(text(if again { "1. Open this app in Slack\u{2019}s list of your apps." } else { "1. Make the app in Slack. This opens Slack with everything filled in: pick your workspace, press Next, then Create." }.to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
+                .child(setup_link(s, l, if again { "Open your Slack apps" } else { "Create the app in Slack" }, app, link))
                 .child(text("2. In the app\u{2019}s settings, open Install App, install it to your workspace, and press Allow. Copy the Bot User OAuth Token and paste it here.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(token_form(app).key("chat-app-token-form-slack-bot")
                     .child(token_input(&s.chat_apps.slack_bot_token, l, !editable(s, app), "xoxb-\u{2026}", "chat-slack-bot-token", "The bot\u{2019}s token from Slack", |s| &mut s.chat_apps.slack_bot_token, submit)))
@@ -824,7 +853,7 @@ fn token_steps(s: &State, p: &Palette, l: &crate::look::controls::Look, app: Cha
         }
         ChatAppId::Telegram => {
             body = body
-                .child(text("1. In Telegram, open @BotFather and send /newbot. Give your bot any name; BotFather answers with its token.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
+                .child(text(if again { "1. In Telegram, open @BotFather, send /token and pick this bot. BotFather answers with its token." } else { "1. In Telegram, open @BotFather and send /newbot. Give your bot any name; BotFather answers with its token." }.to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(setup_link(s, l, "Open BotFather", app, "https://t.me/BotFather".into()))
                 .child(text("2. Paste the token here. It is kept encrypted on this computer and sent only to Telegram.".to_owned()).font(type_::LABEL.lh(12.0 * 1.42)).color(p.secondary).max_w(CHAT_NOTE_CAP).wrap())
                 .child(

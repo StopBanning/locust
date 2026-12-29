@@ -1918,8 +1918,9 @@ pub(super) fn model_picker_for(
             let refused = crate::compare_view::pick_refusal(s, place, &route);
             let row_key = format!("compare-recent-{key}");
             let signed_out = needs_sign_in(&agent.runtime, None);
-            let can = refused.is_none() && !signed_out;
-            let tag = if signed_out { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") };
+            let not_here = missing(&agent.runtime);
+            let can = refused.is_none() && !signed_out && !not_here;
+            let tag = if not_here { Some("not installed") } else if signed_out { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") };
             let look = RowLook { active, plain: false, can, ticked: crate::compare_view::ticked(s, place, &route) };
             let said = compared_row_label(&label, active && !checklist, tag, refused.as_deref());
             let mut drawn = row_of(label.clone(), detail, look).key(row_key.clone()).label(said);
@@ -1935,7 +1936,7 @@ pub(super) fn model_picker_for(
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
         let can = !needs_sign_in(&agent.runtime, None) && !missing(&agent.runtime);
         let look = RowLook { active, plain: false, can, ticked: None };
-        let said = compared_row_label(&label, active, if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
+        let said = compared_row_label(&label, active, if missing(&agent.runtime) { Some("not installed") } else if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
         let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).label(said);
         if !can {
             list = list.child(drawn);

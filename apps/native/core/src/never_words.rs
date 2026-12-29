@@ -6,7 +6,11 @@
 //! Everything here only adds commands for a "never" rule to look at. An allow rule never reads it.
 //!
 //! The cases were checked against the public tests of xai-org/grok-build's `xai-grok-permission-rules` (Apache-2.0); no
-//! code of theirs is here. A command put together while it runs (`R=rm; $R x`) cannot be seen from its words.
+//! code of theirs is here.
+//!
+//! What cannot be seen from a line's words: a command put together while it runs (`R=rm; $R x`), one inside a file or a
+//! package's own script (`source x`, `npm run x`), one in another language's code (`python3 -c`, `make --eval`), and one
+//! inside a container.
 
 use crate::approval_rules::{flat, without_redirects};
 use crate::command_reach::{command_words, program_name, split_chain, tokens, wrapped};
@@ -19,8 +23,8 @@ pub(crate) struct Found {
     pub inside: Vec<String>,
 }
 
-/// How many programs of one command are followed, each handing over to the next: `sudo nice xargs …`.
-const MOST_HANDED_ON: usize = 100;
+/// How many words of one command are read again as each program hands over to the next: `sudo nice xargs …`.
+const MOST_HANDED_ON: usize = 400_000;
 
 /// The options that take the next word as their value. An option written `--name=value` takes none.
 struct HandsOver {
@@ -44,6 +48,8 @@ const HANDS_OVER: &[HandsOver] = &[
     HandsOver { names: &["timeout", "gtimeout"], valued: &["-s", "-k", "--signal", "--kill-after"], own: 1, shell: false },
     HandsOver { names: &["caffeinate"], valued: &["-t", "-w"], own: 0, shell: false },
     HandsOver { names: &["arch"], valued: &["-e", "-d"], own: 0, shell: false },
+    // zsh: `repeat 3 rm x`
+    HandsOver { names: &["repeat"], valued: &[], own: 1, shell: false },
     HandsOver { names: &["chroot"], valued: &[], own: 1, shell: false },
     HandsOver { names: &["flock"], valued: &["-w", "-E", "--timeout", "--wait", "--conflict-exit-code"], own: 1, shell: false },
     HandsOver { names: &["script"], valued: &["-t", "-T"], own: 1, shell: false },
@@ -67,7 +73,7 @@ const HANDS_OVER: &[HandsOver] = &[
 /// Options a program takes BEFORE the word that says what it does. Those with a value are listed.
 const OWN_OPTIONS: &[(&[&str], &[&str])] = &[
     (&["git"], &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"]),
-    (&["npm", "pnpm", "yarn", "bun"], &["-C", "-w", "-F", "--prefix", "--dir", "--cwd", "--filter", "--workspace", "--userconfig", "--registry"]),
+    (&["npm", "pnpm", "yarn", "bun"], &["-C", "-w", "-F", "--prefix", "--dir", "--cwd", "--filter", "--workspace", "--userconfig", "--registry", "--cache", "--loglevel", "--tag", "--otp", "--access"]),
     (&["cargo"], &["-C", "-Z", "--config", "--color"]),
     (&["docker", "podman"], &["-H", "-c", "-l", "--host", "--context", "--config", "--log-level"]),
     (&["kubectl", "helm"], &["-n", "-s", "--namespace", "--context", "--kube-context", "--cluster", "--kubeconfig", "--user", "--server"]),
@@ -80,7 +86,7 @@ const OWN_OPTIONS: &[(&[&str], &[&str])] = &[
 pub(crate) fn also_run(text: &str) -> Found {
     let mut found = Found::default();
     // A line that ends in a backslash goes on in the next one.
-    let joined = text.replace("\\\r\n", "").replace("\\\n", "");
+    let joined = without_documents(&text.replace("\\\r\n", "").replace("\\\n", ""), &mut found.inside);
     let pieces = split_chain(&joined);
     for (at, piece) in pieces.iter().enumerate() {
         let bare = piece.text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '{'));
@@ -103,9 +109,11 @@ pub(crate) fn also_run(text: &str) -> Found {
 
 /// Follows `words` from program to program, noting each command on the way.
 fn follow(words: Vec<String>, found: &mut Found) {
-    let mut waiting = vec![words];
-    for _ in 0..MOST_HANDED_ON {
-        let Some(words) = waiting.pop() else { return };
+    let mut waiting = std::collections::VecDeque::from([words]);
+    let mut read = 0;
+    while let Some(words) = waiting.pop_front() {
+        read += words.len();
+        if read > MOST_HANDED_ON { return; }
         let words = from_its_program(&words);
         let Some(first) = words.first().cloned() else { continue };
         let name = program_name(&first);
@@ -123,21 +131,36 @@ fn follow(words: Vec<String>, found: &mut Found) {
             }
             // `coproc rm x`, and `coproc NAME { rm x; }`
             "coproc" => {
-                waiting.push(words[1..].to_vec());
+                waiting.push_back(words[1..].to_vec());
                 continue;
             }
+            // `su me -c "rm x"`: what it does not know goes to the shell it starts.
+            "su" | "runuser" => {
+                let at = words.iter().position(|word| word == "-c" || word == "--command");
+                found.inside.extend(at.and_then(|at| words.get(at + 1)).cloned());
+                continue;
+            }
+            // `sg group -c "rm x"`
+            "sg" => {
+                found.inside.extend(given_text(&words, &[], 1));
+                continue;
+            }
+            // `command -v rm` only says where the program is.
+            "command" if words[1..past_options(&words, 1, &[])].iter().any(|word| word.contains(['v', 'V'])) => continue,
             _ => {}
         }
-        // `script -c "rm x"`, `flock file -c "rm x"`, `su -c "rm x"`
-        if matches!(name.as_str(), "script" | "flock" | "su" | "runuser" | "sg")
-            && let Some(at) = words.iter().position(|word| word == "-c" || word == "--command")
-        {
-            found.inside.extend(words.get(at + 1).cloned());
-        }
         let Some(hands) = HANDS_OVER.iter().find(|one| one.names.contains(&name.as_str())) else { continue };
+        // `script -c "rm x"`, `flock file -c "rm x"`
+        if matches!(name.as_str(), "script" | "flock")
+            && let Some(text) = given_text(&words, hands.valued, hands.own)
+        {
+            found.inside.push(text);
+            continue;
+        }
         // `env -S "rm x"`: one word holds the whole command.
         if name == "env" {
-            for (nth, word) in words.iter().enumerate() {
+            let own = &words[..past_options(&words, 1, hands.valued)];
+            for (nth, word) in own.iter().enumerate() {
                 if word == "-S" || word == "--split-string" {
                     found.inside.extend(words.get(nth + 1).cloned());
                 } else if let Some(rest) = word.strip_prefix("--split-string=").or_else(|| word.strip_prefix("-S")) {
@@ -156,9 +179,56 @@ fn follow(words: Vec<String>, found: &mut Found) {
             let end = rest.iter().position(|word| word.starts_with(":::")).unwrap_or(rest.len());
             found.inside.push(rest[..end].join(" "));
         } else {
-            waiting.push(rest);
+            waiting.push_back(rest);
         }
     }
+}
+
+/// The text after a program's own `-c`: among its first options, or after the words of its own (`flock file -c "rm x"`).
+/// A `-c` further on belongs to the program it starts.
+fn given_text(words: &[String], valued: &[&str], own: usize) -> Option<String> {
+    let mut at = 1;
+    for _ in 0..2 {
+        while let Some(word) = words.get(at).filter(|word| word.starts_with('-')) {
+            if let Some(text) = word.strip_prefix("--command=") {
+                return Some(text.to_owned());
+            }
+            if word == "--command" || (!word.starts_with("--") && word.ends_with('c')) {
+                return words.get(at + 1).cloned();
+            }
+            at += if valued.contains(&word.as_str()) { 2 } else { 1 };
+        }
+        at += own;
+    }
+    None
+}
+
+/// `text` without its here-documents. What `cat <<EOF` is given is data; what a shell is given is opened like a command.
+fn without_documents(text: &str, inside: &mut Vec<String>) -> String {
+    let starts = crate::invariants::regex(r#"(?:^|[^<])<<-?[ \t]*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z0-9_.]+))"#);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        kept.push(line);
+        at += 1;
+        for name in starts.captures_iter(line).filter_map(|one| one.get(1).or(one.get(2)).or(one.get(3))) {
+            // No line ends it: a `<<` of another kind.
+            let Some(end) = lines[at..].iter().position(|line| line.trim() == name.as_str()) else { continue };
+            let read = split_chain(line).iter().any(|piece| {
+                let said = without_redirects(piece.text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '{')));
+                last_program(&said).is_some_and(|words| {
+                    reads_its_input(&words) || matches!(program_name(&words[0]).as_str(), "ssh" | "docker" | "podman" | "kubectl")
+                })
+            });
+            if read {
+                inside.push(lines[at..at + end].join("\n"));
+            }
+            at += end + 1;
+        }
+    }
+    kept.join("\n")
 }
 
 /// Without what stands before a program: `do`, `!`, `X=1`.
@@ -226,8 +296,27 @@ fn last_program(said: &str) -> Option<Vec<String>> {
 
 /// A shell with no script of its own reads its commands from what it is given.
 fn reads_its_input(words: &[String]) -> bool {
-    matches!(program_name(&words[0]).as_str(), "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish")
-        && words[1..].iter().all(|word| word.starts_with('-') && !word.contains('c'))
+    if !matches!(program_name(&words[0]).as_str(), "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish") {
+        return false;
+    }
+    // `bash -s one two`: told to, whatever follows.
+    let mut told = false;
+    let mut at = 1;
+    while let Some(word) = words.get(at) {
+        if word == "--" || word == "-" {
+            return told || at + 1 == words.len();
+        }
+        if !word.starts_with(['-', '+']) {
+            return told;
+        }
+        if !word.starts_with("--") {
+            if word.contains('c') { return false; }
+            told |= word.contains('s');
+        }
+        // `-o pipefail`, `--rcfile x`
+        at += if matches!(word.as_str(), "--rcfile" | "--init-file") || (!word.starts_with("--") && word.ends_with(['o', 'O'])) { 2 } else { 1 };
+    }
+    true
 }
 
 /// `bash <<< 'rm x'`
@@ -241,10 +330,42 @@ fn here_string(piece: &str) -> Option<String> {
 /// What `echo 'rm x'` or `printf 'rm x'` hands to the shell after its pipe.
 fn printed(piece: &str) -> Option<String> {
     let words = command_words(&shell_words(piece));
-    if !matches!(program_name(words.first()?).as_str(), "echo" | "printf") {
-        return None;
+    match program_name(words.first()?).as_str() {
+        "echo" => Some(words[past_options(&words, 1, &[])..].join(" ").replace("\\n", "\n")),
+        "printf" => {
+            let from = 1 + usize::from(words.get(1).is_some_and(|word| word == "--"));
+            let (format, values) = words.get(from..)?.split_first()?;
+            Some(formatted(format, values))
+        }
+        _ => None,
     }
-    Some(words[past_options(&words, 1, &[])..].join(" ").replace("\\n", "\n"))
+}
+
+/// What `printf` makes of its format and values, which it goes through again while values are left.
+fn formatted(format: &str, values: &[String]) -> String {
+    const MOST: usize = 64 * 1024;
+    let mut said = String::new();
+    let mut values = values.iter();
+    loop {
+        let before = values.len();
+        let mut chars = format.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '%' if chars.peek() == Some(&'%') => said.extend(chars.next()),
+                '%' => {
+                    // The width and such, then the letter.
+                    while chars.next_if(|c| matches!(c, '0'..='9' | '-' | '+' | ' ' | '#' | '.' | '*')).is_some() {}
+                    chars.next();
+                    said.push_str(values.next().map_or("", String::as_str));
+                }
+                '\\' => said.extend(escaped(&mut chars)),
+                _ => said.push(ch),
+            }
+        }
+        if values.len() == 0 || values.len() == before || said.len() > MOST {
+            return said;
+        }
+    }
 }
 
 /// Words as a POSIX shell reads them: `r\m`, `r''m`, `"rm"` and `$'rm'` are all `rm`.

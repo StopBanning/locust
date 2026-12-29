@@ -580,4 +580,16 @@ fn a_model_the_person_added_is_in_the_picker_under_your_models() {
     rt.frame(0.05);
     assert_eq!(find(&rt.elements(), ROW).label.as_deref(), Some("Acme Chat, not installed"));
     assert!(!pressed(&mut rt), "nothing here can run it");
+    // Its shortcut says the same.
+    rt.update(|s, _| {
+        let id = s.model_menu.clone().unwrap();
+        let mut listed = s.models.get(&id).unwrap().clone();
+        let there = listed.iter_mut().find(|agent| agent.runtime == "opencode").unwrap();
+        there.models.extend((0..9).map(|n| engine::Model { id: format!("m{n}"), name: format!("Model {n}"), efforts: vec![] }));
+        s.models.insert(id, listed);
+        s.recent_route_keys = vec!["opencode:own-a1b2c3d0/acme-70b".into(), "opencode:m1".into()];
+    });
+    rt.frame(0.0);
+    let label = find(&rt.elements(), "recent-model-opencode-own-a1b2c3d0/acme-70b").label.clone();
+    assert!(label.as_deref().is_some_and(|said| said.contains("not installed")), "{label:?}");
 }

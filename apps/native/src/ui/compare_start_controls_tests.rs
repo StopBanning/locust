@@ -473,6 +473,22 @@ fn a_recent_model_follows_the_rules_of_its_own_row() {
     click(&mut rt, "compare-recent-opencode:o3");
     assert_eq!(picks(&rt), ["o3", "synthetic-model-beta"]);
     assert_eq!(rt.state.compare.picks[0].runtime, "opencode");
+
+    // A model the person added stays listed without OpenCode, which runs it. Neither of its rows can be picked.
+    rt.update(|s, _| {
+        s.models.get_mut("tm_codec").unwrap()[1] = listed("opencode", &["o1", "o2", "o3", "own-a1b2c3d0/mine"]);
+        s.recent_route_keys = vec!["codex:synthetic-model-beta".into(), "opencode:own-a1b2c3d0/mine".into()];
+        let mut gone = agent(locust_core::agents::Auth::Unknown, locust_core::agents::Probe::Missing);
+        gone.installed = false;
+        s.settings_panel.agents = Some(vec![gone]);
+    });
+    if !shown(&rt, "compare-model-picker") { click(&mut rt, "compare-pick-0"); }
+    settle(&mut rt);
+    for key in ["compare-recent-opencode:own-a1b2c3d0/mine", "compare-slot-choice-opencode:own-a1b2c3d0/mine"] {
+        assert!(one(&rt, key).label.as_deref().unwrap().ends_with(", not installed"), "{key}: {:?}", one(&rt, key).label);
+        click(&mut rt, key);
+        assert_eq!(picks(&rt), ["o3", "synthetic-model-beta"], "{key}");
+    }
 }
 
 // Composer.tsx:1118-1124 and RoutePicker.tsx:827-838: with nothing picked the route chip's list ticks the first two.

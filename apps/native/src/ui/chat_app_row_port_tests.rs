@@ -153,7 +153,10 @@ fn a_refused_token_gets_a_box_for_a_new_one_and_the_pairing_stays() {
             message: Some("Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.".into()), ..Default::default() });
         s.chat_apps.set_settings(ChatAppId::Discord, ChatAppSettings { connected: false, bot: Some(bot()),
             message: Some("Discord could not be reached. Locust keeps trying.".into()), ..Default::default() });
+        s.chat_apps.set_settings(ChatAppId::Slack, ChatAppSettings { connected: false, bot: Some(bot()),
+            message: Some(locust_core::chat_slack::TOKEN_REFUSED.into()), ..Default::default() });
     });
+    assert!(rt.find("chat-app-new-token-slack").is_some(), "Slack's tokens are renewed the same way");
     assert!(rt.find("chat-app-new-token-discord").is_none(), "nothing wrong with its token");
     assert!(rt.find("chat-telegram-token").is_none());
     press(&mut rt, "chat-app-new-token-telegram");
@@ -168,6 +171,15 @@ fn a_refused_token_gets_a_box_for_a_new_one_and_the_pairing_stays() {
     assert_eq!(rt.state.chat_apps.opened_for_test, ["https://t.me/BotFather"], "its first step works here too");
     rt.update(|s, _| s.chat_apps.telegram_token.replace_text("123456789:AAHnew"));
     rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("send /token"))), "a new token for this bot, not a new bot");
+    // One that was mistyped can be typed again.
+    rt.update(|s, _| s.chat_apps.change_for_test = Some(|_, _| Some(ChatAppSettings { connected: false, bot: Some(bot()),
+        message: Some("That is not a bot token.".into()), ..Default::default() })));
+    press(&mut rt, "chat-app-connect-telegram");
+    for _ in 0..20 { rt.frame(0.05); }
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("chat-telegram-token") && !e.exiting), "the box is still there");
+    rt.update(|s, _| s.chat_apps.telegram_token.replace_text("123456789:AAHnew"));
+    rt.frame(0.0);
     rt.update(|s, _| s.chat_apps.change_for_test = Some(|change, _| {
         assert!(change == Change::Connect);
         Some(ChatAppSettings { connected: true, bot: Some(bot()), ..Default::default() })
@@ -175,4 +187,14 @@ fn a_refused_token_gets_a_box_for_a_new_one_and_the_pairing_stays() {
     press(&mut rt, "chat-app-connect-telegram");
     assert!(rt.state.chat_apps.telegram.connected, "the new token was taken: {:?}", rt.state.chat_apps.telegram);
     assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("chat-telegram-token") && !e.exiting), "the box is gone");
+    // What was typed for one bot is not sent for another that took its place.
+    rt.update(|s, _| {
+        let refused = |name: &str| ChatAppSettings { bot: Some(locust_core::chat_apps::ChatAppBot { username: name.into(), ..bot() }),
+            message: Some(locust_core::chat_slack::TOKEN_REFUSED.into()), ..Default::default() };
+        s.chat_apps.set_settings(ChatAppId::Slack, refused("one"));
+        s.chat_apps.toggle_open(ChatAppId::Slack);
+        s.chat_apps.slack_bot_token.replace_text("xoxb-1");
+        s.chat_apps.set_settings(ChatAppId::Slack, refused("two"));
+    });
+    assert!(!rt.state.chat_apps.is_open(ChatAppId::Slack) && rt.state.chat_apps.slack_bot_token.text.is_empty());
 }

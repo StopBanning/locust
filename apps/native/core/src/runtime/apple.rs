@@ -167,7 +167,7 @@ pub(crate) fn ask_probe(helper: &Path, limit: Duration) -> Probe {
 }
 
 /// A helper, and what its probe said (apple-model.ts `createAppleModelHost`): asked once, and the same answer after,
-/// until the person asks again about a model that was not there.
+/// until the person asks again.
 pub(crate) struct Host {
     helper: Option<PathBuf>,
     asked: std::sync::Mutex<Option<Probe>>,
@@ -182,7 +182,7 @@ impl Host {
     pub(crate) fn probe(&self) -> Probe {
         let Some(helper) = &self.helper else { return Probe::unknown() };
         let mut asked = crate::invariants::lock(&self.asked);
-        if self.again.swap(false, Ordering::AcqRel) && matches!(&*asked, Some(Probe::Unavailable { .. })) {
+        if self.again.swap(false, Ordering::AcqRel) {
             *asked = None;
         }
         asked.get_or_insert_with(|| ask_probe(helper, PROBE_LIMIT)).clone()
@@ -201,7 +201,7 @@ pub fn probe() -> Probe {
     THIS_MAC.probe()
 }
 
-/// The person asked for every agent again: a model that was not there may be by now.
+/// The person asked for every agent again: a model that was not there may be by now, and one that was may be off.
 pub fn ask_again() {
     THIS_MAC.ask_again();
 }

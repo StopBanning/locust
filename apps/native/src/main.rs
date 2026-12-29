@@ -1050,7 +1050,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             }
                         }
                     }
-                    if finished {
+                    // One that failed at once is first read when it is over.
+                    if finished || (new_tip && !pane.snapshot.running) {
                         let tip = pane.snapshot.tip.clone();
                         picker_limits::turn_ended(s, &tip);
                     }

@@ -54,7 +54,7 @@ pub(super) struct Card {
     jobs: std::collections::HashMap<Agent, Pending>,
     reading: Option<(Option<std::path::PathBuf>, mpsc::Receiver<Result<Snapshot, String>>)>,
     chip: Option<ChipChange>,
-    thread_sign_in: Option<ThreadSignIn>,
+    thread_sign_ins: Vec<ThreadSignIn>,
     #[cfg(test)]
     pub(super) hold_chip: Option<Box<dyn FnOnce()+Send>>,
     #[cfg(test)]
@@ -307,8 +307,8 @@ pub(super) fn poll(s: &mut State) -> bool {
 }
 
 fn waiting_here(s: &State) -> bool {
-    let in_thread = s.agent_accounts.thread_sign_in.as_ref().map(|one| one.account.as_str());
-    s.agent_accounts.accounts.iter().any(|a| a.state == AccountState::Waiting && (active(s, a.agent) || in_thread == Some(a.id.as_str())))
+    let in_thread = |id: &str| s.agent_accounts.thread_sign_ins.iter().any(|one| one.account == id);
+    s.agent_accounts.accounts.iter().any(|a| a.state == AccountState::Waiting && (active(s, a.agent) || in_thread(&a.id)))
 }
 
 const CHANGE_FAILED: &str = "The account could not be changed. Your other accounts are unchanged.";
@@ -404,7 +404,7 @@ fn finish(s: &mut State, agent: Agent, answer: Answer) {
             Err(error) => card.read_error = Some(error),
         }
     }
-    if let Some(one) = card.thread_sign_in.as_mut().filter(|one| one.sent && one.agent == agent) {
+    for one in card.thread_sign_ins.iter_mut().filter(|one| one.sent && one.agent == agent) {
         one.sent = false;
         one.refused = answer.result.as_ref().err().cloned();
     }
@@ -547,7 +547,7 @@ fn from_the_thread(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Acc
 pub(super) fn signed_out_note(s: &State, l: &crate::look::controls::Look, mission: &str, account: &str) -> Option<El> {
     let card = &s.agent_accounts;
     let account = card.accounts.iter().find(|a| a.id == account)?.clone();
-    let mine = card.thread_sign_in.as_ref().filter(|one| one.account == account.id && one.mission == mission);
+    let mine = card.thread_sign_ins.iter().find(|one| one.account == account.id && one.mission == mission);
     let busy = card.busy(account.agent);
     if account.state == AccountState::Waiting {
         let asked = account.clone();
@@ -571,9 +571,10 @@ pub(super) fn signed_out_note(s: &State, l: &crate::look::controls::Look, missio
     let sign_in = if off { sign_in } else {
         sign_in.on_press_tx(move |s: &mut State, tx| {
             if s.agent_accounts.busy(account.agent) { return; }
-            s.agent_accounts.thread_sign_in = Some(ThreadSignIn { agent: account.agent, account: account.id.clone(), mission: mission.clone(), sent: true, refused: None });
+            s.agent_accounts.thread_sign_ins.retain(|one| one.mission != mission);
+            s.agent_accounts.thread_sign_ins.push(ThreadSignIn { agent: account.agent, account: account.id.clone(), mission: mission.clone(), sent: true, refused: None });
             from_the_thread(s, tx, &account, Access::login);
-            if !s.agent_accounts.busy(account.agent) { s.agent_accounts.thread_sign_in = None; }
+            if !s.agent_accounts.busy(account.agent) { s.agent_accounts.thread_sign_ins.pop(); }
         })
     };
     Some(crate::rerun_note::view(l, Some(sentence), sign_in).flex_wrap())

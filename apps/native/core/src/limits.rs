@@ -57,7 +57,7 @@ fn event_usage_key(metadata: &Value, event: &Value) -> Option<String> {
 pub fn limited_runtimes_from_at(missions: &[Vec<Value>], now_ms: i64) -> HashMap<String, String> {
     latest_said(missions)
         .into_iter()
-        .filter_map(|(k, said)| said.filter(|s| !limit_has_reset(s, now_ms)).map(|s| (k, s)))
+        .filter_map(|(k, said)| said.limit.filter(|s| !limit_has_reset(s, now_ms)).map(|s| (k, s)))
         .collect()
 }
 
@@ -71,9 +71,17 @@ pub(crate) fn said_with_its_moment(payload: &Value) -> Option<String> {
     })
 }
 
-/// What each agent and account last said of its plan: the limit's words, or None where a turn has completed since.
-fn latest_said(missions: &[Vec<Value>]) -> HashMap<String, Option<String>> {
-    let mut latest: HashMap<String, (String, Option<String>)> = HashMap::new();
+/// What an agent or account last said of its plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastSaid {
+    /// When, as the record writes it: these compare as text.
+    pub at: String,
+    /// The limit's words, or None where a turn has completed since.
+    pub limit: Option<String>,
+}
+
+fn latest_said(missions: &[Vec<Value>]) -> HashMap<String, LastSaid> {
+    let mut latest: HashMap<String, LastSaid> = HashMap::new();
     for records in missions {
         let Some(metadata) = records.iter().find_map(|r| {
             (r.get("recordType").and_then(Value::as_str) == Some("mission.created"))
@@ -85,7 +93,7 @@ fn latest_said(missions: &[Vec<Value>]) -> HashMap<String, Option<String>> {
         for event in records.iter().filter_map(|r| r.get("event")) {
             let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
             let payload = &event["payload"];
-            let (relevant, said) = if kind == "route.limit_detected"
+            let (relevant, limit) = if kind == "route.limit_detected"
                 && payload.get("kind").and_then(Value::as_str) == Some("quota-exhausted")
             {
                 (true, said_with_its_moment(payload))
@@ -103,17 +111,17 @@ fn latest_said(missions: &[Vec<Value>]) -> HashMap<String, Option<String>> {
             let Some(key) = event_usage_key(metadata, event) else {
                 continue;
             };
-            if latest.get(&key).is_none_or(|(prev, _)| at > prev.as_str()) {
-                latest.insert(key, (at.to_owned(), said));
+            if latest.get(&key).is_none_or(|held| at > held.at.as_str()) {
+                latest.insert(key, LastSaid { at: at.to_owned(), limit });
             }
         }
     }
-    latest.into_iter().map(|(key, (_, said))| (key, said)).collect()
+    latest
 }
 
 /// What the turns that just ended say of their agents' plans (App.tsx:3310: a used-up plan is known as its turn says so,
 /// and lifted as one completes). Only those turns' records are read.
-pub fn limits_of_turns(store: &Store, ids: &[String]) -> HashMap<String, Option<String>> {
+pub fn limits_of_turns(store: &Store, ids: &[String]) -> HashMap<String, LastSaid> {
     latest_said(&crate::usage_ledger::these_missions_with(store, ids, LIMIT_WORDS))
 }
 

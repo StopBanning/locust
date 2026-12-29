@@ -55,15 +55,21 @@ fn a_program_handed_to_another_one_is_seen() {
         "find . -exec echo {} + -exec rm {} +", "find . -exec sh -c 'rm \"$1\"' _ {} \\;", "fd old -x rm",
         "eval rm x", "eval \"rm x\"", "eval \"cd y && rm x\"", "watch -n 5 rm x", "watch 'ls; rm x'", "ssh host rm x", "ssh -p 22 me@host 'cd y && rm x'",
         "parallel rm -rf ::: a b", "parallel -j 4 rm ::: a", "trap 'rm x' EXIT", "trap -- 'rm x' EXIT",
+        "repeat 3 rm x", "script -qc 'rm x' /dev/null", "su me -c 'rm x'", "sg staff -c 'rm x'",
     ];
     assert_eq!(missed("rm:*", &ways), NONE);
+    // The first of a hundred is looked at as the last is.
+    let many = format!("find . -exec rm {{}} +{}", " -exec true {} +".repeat(99));
+    assert_eq!(missed("rm:*", &[&many]), NONE);
 }
 
 #[test]
 fn what_a_shell_is_given_to_read_is_opened() {
     let ways = [
         "bash <<< 'rm x'", "bash <<<'rm x'", "bash -s <<< \"cd y; rm x\"", "echo 'rm x' | sh", "echo rm x | bash", "printf 'ls\\nrm x\\n' | sudo bash -s",
-        "cd y && echo 'rm x' | sh",
+        "cd y && echo 'rm x' | sh", "printf '%s' 'rm x' | sh", "printf '%s %s\\n' ls y rm x | sh", "printf -- '\\162m x' | sh",
+        "bash -s -- --check <<< 'rm x'", "bash -o pipefail -s one <<< 'rm x'",
+        "bash <<'DOC'\n/bin/rm x\nDOC", "cat <<DOC | sh\nls\nxargs rm\nDOC", "ssh host <<-DOC\n/bin/rm x\n\tDOC", "cat <<A\nx\nA\n/bin/rm x",
     ];
     assert_eq!(missed("rm:*", &ways), NONE);
 }
@@ -76,7 +82,7 @@ fn a_programs_own_options_do_not_hide_what_it_is_told_to_do() {
         "find . -name .git -execdir git -C .. push \\;",
     ];
     assert_eq!(missed("git push:*", &push), NONE);
-    assert_eq!(missed("npm publish:*", &["npm --prefix pkg publish", "npm --silent publish --tag next"]), NONE);
+    assert_eq!(missed("npm publish:*", &["npm --prefix pkg publish", "npm --silent publish --tag next", "npm --cache /tmp/c publish"]), NONE);
     assert_eq!(missed("cargo publish:*", &["cargo +nightly publish", "cargo --config a=b publish", "cargo +nightly -Z x publish"]), NONE);
     assert_eq!(missed("kubectl delete:*", &["kubectl -n prod delete pod x", "kubectl --context=prod delete pod x"]), NONE);
     assert_eq!(missed("docker rm:*", &["docker --context far rm x"]), NONE);
@@ -91,6 +97,8 @@ fn a_line_that_only_mentions_the_program_is_not_stopped() {
         "find . -name rm", "find . -exec grep rm {} +", "xargs echo rm < list", "ls | xargs grep rm", "ssh rm ls", "ssh -l rm host ls", "sudo -u rm ls",
         "flock rm ls", "watch ls rm", "echo rm | cat", "echo 'rm x' | tee run.sh", "echo 'rm x' | sh other.sh", "trap ls EXIT", "bash rm.sh",
         "git -C rm status", "parallel echo ::: rm", "git commit -m \"a | xargs rm\"", "env RM=rm ls", "timeout 5 ls rm",
+        "command -v /bin/rm", "command -V /bin/rm", "env echo '--split-string=rm x'", "env echo -S 'rm x'", "flock /tmp/lock echo -c 'rm x'",
+        "printf 'echo %s\\n' 'rm x' | sh", "bash run.sh -s <<< 'rm x'", "cat > run.sh <<'DOC'\n/bin/rm x\nDOC", "tee run.sh <<\"DOC\"\nxargs rm\nDOC",
     ];
     assert_eq!(stopped("rm:*", &fine), NONE);
     let fine = ["git log --grep push", "git stash push", "git -C push status", "git -c push.default=simple status", "git --no-pager log push", "echo git push"];
@@ -113,7 +121,8 @@ fn an_allow_rule_reads_none_of_it() {
 #[test]
 fn a_line_made_to_go_on_and_on_ends() {
     let began = std::time::Instant::now();
-    for command in ["sudo ".repeat(20_000) + "ls", "eval ".repeat(5_000) + "ls", "find . -exec ".repeat(2_000) + "ls", "\\\n".repeat(20_000) + "ls", "$'\\x".repeat(5_000)] {
+    for command in ["sudo ".repeat(20_000) + "ls", "eval ".repeat(5_000) + "ls", "find . -exec ".repeat(2_000) + "ls", "\\\n".repeat(20_000) + "ls", "$'\\x".repeat(5_000),
+        "cat <<A\n".repeat(3_000) + "ls", format!("printf '{}%s' {} | sh", "a".repeat(9_000), "b ".repeat(5_000))] {
         assert_eq!(said(&[rule(RuleEffect::Deny, "rm:*")], &command), "ask");
     }
     assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());

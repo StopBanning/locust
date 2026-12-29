@@ -475,6 +475,21 @@ fn is_asked_once_a_launch_and_says_why_the_model_is_not_there_in_its_row() {
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "--probe\n--probe\n");
 }
 
+/// Turned off since, the model was still offered after Check again.
+#[cfg(unix)]
+#[test]
+fn a_model_that_was_there_is_looked_for_again_too() {
+    let temp = Temp::new();
+    let says = temp.0.join("says");
+    std::fs::write(&says, "{\"available\":true}").unwrap();
+    let host = apple::Host::new(Some(script(&temp.0, &format!("cat '{}'", says.display()))));
+    assert!(matches!(host.probe(), Probe::Available { .. }));
+    std::fs::write(&says, "{\"available\":false,\"reason\":\"appleIntelligenceNotEnabled\"}").unwrap();
+    assert!(matches!(host.probe(), Probe::Available { .. }), "asked once");
+    host.ask_again();
+    assert_eq!(host.probe(), Probe::Unavailable { reason: "appleIntelligenceNotEnabled".into() });
+}
+
 // case: has no row where there is no helper, or it cannot say
 // case: has a row among the agents, ready or saying why not, and none where it cannot be asked
 // (its "saying why not" half is the test above)

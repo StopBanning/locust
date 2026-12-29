@@ -288,9 +288,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 mark_turn_ready(&mut kept, &runtime);
             }
             land_discovery(s, kept);
-            for (id, mission) in std::mem::take(&mut s.agents_install.back_from_sign_in) {
-                if is_connected(s, &id) { s.agents_install.signed_in_since.insert(mission); }
-            }
+            note_signed_in(s);
             after_a_sweep(s);
             true
         }
@@ -792,9 +790,9 @@ pub(super) struct Installing {
     vendor_visit: VendorVisit,
     /// Independent results keep one agent's pending sign-in from replacing another's.
     sign_ins: std::collections::HashMap<String, Latest<Result<(), String>>>,
-    sign_in_threads: std::collections::HashMap<String, String>,
+    sign_in_threads: std::collections::HashMap<String, Vec<String>>,
     /// Failed turns whose agent the person has gone to sign in, and is back from: the check that follows says if it took.
-    back_from_sign_in: std::collections::HashMap<String, String>,
+    back_from_sign_in: std::collections::HashMap<String, Vec<String>>,
     /// Failed turns whose agent has been signed in since.
     signed_in_since: std::collections::HashSet<String>,
     /// Agents asked alone: while a sign-in is under way, and those not ready when the person comes back.
@@ -1253,7 +1251,10 @@ fn sign_in(s: &mut State, id: &str, state_key: &str, again: bool, mission: Optio
     let Some(program) = line.strip_prefix("run ").unwrap_or(&line).split([',', ' ']).next().map(str::to_owned) else { return };
 
     if let Some(mission) = mission {
-        s.agents_install.sign_in_threads.insert(id.to_owned(), mission.to_owned());
+        // Every turn that asked is answered by the one sign-in; the last to ask shows how it goes.
+        let asked = s.agents_install.sign_in_threads.entry(id.to_owned()).or_default();
+        asked.retain(|one| one != mission);
+        asked.push(mission.to_owned());
     }
     // Existing window test drivers don't open a real terminal. A test which needs the job
     // and its pending state supplies an instance-local opener and drives the same poll.
@@ -1347,7 +1348,19 @@ pub(super) fn signed_in_since(s: &State, mission: &str) -> bool {
     s.agents_install.signed_in_since.contains(mission)
 }
 
-fn is_connected(s: &State, id: &str) -> bool {
+/// The turns whose sign-in window was dealt with, once their agent answers signed in. One that does not yet is asked
+/// again on the next return, and its turn still waits for the word.
+fn note_signed_in(s: &mut State) {
+    for (id, missions) in std::mem::take(&mut s.agents_install.back_from_sign_in) {
+        if is_connected(s, &id) {
+            s.agents_install.signed_in_since.extend(missions);
+        } else {
+            s.agents_install.back_from_sign_in.insert(id, missions);
+        }
+    }
+}
+
+pub(super) fn is_connected(s: &State, id: &str) -> bool {
     s.settings_panel.agents.as_deref().is_some_and(|list| list.iter().any(|f| f.id == id && agents::connected(f)))
 }
 
@@ -1378,13 +1391,14 @@ fn poll_asked_alone(s: &mut State) -> bool {
     let changed = list != before;
     if changed {
         land_discovery(s, list);
+        note_signed_in(s);
         let State { agents_sign_in_rows: rows, settings_panel, agents_install, .. } = s;
         let ready = settings_panel.agents.as_deref().unwrap_or(&[]);
         rows.retain(|key, row| {
             let id = agent_of_row(key);
             let done = matches!(row, SignInRow::Opened { again: false, .. }) && ready.iter().any(|f| f.id == id && agents::connected(f));
-            if done && let Some(mission) = failure_row(key).and_then(|id| agents_install.sign_in_threads.get(id)) {
-                agents_install.signed_in_since.insert(mission.clone());
+            if done && let Some(missions) = failure_row(key).and_then(|id| agents_install.sign_in_threads.remove(id)) {
+                agents_install.signed_in_since.extend(missions);
             }
             !done
         });
@@ -1467,9 +1481,9 @@ pub(super) fn window_focused(s: &mut State, now: std::time::Instant) {
     let before = s.agents_sign_in_rows.len();
     for (key, row) in &s.agents_sign_in_rows {
         if matches!(row, SignInRow::Opened { again: false, at } if now.saturating_duration_since(*at) >= std::time::Duration::from_secs(1))
-            && let Some(id) = failure_row(key) && let Some(mission) = s.agents_install.sign_in_threads.get(id)
+            && let Some(id) = failure_row(key) && let Some(missions) = s.agents_install.sign_in_threads.get(id)
         {
-            s.agents_install.back_from_sign_in.insert(id.to_owned(), mission.clone());
+            s.agents_install.back_from_sign_in.insert(id.to_owned(), missions.clone());
         }
     }
     // A refusal's words stay until the person has been away and back; then the button is offered again.
@@ -1585,8 +1599,12 @@ pub(super) fn sign_in_part(
     // A failure's button behaves like a mounted SignInButton: do not inherit
     // another conversation's receipt. Keep one in-thread receipt per runtime.
     let belongs_here = thread.as_deref().is_none_or(|mission| {
-        s.agents_install.sign_in_threads.get(runtime).is_some_and(|owner| owner == mission)
+        s.agents_install.sign_in_threads.get(runtime).and_then(|asked| asked.last()).is_some_and(|owner| owner == mission)
     });
+    // Opening for another turn: a press here would do nothing until it is open.
+    if !belongs_here && matches!(s.agents_sign_in_rows.get(&state_key), Some(SignInRow::Opening { .. })) {
+        return Some(choice(true).help(title));
+    }
     Some(match s.agents_sign_in_rows.get(&state_key).filter(|_| belongs_here) {
         Some(SignInRow::Opening { .. }) => choice(true).help(title),
         Some(SignInRow::Failed { again: failed_again, why }) if *failed_again == again => {
