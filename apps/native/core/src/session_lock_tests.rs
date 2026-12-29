@@ -880,7 +880,8 @@ mod engine {
         finished("root_fails");
         assert_eq!(kinds(&t.ledgers()[0]).last().map(String::as_str), Some("run.failed"));
         wait("the lock to go", || t.listed().is_empty());
-        *crate::invariants::lock(&engine_hooks::STATE) = (Some(t.store()), fake("resume"));
+        // Codex said it has the conversation no more, so the next send starts a new one there.
+        *crate::invariants::lock(&engine_hooks::STATE) = (Some(t.store()), fake("cold-earlier"));
         native::send(job(&t, "root_fails", "Synthetic follow-up")).unwrap();
         finished("root_fails");
         assert!(t.ledgers().iter().any(|p| kinds(p).last().map(String::as_str) == Some("run.completed")));
