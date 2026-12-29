@@ -603,6 +603,12 @@ impl ClaudeNormalizer {
     pub fn take_commands(&mut self) -> Option<Vec<crate::runtime_commands::CommandInfo>> {
         self.learned_commands.take()
     }
+    /// How many thinking blocks are kept, for tests of a long turn.
+    #[cfg(test)]
+    pub(crate) fn thinking_blocks(&self) -> usize {
+        self.thinking.len()
+    }
+
     fn remember_thinking(&mut self, key: String, block: usize) {
         if self.thinking_by_message.insert(key.clone(), block).is_none() {
             self.thinking_order.push_back(key);
