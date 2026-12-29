@@ -255,23 +255,34 @@ impl Lines {
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Piece> {
         let mut out = Vec::new();
-        self.held.extend_from_slice(bytes);
-        while let Some(end) = self.held.iter().position(|b| *b == b'\n') {
-            // The search up to the line end, and the move of what follows it.
-            step(self.held.len());
-            let mut line: Vec<u8> = self.held.drain(..=end).collect();
-            line.pop();
+        // Only the new bytes are searched for a line end (what was held has none), and the lines are cut from the
+        // front once per read, not once per line.
+        let mut held = std::mem::take(&mut self.held);
+        let mut from = held.len();
+        held.extend_from_slice(bytes);
+        let mut start = 0;
+        while let Some(at) = held[from..].iter().position(|b| *b == b'\n') {
+            let end = from + at;
+            step(at + 1);
+            let mut line = &held[start..end];
             if line.last() == Some(&b'\r') {
-                line.pop();
+                line = &line[..line.len() - 1];
             }
             if self.skipping {
                 self.skipping = false;
             } else {
-                self.emit(&line, &mut out);
+                self.emit(line, &mut out);
             }
+            start = end + 1;
+            from = start;
         }
-        // The search past the last line end.
-        step(self.held.len());
+        step(held.len() - from);
+        // What follows the last line end (all of it from this read) moves to the front once.
+        if start > 0 {
+            step(held.len() - start);
+            held.drain(..start);
+        }
+        self.held = held;
         if self.held.len() > self.cap_for(&self.held) {
             let held = std::mem::take(&mut self.held);
             if !self.skipping {
