@@ -173,3 +173,105 @@ fn laying_out_a_paragraph_of_many_spans_grows_with_their_number_not_its_square()
     });
     assert!(g < 8.0, "four times the spans took {g:.1} times the steps");
 }
+
+struct Page { pieces: usize }
+
+const RTL: &str = "שלום `code` עולם, مرحبا **بالعالم** and back to English \u{2714}\u{fe0f} done";
+
+/// Rich paragraphs of every kind the lookups serve: short and long, inline code, links with a
+/// hover background and ring, rings, strikes, highlights, emoji, right-to-left text, and one that
+/// grows piece by piece.
+fn page(p: &Page, _: &mut rune::Cx<Page>) -> rune::El {
+    use rune::{Link, LinkPaint, TextHighlight, col, rich};
+    let style = TextStyle::new(14.0, 400.0).lh(20.0);
+    let paint = LinkPaint::new().bg(ink(3)).ring(ink(4), 1.0).underline(ink(5));
+    let at = |text: &str, part: &str| { let i = text.find(part).unwrap(); i..i + part.len() };
+    let short = "Run `cargo test` and **see** the docs.";
+    let short_spans = vec![
+        Span::new(4, 16).mono().bg(ink(1), 2.0),
+        Span::new(21, 28).bold(),
+        Span::new(33, 37).color(ink(2)).underline(ink(2)),
+    ];
+    let (long, long_spans) = paragraph(120);
+    let mut long_el = rich(long.clone(), long_spans).key("long").font(style).w(520.0)
+        .on_link(|_: &mut Page, _, _| {});
+    for k in 0..12 {
+        let r = 40 * k..40 * k + 9;
+        if long.is_char_boundary(r.start) && long.is_char_boundary(r.end) {
+            long_el = long_el.link(Link::new(r.clone(), format!("long{k}")).hover(paint)).span_ring(r.start, r.end, ink(k), 1.0);
+        }
+        let s = 40 * k + 15..40 * k + 22;
+        if long.is_char_boundary(s.start) && long.is_char_boundary(s.end) {
+            long_el = long_el.strike(s.start, s.end, None).text_highlight(TextHighlight::new(s, ink(k + 1)));
+        }
+    }
+    let rtl_spans = vec![Span::new(at(RTL, "`code`").start, at(RTL, "`code`").end).mono().bg(ink(6), 2.0), {
+        let r = at(RTL, "**بالعالم**");
+        Span::new(r.start, r.end).bold()
+    }];
+    let (grown, grown_spans) = paragraph(p.pieces);
+    col().w_full().h_full().padding(8.0).gap(8.0)
+        .child(rich(short, short_spans).key("short").font(style).w(300.0)
+            .link(Link::new(at(short, "docs"), "docs").hover(paint))
+            .span_ring(4, 16, ink(7), 1.0)
+            .on_link(|_: &mut Page, _, _| {}))
+        .child(long_el)
+        .child(rich(RTL, rtl_spans).key("rtl").font(style).w(260.0)
+            .link(Link::new(at(RTL, "English"), "english").hover(paint))
+            .on_link(|_: &mut Page, _, _| {}))
+        .child(rich(grown, grown_spans).key("grown").font(style).w(400.0)
+            .link(Link::new(0..4.min(p.pieces * 3), "grown").hover(paint))
+            .on_link(|_: &mut Page, _, _| {}))
+}
+
+/// Everything drawn, and every element's box and label: glyphs, line breaks, backgrounds, rings,
+/// strikes and link areas.
+fn picture(rt: &rune::Runtime<Page>) -> (Vec<String>, Vec<String>) {
+    let drawn = rt.instances.iter().map(|i| format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", i.rect, i.radii, i.fill, i.border, i.params, i.uv, i.clip)).collect();
+    let boxes = rt.elements().into_iter().map(|e| format!("{} {:?} {} {:?} {:?} {:?}", e.path, e.key, e.role, e.label, e.rect, e.target)).collect();
+    (drawn, boxes)
+}
+
+fn framed(plain: bool, rt: &mut rune::Runtime<Page>, pieces: usize, hover: Option<(f32, f32)>) -> (Vec<String>, Vec<String>) {
+    rune::text::set_plain_span_lookups(plain);
+    rt.state.pieces = pieces;
+    if let Some((x, y)) = hover {
+        rt.pointer_move(x, y);
+    }
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    let out = picture(rt);
+    rune::text::set_plain_span_lookups(false);
+    out
+}
+
+#[test]
+fn indexed_span_lookups_draw_every_glyph_line_and_link_where_scanning_every_span_did() {
+    let new = |plain: bool| {
+        rune::text::set_plain_span_lookups(plain);
+        let mut rt = rune::Runtime::new(Page { pieces: 1 }, page, (640.0, 1400.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rune::text::set_plain_span_lookups(false);
+        rt
+    };
+    let (mut scanned, mut indexed) = (new(true), new(false));
+    let links = |rt: &rune::Runtime<Page>| rt.elements().into_iter().filter(|e| e.role == "link").count();
+    assert!(links(&indexed) >= 10, "{} links", links(&indexed));
+    for pieces in (1..=46).step_by(5) {
+        let (a, b) = (framed(true, &mut scanned, pieces, None), framed(false, &mut indexed, pieces, None));
+        assert!(!b.0.is_empty());
+        assert_eq!(a.0.len(), b.0.len(), "{pieces} pieces: instance count");
+        for (k, (x, y)) in a.0.iter().zip(&b.0).enumerate() {
+            assert_eq!(x, y, "{pieces} pieces: instance {k}");
+        }
+        assert_eq!(a.1, b.1, "{pieces} pieces: element boxes");
+    }
+    // Hovered links paint their background and ring over the spans' own.
+    let long = indexed.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("long") && k.len() > 4)).nth(2).unwrap();
+    for key in ["docs", long.as_str(), "english", "grown"] {
+        let e = indexed.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+        let aim = (e.rect[0] + 2.0, e.rect[1] + e.rect[3] / 2.0);
+        let (a, b) = (framed(true, &mut scanned, 46, Some(aim)), framed(false, &mut indexed, 46, Some(aim)));
+        assert_eq!(a, b, "hovering {key}");
+    }
+}
