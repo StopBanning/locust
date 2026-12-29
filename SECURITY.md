@@ -15,10 +15,26 @@ to report a binary that fails its signature check, is in
 
 ## What this software is
 
-Locust is a local-first desktop application. It sends no telemetry, it
-creates no account, and it runs no server on the internet. Its only
-listeners are on this computer (`127.0.0.1`): one that Claude Code asks
-before a connector call, and, only if you turn it on in Settings, one that
-lets your other AI apps ask your teammates. Runtimes and models run through
-the tools and accounts already on your machine. Everything Locust itself
-sends over the network is listed in [docs/NETWORK.md](docs/NETWORK.md).
+Locust is a local-first desktop application. It sends no telemetry and
+creates no account. Runtimes and models run through the tools and accounts
+already on your machine.
+
+Claude Code's permission host and the browser tools use local transports.
+Electron uses loopback HTTP. Native uses private Unix sockets and, for
+Claude Code's permission bridge on Windows, a private named pipe. Native's
+local engine and window callbacks also use private local sockets where
+supported. They are for Locust's own processes and their registered runs.
+
+The Buddy receives local agent reports. Its Unix socket and its legacy
+loopback listener are local to this computer. The separate listener for
+other AI apps is on loopback and is off unless enabled in Settings. Locust
+may briefly reserve a loopback port for a cloud computer's local tunnel;
+that reservation is not a public service.
+
+The phone's optional Only on this Wi-Fi setting listens on the computer's
+network interfaces, rather than just loopback. Requests require the paired
+phone's key. Use that setting only on a trusted network and keep your local
+firewall enabled. The From anywhere setting instead opens an outgoing
+connection to the relay; it opens no phone listener on your computer.
+
+The full service and connection inventory is in [docs/NETWORK.md](docs/NETWORK.md).
