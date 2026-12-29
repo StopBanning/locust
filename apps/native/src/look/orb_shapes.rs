@@ -495,9 +495,17 @@ fn web(frame: &mut Frame, time: f64, tuning: Tuning) {
     }
 }
 
+// Edges measured to find an outline's length, for the test that counts what a picture costs.
+#[cfg(test)]
+thread_local! {
+    pub(super) static EDGES_MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn outline(points: &[[f64; 2]], fraction: f64) -> [f64; 2] {
     let edges = points.iter().zip(points.iter().cycle().skip(1));
     let distance = |a: &[f64; 2], b: &[f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    #[cfg(test)]
+    EDGES_MEASURED.with(|c| c.set(c.get() + points.len()));
     let mut left = fraction * edges.clone().map(|(a, b)| distance(a, b)).sum::<f64>();
     for (a, b) in edges {
         let edge = distance(a, b);

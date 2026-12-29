@@ -131,3 +131,16 @@ fn motion_follows_the_frame_beat_and_reduced_motion_uses_the_still_pose() {
     assert_ne!(first, later);
     assert!(first.chunks_exact(4).any(|px| px[3] > 0));
 }
+
+#[test]
+fn a_morphing_orb_measures_its_outline_once_a_picture() {
+    let morph = preset("shaping", Surface::Live).unwrap();
+    for tick in [0, 7, 40, 95] {
+        let before = shapes::EDGES_MEASURED.with(|c| c.get());
+        let frame = morph.frame(sample_time(&morph, Some(tick)));
+        let measured = shapes::EDGES_MEASURED.with(|c| c.get()) - before;
+        assert!(frame.dots.len() >= 6, "{} dots", frame.dots.len());
+        // Its 160-point outline once, and the triangle and square it morphs between once each.
+        assert!(measured <= 160 + 5 + 3, "tick {tick}: {measured} edges measured for {} dots", frame.dots.len());
+    }
+}
