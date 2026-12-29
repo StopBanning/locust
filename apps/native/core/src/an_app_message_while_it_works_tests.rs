@@ -964,3 +964,23 @@ fn an_end_is_left_with_a_send_that_began_while_the_queue_was_walked() {
     assert_eq!(tools.locust.started.lock().unwrap().len(), 1, "the other conversation is the send's for now");
     assert_eq!(crate::invariants::lock(&tools.starting).release("mission_b").as_deref(), Some("mission_a"));
 }
+
+/// An app that asks again about a message held for a person, while the conversation is working once more, is told it is
+/// held, not that it waits to go next.
+#[test]
+fn a_held_message_asked_about_while_another_turn_works_is_said_to_be_held() {
+    let mut fake = Fake::new("held-while-working", vec![Given::Refused]);
+    fake.start_fails = Some("Locust's engine did not answer: connection closed.".into());
+    let tools = Tools::new(fake);
+    let request = json!({"conversation_id": "mission_a", "message": "Next.", "message_id": "held-again"});
+    assert_eq!(status(&tools.call("send_message", &request))["status"], "queued");
+    end(&tools, "mission_a", completed("mission_a"));
+    assert!(tools.locust.queue.list().unwrap()[0].held.is_some());
+    // The person starts another turn of the conversation before the app asks again.
+    tools.locust.turns.lock().unwrap().insert("mission_a".into(), turn("mission_a", vec![]));
+    tools.locust.live.lock().unwrap().insert("mission_a".into());
+    let reply = tools.call("send_message", &request);
+    assert_eq!(status(&reply)["status"], "held", "{}", reply.text);
+    assert_eq!(*tools.locust.attempts.lock().unwrap(), 1);
+    assert_eq!(tools.locust.queue.list().unwrap().len(), 1);
+}
