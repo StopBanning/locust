@@ -359,23 +359,21 @@ const inRegion = (pairs, region) => pairs.filter(([r, e]) => e.region === region
 /**
  * How far each region's matched elements sit from Electron's, as the median of their offsets after any step.
  * Words count by their anchor and vertical centre, keyed and labelled elements by top left. Rings are their
- * element's, so they are not counted twice.
+ * element's, so they are not counted twice. `pushed` (pushedAlong) have no say in how far a region sits sideways.
  */
-export function regionShifts (pairs, steps = {}) {
+export function regionShifts (pairs, steps = {}, pushed = new Set()) {
   const shifts = {}
   for (const region of REGIONS) {
     const here = inRegion(pairs, region)
     if (!here.length) continue
     const step = steps[region]
-    const base = (axis) => {
-      const values = here.map((p) => pairOffset(p)[axis] -
-        (step?.suffix.has(p[1]) ? step.delta[axis] : 0))
-      return round(median(values))
-    }
+    const base = (axis, of) => round(median(of.map((p) => pairOffset(p)[axis] - (step?.suffix.has(p[1]) ? step.delta[axis] : 0))))
+    const across = here.filter(([, e]) => !pushed.has(e))
     shifts[region] = {
-      dx: base(0),
-      dy: base(1),
-      matched: here.length
+      dx: base(0, across),
+      dy: base(1, here),
+      matched: here.length,
+      ...(across.length < here.length ? { across: across.length } : {})
     }
   }
   return shifts
@@ -434,6 +432,17 @@ function regionSteps (pairs) {
 }
 
 /**
+ * The pairs that stand after other words on their line: words left over on both sides, to the left of the pair and level
+ * with it. Those words' width moves the pair (the clock behind a shorter live line), so it is no sign that the region
+ * sits elsewhere. Its own move is still reported, and needs a row of its own.
+ */
+export function pushedAlong (pairs, leftR, leftE) {
+  const before = (item, left) => left.some((w) => w.kind === 'text' && w.region === item.region &&
+    Math.abs(centreY(w.rect) - centreY(item.rect)) <= 3 && w.rect[0] < item.rect[0])
+  return new Set(pairs.filter(([r, e]) => before(r, leftR) && before(e, leftE)).map(([, e]) => e))
+}
+
+/**
  * The part of each region's shift the compare takes out (Big Brother's harness review, fix 1): an axis whose median is
  * beyond the region's `box`, in a region with at least SHIFT_MIN matched elements; 0 otherwise. It is reported once, as the
  * region's `shifted` item, and every matched pair in the region is measured after it, so a 30 px offset at the top of a
@@ -443,8 +452,8 @@ export function takenShifts (shifts) {
   const out = {}
   for (const [region, s] of Object.entries(shifts)) {
     const box = (REGION_RULES[region] ?? REGION_RULES.content).box
-    const axis = (v) => s.matched >= SHIFT_MIN && Math.abs(v) > box ? v : 0
-    out[region] = { dx: axis(s.dx), dy: axis(s.dy) }
+    const axis = (v, matched) => matched >= SHIFT_MIN && Math.abs(v) > box ? v : 0
+    out[region] = { dx: axis(s.dx, s.across ?? s.matched), dy: axis(s.dy, s.matched) }
   }
   return out
 }
@@ -479,7 +488,7 @@ export const fixtureOnly = (a, b) => a !== b && a.replace(/\d+/g, '#') === b.rep
 export function compare (rust, electron, scene) {
   const { pairs, leftR, leftE, ambiguous } = pairUp(rust, electron)
   const steps = regionSteps(pairs)
-  const shifts = regionShifts(pairs, steps)
+  const shifts = regionShifts(pairs, steps, pushedAlong(pairs, leftR, leftE))
   const taken = takenShifts(shifts)
   const stepAt = (e) => {
     const step = steps[e.region]

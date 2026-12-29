@@ -345,6 +345,37 @@ fn a_region_with_few_words_is_shifted_by_all_its_matched_elements() {
 }
 
 #[test]
+fn a_clock_pushed_along_by_shorter_words_is_its_own_move_and_never_a_shift_of_the_region() {
+    // 29 Dec: a live line with its set-up left out is shorter, so the clock behind it stands further left. With the
+    // prompt a few points off as well, the median of four said the whole region had moved, and every line with it.
+    let run = |edit: &str| {
+        let out = js(
+            &format!(
+                "const line = (side, text, x, y) => side === 'r'\
+                   ? {{path: 'app-window/app-body/app-panes/#0/#0/#1/messages/#' + y + x, rect: [x, y, 60, 15], opacity: 1, fill: '#00000000', text, color: '#8b9190ff'}}\
+                   : {{kind: 'text', text, rect: [x, y, 60, 15], color: '#8b9190ff', ground: '#121415ff', align: 'left', where: 'lc-thread'}};\
+                 const both = (side, words, clock, prompt) => [line(side, 'The prompt', prompt, 100), line(side, 'An answer', 300, 140), line(side, 'Codec', 300, 180), line(side, words, 340, 180), line(side, '8m 4s', clock, 180)];\
+                 const tree = {{viewport: [1215, 800], elements: [{{path: 'app-window', rect: [0,0,1215,800], opacity: 1, fill: '#121415ff'}}, ...both('r', 'Running cargo test', 500, 783)]}};\
+                 const dom = {{elements: both('e', 'Running export X=1', 670, 800)}};\
+                 {edit}; return c.compareScene(tree, dom, 'x')"
+            ),
+            json!({}),
+        );
+        kinds(out.as_array().unwrap())
+    };
+    let of = |list: &[(&str, &str)]| list.iter().map(|(k, s)| ((*k).to_owned(), (*s).to_owned())).collect::<Vec<_>>();
+    let mut own = run("");
+    own.sort();
+    assert_eq!(own, of(&[("moved", "8m 4s"), ("moved", "The prompt"), ("words", "Running export X=1")]));
+    // A real shift is still one: everything else moved together, the clock too.
+    let shifted = run("tree.elements.slice(1).forEach((e) => { e.rect[0] += 40 })");
+    assert!(shifted.contains(&("shifted".to_owned(), "region:content".to_owned())), "{shifted:?}");
+    // The same words on both sides push nothing: a clock that moves by itself has its say, as before.
+    let same = run("tree.elements[4].text = 'Running export X=1'; tree.elements.splice(2, 2); dom.elements.splice(1, 2)");
+    assert!(same.contains(&("shifted".to_owned(), "region:content".to_owned())), "{same:?}");
+}
+
+#[test]
 fn a_recoloured_text_is_caught_beyond_8_levels() {
     // Break 4: one label's colour.
     let list = mismatches_after(&format!("{AT}; at('Routines').color = '#d9775cff'"));
@@ -937,6 +968,20 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "moved",
                 "Colin",
                 "2026-12-27"
+            ],
+            [
+                "thread-command",
+                "region:content/Running export CARGO_TARGET_DIR=/tmp/locust-tar…",
+                "words",
+                "Big Brother",
+                "2026-12-29"
+            ],
+            [
+                "thread-command",
+                "region:content/8m 4s",
+                "moved",
+                "Big Brother",
+                "2026-12-29"
             ],
         ])
     );
