@@ -8460,7 +8460,7 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
         crate::join_engine_with(true,false,||{
             held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
             Ok(Arc::new(Joined) as Arc<dyn EngineApi>)
-        }).unwrap();
+        },||panic!("joined, so nothing to own")).unwrap();
         let _=joined.send(());
         held_roster.recv_timeout(Duration::from_secs(30)).expect("release the roster after the owner chose");
         Ok((Kind::Native,team,None))
@@ -8619,7 +8619,7 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     crate::prepare_window_engine(true);
     assert!(!engine_api::startup_join_expected());
     assert!(engine_api::api().presentation_snapshot().is_some());
-    crate::join_engine_with(true,true,||panic!("a headless scene never joins")).unwrap();
+    crate::join_engine_with(true,true,||panic!("a headless scene never joins"),||panic!("nor owns")).unwrap();
     crate::prepare_window_engine(false);
     rt.state.engine=None;
     rt.state.engine_presentation=None;
@@ -8631,7 +8631,12 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     settle(&mut rt);
     assert!(rt.find("titlebar-running-unknown").is_some());
     assert_eq!(engine_api::api().running_now().unwrap_err(),OWNER_UNKNOWN);
-    assert_eq!(crate::join_engine_with(true,false,||Err("The synthetic join was refused.".into())).unwrap_err(),"The synthetic join was refused.");
+    // Another program has the engine's lock: this one does not run turns beside it, and may ask again.
+    assert_eq!(crate::join_engine_with(true,false,||Err("It did not start in time.".into()),||Err(locust_core::engine_process::ALREADY_RUNNING.into())).unwrap_err(),
+        crate::NoEngine::Elsewhere(crate::ENGINE_ELSEWHERE.into()));
+    assert_eq!(engine_api::api().running_now().unwrap_err(),OWNER_UNKNOWN,"no engine was chosen");
+    assert_eq!(crate::join_engine_with(true,false,||Err("The synthetic join was refused.".into()),||Ok(())).unwrap_err(),
+        crate::NoEngine::Here("The synthetic join was refused.".into()));
     woke.recv_timeout(Duration::from_secs(30)).expect("the local owner choice wakes the window");
     rt.update(|s,_|{
         s.engine=Some(Kind::Native);
@@ -8642,7 +8647,7 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     assert_eq!(engine_api::api().running_now().unwrap(),Vec::<String>::new());
     // The ordinary local engine is still usable, not permanently pending.
     assert!(engine_api::api().presentation_snapshot().is_some());
-    crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback")).unwrap();
+    crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback"),||panic!("nor claim one twice")).unwrap();
     assert!(dirs.0.is_dir());
 }
 

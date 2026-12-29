@@ -1263,31 +1263,50 @@ fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, V
 /// tests supply a held answer at this same selection boundary. A definite
 /// failure publishes Local before any fallback startup work is started.
 #[cfg(any(not(windows),test))]
-fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>,
+    own: impl FnOnce() -> Result<(), String>) -> Result<(), NoEngine> {
     match answer {
         Ok(engine) => {
             if window { engine.watch_conversation_starts(); }
-            locust_core::engine_api::install(engine)
+            locust_core::engine_api::install(engine).map_err(NoEngine::Elsewhere)
         }
         Err(why) => {
+            if let Err(refused) = own() {
+                let held = refused == locust_core::engine_process::ALREADY_RUNNING;
+                return Err(NoEngine::Elsewhere(if held { ENGINE_ELSEWHERE.into() } else { refused }));
+            }
             locust_core::engine_api::choose_local_after_join();
-            Err(why)
+            Err(NoEngine::Here(why))
         }
     }
 }
+
+/// Why this process has not joined the one engine.
+#[cfg(any(not(windows),test))]
+#[derive(Debug, PartialEq, Eq)]
+enum NoEngine {
+    /// Turns run in this process, which holds the engine's lock from here on.
+    Here(String),
+    /// Another program holds the engine's lock and does not answer. Two would each run the same turns.
+    Elsewhere(String),
+}
+
+#[cfg(any(not(windows),test))]
+const ENGINE_ELSEWHERE: &str = "Locust's engine is still starting, or does not answer. Nothing was started here. Open Locust again in a minute.";
 
 /// The selection gate is also used with a stand-in transport in mounted
 /// tests. A pending declaration must not skip the actual join.
 #[cfg(any(not(windows),test))]
 fn join_engine_with(window: bool, headless: bool,
-    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>,
+    own: impl FnOnce() -> Result<(), String>) -> Result<(), NoEngine> {
     use locust_core::engine_api as owner;
     if headless || owner::joined_shared()
         || (owner::startup_join_expected() && !owner::awaiting_owner())
     {
         return Ok(());
     }
-    finish_engine_join(window, answer())
+    finish_engine_join(window, answer(), own)
 }
 
 // Windows has one local owner. Reserve this native profile before
@@ -1354,15 +1373,22 @@ pub(crate) fn join_engine(window: bool) -> Result<(), String> {
     let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
         (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
         _ => Err("Locust's engine could not be reached.".into()),
+    }, || {
+        static OWNER: std::sync::LazyLock<locust_core::engine_process::LocalOwnerGate> = std::sync::LazyLock::new(Default::default);
+        OWNER.claim(&native::store().ok_or("Native data folder could not be determined.")?)
     });
-    if let Err(why) = joined {
-        eprintln!("{why} Turns run in this process instead.");
-        if window && !locust_core::engine_api::shared() {
-            let _ = std::thread::Builder::new().name("chat-local-startup".into())
-                .spawn(|| locust_core::engine_api::api().chat_startup());
+    match joined {
+        Ok(()) => Ok(()),
+        Err(NoEngine::Elsewhere(why)) => Err(why),
+        Err(NoEngine::Here(why)) => {
+            eprintln!("{why} Turns run in this process instead.");
+            if window && !locust_core::engine_api::shared() {
+                let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                    .spawn(|| locust_core::engine_api::api().chat_startup());
+            }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 /// Tests keep the engine in their own process, with its fakes.
