@@ -313,12 +313,9 @@ fn times_that_go_backwards_are_read_without_a_crash_or_a_time_that_never_happene
 }
 
 
-/// A conversation whose records give their times in another form than the writer's own (an offset other than `Z`, no
-/// milliseconds) is placed in the history by when it happened, as Electron orders it (`Date.parse`), not by how its
-/// time is spelled; and it is never said to have been active before it was made.
-#[test]
-fn the_history_orders_conversations_by_when_they_happened_however_their_times_are_written() {
-    let folder = Folder::new();
+/// Five conversations whose records give their times in another form than the writer's own (an offset other than `Z`,
+/// no milliseconds), and the order and last-active instants Electron gives them (`Date.parse`).
+fn conversations_with_times_spelled_otherwise(folder: &Folder) -> [(&'static str, &'static str); 5] {
     let conversation = |id: &str, created: &str, last: &str| {
         let mut head = header(28);
         head["occurredAt"] = json!(created);
@@ -341,25 +338,45 @@ fn the_history_orders_conversations_by_when_they_happened_however_their_times_ar
     conversation("mission_c", "2026-12-29T06:00:00.000Z", "2026-12-29T08:30:00Z");
     conversation("mission_d", "2026-12-29T06:00:00.000Z", "2026-12-29T08:30:00.500Z");
     conversation("mission_f", "2026-12-29T09:30:00.000Z", "2026-12-29T10:15:00.000+02:00");
-    let before = folder_state(&folder.0);
-    let listed: Vec<(String, String)> = HistoryCache::new()
-        .list_recent_summaries(&folder.0, 50)
-        .unwrap()
-        .into_iter()
-        .map(|s| (s.mission_id, s.updated))
-        .collect();
-    assert!(before == folder_state(&folder.0), "reading the history changed the folder");
-    let instant = |at: &str| chrono::DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
-    let order: Vec<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(order, ["mission_f", "mission_b", "mission_d", "mission_c", "mission_a"], "{listed:?}");
-    let expected = [
+    [
         ("mission_f", "2026-12-29T09:30:00.000Z"),
         ("mission_b", "2026-12-29T09:00:00.000Z"),
         ("mission_d", "2026-12-29T08:30:00.500Z"),
         ("mission_c", "2026-12-29T08:30:00Z"),
         ("mission_a", "2026-12-29T08:00:00.000Z"),
-    ];
+    ]
+}
+
+fn expect_ordered_by_instant(listed: &[ledger::Summary], expected: [(&str, &str); 5]) {
+    let listed: Vec<(&str, &str)> = listed.iter().map(|s| (s.mission_id.as_str(), s.updated.as_str())).collect();
+    let instant = |at: &str| chrono::DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis();
+    let order: Vec<&str> = listed.iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, expected.map(|(id, _)| id), "{listed:?}");
     for ((id, updated), (want_id, want)) in listed.iter().zip(expected) {
-        assert_eq!((id.as_str(), instant(updated)), (want_id, instant(want)), "{id} last active at {updated}");
+        assert_eq!((*id, instant(updated)), (want_id, instant(want)), "{id} last active at {updated}");
     }
+}
+
+/// A conversation whose records give their times in another form than the writer's own (an offset other than `Z`, no
+/// milliseconds) is placed in the history by when it happened, as Electron orders it (`Date.parse`), not by how its
+/// time is spelled; and it is never said to have been active before it was made.
+#[test]
+fn the_history_orders_conversations_by_when_they_happened_however_their_times_are_written() {
+    let folder = Folder::new();
+    let expected = conversations_with_times_spelled_otherwise(&folder);
+    let before = folder_state(&folder.0);
+    let listed = HistoryCache::new().list_recent_summaries(&folder.0, 50).unwrap();
+    assert!(before == folder_state(&folder.0), "reading the history changed the folder");
+    expect_ordered_by_instant(&listed, expected);
+}
+
+/// The same for the ledger's own listing, which the history cache is held to in tests. Its owner's to repair
+/// (ledger.rs): `try_list_recent` sorts by the time's spelling, and `last_activity_at` compares the last event's time
+/// with the creation time as strings.
+#[test]
+#[ignore = "ledger.rs fault, not repaired here: try_list_recent and last_activity_at compare times as strings"]
+fn the_ledgers_own_listing_orders_conversations_by_when_they_happened_however_their_times_are_written() {
+    let folder = Folder::new();
+    let expected = conversations_with_times_spelled_otherwise(&folder);
+    expect_ordered_by_instant(&ledger::try_list_recent(&folder.0, 50).unwrap(), expected);
 }
