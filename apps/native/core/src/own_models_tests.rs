@@ -194,3 +194,22 @@ fn a_tests_own_stand_in_is_the_one_it_reads_whatever_another_test_puts_in_after_
     // (Which one is the process's last: another test running beside this one may have put its own in since.)
     assert!(std::thread::spawn(has_stand_in).join().unwrap(), "a thread with none of its own reads the one put in last");
 }
+
+/// Settings, an app and a second Locust each open the list for themselves. None of their changes takes another's away.
+#[test]
+fn models_added_at_the_same_moment_from_several_places_are_all_kept() {
+    let (s, _, secrets) = store(true);
+    let together = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let (root, secrets, together) = (&s.0, secrets.clone(), &together);
+            scope.spawn(move || {
+                let own = OwnModels::with(root, secrets, Box::new(|| "2026-09-26T09:00:00.000Z".into()), Box::new(move || format!("a1b2c3d{n}")));
+                together.wait();
+                own.add(&format!("Model {n}"), "https://llm.acme.example/v1", "acme-70b", None, false).unwrap();
+            });
+        }
+    });
+    let left = OwnModels::with(&s.0, secrets, Box::new(String::new), Box::new(String::new));
+    assert_eq!(left.list().unwrap().len(), 8);
+}

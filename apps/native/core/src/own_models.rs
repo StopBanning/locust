@@ -159,7 +159,6 @@ pub struct OwnModels {
     secrets: Arc<dyn SecretBox>,
     now: Box<dyn Fn() -> String + Send + Sync>,
     create_id: Box<dyn Fn() -> String + Send + Sync>,
-    serial: Mutex<()>,
     prices: Option<Arc<PriceList>>,
 }
 
@@ -174,7 +173,7 @@ impl OwnModels {
     }
 
     pub fn with(root: &Path, secrets: Arc<dyn SecretBox>, now: Box<dyn Fn() -> String + Send + Sync>, create_id: Box<dyn Fn() -> String + Send + Sync>) -> Self {
-        Self { path: root.join(FILE), secrets, now, create_id, serial: Mutex::new(()), prices: None }
+        Self { path: root.join(FILE), secrets, now, create_id, prices: None }
     }
 
     /// The list a model's listed price is read from when a run of it starts.
@@ -204,13 +203,18 @@ impl OwnModels {
         std::fs::rename(&temp, &self.path).map_err(|e| e.to_string())
     }
 
+    /// One change at a time, from any part of Locust and any Locust on this data: each reads the list and writes it whole.
+    fn changing(&self) -> Result<crate::shared_write::Locked, String> {
+        let dir = self.path.parent().ok_or("Your own models could not be read.")?;
+        crate::shared_write::hold(dir, FILE)
+    }
+
     pub fn list(&self) -> Result<Vec<PublicOwnModel>, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         Ok(self.read()?.iter().map(OwnModel::public).collect())
     }
 
     pub fn add(&self, name: &str, base_url: &str, model: &str, key: Option<&str>, chat_only: bool) -> Result<PublicOwnModel, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.changing()?;
         let name = own_name(name).ok_or("Give it a name of up to 60 characters.")?;
         let base_url = own_model_address(base_url).ok_or("The address must be an http:// or https:// address, like https://llm.example.com/v1.")?;
         let model = own_model_id(model).ok_or("The model is the id the endpoint knows it by, like acme-70b or llama3:8b.")?;
@@ -239,7 +243,7 @@ impl OwnModels {
     }
 
     pub fn set_chat_only(&self, own_id: &str, chat_only: bool) -> Result<PublicOwnModel, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.changing()?;
         let mut models = self.read()?;
         let kept = models.iter_mut().find(|m| m.own_id == own_id).ok_or("That model is no longer kept.")?;
         kept.chat_only = chat_only;
@@ -249,7 +253,7 @@ impl OwnModels {
     }
 
     pub fn remove(&self, own_id: &str) -> Result<(), String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.changing()?;
         let models = self.read()?;
         let (gone, kept): (Vec<OwnModel>, Vec<OwnModel>) = models.into_iter().partition(|m| m.own_id == own_id);
         self.write(&kept)?;
@@ -263,7 +267,6 @@ impl OwnModels {
 
     /// The provider a run on this route needs, its key opened; None for one no longer kept.
     pub fn provider_for(&self, route_model: &str) -> Result<Option<(String, Provider)>, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         if !is_own_route_model(route_model) {
             return Ok(None);
         }
@@ -280,7 +283,6 @@ impl OwnModels {
 
     /// The models the picker offers under OpenCode, each by its own name, marked as yours.
     pub fn catalog(&self) -> Result<Vec<Value>, String> {
-        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         Ok(self
             .read()?
             .iter()
