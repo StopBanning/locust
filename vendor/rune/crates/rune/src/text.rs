@@ -738,7 +738,7 @@ impl TextSystem {
             });
             routed.push((range, stack));
         }
-        let span_range = |s: &Span| (s.start as usize).min(text.len())..(s.end as usize).min(text.len());
+        let span_range = |s: &Span| text.floor_char_boundary(s.start as usize)..text.floor_char_boundary(s.end as usize);
         // `exact` overrides the predicted spacing with each run's own, by byte range.
         // Code never takes ligatures (`->` stays two characters); later features override earlier.
         let off = [b"liga", b"clig", b"calt", b"dlig"].map(|tag| parley::FontFeature::new(parley::setting::Tag::new(tag), 0));
