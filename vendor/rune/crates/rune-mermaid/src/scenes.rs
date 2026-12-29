@@ -9,7 +9,7 @@ use std::rc::Rc;
 use rune::Color;
 
 use crate::canvas::Scene;
-use crate::{DiagramStyle, Hover, scene, steady};
+use crate::{DiagramStyle, Hover, Parsed, Read, draw, read, scene, steady};
 
 const CACHE_LEN: usize = 16;
 
@@ -46,22 +46,69 @@ pub(crate) fn built(src: &str, style: &DiagramStyle, hover: Option<(Hover, Color
 }
 
 fn build(src: &str, style: &DiagramStyle, hover: Option<(Hover, Color)>, prev: Option<Option<Rc<steady::Memory>>>) -> Built {
-    // Defensive: a bug in layout must cost a diagram, not the app.
-    let safe = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene(src, style, hover))).ok().flatten();
-    match prev {
-        None => (safe().map(Rc::new), None),
-        Some(prev) => {
-            let held = prev.as_ref().map_or([0.0; 2], |m| m.size);
-            let (s, mut memory) = steady::build(prev, safe);
-            // Nor does the card shrink, even as the diagram shrinks to fit a wider layout.
-            let s = s.map(|mut s| {
-                s.size = [s.size[0].max(held[0]), s.size[1].max(held[1])];
-                s
-            });
-            memory.size = s.as_ref().map_or(held, |s| s.size);
-            (s.map(Rc::new), Some(Rc::new(memory)))
+    // Defensive: a bug in reading or layout must cost a diagram, not the app.
+    fn safe<R>(f: impl FnOnce() -> Option<R>) -> Option<R> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok().flatten()
+    }
+    let Some(prev) = prev else {
+        return (safe(|| scene(src, style, hover)).map(Rc::new), None);
+    };
+    let held = prev.as_ref().map_or([0.0; 2], |m| m.size);
+    // A source past its bounds only grows further past them: a longer one is refused unread.
+    if let Some(p) = prev.as_ref().filter(|p| p.read == Seen::TooBig) {
+        return (None, Some(p.clone()));
+    }
+    let parsed = match safe(|| Some(read(src))) {
+        Some(Read::Parsed(parsed)) => parsed,
+        too_big_or_unread => {
+            let read = if matches!(too_big_or_unread, Some(Read::TooBig)) { Seen::TooBig } else { Seen::Unread };
+            let mut memory = steady::Memory::default();
+            (memory.size, memory.read) = (held, read);
+            return (None, Some(Rc::new(memory)));
+        }
+    };
+    // A line that leaves the diagram reading as it did (a comment, a closing brace, a checkout) draws nothing new.
+    let seen = Seen::Read(digest(&parsed));
+    if let Some(p) = prev.as_ref().filter(|p| p.read == seen) {
+        return (p.scene.clone(), Some(p.clone()));
+    }
+    let (s, mut memory) = steady::build(prev, || safe(|| draw(&parsed, style, hover)));
+    // Nor does the card shrink, even as the diagram shrinks to fit a wider layout.
+    let s = s.map(|mut s| {
+        s.size = [s.size[0].max(held[0]), s.size[1].max(held[1])];
+        Rc::new(s)
+    });
+    memory.size = s.as_ref().map_or(held, |s| s.size);
+    memory.read = seen;
+    memory.scene = s.clone();
+    (s, Some(Rc::new(memory)))
+}
+
+/// What a source last read as, for a build of a longer one to compare with.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) enum Seen {
+    #[default]
+    Unread,
+    /// A digest of everything it read, which is all a drawing is made from.
+    Read([u64; 2]),
+    TooBig,
+}
+
+/// Two hashes of `parsed` written out whole, so two diagrams that differ in anything read differently.
+fn digest(parsed: &Parsed) -> [u64; 2] {
+    struct Feed([std::collections::hash_map::DefaultHasher; 2]);
+    impl std::fmt::Write for Feed {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            for h in &mut self.0 {
+                h.write(s.as_bytes());
+            }
+            Ok(())
         }
     }
+    let mut feed = Feed(Default::default());
+    feed.0[1].write_u8(0x5a);
+    let _ = std::fmt::Write::write_fmt(&mut feed, format_args!("{parsed:?}"));
+    [feed.0[0].finish(), feed.0[1].finish()]
 }
 
 fn scene_key(src: &str, style: &DiagramStyle, hover: Option<(Hover, Color)>, growing: bool) -> u64 {

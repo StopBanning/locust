@@ -128,3 +128,78 @@ fn nodes_keep_their_places_by_name_when_one_before_them_becomes_a_subgraph() {
     let (back, which) = worst_reversal(&scenes.iter().map(|s| &**s).collect::<Vec<_>>());
     assert!(back <= 1.0, "no node doubles back more than a point: {back} at {which}");
 }
+
+/// Streams `src` a line at a time from line `from` (the lines before it arrive at once), as a reply brings it, and
+/// counts the sources read and the diagrams drawn up to the first line it is refused at and after it; then the
+/// lines from `from` to that refusal that left it drawn as it was.
+fn steps(src: &str, from: impl Fn(usize) -> usize) -> ([usize; 2], [usize; 2], usize) {
+    let style = DiagramStyle::neutral(false);
+    let lines: Vec<&str> = src.lines().collect();
+    let prefix = |k: usize| lines[..k].join("\n") + "\n";
+    let refused = (2..=lines.len()).find(|&k| !crate::supported(&prefix(k))).expect("refused for its size");
+    let from = from(refused).max(2);
+    assert!(growing_scene(&prefix(from - 1), &style, None).is_some() || from == 2);
+    let unchanged = (from.max(3)..refused).filter(|&k| format!("{:?}", crate::parse(&prefix(k)).map(|p| (p.title, p.diagram)))
+        == format!("{:?}", crate::parse(&prefix(k - 1)).map(|p| (p.title, p.diagram)))).count();
+    let count = || (crate::READS.with(|n| n.get()), crate::DRAWS.with(|n| n.get()));
+    let (r0, d0) = count();
+    for k in from..refused {
+        assert!(growing_scene(&prefix(k), &style, None).is_some(), "line {k} draws");
+    }
+    let (r1, d1) = count();
+    for k in refused..=lines.len() {
+        assert!(growing_scene(&prefix(k), &style, None).is_none(), "line {k} is refused");
+    }
+    let (r2, d2) = count();
+    ([r1 - r0, r2 - r1], [d1 - d0, d2 - d1], unchanged)
+}
+
+#[test]
+fn a_big_diagram_streaming_in_draws_only_lines_that_change_it_and_stops_reading_once_too_big() {
+    // A gitGraph of 450 commits, an erDiagram of 200 entities ten attributes wide, and a treeView that goes deeper
+    // than it may, each with lines (a checkout, a closing brace, a comment) that leave the drawing as it was.
+    let mut git = String::from("gitGraph\n");
+    for i in 0..450 {
+        if i % 40 == 5 {
+            git += &format!("branch b{i}\ncheckout b{i}\n");
+        }
+        if i % 40 == 25 {
+            git += "checkout main\n%% back on main\n";
+        }
+        git += &format!("commit id: \"c{i}\"\n");
+    }
+    let mut er = String::from("erDiagram\n");
+    for i in 0..200 {
+        er += &format!("E{i} {{\n");
+        for a in 0..10 {
+            er += &format!("  string attribute_with_a_long_name_{a} \"a comment that makes it wide\"\n");
+        }
+        er += "}\n%% next\n";
+        if i > 0 {
+            er += &format!("E{} ||--o{{ E{i} : has\n", i - 1);
+        }
+    }
+    let mut tree = String::from("treeView-beta\n");
+    for depth in 0..12 {
+        for j in 0..25 {
+            tree += &format!("{}n{depth}_{j}\n", "  ".repeat(depth));
+            if j % 5 == 0 {
+                tree += "%% more\n";
+            }
+        }
+    }
+    // Each line of the erDiagram lays all 160 entities it draws out again, so only its last 40 lines arrive one by one.
+    let from_start = |_| 2;
+    let near_the_end = |refused: usize| refused - 40;
+    for (kind, src, from) in [("gitGraph", &git, &from_start as &dyn Fn(usize) -> usize), ("erDiagram", &er, &near_the_end), ("treeView", &tree, &from_start)] {
+        let (reads, draws, unchanged) = steps(src, from);
+        let lines = src.lines().count();
+        eprintln!("{kind}: {lines} lines, reads {reads:?}, draws {draws:?}, {unchanged} lines changed nothing");
+        assert!(unchanged >= 3, "{kind}: the stream has lines that change nothing");
+        // Each line read once up to the refusal; none read after it.
+        assert_eq!(reads[1], 1, "{kind}: read once more, at the line it is refused at, and never again");
+        // A line that leaves the diagram as it was is not laid out again.
+        assert!(draws[0] + unchanged <= reads[0], "{kind}: {draws:?} drawn, {unchanged} unchanged, {reads:?} read");
+        assert_eq!(draws[1], 0, "{kind}");
+    }
+}

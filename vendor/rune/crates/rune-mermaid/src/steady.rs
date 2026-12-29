@@ -53,6 +53,10 @@ pub(crate) struct Memory {
     origin: Option<[f32; 2]>,
     /// The size the scene was drawn at.
     pub size: [f32; 2],
+    /// What its source read as, and the scene it drew: a longer source that reads the same draws
+    /// the same ([`crate::scenes`]).
+    pub(crate) read: crate::scenes::Seen,
+    pub(crate) scene: Option<Rc<crate::canvas::Scene>>,
 }
 
 struct Build {
