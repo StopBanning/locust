@@ -292,6 +292,7 @@ pub mod relay_socket;
 pub mod build_info;
 pub mod report_problem;
 pub mod diagnostic_log;
+pub mod window_run;
 pub mod room_exchange;
 pub mod room_history;
 pub mod room_store;

@@ -362,6 +362,7 @@ pub(crate) fn relaunch_for_restore(_s: &State) {
         let engine = locust_core::engine_api::api();
         engine.shut_down();
         engine.wait_for_shutdown();
+        crate::window_crash_notice::close();
         if let Ok(exe) = std::env::current_exe() {
             let _ = std::process::Command::new(exe).spawn();
         }

@@ -3871,6 +3871,40 @@ fn quitting_with_a_turn_running_says_so_first() {
 }
 
 #[test]
+fn crash_notice_draws_in_the_window_opens_report_and_stays_dismissed() {
+    let (_dirs, _store, mut rt) = window();
+    rt.update(|s, _| s.window_crash_notice = crate::window_crash_notice::Notice::Visible);
+    settle(&mut rt);
+    let elements = rt.elements();
+    let line = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("window-crash-notice"))
+        .unwrap();
+    assert_eq!(line.role, "status");
+    assert_eq!(line.fill, rune::Color::TRANSPARENT);
+    let words = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("window-crash-notice-words"))
+        .unwrap();
+    assert_eq!(
+        words.text.as_deref(),
+        Some("Locust closed unexpectedly last time. Your conversations are saved.")
+    );
+    assert!(rt.find("feedback-sheet").is_none());
+
+    click(&mut rt, "window-crash-report");
+    assert!(rt.find("feedback-sheet").is_some());
+    assert!(rt.state.feedback_dialog.conversation.is_none());
+    assert!(rt.state.feedback_dialog.last_sent.is_none());
+    click(&mut rt, "feedback-cancel");
+    click(&mut rt, "window-crash-dismiss");
+    assert!(rt.find("window-crash-notice").is_none());
+    rt.update(|s, _| s.page = pages::Page::Board);
+    settle(&mut rt);
+    assert!(rt.find("window-crash-notice").is_none());
+}
+
+#[test]
 fn report_shows_what_it_sends_and_sends_nothing_until_pressed() {
     let (_dirs, _store, mut rt) = window();
     rt.update(|s, tx| {

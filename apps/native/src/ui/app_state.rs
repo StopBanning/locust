@@ -820,6 +820,7 @@ pub(super) struct State {
     /// Expanded "What Locust sent" disclosures on `CheckFixLine` items.
     pub(super) open_check_fix_prompts: std::collections::HashSet<String>,
     pub(super) last_restore: Option<locust_core::profile_backup::RestoreOutcome>,
+    pub(super) window_crash_notice: window_crash_notice::Notice,
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
     pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
@@ -1308,6 +1309,7 @@ impl Default for State {
             running_checks: HashMap::new(),
             open_check_fix_prompts: std::collections::HashSet::new(),
             last_restore: None,
+            window_crash_notice: Default::default(),
             restore_folders: Default::default(),
             restore_apply: Latest::default().own_workers(),
             folder_remote_jobs: HashMap::new(),

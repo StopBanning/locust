@@ -54,6 +54,8 @@ mod free_offer;
 mod busy_continue;
 #[path = "ui/update_banner.rs"]
 mod update_banner;
+#[path = "ui/window_crash_notice.rs"]
+mod window_crash_notice;
 #[path = "ui/quit_to_install.rs"]
 mod quit_to_install;
 #[path = "ui/failure_offers.rs"]
@@ -3776,6 +3778,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.demo {
         return changed || words;
     }
+    changed |= window_crash_notice::poll(s, tx);
     changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
@@ -4586,9 +4589,11 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         if let Err(why) = engine.shutdown_receipt() {
             quit_to_install::record_failed_quit();
             eprintln!("{why}");
+            window_crash_notice::close();
             std::process::exit(1);
         }
     }
+    window_crash_notice::close();
 }
 
 /// In a test, what quitting stops: only the turn of the conversation this window has open, waited for, never another
@@ -5045,6 +5050,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
         .children(update_banner::restart_notice_banner(s, &p))
+        .children(window_crash_notice::view(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body)
@@ -6176,6 +6182,7 @@ fn main() {
     }
 
     if !headless && let Some(store) = locust_core::native::store() {
+        window_crash_notice::start(&store);
         // Only while no engine has the stores; an engine still exiting from the last Restore and restart gets a moment.
         // Windows already holds the engine lease; do not take it recursively.
         #[cfg(all(windows, not(test)))]
@@ -6239,6 +6246,7 @@ fn main() {
     #[cfg(any(test, feature = "tooling"))]
     let app = startup_times_watch(app);
     app.run();
+    window_crash_notice::close();
     #[cfg(any(test, feature = "tooling"))]
     if startup_times::running() {
         let marks = startup_times::marks();
