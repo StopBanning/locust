@@ -160,6 +160,8 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("scout-preparing.lock", "the shared Scout fix-preparation gate on this computer"),
     ("compare-operations", "the worker locks of comparisons in progress on this computer"),
     ("compares-write.lock", "the shared comparison receipt writer lock on this computer"),
+    ("own-models.json.lock", "the shared own-models writer lock on this computer"),
+    ("folder-writes", "the locks of folders a kept copy's changes are going into on this computer"),
     ("queue-dispatch", "the live queued Send receipt leases on this computer"),
     ("folders.json.lock", "the shared folder registry writer lock on this computer"),
     ("restored-folder-plan.json", "the local receipt of a partially applied restored-folder move"),
@@ -1205,6 +1207,61 @@ mod tests {
             .any(|v| v == "own-models.json"));
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn job259_backup_vouches_for_the_copy_when_an_ordinary_roster_edit_lands_during_it() {
+        // A small local profile with only a roster: a user edits the roster just
+        // after its bytes have been copied, before the manifest is made.
+        struct RemoveDirs(PathBuf);
+        impl Drop for RemoveDirs {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let top = std::env::temp_dir().join(format!(
+            "locust-job259-copy-receipt-{}", crate::invariants::unique_nanos()
+        ));
+        let _cleanup = RemoveDirs(top.clone());
+        let root = top.join("profile");
+        let parent = top.join("backups");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        let roster = root.join("teammates.json");
+        let initial = json!({
+            "schemaVersion": 15, "teammates": [{"name": "Wren"}],
+            "missionOwners": {}, "settings": {}
+        });
+        let mut changed = initial.clone();
+        changed["teammates"][0]["name"] = json!("Wren with a longer name");
+        let initial = format!("{initial}\n").into_bytes();
+        let changed = format!("{changed}\n").into_bytes();
+        assert_ne!(initial.len(), changed.len());
+        assert_ne!(Sha256::digest(&initial), Sha256::digest(&changed));
+        fs::write(&roster, &initial).unwrap();
+
+        let mut edits = 0;
+        let written = write_backup_with_copy(&root, &parent, "0.614.0", at(), |from, to| {
+            fs::copy(from, to)?;
+            if from == roster.as_path() {
+                edits += 1;
+                fs::write(from, &changed)?;
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(edits, 1, "the normal source edit happened inside the actual backup copy");
+        assert_eq!(fs::read(&roster).unwrap(), changed);
+        assert_eq!(fs::read(written.folder.join("profile/teammates.json")).unwrap(), initial);
+
+        // The actual fresh backup preview must accept its own manifest. Both
+        // byte count and digest are promises about the copy, not the newer source.
+        let preview = read_backup(&written.folder, "0.614.0").unwrap();
+        let file = preview.manifest.files.iter().find(|row| row.path == "teammates.json").unwrap();
+        assert_eq!(file.bytes, initial.len() as u64);
+        assert_eq!(file.sha256, format!("{:x}", Sha256::digest(&initial)));
+        assert_eq!(written.bytes, initial.len() as u64);
+        assert_eq!(preview.bytes, written.bytes);
+        assert_eq!(preview.manifest.counts.teammates, 1);
     }
 
     #[test]

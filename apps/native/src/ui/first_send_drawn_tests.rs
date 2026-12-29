@@ -90,9 +90,22 @@ fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_w
         s.attached = vec!["notes.md".into()];
     });
     rt.frame(0.05);
-    assert!(texts(&rt).iter().any(|text| text == "Antigravity no longer offers gemini-4-argon."));
+    let said = |rt: &Runtime<State>| texts(rt).iter().any(|text| text == "Antigravity no longer offers gemini-4-argon.");
+    assert!(said(&rt));
+    // The list is the signed-in account's: another account may have the model still.
+    rt.update(|s, _| s.teammates[0].account = Some("work".into()));
+    rt.frame(0.05);
+    assert!(!said(&rt));
+    rt.update(|s, _| s.teammates[0].account = None);
+    rt.frame(0.05);
     press(&mut rt, "missing-model-picker");
     rt.frame(0.05);
+    rt.frame(0.05);
+    // A first look at the models takes a moment; the search has the cursor as soon as they are there.
+    rt.update(|s, _| { s.models.insert("tm_codec".into(), crate::engine::parse_models(r#"[{"runtime":"antigravity","models":[{"id":"gemini-new","name":"Gemini New","efforts":[]}]}]"#).unwrap()); });
+    rt.frame(0.05);
+    rt.frame(0.05);
+    assert!(rt.elements().into_iter().any(|e| !e.exiting && e.focused && e.key.as_deref() == Some("model-search")));
     assert_eq!(rt.state.model_menu.as_deref(), Some("tm_codec"));
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
@@ -101,6 +114,8 @@ fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_w
     rt.update(|s, _| s.model_menu = None);
     rt.update(|s, tx| crate::composer_wiring::submit_composer(s, tx, false));
     assert!(rt.state.flight.is_some());
+    rt.frame(0.05);
+    assert!(!said(&rt), "nothing to choose for a turn that is on its way");
 }
 
 /// What the window shows just after a press that sent `words`: the person's words, no welcome, no "Connect a runtime…",

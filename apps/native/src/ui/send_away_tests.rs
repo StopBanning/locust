@@ -808,6 +808,35 @@ fn confirmed_first_send_refusal_offers_send_again_for_the_restored_message() {
     assert_eq!(received.recv_timeout(ARRIVES).unwrap(), (None, SECOND.to_owned()));
 }
 
+/// "Send again" is for the message that was refused, as it was: not for other words or files, not for an older refusal,
+/// and not while a message from the same box may have gone out already.
+#[test]
+fn send_again_is_only_for_the_very_message_that_was_refused() {
+    let TwoStarts { mut rt, first, second, landed, .. } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, Err(engine::DOWN.into()));
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, SECOND);
+    let offered = |rt: &mut Runtime<State>| { rt.frame(0.05); rt.find("first-send-again").is_some() };
+    let (id, origin) = send_away::unanswered_here(&rt.state).map(|(origin, id)| (id, origin.clone())).expect("the first may have gone out");
+    assert!(!offered(&mut rt), "a second press could send beside a message nobody has answered for");
+    rt.update(|s, _| { send_away::forget_unanswered(s, id).unwrap(); });
+    assert!(offered(&mut rt));
+
+    rt.update(|s, _| s.draft.replace_text("Other words"));
+    assert!(!offered(&mut rt));
+    rt.update(|s, _| s.draft.replace_text(SECOND));
+    assert!(offered(&mut rt));
+    let files = rt.state.attached.clone();
+    rt.update(|s, _| s.attached.push("another.md".into()));
+    assert!(!offered(&mut rt));
+    rt.update(|s, _| s.attached = files);
+    assert!(offered(&mut rt));
+
+    // The first one's refusal, read late, does not take the newer one's place.
+    rt.update(|s, _| send_away::remember_first_refusal(s, &origin, 0));
+    assert!(offered(&mut rt));
+}
+
 #[test]
 fn unconfirmed_first_send_offers_draft_recovery_without_a_retry_button() {
     let TwoStarts { mut rt, first, second, landed, .. } = two_new_conversations_starting();

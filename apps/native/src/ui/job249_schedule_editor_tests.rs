@@ -328,3 +328,175 @@ fn job253_routine_save_omits_blank_step_seats_and_keeps_the_right_handoff() {
     assert_eq!(row["steps"],json!(["Read the fixture","Then read the notes"]));
     assert_eq!(row["handOffs"][1]["askFirst"],true);
 }
+
+
+// Electron RoutineDialog.tsx:622–634,659–669,710–720; shell.css:10821–10830
+// gives every .lc-input its surface and primary ink. Look at the glyph
+// instances inside the real input, not just its value or declared colour.
+fn schedule_control_paints_its_words(rt: &Runtime<State>, key: &str, surface: &str, dark: bool) {
+    let [x, y, w, h] = element(rt, key).rect;
+    let surface_rect = element(rt, surface).rect;
+    let look = crate::look::controls::Look::new(dark);
+    let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a,b)| (*a-b).abs() < 0.005);
+    let ink = look.c("text-primary");
+    let ground = look.c("bg-raised");
+    let painted_surface = rt.instances.iter().find(|i| {
+        i.rect.iter().zip(surface_rect).all(|(a,b)| (*a-b).abs() < 0.75)
+            && [ground.premul(1.0), ground.premul_srgb(1.0)].iter().any(|c| close(*c, i.fill))
+    }).expect("the input's surface is actually painted");
+    let mut count = 0;
+    for glyph in rt.instances.iter().filter(|i| {
+        let [gx, gy, gw, gh] = i.rect;
+        i.params[1] == rune::render::KIND_GLYPH && gx >= x - 1.0 && gx + gw <= x+w+1.0
+            && gy >= y - 1.0 && gy+gh <= y+h+1.0
+    }) {
+        count += 1;
+        assert!([ink.premul(1.0), ink.premul_srgb(1.0)].iter().any(|c| close(*c, glyph.fill)),
+            "{key} dark={dark}: visible glyph paint {:?}, not the primary ink", glyph.fill);
+        assert!(glyph.fill[..3].iter().zip(&painted_surface.fill[..3]).any(|(a,b)| (*a-*b).abs() > 0.3),
+            "{key} dark={dark}: glyph and its painted background must have contrast");
+    }
+    assert!(count >= 4, "{key} dark={dark}: date/time glyphs really drawn ({count})");
+}
+
+#[test]
+fn job259_once_date_and_time_remain_visible_when_picked_and_edited_in_both_themes() {
+    for dark in [false, true] {
+        let fixture = Fixture::new(json!({"kind":"weekly","days":[1],"at":"09:00"}));
+        let mut rt = window(&fixture);
+        rt.update(move |s, _| s.appearance = Some(dark));
+        settle(&mut rt);
+        open(&mut rt);
+        for kind in ["weekly", "daily"] {
+            if kind == "daily" { press(&mut rt, "routine-schedule-kind-daily"); }
+            let key = format!("routine-schedule-value-{kind}");
+            schedule_control_paints_its_words(&rt, &key, &key, dark);
+        }
+        press(&mut rt, "routine-schedule-kind-once");
+        let date = "routine-schedule-value-once";
+        let time = "routine-schedule-once-time";
+        let shell = "routine-schedule-once-clock";
+        schedule_control_paints_its_words(&rt, date, shell, dark);
+        schedule_control_paints_its_words(&rt, time, shell, dark);
+
+        let tomorrow = (chrono::Local::now().date_naive() + chrono::Duration::days(2))
+            .format("%Y-%m-%d").to_string();
+        replace(&mut rt, date, &tomorrow);
+        replace(&mut rt, time, "19:25");
+        assert_eq!(element(&rt, date).text.as_deref(), Some(tomorrow.as_str()));
+        assert_eq!(element(&rt, time).text.as_deref(), Some("19:25"));
+        schedule_control_paints_its_words(&rt, date, shell, dark);
+        schedule_control_paints_its_words(&rt, time, shell, dark);
+        assert_eq!(fixture.saved(), json!({"kind":"weekly","days":[1],"at":"09:00"}),
+            "all choices and edits were only in the open form");
+    }
+}
+
+// RoutineDialog.tsx:491–505: open Select before choosing a hand-off; opening
+// alone must not alter the draft. A cancellation is not a save.
+#[test]
+fn job259_step_owner_opens_before_it_changes_and_cancel_keeps_saved_bytes() {
+    let f = Fixture::new(Value::Null);
+    let mut record = crate::routines::list(&f.store).unwrap();
+    record["routines"][0]["handOffs"] = json!([{"check": true}]);
+    f.store.save_json("routines.json", &record).unwrap();
+    let path = f.store.root().join("routines.json");
+    let before = std::fs::read(&path).unwrap();
+
+    let mut rt = window(&f);
+    open(&mut rt);
+    let owner = rt.state.routines.entry["teammateId"].as_str().unwrap().to_owned();
+    let first_other = rt.state.teammates.iter().find(|mate| mate.id != owner).expect("another teammate");
+    let (other_id, other_name) = (first_other.id.clone(), first_other.name.clone());
+    let hand_offs = rt.state.routines.entry["handOffs"].clone();
+    let key = "routine-step-who-0";
+    press(&mut rt, key);
+    assert_eq!(rt.state.routines.entry["handOffs"], hand_offs,
+        "merely opening the step owner's picker cannot reassign the step");
+    assert_eq!(element(&rt, key).role, "combobox");
+    assert_eq!(element(&rt, key).expanded, Some(true));
+
+    let options: Vec<_> = rt.elements().into_iter().filter(|e|
+        !e.exiting && e.role == "option").collect();
+    let option = options.iter().find(|e| e.label.as_deref() == Some(other_name.as_str()))
+        .expect("the first other teammate is offered");
+    assert!(options.first().unwrap().rect[1] < option.rect[1],
+        "the routine's usual runner is offered before another teammate");
+    assert!(options.first().unwrap().item_selected);
+    press(&mut rt, option.key.as_deref().expect("the option has a pointer seat"));
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], other_id.as_str());
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["check"], true);
+    assert_eq!(element(&rt, key).expanded, Some(false));
+
+    press(&mut rt, "routine-editor-cancel");
+    assert!(!present(&rt, "routine-editor"));
+    assert_eq!(std::fs::read(&path).unwrap(), before, "Cancel does not write the routine");
+    drop(rt);
+
+    let mut fresh = window(&f);
+    open(&mut fresh);
+    assert_eq!(fresh.state.routines.entry["handOffs"], hand_offs);
+}
+
+/// A pick from a list drawn before a step was taken out or added belongs to a step that has moved: nobody is changed.
+#[test]
+fn a_step_owner_picked_from_a_list_drawn_before_the_steps_moved_changes_nobody() {
+    let f = Fixture::new(Value::Null);
+    let mut rt = window(&f);
+    open(&mut rt);
+    for _ in 0..2 { press(&mut rt, "routine-step-add"); }
+    let (_, drawn) = step_owner_options(&rt.state, 1);
+    let before = rt.state.routines.entry["handOffs"].clone();
+    press(&mut rt, "routine-step-remove-0");
+    assert_eq!(rt.state.routines.steps.len(), 2, "step 2 is there still, and is another step");
+    rt.update(|s, _| drawn.choose(s, 1));
+    assert_eq!(rt.state.routines.entry["handOffs"][1]["teammateId"], before[1]["teammateId"]);
+    let (_, drawn) = step_owner_options(&rt.state, 1);
+    rt.update(|s, _| drawn.choose(s, 1));
+    assert!(rt.state.routines.entry["handOffs"][1]["teammateId"].is_string(), "a list drawn now is followed");
+}
+
+// A Save receipt can close the real editor while the person has a select
+// open. Opening it was not a draft edit, but no open picker may outlive the
+// editor. Deliberate Save here writes only the fixture's own routine.
+#[test]
+fn job259_pending_routine_save_closes_its_open_owner_picker() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let f = Fixture::new(Value::Null);
+    let mut rt = window(&f);
+    open(&mut rt);
+
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    rt.state.routines.write_gate = Some(Arc::new(move || {
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    assert!(element(&rt, "routine-save").focusable);
+    press(&mut rt, "routine-save");
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+
+    let key = "routine-step-who-0";
+    let original = rt.state.routines.entry["handOffs"].clone();
+    press(&mut rt, key);
+    assert_eq!(element(&rt, key).expanded, Some(true));
+    assert!(present(&rt, "routine-step-who-0-menu"));
+    assert_eq!(rt.state.routines.entry["handOffs"], original);
+
+    release.send(()).unwrap();
+    rt.update(|s, _| wait_for_write_test(s));
+    settle(&mut rt);
+    assert!(!present(&rt, "routine-editor"));
+    assert!(!present(&rt, "routine-step-who-0-menu"));
+    assert!(!rt.state.settings_panel.select.is_open(key), "the accepted Save's closing editor returned its picker");
+    let written = crate::routines::list(&f.store).unwrap();
+    assert_eq!(written["routines"].as_array().unwrap().len(), 1);
+    assert_eq!(written["routines"][0]["routineId"], "rt_fixture");
+    assert!(written["routines"][0]["handOffs"][0]["teammateId"].is_null());
+
+    open(&mut rt);
+    assert_eq!(element(&rt, key).expanded, Some(false));
+    assert!(!present(&rt, "routine-step-who-0-menu"));
+}

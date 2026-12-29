@@ -684,6 +684,25 @@ pub fn compare_worktree_changes(compare_id: &str, slot: CompareSlotId, root: &Pa
     Ok(tree_changes_of(&run_git_text(&args, &target)?))
 }
 
+/// Both gone, or both the same file: the same bytes, and to be run or not alike.
+fn same_file(mine: &Path, theirs: &Path) -> bool {
+    match (fs::symlink_metadata(mine), fs::symlink_metadata(theirs)) {
+        (Ok(a), Ok(b)) if a.is_file() && b.is_file() => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if (a.permissions().mode() ^ b.permissions().mode()) & 0o100 != 0 {
+                    return false;
+                }
+            }
+            a.len() == b.len() && matches!((crate::routine_copy::hash_of(mine), crate::routine_copy::hash_of(theirs)), (Ok(a), Ok(b)) if a == b)
+        }
+        (Ok(a), Ok(b)) if a.is_symlink() && b.is_symlink() => matches!((fs::read_link(mine), fs::read_link(theirs)), (Ok(a), Ok(b)) if a == b),
+        (Err(a), Err(b)) => a.kind() == std::io::ErrorKind::NotFound && b.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
 /// Keep this one, for a column that worked in a git worktree (Electron's `bringIn`): its changes from where it was cut
 /// go into the folder uncommitted, as a teammate editing the folder leaves them. It refuses, touching nothing, when the
 /// person has changed a file it changes (`YourChanges`), or when the folder has moved on so the change no longer
@@ -693,7 +712,8 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     let target = root.join(&name);
     let base = worktree_base(base)?;
     run_git_text(&["add", "-A"], &target)?;
-    let mut changed = vec!["diff", "--cached", "--name-only", "-z", base, "--"];
+    // Both names of a file it moved: the person may have changed the one it moved away.
+    let mut changed = vec!["diff", "--cached", "--name-only", "--no-renames", "-z", base, "--"];
     changed.extend_from_slice(&NOT_BYPRODUCTS);
     // A diff git could not make is a refusal, never "nothing changed": Keep would remove the column's work.
     let (code, out, stderr) = run_git_output(&changed, &target)?;
@@ -704,8 +724,15 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     if files.is_empty() {
         return Ok(BringIn::Nothing);
     }
+    // Already as the copy has it: an earlier Keep wrote it, and Locust ended before it could record that it had.
+    let (there, coming): (Vec<&String>, Vec<&String>) = files.iter().partition(|path| {
+        matches!((in_folder(folder, path), in_folder(&target, path)), (Ok(mine), Ok(theirs)) if same_file(&mine, &theirs))
+    });
+    if coming.is_empty() {
+        return Ok(BringIn::Brought(files));
+    }
     let status = run_git_text(&["status", "--porcelain", "-z", "--untracked-files=all"], folder)?;
-    let yours: Vec<String> = crate::worktrees::status_entries_of(&status).into_iter().map(|(_, path)| path).filter(|p| files.contains(p)).collect();
+    let yours: Vec<String> = crate::worktrees::status_entries_of(&status).into_iter().map(|(_, path)| path).filter(|p| coming.contains(&p)).collect();
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }
@@ -714,13 +741,15 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     let patch = git_dir.join(format!("locust-bring-in-{name}.patch"));
     let patch_str=crate::child_paths::text(&patch).map_err(|e|e.to_string())?;
     let output = format!("--output={patch_str}");
+    let left_out: Vec<String> = there.iter().map(|path| format!(":(top,exclude,literal){path}")).collect();
     // From the repository's top: from a folder inside it, `git apply` skips every file outside that folder and says it is done.
     let top = PathBuf::from(run_git_text(&["rev-parse", "--show-toplevel"], folder)?.trim_end_matches(['\r', '\n']));
     let result = (|| {
         let mut diff = vec!["diff"];
         diff.extend_from_slice(&PLAIN_DIFF);
-        diff.extend_from_slice(&["--cached", "--binary", output.as_str(), base, "--"]);
+        diff.extend_from_slice(&["--cached", "--binary", "--no-renames", output.as_str(), base, "--"]);
         diff.extend_from_slice(&NOT_BYPRODUCTS);
+        diff.extend(left_out.iter().map(String::as_str));
         run_git_text(&diff, &target)?;
         if let Err(why) = run_git_text(&["apply", "--check", &patch_str], &top) {
             return Err(why.trim_start_matches("git apply:").trim().to_owned());
@@ -1117,6 +1146,44 @@ mod worktree_keep_tests {
         assert_eq!(git(&["rev-parse", "HEAD"], &t.folder), head);
         assert_eq!(git(&["diff", "--cached", "--name-only"], &t.folder).trim(), "");
         assert_eq!(status(&t.folder), vec![" M cart.py".to_owned(), "?? notes.md".to_owned()]);
+    }
+
+    /// Locust ended after the changes went in and before the comparison was marked kept: asked again, Keep finds its own
+    /// work there, finishes what is missing, and does not call it the person's.
+    #[test]
+    fn a_keep_that_was_cut_off_is_finished_by_the_next_one() {
+        let t = two_columns();
+        fs::remove_file(t.a.join("README.md")).unwrap();
+        fs::write(t.a.join("moved.md"), "mine\n").unwrap();
+        let keep = || bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap();
+        let all = BringIn::Brought(["README.md", "cart.py", "moved.md", "notes.md"].map(String::from).to_vec());
+        assert_eq!(keep(), all);
+        assert_eq!(keep(), all);
+        // Cut off half-way: two files are in, one is not, and the moved one is still where it was.
+        fs::write(t.folder.join("README.md"), "mine\n").unwrap();
+        fs::remove_file(t.folder.join("notes.md")).unwrap();
+        assert_eq!(keep(), all);
+        assert_eq!(fs::read_to_string(t.folder.join("notes.md")).unwrap(), "summed items\n");
+        assert!(!t.folder.join("README.md").exists());
+        // What the person has changed since is theirs, the file it moved away too.
+        fs::write(t.folder.join("cart.py"), "my own edit\n").unwrap();
+        fs::write(t.folder.join("README.md"), "my own edit\n").unwrap();
+        assert_eq!(keep(), BringIn::YourChanges(vec!["README.md".into(), "cart.py".into()]));
+    }
+
+    /// The same words are not the same file when one is to be run and the other is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_the_same_words_that_cannot_be_run_is_not_already_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = two_columns();
+        let can_run = |file: PathBuf, mode: u32| fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        can_run(t.a.join("notes.md"), 0o755);
+        let keep = || bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base)).unwrap();
+        assert!(matches!(keep(), BringIn::Brought(_)));
+        assert!(fs::metadata(t.folder.join("notes.md")).unwrap().permissions().mode() & 0o100 != 0);
+        can_run(t.folder.join("notes.md"), 0o644);
+        assert_eq!(keep(), BringIn::YourChanges(vec!["notes.md".into()]));
     }
 
     #[test]

@@ -194,3 +194,74 @@ fn a11_flagged_paths_open_a_shared_dialog_before_the_platform_save_picker() {
     assert!(rt.file_dialog().is_none());
     assert!(rt.state.routines.export_dialog.is_none());
 }
+
+// The roster can land between a painted option and its press. The actual
+// item kept by the Select is Argon's ID, not whatever now stands second.
+#[test]
+fn job259_step_owner_held_pointer_pick_keeps_the_drawn_teammate_after_roster_reorder() {
+    let mut rt = window();
+    press(&mut rt, "routine-edit-rt_review");
+    let key = "routine-step-who-0";
+    press(&mut rt, key);
+    let offered = "routine-step-who-0-teammate-argon";
+    let old = named(&rt, offered);
+    assert_eq!(old.role, "option");
+    assert_eq!(old.label.as_deref(), Some("Argon"));
+    let (x, y) = rt.find(offered).unwrap();
+    rt.pointer_down(x, y);
+    // Deliver a synthetic roster change with the pointer held; the next
+    // frame has not yet redrawn the list.
+    rt.update(|s, _| {
+        let a = s.teammates.iter().position(|mate| mate.id == "argon").unwrap();
+        let b = s.teammates.iter().position(|mate| mate.id == "scout").unwrap();
+        s.teammates.swap(a, b);
+    });
+    assert_eq!(named(&rt, offered).rect, old.rect);
+    assert_eq!(rt.state.teammates.iter().filter(|mate| mate.id != "codec").next().unwrap().id, "scout");
+    rt.pointer_up(x, y);
+    frame(&mut rt);
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], "argon",
+        "the held press belongs to Argon, never to the teammate now at that index");
+    assert_eq!(named(&rt, key).expanded, Some(false));
+}
+
+fn a24_select_ax(tree: &Value, key: &str) -> Option<Value> {
+    if tree["key"] == key { return Some(tree.clone()); }
+    tree["children"].as_array()?.iter().find_map(|child| a24_select_ax(child, key))
+}
+
+// A keyboard highlight isn't a commit. If its teammate has been removed
+// before Enter, leave the draft untouched; a remaining teammate is not a
+// substitute for that retired option.
+#[test]
+fn job259_step_owner_keyboard_choice_of_withdrawn_teammate_leaves_draft_unchanged() {
+    let mut rt = window();
+    press(&mut rt, "routine-edit-rt_review");
+    let key = "routine-step-who-0";
+    press(&mut rt, key);
+    let before = rt.state.routines.entry["handOffs"].clone();
+    rt.key(rune::Key::Down.into());
+    frame(&mut rt);
+    let highlighted = a24_select_ax(&rt.accessibility_json(), key).unwrap();
+    assert_eq!(highlighted["activeDescendant"], "routine-step-who-0-teammate-argon");
+    assert_eq!(rt.state.routines.entry["handOffs"], before);
+
+    rt.update(|s, _| s.teammates.retain(|mate| mate.id != "argon"));
+    assert_eq!(a24_select_ax(&rt.accessibility_json(), key).unwrap()["activeDescendant"],
+        "routine-step-who-0-teammate-argon", "the last drawn highlight remains Argon");
+    rt.key(rune::Key::Enter.into());
+    frame(&mut rt);
+    assert_eq!(rt.state.routines.entry["handOffs"], before,
+        "the departed highlighted teammate is refused, without picking Scout");
+    assert_eq!(named(&rt, key).expanded, Some(false));
+
+    // An explicit choice from the new list still works.
+    press(&mut rt, key);
+    assert!(rt.find("routine-step-who-0-teammate-argon").is_none());
+    assert!(rt.find("routine-step-who-0-teammate-scout").is_some());
+    rt.key(rune::Key::Down.into());
+    frame(&mut rt);
+    rt.key(rune::Key::Enter.into());
+    frame(&mut rt);
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], "scout");
+}

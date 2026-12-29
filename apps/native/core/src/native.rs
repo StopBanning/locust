@@ -4922,8 +4922,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         if let Some(hook)=hook{hook(&id);}
     }
     // The conversation keeps these references for its next turns (bind), with the folder this turn stood in.
-    let attached_ids: Vec<String> = attached.iter().map(|i| i.id.clone()).collect();
-    if let Err(error) = crate::references::bind(&store, &id, previous.as_deref(), &attached_ids, Some(&folder_text)) {
+    if let Err(error) = reference_lease.bind(&id, previous.as_deref(), Some(&folder_text)) {
         eprintln!("The conversation's references were not kept: {error}");
     }
     // The references have been held since their prompt paths were selected, above.

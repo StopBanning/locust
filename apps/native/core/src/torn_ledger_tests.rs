@@ -316,3 +316,143 @@ fn a_record_with_a_bad_line_is_called_damaged_and_offers_no_resume() {
     let read = read_transcript(&path);
     assert!(matches!(read.recovery, Some(crate::recovery::Offer::Refused(_))), "{:?}", read.recovery);
 }
+
+// Job259 D: an ordinary saved conversation can be cut off anywhere in its
+// UTF-8 text, including in the middle of a multibyte letter and just before
+// the line's final newline. Each cut must give precisely the complete prefix.
+// Use the actual file reader and handoff's settled-history reader, not a
+// synthetic parser oracle or a guessed maximum valid byte offset.
+#[test]
+fn job259_every_byte_cut_preserves_the_saved_prefix_without_handoff_or_write() {
+    let mut reply = record(2);
+    reply["event"]["payload"]["text"] = json!("A note about café, 東京 and ☕.");
+    let mut ending = record(3);
+    ending["event"]["type"] = json!("run.completed");
+    ending["event"]["payload"] = json!({});
+    let records = [header(), record(1), reply, ending];
+    let lines: Vec<String> = records.iter().map(line).collect();
+    let bytes = lines.concat().into_bytes();
+    let mut ends = Vec::new();
+    let mut end = 0;
+    for text in lines {
+        end += text.len();
+        ends.push(end);
+    }
+    assert!(bytes.iter().any(|b| *b >= 128), "fixture has real multibyte text");
+    let folder = Folder::new();
+    let path = folder.0.join(format!("{ID}.jsonl"));
+    for cut in 0..=bytes.len() {
+        let before = &bytes[..cut];
+        fs::write(&path, before).unwrap();
+        let kept = ends.iter().filter(|&&end| end <= cut).count();
+        let mut issues = Vec::new();
+        if cut != 0 && !ends.contains(&cut) {
+            issues.push(Issue::TruncatedTail);
+        }
+        if kept == 0 {
+            issues.push(Issue::InvalidRecord);
+        }
+        let recovered = read_ledger(&path).unwrap();
+        assert_eq!(recovered.records, records[..kept], "cut {cut}: exactly the newline-terminated records");
+        assert_eq!(recovered.unreadable, kept == 0, "cut {cut}");
+        assert_eq!(recovered.issues, issues, "cut {cut}");
+        let transcript = read_transcript(&path);
+        assert_eq!(transcript.issues, issues, "cut {cut}: the reopened transcript reports the same damage");
+        assert_eq!(transcript.metadata.as_ref().map(|m| m.mission_id.as_str()), (kept > 0).then_some(ID), "cut {cut}");
+        assert_eq!(read_settled_handoff(&path, ID).is_ok(), cut == bytes.len(), "cut {cut}: no handoff without a whole terminal receipt");
+        assert_eq!(fs::read(&path).unwrap(), before, "cut {cut}: reopening does not change a saved byte");
+    }
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "the reader creates no side files at any cut");
+}
+
+// A cut final JSON line is one kind of damage; a line ended by an older
+// writer after an interrupted write is another. Neither is a readable final
+// record for a later writer. Use valid housekeeping inputs and a real local
+// ledger for each test. A successful clean run first ensures the operation
+// is not simply refused for an unrelated fixture reason.
+fn append_honestly_after_damage(
+    append: fn(&Path) -> io::Result<()>,
+    closed_line: bool,
+    warm_tail: bool,
+) {
+    let folder = Folder::new();
+    let path = folder.write(ID, &prefix(), false);
+    if warm_tail {
+        crate::ledger_write::append_note(&path, "host.carry_on", "The fixture is readable.").unwrap();
+    } else {
+        let control = Folder::new();
+        let control_path = control.write(ID, &prefix(), false);
+        append(&control_path).unwrap();
+        let read = read_ledger(&control_path).unwrap();
+        assert!(read.issues.is_empty() && !read.unreadable);
+        assert_eq!(read.records.len(), 3, "clean control really appended a record");
+    }
+    // Take the next ordinary reply line and lose its second half. The
+    // physical newline may be absent or present, depending on how it was
+    // left. These inputs are a normal interrupted local write.
+    let next = line(&record(3));
+    let mut suffix = next[..next.len() / 2].as_bytes().to_vec();
+    if closed_line {
+        suffix.push(b'\n');
+    }
+    std::io::Write::write_all(&mut OpenOptions::new().append(true).open(&path).unwrap(), &suffix).unwrap();
+    let before = fs::read(&path).unwrap();
+    let expected = read_ledger(&path).unwrap();
+    assert!(!expected.unreadable);
+    assert_eq!(expected.issues, if closed_line { vec![Issue::InvalidRecord] } else { vec![Issue::TruncatedTail] });
+    let result = append(&path);
+    // Even an unreachable new receipt would make the file grow and tell
+    // the caller that its evidence was saved. Do not report that as Ok.
+    assert_eq!(fs::read(&path).unwrap(), before, "an append must not write past a record the reader cannot keep");
+    assert!(result.is_err(), "a saved receipt cannot truthfully be reported past a damaged line");
+    assert_eq!(read_ledger(&path).unwrap(), expected);
+}
+
+fn job259_append_note(path: &Path) -> io::Result<()> {
+    crate::ledger_write::append_note(path, "host.carry_on", "A fixture note about the previous turn.")
+}
+fn job259_append_peer(path: &Path) -> io::Result<()> {
+    crate::ledger_write::append_peer_links(path, &[("posted", "fixture_message", "tm_fixture", NOW)])
+}
+fn job259_append_host_failure(path: &Path) -> io::Result<()> {
+    crate::ledger_write::append_host_failure(path, "runtime-transport-failed", "The fixture stopped.", NOW)
+}
+
+#[test]
+fn job259_note_refuses_a_closed_but_incomplete_line() {
+    append_honestly_after_damage(job259_append_note, true, false);
+}
+
+#[test]
+fn job259_peer_link_refuses_a_closed_but_incomplete_line() {
+    append_honestly_after_damage(job259_append_peer, true, false);
+}
+
+#[test]
+fn job259_warmed_tail_does_not_hide_damage_from_peer_link() {
+    append_honestly_after_damage(job259_append_peer, true, true);
+}
+
+#[test]
+fn job259_open_incomplete_line_refuses_all_three_housekeeping_writes() {
+    for append in [job259_append_note as fn(&Path) -> io::Result<()>, job259_append_peer, job259_append_host_failure] {
+        append_honestly_after_damage(append, false, false);
+    }
+}
+
+#[test]
+fn job259_host_failure_also_refuses_a_closed_incomplete_line() {
+    append_honestly_after_damage(job259_append_host_failure, true, false);
+}
+
+#[test]
+fn job259_edit_check_refuses_a_closed_but_incomplete_line() {
+    fn append(path: &Path) -> io::Result<()> {
+        crate::ledger_write::append_edit_check(path, &json!({
+            "outcome":"passed", "command":"fixture check", "newLines":[],
+            "unchanged":false, "first":true, "occurredAt":NOW
+        }))
+    }
+    append_honestly_after_damage(append, true, false);
+    append_honestly_after_damage(append, false, false);
+}

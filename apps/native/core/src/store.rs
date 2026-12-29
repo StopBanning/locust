@@ -112,6 +112,11 @@ pub fn local_folders(
     Some((PathBuf::from(native), electron))
 }
 
+/// A folder while a copy's changes go into it: `Store::hold_folder`.
+pub struct FolderLease {
+    _lock: crate::shared_write::Locked,
+}
+
 /// Kept by the window that admitted a durable queue removal. The receipt
 /// survives the lease, but a second window cannot recover a still-live send.
 pub struct QueueDispatchLease {
@@ -290,6 +295,15 @@ impl Store {
         crate::shared_write::try_lock_at(self, &dir, &name).map(|lock| QueueDispatchLease { _lock: lock })
     }
 
+    /// One copy's changes at a time go into a folder. Two of them (a comparison's and a routine's, or from two windows)
+    /// would each find the folder as it was, and the second would write over the first.
+    pub fn hold_folder(&self, folder: &Path) -> Result<FolderLease, String> {
+        use sha2::{Digest, Sha256};
+        let folder = resolved(folder).map_err(|e| format!("The folder could not be read: {e}"))?;
+        let name = format!("{:x}", Sha256::digest(folder.as_os_str().as_encoded_bytes()));
+        crate::shared_write::hold(&self.root.join("folder-writes"), &name).map(|lock| FolderLease { _lock: lock })
+    }
+
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
     pub fn attachments_dir(&self) -> io::Result<PathBuf> {
         self.check(&self.root.join(".locust").join("attachments"))
@@ -404,6 +418,12 @@ impl Store {
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
+        let body = value.to_string();
+        // The reader's bound also belongs at the routine store's only
+        // publication boundary, including saved execution and history.
+        if name == "routines.json" && body.len() as u64 > most_bytes(name) {
+            return Err("Routine store is full; reduce saved routines before starting more work.".into());
+        }
         let tmp = format!(
             "{name}.{}.tmp",
             crate::native::uuid_v4().map_err(|e| e.to_string())?
@@ -412,7 +432,7 @@ impl Store {
         {
             let _=path;
             self.write_checked_replacement(&self.root,name,&tmp,true,|file|{
-                file.write_all(value.to_string().as_bytes())?;
+                file.write_all(body.as_bytes())?;
                 file.sync_all()
             }).map_err(|e|e.to_string())
         }
@@ -422,7 +442,7 @@ impl Store {
                 .create_new_file_in(&self.root, &tmp)
                 .map_err(|e| e.to_string())?;
             let result = (|| {
-                file.write_all(value.to_string().as_bytes())?;
+                file.write_all(body.as_bytes())?;
                 file.sync_all()?;
                 self.check(&path)?;
                 std::fs::rename(self.root.join(&tmp), path)

@@ -931,6 +931,31 @@ mod engine {
         assert!(t.ledgers().is_empty());
     }
 
+    /// An app's message waits for a turn's end, and the end sends it. The engine that saw the end may have gone before it
+    /// did: the next one to open its door sends the message, once, where that turn completed.
+    #[test]
+    fn a_message_left_waiting_by_an_engine_that_went_away_is_sent_as_the_next_one_opens_its_door() {
+        let t = Temp::new();
+        t.electron_turn("root_left", "Done.");
+        let _u = using(&t, "resume", |_| true, None);
+        native::set_open_folder(&t.store(), &t.0.join("work")).unwrap();
+        let queue = crate::app_queue::AppQueue::at(t.store().root());
+        queue.add("root_left", "Synthetic follow-up", "msg_left", "2026-12-29T00:00:00.000Z").unwrap().1.then_some(()).unwrap();
+        let door = crate::door::Door::for_store(t.store(), "fixture-locust");
+        assert!(t.ledgers().is_empty(), "making a door sends nothing");
+        // The turn before it is the person's own here, which the person lets apps see.
+        door.set_conversations(true);
+        door.load();
+        wait("the waiting message's turn", || t.ledgers().first().is_some_and(|p| kinds(p).last().map(String::as_str) == Some("run.completed")));
+        wait("the message to leave the queue", || queue.list().unwrap().is_empty());
+        finished("root_left");
+        // A window that joins later loads the same door again.
+        door.load();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(t.ledgers().len(), 1);
+        door.dispose();
+    }
+
     /// The same press with the session free starts the turn and takes the lock.
     #[test]
     fn a_decision_press_with_the_session_free_takes_the_lock() {

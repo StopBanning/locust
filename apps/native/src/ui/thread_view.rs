@@ -1192,23 +1192,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     .ok_or_else(|| {
                                         "Native data folder could not be determined.".to_owned()
                                     })
-                                    .and_then(|store| {
-                                        let team = people::team(store)?;
-                                        let mut entry = team["teammates"]
-                                            .as_array()
-                                            .and_then(|arr| {
-                                                arr.iter()
-                                                    .find(|t| t["teammateId"] == switch_id)
-                                                    .cloned()
-                                            })
-                                            .ok_or_else(|| {
-                                                "That teammate is not in Locust any more."
-                                                    .to_owned()
-                                            })?;
-                                        entry["route"]["model"] = serde_json::json!(next_model);
-                                        people::save_teammate(store, entry)?;
-                                        Ok(())
-                                    });
+                                    .and_then(|store| people::change_teammate(store, &switch_id, "That teammate is not in Locust any more.",
+                                        |entry| entry["route"]["model"] = serde_json::json!(next_model)));
                                 match saved {
                                     Ok(()) => {
                                         // The conversation's recorded route remains the old model.

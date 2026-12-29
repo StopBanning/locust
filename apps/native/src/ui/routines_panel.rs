@@ -115,6 +115,8 @@ pub(super) struct Panel {
     copy_open_root: Option<(PathBuf, PathBuf)>,
     write_pending: Option<(ShelfScope, WriteTarget, u64, u64, Option<EditorAtSave>)>,
     editor_generation: u64,
+    /// Changes when step slots shift within the current editor, independently of a Save receipt.
+    step_slots_generation: u64,
     refresh_after_write: bool,
     #[cfg(test)]
     write_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -242,6 +244,7 @@ impl Default for Panel {
             copy_open_root: None,
             write_pending: None,
             editor_generation: 0,
+            step_slots_generation: 0,
             refresh_after_write: false,
             #[cfg(test)]
             write_gate: None,
@@ -716,6 +719,7 @@ fn edit(s: &mut State, r: Value) {
     s.routines.error.clear();
     s.routines.editor_generation = s.routines.editor_generation.wrapping_add(1);
     s.settings_panel.select.close(ROUTINE_EVERY);
+    close_step_owner_picks(s);
     s.routines.truncated = false;
     s.routines.new_runner_prompt = false;
     s.routines.choose_runner = r["teammateId"].as_str().is_none_or(str::is_empty);
@@ -1122,13 +1126,18 @@ fn routine_select_face(s: &State, l: &crate::look::controls::Look, spec: crate::
     routine_select_face_words(s, l, spec, words, false)
 }
 fn routine_select_face_words(s: &State, l: &crate::look::controls::Look, spec: crate::settings_panel::components::Select<'_>, words: &str, schedule: bool) -> El {
-    let open = s.settings_panel.select.is_open(spec.key);
+    let face = routine_select_face_ink(s, l, spec.key, spec.label, words, schedule);
+    crate::settings_panel::components::select_with_face(s, spec, face)
+}
+
+fn routine_select_face_ink(s: &State, l: &crate::look::controls::Look, key: &'static str, label: &str, words: &str, schedule: bool) -> El {
+    let open = s.settings_panel.select.is_open(key);
     // shell.css:10821–10830,13465–13479,21938–21944: Select's chevron on an .lc-input.
     static CHEVRON: rune::Icon = rune::Icon {
         name: "routine-dialog-select-chevron", view: 16.0,
         body: r#"<path d="M5 7L8 10L11 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
     };
-    let mut face = row().key(spec.key).role("combobox").label(spec.label).a11y_value(words).expanded(open)
+    let mut face = row().key(key).role("combobox").label(label).a11y_value(words).expanded(open)
         .focusable(true).focus_ring(3.0, 0.0, l.c("focus-glow"))
         .self_start().h(34.0).px(11.0).gap(8.0).center_y().justify_between().radius(l.t.px("radius-button"))
         .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
@@ -1138,7 +1147,7 @@ fn routine_select_face_words(s: &State, l: &crate::look::controls::Look, spec: c
         // shell.css:4060–4064 and :10821–10830: a compact mono pick, 34px overall.
         face = face.py(2.0).border_layout();
     }
-    crate::settings_panel::components::select_with_face(s, spec, face)
+    face
 }
 
 fn runner_choice(s: &State, p: &Palette) -> El {
@@ -1230,6 +1239,7 @@ fn close_editor(s: &mut State) {
     s.routines.fields.clear();
     s.settings_panel.select.close(NEW_RUNNER);
     s.settings_panel.select.close(ROUTINE_EVERY);
+    close_step_owner_picks(s);
 }
 fn close_run(s: &mut State) {
     s.routines.run_dialog = None;
@@ -1271,6 +1281,7 @@ pub(super) fn dialog_layer(s: &State, p: &Palette) -> Option<El> {
         .child(motion::rises_in(crate::window_glass::frosted_surface(s, p.dark, frame), reduced))
         .children(new_runner_menu(s, p))
         .children(every_hours_menu(s, p))
+        .children(step_owner_menu(s, p))
         .children(import_owner_menu(s, p))
         .children(run_choice_menu(s, p))
         .modal(false, move |s: &mut State| kind.close(s)))
@@ -1445,6 +1456,7 @@ fn schedule_detail(l: &crate::look::controls::Look, words: &str) -> El {
 /// inside one labelled input shell; neither can reset the other.
 fn clock_seat(l: &crate::look::controls::Look, edit: &TextEdit, width: f32, key: &str, label: &str) -> El {
     text_input(edit, l.ty.control.mono()).single_line().h(26.0).w(width).px(3.0)
+        .color(l.c("text-primary"))
         .key(key).label(label).focus_ring(3.0, 0.0, l.c("focus-glow"))
 }
 
@@ -1677,6 +1689,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
             .key(format!("routine-step-remove-{i}")).label(format!("Remove step {}", i + 1))
             .on_press(move |s: &mut State| {
                 if s.routines.fields.is_empty() || s.routines.steps.get(i).is_none_or(|step| step.text != held) { return; }
+                close_step_owner_picks(s); // The remaining step indices shift.
+                s.routines.step_slots_generation = s.routines.step_slots_generation.wrapping_add(1);
                 s.routines.steps.remove(i);
                 for key in ["handOffs", "stepRoles"] {
                     if let Some(rows) = s.routines.entry[key].as_array_mut() && i < rows.len() { rows.remove(i); }
@@ -1693,7 +1707,10 @@ fn editor_view(s: &State, p: &Palette) -> El {
         add_step = add_step.disabled(true).focusable(false).help(format!("A routine holds {max_steps} steps at most"));
     } else {
         add_step = add_step.on_press(move |s: &mut State| {
-            if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps { s.routines.steps.push(step_field("")); }
+            if !s.routines.fields.is_empty() && s.routines.steps.len() < max_steps {
+                s.routines.step_slots_generation = s.routines.step_slots_generation.wrapping_add(1);
+                s.routines.steps.push(step_field(""));
+            }
         });
     }
     editor = editor.child(steps.child(add_step));
@@ -2503,36 +2520,125 @@ fn hand_off(s: &mut State, i: usize) -> &mut Value {
     &mut entry["handOffs"][i]
 }
 
+// RoutineDialog.tsx:491–505 and Select.tsx:244–250,329–354. Use the
+// shared Select's bound commit so an old row never resolves through the
+// roster's NEW position, even if it is reordered between drawing and pressing.
+const STEP_OWNER_KEYS: [&str; locust_core::routine_draft::MAX_ROUTINE_STEPS] = [
+    "routine-step-who-0",
+    "routine-step-who-1",
+    "routine-step-who-2",
+    "routine-step-who-3",
+    "routine-step-who-4",
+    "routine-step-who-5",
+    "routine-step-who-6",
+    "routine-step-who-7",
+    "routine-step-who-8",
+    "routine-step-who-9",
+    "routine-step-who-10",
+    "routine-step-who-11",
+];
+
+fn close_step_owner_picks(s: &mut State) {
+    for key in STEP_OWNER_KEYS {
+        s.settings_panel.select.close(key);
+    }
+}
+
+fn can_pick_step_owner(s: &State) -> bool {
+    s.teammates.len() > 1 || (s.routines.opened_as_chain && !s.teammates.is_empty())
+}
+
+struct StepOwnerOffer {
+    editor: u64,
+    slots: u64,
+    step: usize,
+    owner: String,
+    previous: Option<String>,
+    ids: Vec<Option<String>>,
+}
+
+impl StepOwnerOffer {
+    fn choose(&self, s: &mut State, picked: usize) {
+        if s.routines.fields.is_empty() || s.routines.editor_generation != self.editor
+            || s.routines.step_slots_generation != self.slots || s.routines.steps.get(self.step).is_none()
+            || !can_pick_step_owner(s) { return; }
+        let owner = s.routines.entry["teammateId"].as_str().unwrap_or("");
+        if owner != self.owner
+            || s.routines.entry["handOffs"][self.step]["teammateId"].as_str() != self.previous.as_deref()
+        { return; }
+        let Some(next) = self.ids.get(picked) else { return; };
+        if let Some(id) = next
+            && (id == owner || !s.teammates.iter().any(|mate| &mate.id == id)) { return; }
+        let at = hand_off(s, self.step);
+        if let Some(o) = at.as_object_mut() {
+            match next {
+                Some(id) => { o.insert("teammateId".into(), json!(id)); }
+                None => { o.remove("teammateId"); }
+            }
+        }
+    }
+}
+
+fn step_owner_options(s: &State, i: usize) -> (Vec<SelectOption>, StepOwnerOffer) {
+    let owner = s.routines.entry["teammateId"].as_str().unwrap_or("");
+    let key = STEP_OWNER_KEYS[i];
+    let usual = s.teammates.iter().find(|mate| mate.id == owner)
+        .map_or("The teammate who runs it".into(), |mate| format!("{} (runs it)", mate.name));
+    let mut options = vec![SelectOption { key: format!("{key}-runner"), words: usual, disabled: false }];
+    let mut ids = vec![None];
+    for mate in s.teammates.iter().filter(|mate| mate.id != owner) {
+        options.push(SelectOption {
+            key: format!("{key}-teammate-{}", mate.id), words: mate.name.clone(), disabled: false,
+        });
+        ids.push(Some(mate.id.clone()));
+    }
+    (options, StepOwnerOffer {
+        editor: s.routines.editor_generation, slots: s.routines.step_slots_generation, step: i,
+        owner: owner.to_owned(), previous: s.routines.entry["handOffs"][i]["teammateId"].as_str().map(str::to_owned), ids,
+    })
+}
+
+fn step_owner_select<'a>(i: usize, label: &'a str, options: &'a [SelectOption], offer: StepOwnerOffer)
+    -> (crate::settings_panel::components::SelectView<'a>, crate::settings_panel::components::SelectCommit)
+{
+    use crate::settings_panel::components::{SelectCommit, SelectView};
+    let current = offer.ids.iter().position(|id| id == &offer.previous);
+    (SelectView { key: STEP_OWNER_KEYS[i], label, current, options, disabled: false, width: 0.0 },
+        SelectCommit::Bound(std::sync::Arc::new(move |s, picked| offer.choose(s, picked))))
+}
+
+fn step_owner_menu(s: &State, p: &Palette) -> Option<El> {
+    if s.routines.fields.is_empty() || !can_pick_step_owner(s) { return None; }
+    let i = STEP_OWNER_KEYS.iter().position(|key| s.settings_panel.select.is_open(key))?;
+    s.routines.steps.get(i)?;
+    let label = format!("Who takes step {}", i + 1);
+    let (options, offer) = step_owner_options(s, i);
+    let (view, commit) = step_owner_select(i, &label, &options, offer);
+    crate::settings_panel::components::select_menu_with_commit(
+        &crate::look::controls::Look::of(p), s, view, commit)
+}
+
 /// Who takes the step and whether it checks (RoutineDialog's step row), and, from step 2 on, Wait for my OK first.
 fn step_choices(s: &State, i: usize, p: &Palette) -> El {
     let panel = &s.routines;
     let entry = &panel.entry["handOffs"][i];
-    let owner = panel.entry["teammateId"].as_str().unwrap_or("").to_owned();
-    let name_of = |id: &str| s.teammates.iter().find(|t| t.id == id).map(|t| t.name.clone());
     let l = crate::window_glass::dialog_look(s, p.dark);
     let mut choices = row().w_full().gap(6.0).center_y().flex_wrap();
     // RoutineDialog: the choices show with two teammates or more, and for one on their own when the routine is a chain
     // with a checker, so every step is theirs and the last still has to approve.
-    if s.teammates.len() > 1 || (panel.opened_as_chain && !s.teammates.is_empty()) {
-        let who = match entry["teammateId"].as_str() {
-            Some(id) => name_of(id).unwrap_or_else(|| id.to_owned()),
-            None => name_of(&owner).map_or("The teammate who runs it".into(), |n| format!("{n} (runs it)")),
-        };
-        let ids: Vec<String> = s.teammates.iter().map(|t| t.id.clone()).filter(|id| *id != owner).collect();
+    if can_pick_step_owner(s) && i < STEP_OWNER_KEYS.len() {
+        let label = format!("Who takes step {}", i + 1);
+        let (options, offer) = step_owner_options(s, i);
+        let (spec, commit) = step_owner_select(i, &label, &options, offer);
+        // Keep a no-longer-present saved teammate named until an explicit new choice.
+        let words = spec.current.and_then(|at| options.get(at)).map(|option| option.words.as_str())
+            .or_else(|| entry["teammateId"].as_str()).unwrap_or("");
+        // shell.css:17250–17254: 12rem minimum, .3rem vertical padding;
+        // the root has Chromium's 16px default, and .lc-input is 34px (10821–10830).
+        let face = routine_select_face_ink(s, &l, spec.key, spec.label, words, false)
+            .min_w(12.0 * 16.0).py(0.3 * 16.0).border_layout();
         choices = choices
-            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).role("button").focusable(true).label(format!("Who takes step {}: {who}", i + 1)).on_press(move |s: &mut State| {
-                let at = hand_off(s, i);
-                let now = at["teammateId"].as_str().map(str::to_owned);
-                let next = match now.and_then(|n| ids.iter().position(|id| *id == n)) {
-                    None => ids.first().cloned(),
-                    Some(k) => ids.get(k + 1).cloned(),
-                };
-                match (next, at.as_object_mut()) {
-                    (Some(id), Some(o)) => { o.insert("teammateId".into(), json!(id)); }
-                    (None, Some(o)) => { o.remove("teammateId"); }
-                    _ => {}
-                }
-            }))
+            .child(crate::settings_panel::components::select_with_commit(s, spec, face, commit))
             .child(form_checkbox(&l, &format!("routine-step-check-{i}"), "Checker: must approve", entry["check"] == true).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let on = at["check"] == true;

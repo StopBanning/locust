@@ -1524,6 +1524,7 @@ fn keep_files_with_engine(
     if keep_needs_bring_in(&cmp)
         && let Some(ref f) = folder
     {
+        let _turn = store.hold_folder(f)?;
         let res = if cmp.changes_in == Some(ChangesIn::Copy) {
             bring_in_copy(f, &cmp.compare_id, slot, &copy_root)
         } else {

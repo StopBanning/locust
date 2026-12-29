@@ -308,7 +308,7 @@ fn durable_row(row: &QueuedRow) -> Result<String, String> {
     serialize_queued(std::slice::from_ref(row))
 }
 
-const QUEUE_CHANGED: &str = "Saved messages changed in another Locust window. Review them before trying again.";
+pub(crate) const QUEUE_CHANGED: &str = "Saved messages changed in another Locust window. Review them before trying again.";
 
 fn validate_unique(rows: &[QueuedRow]) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();

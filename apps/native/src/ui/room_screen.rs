@@ -1644,7 +1644,6 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     }
 
     let mut feed = col().key("room-feed").w_full().gap(16.0).padding(20.0);
-    feed = feed.child(view_task_board(s, room, p, l));
 
     if room.posts.is_empty() {
         feed = feed.child(
@@ -1667,6 +1666,9 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             feed = feed.child(view_post(s, room, post, now_ms, p, l));
         }
     }
+    // RoomScreen.tsx:1332–1346: the task list belongs with the newest
+    // message, inside the very same bottom-following thread.
+    feed = feed.child(view_task_board(s, room, p, l));
 
     root = root.child(
         col()
@@ -1712,36 +1714,21 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
 }
 
 fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
-    let done_count = room.tasks.iter().filter(|t| t.state == "done").count();
-    let count_label = format!("{done_count} of {} done", room.tasks.len());
-    let mut board = col()
-        .key("room-tasks")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(crate::look::shape::ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASKS)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(label(l, "TASKS"))
-                .child(text(count_label).font(l.ty.label).color(p.muted).grow(1.0))
-                .child(
-                    button(l, "Add a task", Tone::Neutral, false)
-                        .key("room-task-add-open")
-                        .on_press_tx(|s: &mut State, tx| {
-                            s.rooms.adding_task = !s.rooms.adding_task;
-                            s.rooms.new_task_draft.replace_text("");
-                            if s.rooms.adding_task {
-                                // RoomScreen.tsx:1543, autoFocus.
-                                tx.focus_key("room-task-add-input");
-                            }
-                        }),
-                ),
-        );
+    // .lc-board (shell.css:4758–4765): the plan's quiet column,
+    // without the old raised card, padding or border.
+    let mut board = col().key("room-tasks").w_full().gap(l.t.px("space-3"));
+    if !room.tasks.is_empty() {
+        // RoomScreen.tsx:1361–1365; .lc-rail__meta (shell.css:9461–9466)
+        // and .lc-board__head (:4767–4772). No heading for an empty list.
+        let done = room.tasks.iter().filter(|task| task.state == "done").count();
+        let size = l.t.px("text-mono-caption");
+        board = board.child(text(format!("TASKS · {done} of {} done", room.tasks.len()))
+            .font(type_::SIDEBAR_MONO_CAPTION.tracking(0.04 * size))
+            .color(l.c("text-muted")));
+    }
+    for task in &room.tasks {
+        board = board.child(view_task_row(s, task, p, l));
+    }
 
     if s.rooms.adding_task {
         let rid = room.room_id.clone();
@@ -1749,7 +1736,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         board = board.child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(l.t.px("space-2"))
                 .center_y()
                 .child(
                     text_input(&s.rooms.new_task_draft, type_::BODY)
@@ -1803,10 +1790,22 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         }),
                 ),
         );
-    }
-
-    for task in &room.tasks {
-        board = board.child(view_task_row(s, task, p, l));
+    } else {
+        // RoomScreen.tsx:1514–1553 and shell.css:19269–19281: the quiet
+        // Add line takes the editor's place, left-aligned, until asked for.
+        board = board.child(row().key("room-task-add-open").self_start().role("button")
+            .label("Add a task").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
+            .child(text("+ Add a task")
+                .font(rune::TextStyle { size: l.t.px("text-description"), ..l.ty.body })
+                .color(l.c("text-muted")).group_color(l.c("text-primary")))
+            .on_press_tx(|s: &mut State, tx| {
+                s.rooms.adding_task = !s.rooms.adding_task;
+                s.rooms.new_task_draft.replace_text("");
+                if s.rooms.adding_task {
+                    // RoomScreen.tsx:1543, autoFocus.
+                    tx.focus_key("room-task-add-input");
+                }
+            }));
     }
     board
 }
@@ -4191,7 +4190,7 @@ mod tests {
         assert_eq!((4..8).filter(|i| rt.presented(&format!("room-answer-post_1-tm_{i}")).is_some()).count(), 0);
         assert_eq!((0..4).filter(|i| rt.presented(&format!("room-answer-post_1-tm_{i}")).is_some()).count(), 4);
         assert!(els.iter().filter_map(|e| e.text.as_deref()).any(|t| t.contains("Otto, Pike, Dell and Ember were not asked.")));
-        assert!(els.iter().filter_map(|e| e.text.as_deref()).any(|t| t == "1 of 2 done"));
+        assert!(els.iter().filter_map(|e| e.text.as_deref()).any(|t| t == "TASKS · 1 of 2 done"));
         assert!(els.iter().any(|e| e.label.as_deref() == Some("in hand")));
         assert!(els.iter().any(|e| e.label.as_deref() == Some("Actions for Map v2 to v3 payloads")));
         assert!(!els.iter().filter_map(|e| e.text.as_deref()).any(|t| matches!(t, "Assign" | "Remove" | "Reopen")));

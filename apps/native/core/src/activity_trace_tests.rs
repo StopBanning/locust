@@ -43,6 +43,81 @@ fn a_stopped_turn_that_ran_a_command_does_not_say_nothing_was_changed() {
     assert_eq!(trace(&read, false).text(), "stopped at 9s · nothing was changed · 1 tool call");
 }
 
+// Big Brother, 29 Dec: said only when it is certain.
+#[test]
+fn a_stopped_turn_says_nothing_was_changed_only_when_that_is_certain() {
+    let says = |sandbox: &str, steps: &[(&str, &str)]| {
+        let mut events = vec![start()];
+        for (n, (name, command)) in steps.iter().enumerate() {
+            let (at, id) = (2 + 2 * n as u64, format!("s{n}"));
+            events.extend(tool(at, &id, name, command, at as i64));
+        }
+        events.push(ev(20, "run.cancelled", json!({"process": {}}), 21));
+        let mut turn = crate::ledger::Transcript::default();
+        turn.metadata = Some(crate::ledger::Metadata { sandbox: sandbox.into(), ..Default::default() });
+        turn.apply(events.into_iter().map(|e| json!({"event": e})).collect());
+        let trace = turn.items.iter().find_map(|i| if let Item::Trace(t) = i { Some(t.text()) } else { None }).expect("a foot");
+        trace.contains("nothing was changed")
+    };
+    let commands = [("shell", "ls src"), ("shell", "npm test")];
+    assert!(says("read-only", &commands), "nothing can write in Ask and Plan");
+    for sandbox in ["workspace-write", "full-access", ""] {
+        assert!(!says(sandbox, &commands), "{sandbox}: a command names no file it changed");
+        assert!(!says(sandbox, &[("Agent", "Search")]), "{sandbox}: nor does a subagent");
+        assert!(!says(sandbox, &[("browser_click", "Send")]), "{sandbox}: a page can be sent something");
+        assert!(says(sandbox, &[("Read", "README.md"), ("Grep", "foo"), ("Glob", "*.rs"), ("WebSearch", "rust")]), "{sandbox}: it only looked");
+    }
+    for sandbox in ["read-only", "workspace-write"] {
+        for connector in ["mcp__claude_ai_Gmail__search_messages", "mcp_tool.gmail.read", "mcp"] {
+            assert!(!says(sandbox, &[(connector, "x")]), "{sandbox}: {connector} reaches past the folder");
+        }
+    }
+}
+
+#[test]
+fn a_subagents_connector_call_and_a_turn_too_long_to_show_leave_it_unsaid() {
+    let read = fold(&[vec![start()], tool(2, "a", "Read", "README.md", 1)].concat()).items;
+    let said = |trimmed| activity_trace_of(&read, &[], "cancelled", Some(false), None, trimmed).text().contains("nothing was changed");
+    assert!(said(false));
+    assert!(!said(true), "its first steps are not here to look at");
+    for (inner, certain) in [("Read", true), ("mcp__gmail__send", false)] {
+        let mut events = vec![start(), ev(2, "tool.started", json!({"itemId": "h", "name": "Agent", "command": "Search", "phase": "started"}), 1)];
+        events.extend(tool(3, "c", inner, "x", 2).into_iter().map(|mut e| { e["payload"]["parentItemId"] = json!("h"); e }));
+        let items = fold(&events).items;
+        assert!(items.iter().any(|i| matches!(i, Item::Tool { detail, .. } if detail.helper && detail.children.len() == 1)));
+        assert_eq!(activity_trace_of(&items, &events, "cancelled", Some(false), None, false).text().contains("nothing was changed"), certain, "{inner}");
+    }
+}
+
+#[test]
+fn a_call_that_never_ran_does_not_take_back_nothing_was_changed() {
+    let mut refused = vec![start()];
+    refused.extend(tool(2, "a", "mcp__gmail__send", "x", 1));
+    refused.push(ev(4, "run.cancelled", json!({"process": {}}), 9));
+    assert!(!trace(&refused, false).text().contains("nothing was changed"));
+    for said in ["refused", "declined"] {
+        refused[2]["payload"]["status"] = json!(said);
+        assert!(trace(&refused, false).text().contains("nothing was changed"), "{said}: {}", trace(&refused, false).text());
+    }
+}
+
+// Big Brother, 29 Dec: the foot names one command past its set-up, as the line above it does.
+#[test]
+fn the_foot_names_a_command_past_its_set_up() {
+    let foot = |commands: &[&str]| {
+        let mut events = vec![start()];
+        for (n, command) in commands.iter().enumerate() {
+            events.extend(tool(2 + 2 * n as u64, &format!("c{n}"), "shell", command, 1));
+        }
+        events.push(done(20, 4));
+        seg(&trace(&events, false), "commands").unwrap().text.clone()
+    };
+    assert_eq!(foot(&["/bin/zsh -lc 'export A=1\nnpm test'"]), "ran npm test");
+    assert_eq!(foot(&["export A=1\nnpm test", "cd /x && make all"]), "ran npm and make");
+    let windows = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "cd C:\work; npm test""#;
+    assert_eq!(foot(&[windows]), "ran npm test");
+}
+
 // case: missionView.ts:3392,3445 at 3f8b2e0b2 name a command step `withoutShellWrapper(event.payload.command)`, and
 // :2060-2063 name the line's commands from those names. Codex reports each command inside `/bin/zsh -lc '…'`.
 #[test] fn names_codexs_commands_without_the_shell_that_launched_them(){let mut events=vec![start()];events.extend(tool(2,"a","shell","/bin/zsh -lc 'sleep 6; ls | head -5'",1));events.extend(tool(4,"b","shell","/bin/zsh -lc pwd",3));events.push(done(6,4));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran sleep and pwd");}

@@ -118,3 +118,57 @@ fn the_ordinary_edit_tools_still_count_and_the_readers_do_not() {
         assert!(!edit_tool_name(name), "{name}");
     }
 }
+
+// Not Electron's: its lines start at the command's first character.
+#[test]
+fn the_set_up_in_front_of_a_command_is_left_out() {
+    for (command, left) in [
+        ("export CARGO_TARGET_DIR=/x\ncargo check --tests", "cargo check --tests"),
+        ("export A=1 B='two words'; npm test", "npm test"),
+        ("set -euo pipefail\ncd /x\nnpm test", "npm test"),
+        ("set +e\r\ncd /x;\n\n npm test\nls", "npm test\nls"),
+        ("cd /x && rg -n foo src", "rg -n foo src"),
+        ("cd \"/my folder\" && cd b\\ c && make", "make"),
+        (r"cd C:\work\app && npm test", "npm test"),
+        ("A=\"a && b\" npm test", "npm test"),
+        ("A=1 B=2 \\\n  npm test", "npm test"),
+        ("PATH+=:/x; A='$(not run)' make", "make"),
+        ("cd /x &&\n  X=${Y:-3} make", "make"),
+    ] {
+        assert_eq!(without_setup(command), left, "{command}");
+    }
+}
+
+#[test]
+fn a_command_that_is_not_plain_set_up_is_named_from_where_it_starts() {
+    for whole in [
+        "npm test", "X=$(make key) npm test", "X=`make key` npm test", "X=\"$(make key)\" npm test", "export X=$(make key)\nnpm test",
+        // All of it is set-up, so there is nothing else to name.
+        "cd /x", "cd /x && export A=1", "A=1", "",
+        // `set` and `export` alone print; these do more than set up.
+        "set; ls", "export; ls", "cd /x || exit 1; npm test", "cd /x | tee log", "cd /x > log; npm test", "cd /x & npm test",
+        "cdk deploy; ls", "exported; ls", "1X=2 npm test", "=x; ls",
+        // Cut before its quote closes: where the value ends isn't known.
+        "export A=\"one && two",
+    ] {
+        assert_eq!(without_setup(whole), whole, "{whole}");
+    }
+    assert_eq!(without_setup("cd /x && X=$(make key) npm test"), "X=$(make key) npm test");
+    assert_eq!(without_setup("cd /x && export A=\"one && two"), "export A=\"one && two");
+}
+
+#[test]
+fn a_line_that_writes_a_file_is_told_from_one_that_only_reads() {
+    for writes in [
+        "cat > notes.md <<'EOF'", "cat a>>b", "cat a 1> b", "cat a >| b", "cat a &> b", "cat a >& log", "sed -i '' 's/a/b/' a.rs",
+        "cat a | tee b", "cat fix.diff | patch -p1", "cat a; echo x > b", "cat a 2>/dev/null > b",
+    ] {
+        assert!(writes_a_file(writes), "{writes}");
+    }
+    for reads in [
+        "cat a", "cat a 2> errors", "cat a 2>/dev/null", "cat a > /dev/null", "cat a 2>&1", "cat a >&2", "cat a >&-", "sed -n '1,9p' a",
+        "sed 's/a/>b/' a", "cat \"a > b\"", r"cat a\>b", "cat a > $null", "cat a | grep x", "cat <<EOF",
+    ] {
+        assert!(!writes_a_file(reads), "{reads}");
+    }
+}

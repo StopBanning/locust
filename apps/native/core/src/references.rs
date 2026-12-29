@@ -238,7 +238,24 @@ fn selected(s: &Value, mission: Option<&str>, ids: Option<&[String]>) -> Result<
 
 /// bind: after a turn starts, its conversation keeps these references, and the turn's folder is noted.
 pub fn bind(store: &Store, mission: &str, previous: Option<&str>, ids: &[String], cwd: Option<&str>) -> Result<(), String> {
-    bind_saving(store, mission, previous, ids, cwd, |index| store.save_json(FILE, index))
+    bind_saving(store, mission, previous, None, ids, cwd, |index| store.save_json(FILE, index))
+}
+
+impl Lease {
+    /// The turn's own `bind`. A turn takes seconds to start and its list was read before that: a chip put on or taken
+    /// off the conversation since then stays as the person left it.
+    pub fn bind(&self, mission: &str, previous: Option<&str>, cwd: Option<&str>) -> Result<(), String> {
+        bind_saving(&self.store, mission, previous, Some(&self.had), &self.ids, cwd, |index| self.store.save_json(FILE, index))
+    }
+}
+
+/// `chosen` for the turn, with what changed on the conversation between `had` and `now`.
+fn with_what_changed_since(chosen: &[String], had: &[String], now: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = chosen.iter().filter(|id| now.contains(id) || !had.contains(id)).cloned().collect();
+    for id in now {
+        if !had.contains(id) && !ids.contains(id) && ids.len() < MAX { ids.push(id.clone()); }
+    }
+    ids
 }
 
 /// The list on disk first, and only then the copies it no longer names: a save that is refused leaves both as they were
@@ -253,16 +270,17 @@ fn save_then_collect(store: &Store, s: &mut Value, before: &[String], mut save: 
     save(s)
 }
 
-fn bind_saving(store: &Store, mission: &str, previous: Option<&str>, ids: &[String], cwd: Option<&str>,
+fn bind_saving(store: &Store, mission: &str, previous: Option<&str>, had: Option<&[String]>, ids: &[String], cwd: Option<&str>,
     save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let _w = writes(store)?;
     let mut s = load_locked(store)?;
-    checked(&s, ids)?;
     let root = match previous {
         None => mission.to_owned(),
         Some(p) => root_of(&s, p)?,
     };
     let before: Vec<String> = s["conversations"][&root].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let ids = had.map_or_else(|| ids.to_vec(), |had| with_what_changed_since(ids, had, &before));
+    checked(&s, &ids)?;
     s["turns"][&root] = json!(root);
     s["turns"][mission] = json!(root);
     if let Some(c) = cwd {
@@ -715,6 +733,8 @@ pub fn needs_refresh(item: &Item, now: u64) -> bool {
 /// another. Shared OS file locks disappear even if the engine is killed.
 pub struct Lease {
     store: Store,
+    /// What the conversation had when the turn read its list.
+    had: Vec<String>,
     ids: Vec<String>,
     files: Vec<Locked>,
 }
@@ -723,7 +743,9 @@ pub struct Lease {
 /// the agent. An intervening window removal or refresh cannot swap the copies.
 pub fn select_and_lease(store: &Store, mission: Option<&str>, ids: Option<&[String]>) -> Result<(Vec<Item>, Lease), String> {
     let _gate = writes(store)?;
-    let items = selected(&load_locked(store)?, mission, ids)?;
+    let index = load_locked(store)?;
+    let had = ids_for(&index, mission)?;
+    let items = selected(&index, mission, ids)?;
     let mut files = Vec::new();
     for item in &items {
         let file = crate::shared_write::open(store, &lease_name(&item.id))?;
@@ -733,7 +755,7 @@ pub fn select_and_lease(store: &Store, mission: Option<&str>, ids: Option<&[Stri
             Err(TryLockError::Error(_)) => return Err("A reference copy could not be held. Nothing was sent.".into()),
         }
     }
-    Ok((items.clone(), Lease { store: store.clone(), ids: items.into_iter().map(|i| i.id).collect(), files }))
+    Ok((items.clone(), Lease { store: store.clone(), had, ids: items.into_iter().map(|i| i.id).collect(), files }))
 }
 
 #[cfg(test)]

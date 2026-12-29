@@ -287,7 +287,7 @@ struct TailView {
 }
 
 impl TailView {
-    /// From every line of a ledger read whole, as the writers read it before (any line that parses, past a break too).
+    /// From a whole set of records already read and checked by its caller.
     fn of_lines(records: &[Value]) -> io::Result<Self> {
         let first = records.first().ok_or_else(|| io::Error::other("Ledger has no first record"))?.clone();
         let next_ledger = records.iter().filter_map(|r| r["ledgerSequence"].as_u64()).max().unwrap_or(0) + 1;
@@ -807,17 +807,11 @@ fn note_record(view: &TailView, level: &str, code: &str, message: &str) -> Value
     json!({"schemaVersion": view.first["schemaVersion"], "recordType": "mission.event", "ledgerSequence": view.next_ledger, "occurredAt": at, "event": event})
 }
 
-/// A note after a ledger the reader stops short of the end of: read whole, as it always was.
+/// A note without a known tail uses the same checked whole-file view as the
+/// other appenders. Never write after a prefix the reader has stopped at.
 fn append_note_whole(path: &std::path::Path, level: &str, code: &str, message: &str) -> io::Result<()> {
     use std::io::Write;
-    counts::note_whole_read(path);
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other("Ledger does not end on a whole record"));
-    }
-    counts::note_whole_read(path);
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let view = TailView::of_lines(&records)?;
+    let view = checked_whole_tail_view(path, "Ledger does not end on a whole record")?;
     after_tail();
     let record = note_record(&view, level, code, message);
     let mut line = serde_json::to_vec(&record)?;
@@ -912,7 +906,7 @@ pub fn append_edit_check(path: &std::path::Path, check: &Value) -> io::Result<()
 
 fn append_edit_check_after_tail(path: &std::path::Path, check: &Value) -> io::Result<()> {
     validate_edit_check(check)?;
-    let (tail, view) = tail_or_whole(path, "Ledger does not end on a whole record", None)?;
+    let (tail, view) = tail_or_whole(path, "Ledger does not end on a whole record")?;
     let schema = view.first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
     if schema < 17 {
         return Err(io::Error::other("Mission ledger version cannot hold check results"));
@@ -928,29 +922,28 @@ fn append_edit_check_after_tail(path: &std::path::Path, check: &Value) -> io::Re
     write_tail(path, tail, vec![record])
 }
 
-/// A writer's view of a ledger: from its known tail, or, when the reader stops short of its end, read whole as the
-/// writer always read it, in its words: `unwhole` for a last line with no end, `refused` (if the writer refuses a
-/// broken ledger) for any other break.
-fn tail_or_whole(path: &std::path::Path, unwhole: &str, refused: Option<&str>) -> io::Result<(Option<Tail>, TailView)> {
+/// Electron's append hydrator (mission-store/index.ts:1728–1737) requires
+/// a complete, readable ledger. Use the reader's exact validated records,
+/// not a second parse which can skip an incomplete physical line.
+fn checked_whole_tail_view(path: &std::path::Path, unwhole: &str) -> io::Result<TailView> {
+    counts::note_whole_read(path);
+    let read = crate::ledger::read_ledger(path)?;
+    if read.issues.contains(&crate::ledger::Issue::TruncatedTail) {
+        return Err(io::Error::other(unwhole.to_owned()));
+    }
+    if read.unreadable || !read.issues.is_empty() {
+        return Err(io::Error::other("Mission ledger is unavailable"));
+    }
+    TailView::of_lines(&read.records)
+}
+
+/// A writer's view of a ledger, from the known tail or a checked whole read.
+fn tail_or_whole(path: &std::path::Path, unwhole: &str) -> io::Result<(Option<Tail>, TailView)> {
     if let Some(tail) = known_tail(path)? {
         let view = tail.state.view();
         return Ok((Some(tail), view));
     }
-    counts::note_whole_read(path);
-    let text = std::fs::read_to_string(path)?;
-    if !text.is_empty() && !text.ends_with('\n') {
-        return Err(io::Error::other(unwhole.to_owned()));
-    }
-    if let Some(words) = refused {
-        counts::note_whole_read(path);
-        let read = crate::ledger::read_ledger(path)?;
-        if read.unreadable || !read.issues.is_empty() {
-            return Err(io::Error::other(words.to_owned()));
-        }
-    }
-    counts::note_whole_read(path);
-    let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    Ok((None, TailView::of_lines(&records)?))
+    Ok((None, checked_whole_tail_view(path, unwhole)?))
 }
 
 /// Append records after what `tail_or_whole` saw, synced.
@@ -1073,7 +1066,7 @@ pub fn append_host_failure(path: &std::path::Path, code: &str, message: &str, oc
 }
 
 fn append_host_failure_after_tail(path: &std::path::Path, code: &str, message: &str, occurred_at: &str) -> io::Result<()> {
-    let (tail, view) = tail_or_whole(path, "Mission ledger is unavailable", Some("Mission ledger is unavailable"))?;
+    let (tail, view) = tail_or_whole(path, "Mission ledger is unavailable")?;
     let schema = view.first["schemaVersion"].as_u64().ok_or_else(|| io::Error::other("Ledger has no schemaVersion"))?;
     after_tail();
     let record = json!({
@@ -1726,7 +1719,7 @@ fn append_peer_links_after_tail(path: &std::path::Path, links: &[(&str, &str, &s
         }
         require_timestamp(&json!(occurred_at), "Peer link timestamp")?;
     }
-    let (tail, view) = tail_or_whole(path, "Ledger does not end on a whole record", None)?;
+    let (tail, view) = tail_or_whole(path, "Ledger does not end on a whole record")?;
     let schema = view.first["schemaVersion"].as_u64().unwrap_or(27);
     if schema < 5 {
         // The file's version is fixed by its header: a pre-v5 mission cannot take a record its own readers stop at.

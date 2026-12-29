@@ -67,8 +67,27 @@ fn last_part(path: &str) -> Option<String> {
     path.split(['/', '\\']).rfind(|p| !p.is_empty()).map(str::to_owned)
 }
 
-fn first_line(command: &str) -> String {
-    crate::shell_words::displayed_command(command).lines().next().unwrap_or("").trim().to_owned()
+/// The line that names a command: its first, past the set-up in front of it. Electron starts at the command's first
+/// character, so a Codex command read "ran export CARGO_TARGET_DIR=…" (docs: known differences, 29 Dec).
+pub(crate) fn first_line(command: &str) -> String {
+    let command = crate::shell_words::displayed_command(command);
+    crate::shell_words::without_setup(&command).lines().next().unwrap_or("").trim().to_owned()
+}
+
+/// A model's phrase in place of a command ("Running the tests").
+pub(crate) fn is_a_phrase(line: &str) -> bool {
+    static ING: OnceLock<Regex> = OnceLock::new();
+    re(&ING, r"^[A-Z][a-z]+ing\b").is_match(line)
+}
+
+/// The program whose script a long line carries (`python3 -c "…"`), said in its place.
+pub(crate) fn script_in_line(line: &str) -> Option<String> {
+    static INLINE: OnceLock<Regex> = OnceLock::new();
+    if line.chars().count() <= 40 || !re(&INLINE, r#"\s-(?:e|c|-eval|-command|Command)\s+["'`]"#).is_match(line) {
+        return None;
+    }
+    let head = command_head(line);
+    Some(head.strip_suffix(".exe").or_else(|| head.strip_suffix(".EXE")).unwrap_or(&head).to_owned())
 }
 
 /// The word that says what a command is: its first, past any `cd <folder> &&` in front of it (`commandHead`).
@@ -82,13 +101,14 @@ pub fn command_head(name: &str) -> String {
     line.split_whitespace().next().unwrap_or("").to_owned()
 }
 
-/// What a command only looks at, from its first word (`commandLooksAt`).
+/// What a command only looks at, from its first word (`commandLooksAt`). One that writes a file is not reading it:
+/// Electron says "read notes.md" of `cat > notes.md`.
 pub fn command_looks_at(command: &str) -> Option<&'static str> {
     static FILES: OnceLock<Regex> = OnceLock::new();
     let head = command_head(command).to_lowercase();
     let head = head.strip_suffix(".exe").unwrap_or(&head);
     if ["cat", "head", "tail", "less", "more", "type", "get-content", "gc", "bat", "nl", "sed"].contains(&head) {
-        return Some("read");
+        return (!crate::shell_words::writes_a_file(&first_line(command))).then_some("read");
     }
     if head == "rg" && re(&FILES, r"\s--files\b").is_match(command) {
         return Some("list");
@@ -96,7 +116,9 @@ pub fn command_looks_at(command: &str) -> Option<&'static str> {
     if ["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls", "ag", "ack"].contains(&head) {
         return Some("search");
     }
-    ["ls", "dir", "tree", "find", "fd", "get-childitem", "gci", "ll", "la"].contains(&head).then_some("list")
+    static ACTS: OnceLock<Regex> = OnceLock::new();
+    let acts = head == "find" && re(&ACTS, r"\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b").is_match(&first_line(command));
+    (!acts && ["ls", "dir", "tree", "find", "fd", "get-childitem", "gci", "ll", "la"].contains(&head)).then_some("list")
 }
 
 /// What a tool other than a command did, by the runtime's own name for it (`toolLooksAt`).
@@ -182,7 +204,7 @@ fn first_command(command: &str) -> String {
 }
 
 /// The last path-looking word of the first command, as its file name (`commandTarget`).
-fn command_target(command: &str) -> Option<String> {
+pub(crate) fn command_target(command: &str) -> Option<String> {
     let first = first_command(command);
     let last = first
         .split_whitespace()
@@ -194,7 +216,7 @@ fn command_target(command: &str) -> Option<String> {
 }
 
 /// What a search command looked for: its first word that is not a flag (`commandPattern`).
-fn command_pattern(command: &str) -> Option<String> {
+pub(crate) fn command_pattern(command: &str) -> Option<String> {
     let first = first_command(command);
     let word = first.split_whitespace().skip(1).find(|w| !w.starts_with('-') && w.chars().any(|c| c.is_ascii_alphanumeric()))?;
     let bare = word.trim_matches(['"', '\'']);
@@ -412,11 +434,8 @@ pub fn steps_lines_made() -> usize {
 /// underneath (0.594).
 pub fn steps_line(items: &[Item], finished: bool, workspace: Option<&str>, open: bool) -> StepsLine {
     STEPS_LINES_MADE.with(|made| made.set(made.get() + 1));
-    static ING: OnceLock<Regex> = OnceLock::new();
-    static INLINE: OnceLock<Regex> = OnceLock::new();
     static NAMED_SEARCH: OnceLock<Regex> = OnceLock::new();
     static EVERY: OnceLock<Regex> = OnceLock::new();
-    let ing = re(&ING, r"^[A-Z][a-z]+ing\b");
     let details: Vec<Detail> = items.iter().filter_map(detail_of).collect();
     let mut phrases: Vec<(&'static str, Held)> = Vec::new();
     let mut note = |kind: &'static str, name: Option<String>| {
@@ -711,14 +730,12 @@ pub fn steps_line(items: &[Item], finished: bool, workspace: Option<&str>, open:
                     format!("ran {}", pluralize(n, "command"))
                 } else if let Some(title) = only.and_then(|d| d.title.as_deref()) {
                     lower_first(title)
-                } else if ing.is_match(&first) {
+                } else if is_a_phrase(&first) {
                     lower_first(&clip(&first, 48))
                 } else if first.chars().filter(char::is_ascii_alphabetic).count() < 3 {
                     "ran a script".into()
-                } else if first.chars().count() > 40 && re(&INLINE, r#"\s-(?:e|c|-eval|-command|Command)\s+["'`]"#).is_match(&first) {
-                    let head = command_head(&first);
-                    let head = head.strip_suffix(".exe").or_else(|| head.strip_suffix(".EXE")).unwrap_or(&head).to_owned();
-                    format!("ran a {head} script")
+                } else if let Some(program) = script_in_line(&first) {
+                    format!("ran a {program} script")
                 } else {
                     format!("ran {}", clip(&first, 40))
                 };

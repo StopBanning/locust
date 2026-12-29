@@ -322,16 +322,8 @@ fn keep(s: &mut State, painted: &InterviewKey, name: &str) {
         .data
         .as_ref()
         .ok_or_else(|| format!("They could not be saved. {name}’s instructions are unchanged."))
-        .and_then(|store| {
-            let team = people::team(store)?;
-            let mut entry = team["teammates"]
-                .as_array()
-                .and_then(|arr| arr.iter().find(|t| t["teammateId"] == teammate_id.as_str()).cloned())
-                .ok_or_else(|| "That teammate is not in Locust any more. Nothing was saved.".to_owned())?;
-            entry["instructions"] = json!(text_to_save);
-            people::save_teammate(store, entry)?;
-            Ok(())
-        });
+        .and_then(|store| people::change_teammate(store, teammate_id, "That teammate is not in Locust any more. Nothing was saved.",
+            |entry| entry["instructions"] = json!(text_to_save)));
     match result {
         Ok(()) => {
             s.instructions_card.saved = true;

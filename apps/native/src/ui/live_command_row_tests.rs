@@ -1,4 +1,4 @@
-//! The running-command row (Colin, 29 Nov 22:33, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s" with the face
+//! The running-command row (the look list of 29 Nov, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s" with the face
 //! and the orb), as Electron draws a live turn with a command open (Electron main 3f8b2e0b2): LiveStepCard's
 //! `.lc-livestep` (ThreadItems.tsx:1375), its words missionView.ts `liveActionLine` (:2234, a shell command is
 //! `Running ${clip(first, 40)}`), the action as the headline with no aside saying the command again (ThreadItems.tsx
@@ -40,8 +40,12 @@ fn bot_size(name: &str) -> f32 {
 }
 
 fn drawn() -> Vec<rune::ElementInfo> {
+    drawn_with(crate::scenes::thread_command_scene)
+}
+
+fn drawn_with(scene: impl FnOnce(&mut State)) -> Vec<rune::ElementInfo> {
     let mut s = State::default();
-    crate::scenes::thread_command_scene(&mut s);
+    scene(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.05);
@@ -63,17 +67,27 @@ fn centre_y(e: &rune::ElementInfo) -> f32 {
 
 // case: leads with what the open call is doing, in words (0.569, Claude Code's status line)
 #[test]
-fn a_running_command_leads_with_running_and_its_first_forty_characters_and_says_the_command_once() {
+fn a_running_command_leads_with_running_and_its_first_forty_characters() {
     let els = drawn();
     let words = keyed(&els, "live-step-label");
-    let first = crate::scenes::THREAD_COMMAND_LINE.lines().next().unwrap().trim();
-    let said = format!("Running {}", clip(first, 40));
+    let said = format!("Running {}", clip(crate::scenes::THREAD_COMMAND_LINE, 40));
+    assert_eq!(said, "Running cargo test --release --manifest-path ap\u{2026}");
     assert_eq!(words.text.as_deref(), Some(said.as_str()), "liveActionLine's words for a command");
     assert_eq!(words.help.as_deref(), Some(said.as_str()), "the label's title is the headline alone: no aside");
     // ThreadItems.tsx: `aside = [action === undefined ? trimmed : undefined, detail]`, so the runtime's own words (the
     // whole command) are not said again beside the clock, and "Using a tool" never leads.
     let whole = els.iter().filter_map(|e| e.text.as_deref()).filter(|t| t.contains("cargo test --release") || t.contains("Using a tool")).collect::<Vec<_>>();
-    assert!(whole.is_empty(), "the command said once, as the action: {whole:?}");
+    assert_eq!(whole, [said.as_str()], "the command said once, as the action");
+}
+
+#[test]
+fn a_running_command_is_named_past_its_set_up() {
+    // Electron leads with "Running export CARGO_TARGET_DIR=…"; here the set-up is left out (Big Brother, 29 Dec).
+    let els = drawn_with(|s| crate::scenes::running_command_scene(s, "export CARGO_TARGET_DIR=/tmp/locust-target && cargo test --release"));
+    let words = keyed(&els, "live-step-label");
+    assert_eq!(words.text.as_deref(), Some("Running cargo test --release"));
+    assert_eq!(words.help.as_deref(), Some("Running cargo test --release"));
+    assert!(!els.iter().filter_map(|e| e.text.as_deref()).any(|t| t.contains("CARGO_TARGET_DIR")), "the set-up is said nowhere else");
 }
 
 // case: draws the words, then the clock, then the note

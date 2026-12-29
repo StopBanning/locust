@@ -5552,9 +5552,12 @@ fn relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run() {
         &mut rt2,
         "Pip's relayed run is live and ExchangeStrip sees live run",
         |s| {
-            !locust_core::engine_api::api().running().is_empty()
+            // Pip's own run, and it alone: Codec's is live here too until its end is read, and a Stop pressed then is for
+            // a run that is over, while Pip's starts after it.
+            let Some(pip) = locust_core::people::hub_of(&store2, "tm_pip") else { return false };
+            locust_core::engine_api::api().running() == [pip.clone()]
                 && !s.seen_live.is_empty()
-                && crate::exchange_strip::compute(s).is_some_and(|(ex, _)| !ex.live_run_ids.is_empty())
+                && crate::exchange_strip::compute(s).is_some_and(|(ex, _)| ex.live_run_ids == [pip.clone()])
         },
         move |s| {
             format!(

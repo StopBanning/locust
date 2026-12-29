@@ -372,7 +372,7 @@ fn a_turn_whose_list_cannot_be_saved_moves_no_copy_away() {
     let (copies, _) = copies(|program, args, _| write_copy(clone_target(program, args), "README.md", "reference"), clock(0));
     let item = github(&store, &copies, "owner/keep-on-refused-turn").unwrap();
     bind(&store, "mission_refused_turn", None, std::slice::from_ref(&item.id), None).unwrap();
-    let refused = bind_saving(&store, "mission_refused_turn", None, &[], None, |_| Err("fixture disk write refused".into()));
+    let refused = bind_saving(&store, "mission_refused_turn", None, None, &[], None, |_| Err("fixture disk write refused".into()));
     assert_eq!(refused.unwrap_err(), "fixture disk write refused");
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&item.path).join("README.md")).unwrap(), "reference");
     assert_eq!(entries(store.root().join("reference-trash")), 0, "nothing was collected");
@@ -514,6 +514,35 @@ fn a_refresh_that_started_before_a_turn_cannot_replace_the_copy_it_selected() {
     drop(hold.lock().unwrap().take());
     let fresh = list(&store, &copies, Some("mission_first")).unwrap();
     assert_ne!(fresh[0].path, item.path);
+}
+
+/// The list is read, the turn takes seconds to start, and only then does its conversation keep the list. What the person
+/// did with the chips meanwhile is not undone.
+#[test]
+fn a_chip_changed_while_a_turn_starts_stays_as_the_person_left_it() {
+    let (dir, store, _) = fixture();
+    let folder = |name: &str| {
+        let path = dir.0.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        add_folder(&store, &path).unwrap().id
+    };
+    let (kept, taken_off, put_on, left_out) = (folder("kept"), folder("taken-off"), folder("put-on"), folder("left-out"));
+    let now = |mission: &str| select(&store, Some(mission), None).unwrap().into_iter().map(|item| item.id).collect::<Vec<_>>();
+    bind(&store, "mission_first", None, &[kept.clone(), taken_off.clone(), left_out.clone()], None).unwrap();
+    let (_, turn) = select_and_lease(&store, Some("mission_first"), Some(&[kept.clone(), taken_off.clone()])).unwrap();
+    change_item(&store, "mission_first", &put_on, true).unwrap();
+    change_item(&store, "mission_first", &taken_off, false).unwrap();
+    turn.bind("mission_second", Some("mission_first"), Some("/work")).unwrap();
+    assert_eq!(now("mission_second"), [kept.clone(), put_on.clone()]);
+    drop(turn);
+
+    // Nothing changed meanwhile: the turn's own list, and a first turn has only that.
+    let (_, turn) = select_and_lease(&store, Some("mission_second"), Some(std::slice::from_ref(&kept))).unwrap();
+    turn.bind("mission_third", Some("mission_second"), None).unwrap();
+    assert_eq!(now("mission_third"), [kept.clone()]);
+    let (_, turn) = select_and_lease(&store, None, Some(std::slice::from_ref(&kept))).unwrap();
+    turn.bind("mission_new", None, None).unwrap();
+    assert_eq!(now("mission_new"), [kept]);
 }
 
 #[test]

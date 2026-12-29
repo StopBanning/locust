@@ -57,7 +57,12 @@ fn inspect(rt:&Runtime<State>,name:&str){
             if primary&&!flag(r,"ax_click") {tags.push("NO_AX_ACTIVATION");}
             if !flag(r,"focusable") {tags.push("NO_FOCUS");}
             if flag(r,"focusable")&&r["tab"].is_null()&&r["group"].is_null(){tags.push("NO_TAB");}
-            if primary&&!input&&!flag(r,"enter") {
+            // The two step-owner seats in these seeded editors have an actual
+            // mounted Enter proof in job228_routine_step_mode_copy_and_goal...
+            // below. A custom key handler is not generally considered proven.
+            let proved_step_enter = role == "combo-box" && e.role == "combobox" && flag(r,"custom_key")
+                && matches!(e.key.as_deref(),Some("routine-step-who-0" | "routine-step-who-1"));
+            if primary&&!input&&!flag(r,"enter")&&!proved_step_enter {
                 tags.push(if flag(r,"custom_key"){"CUSTOM_ENTER_UNPROVEN"}else{"NO_STANDARD_ENTER"});
             }
             if primary&&!input&&!flag(r,"space"){tags.push("NO_STANDARD_SPACE");}
@@ -565,12 +570,35 @@ fn job228_routine_step_mode_copy_and_goal_choices_have_real_keyboard_seats() {
     settle(&mut rt);
     let who=tab_to(&mut rt,"routine-step-who-0");
     assert!(who.label.as_deref().unwrap().contains("Who takes step 1"));
+    assert_eq!(who.role,"combobox");
+    let hand_offs=rt.state.routines.entry["handOffs"].clone();
+    // RoutineDialog.tsx:491–505 and Select.tsx:244–274: open, move
+    // to Argon's row, then choose. Opening and highlighting are not commits.
     press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(info(&rt,"routine-step-who-0").expanded,Some(true));
+    assert_eq!(rt.state.routines.entry["handOffs"],hand_offs);
+    press_key(&mut rt,Key::Down);
+    assert_eq!(rt.state.routines.entry["handOffs"],hand_offs);
+    press_key(&mut rt,Key::Enter);
     assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], "argon");
+    assert_eq!(info(&rt,"routine-step-who-0").expanded,Some(false));
+    assert!(info(&rt,"routine-step-who-0").focused);
     let checker=tab_to(&mut rt,"routine-step-check-0");
     assert_eq!(checker.label.as_deref(),Some("Checker: must approve"));
     press_key(&mut rt,Key::Text(" ".into()));
     assert_eq!(rt.state.routines.entry["handOffs"][0]["check"], true);
+    let who2=tab_to(&mut rt,"routine-step-who-1");
+    assert_eq!(who2.role,"combobox");
+    let before_second=rt.state.routines.entry["handOffs"].clone();
+    press_key(&mut rt,Key::Enter);
+    assert_eq!(info(&rt,"routine-step-who-1").expanded,Some(true));
+    assert_eq!(rt.state.routines.entry["handOffs"],before_second);
+    press_key(&mut rt,Key::Down);
+    press_key(&mut rt,Key::Enter);
+    assert_eq!(rt.state.routines.entry["handOffs"][1]["teammateId"], "argon");
+    assert_eq!(rt.state.routines.entry["handOffs"][0],before_second[0]);
+    assert_eq!(info(&rt,"routine-step-who-1").expanded,Some(false));
+    assert!(info(&rt,"routine-step-who-1").focused);
     let ok=tab_to(&mut rt,"routine-step-ok-1");
     assert_eq!(ok.label.as_deref(),Some("Wait for my OK first"));
     press_key(&mut rt,Key::Text(" ".into()));

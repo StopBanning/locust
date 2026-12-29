@@ -355,20 +355,28 @@ fn remove_if_empty(path: &Path) -> std::io::Result<()> {
 }
 
 /// `createRoutineCopies(root)`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RoutineCopies {
     root: PathBuf,
+    /// Whose folders a Keep takes turns over (`Store::hold_folder`).
+    store: Option<crate::store::Store>,
     limits: Limits,
 }
 
 impl RoutineCopies {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), limits: LIMITS }
+        Self { root: root.into(), store: None, limits: LIMITS }
     }
 
     /// The copies of this data folder: `<native data>/routine-copies`.
     pub fn in_store(store: &crate::store::Store) -> Self {
-        Self::new(store.root().join("routine-copies"))
+        Self { store: Some(store.clone()), ..Self::new(store.root().join("routine-copies")) }
+    }
+
+    /// Copies kept outside a data folder, whose Keep takes turns with that data folder's others.
+    pub(crate) fn taking_turns_in(mut self, store: &crate::store::Store) -> Self {
+        self.store = Some(store.clone());
+        self
     }
 
     pub fn with_limits(mut self, limits: Limits) -> Self {
@@ -530,6 +538,10 @@ impl RoutineCopies {
     }
 
     fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool,write:bool,synced:bool)->Result<BringIn,String>{
+        let _turn = match &self.store {
+            Some(store) if write => Some(store.hold_folder(&folder)?),
+            _ => None,
+        };
         let before: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(self.manifest(routine_id)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let changes = self.changes(routine_id)?;
@@ -620,6 +632,25 @@ pub(crate) mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         Temp(root.canonicalize().unwrap())
+    }
+
+    /// Another Keep is putting its changes into the same folder: this one waits, and then finds what the first wrote.
+    #[test]
+    fn two_keeps_into_one_folder_take_turns_and_the_second_sees_the_first() {
+        let (folder, data) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-data-"));
+        let store = crate::store::Store::new(data.0.join("native"), data.0.join("electron")).unwrap();
+        fs::write(folder.0.join("policy.md"), "Cutoff is 4 pm.\n").unwrap();
+        let copies = RoutineCopies::in_store(&store);
+        let copy = copies.make("rt_abc", &folder.0).unwrap();
+        fs::write(copy.join("policy.md"), "Cutoff is 3 pm.\n").unwrap();
+        let first = store.hold_folder(&folder.0).unwrap();
+        let second = std::thread::spawn({ let copies = copies.clone(); move || copies.keep("rt_abc") });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!second.is_finished());
+        fs::write(folder.0.join("policy.md"), "Cutoff is 5 pm.\n").unwrap();
+        drop(first);
+        assert_eq!(second.join().unwrap().unwrap(), BringIn::YourChanges(vec!["policy.md".into()]));
+        assert_eq!(fs::read_to_string(folder.0.join("policy.md")).unwrap(), "Cutoff is 5 pm.\n");
     }
 
     #[test]

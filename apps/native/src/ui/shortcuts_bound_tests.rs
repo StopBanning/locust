@@ -341,3 +341,29 @@ fn effort_chord_focuses_the_real_range_and_its_arrow_changes_the_pick() {
     assert!(focus(&rt, "model-search"));
     assert_eq!(rt.state.picks["codec"].effort.as_deref(), Some("xhigh"));
 }
+
+
+// Electron App.tsx:4154–4157, 3f8b2e0b2: the same primary chord
+// toggles the palette. Job259 A31 reproduced the second one leaving it open.
+#[test]
+fn job259_a31_the_second_palette_chord_closes_and_returns_to_the_unsent_draft() {
+    let mut rt = window();
+    let (x, y) = rt.find("composer").expect("the message field");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    press_with(&mut rt, Key::Text("Keep my unsent words.".into()), Mods::default());
+    let focus = |rt: &Runtime<State>, key: &str| rt.elements().iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.focused);
+    assert!(focus(&rt, "composer"));
+    assert_eq!(rt.state.draft.text, "Keep my unsent words.");
+
+    accel(&mut rt, 'k');
+    assert!(rt.state.palette_open && rt.find("command-palette").is_some(), "the first chord opens the real palette");
+    assert!(focus(&rt, "palette-query"), "the palette's own box takes focus");
+    accel(&mut rt, 'k');
+    assert!(!rt.state.palette_open && rt.find("command-palette").is_none(), "the second chord closes it");
+    assert!(focus(&rt, "composer"), "the opening field gets focus back");
+    assert_eq!(rt.state.draft.text, "Keep my unsent words.");
+    assert!(rt.state.composer_mode.is_none(), "no command was run");
+    assert!(rt.state.flight.is_none() && rt.state.conversations["tm"].turns.is_empty(), "nothing was sent");
+}
