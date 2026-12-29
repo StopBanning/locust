@@ -121,8 +121,12 @@ struct Open {
     n: usize,
 }
 
+/// How many openers can wait for their closers at once. More than that isn't prose still
+/// arriving, and closing each nests one more span: the run draws as written instead.
+const MAX_OPEN: usize = 32;
+
 /// What ends `run`, the source from byte `base` of the inline text the stream ends in: nothing
-/// when it ends on nothing open.
+/// when it ends on nothing open, or on more than [`MAX_OPEN`] at once.
 fn close_tail(run: &str, base: usize, scope: Scope) -> Option<Patch> {
     // A blank line ended the paragraph: what's open in it stays as written.
     if scope == Scope::Para && run.split('\n').rev().skip(1).any(|l| l.trim().is_empty()) {
@@ -162,6 +166,9 @@ fn close_tail(run: &str, base: usize, scope: Scope) -> Option<Patch> {
             b'[' if word_start(run[..i].chars().next_back()) => {
                 let at = if i > 0 && b[i - 1] == b'!' { i - 1 } else { i };
                 stack.push(Open { at, ch: b'[', n: i + 1 - at });
+                if stack.len() > MAX_OPEN {
+                    return None;
+                }
                 i += 1;
             }
             b']' => {
@@ -225,6 +232,9 @@ fn close_tail(run: &str, base: usize, scope: Scope) -> Option<Patch> {
                 }
                 if left > 0 && opens {
                     stack.push(Open { at: i + n - left, ch, n: left });
+                    if stack.len() > MAX_OPEN {
+                        return None;
+                    }
                 }
                 i += n;
             }
