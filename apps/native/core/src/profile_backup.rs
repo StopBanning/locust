@@ -1208,6 +1208,61 @@ mod tests {
     }
 
     #[test]
+    fn job259_backup_vouches_for_the_copy_when_an_ordinary_roster_edit_lands_during_it() {
+        // A small local profile with only a roster: a user edits the roster just
+        // after its bytes have been copied, before the manifest is made.
+        struct RemoveDirs(PathBuf);
+        impl Drop for RemoveDirs {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let top = std::env::temp_dir().join(format!(
+            "locust-job259-copy-receipt-{}", crate::invariants::unique_nanos()
+        ));
+        let _cleanup = RemoveDirs(top.clone());
+        let root = top.join("profile");
+        let parent = top.join("backups");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&parent).unwrap();
+        let roster = root.join("teammates.json");
+        let initial = json!({
+            "schemaVersion": 15, "teammates": [{"name": "Wren"}],
+            "missionOwners": {}, "settings": {}
+        });
+        let mut changed = initial.clone();
+        changed["teammates"][0]["name"] = json!("Wren with a longer name");
+        let initial = format!("{initial}\n").into_bytes();
+        let changed = format!("{changed}\n").into_bytes();
+        assert_ne!(initial.len(), changed.len());
+        assert_ne!(Sha256::digest(&initial), Sha256::digest(&changed));
+        fs::write(&roster, &initial).unwrap();
+
+        let mut edits = 0;
+        let written = write_backup_with_copy(&root, &parent, "0.614.0", at(), |from, to| {
+            fs::copy(from, to)?;
+            if from == roster.as_path() {
+                edits += 1;
+                fs::write(from, &changed)?;
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(edits, 1, "the normal source edit happened inside the actual backup copy");
+        assert_eq!(fs::read(&roster).unwrap(), changed);
+        assert_eq!(fs::read(written.folder.join("profile/teammates.json")).unwrap(), initial);
+
+        // The actual fresh backup preview must accept its own manifest. Both
+        // byte count and digest are promises about the copy, not the newer source.
+        let preview = read_backup(&written.folder, "0.614.0").unwrap();
+        let file = preview.manifest.files.iter().find(|row| row.path == "teammates.json").unwrap();
+        assert_eq!(file.bytes, initial.len() as u64);
+        assert_eq!(file.sha256, format!("{:x}", Sha256::digest(&initial)));
+        assert_eq!(written.bytes, initial.len() as u64);
+        assert_eq!(preview.bytes, written.bytes);
+        assert_eq!(preview.manifest.counts.teammates, 1);
+    }
+
+    #[test]
     fn a_skill_folder_named_checkpoints_is_backed_up() {
         // profile-backup.ts NEVER_COPIED holds only the write probe: a person's own folder of that name is carried.
         let root = make_profile(&["Wren"]);

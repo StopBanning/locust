@@ -1200,6 +1200,47 @@ mod tests {
     }
 
     #[test]
+    fn job259_an_ordinary_appearance_save_keeps_a_valid_json_but_wrong_shaped_file() {
+        let root = std::env::temp_dir().join(format!(
+            "locust-job259-appearance-{}", crate::invariants::unique_nanos()
+        ));
+        let _dir = DropDir(root.clone());
+        fs::create_dir_all(root.join("native")).unwrap();
+        fs::create_dir_all(root.join("electron")).unwrap();
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let path = store.root().join("appearance.json");
+        // Neither JSON null nor an array is a stored preference object. The same actual
+        // writer the window uses must refuse both, without replacing their bytes.
+        for damaged in [b"null\n".as_slice(), b"[]\n".as_slice()] {
+            fs::write(&path, damaged).unwrap();
+            let result = change_appearance(&store, |prefs| prefs.theme = ThemeChoice::Light);
+            assert_eq!(result.unwrap_err(), "The saved appearance could not be read.");
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+            assert_eq!(
+                load_appearance_checked(&store).unwrap_err(),
+                "The saved appearance could not be read."
+            );
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+        }
+        // A real edit of a repaired ordinary object works and does not discard
+        // other settings (including a field a newer app might have written).
+        store.save_json("appearance.json", &json!({
+            "theme": "dark", "look": "liquid", "glassGround": "rainbow",
+            "extraFixture": true
+        })).unwrap();
+        let saved = change_appearance(&store, |prefs| prefs.theme = ThemeChoice::Light).unwrap();
+        assert_eq!(saved.theme, ThemeChoice::Light);
+        assert_eq!(saved.look, LookChoice::Liquid);
+        assert_eq!(saved.glass_ground, GlassGround::Rainbow);
+        assert_eq!(load_appearance_checked(&store).unwrap(), saved);
+        let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file, json!({
+            "theme": "light", "look": "liquid", "glassGround": "rainbow",
+            "extraFixture": true
+        }));
+    }
+
+    #[test]
     fn save_appearance_keeps_all_fields_together() {
         let (_dir, store) = temp_store();
         let prefs = AppearancePrefs {
