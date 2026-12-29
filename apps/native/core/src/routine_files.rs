@@ -729,4 +729,26 @@ mod tests {
         );
         assert_eq!(arrival_note("in\\box", &ready[..1]), "A new file just arrived: in/box/invoice-1043.pdf. This run is for it.");
     }
+
+    #[test]
+    fn the_saved_record_of_files_already_run_for_stays_bounded_in_a_busy_folder() {
+        let p = project();
+        let w = watching(&p.0);
+        let mut arrivals = FileArrivals::new();
+        arrivals.poll(&w, T0, false);
+        for n in 0..=MAX_CLAIMS as i64 {
+            // One file an hour, each run for and then taken away, for longer than the record keeps.
+            let at = T0 + (n + 1) * HOUR_MS;
+            let name = format!("report-{n}.csv");
+            fs::write(p.0.join("inbox").join(&name), "rows\n").unwrap();
+            arrivals.poll(&w, at, false);
+            arrivals.poll(&w, at + SETTLE_MS + 1, false);
+            assert_eq!(arrivals.ready("rt_1", at + SETTLE_MS + 1), [name.clone()]);
+            arrivals.fired("rt_1", &[name.clone()], at + SETTLE_MS + 1);
+            fs::remove_file(p.0.join("inbox").join(&name)).unwrap();
+        }
+        let saved = serde_json::to_value(&arrivals).unwrap();
+        let kept: usize = saved["claims"].as_object().unwrap().values().map(|c| c.as_array().unwrap().len()).sum();
+        assert!(kept <= MAX_CLAIMS, "{kept} files kept");
+    }
 }
