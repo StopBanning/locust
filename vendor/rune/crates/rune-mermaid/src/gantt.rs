@@ -78,7 +78,7 @@ struct Raw {
     to: To,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Gantt> {
+pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Gantt> {
     let mut g = Gantt { title: None, sections: Vec::new(), tasks: Vec::new(), axis: "%Y-%m-%d".into(), tick: None, excludes: Excludes::default() };
     let mut format = "YYYY-MM-DD".to_owned();
     let (mut raws, mut inclusive, mut weekend_friday, mut weekends) = (Vec::new(), false, false, false);
@@ -131,6 +131,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Gantt> {
         }
         if let Some(rest) = stmt.strip_prefix("section") {
             if g.sections.len() + raws.len() >= MAX_ITEMS {
+                *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;
             }
             g.sections.push(clean(rest));
@@ -140,6 +141,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Gantt> {
         let section = g.sections.len().checked_sub(1);
         if let Some(r) = task(clean(name), section, meta, &format, inclusive) {
             if g.sections.len() + raws.len() >= MAX_ITEMS {
+                *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;
             }
             raws.push(r);

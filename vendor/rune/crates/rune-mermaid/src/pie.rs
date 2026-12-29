@@ -14,7 +14,7 @@ pub(crate) struct Pie {
     pub slices: Vec<(String, f64)>,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Pie> {
+pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Pie> {
     let mut p = Pie { title: None, show_data: false, slices: Vec::new() };
     for line in std::iter::once(header).chain(body.iter().copied()) {
         for stmt in statements(line) {
@@ -36,6 +36,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Pie> {
                 continue;
             }
             if p.slices.len() >= MAX_ITEMS {
+                *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;
             }
             p.slices.push((clean_quoted(label), v));

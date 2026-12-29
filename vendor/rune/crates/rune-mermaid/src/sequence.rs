@@ -224,7 +224,7 @@ fn sequence_statements(line: &str) -> Vec<&str> {
     parts
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Sequence> {
+pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<Sequence> {
     let mut p = Parser {
         s: Sequence { title: None, participants: Vec::new(), boxes: Vec::new(), events: Vec::new(), autonumber: false },
         ids: HashMap::new(),
@@ -241,6 +241,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Sequence> {
             p.ids.retain(|_, &mut i| i < people);
         }
         if p.s.participants.len() > 40 || p.s.events.len() > MAX_ITEMS || p.depth > MAX_DEPTH {
+            *rejected = Some(crate::Rejected::Limit(line));
             return None;
         }
     }

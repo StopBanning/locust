@@ -49,7 +49,7 @@ pub(crate) struct GitGraph {
     pub commits: Vec<Commit>,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<GitGraph> {
+pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<GitGraph> {
     let flow = match header.trim().trim_end_matches(':') {
         "TB" | "TD" => Flow::Down,
         "BT" => Flow::Up,
@@ -63,6 +63,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<GitGraph> {
             let (cmd, rest) = stmt.split_once(char::is_whitespace).unwrap_or((stmt, ""));
             let rest = rest.trim();
             if g.commits.len() + g.branches.len() > MAX_ITEMS {
+                *rejected = Some(crate::Rejected::Limit(stmt));
                 return None;
             }
             let find = |g: &GitGraph, name: &str| g.branches.iter().position(|b| b.name == name);

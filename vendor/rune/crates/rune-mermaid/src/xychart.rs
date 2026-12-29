@@ -34,7 +34,7 @@ pub(crate) struct XyChart {
     pub series: Vec<Series>,
 }
 
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<XyChart> {
+pub(crate) fn parse<'a>(header: &str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<XyChart> {
     let mut x = XyChart { horizontal: header.trim() == "horizontal", ..XyChart::default() };
     let mut items = 0;
     for &l in body {
@@ -55,6 +55,7 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<XyChart> {
             x.series.push(Series { kind, name: clean_quoted(&rest[..open]), values });
         }
         if items > MAX_ITEMS {
+            *rejected = Some(crate::Rejected::Limit(l));
             return None;
         }
     }
