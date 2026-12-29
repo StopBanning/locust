@@ -164,4 +164,5 @@ fn a_step_whose_lines_were_cut_adds_the_numbers_it_reported() {
     let entry = only_file(&mut turn);
     assert_eq!(entry.row_counts(), Some((41, 8)));
     assert!(entry.truncated && entry.large);
+    assert_eq!(entry.file.hunks.len(), 2, "the lines that did arrive are still shown");
 }
