@@ -2022,7 +2022,7 @@ fn engine_log(dir: &Path) -> std::io::Result<std::fs::File> {
 fn held(dir: &Path) -> bool {
     let Ok(file) = std::fs::OpenOptions::new().write(true).open(dir.join(LOCK)) else { return false };
     match file.try_lock() {
-        Ok(()) => { let _ = file.unlock(); false }
+        Ok(()) => { drop(crate::shared_write::Locked::new(file)); false }
         Err(std::fs::TryLockError::WouldBlock) => true,
         Err(_) => false,
     }
