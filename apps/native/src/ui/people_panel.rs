@@ -1848,12 +1848,9 @@ fn set_teammate_connectors(s: &mut State, id: &str, names: Vec<String>) {
 /// Own browser sign-ins, written onto the record at once as Electron's `onSetOwnBrowser` does (NewTeammateDialog.tsx
 /// 941); the form keeps the same answer so Save does not put the old one back.
 fn set_own_browser(s: &mut State, id: &str, on: bool) {
-    let result = s.data.as_ref().ok_or("Native data folder could not be determined.".into()).and_then(|store| {
-        let team = people::team(store)?;
-        let mut record = team["teammates"].as_array().and_then(|rows| rows.iter().find(|r| r["teammateId"] == id)).cloned().ok_or("Unknown teammate")?;
+    let result = s.data.as_ref().ok_or("Native data folder could not be determined.".into()).and_then(|store| people::change_teammate(store, id, "Unknown teammate", |record| {
         if on { record["ownBrowser"] = json!(true); } else if let Some(obj) = record.as_object_mut() { obj.remove("ownBrowser"); }
-        people::save_teammate(store, record)
-    });
+    }));
     if result.is_ok() {
         if !on { crate::browser_panel::forget_sign_ins(s, id); }
         for record in [&mut s.people_panel.entry, &mut s.people_panel.opened] {

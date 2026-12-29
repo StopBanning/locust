@@ -458,6 +458,16 @@ pub fn save_teammate(store: &Store, entry: Value) -> Result<(), String> {
     save_teammate_id(store, entry).map(|_| ())
 }
 
+/// Change one saved teammate where it stands: `change` is given the record as it is under the write lock, so what another
+/// window or an app saved a moment ago is not put back. `gone` is said when there is no such teammate.
+pub fn change_teammate(store: &Store, id: &str, gone: &str, change: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let _lock = hold_writes_for(store)?;
+    let file = team_locked(store)?;
+    let mut row = file["teammates"].as_array().and_then(|rows| rows.iter().find(|row| row["teammateId"] == id)).cloned().ok_or(gone)?;
+    change(&mut row);
+    save_teammate_id_locked(store, row).map(|_| ()).map_err(String::from)
+}
+
 pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
     save_teammate_receipt(store, entry).map(|saved| saved.id).map_err(String::from)
 }
@@ -3735,6 +3745,26 @@ mod tests {
         entry["avatar"] = json!({"headwear":1,"accessory":0,"mouth":0,"bot":{"shape":"ghost","face":"eyes","size":900},"script":"x"});
         save_teammate(&store, entry).unwrap();
         assert_eq!(saved_avatar(&store, "Moss"), json!({"headwear":1,"accessory":0,"mouth":0,"bot":{"shape":"ghost","face":"eyes"}}));
+    }
+    /// Another window saves the teammate's model while this change waits for its turn to write: both are there after.
+    #[test]
+    fn a_change_to_a_teammate_starts_from_the_record_as_it_is_when_it_is_written() {
+        let (_dir, store) = fixture();
+        let id = save_teammate_id(&store, person("Iris")).unwrap();
+        let other = hold_writes_for(&store).unwrap();
+        let waiting = {
+            let (store, id) = (store.clone(), id.clone());
+            std::thread::spawn(move || change_teammate(&store, &id, "gone", |row| row["instructions"] = json!("Keep replies short.")))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let mut file = team(&store).unwrap();
+        file["teammates"][0]["roleTitle"] = json!("Reads the logs");
+        store.save_json("teammates.json", &file).unwrap();
+        drop(other);
+        waiting.join().unwrap().unwrap();
+        let row = team(&store).unwrap()["teammates"][0].clone();
+        assert_eq!((row["roleTitle"].as_str(), row["instructions"].as_str()), (Some("Reads the logs"), Some("Keep replies short.")));
+        assert_eq!(change_teammate(&store, "tm_absent", "gone", |_| panic!("nobody to change")).unwrap_err(), "gone");
     }
     #[test]
     fn a_look_that_is_not_one_is_refused_in_electrons_words() {
