@@ -79,6 +79,7 @@ impl ChatTransport for Wire {
 
 /// A stand-in chat app: plain markup, `/name text` commands, a pairing link with `start=<code>`.
 struct StandIn {
+    id: ChatAppId,
     words: ChatWords,
     wire: Arc<Wire>,
     codes: AtomicU64,
@@ -86,7 +87,7 @@ struct StandIn {
 
 impl ChatApp for StandIn {
     fn id(&self) -> ChatAppId {
-        ChatAppId::Telegram
+        self.id
     }
     fn file(&self) -> &'static str {
         "stand-in-chat.json"
@@ -207,7 +208,7 @@ fn harness(label: &str) -> Harness {
     let wire = Arc::new(Wire::default());
     let live: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
     let turns = Arc::new(AtomicU64::new(1));
-    let app = Arc::new(StandIn { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) });
+    let app = Arc::new(StandIn { id: ChatAppId::Telegram, words: words(), wire: wire.clone(), codes: AtomicU64::new(1) });
     let link = create_chat_link(
         app,
         ChatLinkOptions {
@@ -555,7 +556,7 @@ const OWNER_TEST: &str = "chat_host::tests::the_window_and_engine_own_one_chat_l
 fn process_link(root: &Path, journal: bool, app: &str) -> Arc<ChatLink> {
     let wire = Arc::new(Wire { journal: journal.then(|| root.join("counts")), ..Default::default() });
     create_chat_link(
-        Arc::new(StandIn { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) }),
+        Arc::new(StandIn { id: ChatAppId::Telegram, words: words(), wire: wire.clone(), codes: AtomicU64::new(1) }),
         ChatLinkOptions {
             directory: root.join(app),
             secrets: Arc::new(XorBox),
@@ -597,6 +598,61 @@ pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
         crate::scout::scheduler::RealScheduler::new(),h.alert_inputs.clone());
     *crate::invariants::lock(&h.alerts)=Some(alerts);
     Some(h)
+}
+
+#[test]
+fn job258_each_chat_apps_chosen_teammate_is_the_one_the_host_sends_to() {
+    let root = guard_temp_dir("route-each");
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let people: Vec<_> = [("mate_ada", "Ada"), ("mate_wren", "Wren"), ("mate_cedar", "Cedar")].into_iter().map(|(id,name)| {
+        serde_json::json!({"teammateId":id,"name":name,"role":"Custom","hue":"blue","createdAt":"2026-11-01T00:00:00Z",
+            "folder":root.to_string_lossy(),"route":{"runtime":"codex","model":"fixture","mode":"ask"}})
+    }).collect();
+    store.save_json("teammates.json", &serde_json::json!({"schemaVersion":1,"teammates":people})).unwrap();
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let link = |app: ChatAppId| {
+        let wire = Arc::new(Wire::default());
+        let team_store = store.clone();
+        let send_store = store.clone();
+        let captured = sends.clone();
+        create_chat_link(Arc::new(StandIn { id: app, words: words(), wire, codes: AtomicU64::new(1) }), ChatLinkOptions {
+            directory: root.join(app.as_str()), secrets: Arc::new(XorBox), refusal: Arc::new(|| None),
+            computer: Arc::new(|| "DESK-PC".into()),
+            team: Arc::new(move || read_team_in(&team_store)),
+            start: Arc::new(move |id,text,follow| start_turn_in(&send_store,id,text,follow,|send| {
+                let mission = format!("mission_{}", app.as_str());
+                captured.lock().unwrap().push((app,send.teammate.id,send.prompt,send.conversation));
+                Ok(crate::engine::Started { conversation_id:mission.clone(), mode:"ask".into(), turn:Some(mission) })
+            })),
+            read: Arc::new(|_| None), live: Arc::new(|_| false), carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new), decide: Arc::new(|_| false), changed: None, note: None,
+            now: None, typing_ms: None,
+        })
+    };
+    let host = ChatHost {
+        discord:link(ChatAppId::Discord), slack:link(ChatAppId::Slack), telegram:link(ChatAppId::Telegram),
+        stop_watch:WatchStop::new(), alerts:Mutex::new(None),
+        alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher:Mutex::new(None), _lease:None,
+    };
+
+    for (app, pick) in [(ChatAppId::Discord,"/ada"),(ChatAppId::Slack,"/wren"),(ChatAppId::Telegram,"/cedar")] {
+        let l = host.for_app(app);
+        let settings = l.set_token(TokenInput::Single("stand-in-token".into())); // public-guard: allow
+        let code = settings.link.expect("made-up local pairing").url.split("start=").nth(1).unwrap().to_owned();
+        owner_incoming(l, "pair", &format!("/start {code}"));
+        owner_incoming(l, "pick", pick);
+    }
+    assert!(sends.lock().unwrap().is_empty(), "picking a teammate sends no turn");
+    for app in crate::chat_apps::CHAT_APPS {
+        owner_incoming(host.for_app(app), "message", "A synthetic question");
+    }
+    assert_eq!(*sends.lock().unwrap(),[
+        (ChatAppId::Discord,"mate_ada".into(),"A synthetic question".into(),None),
+        (ChatAppId::Slack,"mate_wren".into(),"A synthetic question".into(),None),
+        (ChatAppId::Telegram,"mate_cedar".into(),"A synthetic question".into(),None),
+    ]);
+    host.dispose();
+    let _ = std::fs::remove_dir_all(root);
 }
 
 fn owner_incoming(link: &Arc<ChatLink>, id: &str, text: &str) {

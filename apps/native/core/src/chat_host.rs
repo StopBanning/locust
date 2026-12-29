@@ -196,7 +196,11 @@ fn read_team() -> Vec<ChatTeammate> {
     let Some(store) = native::store() else {
         return Vec::new();
     };
-    let Ok(saved) = crate::people::team(&store) else {
+    read_team_in(&store)
+}
+
+fn read_team_in(store: &crate::store::Store) -> Vec<ChatTeammate> {
+    let Ok(saved) = crate::people::team(store) else {
         return Vec::new();
     };
     saved["teammates"]
@@ -218,7 +222,12 @@ pub(crate) fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&st
     let Some(store) = native::store() else {
         return ChatStart::Err { message: "Locust's data folder could not be found.".into() };
     };
-    let Ok(saved) = crate::people::team(&store) else {
+    start_turn_in(&store, teammate_id, text, follow_up_of, native::send)
+}
+
+fn start_turn_in(store: &crate::store::Store, teammate_id: &str, text: &str, follow_up_of: Option<&str>,
+    send: impl FnOnce(Send) -> Result<crate::engine::Started, String>) -> ChatStart {
+    let Ok(saved) = crate::people::team(store) else {
         return ChatStart::Err { message: "Could not read your team.".into() };
     };
     let Some(entry) = saved["teammates"].as_array().and_then(|arr| arr.iter().find(|t| t["teammateId"] == teammate_id)) else {
@@ -235,7 +244,7 @@ pub(crate) fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&st
         runs_in: entry["runsIn"].as_str().unwrap_or("ask").to_owned(),
         folder: entry["folder"].as_str().map(str::to_owned),
     };
-    match native::send(Send {
+    match send(Send {
         teammate,
         conversation: follow_up_of.map(str::to_owned),
         prompt: text.to_owned(),
