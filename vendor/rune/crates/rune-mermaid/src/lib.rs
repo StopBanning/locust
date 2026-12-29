@@ -322,6 +322,7 @@ pub(crate) enum Rejected<'a> {
     Limit(&'a str),
 }
 
+#[derive(Debug)]
 pub(crate) enum Diagram {
     Flowchart(flowchart::Flowchart),
     Sequence(sequence::Sequence),
@@ -345,6 +346,7 @@ pub(crate) enum Diagram {
     C4(c4::C4),
 }
 
+#[derive(Debug)]
 pub(crate) struct Parsed {
     pub title: Option<String>,
     pub diagram: Diagram,
@@ -434,7 +436,16 @@ pub(crate) fn parse(src: &str) -> Option<Parsed> {
     parse_recording(src, &mut None)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Sources read on this thread, and diagrams drawn from them.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Option<Parsed> {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
     let (mut fm_title, mut lines) = cleaned(src);
     let (_, header) = lines.next()?;
     let (kind, rest) = header_parts(header);
@@ -465,8 +476,33 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
     Some(Parsed { title: body_title.or(fm_title), diagram })
 }
 
+/// What reading a source came to: a diagram, one refused for its size, or neither.
+pub(crate) enum Read {
+    Parsed(Parsed),
+    /// Past its bounds, so any longer source is too.
+    TooBig,
+    Unread,
+}
+
+pub(crate) fn read(src: &str) -> Read {
+    let mut rejected = None;
+    match parse_recording(src, &mut rejected) {
+        Some(parsed) => Read::Parsed(parsed),
+        // A Gantt chart reads its tasks once its `dateFormat` is known, which a later line may still change.
+        None if matches!(rejected, Some(Rejected::Limit(_))) && cleaned(src).1.next().is_some_and(|(_, h)| header_parts(h).0 != "gantt") => {
+            Read::TooBig
+        }
+        None => Read::Unread,
+    }
+}
+
 pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
-    let parsed = parse(src)?;
+    draw(&parse(src)?, paint, hover)
+}
+
+pub(crate) fn draw(parsed: &Parsed, paint: &DiagramStyle, hover: Option<(Hover, Color)>) -> Option<Scene> {
+    #[cfg(test)]
+    DRAWS.with(|n| n.set(n.get() + 1));
     let s = match &parsed.diagram {
         Diagram::Flowchart(f) => flowchart::draw(f, paint, hover),
         Diagram::Sequence(s) => sequence::draw(s, paint),
@@ -489,7 +525,7 @@ pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
     }?;
-    Some(s.with_title(parsed.title))
+    Some(s.with_title(parsed.title.clone()))
 }
 
 /// Strips one pair of surrounding `"…"` quotes (unescaping `\"`), then runs [`clean`].
