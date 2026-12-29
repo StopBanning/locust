@@ -793,6 +793,31 @@ fn started(id: &str) -> Result<Started, String> {
     Ok(Started { conversation_id: id.into(), mode: "ask".into(), turn: None })
 }
 
+#[test]
+fn confirmed_first_send_refusal_offers_send_again_for_the_restored_message() {
+    let TwoStarts { mut rt, first, second, landed, .. } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, started("first-start"));
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    assert_eq!(rt.state.draft.text, SECOND);
+    let (sent, received) = mpsc::channel();
+    rt.update(|s, _| s.test_send = Some(Arc::new(move |target, prompt| {
+        sent.send((target, prompt)).unwrap();
+        Err(REFUSAL.into())
+    })));
+    press(&mut rt, "first-send-again");
+    assert_eq!(received.recv_timeout(ARRIVES).unwrap(), (None, SECOND.to_owned()));
+}
+
+#[test]
+fn unconfirmed_first_send_offers_draft_recovery_without_a_retry_button() {
+    let TwoStarts { mut rt, first, second, landed, .. } = two_new_conversations_starting();
+    answer(&mut rt, &first, &landed, started("first-start"));
+    answer(&mut rt, &second, &landed, Err(engine::DOWN.into()));
+    assert!(rt.find("send-unanswered-restore").is_some());
+    assert!(rt.find("first-send-again").is_none());
+    assert!(rt.state.draft.text.is_empty());
+}
+
 fn queued_for(key: &str) -> composer::QueuedRow {
     composer::QueuedRow {
         id: "follow-up".into(), key: key.into(), wait_for: None, text: "and the footer".into(),

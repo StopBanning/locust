@@ -4222,7 +4222,15 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                             match &origin {
                                 // Its words are the queue's or the card's again, and the pick is for them.
                                 Some(origin) if requeued => send_away::give_back_pick(s, origin, true),
-                                Some(origin) => send_away::return_draft(s, origin, &error),
+                                Some(origin) => {
+                                    send_away::return_draft(s, origin, &error);
+                                    if flight_conv.is_none() && s.queue_in_flight.is_none()
+                                        && s.decision_press.is_none() && !send_away::words_stayed(s)
+                                        && send_away::ordinary_start(s)
+                                    {
+                                        send_away::remember_first_refusal(s, origin, send_away::attempt_on_screen(s));
+                                    }
+                                }
                                 None if requeued => {}
                                 None => restore_failed_draft(s, message),
                             }
@@ -4503,6 +4511,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     // Closing a window is not navigation. Preserve existing shutdown authority, not hidden pollers.
     s.detached_sends.clear();
     s.send_refusals.clear();
+    s.first_send_refusals.clear();
     s.draft_return_note = None;
     s.ledger = None;
     s.ledger_history = None;

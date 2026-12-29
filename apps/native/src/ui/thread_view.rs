@@ -1060,9 +1060,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
             // A known send refusal speaks as a failure. A draft transfer or a
             // plain host note is a fact, not an unsuccessful send.
-            let failure=refused.is_some() || note.starts_with("Not sent:");
+            let retry = crate::send_away::first_retry(s);
+            let failure=refused.is_some() || retry.is_some() || note.starts_with("Not sent:");
             let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
-            composer_stack=composer_stack.child(apart(||composer_notice(p,"composer-refusal",note,icon,failure)));
+            composer_stack = composer_stack.child(apart(|| {
+                composer_notice(p, "composer-refusal", note, icon, failure).children(retry.map(|receipt| {
+                    crate::rerun_note::press(&l, Some(&crate::look::icons::PLAY), "Send again", false)
+                        .key("first-send-again")
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            if crate::send_away::first_retry(s).as_ref() == Some(&receipt) {
+                                submit_composer(s, tx, false);
+                            }
+                        })
+                }))
+            }));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
