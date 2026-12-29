@@ -567,3 +567,70 @@ fn a_node_without_a_presence_track_still_fades_out() {
     }
     assert!(gone);
 }
+
+/// `lists` scrolling lists, the first of ten rows and the others of `rows` rows, each row a box
+/// holding a label: every node has a parent but the lists' roots.
+fn lists(lists: u64, rows: u64) -> (Scene, Vec<NodeId>) {
+    let mut s = Scene::new();
+    let mut roots = Vec::new();
+    let mut next = 1;
+    for l in 0..lists {
+        let list = NodeId(next);
+        next += 1;
+        s.insert(list, spec(300.0 * l as f32, 0.0, 280.0, 40.0 * rows as f32), Mount::Initial);
+        roots.push(list);
+        for r in 0..if l == 0 { 10 } else { rows } {
+            let row = NodeId(next);
+            s.insert(row, spec(0.0, 40.0 * r as f32, 280.0, 36.0).parent(list), Mount::Initial);
+            s.insert(NodeId(next + 1), spec(8.0, 8.0, 200.0, 20.0).parent(row), Mount::Initial);
+            next += 2;
+        }
+    }
+    s.frame_at(0.0);
+    (s, roots)
+}
+
+fn walked(f: impl FnOnce()) -> u64 {
+    let before = rune_motion::scene_walk_steps();
+    f();
+    rune_motion::scene_walk_steps() - before
+}
+
+#[test]
+fn a_frame_in_which_nothing_changed_does_not_walk_the_scene() {
+    let quiet = |n| {
+        let (mut s, _) = lists(4, n);
+        walked(|| {
+            for k in 1..=10 {
+                let out = s.frame_at(k as f64 / HZ);
+                assert!(out.changed.is_empty() && !out.animating);
+                s.present();
+            }
+        })
+    };
+    let (small, big) = (quiet(50), quiet(200));
+    eprintln!("quiet frames: {small} nodes visited at 50 rows a list, {big} at 200");
+    assert!(big <= small + 8, "a scene four times as large took {big} steps against {small}");
+}
+
+#[test]
+fn scrolling_one_list_presents_that_list_and_walks_no_other() {
+    let scrolled = |n| {
+        let (mut s, roots) = lists(8, n);
+        let first = roots[0];
+        walked(|| {
+            for k in 1..=10 {
+                s.set(first, prop::OFFSET, Vec2::new(0.0, -3.0 * k as f32));
+                let out = s.frame_at(k as f64 / HZ);
+                assert_eq!(out.changed.first().map(|p| p.node), Some(first), "frame {k}");
+                // Then the scroll moves once more in the same frame, as a scroll offset worked
+                // out from what that frame moved does.
+                s.set(first, prop::OFFSET, Vec2::new(0.0, -3.0 * k as f32 - 1.0));
+                s.present();
+            }
+        })
+    };
+    let (small, big) = (scrolled(30), scrolled(120));
+    eprintln!("scrolling: {small} nodes visited at 30 rows a list, {big} at 120");
+    assert!(big < 2 * small, "lists four times as long took {big} steps against {small}");
+}

@@ -311,6 +311,30 @@ impl D {
 /// How many moved nodes the scene names; a painter told of more looks at everything.
 const MOVED_KEPT: usize = 256;
 
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static WALK_STEPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Counts `n` nodes visited by a scene's presenting walk on this thread.
+#[inline]
+fn walk_step(n: usize) {
+    #[cfg(debug_assertions)]
+    WALK_STEPS.with(|s| s.set(s.get().wrapping_add(n as u64)));
+    #[cfg(not(debug_assertions))]
+    let _ = n;
+}
+
+/// Nodes the scenes on this thread have visited to present what changed, so tests can show a
+/// frame costs what changed rather than the whole scene (always 0 in release builds).
+#[doc(hidden)]
+pub fn scene_walk_steps() -> u64 {
+    #[cfg(debug_assertions)]
+    return WALK_STEPS.with(|s| s.get());
+    #[cfg(not(debug_assertions))]
+    0
+}
+
 /// The render thread's animated tree.
 pub struct Scene {
     store: AnimationStore,
@@ -830,6 +854,7 @@ impl Scene {
         let reduced = self.store.reduced_motion();
         self.presented_now.clear();
         for k in 0..self.order.len() {
+            walk_step(1);
             let i = self.order[k] as usize;
             let parent = self.nodes[i].parent;
             let parent_dirty = parent != NONE && self.nodes[parent as usize].dirty;
