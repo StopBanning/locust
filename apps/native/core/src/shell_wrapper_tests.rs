@@ -55,3 +55,17 @@ fn the_live_row_names_the_command_without_its_shell() {
     let line = live_line(&[started], true, at, false).unwrap();
     assert_eq!(line.label, "dir /s /b /o-d .locust sessions backups");
 }
+
+// Not an Electron case: Codex on a Mac quotes the whole command and escapes the quotes inside it.
+#[test]
+fn a_command_codex_quoted_as_one_word_is_shown_as_the_shell_got_it() {
+    assert_eq!(
+        without_shell_wrapper(r#"/bin/zsh -lc "sed -n '1,9p' a.rs; rg \"x y\" b | head -\$N""#),
+        r#"sed -n '1,9p' a.rs; rg "x y" b | head -$N"#,
+    );
+    assert_eq!(without_shell_wrapper(r#"/bin/zsh -lc "rg -n 'a\\.b' \"$F\"""#), r#"rg -n 'a\.b' "$F""#);
+    // Cut before its closing quote.
+    assert_eq!(without_shell_wrapper(r#"/bin/zsh -lc "sed -n '1,9p' a.rs; rg \"x"#), r#"sed -n '1,9p' a.rs; rg "x"#);
+    // A second word belongs to the shell, so the line stays as it was written.
+    assert_eq!(without_shell_wrapper(r#"bash -c "a" && "b""#), r#""a" && "b""#);
+}
