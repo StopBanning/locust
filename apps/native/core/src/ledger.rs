@@ -28,6 +28,10 @@ const HEAD: u64 = MAX_LINE as u64 + 1;
 const TAIL: u64 = 2 * MAX_LINE as u64;
 pub type Record = Value;
 
+#[path = "ledger_search.rs"]
+mod search;
+pub use search::{SearchHit, search_file};
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PeerLink {
     pub direction: String,
@@ -2381,53 +2385,80 @@ pub fn recover(bytes: &[u8]) -> Recovered {
     let Some((first, body)) = lines.split_first() else { return unreadable(issues) };
     // Every ledger a writer made numbers its records; one with no number at all was made by hand (a test's), and is
     // held to every rule but the numbering.
-    let parsed_first = serde_json::from_slice::<Value>(first).ok();
-    if let Some(ref h) = parsed_first
-        && let Some(ver) = h.get("schemaVersion").and_then(Value::as_u64)
-        && !(1..=28).contains(&ver)
-    {
-        issues.push(Issue::UnsupportedSchema);
-        return Recovered { records: Vec::new(), issues, unreadable: true };
-    }
-    let Some(header) = parsed_first.filter(|h| {
-        (h.get("ledgerSequence").is_none() || h["ledgerSequence"].as_u64() == Some(1))
-            && decode_value(h.clone()).is_some_and(|r| metadata(&r).is_some())
-    }) else {
-        return unreadable(issues);
+    let header = match recovery_header(first) {
+        Ok(header) => header,
+        Err(Issue::InvalidRecord) => return unreadable(issues),
+        Err(issue) => {
+            issues.push(issue);
+            return Recovered { records: Vec::new(), issues, unreadable: true };
+        }
     };
-    let version = header["schemaVersion"].clone();
-    let version_num = version.as_u64().unwrap_or(0);
-    let numbered = header.get("ledgerSequence").is_some();
-    let mission = header["metadata"].clone();
+    let mut recovery = Recovery::new(&header);
     let mut records = vec![header];
-    let mut expected = 2u64;
-    // A checkpoint must be the reader's (parsedCheckpoint), the next epoch, and reconciled through no more events than
-    // came before it; one that is not stops recovery like any other bad record.
-    let (mut checkpoints, mut last_event) = (0u64, 0u64);
     for line in body {
-        let record = (line.len() <= MAX_RECORD_BYTES).then(|| serde_json::from_slice::<Value>(line).ok()).flatten().filter(|r| {
-            r.is_object()
-                && r["schemaVersion"] == version
-                && (!numbered || r["ledgerSequence"].as_u64() == Some(expected))
-                && r["recordType"].as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
-                && (r["recordType"] != "mission.peer" || (version_num >= 5 && decode_value(r.clone()).is_some()))
-                && (r["recordType"] != "mission.host_failure" || host_failure(r).is_some())
-                && (r["recordType"] != "mission.checkpoint"
-                    || crate::checkpoint_reader::checkpoint_record_fits(r, &mission, checkpoints, last_event))
-        });
-        let Some(record) = record else {
+        let Some(record) = recovery.body(line) else {
             issues.push(Issue::InvalidRecord);
             break;
         };
-        if record["recordType"] == "mission.checkpoint" {
-            checkpoints += 1;
-        } else if let Some(sequence) = record["event"]["sequence"].as_u64() {
-            last_event = last_event.max(sequence);
-        }
         records.push(record);
-        expected += 1;
     }
     Recovered { records, issues, unreadable: false }
+}
+
+fn recovery_header(line: &[u8]) -> Result<Record, Issue> {
+    let header = serde_json::from_slice::<Value>(line).map_err(|_| Issue::InvalidRecord)?;
+    if header["schemaVersion"].as_u64().is_some_and(|ver| !(1..=28).contains(&ver)) {
+        return Err(Issue::UnsupportedSchema);
+    }
+    if (header.get("ledgerSequence").is_none() || header["ledgerSequence"].as_u64() == Some(1))
+        && decode_value(header.clone()).is_some_and(|r| metadata(&r).is_some())
+    {
+        Ok(header)
+    } else {
+        Err(Issue::InvalidRecord)
+    }
+}
+
+struct Recovery {
+    version: Value,
+    numbered: bool,
+    mission: Value,
+    expected: u64,
+    checkpoints: u64,
+    last_event: u64,
+}
+
+impl Recovery {
+    fn new(header: &Record) -> Self {
+        Self {
+            version: header["schemaVersion"].clone(),
+            numbered: header.get("ledgerSequence").is_some(),
+            mission: header["metadata"].clone(),
+            expected: 2,
+            checkpoints: 0,
+            last_event: 0,
+        }
+    }
+
+    fn body(&mut self, line: &[u8]) -> Option<Record> {
+        let record = (line.len() <= MAX_RECORD_BYTES).then(|| serde_json::from_slice::<Value>(line).ok()).flatten().filter(|r| {
+            r.is_object()
+                && r["schemaVersion"] == self.version
+                && (!self.numbered || r["ledgerSequence"].as_u64() == Some(self.expected))
+                && r["recordType"].as_str().is_some_and(|t| BODY_RECORDS.contains(&t))
+                && (r["recordType"] != "mission.peer" || (self.version.as_u64().unwrap_or(0) >= 5 && decode_value(r.clone()).is_some()))
+                && (r["recordType"] != "mission.host_failure" || host_failure(r).is_some())
+                && (r["recordType"] != "mission.checkpoint"
+                    || crate::checkpoint_reader::checkpoint_record_fits(r, &self.mission, self.checkpoints, self.last_event))
+        })?;
+        if record["recordType"] == "mission.checkpoint" {
+            self.checkpoints += 1;
+        } else if let Some(sequence) = record["event"]["sequence"].as_u64() {
+            self.last_event = self.last_event.max(sequence);
+        }
+        self.expected += 1;
+        Some(record)
+    }
 }
 
 fn head_with_offset(path: &Path) -> io::Result<(Vec<Record>, u64, Lines)> {

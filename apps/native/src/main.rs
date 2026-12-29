@@ -1513,6 +1513,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.app_queue_job.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
+    s.sidebar_search.set_waker(waker.clone());
     s.auto_names.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
     s.model_job.set_waker(waker.clone());
@@ -3164,7 +3165,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if !s.sidebar_query.text.is_empty() {
-            s.sidebar_query.clear();
+            sidebar::clear_search(s);
             return true;
         }
         // CommitChanges.tsx:88–90 closes the open Commit form, unless an
@@ -3614,6 +3615,9 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                 home_panel::record_finishes(s, &batch.rows);
                 teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
                 picker_limits::note_ended(s, &batch.rows);
+                if !s.sidebar_query.text.trim().is_empty() && s.recent != batch.rows {
+                    s.sidebar_search.look_again();
+                }
                 s.recent = batch.rows;
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
@@ -3682,6 +3686,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let data = tx.poll_for_data();
     s.only_words_arrived = false;
     if s.window_fallback.failed() {
+        s.sidebar_search.clear();
         return data && poll_data(s, now, tx);
     }
     let stood = s.frame_clock;
@@ -3711,6 +3716,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= sidebar::poll_snoozes(s, now, tx);
         changed |= scout_cards::poll_watch(s, now, tx);
     }
+    changed |= conversation_search::poll(s, tx.shown());
     changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
         return changed || words;
@@ -4548,6 +4554,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     // Fix: cancelled handles never land; clear their flight and visible status too.
     s.team.cancel();
     s.recents.cancel();
+    s.sidebar_search.clear();
     s.flight = None;
     detach(s);
     // Closing a window is not navigation. Preserve existing shutdown authority, not hidden pollers.

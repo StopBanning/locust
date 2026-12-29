@@ -726,6 +726,7 @@ pub(super) struct State {
     // --- P4 conversation organization ---
     pub(super) org: org::OrgState,
     pub(super) sidebar_query: TextEdit,
+    pub(super) sidebar_search: crate::conversation_search::SidebarSearch,
     /// Which conversations the sidebar lists, and whether its menu is open (Sidebar.tsx `sourceFilter`).
     pub(super) sidebar_source: crate::conversation_list::ConversationSource,
     pub(super) sidebar_source_open: bool,
@@ -1242,6 +1243,7 @@ impl Default for State {
             scene_popup: ComposerScenePopup::None,
             org: org::OrgState::default(),
             sidebar_query: TextEdit::new(""),
+            sidebar_search: Default::default(),
             sidebar_source: Default::default(),
             sidebar_source_open: false,
             sidebar_source_active: -1,
