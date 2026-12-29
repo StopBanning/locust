@@ -994,3 +994,30 @@ fn very_deep_quotes_and_lists_draw_without_running_out_of_stack() {
         assert!(drawn);
     }
 }
+
+#[test]
+fn a_growing_reply_with_brackets_before_a_colon_grows_its_parse() {
+    // A `]:` anywhere made every longer string of a reply parse whole, in case it was a link reference definition
+    // (`[x]: url`), which can change links anywhere. Only one whose `[` starts a line is now taken for one.
+    let whole_parses = |doc: &str| {
+        rune_kit::markdown::take_whole_parses();
+        for (cut, _) in doc.char_indices().skip(1) {
+            let _ = parse_cached(&doc[..cut]);
+        }
+        rune_kit::markdown::take_whole_parses()
+    };
+    let doc = "Indexing.\n\n`arr[i]: x` and map[key]: value, then | a[1]: b |.\n\nMore words here.\n\n- one\n- two\n\nThe end.";
+    let plain = whole_parses(&doc.replace("]:", "] "));
+    assert_eq!(whole_parses(doc), plain, "as many whole parses as without the colons");
+
+    // A real definition, whatever its indent, quote or list, still changes the links before it.
+    for def in ["[x]: https://a.io", "   [x]: https://a.io", "> [x]: https://a.io", "- [x]: https://a.io", "[x\ny]: https://a.io"] {
+        let label = if def.contains('\n') { "x y" } else { "x" };
+        let doc = format!("See [it][{label}].\n\nMore.\n\n{def}\n");
+        for (cut, _) in doc.char_indices().skip(1) {
+            assert_eq!(*parse_cached(&doc[..cut]), parse(&doc[..cut]), "{:?}", &doc[..cut]);
+        }
+        let Block::Para(p) = &parse_cached(&doc)[0] else { panic!() };
+        assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io"], "{def:?}");
+    }
+}
