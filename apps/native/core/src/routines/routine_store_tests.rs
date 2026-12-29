@@ -191,11 +191,17 @@ fn a_step_does_not_start_without_room_to_say_that_it_did() {
     assert_eq!(fs::read(t.routines_path()).unwrap(), before);
     leave(5000);
     progress::save_progress(&t.store, id, &progress, None).unwrap();
+    // Nor does another routine take that room while the step starts.
+    let before = fs::read(t.routines_path()).unwrap();
+    let other = |words: usize| save_with_receipt(&t.store, fresh(json!({"name": "Another", "steps": ["a".repeat(words)], "workspaceId": "ws_fixture"})));
+    assert_eq!(other(2000).unwrap_err(), crate::store::ROUTINES_FULL);
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
     progress["status"] = json!("running");
     progress["missionId"] = json!("m".repeat(64));
     progress["runId"] = json!("r".repeat(64));
     progress::save_progress(&t.store, id, &progress, Some("attempt_large")).unwrap();
     assert_eq!(progress::get(&t.store, id).unwrap().unwrap()["lastStepMissionId"], progress["missionId"]);
+    other(2000).expect("the step has said how it went");
 }
 
 #[test]

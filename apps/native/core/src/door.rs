@@ -1165,7 +1165,8 @@ impl Locust for Engine {
         let written = serde_json::to_string(message_id).ok()?;
         let named = |id: &String| crate::native::find_ledger(id).and_then(|path| std::fs::read(path).ok())
             .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(&written));
-        crate::groups::keys_before(&self.store, Some(mission)).into_iter().skip(1).take(crate::app_queue::MAX_ROWS)
+        // As far back as a conversation is followed at all: a retry not found is sent a second time.
+        crate::groups::keys_before(&self.store, Some(mission)).into_iter().skip(1)
             .filter(named)
             .filter_map(|id| self.read(&id))
             .find(|turn| turn.started_by["messageId"] == message_id || crate::mid_turn::steered_before(&turn.events, message_id)

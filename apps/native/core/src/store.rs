@@ -132,6 +132,20 @@ pub(crate) fn most_bytes(name: &str) -> u64 {
     if matches!(name, "conversation-references.json" | "teammates.json") { 64 << 20 } else { 2 << 20 }
 }
 
+/// What a routine's step that is starting still has to write once it has: its turn and its run, or why it is held.
+/// Without room for that the agent would work while its routine says it never began.
+const ROOM_TO_SAY_HOW_IT_WENT: usize = 4096;
+
+/// Whether the routines may be saved so: within what is read back, and, unless this very save says how a step went,
+/// with room left for every step that has yet to say it.
+fn routines_fit(body: &str, saved: &Path) -> bool {
+    // As it stands in the record; in a person's own words the quotes are escaped.
+    let starting = |body: &str| body.matches(r#""status":"dispatching""#).count();
+    let (most, now) = (most_bytes("routines.json") as usize, starting(body));
+    body.len() <= most && (now == 0 || body.len() + now * ROOM_TO_SAY_HOW_IT_WENT <= most
+        || std::fs::read_to_string(saved).is_ok_and(|before| starting(&before) > now || body.len() <= before.len()))
+}
+
 impl Store {
     pub fn local() -> io::Result<Self> {
         let (root, electron) = local_folders(|name| std::env::var_os(name), crate::engine::default_data_folder())
@@ -422,7 +436,7 @@ impl Store {
         let body = value.to_string();
         // The reader's bound also belongs at the routine store's only
         // publication boundary, including saved execution and history.
-        if name == "routines.json" && body.len() as u64 > most_bytes(name) {
+        if name == "routines.json" && !routines_fit(&body, &path) {
             return Err(ROUTINES_FULL.into());
         }
         let tmp = format!(
