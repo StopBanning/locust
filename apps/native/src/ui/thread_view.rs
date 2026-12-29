@@ -497,6 +497,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     && (matches!(&event.key, Key::Text(words) if !words.is_empty() && !words.chars().any(char::is_control))
                         || matches!(event.key, Key::Backspace | Key::Delete));
                 let handled = composer_input_key(s, event, tx);
+                // Composer.tsx:831–833 and useDismissOnOutsidePress.ts:36–38,66:
+                // Escape dismisses the open permission menu without blurring
+                // the draft. Leave the existing command, slash, mention, and
+                // Stop handling above it; Rune gives IME Escape first refusal.
+                if !handled && s.mode_menu && event.key == Key::Escape {
+                    s.mode_menu = false;
+                    return true;
+                }
                 if text_key && !handled {
                     // The declined ordinary key only notes typing for the
                     // listening face. The column memo excludes living faces.
@@ -2523,7 +2531,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
             // releases the choice. The checked writer re-reads the offering.
             remember_mode_digits(s, teammate, runtime, vec![ModeDigitRow::OwnDefault]);
             return menu.child(menu_item(l, "mode-own-default", "Use the agent's default", None, false, true)
-                .role("menuitemradio").on_press(|s: &mut State| choose_own_default(s)));
+                .role("menuitemradio").checked(false).on_press(|s: &mut State| choose_own_default(s)));
         }
     }
     let mut digits = Vec::new();
@@ -2536,7 +2544,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
             digits.push(ModeDigitRow::Own { id: id.clone(), read_only });
             let item = menu_item(l, &format!("mode-own-{}", mode.id), &mode.label, desc,
                 problem.is_none() && chosen.as_deref() == Some(mode.id.as_str()), true)
-                .role("menuitemradio")
+                .role("menuitemradio").checked(problem.is_none() && chosen.as_deref() == Some(mode.id.as_str()))
                 .on_press(move |s: &mut State| choose_own_mode(s, &id, read_only));
             menu = menu.child(item);
         }
@@ -2553,7 +2561,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
         // `lc-menu__desc lc-tone-amber` on Auto's line when it can be chosen.
         let tone = if unavailable.is_none() && fact.mode == "auto" { l.c("amber-text") } else { l.c("text-muted") };
         let mut item = menu_item(l, &format!("mode-{}", fact.mode), fact.name, Some((&said, tone)), fact.mode == current, unavailable.is_none())
-            .role("menuitemradio");
+            .role("menuitemradio").checked(fact.mode == current);
         if let Some(reason) = unavailable {
             // Composer.tsx:2549–2550: disabled, with the refusal in the title.
             item = item.disabled(true).help(reason.clone()).description(reason);

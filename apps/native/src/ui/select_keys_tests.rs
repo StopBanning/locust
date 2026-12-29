@@ -260,3 +260,106 @@ fn thread_view_mode_menu_digit_counts_only_the_rows_that_can_be_chosen() {
     typed(&mut rt, "4");
     assert_eq!(rt.state.composer_mode.as_deref(), Some("auto"));
 }
+
+// Job259 A01: a real offscreen walk of the mode chip skipped every visible
+// radio on Tab (held separately), and Escape from the composer blurred it
+// without closing the menu. These mounted witnesses never start a turn.
+#[inline(never)]
+fn job259_mode_state(runtime: &str, mode: &str) -> State {
+    locust_core::org_policy::use_policy_on_this_thread(Some(locust_core::org_policy::PolicyState {
+        path: "/test/policy.json".into(),
+        present: false,
+        policy: Default::default(),
+        error: None,
+    }));
+    let mut s = State::default();
+    s.teammates.push(Teammate {
+        id: "tm".into(),
+        name: "Fixture".into(),
+        role: "Custom".into(),
+        model: None,
+        runtime: Some(runtime.into()),
+        folder: None,
+        runs_in: mode.into(),
+        account: None,
+        busy: false,
+    });
+    s.conversations.insert("tm".into(), Default::default());
+    s.browser.initialized = true;
+    s
+}
+
+#[inline(never)]
+fn job259_mode_window(runtime: &str, mode: &str) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(
+        job259_mode_state(runtime, mode), crate::view, (1240.0, 860.0), Env::new(true, 1.0),
+    ));
+    rt.on_key = Some(crate::on_key);
+    rt.set_tab_visits_controls(true);
+    settle(&mut rt);
+    rt
+}
+
+fn job259_press_keyed(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+// Composer.tsx:2546–2547: the selected row's check is not just its painted
+// glyph; assistive technology must receive the selected state.
+#[test]
+fn job259_a01_permission_radio_reports_selected_and_unselected_before_and_after_ask() {
+    use rune::accesskit::{Role, Toggled};
+    let mut rt = job259_mode_window("claude", "plan");
+    let check = |rt: &Runtime<State>, key: &str, want| {
+        let tree = rt.accessibility_tree();
+        let (_, row) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key))
+            .unwrap_or_else(|| panic!("mode radio not exposed: {key}"));
+        assert_eq!(row.role(), Role::MenuItemRadio);
+        assert_eq!(row.toggled(), Some(want), "{key} selection is not spoken");
+    };
+    job259_press_keyed(&mut rt, "mode-chip");
+    check(&rt, "mode-plan", Toggled::True);
+    check(&rt, "mode-ask", Toggled::False);
+    job259_press_keyed(&mut rt, "mode-ask");
+    assert!(!rt.state.mode_menu);
+    job259_press_keyed(&mut rt, "mode-chip");
+    check(&rt, "mode-ask", Toggled::True);
+    check(&rt, "mode-plan", Toggled::False);
+    assert!(rt.state.flight.is_none() && rt.state.conversations["tm"].turns.is_empty());
+}
+
+// Composer.tsx:831–833, useDismissOnOutsidePress.ts:34–38,66: Escape
+// dismisses the open menu even while the box has the keyboard. Do not send
+// or stop, change the draft, or choose a mode in order to dismiss it.
+#[test]
+fn job259_a01_escape_closes_permission_menu_without_blurring_or_editing_the_composer() {
+    let mut rt = job259_mode_window("claude", "ask");
+    job259_press_keyed(&mut rt, "composer");
+    typed(&mut rt, "unsent");
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+    press_with(&mut rt, Key::Command('m'), Mods { cmd: true, shift: true, ..Default::default() });
+    assert!(rt.state.mode_menu && rt.find("mode-menu").is_some());
+    assert_eq!(focused(&rt).as_deref(), Some("composer"), "the opening chord leaves the draft focused");
+    // A composition gets first refusal of Escape, before the open menu.
+    rt.ime(rune::Ime::Preedit("marked".into(), Some((6, 6))));
+    settle(&mut rt);
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.mode_menu);
+    assert_eq!(focused(&rt).as_deref(), Some("composer"));
+    assert_eq!(rt.state.draft.text, "unsent");
+    rt.ime(rune::Ime::Preedit(String::new(), None));
+    settle(&mut rt);
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.mode_menu && rt.find("mode-menu").is_none(), "Escape dismisses the open permission menu");
+    assert_eq!(focused(&rt).as_deref(), Some("composer"), "the draft does not lose the keyboard");
+    assert_eq!(rt.state.draft.text, "unsent");
+    assert!(rt.state.composer_mode.is_none());
+    assert!(rt.state.flight.is_none() && rt.state.conversations["tm"].turns.is_empty());
+    // A bare Escape still belongs to the focused editor, just as before.
+    press(&mut rt, Key::Escape);
+    assert_ne!(focused(&rt).as_deref(), Some("composer"));
+    assert_eq!(rt.state.draft.text, "unsent");
+}

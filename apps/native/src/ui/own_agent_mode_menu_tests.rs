@@ -331,3 +331,44 @@ fn job258_f2003_digit_counts_drawn_rows_not_a_new_policy_list() {
     assert_eq!(rt.state.composer_mode, None, "a removed Edit row must not pick Plan in its place");
     assert!(rt.state.mode_menu);
 }
+
+// The offered mode's visible tick and spoken selection have the same owner.
+// A reclassified offer or an offer which went away is not the saved selection.
+#[test]
+fn job259_a01_own_modes_speak_the_tick_and_the_absent_choice() {
+    use locust_core::runtime::acp_modes as modes;
+    use rune::accesskit::{Role, Toggled};
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = Box::new(window("acp"));
+    let check = |rt: &Runtime<State>, key: &str, want| {
+        let tree = rt.accessibility_tree();
+        let (_, row) = tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key))
+            .unwrap_or_else(|| panic!("The real mode {key} is not exposed"));
+        assert_eq!(row.role(), Role::MenuItemRadio);
+        assert_eq!(row.toggled(), Some(want), "the spoken state of {key}");
+    };
+    press(&mut rt, "mode-chip");
+    check(&rt, "mode-own-code", Toggled::False);
+    check(&rt, "mode-own-architect", Toggled::False);
+    press(&mut rt, "mode-own-architect");
+    press(&mut rt, "mode-chip");
+    check(&rt, "mode-own-code", Toggled::False);
+    check(&rt, "mode-own-architect", Toggled::True);
+    let mut changed = list.clone();
+    changed[1].name = "Writes files".into();
+    press(&mut rt, "mode-chip");
+    assert!(!rt.state.mode_menu);
+    modes::remember_offered("acp", &changed);
+    press(&mut rt, "mode-chip");
+    check(&rt, "mode-own-architect", Toggled::False);
+    assert!(!checked(&rt, "mode-own-architect"));
+    press(&mut rt, "mode-chip");
+    assert!(!rt.state.mode_menu);
+    modes::remember_offered("acp", &[]);
+    press(&mut rt, "mode-chip");
+    check(&rt, "mode-own-default", Toggled::False);
+    assert!(rt.state.mode_menu && rt.state.flight.is_none());
+}
