@@ -12,6 +12,7 @@ fn edit_wren(store: Store, project: &str) -> Runtime<State> {
     let team = people::team(state.data.as_ref().unwrap()).unwrap();
     apply_team(&mut state, native::parse_roster(&team.to_string()).unwrap());
     open_edit(&mut state, "tm_wren");
+    wait_for_form_test(&mut state);
     let mut window = Runtime::new(
         state,
         |s, _| edit_form(s, &Palette::new(true)),

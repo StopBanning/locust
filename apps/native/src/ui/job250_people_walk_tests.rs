@@ -222,6 +222,8 @@ fn teammate_walk(keyboard:bool){
     team_page(&mut rt,keyboard,1);
     // Screens.tsx:900–905, NewTeammateDialog.tsx:497–559, 576–622, 635–664, 952–981, 1105–1115.
     press(&mut rt,"team-new",keyboard);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     seen(&rt,"New teammate");assert!(focused(&rt,"person-field-0"));
     fill(&mut rt,"person-field-0",MADE,keyboard);
     press(&mut rt,"team-look-shape-ghost",keyboard);
@@ -248,6 +250,8 @@ fn teammate_walk(keyboard:bool){
     let mut rt=mounted(&dirs.0,&store,keyboard);
     team_page(&mut rt,keyboard,2);
     press(&mut rt,&format!("team-edit-{id}"),keyboard);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     seen(&rt,"Edit teammate");assert!(focused(&rt,"person-field-0"));
     assert_eq!(rt.state.people_panel.fields[0].text,MADE);
     assert_eq!(rt.state.people_panel.limit.text,"12.50");
@@ -296,6 +300,8 @@ fn a_teammate_whose_saved_agent_does_not_read_takes_an_edit() {
     let mut rt=mounted(&dirs.0,&store,false);
     team_page(&mut rt,false,1);
     press(&mut rt,"team-edit-tm_codec",false);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     seen(&rt,"Edit teammate");
     fill(&mut rt,"person-field-0","Codec renamed",false);
     press(&mut rt,"team-save",false);
@@ -306,6 +312,8 @@ fn a_teammate_whose_saved_agent_does_not_read_takes_an_edit() {
     pump(&mut rt,"the renamed teammate",|s|s.people_panel.team["teammates"][0]["name"]=="Codec renamed");
     settle(&mut rt);
     press(&mut rt,"team-edit-tm_codec",false);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     model(&mut rt,"synthetic-model-beta",true,false);
     press(&mut rt,"team-save",false);
     assert_eq!(teammate_named(&store,"Codec renamed")["route"]["model"],"synthetic-model-beta");
@@ -321,6 +329,8 @@ fn job250_monthly_limit_formats_on_real_blur_only_when_numeric(){
     let mut rt=mounted(&dirs.0,&store,false);
     team_page(&mut rt,false,1);
     press(&mut rt,"team-new",false);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     fill(&mut rt,"person-field-0",MADE,false);
     let shown=|rt:&Runtime<State>| {
         let tree=rt.accessibility_tree();

@@ -541,6 +541,8 @@ fn the_team_screen_edits_in_a_form_and_asks_before_removing() {
     rt.update(|s, _| s.people_panel.removing = None);
     // The pencil opens the form.
     click(&mut rt, "team-edit-tm_codec");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     assert!(rt.find("team-form").is_some());
 }
 
@@ -1922,6 +1924,8 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     // The look picker sits above it: scroll to the switch, as a person would. The dialog's body is what scrolls
     // (`.lc-dialog` max-height, `.lc-dialog__body` overflow-y: auto, shell.css:10708, 10785-10794), so read it there.
     rt.update(|_, tx| tx.scroll_key_to("team-own-copy", 0.0));
@@ -4860,6 +4864,8 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     rt.update(|s, tx| { crate::people_panel::wait_for_lessons_test(s); tx.scroll_key_to("team-tune-lessons", 0.0); });
     settle(&mut rt);
     let listed = text_in(&rt, "team-tune-lessons").join(" ");
@@ -5005,6 +5011,8 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
     rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
 
     let work_key = format!("team-account-{}", work.id);
     rt.update(|_, tx| tx.scroll_key_to(&work_key, 0.0));
@@ -5018,6 +5026,8 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
 
     // Reopen Edit and confirm the account choice stayed selected, then reset to machine sign-in.
     click(&mut rt, "team-edit-tm_codec");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     assert_eq!(rt.state.people_panel.account.as_deref(), Some(work.id.as_str()));
 
     rt.update(|_, tx| tx.scroll_key_to("team-account-default", 0.0));

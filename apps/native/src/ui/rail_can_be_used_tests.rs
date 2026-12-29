@@ -58,6 +58,8 @@ fn add_menu_is_the_right_click_menu_hung_from_the_plus() {
 // case: offers what the + adds, each with its key -- and no New group since folders sort (0.460)
 fn add_menu_offers_what_the_plus_adds_with_keys_and_no_new_group() {
     let mut rt = window((900.0, 720.0), "compact");
+    let (_dir, store) = crate::org::tests::temp_store();
+    rt.state.data = Some(store);
     click(&mut rt, "rail-add-button");
     let menu = rt.state.row_menu.as_ref().expect("add menu open");
     let labels: Vec<&str> = menu.items.iter().map(|i| i.label.as_str()).collect();
@@ -69,6 +71,8 @@ fn add_menu_offers_what_the_plus_adds_with_keys_and_no_new_group() {
 
     // Pressing `t` opens the New teammate form; pressing `r` opens New room.
     rt.key(Key::Text("t".into()).into());
+    rt.frame(0.016);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
     rt.frame(0.016);
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Team) && rt.state.people_panel.form_open, "t opens New teammate");
     assert!(rt.state.row_menu.is_none());

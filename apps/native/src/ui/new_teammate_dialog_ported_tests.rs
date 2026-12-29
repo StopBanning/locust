@@ -678,11 +678,15 @@ fn the_team_screen_opens_the_dialog_over_itself() {
     // App.tsx:11610–11624 (3f8b2e0b2) owns the dialog at the shell;
     // shell.css:10661–10671 starts its scrim below the title bar, over the sidebar too.
     let l = look();
+    let (_root, store) = store_with(&wren());
     let mut s = state(Some(wren()));
+    s.data = Some(store);
     s.people_panel.form_open = false;
     let mut rt = draw_screen(s, (1219.0, 800.0));
     assert!(!has(&rt, "team-form"));
     press(&mut rt, "team-new");
+    rt.update(|s,_| wait_for_form_test(s));
+    for _ in 0..6 { rt.frame(0.05); }
     let scrim = info(&rt, "team-dialog-scrim");
     let window = info(&rt, "app-window");
     let screen = info(&rt, "people-screen");
@@ -1641,6 +1645,48 @@ fn opening_a_teammate_to_edit_draws_its_keys() {
     assert!(!has(&draw(state(None)), "team-keys"), "a new teammate has no id to keep keys under yet");
 }
 
+/// The real Team card presses must leave a still-unpolled roster receipt,
+/// not mount a form from the cached roster on the press's own frame.
+#[test]
+fn job258_team_new_and_edit_wait_for_their_own_roster_visit() {
+    let (_root, store) = store_with(&wren());
+    let mut s = state(Some(wren()));
+    s.data = Some(store);
+    close_form(&mut s);
+    s.reduced_motion.set(true);
+    let mut rt = Box::new(draw_screen(s, (1440.0, 1200.0)));
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).expect(key);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    };
+    click(&mut rt, "team-new");
+    assert!(!rt.state.people_panel.form_open, "no form until the worker receipt is taken");
+    // A second real press resolves only its own teammate, not the New request.
+    click(&mut rt, "team-edit-tm_wren");
+    assert!(!rt.state.people_panel.form_open);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !rt.state.people_panel.form_open {
+        rt.update_if(|s,_| poll(s));
+        assert!(std::time::Instant::now() < deadline, "the Edit press did not land");
+        std::thread::yield_now();
+    }
+    assert_eq!(rt.state.people_panel.editing.as_deref(), Some("tm_wren"));
+    assert_eq!(rt.state.people_panel.fields[0].text, "Wren");
+    rt.frame(0.0);
+    assert!(rt.find("team-form").is_some());
+    rt.update(|s,_| close_form(s));
+    rt.frame(0.0);
+    click(&mut rt, "team-new");
+    assert!(!rt.state.people_panel.form_open);
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Home));
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Team));
+    // Do not mount a request from the old visit after returning to Team.
+    rt.update_if(|s,_| poll(s));
+    assert!(!rt.state.people_panel.form_open);
+}
+
 #[test]
 fn a_form_opens_without_the_last_ones_refusal() {
     let (_root, store) = store_with(&wren());
@@ -1648,6 +1694,7 @@ fn a_form_opens_without_the_last_ones_refusal() {
     s.data = Some(store);
     s.people_panel.error = "Another teammate is already called Wren. Pick another name.".into();
     open_edit(&mut s, "tm_wren");
+    wait_for_form_test(&mut s);
     assert_eq!(s.people_panel.error, "");
 }
 

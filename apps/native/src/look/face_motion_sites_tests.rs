@@ -96,7 +96,8 @@ fn the_real_live_line_and_new_teammate_preview_ask_the_stage_for_full_motion() {
     assert_eq!(take_drawn_motion("thread-live"), Some(BotMotionLevel::Full));
 
     let mut state = crate::State::default();
-    crate::people_panel::open_new(&mut state);
+    crate::pages::show(&mut state, crate::pages::Page::Team);
+    crate::people_panel::edit(&mut state, None);
     let mut dialog = rune::Runtime::new(state, |s, _| {
         crate::people_panel::edit_form(s, &crate::Palette::new(true))
     }, (1219.0, 800.0), rune::Env::new(true, 1.0));

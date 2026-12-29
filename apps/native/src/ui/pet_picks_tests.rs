@@ -655,6 +655,8 @@ fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_
     job243_pet_until(&mut rt,&woke,"saved face",|_|crate::look::faces::drawn_pet(&slot).as_deref()==Some("reaper"));
     assert!(rt.find(&format!("team-card-{id}")).is_some());
     job243_pet_press(&mut rt,&format!("team-edit-{id}"));
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    rt.frame(0.016);
     assert!(rt.state.people_panel.form_open,"the saved teammate edit reopened");
     job243_pet_press(&mut rt,"team-pet-robot");
     job243_pet_until(&mut rt,&woke,"picked Robot",|rt|{
@@ -696,6 +698,8 @@ fn job243_a_download_from_a_cancelled_editor_cannot_wear_the_next_draft() {
     // Team's actual New control reopens a fresh dialog. Use the form's own
     // open callback rather than resetting any PetPicks state in the fixture.
     job243_pet_press(&mut rt,"team-new");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    rt.frame(0.016);
     assert!(rt.state.people_panel.form_open);
     let next=rt.state.people_panel.entry["avatar"].clone();
     drop(release);
@@ -725,6 +729,8 @@ fn job243_a_refusal_from_a_cancelled_pet_editor_does_not_appear_on_the_next() {
     job243_pet_press(&mut rt,"team-cancel");
     assert!(!rt.state.people_panel.form_open);
     job243_pet_press(&mut rt,"team-new");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    rt.frame(0.016);
     assert!(rt.state.people_panel.form_open);
     let next=rt.state.people_panel.entry["avatar"].clone();
     drop(release);

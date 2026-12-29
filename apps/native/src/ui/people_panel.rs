@@ -154,6 +154,9 @@ pub(super) struct Panel {
     pub form_open: bool,
     voice_preview: voice_preview::Preview,
     home_form_visit: Option<u64>,
+    pending_form: Option<FormRead>,
+    #[cfg(test)]
+    form_read_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// The teammate whose remove button was pressed once, asking before it removes (Electron's armed confirm).
     pub removing: Option<String>,
     removing_at: Option<RosterPress>,
@@ -249,24 +252,104 @@ pub(super) fn open_memory(s: &mut State) {
     s.people_panel.memory_error = None;
 }
 
+/// New/Edit only read the roster on the worker, with the exact press's
+/// store, page visit and teammate held until its answer returns.
+struct FormRead {
+    scope: ReadScope,
+    visit: u64,
+    home: bool,
+    teammate: Option<String>,
+    revision: u64,
+    job: Latest<Result<Value, String>>,
+}
+
+fn request_form(s: &mut State, home: bool, teammate: Option<String>) {
+    close_form(s);
+    s.people_panel.pending_form = None;
+    let Some(scope) = ReadScope::current(s) else {
+        s.people_panel.error = "Native data folder could not be determined.".into();
+        return;
+    };
+    let store = s.data.as_ref().unwrap().clone();
+    // An older general profile read cannot supply the roster of this press.
+    s.people_panel.month_job.cancel();
+    s.people_panel.read_kind = None;
+    let job = s.people_panel.month_job.sibling();
+    #[cfg(test)]
+    let gate = s.people_panel.form_read_gate.clone();
+    job.request((), move |()| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        people::team(&store)
+    });
+    s.people_panel.pending_form = Some(FormRead {
+        scope, visit: s.page_visit, home, teammate, revision: s.people_panel.team_revision, job,
+    });
+}
+
+fn poll_form(s: &mut State) -> bool {
+    let Some(asked) = s.people_panel.pending_form.as_ref() else { return false; };
+    let same_page = if asked.home {
+        crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Conversation)
+    } else {
+        crate::pages::is(s, crate::pages::Page::Team) && !s.people_panel.memory_tab && s.people_panel.tab != 2
+    };
+    if !same_page || s.page_visit != asked.visit || ReadScope::current(s).as_ref() != Some(&asked.scope) {
+        s.people_panel.pending_form = None;
+        return false;
+    }
+    if asked.job.is_pending() { return false; }
+    let asked = s.people_panel.pending_form.take().unwrap();
+    if s.people_panel.team_revision != asked.revision {
+        // A newer explicit local roster change wins; ask once more for the
+        // still-current press rather than filling a form from its old read.
+        request_form(s, asked.home, asked.teammate);
+        return false;
+    }
+    match asked.job.take().unwrap_or_else(|| Err("Your team could not be read.".into())) {
+        Ok(team) => {
+            show_saved_note(&mut s.people_panel, &saved_note(&team));
+            s.people_panel.team = team;
+            s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
+            s.people_panel.error.clear();
+            // Removed meanwhile: never open a blank creation form for Edit.
+            if asked.teammate.as_ref().is_some_and(|id| !s.people_panel.team["teammates"].as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["teammateId"].as_str() == Some(id.as_str())))) {
+                return true;
+            }
+            edit(s, asked.teammate.as_deref());
+            s.people_panel.removing = None;
+            if asked.home { s.people_panel.home_form_visit = Some(asked.visit); }
+            request_profile(s);
+        }
+        Err(why) => s.people_panel.error = why,
+    }
+    true
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_form_test(s: &mut State) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.pending_form.is_some() {
+        poll_form(s);
+        assert!(std::time::Instant::now() < until, "the form roster read did not land");
+        std::thread::yield_now();
+    }
+}
+
 pub(super) fn open_new(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     // What went wrong before this form opened is not about it. A team that cannot be read still says so.
     s.people_panel.error.clear();
-    reload(s);
-    edit(s, None);
-    s.people_panel.removing = None;
+    request_form(s, false, None);
 }
 
 /// App.tsx:10090–10093: the first Home teammate opens the create dialog without leaving Home.
 pub(super) fn open_home_new(s: &mut State) {
     s.people_panel.error.clear();
-    reload(s);
-    edit(s, None);
-    s.people_panel.removing = None;
-    s.people_panel.home_form_visit = Some(s.page_visit);
+    request_form(s, true, None);
 }
 
 /// App.tsx:11610–11624 (3f8b2e0b2): New/Edit teammate is mounted in the
@@ -299,11 +382,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     s.people_panel.error.clear();
-    reload(s);
-    // Removed meanwhile, in the other app say: an empty form here would make a new teammate at Save.
-    if !s.people_panel.team["teammates"].as_array().is_some_and(|entries| entries.iter().any(|e| e["teammateId"] == id)) { return; }
-    edit(s, Some(id));
-    s.people_panel.removing = None;
+    request_form(s, false, Some(id.to_owned()));
 }
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_rule_removals(s) | poll_rule_read(s) | poll_share_card(s) | poll_remove(s);
@@ -314,8 +393,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         heard_memory_changed(s, &update);
         changed = true;
     }
+    changed |= poll_form(s);
     changed |= poll_profile(s);
-    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+    if s.people_panel.pending_form.is_none() && crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
         request_month(s);
     }
     changed
@@ -1571,6 +1651,7 @@ fn set_own_browser(s: &mut State, id: &str, on: bool) {
 }
 
 fn close_form(s: &mut State) {
+    s.people_panel.pending_form = None;
     s.people_panel.voice_preview.reset();
     s.people_panel.form_open = false;
     s.people_panel.model_open = false;
@@ -2783,7 +2864,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             }))
         .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}")).help("Edit teammate").key(format!("team-edit-{id}"))
             .on_press(move |s: &mut State| {
-                if team_has(s, &edit_id) { s.people_panel.removing = None; s.people_panel.error.clear(); edit(s, Some(&edit_id)); }
+                if team_has(s, &edit_id) { s.people_panel.removing = None; s.people_panel.error.clear(); request_form(s, false, Some(edit_id.clone())); }
             }));
     let remove_button = if panel.remove_action.is_some() {
         team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).disabled(true).hit()
@@ -3016,7 +3097,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
             .border(1.0, l.c("border-hairline")).child(text("+").font(type_::REPLY_HEADING_1).color(l.c("text-muted"))))
         .child(text("New teammate").key("team-new-name").font(type_::ROSTER_NAME).color(l.c("text-name")))
         .child(text("Name, role and avatar. Their conversations group under them.").font(type_::BODY).color(l.c("text-muted")).wrap())
-        .on_press(|s: &mut State| { if team_is_shown(s) { edit(s, None); } })
+        .on_press(|s: &mut State| { if team_is_shown(s) { s.people_panel.error.clear(); request_form(s, false, None); } })
 }
 
 /// The settings a paired browser changed, shown here too (App.tsx:1841 rereadSettings): the memory mode, and About you

@@ -416,6 +416,7 @@ fn change_look(keyboard: bool) {
     let old_team = drawn("team-face-tm_codec");
     let old_roster = drawn(face_slot);
     activate(&mut rt,"team-edit-tm_codec",keyboard);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
     settle(&mut rt);
     assert!(rt.find("team-form").is_some());
     activate(&mut rt,"team-look-shape-ghost",keyboard);

@@ -520,6 +520,7 @@ fn job218_p191_the_real_team_import_stays_responsive_and_one_accept_lands_by_wak
     // The narrow Team fixture has no sidebar search. Its real Edit
     // control and name input remain available while the PNG job waits.
     press(&mut rt,"team-edit-tm_wren");
+    rt.update(|s,_| wait_for_form_test(s));
     for _ in 0..8 {rt.frame(0.05);}
     press(&mut rt,"person-field-0");
     rt.paste("draft words");
