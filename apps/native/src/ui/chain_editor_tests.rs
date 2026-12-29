@@ -67,10 +67,18 @@ fn the_editor_shows_who_takes_each_step_the_checker_and_the_copy() {
     let rt = opened(three(), &fix(true));
     let all = rt.elements();
     assert_eq!(who_buttons(&all), 3);
-    let said = words(&all);
-    assert!(said.contains("Takes step 1: Atlas (runs it)"), "{said}");
-    assert!(said.contains("Takes step 2: Wren"));
-    assert!(said.contains("Takes step 3: Sable"));
+    // RoutineDialog.tsx:491–505 and Select.tsx:329–354: the step
+    // number is its spoken label; the chosen teammate is the visible value.
+    // Check each name beneath its own trigger, not an unrelated row's text.
+    for (i, name) in ["Atlas (runs it)", "Wren", "Sable"].into_iter().enumerate() {
+        let key = format!("routine-step-who-{i}");
+        let picker = all.iter().find(|e| e.key.as_deref() == Some(key.as_str()))
+            .expect("each step has its own owner picker");
+        assert_eq!(picker.role, "combobox");
+        assert_eq!(picker.label.as_deref(), Some(format!("Who takes step {}", i + 1).as_str()));
+        assert!(all.iter().any(|e| e.path.starts_with(&format!("{}/",picker.path))
+            && e.text.as_deref() == Some(name)), "step {} must show {name}", i + 1);
+    }
     assert_eq!(checkers(&rt), [false, false, true], "the last step alone checks");
     assert!(all.iter().any(|e| e.label.as_deref() == Some("In a copy, you keep, chosen")), "set to change files in a copy");
 }
