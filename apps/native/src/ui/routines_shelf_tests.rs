@@ -250,3 +250,64 @@ fn job253_save_as_routine_from_the_old_frame_keeps_the_pressed_conversation() {
         ["Check the release.", "Tag it."], "Save as routine must not open another conversation's words");
     assert_eq!(rt.state.routines.entry["learnedFrom"], json!(["m1a", "m1"]));
 }
+
+// AutomationsScreen receives savable conversation summaries, never a ledger on
+// its renderer. Opening the actual shelf must not read one on this thread.
+thread_local! { static OPEN_OFFER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+fn counted_offer_read(id: &str) -> Option<Saved> {
+    OPEN_OFFER_READS.with(|n| n.set(n.get() + 1));
+    read(id)
+}
+
+#[inline(never)]
+fn shelf_open_fixture() -> (Box<Runtime<State>>, std::path::PathBuf) {
+    let mut s = shelf();
+    let root = std::env::temp_dir().join(format!("job257-shelf-open-{}", locust_core::invariants::unique_nanos()));
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    store.save_json("routines.json", &s.routines.file).unwrap();
+    s.data = Some(store);
+    s.recent = vec![row("m1", "Friday release checks", "completed", "Codec", "2026-09-10T04:00:00.000Z")];
+    s.routines.read_saved = counted_offer_read;
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0)));
+    rt.frame(0.0);
+    (rt, root)
+}
+
+#[test]
+fn job257_opening_the_empty_shelf_reads_offers_off_the_window() {
+    let (mut rt, root) = shelf_open_fixture();
+    OPEN_OFFER_READS.with(|n| n.set(0));
+    rt.update(|s, _| open(s));
+    assert_eq!(OPEN_OFFER_READS.with(|n| n.get()), 0, "opening Routines formerly read one full conversation on the window");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.routines.shelf_job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "shelf offer read did not answer");
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| { land_shelf_refresh(s); });
+    rt.frame(0.05);
+    assert_eq!(rt.state.routines.savable.len(), 1);
+    assert_eq!(rt.state.routines.savable[0].saved.as_ref().unwrap().turns, 4);
+    assert!(rt.find("routine-save-from-m1").is_some());
+    assert_eq!(OPEN_OFFER_READS.with(|n| n.get()), 0);
+    drop(rt);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn job257_a_second_shelf_build_does_not_parse_templates_again() {
+    // Embedded assets cannot change while this executable is running.
+    let began = locust_core::routine_templates::shipped_list_calls();
+    let first = draw(shelf());
+    let after_first = locust_core::routine_templates::shipped_list_calls();
+    let second = draw(shelf());
+    let after_second = locust_core::routine_templates::shipped_list_calls();
+    assert!(after_first - began <= 1, "first shelf builds at most one list");
+    assert_eq!(after_second - after_first, 0, "next shelf used to parse all templates twice");
+    let template_words = |elements: &[rune::ElementInfo]| elements.iter()
+        .filter(|el| el.key.as_deref().is_some_and(|key| key.starts_with("routine-template-")))
+        .map(|el| (el.key.clone(), el.text.clone(), el.rect)).collect::<Vec<_>>();
+    let before = template_words(&first);
+    assert!(!before.is_empty());
+    assert_eq!(before, template_words(&second));
+}

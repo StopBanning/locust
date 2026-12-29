@@ -563,7 +563,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
                 && !(stopping && cancelling)
                 && (stopping || !crate::reference_chips::pending_here(s))
-                && !crate::cloud_window::pending_here(s);
+                && !crate::cloud_window::pending_here(s)
+                && !crate::claude_cloud_panel::pending_here(s);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
         let (send_state, button_label) = if stopping {
@@ -1049,6 +1050,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         .on_press_tx(move |s: &mut State, tx| crate::send_away::put_back_unanswered(s, tx, handle))))
                     .child(apart(|| crate::look::controls::ghost_button(&l, "Discard").key("send-unanswered-discard")
                         .on_press(move |s: &mut State| { crate::send_away::forget_unanswered(s, handle); })))));
+        }
+        if let Some(note) = crate::claude_cloud_panel::pending_note(s) {
+            composer_stack = composer_stack.child(apart(|| composer_notice(p, "claude-cloud-start-note", note, &crate::look::icons::FILE, false)));
         }
         let refused=crate::send_away::refusal(s);
         let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());

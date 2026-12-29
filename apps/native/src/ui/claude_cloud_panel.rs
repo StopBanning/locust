@@ -124,6 +124,43 @@ enum Answer {
     Sent { id: String, result: CloudSendResult },
     Home { result: CloudSendResult, known: bool },
     Terminal { id: String, result: CloudSendResult },
+    /// None means the worker ended without an answer, not a definite refusal.
+    Started { result: Option<ClaudeCloudAnswer> },
+}
+
+/// The exact originating box, not the one showing when a worker answers.
+struct StartOrigin {
+    target: composer::DraftTarget,
+    profile: std::path::PathBuf,
+    folder: String,
+    teammate: String,
+    visit: u64,
+    departed: bool,
+    words: String,
+    files: Vec<String>,
+    /// A row's own Send lends the composer its temporary words; it does not own the person's draft.
+    consume_box: bool,
+}
+
+impl StartOrigin {
+    fn in_profile(&self, s: &State) -> bool {
+        s.data.as_ref().is_some_and(|store| store.root() == self.profile)
+    }
+
+    fn key(&self, s: &State) -> String { s.drafts.resolved(&self.target) }
+
+    fn here(&self, s: &State) -> bool {
+        self.in_profile(s)
+            && crate::composer_wiring::conversation_draft_key(s).as_deref() == Some(self.key(s).as_str())
+    }
+
+    fn same_place(&self, s: &State) -> bool {
+        self.here(s) && folder(s).as_deref() == Some(self.folder.as_str())
+            && teammate(s).is_some_and(|mate| mate.id == self.teammate)
+            // A named conversation survives visits. A pending alias does not
+            // prove the same unnamed project/box after a navigation.
+            && (!self.key(s).starts_with("pending:") || (!self.departed && self.visit == s.page_visit))
+    }
 }
 
 /// One session row's own state (`ClaudeCloudRow`'s hooks).
@@ -170,6 +207,9 @@ pub(crate) struct Cloud {
     /// The one ledger of reads under way, shared by every `ClaudeCloud` the window makes.
     pub(crate) reads: Arc<CloudReads>,
     inbox: Arc<Mutex<Vec<Answer>>>,
+    starting: Option<StartOrigin>,
+    /// One window-local held receipt per ambiguous start. Never retry it merely because time passed.
+    unanswered: Vec<(StartOrigin, &'static str)>,
     pub(crate) make: Option<MakeClaude>,
     /// Each session row's state, by the session's id; gone with the panel, as Electron's rows unmount.
     pub(crate) rows: HashMap<String, Row>,
@@ -203,14 +243,6 @@ pub(super) fn claude_picked(s: &State) -> bool {
 /// The folder a send from here starts in: the teammate's own, else the one Locust has open.
 fn folder(s: &State) -> Option<String> {
     teammate(s).and_then(|mate| mate.folder.clone()).or_else(|| s.home.folder_path.clone())
-}
-
-fn service(s: &State) -> Option<ClaudeCloud<'static>> {
-    let store = s.data.as_ref()?;
-    Some(match &s.cloud.make {
-        Some(make) => make(store, s.cloud.reads.clone()),
-        None => locust_core::claude_cloud::on_this_computer(store, s.cloud.reads.clone()),
-    })
 }
 
 fn git_in(args: &[&str], cwd: &std::path::Path) -> Result<locust_core::cloud_tasks::Ran, String> {
@@ -348,6 +380,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     CloudSendResult::Err { message } => message,
                 });
             }
+            Answer::Started { result } => finish_start(s, result),
             Answer::Home { result, known } => {
                 s.cloud.note = Some(match result {
                     CloudSendResult::Ok if known => HOME_KNOWN.into(),
@@ -431,36 +464,160 @@ pub(super) fn start_form(s: &State, p: &Palette) -> Option<El> {
     ))
 }
 
-/// A send with Cloud on and a Claude model picked starts a Claude cloud session instead of a turn (App.tsx's
-/// `startClaudeCloud` branch): on the model and effort in the box and the environment typed for this folder. True
-/// when the send was this one's, sent or refused; a refusal is said over the box and the words stay in it.
-pub(super) fn send(s: &mut State, typed: &str) -> bool {
-    if !s.cloud.on || !claude_picked(s) {
-        return false;
+const STARTING: &str = "Starting the Cloud task…";
+const START_UNKNOWN: &str = locust_core::claude_cloud::UNCONFIRMED_START_MESSAGE;
+const STARTED_UNMATCHED: &str = "The cloud task started, but this draft could not be matched to it. Check before sending again.";
+
+fn unknown_start(message: &str) -> Option<&'static str> {
+    use locust_core::claude_cloud::UNCONFIRMED_WINDOW_MESSAGE;
+    match message {
+        START_UNKNOWN => Some(START_UNKNOWN),
+        UNCONFIRMED_WINDOW_MESSAGE => Some(UNCONFIRMED_WINDOW_MESSAGE),
+        _ => None,
     }
-    let (Some((_, model, effort)), Some(here), Some(claude)) = (route(s), folder(s), service(s)) else {
+}
+
+/// The exact originating box stays held even after the user changes mode.
+pub(super) fn pending_here(s: &State) -> bool {
+    s.cloud.starting.as_ref().is_some_and(|origin| origin.here(s))
+        || s.cloud.unanswered.iter().any(|(origin, _)| origin.here(s))
+}
+
+pub(super) fn starting_here(s: &State) -> bool {
+    s.cloud.starting.as_ref().is_some_and(|origin| origin.here(s))
+}
+
+pub(super) fn pending_note(s: &State) -> Option<&'static str> {
+    if starting_here(s) { Some(STARTING) }
+    else { s.cloud.unanswered.iter().find(|(origin, _)| origin.here(s)).map(|(_, note)| *note) }
+}
+
+/// The temporary box for a button's own words was restored by the caller.
+/// Its receipt must never consume the actual draft, even if the words happen to match.
+pub(super) fn start_belongs_to_row(s: &mut State) {
+    if let Some(origin) = s.cloud.starting.as_mut() { origin.consume_box = false; }
+}
+
+/// Capture navigation at the actual draft switch, even if the person returns
+/// before the worker's next poll. An unresolved pending alias is not a named
+/// conversation and can be reused by another fresh box.
+pub(super) fn leaving_box(s: &mut State, previous: Option<&str>) {
+    let leaving = s.cloud.starting.as_ref().is_some_and(|origin| {
+        let key = origin.key(s);
+        key.starts_with("pending:") && previous == Some(key.as_str())
+    });
+    if leaving && let Some(origin) = s.cloud.starting.as_mut() { origin.departed = true; }
+}
+
+fn finish_start(s: &mut State, result: Option<ClaudeCloudAnswer>) {
+    let Some(origin) = s.cloud.starting.take() else { return };
+    if !origin.in_profile(s) {
+        // Never land a receipt in another data folder.
+        match result {
+            Some(ClaudeCloudAnswer::Ok { .. }) => s.cloud.unanswered.push((origin, STARTED_UNMATCHED)),
+            Some(ClaudeCloudAnswer::Err { message }) => {
+                if let Some(note) = unknown_start(&message) { s.cloud.unanswered.push((origin, note)); }
+            }
+            _ => s.cloud.unanswered.push((origin, START_UNKNOWN)),
+        }
+        return;
+    }
+    let key = origin.key(s);
+    let same = origin.same_place(s);
+    match result {
+        Some(ClaudeCloudAnswer::Ok { session }) => {
+            if folder(s).as_deref() == Some(origin.folder.as_str()) {
+                let picked = claude_picked(s);
+                let side = s.cloud.panel.claude.get_or_insert_with(|| ClaudeSide { picked, sessions: Vec::new() });
+                side.sessions.retain(|one| one.id != session.id);
+                side.sessions.insert(0, session);
+            }
+            if same {
+                s.cloud.open = true;
+                s.cloud.on = false;
+                if origin.consume_box && s.draft.text == origin.words && s.attached == origin.files {
+                    s.draft.clear();
+                    s.attached.clear();
+                }
+                s.send_refusals.remove(&key);
+            } else if origin.consume_box {
+                // Pending keys are not conversation identities when parked. Never
+                // guess which project's unnamed box should lose its words.
+                if key.starts_with("pending:") || origin.here(s) {
+                    s.cloud.unanswered.push((origin, STARTED_UNMATCHED));
+                } else {
+                    s.drafts.consume_exact(&key, &origin.words, &origin.files);
+                }
+            }
+        }
+        Some(ClaudeCloudAnswer::Err { message }) => {
+            if let Some(note) = unknown_start(&message) {
+                s.cloud.unanswered.push((origin, note));
+            } else {
+                // This is a definite refusal. Its words never left the box.
+                s.send_refusals.insert(key, message);
+            }
+        }
+        _ => {
+            // A lost reply is not permission for another start. Keep the original
+            // packet and address held, with a note visible only for that box.
+            s.cloud.unanswered.push((origin, START_UNKNOWN));
+        }
+    }
+}
+
+/// App.tsx:5113–5123 awaits one startClaudeCloud answer. Native asks the
+/// same existing service on a worker, keeping the originating draft until its
+/// receipt; no retry, no new launch path.
+pub(super) fn send(s: &mut State, typed: &str) -> bool {
+    if !s.cloud.on || !claude_picked(s) { return false; }
+    if pending_here(s) { return true; }
+    // Preserve the old single-launch owner. A different box may have its own
+    // local Send while this one is outstanding, but not a second cloud launch.
+    if s.cloud.starting.is_some() {
+        if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
+            s.send_refusals.insert(key, STARTING.into());
+        }
+        return true;
+    }
+    let (Some((_, model, effort)), Some(here), Some(store), Some(key), Some(teammate_id)) =
+        (route(s), folder(s), s.data.clone(), crate::composer_wiring::conversation_draft_key(s),
+            teammate(s).map(|mate| mate.id.clone())) else {
         s.composer_note = Some("That could not be sent to the cloud.".into());
         return true;
     };
-    // The effort only where the model offers it: without that, every session ran on the account's default (0.557).
     let effort = effort.filter(|effort| {
         s.models.values().flatten().filter(|m| m.runtime == "claude").flat_map(|m| &m.models).any(|m| m.id == model && m.efforts.contains(effort))
     });
     let environment = environment_here(s);
     let choice = CloudChoice { model: Some(model), effort, environment: (!environment.is_empty()).then_some(environment) };
-    let teammate_id = teammate(s).map(|mate| mate.id.clone());
-    match claude.start(&here, typed, teammate_id.as_deref(), Some(&choice)) {
-        ClaudeCloudAnswer::Ok { session } => {
-            let side = s.cloud.panel.claude.get_or_insert_with(|| ClaudeSide { picked: true, sessions: Vec::new() });
-            side.sessions.retain(|one| one.id != session.id);
-            side.sessions.insert(0, session);
-            s.cloud.open = true;
-            s.cloud.on = false;
-            s.draft.clear();
-            s.attached.clear();
-            s.composer_note = None;
-        }
-        ClaudeCloudAnswer::Err { message } => s.composer_note = Some(message),
+    let target = s.drafts.destination(key.clone());
+    s.send_refusals.remove(&key);
+    s.composer_note = None;
+    s.cloud.starting = Some(StartOrigin {
+        target, profile: store.root().to_owned(), folder: here.clone(), teammate: teammate_id.clone(),
+        visit: s.page_visit, departed: false, words: s.draft.text.clone(), files: s.attached.clone(), consume_box: true,
+    });
+    let (make, reads, inbox, wake) = (s.cloud.make.clone(), s.cloud.reads.clone(), s.cloud.inbox.clone(), s.send_waker.clone());
+    let typed = typed.to_owned();
+    #[cfg(test)]
+    let policy = locust_core::org_policy::current();
+    let spawned = std::thread::Builder::new().spawn(move || {
+        #[cfg(test)]
+        locust_core::org_policy::use_policy_on_this_thread(Some(policy));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let claude = match &make {
+                Some(make) => make(&store, reads),
+                None => locust_core::claude_cloud::on_this_computer(&store, reads),
+            };
+            claude.start(&here, &typed, Some(&teammate_id), Some(&choice))
+        })).ok();
+        inbox.lock().unwrap_or_else(|e| e.into_inner()).push(Answer::Started { result });
+        if let Some(wake) = wake { wake(); }
+    });
+    if spawned.is_err() {
+        // No worker was created, so no launch could have gone through.
+        finish_start(s, Some(ClaudeCloudAnswer::Err { message: "That could not be sent to the cloud.".into() }));
     }
     true
 }

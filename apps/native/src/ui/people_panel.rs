@@ -2258,7 +2258,7 @@ fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) ->
                         panel.error = "That lesson could not be removed. It is still here.".into();
                     }
                     refresh_edit_lessons(s);
-                    reload(s);
+                    request_profile(s);
                 })),
         );
     }
@@ -2387,7 +2387,7 @@ fn skills_field(s: &State, tm_id: &str, l: &crate::look::controls::Look) -> Opti
                                 skills.retain(|skill| skill.skill_id != sid);
                             }
                             refresh_edit_skills(s);
-                            reload(s);
+                            request_profile(s);
                         }
                         Err(why) => s.people_panel.skill_problem = Some(why.to_owned()),
                     }
@@ -3247,7 +3247,34 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
             .color(l.c("red-text")).w_full().wrap());
     }
 
-    let row_of = |memory: &Value| memory_row(s, memory, &id_texts, &l);
+    // The complete held memory document determines each row, including
+    // the targets of a proposed change. Hash it once per build. The view's
+    // environment is included by Rune; the glass choice and the actual
+    // date/unused label are also inputs. Live teammate faces and the active
+    // editor keep their ordinary drawing path.
+    use std::hash::{Hash, Hasher};
+    let mut version = std::collections::hash_map::DefaultHasher::new();
+    panel.memories.to_string().hash(&mut version);
+    s.data.as_ref().map(|store| (store.root(), store.electron())).hash(&mut version);
+    (p.dark, p.glass, l.ty.body, l.ty.control).hash(&mut version);
+    let file_version = version.finish();
+    let mut seen = std::collections::HashSet::new();
+    let duplicates: std::collections::HashSet<&str> = panel.memories["memories"].as_array().into_iter().flatten()
+        .filter_map(|m| m["memoryId"].as_str())
+        .filter(|id| !seen.insert(*id)).collect();
+    let row_of = |memory: &Value| {
+        let Some(id) = memory["memoryId"].as_str().filter(|id| !id.is_empty()) else {
+            return memory_row(s, memory, &id_texts, &l);
+        };
+        let writer = memory.get("updatedBy").filter(|v| v.is_object()).unwrap_or(&memory["by"]);
+        if duplicates.contains(id) || writer["teammateId"].as_str().is_some() || panel.memory_editing.as_deref() == Some(id) {
+            return memory_row(s, memory, &id_texts, &l);
+        }
+        let at = memory["updatedAt"].as_str().unwrap_or_else(|| memory["createdAt"].as_str().unwrap_or(""));
+        let date = crate::memory_card::when_short(at);
+        let unused = people::days_unused(memory, panel.memories["briefTrackingSince"].as_str(), chrono::Utc::now());
+        rune::memo(format!("memory-{id}"), (file_version, date, unused, panel.changed_since.get(id)), || memory_row(s, memory, &id_texts, &l))
+    };
 
     // What needs an answer, first (MemoryScreen.tsx:391-412): the About-you suggestions, then the proposals.
     if waiting_count > 0 {
@@ -3716,10 +3743,15 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
         )
 }
 
+#[cfg(test)]
+thread_local! { static MEMORY_ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// One memory as MemoryScreen's `row` draws it (MemoryScreen.tsx:165-326): the switch (or a suggestion's mark), the body
 /// -- the words, edited in place, the lines under them, the meta with the writer's face and the conversation -- and the
 /// answers at the row's right.
 fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::look::controls::Look) -> El {
+    #[cfg(test)]
+    MEMORY_ROW_BUILDS.with(|n| n.set(n.get() + 1));
     let panel = &s.people_panel;
     let id = memory["memoryId"].as_str().unwrap_or("").to_owned();
     let body_text = memory["text"].as_str().unwrap_or("").to_owned();
@@ -5042,6 +5074,40 @@ mod memory_proposal_tests {
         rt.elements().into_iter().filter_map(|e| e.text).collect()
     }
 
+    #[inline(never)]
+    fn job257_memory_many_rows() -> Box<Runtime<State>> {
+        let rows = (0..400).map(|i| {
+            let mut memory = kept(&format!("mem_{i}"), &format!("A made-up note {i}"));
+            memory["scope"] = json!("global");
+            memory
+        }).collect();
+        Box::new(render(rows, "auto"))
+    }
+
+    #[test]
+    fn job257_typing_about_you_reuses_static_memory_rows_and_new_words_land() {
+        let mut rt = job257_memory_many_rows();
+        let first = rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some("memory-words-mem_0")).unwrap();
+        let (x, y) = rt.find("about-you").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        MEMORY_ROW_BUILDS.with(|n| n.set(0));
+        rt.key(rune::Key::Text("A made-up draft".into()).into());
+        rt.frame(0.05);
+        assert_eq!(rt.state.people_panel.note.text, "A made-up draft");
+        assert_eq!(MEMORY_ROW_BUILDS.with(|n| n.get()), 0, "a draft edit formerly rebuilt 400 static memory rows");
+        let after = rt.elements().into_iter()
+            .find(|el| el.key.as_deref() == Some("memory-words-mem_0")).unwrap();
+        assert_eq!(first.text, after.text);
+        assert_eq!(first.rect, after.rect);
+        rt.update(|s, _| { s.people_panel.memories["memories"][0]["text"] = json!("New saved words"); });
+        rt.frame(0.05);
+        assert!(MEMORY_ROW_BUILDS.with(|n| n.get()) > 0);
+        assert_eq!(rt.elements().into_iter().find(|el| el.key.as_deref() == Some("memory-words-mem_0") && !el.exiting).unwrap().text.as_deref(), Some("New saved words"));
+    }
+
     // case: MemoryScreen.tsx:124–129,373–391, shell.css:11256–11260 — a declined operation sits between the notice and Waiting for you.
     #[test]
     fn a_memory_refusal_draws_in_red_before_the_waiting_section() {
@@ -5894,12 +5960,26 @@ mod teammate_redraw_tests {
         rt.update(|s, _| s.people_panel.lesson_gate = Some(Arc::new(move || {
             let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
         })));
+        // The successful removal takes its own row away. The profile
+        // reload (team, memories, roster and routines) may still be held.
+        let (profile_release, profile_held) = mpsc::channel::<()>();
+        let profile_held = Mutex::new(profile_held);
+        let (profile_entered, profile_started) = mpsc::channel();
+        rt.state.people_panel.read_gate = Some(Arc::new(move || {
+            let _ = profile_entered.send(());
+            let _ = profile_held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }));
         click(&mut rt, &keys[0]);
         rt.frame(0.05);
+        assert!(matches!(rt.state.people_panel.read_kind, Some(ReadKind::Full)), "the press must hand the full profile reload to its worker");
+        profile_started.recv_timeout(Duration::from_secs(30)).unwrap();
         let shown = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key));
         assert!(rt.state.people_panel.lesson_job.is_pending(), "the new read is still held");
         assert!(!shown(&rt, &keys[0]) && shown(&rt, &keys[1]), "only the removed lesson's row goes");
         drop(release);
+        drop(profile_release);
+        rt.state.people_panel.read_gate = None;
+        wait_for_profile_test(&mut rt.state);
         rt.state.people_panel.lesson_gate = None;
         land_lessons(&mut rt);
         assert!(!shown(&rt, &keys[0]) && shown(&rt, &keys[1]));

@@ -637,6 +637,44 @@ where
     write_after(path, tail, records)
 }
 
+/// Restored-folder plans bind the old marker check and new append to the
+/// same ledger writer. A missing/unreadable tail is not proof of absence.
+pub(crate) fn append_folder_move_once(path: &std::path::Path, mission: &str, run: &str,
+    workspace: &str, plan: &str, message: &str) -> io::Result<()> {
+    ledger_turn(path, || {
+        if !std::fs::symlink_metadata(path)?.is_file() { return Err(io::Error::other("The conversation changed.")); }
+        let held = crate::ledger::read_ledger(path)?;
+        if held.unreadable || !held.issues.is_empty() {
+            return Err(io::Error::other("The conversation could not be read."));
+        }
+        let first = held.records.first().ok_or_else(|| io::Error::other("The conversation is missing."))?;
+        let meta = &first["metadata"];
+        if meta["missionId"] != mission || meta["runId"] != run || meta["workspaceId"] != workspace {
+            return Err(io::Error::other("The conversation changed."));
+        }
+        let mut markers = held.records.iter().filter_map(|row| row.get("event"))
+            .filter(|event| event["payload"]["code"] == "host.folder_moved"
+                && event["payload"]["restorePlanId"] == plan);
+        if let Some(marker) = markers.next() {
+            if markers.next().is_some() || marker["missionId"] != mission || marker["runId"] != run
+                || marker["payload"]["message"] != message {
+                return Err(io::Error::other("The folder move receipt could not be confirmed."));
+            }
+            // A prior append could have reached the file but lost its
+            // fsync receipt. Make the positive marker durable before the
+            // plan advances its own receipt.
+            let file = std::fs::OpenOptions::new().append(true).open(path)?;
+            return sync_ledger(&file, path);
+        }
+        append_events_after_tail(path, |run, mission, adapter, sequence, at| vec![json!({
+            "id": format!("{run}:folder:{sequence}"), "runId": run, "missionId": mission, "sequence": sequence,
+            "type": "adapter.diagnostic", "occurredAt": at, "sourceAdapter": adapter,
+            "payload": {"level": "info", "code": "host.folder_moved", "message": message,
+                "restorePlanId": plan, "terminal": false, "evidence": {"redacted": true}}
+        })])
+    })
+}
+
 /// The records of `append_events`, checked as mission-store's appendEvents checks them; `None` when there are none.
 fn event_records<F>(view: &TailView, make_events: F) -> io::Result<Option<Vec<Value>>>
 where

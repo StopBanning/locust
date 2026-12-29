@@ -161,6 +161,10 @@ impl HookRelay for FakeRelay {
     }
 }
 
+thread_local! {
+    static BEFORE_HOOK_FIRED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 struct FakeRunnerHost {
     hooks: Arc<RoutineHooks>,
     now_ms: Arc<AtomicI64>,
@@ -208,7 +212,9 @@ impl Host for FakeRunnerHost {
     fn hook_ready(&self, routine: &str) -> Option<HookBatch> {
         self.hooks.ready(routine).ok().flatten()
     }
+    fn requires_exact_arrivals(&self) -> bool { true }
     fn hook_fired(&self, routine: &str, batch: &HookBatch) -> Result<(), String> {
+        if let Some(before) = BEFORE_HOOK_FIRED.with(|hook| hook.borrow_mut().take()) { before(); }
         self.hooks.fired(routine, batch)
     }
     fn hook_restore(&self, routine: &str, batch: &HookBatch) {
@@ -583,8 +589,14 @@ fn f1311_a_failed_link_consumption_write_refuses_the_start_and_holds_the_attempt
     // The in-memory and on-disk batch both exist. Fault only the replacement
     // of its receipt after the routine's dispatch intent has been saved.
     let saved = f.root.join("fixture-held-hooks.json");
-    std::fs::rename(&f.hooks_file, &saved).unwrap();
-    std::fs::create_dir(&f.hooks_file).unwrap();
+    let live = f.hooks_file.clone();
+    let old = saved.clone();
+    BEFORE_HOOK_FIRED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        // The fresh ready read has already succeeded. Fail only after
+        // the durable dispatch intent, at the consumption boundary.
+        std::fs::rename(&live, &old).unwrap();
+        std::fs::create_dir(&live).unwrap();
+    })));
     let admitted = f.tick();
     std::fs::remove_dir(&f.hooks_file).unwrap();
     std::fs::rename(&saved, &f.hooks_file).unwrap();
@@ -596,6 +608,75 @@ fn f1311_a_failed_link_consumption_write_refuses_the_start_and_holds_the_attempt
     assert!(r["execution"]["reason"].as_str().unwrap().contains("link receipt could not be saved"));
     assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().ids, pending.ids);
     assert!(f.tick().is_empty(), "a held attempt cannot be silently started on the next tick");
+}
+
+#[test]
+fn job256_f1311_two_link_owners_cannot_start_one_cached_exact_batch_twice() {
+    let f=Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("one synthetic link call");
+    f.hooks.sync().unwrap();
+    let first=f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    // Another window has its own loaded RoutineHooks for this same file.
+    let hooks=make_hooks(&f.hooks_file,f.secrets.clone(),f.relay.clone(),&f.store,f.now_ms.clone(),f.protection.clone());
+    assert_eq!(hooks.ready(&f.routine_id).unwrap().unwrap().ids,first.ids);
+    let host=Arc::new(FakeRunnerHost {
+        hooks, now_ms:f.now_ms.clone(), starts:Mutex::default(), live:Mutex::default(), refuse:AtomicBool::new(false), updates:Mutex::default(),
+    });
+    let second=RoutineRunner::new(Arc::new(StoreRoutines(f.store.clone())),host.clone());
+    assert_eq!(f.tick(),[f.routine_id.clone()]);
+    f.end("mission_1");
+    let row=crate::routines::progress::get(&f.store,&f.routine_id).unwrap().unwrap();
+    assert_eq!(row["runs"],1);
+    assert!(row.get("execution").is_none());
+    assert!(f.hooks.ready(&f.routine_id).unwrap().is_none());
+    let now=DateTime::from_timestamp_millis(f.now_ms.load(Ordering::SeqCst)).unwrap();
+    assert!(second.tick(now).unwrap().is_empty(),"the exact consumed link IDs cannot start from a second owner's stale cache");
+    assert!(host.starts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn job257_f1311_link_capacity_never_acknowledges_an_unkept_call() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    for _ in 0..201 { f.call("synthetic calls"); }
+    f.hooks.sync().unwrap();
+    let pending = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_eq!(pending.ids.len(), 200);
+    assert_eq!(pending.count, 200);
+    let waiting = f.relay.boxes.lock().unwrap()[0].id.clone();
+    assert_eq!(f.relay.boxes.lock().unwrap().len(), 1);
+    assert!(!pending.ids.contains(&waiting));
+    assert_eq!(f.tick(), vec![f.routine_id.clone()]);
+    let running = crate::routines::progress::get(&f.store,&f.routine_id).unwrap().unwrap();
+    assert_eq!(running["execution"]["arrivalLinkIds"], json!(pending.ids));
+    f.hooks.sync().unwrap();
+    assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().ids, [waiting]);
+    assert!(f.relay.boxes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn job257_f1311_active_link_claim_is_not_forgotten_under_seen_pressure() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("first synthetic call");
+    let first = f.relay.boxes.lock().unwrap()[0].clone();
+    f.hooks.sync().unwrap();
+    assert_eq!(f.tick(), vec![f.routine_id.clone()]);
+    let at = f.now_ms.load(Ordering::SeqCst);
+    // Expired calls are acknowledged and counted, not added to the pending
+    // batch. Their receipts exercise the actual seen-history limit.
+    f.now_ms.store(at - WEEK_MS - 1, Ordering::SeqCst);
+    for _ in 0..401 { f.call("expired synthetic call"); }
+    f.now_ms.store(at, Ordering::SeqCst);
+    f.hooks.sync().unwrap();
+    f.relay.boxes.lock().unwrap().push(first);
+    f.hooks.sync().unwrap();
+    assert!(f.hooks.ready(&f.routine_id).unwrap().is_none(), "the active exact call cannot become another pending call");
+    assert!(f.relay.boxes.lock().unwrap().is_empty());
+    f.end("mission_1");
+    assert!(f.tick().is_empty());
+    assert_eq!(f.host.starts.lock().unwrap().len(), 1);
 }
 
 #[test]

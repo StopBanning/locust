@@ -17,7 +17,8 @@ pub const TASK_VARIABLE: &str = "LOCUST_CLAUDE_CLOUD_TASK";
 pub const ASKS_THE_PERSON: &str =
     "Quick safety check|trust this folder|Do you trust|Workspace trust not yet accepted";
 const MAX_KEPT: usize = 30;
-const UNCONFIRMED_START_MESSAGE: &str = "Locust could not confirm that Claude Code started a cloud session. Check claude.ai before trying again, so it does not start twice.";
+pub const UNCONFIRMED_START_MESSAGE: &str = "Locust could not confirm that Claude Code started a cloud session. Check claude.ai before trying again, so it does not start twice.";
+pub const UNCONFIRMED_WINDOW_MESSAGE: &str = "Locust could not confirm that the window for Claude Code opened. Check before opening it again.";
 pub const UNCONFIRMED_SEND_MESSAGE: &str = "Locust could not confirm that Claude Code sent that. Look at the session on claude.ai before sending it again, so it does not arrive twice.";
 
 fn env_id_re() -> &'static Regex {
@@ -1562,7 +1563,7 @@ fn cloud_console_worker(
     let (answer, receipt) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().spawn(move || run(answer)).map_err(|_| WINDOW_NOT_OPENED)?;
     receipt.recv().unwrap_or_else(|_| Err(
-        "Locust could not confirm that the window for Claude Code opened. Check before opening it again.".into()
+        UNCONFIRMED_WINDOW_MESSAGE.into()
     ))
 }
 

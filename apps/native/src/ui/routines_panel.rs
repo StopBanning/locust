@@ -361,7 +361,11 @@ fn reload(s: &mut State) {
         if let Some(store) = &s.data {
             s.org.routines = crate::org::routine_names(store);
         }
-        offer_savable(s);
+        // Only Routines draws these offers. A Team reload should not read
+        // finished conversations that it will not draw.
+        if crate::pages::is(s, crate::pages::Page::Routines) {
+            request_shelf_refresh(s);
+        }
     }
 }
 
@@ -572,6 +576,7 @@ fn wait_for_write_test(s: &mut State) {
 
 /// The finished conversations an empty shelf offers (savableConversations.ts), each read back for its turns and
 /// draft. Only an empty shelf offers them, so only then are they read.
+#[cfg(test)]
 fn offer_savable(s: &mut State) {
     let empty = s.routines.file["routines"].as_array().is_some_and(Vec::is_empty);
     let read = s.routines.read_saved;
@@ -588,9 +593,10 @@ pub(super) fn open(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Routines);
     let _ = engine(s);
     reload(s);
-    // The shelf's existing synchronous admission supplies immediate cards. For the
-    // remembered-folder labels use its guarded reader; an empty shelf needs none.
-    if s.routines.file["routines"].as_array().is_some_and(|rows| rows.iter().any(|row| row["workspaceId"].is_string())) {
+    // The existing shelf reader owns offer ledgers and remembered folder labels.
+    // A failed synchronous card read still gets a chance to refresh, without
+    // reporting an unknown result as a known-empty shelf.
+    if !s.routines.shelf_job.is_pending() {
         request_shelf_refresh(s);
     }
     // The note under the list says whether Locust starts at login, so read it as Settings does.
@@ -1710,6 +1716,13 @@ fn editor_view(s: &State, p: &Palette) -> El {
         .child(save_button)))
 }
 
+/// Built-in routine files are embedded in this executable, not editable
+/// profile files. They never invalidate until the executable changes.
+fn shipped_templates() -> &'static [locust_core::routine_templates::RoutineTemplateInfo] {
+    static SHIPPED: std::sync::OnceLock<Vec<locust_core::routine_templates::RoutineTemplateInfo>> = std::sync::OnceLock::new();
+    SHIPPED.get_or_init(locust_core::routine_templates::list_shipped_templates)
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> El {
     let panel = &s.routines;
     // The populated shelf's card sits directly under the screen header:
@@ -1733,7 +1746,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     }
     if let Some(rs) = panel.file["routines"].as_array() {
         if rs.is_empty() {
-            body = body.child(empty_shelf(s, p, &locust_core::routine_templates::list_shipped_templates()));
+            body = body.child(empty_shelf(s, p, shipped_templates()));
         }
         let known = known_folders(s);
         let l = crate::look::controls::Look::of(p);
@@ -1756,7 +1769,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else {
             None
         };
-        let shipped = locust_core::routine_templates::list_shipped_templates();
+        let shipped = shipped_templates();
         let templates = !rs.is_empty() && !shipped.is_empty();
         let mut ordered: Vec<&Value> = rs.iter().collect();
         ordered.sort_by(|a, b| shelf_order(a).cmp(&shelf_order(b)));
@@ -1778,7 +1791,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         // names the first few and opens the picker.
         if templates {
             list = list.child(
-                add_row(&l, "routine-templates-open", "routine-templates-title", "Start from a template", &locust_core::routine_templates::templates_line(&shipped), Some("routine-templates-line"), true)
+                add_row(&l, "routine-templates-open", "routine-templates-title", "Start from a template", &locust_core::routine_templates::templates_line(shipped), Some("routine-templates-line"), true)
                     .on_press(|s: &mut State| s.routines.templates_open = true),
             );
         }
@@ -3735,7 +3748,7 @@ fn templates_dialog(s: &State, p: &Palette) -> El {
     let body = col().w_full().gap(18.0)
         .child(text("Each opens as a preview. Nothing is added until you give it to a teammate.")
             .key("routine-templates-note").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap())
-        .child(template_list(&l, &locust_core::routine_templates::list_shipped_templates()));
+        .child(template_list(&l, shipped_templates()));
     routine_frame(&l, RoutineDialogKind::Templates, title, title, body, None)
 }
 

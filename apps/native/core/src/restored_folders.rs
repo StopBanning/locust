@@ -132,7 +132,8 @@ fn learn_teammate_folders(store: &crate::store::Store) -> Result<(), String> {
     crate::folders::learn(store, &found)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FolderMove {
     pub id: String,
     pub path: String,
@@ -171,60 +172,31 @@ pub fn moves_for(
 /// One move, everywhere the old folder was named: the registry (the conversations keep their id), the folder's check
 /// command and fix count, the teammates set to work there, and each of the folder's conversations, which say so in
 /// their own record so the next turn starts a fresh agent session rather than resuming one from the other computer.
-pub fn apply_move(store: &crate::store::Store, ledgers: &[PathBuf], one: &FolderMove) -> Result<(), String> {
-    crate::folders::move_folder(store, &one.id, Path::new(&one.path))?;
-    let new_id = crate::people::workspace_id(Path::new(&one.path));
-    let mut settings = crate::workspace_settings::load(store)?;
-    if let Some(command) = settings.check_commands.get(&one.id).cloned() {
-        settings.check_commands.insert(new_id.clone(), command);
-    }
-    if let Some(fixes) = settings.check_fixes.get(&one.id).copied() {
-        settings.check_fixes.insert(new_id, fixes);
-    }
-    crate::workspace_settings::save(store, &settings)?;
-    let team = crate::people::team(store)?;
-    for entry in team["teammates"].as_array().into_iter().flatten() {
-        if entry["folder"].as_str() == Some(one.old_path.as_str()) {
-            let mut entry = entry.clone();
-            entry["folder"] = serde_json::json!(one.path);
-            crate::people::save_teammate(store, entry)?;
-        }
-    }
-    let message = format!("Folder moved from {} to {}.", one.old_path, one.path);
-    // One conversation that cannot be written to does not keep the rest from being told: the folder has moved, so this
-    // is not run again.
-    let mut failed = None;
-    for dir in ledgers {
-        let Ok(files) = std::fs::read_dir(dir) else { continue };
-        for file in files.filter_map(Result::ok).map(|e| e.path()) {
-            if file.extension().is_none_or(|ext| ext != "jsonl") || !in_workspace(&file, &one.id) {
-                continue;
-            }
-            let told = crate::ledger_write::append_events(&file, |run, mission, adapter, sequence, at| {
-                vec![serde_json::json!({
-                    "id": format!("{run}:folder:{sequence}"), "runId": run, "missionId": mission, "sequence": sequence,
-                    "type": "adapter.diagnostic", "occurredAt": at, "sourceAdapter": adapter,
-                    "payload": {"level": "info", "code": "host.folder_moved", "message": message, "terminal": false, "evidence": {"redacted": true}}
-                })]
-            });
-            if let Err(why) = told {
-                failed.get_or_insert(why.to_string());
-            }
-        }
-    }
-    failed.map_or(Ok(()), Err)
+#[cfg(test)]
+fn apply_move(store: &crate::store::Store, ledgers: &[PathBuf], one: &FolderMove) -> Result<(), String> {
+    // The existing direct core witness uses the same durable worker as the card.
+    if ledgers != [store.ledger_dir().map_err(|_| NOT_SAVED)?] { return Err(NOT_SAVED.into()); }
+    apply_plan(store, std::slice::from_ref(one), None).1
 }
 
-/// Whether a conversation's first record names this folder.
-fn in_workspace(file: &Path, id: &str) -> bool {
-    use std::io::BufRead;
-    let Ok(open) = std::fs::File::open(file) else { return false };
-    let mut first = String::new();
-    if std::io::BufReader::new(open).read_line(&mut first).is_err() {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(&first)
-        .is_ok_and(|record| record["metadata"]["workspaceId"].as_str() == Some(id))
+#[path = "restored_folder_plan.rs"]
+mod plan;
+pub use plan::{WAITING, UNREADABLE};
+pub fn pending_plan(store: &crate::store::Store) -> Result<Option<(String, Vec<FolderMove>)>, String> {
+    plan::pending(store)
+}
+/// Put a plan that cannot be read out of the way (see [`plan`]).
+pub fn set_plan_aside(store: &crate::store::Store) -> Result<(), String> {
+    plan::set_aside(store)
+}
+pub(crate) fn target_matches(path: &Path, identity: &str) -> bool {
+    plan::directory_identity(path).is_ok_and(|actual| actual == identity)
+}
+pub(crate) fn hold_run_folders(store: &crate::store::Store, folders: &[&Path]) -> Result<Vec<crate::shared_write::Locked>, String> {
+    plan::run_lease(store, folders)
+}
+pub fn apply_plan(store: &crate::store::Store, reviewed: &[FolderMove], id: Option<&str>) -> (Vec<FolderMove>, Result<(), String>) {
+    plan::apply(store, reviewed, id)
 }
 
 #[cfg(test)]

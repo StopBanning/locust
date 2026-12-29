@@ -22,6 +22,8 @@ pub(crate) struct Finding {
     pub(super) message: String,
     /// The home folder the scan looked under, which no row may be moved to (index.ts `folderCaution`).
     pub(super) home: Option<String>,
+    plan: Option<String>,
+    plan_unknown: bool,
 }
 
 /// The person's home folder. None in a test, which never scans a real home: the tests give one of their own.
@@ -53,7 +55,22 @@ pub(super) struct Scan {
     settings: Option<(Option<String>,u64)>,
     job: rune::Latest<Result<Finding,String>>,
 }
+fn pending_finding(id: String, moves: Vec<FolderMove>, home: Option<String>) -> Finding {
+    let matches: Vec<_> = moves.into_iter().map(|one| RestoredFolderMatch {
+        id: one.id, path: one.old_path, candidate: Some(one.path)
+    }).collect();
+    Finding {
+        choices: matches.iter().filter_map(|m| Some((m.id.clone(), m.candidate.clone()?))).collect(),
+        offers: matches.iter().map(|m| (m.id.clone(), m.candidate.iter().cloned().collect())).collect(),
+        matches, message: restored_folders::WAITING.into(), home, plan: Some(id), plan_unknown: false,
+    }
+}
 fn read_finding(store: &crate::store::Store, home: &Path) -> Result<Finding,String> {
+    match restored_folders::pending_plan(store) {
+        Ok(Some((id, moves))) => return Ok(pending_finding(id, moves, Some(home.to_string_lossy().into_owned()))),
+        Err(why) => return Ok(Finding {message: why, plan_unknown: true, ..Default::default()}),
+        Ok(None) => {}
+    }
     let matches = restored_folders::check_known(store, home)?;
     Ok(Finding {
         choices: matches.iter().filter_map(|m| Some((m.id.clone(), m.candidate.clone()?))).collect(),
@@ -61,6 +78,7 @@ fn read_finding(store: &crate::store::Store, home: &Path) -> Result<Finding,Stri
         matches,
         message: String::new(),
         home: Some(home.to_string_lossy().into_owned()),
+        plan: None, plan_unknown: false,
     })
 }
 fn ask_scan(s: &mut State, home: &Path, settings: Option<(Option<String>,u64)>) -> bool {
@@ -94,7 +112,7 @@ pub(super) fn show_in(s: &mut State, home: &Path) -> bool {
     if s.restore_applying { return !s.restore_folders.matches.is_empty(); }
     let Some(store)=s.data.as_ref() else {return false;};
     if let Ok(finding)=read_finding(store,home) {s.restore_folders=finding;}
-    !s.restore_folders.matches.is_empty()
+    !s.restore_folders.matches.is_empty() || s.restore_folders.plan_unknown
 }
 
 /// Native's ordinary chooser has always opened beside its restoration
@@ -126,7 +144,7 @@ pub(super) fn poll_scan(s: &mut State,tx: &mut Tx) -> bool {
         if let Ok(finding)=answer {s.restore_folders=finding;}
     }
     if let Some((folder,generation))=scan.settings {
-        if s.restore_folders.matches.is_empty() && current {
+        if s.restore_folders.matches.is_empty() && !s.restore_folders.plan_unknown && current {
             crate::settings_panel::project_folder_settings::choose_after_restore(s,tx,folder,generation);
         }
     }
@@ -135,6 +153,7 @@ pub(super) fn poll_scan(s: &mut State,tx: &mut Tx) -> bool {
 
 fn toggle(s: &mut State, id: &str) {
     let finding = &mut s.restore_folders;
+    if finding.plan.is_some() || finding.plan_unknown { return; }
     let candidate = finding.matches.iter().find(|m| m.id == id).and_then(|m| m.candidate.clone());
     match (finding.choices.contains_key(id), candidate) {
         (false, Some(candidate)) => {
@@ -148,7 +167,7 @@ fn toggle(s: &mut State, id: &str) {
 
 /// A folder the person picked for a row. Never one a teammate should not work in (index.ts `folderCaution`).
 pub(super) fn picked(s: &mut State, id: &str, path: &Path) {
-    if s.restore_applying { return; }
+    if s.restore_applying || s.restore_folders.plan.is_some() || s.restore_folders.plan_unknown { return; }
     let path = path.to_string_lossy().into_owned();
     if locust_core::thread_view::folder_caution(&path, s.restore_folders.home.as_deref(), cfg!(windows), None).is_some() {
         return;
@@ -173,30 +192,50 @@ pub(super) struct ApplyReceipt {
     store: locust_core::store::Store,
     applied: Vec<FolderMove>,
     result: Result<(), String>,
+    pending: Result<Option<(String, Vec<FolderMove>)>, String>,
+    home: Option<String>,
+    folder_choice: u64,
 }
 
-fn apply_on_disk(store: locust_core::store::Store, finding: Finding, running: Result<bool, String>) -> ApplyReceipt {
+fn apply_on_disk(store: locust_core::store::Store, finding: Finding, running: Result<bool, String>, folder_choice: u64) -> ApplyReceipt {
     let chosen: Vec<(String, String)> = finding.matches.iter().filter_map(|m|
         Some((m.id.clone(), finding.choices.get(&m.id)?.clone()))).collect();
     let mut applied = Vec::new();
     let result = (|| {
-        let moves = restored_folders::moves_for(&store, &chosen, &finding.offers, finding.home.as_deref())
-            .map_err(|said| said.unwrap_or(NOT_APPLIED).to_owned())?;
         if running? { return Err(restored_folders::WAIT_FOR_RUNS.to_owned()); }
-        // Only our records. The same admitted list covers all of these moves.
-        let ledgers: Vec<PathBuf> = store.ledger_dir().ok().into_iter().collect();
-        for one in moves {
-            restored_folders::apply_move(&store, &ledgers, &one)
-                .map_err(|_| restored_folders::NOT_SAVED.to_owned())?;
-            applied.push(one);
-        }
-        Ok(())
+        if finding.plan_unknown { return Err(restored_folders::UNREADABLE.into()); }
+        let captured: Vec<_> = finding.matches.iter().filter_map(|m| Some(FolderMove {
+            id: m.id.clone(), old_path: m.path.clone(), path: finding.choices.get(&m.id)?.clone(),
+        })).collect();
+        // A lost worker answer can leave the old card in place. A second
+        // deliberate press may resume only the exact plan that card named.
+        let held = restored_folders::pending_plan(&store)?;
+        let (moves, id) = if let Some((id, moves)) = held {
+            if captured != moves || finding.plan.as_ref().is_some_and(|shown| shown != &id) {
+                return Err(restored_folders::WAITING.into());
+            }
+            (moves, Some(id))
+        } else if finding.plan.is_some() {
+            (captured, finding.plan.clone())
+        } else {
+            let moves = restored_folders::moves_for(&store, &chosen, &finding.offers, finding.home.as_deref())
+                .map_err(|said| said.unwrap_or(NOT_APPLIED).to_owned())?;
+            if captured != moves { return Err(restored_folders::FOLDERS_CHANGED.into()); }
+            (moves, None)
+        };
+        let (done, answer) = restored_folders::apply_plan(&store, &moves, id.as_deref());
+        applied = done;
+        answer
     })();
-    ApplyReceipt { store, applied, result }
+    let pending = restored_folders::pending_plan(&store);
+    ApplyReceipt { store, applied, result, pending, home: finding.home, folder_choice }
 }
 
 fn land_apply(s: &mut State, receipt: ApplyReceipt) {
+    if s.data.as_ref().is_none_or(|store| store.root() != receipt.store.root() || store.electron() != receipt.store.electron()) { return; }
+    let original_choice = crate::named_project_send::folder_revision(s) == receipt.folder_choice;
     for one in &receipt.applied {
+        if !original_choice { break; }
         if s.home.folder_path.is_none() || s.home.folder_path.as_deref() == Some(one.old_path.as_str()) {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             if let Ok(entry) = locust_core::folders::use_folder_without_probe(&receipt.store, Path::new(&one.path), &now) {
@@ -215,7 +254,22 @@ fn land_apply(s: &mut State, receipt: ApplyReceipt) {
             s.restore_folders = Finding::default();
             if !cfg!(test) { load_team(s); }
         }
-        Err(why) => s.restore_folders.message = why,
+        Err(why) => {
+            match receipt.pending {
+                Ok(Some((id, moves))) => {
+                    s.restore_folders = pending_finding(id, moves, receipt.home);
+                    s.restore_folders.message = format!("{why} {}", restored_folders::WAITING);
+                    return;
+                },
+                Err(problem) => {
+                    s.restore_folders.plan_unknown = true;
+                    s.restore_folders.message = problem;
+                    return;
+                }
+                Ok(None) => {}
+            }
+            s.restore_folders.message = why;
+        },
     }
 }
 
@@ -223,8 +277,17 @@ fn land_apply(s: &mut State, receipt: ApplyReceipt) {
 #[cfg(test)]
 pub(super) fn apply(s: &mut State, running: bool) {
     if let Some(store) = s.data.clone() {
-        let receipt = apply_on_disk(store, s.restore_folders.clone(), Ok(running));
+        let receipt = apply_on_disk(store, s.restore_folders.clone(), Ok(running), crate::named_project_send::folder_revision(s));
         land_apply(s, receipt);
+    }
+}
+
+/// A saved move that cannot be read is kept under another name, and the folders still missing are looked for again.
+fn set_aside(s: &mut State) {
+    let Some(store) = s.data.clone() else { return };
+    match restored_folders::set_plan_aside(&store) {
+        Ok(()) => { s.restore_folders = Finding::default(); show(s); }
+        Err(why) => s.restore_folders.message = why,
     }
 }
 
@@ -232,11 +295,12 @@ fn start_apply(s: &mut State) {
     if s.restore_applying || s.restore_folders.choices.is_empty() { return; }
     let Some(store) = s.data.clone() else { return };
     s.restore_applying = true;
-    s.restore_apply.request((store, s.restore_folders.clone()), |(store, finding)| {
+    let folder_choice = crate::named_project_send::folder_revision(s);
+    s.restore_apply.request((store, s.restore_folders.clone(), folder_choice), |(store, finding, folder_choice)| {
         // App.tsx:10769–10783, main/index.ts applyRestoredFolders: the
         // whole group waits for this fresh check, never a painted idle list.
         let running = locust_core::engine_api::api().running_now().map(|ids| !ids.is_empty());
-        apply_on_disk(store, finding, running)
+        apply_on_disk(store, finding, running, folder_choice)
     });
 }
 pub(super) fn poll_apply(s: &mut State) -> bool {
@@ -257,7 +321,8 @@ pub(super) fn poll_apply(s: &mut State) -> bool {
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let finding = &s.restore_folders;
     let working = s.restore_applying;
-    if finding.matches.is_empty() {
+    let locked = working || finding.plan.is_some() || finding.plan_unknown;
+    if finding.matches.is_empty() && !finding.plan_unknown {
         return None;
     }
     let l = crate::look::controls::Look::of(p);
@@ -287,23 +352,26 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         if let Some(shown) = chosen.or(m.candidate.as_ref()) {
             let id = m.id.clone();
             let label = format!("Use {shown}{}", if chosen.is_some() { " ✓" } else { "" });
-            let use_it = crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral,working).key(format!("restore-folders-use-{index}"));
-            line = line.child(if working { use_it.disabled(true).cursor(rune::Cursor::Default).hit() } else {
+            let use_it = crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral,locked).key(format!("restore-folders-use-{index}"));
+            line = line.child(if locked { use_it.disabled(true).cursor(rune::Cursor::Default).hit() } else {
                 use_it.on_press(move |s: &mut State| { if !s.restore_applying { toggle(s, &id); } })
             });
         }
         let id = m.id.clone();
-        let choose = crate::look::controls::button(&l, "Choose…", crate::look::controls::Tone::Neutral,working).key(format!("restore-folders-choose-{index}"));
-        line = line.child(if working { choose.disabled(true).cursor(rune::Cursor::Default).hit() } else {
+        let choose = crate::look::controls::button(&l, "Choose…", crate::look::controls::Tone::Neutral,locked).key(format!("restore-folders-choose-{index}"));
+        line = line.child(if locked { choose.disabled(true).cursor(rune::Cursor::Default).hit() } else {
             choose.on_press_tx(move |s: &mut State, tx: &mut Tx| { if !s.restore_applying { pick(id.clone(), tx); } })
         });
         body = body.child(line);
     }
     let message = if finding.message.is_empty() { LATER_NOTE } else { finding.message.as_str() };
-    let blocked = finding.choices.is_empty() || working;
+    let blocked = finding.choices.is_empty() || working || finding.plan_unknown;
     let apply = crate::look::controls::button(&l, "Apply folders", crate::look::controls::Tone::Neutral, blocked)
         .key("restore-folders-apply");
-    let apply = if blocked { apply.hit() } else { apply.on_press(start_apply) };
+    let apply = if finding.plan_unknown {
+        crate::look::controls::button(&l, "Set it aside", crate::look::controls::Tone::Neutral, false)
+            .key("restore-folders-aside").on_press(set_aside)
+    } else if blocked { apply.hit() } else { apply.on_press(start_apply) };
     let later = crate::look::controls::button(&l, "Later", crate::look::controls::Tone::Neutral,working).key("restore-folders-later");
     let later = if working { later.disabled(true).cursor(rune::Cursor::Default).hit() } else {
         later.on_press(|s: &mut State| { if !s.restore_applying { s.restore_folders = Finding::default(); } })

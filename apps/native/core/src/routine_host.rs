@@ -24,10 +24,29 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// One collector/runner per profile, from the first worker that needs it.
+pub(crate) struct ArrivalOwner {
+    pub(crate) store: Store,
+    lease: Mutex<Option<crate::shared_write::Locked>>,
+}
+
+impl ArrivalOwner {
+    fn new(store: Store) -> Self { Self { store, lease: Mutex::new(None) } }
+    pub(crate) fn owns(&self) -> bool {
+        let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
+        if lease.is_none() {
+            *lease = crate::shared_write::try_lock(&self.store, "routine-arrival-owner").ok();
+        }
+        lease.is_some()
+    }
+}
+
 pub struct LiveHost {
     store: Store,
     copies: RoutineCopies,
     arrivals: Mutex<FileArrivals>,
+    arrivals_loaded: std::sync::atomic::AtomicBool,
+    arrival_owner: Arc<ArrivalOwner>,
     hooks: Arc<RoutineHooks>,
     opened_at: DateTime<Utc>,
     updates: Mutex<Vec<Update>>,
@@ -66,11 +85,14 @@ impl LiveHost {
             now: Box::new(move || Utc::now().timestamp_millis() + skew_for_hooks.load(Ordering::SeqCst)),
             random_token: None,
         });
-        let hooks = Arc::new(hooks.with_sync_diagnostics(store.root().to_path_buf()));
+        let arrival_owner = Arc::new(ArrivalOwner::new(store.clone()));
+        let hooks = Arc::new(hooks.with_sync_diagnostics(store.root().to_path_buf()).with_arrival_owner(arrival_owner.clone()));
         Self {
             copies: RoutineCopies::in_store(&store),
             store,
             arrivals: Mutex::new(FileArrivals::new()),
+            arrivals_loaded: std::sync::atomic::AtomicBool::new(false),
+            arrival_owner,
             hooks,
             opened_at,
             updates: Mutex::default(),
@@ -119,8 +141,39 @@ impl LiveHost {
         crate::native::folder_for(&self.teammate(id)?, self.store.electron()).ok()
     }
 
+    fn load_arrivals(&self, held: &mut FileArrivals) -> Result<(), String> {
+        if !self.arrivals_loaded.load(Ordering::Acquire) {
+            *held = FileArrivals::load_or_start_over(&self.store)?;
+            self.arrivals_loaded.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn change_arrivals<T>(&self, action: impl FnOnce(&mut FileArrivals) -> Result<T, String>) -> Result<T, String> {
+        if !self.arrival_owner.owns() { return Err("Routines are owned by another Locust window.".into()); }
+        let mut held = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_arrivals(&mut held)?;
+        let mut next = held.clone();
+        let answer = action(&mut next)?;
+        if next != *held {
+            next.save(&self.store)?;
+            *held = next;
+        }
+        Ok(answer)
+    }
+
+    fn check_watcher(&self, routine: &str, arrivals: &FileArrivals) -> Result<bool, String> {
+        let Some(row) = crate::routines::progress::get(&self.store, routine)? else { return Ok(false); };
+        if row["schedule"]["kind"] != "files" { return Ok(false); }
+        let Some(project) = row["teammateId"].as_str().and_then(|home| self.folder(home)) else { return Ok(false); };
+        let Some(folder) = row["schedule"]["folder"].as_str() else { return Ok(false); };
+        if row["workspaceId"].as_str().is_some_and(|w| w != crate::people::workspace_id(&project)) { return Ok(false); }
+        Ok(arrivals.matches_watch(routine, &project, folder))
+    }
+
     /// Look at every watched folder once (`pollWatchedFolders`). True when some routine has new files ready.
     pub fn watch(&self, routines: &[Value]) -> bool {
+        if !self.arrival_owner.owns() { return false; }
         let watching: Vec<Watch> = routines
             .iter()
             .filter(|r| r["schedule"]["kind"] == "files")
@@ -135,13 +188,20 @@ impl LiveHost {
             })
             .collect();
         if watching.is_empty() {
+            let _ = self.change_arrivals(|arrivals| {
+                arrivals.poll(&[], self.now().timestamp_millis(), false);
+                arrivals.turns_seen.clear();
+                Ok(())
+            });
             self.turns_seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
             return false;
         }
         let now = self.now().timestamp_millis();
-        let mut arrivals = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
+        if self.load_arrivals(&mut held).is_err() { return false; }
+        let mut arrivals = held.clone();
         // What each turn wrote, from its checkpoint record: none of it is an arrival.
-        let mut seen = self.turns_seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = arrivals.turns_seen.clone();
         let projects: HashSet<&PathBuf> = watching.iter().map(|w| &w.project).collect();
         // Drop projects no longer watched; if watched again later, the first poll re-baselines cleanly.
         seen.retain(|project, _| projects.contains(project));
@@ -164,7 +224,14 @@ impl LiveHost {
         // A teammate at work: what settles now may be its own, held until its turn says what it wrote.
         let writing = !crate::engine_api::api().running().is_empty();
         arrivals.poll(&watching, now, writing);
-        watching.iter().any(|w| !arrivals.ready(&w.routine_id, now).is_empty())
+        let ready = watching.iter().any(|w| !arrivals.ready(&w.routine_id, now).is_empty());
+        arrivals.turns_seen = seen.clone();
+        if arrivals != *held {
+            if arrivals.save(&self.store).is_err() { return false; }
+            *held = arrivals;
+        }
+        *self.turns_seen.lock().unwrap_or_else(|e| e.into_inner()) = seen;
+        ready
     }
 }
 
@@ -184,6 +251,8 @@ fn refusal_code(message: &str) -> &'static str {
 }
 
 impl Host for LiveHost {
+    fn arrival_owner(&self) -> bool { self.arrival_owner.owns() }
+    fn requires_exact_arrivals(&self) -> bool { true }
     fn workspace_id(&self, home: &str) -> String {
         self.folder(home).map_or_else(|| "unknown".into(), |f| crate::people::workspace_id(&f))
     }
@@ -318,11 +387,39 @@ impl Host for LiveHost {
     }
 
     fn arrivals_ready(&self, routine: &str, now: i64) -> Vec<String> {
-        self.arrivals.lock().unwrap_or_else(|e| e.into_inner()).ready(routine, now)
+        self.arrivals_ready_checked(routine, now).unwrap_or_default()
+    }
+
+    fn arrivals_ready_checked(&self, routine: &str, now: i64) -> Result<Vec<String>, String> {
+        self.change_arrivals(|arrivals| {
+            if !self.check_watcher(routine, arrivals)? { return Ok(Vec::new()); }
+            arrivals.checked_ready(routine, now)
+        })
     }
 
     fn arrivals_fired(&self, routine: &str, files: &[String], now: i64) {
-        self.arrivals.lock().unwrap_or_else(|e| e.into_inner()).fired(routine, files, now);
+        let _ = self.change_arrivals(|arrivals| { arrivals.fired(routine, files, now); Ok(()) });
+    }
+
+    fn arrival_file_receipt(&self, routine: &str, files: &[String]) -> Result<Option<Value>, String> {
+        self.change_arrivals(|arrivals| {
+            if !self.check_watcher(routine, arrivals)? { return Err("The waiting file arrivals changed. Nothing was started.".into()); }
+            arrivals.receipt(routine, files).map(Some)
+        })
+    }
+
+    fn consume_file_receipt(&self, routine: &str, receipt: &Value, at: i64, recovery: bool) -> Result<(), String> {
+        self.change_arrivals(|arrivals| {
+            if !recovery && !self.check_watcher(routine, arrivals)? { return Err("The waiting file arrivals changed. Nothing was started.".into()); }
+            arrivals.consume(routine, receipt, at, recovery)
+        })
+    }
+
+    fn restore_file_receipt(&self, routine: &str, receipt: &Value, at: i64) -> Result<(), String> {
+        self.change_arrivals(|arrivals| {
+            if !self.check_watcher(routine, arrivals)? { return Err("The waiting file arrivals changed.".into()); }
+            arrivals.restore(routine, receipt, at)
+        })
     }
 
     fn hook_ready(&self, routine: &str) -> Option<HookBatch> {
@@ -335,6 +432,18 @@ impl Host for LiveHost {
 
     fn hook_restore(&self, routine: &str, batch: &HookBatch) {
         let _ = self.hooks.restore(routine, batch);
+    }
+
+    fn hook_restore_checked(&self, routine: &str, batch: &HookBatch) -> Result<(), String> {
+        self.hooks.restore(routine, batch)
+    }
+
+    fn hook_ready_checked(&self, routine: &str) -> Result<Option<HookBatch>, String> {
+        self.hooks.ready(routine)
+    }
+
+    fn retire_hook_claim(&self, routine: &str, ids: &[String]) -> Result<(), String> {
+        self.hooks.retire_claim(routine, ids)
     }
 
     fn opened_at(&self) -> Option<DateTime<Utc>> {
@@ -467,6 +576,213 @@ mod tests {
         assert_eq!(held["execution"]["attemptId"],pending["execution"]["attemptId"]);
         assert_eq!(calls.load(Ordering::SeqCst),1);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Job256 F1311: these are the actual watcher and disk-backed runner, with
+    // only the engine admission replaced. No process or provider is started.
+    struct F1311Profile(PathBuf);
+    impl Drop for F1311Profile {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    fn f1311_profile() -> (F1311Profile, Store, String, Watch) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("locust-f1311-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let (root, store) = fixture_at(root);
+        let project = root.join("work").canonicalize().unwrap();
+        std::fs::create_dir_all(project.join("inbox")).unwrap();
+        let saved = crate::routines::save_with_receipt(&store, json!({"name":"Inbox receipt","teammateId":"codec","steps":["Read the file."],"schedule":{"kind":"files","folder":"inbox"}})).unwrap();
+        let id = saved["routineId"].as_str().unwrap().to_owned();
+        let watch = Watch { routine_id:id.clone(), project, folder:"inbox".into() };
+        (F1311Profile(root), store, id, watch)
+    }
+
+    fn f1311_observe_arrival(hosts: &[&LiveHost], watch: &Watch) {
+        let now = Utc::now().timestamp_millis();
+        // Poll the real watcher, with the quiet-engine fact normally supplied
+        // by LiveHost::watch. This keeps unrelated parallel engine tests out.
+        for host in hosts {
+            host.arrivals.lock().unwrap().poll(std::slice::from_ref(watch), now, false);
+        }
+        std::fs::write(watch.project.join("inbox/fixture.txt"), "one synthetic file arrival").unwrap();
+        for host in hosts {
+            let mut arrivals = host.arrivals.lock().unwrap();
+            arrivals.poll(std::slice::from_ref(watch), now, false);
+            arrivals.poll(std::slice::from_ref(watch), now + crate::routine_files::SETTLE_MS + 1, false);
+            assert_eq!(arrivals.ready(&watch.routine_id, now + crate::routine_files::SETTLE_MS + 1), ["fixture.txt"]);
+            // Only the first host publishes; the second deliberately retains
+            // its own local observation to test that the owner gate wins.
+            host.arrivals_loaded.store(true, Ordering::Release);
+        }
+        hosts[0].arrivals.lock().unwrap().save(hosts[0].store()).unwrap();
+    }
+
+    #[test]
+    fn job256_f1311_an_unanswered_file_dispatch_cannot_replay_its_arrival_after_review() {
+        use crate::routine_runner::{Decision, RecoveryRequest};
+        use std::sync::atomic::AtomicUsize;
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let calls = starts.clone();
+        let read_store=store.clone(); let read_id=id.clone();
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |job, _| {
+            assert!(job.prompt.contains("inbox/fixture.txt"));
+            let saved=crate::routines::progress::get(&read_store,&read_id).unwrap().unwrap();
+            assert_eq!(saved["execution"]["status"], "dispatching", "the real disk receipt precedes the engine call");
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 { panic!("fixture loses the worker after the engine saw this request"); }
+            Err("That teammate no longer exists.".into())
+        }));
+        f1311_observe_arrival(&[&host], &watch);
+        let host=Arc::new(host);
+        let open=||RoutineRunner::new(Arc::new(StoreRoutines(store.clone())),host.clone());
+        let first=open();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.tick(Utc::now()))).is_err());
+        assert_eq!(starts.load(Ordering::SeqCst),1);
+        drop(first);
+        let pending=crate::routines::progress::get(&store,&id).unwrap().unwrap();
+        assert_eq!(pending["execution"]["status"],"dispatching");
+        assert!(pending["execution"].get("missionId").is_none());
+        let later=open();
+        later.reconcile().unwrap();
+        let held=crate::routines::progress::get(&store,&id).unwrap().unwrap();
+        assert_eq!(held["execution"]["status"],"held");
+        assert_eq!(held["execution"]["attemptId"],pending["execution"]["attemptId"]);
+        let request=RecoveryRequest{routine_id:id.clone(),attempt_id:held["execution"]["attemptId"].as_str().unwrap().into(),step:1,decision:Decision::Keep};
+        let _=later.recover(&request).unwrap(); // refusal to clear an unknown claim is also safe
+        assert!(later.tick(Utc::now()).unwrap().is_empty());
+        assert_eq!(starts.load(Ordering::SeqCst),1,"reviewing an unconfirmed attempt may not send the same file arrival again");
+    }
+
+    #[test]
+    fn job256_f1311_two_watch_owners_may_not_start_the_same_file_arrival_twice() {
+        use std::sync::atomic::AtomicUsize;
+        let (_profile, store, id, watch)=f1311_profile();
+        let _hook=crate::native::hooks::install(store.clone(),None);
+        let starts=Arc::new(AtomicUsize::new(0));
+        let make_host=|| {
+            let mut host=LiveHost::new(store.clone(),Utc::now());
+            let count=starts.clone(); let local_store=store.clone();
+            host.send_fixture=Some(Arc::new(move |job,_| {
+                assert!(job.prompt.contains("inbox/fixture.txt"));
+                let n=count.fetch_add(1,Ordering::SeqCst);
+                let mission=format!("m_f1311_{n}");
+                let mut writer=crate::ledger_write::LedgerWriter::create(&local_store,&mission,"Read the file","fixture","fake-codex").unwrap();
+                writer.append("run.completed",json!({}),None).unwrap();
+                Ok(crate::engine::Started{conversation_id:mission.clone(),mode:"ask".into(),turn:Some(mission)})
+            }));
+            host
+        };
+        let a=make_host(); let b=make_host();
+        f1311_observe_arrival(&[&a,&b],&watch);
+        let first=RoutineRunner::new(Arc::new(StoreRoutines(store.clone())),Arc::new(a));
+        let second=RoutineRunner::new(Arc::new(StoreRoutines(store.clone())),Arc::new(b));
+        assert_eq!(first.tick(Utc::now()).unwrap(),[id.clone()]);
+        first.on_run_ended("m_f1311_0").unwrap();
+        let row=crate::routines::progress::get(&store,&id).unwrap().unwrap();
+        assert_eq!(row["runs"],1);
+        assert!(row.get("execution").is_none(),"the first ordinary run is settled");
+        assert!(second.tick(Utc::now()).unwrap().is_empty(),"a second watcher must not replay the same arrival");
+        assert_eq!(starts.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
+    fn a_damaged_arrivals_record_starts_over_without_running_what_was_already_there() {
+        let (_profile, store, _id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let file = store.root().join("routine-arrivals.json");
+        std::fs::write(&file, "half a rec").unwrap();
+        std::fs::write(watch.project.join("inbox/old.txt"), "already there").unwrap();
+        let owner = LiveHost::new(store.clone(), Utc::now());
+        assert!(!owner.watch(&rows));
+        owner.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(!owner.watch(&rows), "a file that was already there does not run");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1, "the record is one that can be read again");
+        assert!(saved["state"]["by_routine"].to_string().contains("old.txt"));
+        let kept = std::fs::read_dir(store.root()).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("routine-arrivals.json.unreadable-")).expect("the damaged one is kept");
+        assert_eq!(std::fs::read(kept.path()).unwrap(), b"half a rec");
+    }
+
+    #[test]
+    fn job257_f1311_second_window_does_not_collect_while_the_owner_is_alive() {
+        let (_profile, store, _id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let owner = LiveHost::new(store.clone(), Utc::now());
+        assert!(!owner.watch(&rows));
+        let before = std::fs::read(store.root().join("routine-arrivals.json")).unwrap();
+        let other = LiveHost::new(store.clone(), Utc::now());
+        std::fs::write(watch.project.join("inbox/fixture.txt"), "new file").unwrap();
+        assert!(!other.watch(&rows));
+        other.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(!other.watch(&rows));
+        assert_eq!(std::fs::read(store.root().join("routine-arrivals.json")).unwrap(), before,
+            "only the owner may write observations");
+        assert!(!owner.watch(&rows));
+        owner.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(owner.watch(&rows));
+    }
+
+    #[test]
+    fn job257_f1311_claim_survives_owner_drop_and_the_same_file_returning() {
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let file = watch.project.join("inbox/fixture.txt");
+        let aside = watch.project.join("fixture-aside.txt");
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let mut owner = LiveHost::new(store.clone(), Utc::now());
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = starts.clone();
+        owner.send_fixture = Some(Arc::new(move |_,_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("Locust's engine did not answer: synthetic missing receipt".into())
+        }));
+        assert!(!owner.watch(&rows));
+        std::fs::write(&file, "one file").unwrap();
+        assert!(!owner.watch(&rows));
+        owner.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(owner.watch(&rows));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(owner));
+        assert!(runner.tick(Utc::now()).is_err());
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        let pending = crate::routines::progress::get(&store, &id).unwrap().unwrap();
+        assert!(pending["execution"]["arrivalFiles"]["files"].is_array());
+        drop(runner); // The process-shared owner's descriptor is gone.
+        let mut next = LiveHost::new(store.clone(), Utc::now());
+        let calls = starts.clone();
+        next.send_fixture = Some(Arc::new(move |_,_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("Locust's engine did not answer: synthetic missing receipt".into())
+        }));
+        assert!(!next.watch(&rows));
+        let next = Arc::new(next);
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), next.clone());
+        runner.reconcile().unwrap();
+        let held = crate::routines::progress::get(&store, &id).unwrap().unwrap();
+        assert!(held["execution"]["reason"].as_str().unwrap().contains("This may already have started"));
+        let request = crate::routine_runner::RecoveryRequest {
+            routine_id: id.clone(), attempt_id: held["execution"]["attemptId"].as_str().unwrap().to_owned(),
+            step: 1, decision: crate::routine_runner::Decision::Keep,
+        };
+        runner.recover(&request).unwrap().unwrap();
+        std::fs::rename(&file, &aside).unwrap();
+        assert!(!next.watch(&rows));
+        std::fs::rename(&aside, &file).unwrap();
+        assert!(!next.watch(&rows));
+        next.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(!next.watch(&rows));
+        assert!(runner.tick(Utc::now()).unwrap().is_empty());
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "the exact consumed file cannot be started again after owner death");
+        std::fs::write(&file, "one file was changed into a new arrival").unwrap();
+        assert!(!next.watch(&rows));
+        next.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(next.watch(&rows));
+        assert!(runner.tick(Utc::now()).is_err());
+        assert_eq!(starts.load(Ordering::SeqCst), 2, "the new exact file version does get its own attempt");
     }
 
     #[test]

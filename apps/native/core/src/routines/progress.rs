@@ -117,6 +117,13 @@ pub fn parsed_execution(item: &Value, steps: &Value, route: &Value) -> Value {
         && opt("waitsForOk", &|v| v == true)
         && opt("inCopy", &|v| v == true)
         && opt("hook", &|v| v == true)
+        && opt("arrivalFiles", &crate::routine_files::FileArrivals::valid_receipt)
+        && opt("arrivalFileAt", &Value::is_i64)
+        && (item.get("arrivalFiles").is_some() == item.get("arrivalFileAt").is_some())
+        && opt("arrivalLinkIds", &|v| v.as_array().is_some_and(|ids| {
+            !ids.is_empty() && ids.len() <= 200 && ids.iter().all(|id| id.as_str().is_some_and(crate::routine_hooks::is_letter_id))
+                && ids.iter().filter_map(Value::as_str).collect::<std::collections::BTreeSet<_>>().len() == ids.len()
+        }))
         && opt("untilCheck", &valid_goal)
         && opt("goalTry", &|v| v.as_u64().is_some_and(|n| (1..=MAX_GOAL_TRIES).contains(&n)));
     if valid {
@@ -271,7 +278,10 @@ fn change(store: &Store, id: &str, f: impl FnOnce(&mut Value) -> Result<bool, St
         return Ok(());
     }
     rows[at] = row;
-    store.save_json("routines.json", &file)
+    store.save_json("routines.json", &file)?;
+    #[cfg(unix)]
+    std::fs::File::open(store.root()).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn changed() -> String {

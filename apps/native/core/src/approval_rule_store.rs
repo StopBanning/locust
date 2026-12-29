@@ -134,7 +134,18 @@ pub(crate) fn to_json(rules: &[StoredRule]) -> Value {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_READ: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn observe_reads_for_test(hook: impl Fn() + 'static) {
+    TEST_READ.with(|slot| *slot.borrow_mut()=Some(Box::new(hook)));
+}
+
 fn load_from(store: &Store, locked: bool) -> Result<Vec<StoredRule>, String> {
+    #[cfg(test)]
+    TEST_READ.with(|slot| if let Some(hook)=slot.borrow().as_ref(){hook();});
     let file = if locked { store.seeded_json_locked(FILE_NAME, empty_file()) } else { store.seeded_json(FILE_NAME, empty_file()) }
         .map_err(|_| UNREADABLE.to_owned())?;
     let raw = serde_json::to_string(&file).map_err(|_| UNREADABLE.to_owned())?;
@@ -154,6 +165,11 @@ pub fn list(store: &Store) -> Result<Vec<StoredRule>, String> {
 
 pub fn add(store: &Store, draft: ApprovalRuleDraft) -> Result<StoredRule, String> {
     let _lock = crate::shared_write::lock(store, "approval-rules.json")?;
+    add_locked(store,draft)
+}
+
+/// Caller owns the same rule writer gate for this transaction.
+pub(crate) fn add_locked(store: &Store, draft: ApprovalRuleDraft) -> Result<StoredRule, String> {
     // Validate the draft the way Electron re-parses a candidate before saving.
     let provisional = json!({
         "ruleId": "rule_validation",
@@ -244,8 +260,16 @@ pub fn remove_all(store: &Store) -> Result<usize, String> {
 /// A card was answered by this rule.
 pub fn used(store: &Store, rule_id: &str) -> Result<(), String> {
     let _lock = crate::shared_write::lock(store, "approval-rules.json")?;
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let rules = load_from(store, true)?;
+    used_locked(store,rule_id,rules)
+}
+
+pub(crate) fn list_locked(store:&Store)->Result<Vec<StoredRule>,String>{load_from(store,true)}
+
+/// Reuse the full parsed snapshot inside the same writer transaction.
+/// Keep uses and lastUsedAt durable without a second read of the file.
+pub(crate) fn used_locked(store:&Store,rule_id:&str,rules:Vec<StoredRule>)->Result<(),String>{
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let next: Vec<_> = rules
         .into_iter()
         .map(|rule| {

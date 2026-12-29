@@ -1078,26 +1078,42 @@ pub fn run_folder_choice(
 
 /// Resolves the working folder for a turn: continuing turns run in the conversation's own folder rather than the
 /// window's current folder, and refuse when that folder is unknown or missing.
-fn resolve_run_folder(
+fn resolve_run_folder_claimed(
     store: &Store,
     electron: &Path,
     teammate: &Teammate,
     runtime_name: &str,
     origin: &Origin,
     continues_mission_id: Option<&str>,
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<((PathBuf, Option<PathBuf>), Vec<crate::shared_write::Locked>), String> {
     if let Some(slot_cwd) = origin.slot.as_ref().and_then(|s| s.cwd.clone()) {
-        return Ok((slot_cwd, None));
+        let mut folders = vec![slot_cwd.as_path()];
+        if let Some(project) = origin.folder.as_deref() { folders.push(project); }
+        let lease = crate::restored_folders::hold_run_folders(store, &folders)?;
+        return Ok(((slot_cwd, None), lease));
     }
     let recorded = continues_mission_id.and_then(turn_records).and_then(|earlier| earlier.metadata["workspaceId"].as_str().map(str::to_owned));
     let run_folder = match run_folder_choice(store, electron, teammate, origin.folder.clone(), recorded.as_deref())? {
         RunFolder::Here(folder) => folder,
         refused => return Err(refused.refusal().unwrap_or_default()),
     };
+    let mut lease = crate::restored_folders::hold_run_folders(store, &[run_folder.as_path()])?;
     if origin.slot.is_none() {
         let _ = crate::folders::use_folder(store, &run_folder, &chrono::Utc::now().to_rfc3339());
     }
-    own_branch_folder(store, teammate, runtime_name, run_folder)
+    let chosen = own_branch_folder(store, teammate, runtime_name, run_folder)?;
+    if chosen.1.is_some() {
+        lease.extend(crate::restored_folders::hold_run_folders(store, &[chosen.0.as_path()])?);
+    }
+    Ok((chosen, lease))
+}
+
+#[cfg(test)]
+fn resolve_run_folder(
+    store: &Store, electron: &Path, teammate: &Teammate, runtime_name: &str, origin: &Origin,
+    continues_mission_id: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    resolve_run_folder_claimed(store, electron, teammate, runtime_name, origin, continues_mission_id).map(|(chosen, _)| chosen)
 }
 
 /// The person's own folder for a run that works in a copy of it (a comparison's column, a Scout fix). The run is filed
@@ -4185,7 +4201,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // A teammate set to work on its own branch runs in its own copy of the project, and each of its turns is
     // committed there with a receipt (worktrees.rs; Electron's peer.repositoryRoot).
     // A comparison slot with its own `cwd` already has its own copy or worktree.
-    let (folder, repository_root) = resolve_run_folder(
+    let ((folder, repository_root), restore_folder_lease) = resolve_run_folder_claimed(
         &store,
         &electron,
         &job.teammate,
@@ -4996,6 +5012,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     std::thread::Builder::new()
         .name("native-turn".into())
         .spawn(move || {
+            let _restore_folder_lease = restore_folder_lease;
             // Dropped last of all, when the closure's whole ending is done.
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;

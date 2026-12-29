@@ -137,7 +137,10 @@ pub(super) fn sync_draft_key(s: &mut State) {
 }
 
 pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Option<String>) {
-    if previous != next { crate::page_points_ui::change_draft(s, previous.as_deref(), next.as_deref()); }
+    if previous != next {
+        crate::claude_cloud_panel::leaving_box(s, previous.as_deref());
+        crate::page_points_ui::change_draft(s, previous.as_deref(), next.as_deref());
+    }
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
         // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
         s.recall_at = -1;
@@ -1172,6 +1175,7 @@ pub(super) fn send_from_its_row(s: &mut State, tx: &mut Tx, words: String) -> Op
 /// What is in the box, and all that waits beside it, is for the person's own next message and stays there. Answers the
 /// words when they did not go.
 pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> Option<String> {
+    if crate::claude_cloud_panel::pending_here(s) { return Some(words); }
     // Compare is how the person's own next message goes, never a button's.
     let comparing = std::mem::replace(&mut s.compare.composer_mode, compare_view::CompareComposerMode::Direct);
     if goes_to_the_conversation(s) && composer_queue_waiting(s) && !s.demo && s.own_commands.ask.is_none()
@@ -1198,7 +1202,9 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     let off_the_queue = s.off_the_queue;
     s.draft.replace_text(words.clone());
     submit_composer(s, tx, false);
-    let went = s.flight.is_some() || s.draft.text.is_empty() || crate::cloud_tasks::starting(s);
+    let cloud_row_started = crate::claude_cloud_panel::starting_here(s);
+    if cloud_row_started { crate::claude_cloud_panel::start_belongs_to_row(s); }
+    let went = s.flight.is_some() || s.draft.text.is_empty() || crate::cloud_tasks::starting(s) || cloud_row_started;
     s.draft = draft;
     s.attached = files;
     s.page_points.chips = chips;
@@ -1227,7 +1233,7 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
-    if crate::cloud_window::pending_here(s) || crate::named_project_send::unknown_here(s).is_some() { return; }
+    if crate::cloud_window::pending_here(s) || crate::claude_cloud_panel::pending_here(s) || crate::named_project_send::unknown_here(s).is_some() { return; }
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
