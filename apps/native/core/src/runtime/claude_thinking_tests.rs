@@ -140,3 +140,30 @@ fn replays_captured_empty_thinking_as_timed_steps_without_inventing_words() {
     assert_eq!(messages(&events), [None, None, None]);
     assert!(events.iter().any(|e| e.kind == "tool.completed"));
 }
+
+#[test]
+fn a_long_turn_lets_go_of_thinking_nothing_can_reach_any_more() {
+    // Every model call of a long turn thinks: streamed with its message id, streamed with none, and whole. Each piece
+    // is shown once, an echo of a recent one adds no second row, and the blocks kept stay bounded, as Electron's are
+    // (its blocks live only in the open map and the last 500 by message).
+    let mut n = ClaudeNormalizer::default();
+    let mut events = Vec::new();
+    let calls = 3000;
+    for m in 0..calls {
+        let id = format!("msg_{m}");
+        let words = format!("Thought number {m}.");
+        let mut values = match m % 3 {
+            0 => vec![stream(json!({"type":"message_start","message":{"id":id}})), start(0, "thinking", ""), delta(&words, 0), stop(0), whole(&words, &id)],
+            1 => vec![stream(json!({"type":"message_start","message":{}})), start(0, "thinking", ""), delta(&words, 0), stop(0)],
+            _ => vec![whole(&words, &id)],
+        };
+        values.push(stream(json!({"type":"message_stop"})));
+        events.extend(values.iter().flat_map(|v| n.accept(v)));
+    }
+    let said = messages(&events);
+    assert_eq!(said.len(), calls, "each call's thinking once");
+    assert!(said.iter().enumerate().all(|(m, s)| s.as_deref() == Some(format!("Thought number {m}.").as_str())));
+    // The last call's echo, again, is still known.
+    assert!(thoughts(&n.accept(&whole("Thought number 2997.", "msg_2997"))).is_empty());
+    assert!(n.thinking_blocks() <= 501, "{} thinking blocks kept after {calls} calls", n.thinking_blocks());
+}
