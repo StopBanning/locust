@@ -224,9 +224,8 @@ pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let summary = one_line(&locust_core::shell_words::displayed_command(summary));
     let command = one_line(&command);
-    // ledger.rs may shorten the same command to its first 240 characters. It
-    // isn't a title just because the record's command was longer than its row.
-    summary != command && summary != command.chars().take(240).collect::<String>()
+    // A row holds a command's first 240 characters (ledger.rs), so a longer one is whole only behind the fold.
+    summary != command
 }
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
@@ -3181,6 +3180,10 @@ mod tests {
         assert!(shell_command_folded("Checked the free route", "curl x"));
         assert!(shell_command_folded("", "cd a\nmake"));
         assert!(!shell_command_folded("", "git status"));
+        let long = format!("cargo test {}", "one_long_name ".repeat(30));
+        let row: String = long.chars().take(240).collect();
+        assert!(shell_command_folded(&row, &long), "the rest of a long command is behind the fold");
+        assert!(!shell_command_folded("git  status", "git status"));
         assert!(!shell_command_folded("Checked", ""));
     }
 
