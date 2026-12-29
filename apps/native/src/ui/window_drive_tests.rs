@@ -8769,6 +8769,94 @@ fn job258_a_missing_save_receipt_is_not_permission_to_save_again() {
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
 }
 
+/// Holds the next save before it writes, after doing `first` there.
+fn held_save(rt: &mut Runtime<State>, first: impl FnOnce() + Send + 'static) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.update(move |s,_| crate::people_panel::hold_form_write_test(s,move || {
+        entered.send(()).unwrap();
+        held.recv().unwrap();
+        first();
+    }));
+    (seen, release)
+}
+
+fn team_says(rt: &Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+#[test]
+fn a_save_that_is_refused_or_lost_after_its_form_was_closed_is_said_on_team() {
+    for lost in [false, true] {
+        let (_dirs, store, mut rt) = boxed_version_window();
+        job258_new_teammate_form(&mut rt,"Made-up twice");
+        let other = store.clone();
+        let (seen, release) = held_save(&mut rt, move || {
+            assert!(!lost, "stand-in: the write worker stopped without a receipt");
+            // Someone else takes the name first.
+            people::save_teammate(&other, json!({"name":"Made-up twice","role":"Custom"})).unwrap();
+        });
+        click(&mut rt,"team-save");
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        click(&mut rt,"team-cancel");
+        release.send(()).unwrap();
+        crate::people_panel::wait_form_write_test(&mut rt);
+        // The read that follows an unconfirmed save does not wipe what was said.
+        if lost { rt.update(|s,_| crate::people_panel::wait_for_profile_test(s)); }
+        settle(&mut rt);
+        let words = if lost { "The teammate save could not be confirmed. Check Team before trying again." }
+            else { "Another teammate is already called Made-up twice. Pick another name." };
+        assert!(team_says(&rt, words), "lost {lost}: {:?} {:?}", rt.state.people_panel.error, rt.state.people_panel.team_notice);
+        // The next form is another matter.
+        click_into_view(&mut rt, "team-new");
+        rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+        settle(&mut rt);
+        assert!(!team_says(&rt, words));
+    }
+}
+
+#[test]
+fn what_was_typed_after_save_was_pressed_is_said_to_be_unsaved_and_goes_with_its_form() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    job258_new_teammate_form(&mut rt,"Made-up early");
+    let (seen, release) = held_save(&mut rt, || {});
+    click(&mut rt,"team-save");
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s,_| s.people_panel.fields[0].replace_text("Made-up early and later"));
+    settle(&mut rt);
+    release.send(()).unwrap();
+    crate::people_panel::wait_form_write_test(&mut rt);
+    settle(&mut rt);
+    assert!(rt.state.people_panel.form_open, "the newer words stay in front of the person");
+    let words = "The teammate was saved, but not what you changed after that. Copy what you need, close this form and edit the teammate again.";
+    assert_eq!(rt.state.people_panel.error, words);
+    assert!(people::team(&store).unwrap()["teammates"].as_array().unwrap().iter().any(|row| row["name"] == "Made-up early"));
+    rt.update(|_,tx| tx.scroll_key_to("team-cancel",0.0));
+    settle(&mut rt);
+    click(&mut rt,"team-cancel");
+    settle(&mut rt);
+    assert!(rt.state.people_panel.error.is_empty() && !team_says(&rt, words), "there is no form left to close");
+}
+
+#[test]
+fn a_new_form_asked_for_while_a_save_runs_says_so_only_until_that_save_answers() {
+    let (_dirs, _store, mut rt) = boxed_version_window();
+    job258_new_teammate_form(&mut rt,"Made-up slow");
+    let (seen, release) = held_save(&mut rt, || {});
+    click(&mut rt,"team-save");
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    click(&mut rt,"team-cancel");
+    settle(&mut rt);
+    click_into_view(&mut rt, "team-new");
+    settle(&mut rt);
+    let words = "A teammate is still being saved. Try again in a moment.";
+    assert!(team_says(&rt, words));
+    release.send(()).unwrap();
+    crate::people_panel::wait_form_write_test(&mut rt);
+    settle(&mut rt);
+    assert!(!team_says(&rt, words));
+}
+
 #[test]
 fn job258_a_save_press_from_a_replaced_profile_cannot_create_there() {
     let (dirs, old, mut rt) = boxed_version_window();
@@ -8779,7 +8867,7 @@ fn job258_a_save_press_from_a_replaced_profile_cannot_create_there() {
     click(&mut rt,"team-save");
     crate::people_panel::wait_form_write_test(&mut rt);
     assert!(rt.state.people_panel.form_open);
-    assert!(rt.state.people_panel.error.contains("another page or data folder"));
+    assert!(rt.state.people_panel.error.starts_with("Not saved: the page or the open folder changed"));
     assert_eq!(people::team(&old).unwrap()["teammates"].as_array().unwrap().len(),1);
     assert_eq!(people::team(&replacement).unwrap()["teammates"].as_array().unwrap().len(),0);
 }
@@ -8815,8 +8903,9 @@ fn job258_the_committed_row_changed_before_read_does_not_start_the_interview() {
     assert_eq!(roster["teammates"].as_array().unwrap().iter()
         .find(|row| row["teammateId"] == id).unwrap()["name"], "Made-up changed elsewhere");
     assert!(rt.state.teammates.iter().any(|mate| mate.id == id && mate.name == "Made-up changed elsewhere"));
-    assert!(rt.state.people_panel.form_open, "the frozen interview may not dismiss this form");
-    assert!(rt.state.people_panel.error.contains("was saved"));
+    // Nothing was typed after the press, so the form holds nothing new: it closes, and Team says what did not happen.
+    assert!(!rt.state.people_panel.form_open);
+    assert_eq!(rt.state.people_panel.team_notice.as_deref(), Some("The teammate was saved. The interview was not started."));
     assert!(rt.state.flight.is_none());
     assert!(!rt.state.sending.is_pending());
 }

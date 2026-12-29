@@ -24,6 +24,8 @@ pub(crate) struct Finding {
     pub(super) home: Option<String>,
     plan: Option<String>,
     plan_unknown: bool,
+    /// The folders were moved, and `message` says what was left as it was: nothing more to apply.
+    moved: bool,
 }
 
 /// The person's home folder. None in a test, which never scans a real home: the tests give one of their own.
@@ -62,7 +64,7 @@ fn pending_finding(id: String, moves: Vec<FolderMove>, home: Option<String>) -> 
     Finding {
         choices: matches.iter().filter_map(|m| Some((m.id.clone(), m.candidate.clone()?))).collect(),
         offers: matches.iter().map(|m| (m.id.clone(), m.candidate.iter().cloned().collect())).collect(),
-        matches, message: restored_folders::WAITING.into(), home, plan: Some(id), plan_unknown: false,
+        matches, message: restored_folders::WAITING.into(), home, plan: Some(id), plan_unknown: false, moved: false,
     }
 }
 fn read_finding(store: &crate::store::Store, home: &Path) -> Result<Finding,String> {
@@ -78,7 +80,7 @@ fn read_finding(store: &crate::store::Store, home: &Path) -> Result<Finding,Stri
         matches,
         message: String::new(),
         home: Some(home.to_string_lossy().into_owned()),
-        plan: None, plan_unknown: false,
+        plan: None, plan_unknown: false, moved: false,
     })
 }
 fn ask_scan(s: &mut State, home: &Path, settings: Option<(Option<String>,u64)>) -> bool {
@@ -249,28 +251,27 @@ fn land_apply(s: &mut State, receipt: ApplyReceipt) {
             }
         }
     }
-    match receipt.result {
-        Ok(()) => {
-            s.restore_folders = Finding::default();
-            if !cfg!(test) { load_team(s); }
-        }
+    let left = match receipt.result {
+        Ok(()) => String::new(),
+        // The folders were moved: some conversations stay as they were, and pressing again changes nothing.
+        Err(why) if why == restored_folders::ONE_UNTOLD && matches!(receipt.pending, Ok(None)) => why,
         Err(why) => {
             match receipt.pending {
                 Ok(Some((id, moves))) => {
                     s.restore_folders = pending_finding(id, moves, receipt.home);
                     s.restore_folders.message = format!("{why} {}", restored_folders::WAITING);
-                    return;
-                },
+                }
                 Err(problem) => {
                     s.restore_folders.plan_unknown = true;
                     s.restore_folders.message = problem;
-                    return;
                 }
-                Ok(None) => {}
+                Ok(None) => s.restore_folders.message = why,
             }
-            s.restore_folders.message = why;
-        },
-    }
+            return;
+        }
+    };
+    s.restore_folders = Finding { moved: !left.is_empty(), message: left, ..Finding::default() };
+    if !cfg!(test) { load_team(s); }
 }
 
 // Existing direct validation tests exercise the same disk work and receipt.
@@ -322,7 +323,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let finding = &s.restore_folders;
     let working = s.restore_applying;
     let locked = working || finding.plan.is_some() || finding.plan_unknown;
-    if finding.matches.is_empty() && !finding.plan_unknown {
+    if finding.matches.is_empty() && !finding.plan_unknown && !finding.moved {
         return None;
     }
     let l = crate::look::controls::Look::of(p);
@@ -339,8 +340,14 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("border-card")).border_layout()
         .child(el().key("restore-folders-rule").pin(Some(0.0),Some(0.0),None,Some(0.0))
-            .w(2.0).fill(l.c("border-card")).a11y_hidden())
-        .child(text(TITLE).font(type_::BODY).color(l.c("text-secondary")));
+            .w(2.0).fill(l.c("border-card")).a11y_hidden());
+    if finding.moved {
+        return Some(body
+            .child(text(finding.message.clone()).key("restore-folders-said").role("status").font(l.ty.body).color(l.c("text-secondary")).wrap())
+            .child(row().child(crate::look::controls::button(&l, "Dismiss", crate::look::controls::Tone::Neutral, false)
+                .key("restore-folders-dismiss").on_press(|s: &mut State| s.restore_folders = Finding::default()))));
+    }
+    body = body.child(text(TITLE).font(type_::BODY).color(l.c("text-secondary")));
     for (index, m) in finding.matches.iter().enumerate() {
         let mut line = row()
             .key(format!("restore-folders-row-{index}"))

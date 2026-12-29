@@ -160,6 +160,8 @@ pub(super) struct Panel {
     form_write: Option<FormWrite>,
     form_write_close_result: Option<Result<(), String>>,
     form_write_blocked: bool,
+    /// What the open form itself said in `error`: it goes away with the form.
+    form_said: Option<String>,
     #[cfg(test)]
     form_write_hold: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(test)]
@@ -272,12 +274,17 @@ struct FormRead {
     job: Latest<Result<Value, String>>,
 }
 
+const STILL_SAVING: &str = "A teammate is still being saved. Try again in a moment.";
+const SAVED_WITHOUT_INTERVIEW: &str = "The teammate was saved. The interview was not started.";
+
 fn request_form(s: &mut State, home: bool, teammate: Option<String>) {
     if s.people_panel.form_write.is_some() {
-        s.people_panel.error = "A teammate is still being saved.".into();
+        if home { s.status = STILL_SAVING.into(); s.status_tone = StatusTone::Amber; }
+        else { s.people_panel.error = STILL_SAVING.into(); }
         return;
     }
     close_form(s);
+    s.people_panel.team_notice = None;
     s.people_panel.pending_form = None;
     let Some(scope) = ReadScope::current(s) else {
         s.people_panel.error = "Native data folder could not be determined.".into();
@@ -1099,7 +1106,7 @@ fn begin_form_write(s: &mut State, interview: bool) {
         return;
     };
     if !s.people_panel.form_origin.as_ref().is_some_and(|(opened, visit)| opened == &scope && *visit == s.page_visit) {
-        s.people_panel.error = "This teammate form is from another page or data folder. Open it again before saving.".into();
+        form_says(s, "Not saved: the page or the open folder changed after you opened this form. Copy what you need, close it and open it again.".into());
         return;
     }
     let panel = &mut s.people_panel;
@@ -1172,8 +1179,23 @@ fn begin_form_write(s: &mut State, interview: bool) {
         }
     });
     panel.error.clear();
+    panel.team_notice = None;
     panel.form_write = Some(FormWrite { scope, visit: s.page_visit, generation: panel.form_generation,
         entry, interview, revision, job, disk });
+}
+
+/// Said inside the open form, and taken away with it.
+fn form_says(s: &mut State, words: String) {
+    s.people_panel.form_said = Some(words.clone());
+    s.people_panel.error = words;
+}
+
+/// A save whose form was closed before it answered. On Team it is said on Team, which draws no status line; a refusal
+/// stands where a refused removal does, and the rest in the line the read that follows does not clear.
+fn say_without_form(s: &mut State, words: String, refused: bool) {
+    if !crate::pages::is(s, crate::pages::Page::Team) { s.status = words; s.status_tone = StatusTone::Amber; }
+    else if refused { s.people_panel.error = words; }
+    else { s.people_panel.team_notice = Some(words); }
 }
 
 pub(super) fn poll_form_write(s: &mut State, tx: &mut Tx) -> bool {
@@ -1183,21 +1205,23 @@ pub(super) fn poll_form_write(s: &mut State, tx: &mut Tx) -> bool {
     let Some(pending) = s.people_panel.form_write.as_ref() else { return false; };
     if pending.job.is_pending() { return false; }
     let pending = s.people_panel.form_write.take().unwrap();
+    if s.people_panel.error == STILL_SAVING { s.people_panel.error.clear(); }
+    if s.status == STILL_SAVING { s.status = "Ready".into(); s.status_tone = StatusTone::Muted; }
     let Some(current) = ReadScope::current(s) else { return false; };
     if current.root != pending.scope.root || current.electron != pending.scope.electron { return false; }
     let current_form = s.people_panel.form_open && s.page_visit == pending.visit
         && s.people_panel.form_generation == pending.generation && current == pending.scope;
     match pending.job.take().unwrap_or(FormWriteAnswer::Unknown) {
         FormWriteAnswer::Refused(words) => {
-            if current_form { s.people_panel.error = words; }
-            else { s.status = words; s.status_tone = StatusTone::Amber; }
+            if current_form { form_says(s, words); } else { say_without_form(s, words, true); }
         }
         FormWriteAnswer::Unknown => {
-            let words = "The teammate save could not be confirmed. Close this form and read Team again before trying another save.";
             if current_form {
                 s.people_panel.form_write_blocked = true;
-                s.people_panel.error = words.into();
-            } else { s.status = words.into(); s.status_tone = StatusTone::Amber; }
+                form_says(s, "The teammate save could not be confirmed. Copy what you need, close this form and check Team before trying again.".into());
+            } else {
+                say_without_form(s, "The teammate save could not be confirmed. Check Team before trying again.".into(), false);
+            }
             request_profile(s);
         }
         FormWriteAnswer::Accepted { id, profile } => {
@@ -1212,19 +1236,22 @@ pub(super) fn poll_form_write(s: &mut State, tx: &mut Tx) -> bool {
             } else { false };
             // A later edit belongs to this person, not to the frozen write;
             // never close that newer draft, nor start a new conversation for it.
-            if current_form && ready && build_entry_from_form(s).as_ref() == Some(&pending.entry) {
+            // With nothing typed since the press the form holds nothing new, whatever became of the team meanwhile.
+            if current_form && build_entry_from_form(s).as_ref() == Some(&pending.entry) {
                 close_form(s);
-                if pending.interview { start_interview(s, tx, id); }
-            } else {
-                if current_form {
-                    s.people_panel.form_write_blocked = true;
-                    s.people_panel.error = "The teammate was saved. Close this form and open Team again before making more changes.".into();
-                } else if pending.interview {
-                    s.status = "The teammate was saved. The interview was not started.".into();
-                    s.status_tone = StatusTone::Amber;
+                if pending.interview {
+                    if ready { start_interview(s, tx, id); }
+                    else { say_without_form(s, SAVED_WITHOUT_INTERVIEW.into(), false); }
                 }
-                if !ready { request_profile(s); }
+            } else if current_form {
+                s.people_panel.form_write_blocked = true;
+                let mut words = "The teammate was saved, but not what you changed after that. Copy what you need, close this form and edit the teammate again.".to_owned();
+                if pending.interview { words.push_str(" The interview was not started."); }
+                form_says(s, words);
+            } else if pending.interview {
+                say_without_form(s, SAVED_WITHOUT_INTERVIEW.into(), false);
             }
+            if !ready { request_profile(s); }
         }
     }
     true
@@ -1238,10 +1265,8 @@ pub(super) fn flush_form_write_for_quit(s: &mut State, deadline: std::time::Inst
         match pending.disk.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
             Ok(FormWriteDisk::Accepted) => Ok(()),
             Ok(FormWriteDisk::Refused(words)) => Err(words),
-            Ok(FormWriteDisk::Unknown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =>
-                Err("The teammate save could not be confirmed before Locust closed. Read Team before trying it again.".into()),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) =>
-                Err("Shutdown did not finish saving the teammate; the save could not be confirmed. Read Team before trying it again.".into()),
+            Ok(FormWriteDisk::Unknown) | Err(_) =>
+                Err("The teammate save could not be confirmed before Locust closed. Check Team before trying again.".into()),
         }
     } else { Ok(()) };
     s.people_panel.form_write_close_result = Some(answer.clone());
@@ -1839,6 +1864,8 @@ fn set_own_browser(s: &mut State, id: &str, on: bool) {
 }
 
 fn close_form(s: &mut State) {
+    if let Some(said) = s.people_panel.form_said.take()
+        && s.people_panel.error == said { s.people_panel.error.clear(); }
     s.people_panel.form_generation = s.people_panel.form_generation.wrapping_add(1);
     s.people_panel.form_write_blocked = false;
     s.people_panel.form_origin = None;
@@ -2932,7 +2959,7 @@ pub(crate) fn request_remove(s:&mut State,id:&str) {
             let org=crate::org::load_org(&store);
             Ok(RemoveAnswer {own,team,org,profile:TeamActivity {scope:asked,kind:ReadKind::Full,
                 routine_revision,rule_revision,team_revision,note_at_press,answer:Ok(answer)}})
-        })).unwrap_or_else(|_|Err("The teammate removal could not be confirmed. Read Team again before retrying.".into()))
+        })).unwrap_or_else(|_|Err("The teammate removal could not be confirmed. Check Team before trying again.".into()))
     });
     s.people_panel.remove_action=Some(RemoveAction {id:id.into(),scope,team_revision,from_team:team_is_shown(s),job});
 }

@@ -199,8 +199,19 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
         old_post["queued"] = json!(["tm_booty"]);
         store.save_json("rooms.json", &old).unwrap();
         std::fs::write(store.ledger_dir().unwrap().join("m_unrelated.jsonl"), b"unreadable").unwrap();
+        // The turn that just ended wakes the queue as well: whichever of the two takes the member, she is waited for.
+        let settled = |post: &str| {
+            let end = Instant::now() + crate::load_waits::UNDER_LOAD;
+            loop {
+                let room = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+                let now = room.posts.iter().find(|p| p.post_id == post).unwrap();
+                if now.queued.is_empty() && now.starting.is_empty() { return room; }
+                assert!(Instant::now() < end, "nobody took the waiting member: {now:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         on_slot_released(&store);
-        let repaired = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+        let repaired = settled(&posts[0].post_id);
         assert_eq!(repaired.posts[0].missions.get("tm_booty").map(String::as_str), Some("m_admitted"));
         assert!(repaired.posts[0].queued.is_empty());
         // An ordinary subsequent wake has no reason to examine historical
@@ -210,7 +221,7 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
             queued: ids(&["tm_wren"]), refused: BTreeMap::new(), to: ids(&["tm_wren"])
         }).unwrap();
         on_slot_released(&store);
-        let after = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+        let after = settled(&later.post_id);
         let later = after.posts.iter().find(|post| post.post_id == later.post_id).unwrap();
         assert!(later.missions.contains_key("tm_wren"), "an ordinary wake must not rescan unrelated history: {later:?}");
         assert!(later.refused.is_empty());
