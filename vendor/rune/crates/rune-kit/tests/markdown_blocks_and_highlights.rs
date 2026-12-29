@@ -695,3 +695,29 @@ fn review_two_thousand_matches_add_no_layout_nodes_or_shapes() {
     assert_eq!(rt.elements().iter().filter(|e| e.role == "mark").count(), 2000);
     assert!(rt.find("md-mark-1999").is_some());
 }
+
+#[test]
+fn a_bare_url_before_an_image_with_no_alt_text_parses_and_streams() {
+    // An empty-alt image at the end of a block leaves trailing space behind it that the block trims away; the bare URL
+    // before it must still link, in a paragraph, a heading, a table cell and emphasis, and at every cut of a stream.
+    for src in [
+        "x www.a.com ![]()",
+        "## Results from https://site.com ![](chart.png)",
+        "| a |\n|---|\n| https://a.io ![](x.png) |",
+        "*see https://a.io ![](x.png)*",
+        "Screenshot of https://example.com ![](shot.png) and more",
+    ] {
+        for (cut, _) in src.char_indices().chain([(src.len(), ' ')]) {
+            let _ = parse(&src[..cut]);
+        }
+        let urls: Vec<String> = parse(src)
+            .iter()
+            .flat_map(|b| match b {
+                Block::Para(i) | Block::Heading(_, i) => i.links.iter().map(|l| l.2.clone()).collect(),
+                Block::Table(t) => t.rows.iter().flatten().flat_map(|c| c.links.iter().map(|l| l.2.clone())).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(urls.len(), 1, "{src:?}: {urls:?}");
+    }
+}
