@@ -236,6 +236,7 @@ fn picture(rt: &rune::Runtime<Page>) -> (Vec<String>, Vec<String>) {
 fn framed(plain: bool, rt: &mut rune::Runtime<Page>, pieces: usize, hover: Option<(f32, f32)>) -> (Vec<String>, Vec<String>) {
     rune::text::set_plain_span_lookups(plain);
     rt.state.pieces = pieces;
+    rt.invalidate();
     if let Some((x, y)) = hover {
         rt.pointer_move(x, y);
     }
@@ -266,6 +267,8 @@ fn indexed_span_lookups_draw_every_glyph_line_and_link_where_scanning_every_span
             assert_eq!(x, y, "{pieces} pieces: instance {k}");
         }
         assert_eq!(a.1, b.1, "{pieces} pieces: element boxes");
+        let grown = indexed.elements().into_iter().find(|e| e.key.as_deref() == Some("grown")).and_then(|e| e.text).unwrap();
+        assert_eq!(grown, paragraph(pieces).0, "the paragraph grew to {pieces} pieces");
     }
     // Hovered links paint their background and ring over the spans' own.
     let long = indexed.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("long") && k.len() > 4)).nth(2).unwrap();
