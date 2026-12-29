@@ -1160,6 +1160,18 @@ impl Locust for Engine {
         crate::native::real_tip(mission).ok()
     }
 
+    fn earlier_turn_naming(&self, mission: &str, message_id: &str) -> Option<Turn> {
+        // As it stands in the record: most turns are told apart by their bytes, without reading what they say.
+        let written = serde_json::to_string(message_id).ok()?;
+        let named = |id: &String| crate::native::find_ledger(id).and_then(|path| std::fs::read(path).ok())
+            .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(&written));
+        crate::groups::keys_before(&self.store, Some(mission)).into_iter().skip(1).take(crate::app_queue::MAX_ROWS)
+            .filter(named)
+            .filter_map(|id| self.read(&id))
+            .find(|turn| turn.started_by["messageId"] == message_id || crate::mid_turn::steered_before(&turn.events, message_id)
+                || crate::mid_turn::unconfirmed_before(&turn.events, message_id))
+    }
+
     fn owner(&self, mission: &str) -> Option<String> {
         crate::people::owner_of(&self.store, mission)
     }

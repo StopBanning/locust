@@ -17,7 +17,7 @@ const FILE: &str = "app-queued-messages.json";
 /// claims and its reasons, or nothing in it could ever be sent: reading and those writes may go to twice this.
 const MAX_BYTES: u64 = 1024 * 1024;
 const MOST_BYTES: u64 = 2 * MAX_BYTES;
-const MAX_ROWS: usize = 200;
+pub(crate) const MAX_ROWS: usize = 200;
 pub(crate) const UNCONFIRMED: &str = "held — Locust could not tell whether it was sent; check the conversation before sending it again";
 // A dispatch can add a UUID and a reason of up to 300 UTF-16 units,
 // with up to six JSON bytes per unit. Reserve that space
