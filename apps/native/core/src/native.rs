@@ -4001,12 +4001,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     if let Some(why) = start_readiness_refusal(runtime_name, effective_account.as_deref()) {
         return Err(why);
     }
-    if effective_account.is_none()
-        && let Some(model) = job.model.as_deref().or(job.teammate.model.as_deref())
-        && let Some(why) = crate::model_lists::missing_model(runtime_name, model)
-    {
-        return Err(why);
-    }
     // The route as the person asked for it (index.ts rememberRoute): the model and level before Cursor folds the level
     // into its model's id.
     let asked_route = {

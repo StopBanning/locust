@@ -77,7 +77,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
 }
 
 #[test]
-fn a_fresh_model_list_stops_the_send_and_opens_the_picker_with_the_draft_intact() {
+fn a_model_the_agent_lists_no_more_is_said_beside_the_box_and_the_picker_opens_with_the_draft_intact() {
     let (_dirs, _hook, mut rt) = fresh_window();
     let _models = locust_core::model_lists::use_model_list_for_test(&locust_core::models::Listed {
         antigravity: locust_core::models::parse_agy_model_list("gemini-new\tGemini New"),
@@ -91,14 +91,15 @@ fn a_fresh_model_list_stops_the_send_and_opens_the_picker_with_the_draft_intact(
     });
     rt.frame(0.05);
     assert!(texts(&rt).iter().any(|text| text == "Antigravity no longer offers gemini-4-argon."));
-    rt.update(|s, tx| crate::composer_wiring::submit_composer(s, tx, false));
-    assert!(rt.state.flight.is_none());
-    rt.frame(0.05);
     press(&mut rt, "missing-model-picker");
     assert_eq!(rt.state.model_menu.as_deref(), Some("tm_codec"));
     assert_eq!(rt.state.draft.text, WORDS);
     assert_eq!(rt.state.attached, ["notes.md"]);
     assert_eq!(rt.state.teammates[0].model.as_deref(), Some("gemini-4-argon"));
+    // Only the agent itself refuses: Send still sends.
+    rt.update(|s, _| s.model_menu = None);
+    rt.update(|s, tx| crate::composer_wiring::submit_composer(s, tx, false));
+    assert!(rt.state.flight.is_some());
 }
 
 /// What the window shows just after a press that sent `words`: the person's words, no welcome, no "Connect a runtime…",

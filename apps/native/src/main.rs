@@ -1892,14 +1892,6 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
             return;
         }
     };
-    if s.queue_in_flight.is_none() && failure_offers::missing_composer_model(s).is_some() {
-        s.scout.pending_send_card_id = None;
-        if let Some(original) = original {
-            s.draft.replace_text(original.words);
-            s.attached = original.files;
-        }
-        return;
-    }
     if !can_send(s) {
         s.scout.pending_send_card_id = None;
         return;

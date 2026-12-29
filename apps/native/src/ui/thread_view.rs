@@ -1058,7 +1058,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let missing_model = crate::failure_offers::missing_composer_model(s);
         let refused=crate::send_away::refusal(s);
         let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
-        if let Some(note)=note && Some(note) != missing_model.as_ref() && !crate::failed_turn_cards::persistence_start_here(s) {
+        if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
             // A known send refusal speaks as a failure. A draft transfer or a
             // plain host note is a fact, not an unsuccessful send.
             let retry = crate::send_away::first_retry(s);
@@ -1105,8 +1105,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .and_then(|agents| agents.iter().find(|a| a.runtime == "opencode"))
             .map(|a| a.models.as_slice())
             .unwrap_or(&[]);
-        if missing_model.is_some()
-            && (note.is_none() || note == missing_model.as_ref()) && let Some(dropped_id) = effective_model
+        if note.is_none() && let Some(dropped_id) = effective_model
             && locust_core::connectors_off::dropped_free_model(
                 effective_runtime,
                 Some(dropped_id),

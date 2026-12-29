@@ -25,7 +25,6 @@ struct Offered {
 #[derive(Default)]
 struct Offers {
     local: HashMap<String, Offered>,
-    claude: Option<Offered>,
     acp: HashMap<String, Offered>,
 }
 
@@ -38,9 +37,6 @@ fn offered(at: Instant, agent: &str, ids: impl Iterator<Item = String>) -> Offer
 fn local_offers(listed: &crate::models::Listed, at: Instant) -> HashMap<String, Offered> {
     use serde_json::Value;
     let rows = |hints: Option<&Value>| hints.and_then(|v| v["models"].as_array()).cloned().unwrap_or_default();
-    let codex = listed.codex.as_ref()
-        .filter(|list| list["nextCursor"].is_null() || list["nextCursor"] == "")
-        .and_then(|list| list["data"].as_array()).cloned().unwrap_or_default();
     let opencode = if listed.opencode_acp.is_empty() {
         rows(listed.opencode.as_ref())
     } else if listed.opencode_acp.len() < crate::opencode_acp_models::MAX_AGENT_MODELS {
@@ -49,7 +45,6 @@ fn local_offers(listed: &crate::models::Listed, at: Instant) -> HashMap<String, 
         Vec::new()
     };
     [
-        ("codex", codex),
         ("cursor", rows(listed.cursor.as_ref())),
         ("opencode", opencode),
         ("antigravity", rows(listed.antigravity.as_ref())),
@@ -62,13 +57,6 @@ fn local_offers(listed: &crate::models::Listed, at: Instant) -> HashMap<String, 
 pub(crate) fn remember_catalog(listed: &crate::models::Listed, at: Instant) {
     let local = local_offers(listed, at);
     crate::invariants::lock(&OFFERS).local = local;
-}
-
-pub(crate) fn remember_claude_list(models: &[serde_json::Value]) {
-    let ids = models.iter().filter(|row| row["value"] != "default")
-        .flat_map(|row| ["value", "resolvedModel"].into_iter()
-        .filter_map(|key| row[key].as_str().map(str::to_owned)));
-    crate::invariants::lock(&OFFERS).claude = Some(offered(Instant::now(), "Claude Code", ids));
 }
 
 pub(crate) fn remember_acp_lists(agents: &[crate::acp_agents::AcpAgent]) {
@@ -95,18 +83,21 @@ fn missing(offers: &Offers, now: Instant, runtime: &str, model: &str) -> Option<
             let route = crate::acp_agents::parsed_acp_route_model(model)?;
             (offers.acp.get(&route.agent_id)?, route.model?)
         }
-        "claude" => (offers.claude.as_ref()?, model.to_owned()),
         _ => (offers.local.get(runtime)?, model.to_owned()),
     };
     if now.saturating_duration_since(list.at) >= CATALOG_TTL || list.ids.is_empty() {
         return None;
     }
     let found = list.ids.iter().any(|id| id == &model
-        || runtime == "cursor" && crate::models::split_cursor_model_id(id).0 == model);
+        || runtime == "cursor" && crate::models::split_cursor_model_id(id).0 == model
+        // `agy models` ends each name with its level; the list keeps the name and its levels apart.
+        || runtime == "antigravity" && model.strip_prefix(id.as_str()).is_some_and(|level| level.starts_with('-')));
     (!found).then(|| no_longer_offers(&list.agent, &model))
 }
 
-/// Only the agent's own recent nonempty listing can prove a model is gone. This read never launches an agent.
+/// Said beside the box when the agent's own recent list has the model no more. Never a reason to refuse a send: the
+/// agent decides that. Claude Code and Codex are not asked about, for they run models they do not list. This read never
+/// launches an agent.
 pub fn missing_model(runtime: &str, model: &str) -> Option<String> {
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(answer) = FIXTURE.with_borrow(|fixture| fixture.as_ref().map(|lists| missing(lists, Instant::now(), runtime, model))) {
@@ -231,30 +222,29 @@ mod model_choice_tests {
         let now = Instant::now();
         let mut offers = Offers {
             local: local_offers(&Listed {
-                codex: Some(json!({"data":[{"id":"replacement"}]})),
                 cursor: Some(hints()), opencode: Some(hints()), antigravity: Some(hints()),
                 ..Listed::default()
             }, now),
-            claude: Some(offered(now, "Claude Code", ["replacement".into()].into_iter())),
             ..Offers::default()
         };
         offers.acp.insert("acp_pebble".into(), offered(now, "Pebble", ["replacement".into()].into_iter()));
-        for runtime in ["codex", "cursor", "opencode", "antigravity", "claude"] {
+        for runtime in ["cursor", "opencode", "antigravity"] {
             let agent = crate::failure_words::runtime_display_name(runtime);
             assert_eq!(missing(&offers, now, runtime, "old"), Some(format!("{agent} no longer offers old.")));
             assert_eq!(missing(&offers, now, runtime, "replacement"), None);
         }
+        assert_eq!(missing(&offers, now, "antigravity", "replacement-high"), None, "its level is part of the name");
         assert_eq!(missing(&offers, now, "acp", "acp_pebble::old").as_deref(), Some("Pebble no longer offers old."));
         assert_eq!(missing(&offers, now, "acp", "acp_other::old"), None);
         assert_eq!(missing(&offers, now, "acp", "acp_pebble"), None);
     }
 
     #[test]
-    fn empty_failed_stale_and_partial_model_lists_prove_no_absence() {
+    fn empty_stale_and_partial_model_lists_prove_no_absence() {
         let now = Instant::now();
         let offers = Offers {
             local: local_offers(&Listed {
-                codex: Some(json!({"nextCursor":"page-2","data":[{"id":"replacement"}]})),
+                codex: Some(json!({"data":[{"id":"replacement"}]})),
                 cursor: Some(json!({"models":[]})),
                 claude: Some(json!({"aliases":["sonnet"]})),
                 antigravity: Some(json!({"models":[{"id":"replacement"}]})),

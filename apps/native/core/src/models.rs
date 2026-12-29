@@ -390,7 +390,6 @@ pub fn adopt_claude_listed(models: Vec<Value>) -> bool {
     }) {
         return new;
     }
-    crate::model_lists::remember_claude_list(&models);
     let mut held = crate::invariants::lock(&CLAUDE_LISTED);
     if held.as_ref() == Some(&models) {
         return false;
