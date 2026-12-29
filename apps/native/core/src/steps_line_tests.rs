@@ -446,6 +446,9 @@ fn a_command_is_named_past_its_set_up_while_it_runs_and_after() {
         ("cd /x && sed -i '' s/a/b/ a.rs", "Running sed -i '' s/a/b/ a.rs", "Ran sed -i '' s/a/b/ a.rs"),
         ("cat notes.md > copy.md", "Running cat notes.md > copy.md", "Ran cat notes.md > copy.md"),
         ("A=\"a && b\" npm test", "Running npm test", "Ran npm test"),
+        ("find . -name '*.rs'", "Listing files", "Listed a folder"),
+        ("find . -name '*.tmp' -delete", "Running find . -name '*.tmp' -delete", "Ran find . -name '*.tmp' -delete"),
+        ("find build -exec rm {} +", "Running find build -exec rm {} +", "Ran find build -exec rm {} +"),
         ("X=$(make key) npm test", "Running X=$(make key) npm test", "Ran X=$(make key) npm test"),
         ("cd /x", "Running cd /x", "Ran cd /x"),
         // missionView.ts liveActionLine, 3f8b2e0b2: a long script by its program, and a phrase said once.

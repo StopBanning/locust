@@ -1,4 +1,4 @@
-//! The running-command row (Colin, 29 Nov 22:33, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s" with the face
+//! The running-command row (the look list of 29 Nov, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s" with the face
 //! and the orb), as Electron draws a live turn with a command open (Electron main 3f8b2e0b2): LiveStepCard's
 //! `.lc-livestep` (ThreadItems.tsx:1375), its words missionView.ts `liveActionLine` (:2234, a shell command is
 //! `Running ${clip(first, 40)}`), the action as the headline with no aside saying the command again (ThreadItems.tsx

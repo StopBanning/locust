@@ -116,7 +116,9 @@ pub fn command_looks_at(command: &str) -> Option<&'static str> {
     if ["rg", "grep", "egrep", "fgrep", "findstr", "select-string", "sls", "ag", "ack"].contains(&head) {
         return Some("search");
     }
-    ["ls", "dir", "tree", "find", "fd", "get-childitem", "gci", "ll", "la"].contains(&head).then_some("list")
+    static ACTS: OnceLock<Regex> = OnceLock::new();
+    let acts = head == "find" && re(&ACTS, r"\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b").is_match(&first_line(command));
+    (!acts && ["ls", "dir", "tree", "find", "fd", "get-childitem", "gci", "ll", "la"].contains(&head)).then_some("list")
 }
 
 /// What a tool other than a command did, by the runtime's own name for it (`toolLooksAt`).

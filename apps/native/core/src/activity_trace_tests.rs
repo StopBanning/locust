@@ -75,6 +75,21 @@ fn a_stopped_turn_says_nothing_was_changed_only_when_that_is_certain() {
 }
 
 #[test]
+fn a_subagents_connector_call_and_a_turn_too_long_to_show_leave_it_unsaid() {
+    let read = fold(&[vec![start()], tool(2, "a", "Read", "README.md", 1)].concat()).items;
+    let said = |trimmed| activity_trace_of(&read, &[], "cancelled", Some(false), None, trimmed).text().contains("nothing was changed");
+    assert!(said(false));
+    assert!(!said(true), "its first steps are not here to look at");
+    for (inner, certain) in [("Read", true), ("mcp__gmail__send", false)] {
+        let mut events = vec![start(), ev(2, "tool.started", json!({"itemId": "h", "name": "Agent", "command": "Search", "phase": "started"}), 1)];
+        events.extend(tool(3, "c", inner, "x", 2).into_iter().map(|mut e| { e["payload"]["parentItemId"] = json!("h"); e }));
+        let items = fold(&events).items;
+        assert!(items.iter().any(|i| matches!(i, Item::Tool { detail, .. } if detail.helper && detail.children.len() == 1)));
+        assert_eq!(activity_trace_of(&items, &events, "cancelled", Some(false), None, false).text().contains("nothing was changed"), certain, "{inner}");
+    }
+}
+
+#[test]
 fn a_call_that_never_ran_does_not_take_back_nothing_was_changed() {
     let mut refused = vec![start()];
     refused.extend(tool(2, "a", "mcp__gmail__send", "x", 1));
@@ -99,6 +114,8 @@ fn the_foot_names_a_command_past_its_set_up() {
     };
     assert_eq!(foot(&["/bin/zsh -lc 'export A=1\nnpm test'"]), "ran npm test");
     assert_eq!(foot(&["export A=1\nnpm test", "cd /x && make all"]), "ran npm and make");
+    let windows = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "cd C:\work; npm test""#;
+    assert_eq!(foot(&[windows]), "ran npm test");
 }
 
 // case: missionView.ts:3392,3445 at 3f8b2e0b2 name a command step `withoutShellWrapper(event.payload.command)`, and

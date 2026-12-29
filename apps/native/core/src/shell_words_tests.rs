@@ -154,6 +154,7 @@ fn a_command_that_is_not_plain_set_up_is_named_from_where_it_starts() {
         assert_eq!(without_setup(whole), whole, "{whole}");
     }
     assert_eq!(without_setup("cd /x && X=$(make key) npm test"), "X=$(make key) npm test");
+    assert_eq!(without_setup("cd /x && export A=\"one && two"), "export A=\"one && two");
 }
 
 #[test]

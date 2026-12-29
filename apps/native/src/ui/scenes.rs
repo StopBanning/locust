@@ -2489,8 +2489,8 @@ pub(super) fn thread_plan_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
-/// The words of the `thread-command` scene's turn: a live turn whose one command has run for 7m 54s (Colin, 29 Nov
-/// 22:33, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s"). scripts/electron-refs.mjs's `command` turn carries the
+/// The words of the `thread-command` scene's turn: a live turn whose one command has run for 7m 54s (the look list
+/// of 29 Nov, item 4: "Running export CARGO_TARGET_DIR=… · 7m 53s"). scripts/electron-refs.mjs's `command` turn carries the
 /// same events at the same ages.
 pub(super) const THREAD_COMMAND_PROMPT: &str = "Build the release and run its tests.";
 #[cfg(any(test, feature = "tooling"))]
