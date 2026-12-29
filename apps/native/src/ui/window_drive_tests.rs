@@ -1936,6 +1936,7 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
     // The form runs past the window's height: scroll to Save, as a person would.
     rt.update(|_, tx| tx.scroll_key_to("team-save", 0.0));
     click(&mut rt, "team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(rt.state.people_panel.error.is_empty() && !rt.state.people_panel.form_open, "{}", rt.state.people_panel.error);
     let team = locust_core::people::team(&store).unwrap();
     assert_eq!(team["teammates"][0]["worktree"], true, "{team}");
@@ -3000,6 +3001,54 @@ fn a_copy_runs_changes_are_kept_into_the_folder_or_discarded() {
 }
 
 #[test]
+fn job258_a_teammate_save_waits_off_the_mounted_window_while_the_team_file_is_held() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    rt.update(|s,_| {
+        crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
+    });
+    settle(&mut rt);
+    click_into_view(&mut rt,"team-new");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
+    click(&mut rt,"person-field-0");
+    rt.paste("Made-up held save");
+    settle(&mut rt);
+    rt.update(|_,tx| tx.scroll_key_to("team-interview",0.0));
+    settle(&mut rt);
+    for key in ["team-save","team-interview"] {
+        assert!(rt.accessibility_tree().nodes.iter().any(|(_,node)|
+            node.author_id()==Some(key) && !node.is_disabled()), "{key} starts enabled");
+    }
+
+    let path=store.teammates_json_path().unwrap();
+    let before=std::fs::read(&path).unwrap();
+    // Hold the actual shared roster writer, not a UI flag or the new worker.
+    // Before acquiring the gate every layout/scroll transition has settled.
+    let (x,y)=rt.find("team-save").expect("the real Save control");
+    let held=people::hold_writes_for(&store).unwrap();
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.0);
+    assert!(rt.state.people_panel.form_open);
+    assert_eq!(std::fs::read(&path).unwrap(),before,"nothing can publish through the held gate");
+    for key in ["team-save","team-interview"] {
+        assert!(rt.accessibility_tree().nodes.iter().any(|(_,node)|
+            node.author_id()==Some(key) && node.is_disabled()),
+            "{key} must be disabled while the admitted save waits for the real shared writer");
+    }
+    drop(held);
+    // Only the application's ordinary poll, not a test-only save receipt path.
+    pump(&mut rt,"the admitted teammate write",|s| !s.people_panel.form_open || !s.people_panel.error.is_empty());
+    assert!(!rt.state.people_panel.form_open,"the save was refused: {}",rt.state.people_panel.error);
+    let roster=people::team(&store).unwrap();
+    assert_eq!(roster["teammates"].as_array().unwrap().len(),2);
+    assert_eq!(roster["teammates"].as_array().unwrap().iter()
+        .filter(|row|row["name"]=="Made-up held save").count(),1);
+    assert!(rt.state.teammates.iter().any(|mate|mate.name=="Made-up held save"));
+}
+
+#[test]
 fn creating_a_teammate_runs_the_interview() {
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
@@ -3017,6 +3066,7 @@ fn creating_a_teammate_runs_the_interview() {
     rt.update(|_, tx| tx.scroll_key_to("team-interview", 0.0));
     settle(&mut rt);
     click(&mut rt, "team-interview");
+    crate::people_panel::wait_form_write_test(&mut rt);
     settle(&mut rt);
 
     // Teammate created, interview conversation opened, and first turn started with interview_prompt.
@@ -5069,6 +5119,7 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
     click(&mut rt, &work_key);
     rt.update(|_, tx| tx.scroll_key_to("team-save", 0.0));
     click(&mut rt, "team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(rt.state.people_panel.error.is_empty() && !rt.state.people_panel.form_open, "{}", rt.state.people_panel.error);
     assert_eq!(rt.state.teammates[0].account.as_deref(), Some(work.id.as_str()));
     let saved = people::team(&store).unwrap();
@@ -5084,6 +5135,7 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
     click(&mut rt, "team-account-default");
     rt.update(|_, tx| tx.scroll_key_to("team-save", 0.0));
     click(&mut rt, "team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(rt.state.people_panel.error.is_empty() && !rt.state.people_panel.form_open, "{}", rt.state.people_panel.error);
     assert_eq!(rt.state.teammates[0].account, None);
     let cleared = people::team(&store).unwrap();
@@ -8648,4 +8700,213 @@ fn job253_home_file_picker_reads_its_open_folder_not_the_previous_teammates() {
     pump(&mut rt, "the file list for the query", |s| !s.project_files.is_empty());
     assert!(rt.state.project_files.contains(&"home-unique.md".to_owned()), "Home list was {:?}", rt.state.project_files);
     assert!(!rt.state.project_files.contains(&"other-unique.md".to_owned()), "the old teammate folder must not be offered");
+}
+
+#[inline(never)]
+fn job258_new_teammate_form(rt: &mut Runtime<State>, name: &str) {
+    rt.update(|s,_| {
+        crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
+    });
+    settle(rt);
+    click_into_view(rt, "team-new");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(rt);
+    click(rt, "person-field-0");
+    rt.paste(name);
+    settle(rt);
+    rt.update(|_,tx| tx.scroll_key_to("team-interview",0.0));
+    settle(rt);
+}
+
+#[test]
+fn job258_save_interview_held_write_can_be_cancelled_without_starting_a_turn() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    job258_new_teammate_form(&mut rt,"Made-up interview");
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.update(move |s,_| crate::people_panel::hold_form_write_test(s,move || {
+        entered.send(()).unwrap();
+        held.recv().unwrap();
+    }));
+    click(&mut rt,"team-interview");
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(crate::people_panel::form_write_pending_test(&rt.state));
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
+    assert!(rt.find("team-form").is_some());
+    for key in ["team-save","team-interview"] {
+        assert!(rt.accessibility_tree().nodes.iter().any(|(_,e)| e.author_id()==Some(key)&&e.is_disabled()),"{key} must not admit a second write");
+    }
+    click(&mut rt,"team-cancel");
+    assert!(!rt.state.people_panel.form_open);
+    release.send(()).unwrap();
+    crate::people_panel::wait_form_write_test(&mut rt);
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+    assert!(rt.state.teammates.iter().any(|m|m.name=="Made-up interview"));
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Team));
+    assert!(rt.state.flight.is_none(),"a cancelled continuation may not start a run");
+    assert!(!rt.state.sending.is_pending());
+}
+
+#[test]
+fn job258_a_missing_save_receipt_is_not_permission_to_save_again() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    job258_new_teammate_form(&mut rt,"Made-up uncertain save");
+    rt.update(|s,_| crate::people_panel::hold_form_write_test(s, || panic!("stand-in: write worker stopped without a receipt")));
+    click(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
+    assert!(rt.state.people_panel.form_open);
+    assert!(rt.state.people_panel.error.contains("could not be confirmed"));
+    for key in ["team-save","team-interview"] {
+        assert!(rt.accessibility_tree().nodes.iter().any(|(_,e)| e.author_id()==Some(key)&&e.is_disabled()));
+    }
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
+    click(&mut rt,"team-cancel");
+    job258_new_teammate_form(&mut rt,"Made-up confirmed save");
+    click(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
+    assert!(!rt.state.people_panel.form_open);
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+}
+
+#[test]
+fn job258_a_save_press_from_a_replaced_profile_cannot_create_there() {
+    let (dirs, old, mut rt) = boxed_version_window();
+    job258_new_teammate_form(&mut rt,"Made-up wrong profile");
+    std::fs::create_dir_all(dirs.0.join("another-electron/mission-ledger")).unwrap();
+    let replacement = Store::new(dirs.0.join("another-native"), dirs.0.join("another-electron")).unwrap();
+    rt.update(|s,_| s.data = Some(replacement.clone()));
+    click(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
+    assert!(rt.state.people_panel.form_open);
+    assert!(rt.state.people_panel.error.contains("another page or data folder"));
+    assert_eq!(people::team(&old).unwrap()["teammates"].as_array().unwrap().len(),1);
+    assert_eq!(people::team(&replacement).unwrap()["teammates"].as_array().unwrap().len(),0);
+}
+
+#[test]
+fn job258_the_committed_row_changed_before_read_does_not_start_the_interview() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    // A fault may reach admission; even then this test has no real agent.
+    let _hook = native::hooks::install(store.clone(), None);
+    job258_new_teammate_form(&mut rt,"Made-up first name");
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.update(move |s,_| crate::people_panel::hold_form_saved_test(s,move || {
+        entered.send(()).unwrap();
+        held.recv().unwrap();
+    }));
+    click(&mut rt,"team-interview");
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(crate::people_panel::form_write_pending_test(&rt.state));
+    let roster = people::team(&store).unwrap();
+    let opened = roster["teammates"].as_array().unwrap().iter()
+        .find(|row| row["name"] == "Made-up first name").unwrap().clone();
+    let id = opened["teammateId"].as_str().unwrap().to_owned();
+    let mut changed = opened.clone();
+    changed["name"] = json!("Made-up changed elsewhere");
+    // The ordinary checked editor on the same profile, after the first
+    // publication and before its profile read, not a change to a flag in State.
+    people::save_teammate_edit(&store, &opened, &changed).unwrap();
+    release.send(()).unwrap();
+    crate::people_panel::wait_form_write_test(&mut rt);
+    let roster = people::team(&store).unwrap();
+    assert_eq!(roster["teammates"].as_array().unwrap().len(), 2);
+    assert_eq!(roster["teammates"].as_array().unwrap().iter()
+        .find(|row| row["teammateId"] == id).unwrap()["name"], "Made-up changed elsewhere");
+    assert!(rt.state.teammates.iter().any(|mate| mate.id == id && mate.name == "Made-up changed elsewhere"));
+    assert!(rt.state.people_panel.form_open, "the frozen interview may not dismiss this form");
+    assert!(rt.state.people_panel.error.contains("was saved"));
+    assert!(rt.state.flight.is_none());
+    assert!(!rt.state.sending.is_pending());
+}
+
+#[test]
+fn job258_quit_uses_the_committed_write_even_while_the_profile_read_is_held() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    let _hook = native::hooks::install(store.clone(), None);
+    job258_new_teammate_form(&mut rt,"Made-up saved before quit");
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.update(move |s,_| crate::people_panel::hold_form_saved_test(s,move || {
+        entered.send(()).unwrap();
+        held.recv().unwrap();
+    }));
+    click(&mut rt,"team-interview");
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The sender passed the durable write; its optional presentation read has
+    // not begun. Even with no remaining shared shutdown budget this is known.
+    rt.update(|s,_| {
+        s.quit_guard.quit_requested=true;
+        assert_eq!(crate::people_panel::flush_form_write_for_quit(s,std::time::Instant::now()), Ok(()));
+    });
+    assert!(!crate::people_panel::form_write_pending_test(&rt.state));
+    release.send(()).unwrap();
+    rt.update(|s,tx| {
+        assert!(!crate::people_panel::poll_form_write(s,tx));
+        assert_eq!(crate::people_panel::flush_form_write_for_quit(s,std::time::Instant::now()), Ok(()));
+    });
+    let roster=people::team(&store).unwrap();
+    assert_eq!(roster["teammates"].as_array().unwrap().len(),2);
+    assert!(roster["teammates"].as_array().unwrap().iter().any(|row|row["name"]=="Made-up saved before quit"));
+    assert!(rt.state.flight.is_none());
+    assert!(!rt.state.sending.is_pending());
+}
+
+#[test]
+fn job258_quit_without_the_write_receipt_reports_unknown_and_never_repeats() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    let _hook = native::hooks::install(store.clone(), None);
+    job258_new_teammate_form(&mut rt,"Made-up held at quit");
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let (published, done) = std::sync::mpsc::channel();
+    rt.update(move |s,_| {
+        crate::people_panel::hold_form_write_test(s,move || {
+            entered.send(()).unwrap();
+            held.recv().unwrap();
+        });
+        crate::people_panel::hold_form_saved_test(s,move || { published.send(()).unwrap(); });
+    });
+    click(&mut rt,"team-interview");
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s,_| {
+        s.quit_guard.quit_requested=true;
+        let said=crate::people_panel::flush_form_write_for_quit(s,std::time::Instant::now()).unwrap_err();
+        assert!(said.contains("could not be confirmed"),"{said}");
+        assert_eq!(crate::people_panel::flush_form_write_for_quit(s,std::time::Instant::now()).unwrap_err(),said);
+    });
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The first write can still land after the deadline. It never becomes
+    // permission to start an interview on this closing window.
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+    rt.update(|s,tx| { assert!(!crate::people_panel::poll_form_write(s,tx)); });
+    assert!(rt.state.flight.is_none());
+    assert!(!rt.state.sending.is_pending());
+}
+
+#[test]
+fn job258_an_interview_receipt_ready_when_quit_is_requested_is_not_admitted() {
+    let (_dirs, store, mut rt) = boxed_version_window();
+    let _hook = native::hooks::install(store.clone(), None);
+    job258_new_teammate_form(&mut rt,"Made-up ready at quit");
+    click(&mut rt,"team-interview");
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    // Unlike a normal pump, keep the ready reply in its slot until the
+    // quit request, to force the gap before on_quit's receipt drain.
+    while !crate::people_panel::form_write_ready_test(&rt.state) {
+        assert!(std::time::Instant::now()<deadline,"the teammate receipt did not land");
+        std::thread::yield_now();
+    }
+    rt.update(|s,tx| {
+        s.quit_guard.quit_requested=true;
+        assert!(!crate::people_panel::poll_form_write(s,tx),"a normal poll during quit cannot admit an interview");
+        assert!(crate::people_panel::form_write_pending_test(s));
+        assert_eq!(crate::people_panel::flush_form_write_for_quit(s,std::time::Instant::now()), Ok(()));
+    });
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+    assert!(rt.state.flight.is_none());
+    assert!(!rt.state.sending.is_pending());
 }

@@ -239,6 +239,7 @@ fn teammate_walk(keyboard:bool){
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
     fill(&mut rt,"team-monthly-limit","12.50",keyboard);
     press(&mut rt,"team-save",keyboard);
+    crate::people_panel::wait_form_write_test(&mut rt);
     let created=teammate_named(&store,MADE);
     check_mate(&created,MADE,"synthetic-model-beta","high","rose","ghost","mouth",12.5);
     let id=created["teammateId"].as_str().unwrap().to_owned();
@@ -263,6 +264,7 @@ fn teammate_walk(keyboard:bool){
     model(&mut rt,"synthetic-model",false,keyboard);
     fill(&mut rt,"team-monthly-limit","4.25",keyboard);
     press(&mut rt,"team-save",keyboard);
+    crate::people_panel::wait_form_write_test(&mut rt);
     let edited=teammate_named(&store,EDITED);
     assert_eq!(edited["teammateId"],id);
     check_mate(&edited,EDITED,"synthetic-model","low","blue","ghost","eyes",4.25);
@@ -305,6 +307,7 @@ fn a_teammate_whose_saved_agent_does_not_read_takes_an_edit() {
     seen(&rt,"Edit teammate");
     fill(&mut rt,"person-field-0","Codec renamed",false);
     press(&mut rt,"team-save",false);
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(!rt.state.people_panel.form_open,"Save refused: {}",rt.state.people_panel.error);
     let saved=teammate_named(&store,"Codec renamed");
     assert_eq!(saved["teammateId"],"tm_codec");
@@ -316,6 +319,7 @@ fn a_teammate_whose_saved_agent_does_not_read_takes_an_edit() {
     settle(&mut rt);
     model(&mut rt,"synthetic-model-beta",true,false);
     press(&mut rt,"team-save",false);
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert_eq!(teammate_named(&store,"Codec renamed")["route"]["model"],"synthetic-model-beta");
 }
 

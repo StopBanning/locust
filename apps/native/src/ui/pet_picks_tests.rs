@@ -562,6 +562,10 @@ fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::C
     s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
     s.settings_panel.settings.terminal_faces=false;
     s.data=Some(store.clone());
+    // Open the editor after the actual test profile and visit exist, so the
+    // Save press has the same checked origin as an ordinary Team form.
+    crate::pages::show(&mut s,crate::pages::Page::Team);
+    crate::people_panel::edit(&mut s,None);
     s.people_panel.fields[0].replace_text("Fixture Reader");
     s.pet_picks.installed=Some(Vec::new());
     let lib=PetLibrary::new(store.root().join("pets"),store.root().join("pets-bundled"),None,None);
@@ -642,6 +646,7 @@ fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_
     assert_eq!(element(&rt,"team-pets-caption").text.as_deref(),Some("Reaper, from openpets.dev"));
     assert!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().is_empty(),"draft not saved by picking");
     job243_pet_press(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(!rt.state.people_panel.form_open,"save: {}",rt.state.people_panel.error);
     let team=locust_core::people::team(&store).unwrap();
     let entry=&team["teammates"][0];

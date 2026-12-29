@@ -3792,6 +3792,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     if agent_changed || account_changed || limit_changed {
         changed |= refresh_carry_offer(s);
     }
+    changed |= people_panel::poll_form_write(s, tx);
     changed |= people_panel::poll(s);
     changed |= people_panel::poll_voice_preview(s, tx);
     changed |= own_models_card::poll(s);
@@ -4384,6 +4385,10 @@ fn flush_local_receipts_before_exit(s: &mut State, tx: &mut Tx) {
         eprintln!("{why}");
         if !cfg!(test) {QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);}
     }
+    if let Err(why) = people_panel::flush_form_write_for_quit(s, deadline) {
+        eprintln!("{why}");
+        if !cfg!(test) {QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);}
+    }
     if let Err(why) = background_runs::flush_for_quit(s, deadline) {
         eprintln!("{why}");
         if !cfg!(test) {
@@ -4580,6 +4585,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     look::configure_fonts(&s.settings_panel.settings, settings_panel::fonts_preview_mounted(s));
     phone_section::observe_system_theme(s,cx.system_dark());
     startup_mark!("first_view");
+    // Digits refer only to the mode menu this build actually draws.
+    let _ = s.mode_digit_menu.replace(None);
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
     let _memo = s.view_memo.open();
     // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.

@@ -1512,6 +1512,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if s.mode_menu {
             // Composer.tsx:2544,2577: one or the other, over the same chip.
             overlays.push(if crate::compare_view::comparing(s) {
+                let _ = s.mode_digit_menu.replace(Some(ModeDigitMenu::Comparison));
                 crate::compare_view::comparison_mode_menu(s, &l)
             } else {
                 mode_menu(s, &l, teammate, &mode_now)
@@ -2459,6 +2460,34 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
     item
 }
 
+#[derive(Clone)]
+pub(super) enum ModeDigitRow {
+    Own { id: String, read_only: bool },
+    OwnDefault,
+    Ordinary(&'static str),
+}
+
+/// The input map for this particular drawing of the menu. The mode store can
+/// change independently while the window is displaying the old offering.
+pub(super) enum ModeDigitMenu {
+    Comparison,
+    Local {
+        page: pages::Page,
+        teammate: String,
+        conversation: Option<String>,
+        runtime: String,
+        rows: Vec<ModeDigitRow>,
+    },
+}
+
+fn remember_mode_digits(s: &State, teammate: &Teammate, runtime: String, rows: Vec<ModeDigitRow>) {
+    let conversation = composer_target(s).and_then(|t| t.conversation)
+        .and_then(|c| c.conversation_id.clone());
+    let _ = s.mode_digit_menu.replace(Some(ModeDigitMenu::Local {
+        page: page_shown(s), teammate: teammate.id.clone(), conversation, runtime, rows,
+    }));
+}
+
 /// Electron's mode menu ("Permission mode", Composer.tsx `.lc-menu`): the five modes, each with what it does; one the
 /// agent cannot run is greyed with why. Choosing Auto is what turns Auto on, as in Electron, rather than a trip to
 /// Settings first.
@@ -2477,22 +2506,26 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
         if own.is_empty() {
             // The agent offered nothing: only an explicit default press
             // releases the choice. The checked writer re-reads the offering.
+            remember_mode_digits(s, teammate, runtime, vec![ModeDigitRow::OwnDefault]);
             return menu.child(menu_item(l, "mode-own-default", "Use the agent's default", None, false, true)
                 .role("menuitemradio").on_press(|s: &mut State| choose_own_default(s)));
         }
     }
+    let mut digits = Vec::new();
     if !own.is_empty() {
         for mode in own {
             let said = mode.description.clone().unwrap_or_default();
             let desc = (!said.is_empty()).then(|| (said.as_str(), l.c("text-muted")));
             let id = mode.id.clone();
             let read_only = mode.read_only;
+            digits.push(ModeDigitRow::Own { id: id.clone(), read_only });
             let item = menu_item(l, &format!("mode-own-{}", mode.id), &mode.label, desc,
                 problem.is_none() && chosen.as_deref() == Some(mode.id.as_str()), true)
                 .role("menuitemradio")
                 .on_press(move |s: &mut State| choose_own_mode(s, &id, read_only));
             menu = menu.child(item);
         }
+        remember_mode_digits(s, teammate, runtime, digits);
         return menu;
     }
     let policy = locust_core::org_policy::current();
@@ -2511,6 +2544,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
             item = item.disabled(true).help(reason.clone()).description(reason);
         } else {
             let mode = fact.mode;
+            digits.push(ModeDigitRow::Ordinary(mode));
             item = item.on_press(move |s: &mut State| choose_mode(s, mode));
         }
         menu = menu.child(item);
@@ -2523,6 +2557,7 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
             .child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()));
     }
+    remember_mode_digits(s, teammate, runtime, digits);
     menu
 }
 
@@ -2586,34 +2621,48 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
     let Key::Text(typed) = &event.key else { return false };
     let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
     let Some(nth) = menu_row_from_digit(typed, held, false) else { return false };
-    if crate::compare_view::comparing(s) {
-        return crate::compare_view::comparison_mode_digit(s, nth);
-    }
-    let Some(teammate) = composer_target(s).map(|target| target.teammate) else { return false };
-    let runtime = mode_menu_runtime(s, teammate);
-    let own = locust_core::mode_facts::own_agent_modes(&runtime);
-    if runtime == "acp" && own.is_empty() && locust_core::runtime::acp_modes::chosen_for("acp").is_some() {
-        if nth != 0 { return false; }
-        choose_own_default(s);
-        return true;
-    }
-    if !own.is_empty() {
-        let Some(mode) = own.get(nth) else { return false };
-        let id = mode.id.clone();
-        choose_own_mode(s, &id, mode.read_only);
-        return true;
-    }
-    let policy = locust_core::org_policy::current();
-    let Some(mode) = locust_core::mode_facts::MODE_FACTS
-        .iter()
-        .filter(|fact| locust_core::org_policy::mode_allowed(Some(&policy), fact.mode))
-        .filter(|fact| locust_core::mode_facts::unavailable_reason(fact.mode, &runtime).is_none())
-        .nth(nth)
-        .map(|fact| fact.mode)
-    else {
-        return false;
+    // Never index a newly read list. Use the row from the view, then check
+    // that this is still the same menu and that its action is still allowed.
+    let drawn = {
+        let menu = s.mode_digit_menu.borrow();
+        let Some(menu) = menu.as_ref() else { return false };
+        match menu {
+            ModeDigitMenu::Comparison => None,
+            ModeDigitMenu::Local { page, teammate, conversation, runtime, rows } => {
+                let Some(row) = rows.get(nth).cloned() else { return false };
+                Some((*page, teammate.clone(), conversation.clone(), runtime.clone(), row))
+            }
+        }
     };
-    choose_mode(s, mode);
+    let Some((page, owner, conversation, runtime, row)) = drawn else {
+        return crate::compare_view::comparing(s) && crate::compare_view::comparison_mode_digit(s, nth);
+    };
+    let same_target = composer_target(s).is_some_and(|target| {
+        target.page == page && target.teammate.id == owner
+            && target.conversation.and_then(|c| c.conversation_id.as_ref()) == conversation.as_ref()
+            && mode_menu_runtime(s, target.teammate) == runtime
+    });
+    if !same_target || crate::compare_view::comparing(s) {
+        return true;
+    }
+    match row {
+        ModeDigitRow::Own { id, read_only } => choose_own_mode(s, &id, read_only),
+        ModeDigitRow::OwnDefault => choose_own_default(s),
+        ModeDigitRow::Ordinary(mode) => {
+            let policy = locust_core::org_policy::current();
+            // A built-in ACP fallback row may have been replaced with the
+            // agent's actual choices since this menu was drawn.
+            let custom_now = runtime == "acp" && {
+                let (offered, _, problem) = locust_core::runtime::acp_modes::menu_snapshot(&runtime);
+                !offered.is_empty() || problem.is_some()
+            };
+            if !custom_now && locust_core::org_policy::mode_allowed(Some(&policy), mode)
+                && locust_core::mode_facts::unavailable_reason(mode, &runtime).is_none()
+            {
+                choose_mode(s, mode);
+            }
+        }
+    }
     true
 }
 

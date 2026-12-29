@@ -155,6 +155,7 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Home));
     click(&mut rt,"person-field-0");rt.paste("Made-up teammate");rt.frame(0.016);
     click(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(rt.find("team-form").is_none(), "Create must close its actual dialog");
     assert_eq!(rt.state.teammates.len(),1);
     let mate=rt.state.teammates[0].id.clone();

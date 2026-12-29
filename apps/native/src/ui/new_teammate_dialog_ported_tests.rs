@@ -1591,31 +1591,50 @@ fn saved_wren(store: &Store) -> Value {
     people::team(store).unwrap()["teammates"][0].clone()
 }
 
+// A saved form has an actual profile and page before it opens. Keep State
+// construction separate from the mounted runtime and wait for the write receipt.
+#[inline(never)]
+fn saving_form_state(store: &Store, mate: Value) -> State {
+    let id = mate["teammateId"].as_str().unwrap().to_owned();
+    let mut s = state(Some(mate));
+    s.data = Some(store.clone());
+    edit(&mut s, Some(&id));
+    s
+}
+#[inline(never)]
+fn saving_form_window(store: &Store, mate: Value) -> Box<Runtime<State>> {
+    Box::new(Runtime::new(saving_form_state(store, mate), |s, _| {
+        rune::col().items_start().child(edit_form(s, &Palette::new(true)))
+    }, (1100.0, 4000.0), Env::new(true, 1.0)))
+}
+
 // The form is a picture of the record from when it was opened. Electron's update carries the route for the same reason.
 #[test]
 fn saving_the_form_keeps_what_was_changed_elsewhere_while_it_was_open() {
     let (_root, store) = store_with(&wren());
-    let mut s = state(Some(wren()));
-    s.data = Some(store.clone());
+    let mut rt = saving_form_window(&store, wren());
     let route = json!({"runtime":"claude","model":"sonnet","mode":"ask"});
     let mut elsewhere = people::team(&store).unwrap();
     elsewhere["teammates"][0]["route"] = route.clone();
     elsewhere["teammates"][0]["instructions"] = json!("Answer briefly.");
     store.save_json("teammates.json", &elsewhere).unwrap();
-    s.people_panel.fields[0] = field("Wren the Second");
-    save(&mut s);
-    assert_eq!(s.people_panel.error, "");
+    rt.update(|s,_| { s.people_panel.fields[0] = field("Wren the Second"); save(s); });
+    wait_form_write_test(&mut rt);
+    assert_eq!(rt.state.people_panel.error, "");
     let saved = saved_wren(&store);
     assert_eq!(saved["name"], "Wren the Second");
     assert_eq!(saved["route"], route, "the model picked elsewhere stays");
     assert_eq!(saved["instructions"], "Answer briefly.");
 
     // What the form did change is written, a model picked in it included.
-    edit(&mut s, Some("tm_wren"));
-    pick_model(&mut s, TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
-    s.people_panel.fields[2] = field("");
-    save(&mut s);
-    assert_eq!(s.people_panel.error, "");
+    rt.update(|s,_| {
+        edit(s, Some("tm_wren"));
+        pick_model(s, TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
+        s.people_panel.fields[2] = field("");
+        save(s);
+    });
+    wait_form_write_test(&mut rt);
+    assert_eq!(rt.state.people_panel.error, "");
     let saved = saved_wren(&store);
     assert_eq!(saved["route"]["model"], "opus");
     assert_eq!(saved["instructions"].as_str().unwrap_or(""), "", "emptied in the form");
@@ -1627,11 +1646,10 @@ fn going_back_to_talks_own_voice_is_saved() {
     let mut mate = wren();
     mate["voice"] = json!("maple");
     let (_root, store) = store_with(&mate);
-    let mut s = state(Some(mate));
-    s.data = Some(store.clone());
-    choose_voice(&mut s, 0);
-    save(&mut s);
-    assert_eq!(s.people_panel.error, "");
+    let mut rt = saving_form_window(&store, mate);
+    rt.update(|s,_| { choose_voice(s, 0); save(s); });
+    wait_form_write_test(&mut rt);
+    assert_eq!(rt.state.people_panel.error, "");
     assert!(saved_wren(&store).get("voice").is_none());
 }
 

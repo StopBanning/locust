@@ -459,6 +459,34 @@ pub fn save_teammate(store: &Store, entry: Value) -> Result<(), String> {
 }
 
 pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
+    save_teammate_receipt(store, entry).map(|saved| saved.id).map_err(String::from)
+}
+
+/// Everything before publishing the row is a definite refusal; a publish failure may
+/// have changed the file (e.g. the final directory sync). A caller must not retry it.
+#[derive(Debug)]
+pub enum TeammateSaveError {
+    Refused(String),
+    Unknown(String),
+}
+impl From<String> for TeammateSaveError {
+    fn from(words: String) -> Self { Self::Refused(words) }
+}
+impl From<&str> for TeammateSaveError {
+    fn from(words: &str) -> Self { Self::Refused(words.to_owned()) }
+}
+impl From<TeammateSaveError> for String {
+    fn from(error: TeammateSaveError) -> Self {
+        match error { TeammateSaveError::Refused(words) | TeammateSaveError::Unknown(words) => words }
+    }
+}
+
+pub struct TeammateSaved {
+    pub id: String,
+    pub row: Value,
+}
+
+pub fn save_teammate_receipt(store: &Store, entry: Value) -> Result<TeammateSaved, TeammateSaveError> {
     let _lock = hold_writes_for(store)?;
     save_teammate_id_locked(store, entry)
 }
@@ -466,6 +494,10 @@ pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
 /// The teammate form's save: only what was changed since `opened`, the record the form opened on, is written onto the
 /// record as it is saved now. The rest may have been changed meanwhile, and is not put back.
 pub fn save_teammate_edit(store: &Store, opened: &Value, entry: &Value) -> Result<String, String> {
+    save_teammate_edit_receipt(store, opened, entry).map(|saved| saved.id).map_err(String::from)
+}
+
+pub fn save_teammate_edit_receipt(store: &Store, opened: &Value, entry: &Value) -> Result<TeammateSaved, TeammateSaveError> {
     // An empty box and a field the record never had say the same.
     fn plain(value: &Value) -> Value {
         match value {
@@ -503,7 +535,7 @@ pub fn save_teammate_edit(store: &Store, opened: &Value, entry: &Value) -> Resul
     save_teammate_id_locked(store, now)
 }
 
-fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, String> {
+fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<TeammateSaved, TeammateSaveError> {
     let mut file = team_locked(store)?;
     let name = entry["name"].as_str().unwrap_or("").trim().to_owned();
     if name.is_empty() || name.encode_utf16().count() > 40 || name.chars().any(char::is_control) {
@@ -523,7 +555,7 @@ fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, St
         return Err(format!(
             "Another teammate is already called {}. Pick another name.",
             taken["name"].as_str().unwrap_or("")
-        ));
+        ).into());
     }
     if creating && rows.len() >= MAX_TEAMMATES {
         return Err("Too many teammates".into());
@@ -542,7 +574,7 @@ fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, St
                 return Err("Teammate instructions are invalid".into());
             }
             if let Some(kind) = secret_kind(trimmed) {
-                return Err(instructions_secret_refusal(&name, kind));
+                return Err(instructions_secret_refusal(&name, kind).into());
             }
             if trimmed.is_empty() {
                 if let Some(obj) = entry.as_object_mut() {
@@ -576,7 +608,7 @@ fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, St
                     &state,
                     "monthlyLimitUsd",
                     &format!("A teammate's monthly limit must be {cap} USD or less. It cannot be removed."),
-                ));
+                ).into());
             }
         }
     }
@@ -785,8 +817,9 @@ fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, St
         }
         *held = entry;
     }
-    store.save_json("teammates.json", &file)?;
-    Ok(teammate_id)
+    let row = rows.iter().find(|r| r["teammateId"] == teammate_id).cloned().ok_or("Unknown teammate")?;
+    store.save_json("teammates.json", &file).map_err(TeammateSaveError::Unknown)?;
+    Ok(TeammateSaved { id: teammate_id, row })
 }
 
 /// teammate-store.ts `update`: edits name, hue, role, roleTitle, worktree, avatar, and optional

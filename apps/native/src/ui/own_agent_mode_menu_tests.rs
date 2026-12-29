@@ -215,3 +215,119 @@ fn job258_f2003_reclassified_mode_has_no_check_until_deliberately_chosen() {
     assert_eq!(modes::chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
     assert_eq!(chip_label(&rt), "Mode: Writes files");
 }
+
+
+// Refresh comes between a rendered menu and the very next key event: no
+// frame, no reopening and no draw of the newly saved rows in between.
+fn stale_digit(rt: &mut Runtime<State>, digit: &str) {
+    rt.key(KeyEvent { key: Key::Text(digit.into()), mods: Default::default() });
+    settle(rt);
+}
+
+#[test]
+fn job258_f2003_digit_keeps_the_drawn_identity_through_a_reorder() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let mut list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    let drawn: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitemradio")
+        .filter_map(|e| e.key).collect();
+    assert_eq!(drawn, ["mode-own-code", "mode-own-architect"]);
+    list.reverse();
+    modes::remember_offered("acp", &list);
+    stale_digit(&mut rt, "2");
+    assert_eq!(modes::chosen_for("acp").as_deref(), Some("architect"),
+        "2 was the read-only architect on screen, not the writing mode now second in the file");
+    assert!(!rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_digit_refuses_the_drawn_mode_if_its_meaning_changes() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let mut list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    assert!(texts(&rt).iter().any(|line| line == "Plan first"));
+    list[1].name = "Writes files".into();
+    modes::remember_offered("acp", &list);
+    stale_digit(&mut rt, "2");
+    assert_eq!(modes::chosen_for("acp"), None, "the old read-only row grants no writing choice");
+    assert!(rt.state.mode_menu, "refusal keeps the menu open");
+    assert_eq!(rt.state.status, "The agent's mode could not be saved. Choose an offered mode again.");
+}
+
+#[test]
+fn job258_f2003_digit_does_not_select_a_new_row_if_drawn_mode_was_withdrawn() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    assert!(rt.find("mode-own-architect").is_some());
+    let mut changed = list.clone();
+    changed[1].id = "other".into();
+    changed[1].name = "Write all".into();
+    modes::remember_offered("acp", &changed);
+    stale_digit(&mut rt, "2");
+    assert_eq!(modes::chosen_for("acp"), None);
+    assert!(rt.state.mode_menu);
+    assert_eq!(rt.state.status, "The agent's mode could not be saved. Choose an offered mode again.");
+}
+
+#[test]
+fn job258_f2003_digit_on_a_drawn_default_cannot_choose_a_newly_offered_mode() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    assert!(rt.find("mode-own-default").is_some());
+    modes::remember_offered("acp", &list[..1]);
+    stale_digit(&mut rt, "1");
+    assert_eq!(modes::chosen_for("acp").as_deref(), Some("architect"));
+    assert!(modes::chosen_for_launch("acp").is_err(), "the withdrawn choice remains refused");
+    assert!(rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_digit_on_a_builtin_row_refuses_when_agent_offers_its_own_modes() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    assert!(rt.find("mode-approve-each").is_some());
+    modes::remember_offered("acp", &offered());
+    stale_digit(&mut rt, "1");
+    assert_eq!(modes::chosen_for("acp"), None);
+    assert_eq!(rt.state.composer_mode, None);
+    assert!(rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_digit_counts_drawn_rows_not_a_new_policy_list() {
+    use locust_core::org_policy::{PolicyState, use_policy_on_this_thread};
+    let mut rt = window("claude");
+    open_menu(&mut rt);
+    assert!(rt.find("mode-accept-edits").is_some());
+    use_policy_on_this_thread(Some(PolicyState {
+        path: "/test/policy.json".into(), present: true,
+        policy: serde_json::json!({"highestMode":"plan"}).as_object().unwrap().clone(), error: None,
+    }));
+    stale_digit(&mut rt, "2");
+    assert_eq!(rt.state.composer_mode, None, "a removed Edit row must not pick Plan in its place");
+    assert!(rt.state.mode_menu);
+}

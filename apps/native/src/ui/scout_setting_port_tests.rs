@@ -688,6 +688,9 @@ fn job248_scout_change_model_and_choose_different_fixes_teammate_reopen(){
     assert!(collect_rt_text(&rt).contains("Fixture alternate"));
     job247_scout_press(&mut rt,"scout-setting-change-model");
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Team));
+    // Change model opens via the checked roster worker, not the first frame.
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    rt.frame(0.0);
     assert!(rt.find("team-model-change").is_some(),"real teammate editor");
     job247_scout_press(&mut rt,"team-model-change");
     rt.settle_all();
@@ -695,6 +698,7 @@ fn job248_scout_change_model_and_choose_different_fixes_teammate_reopen(){
     job247_scout_press(&mut rt,"model-codex-gpt-6-luna");
     assert!(collect_rt_text(&rt).contains("GPT-6 Luna"));
     job247_scout_press(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     let saved=locust_core::people::team(&store).unwrap();
     let picked=saved["teammates"].as_array().unwrap().iter()
         .find(|entry|entry["teammateId"]=="tm_fixture").unwrap();

@@ -426,6 +426,7 @@ fn change_look(keyboard: bool) {
     activate(&mut rt,"team-hue-rose",keyboard);
     assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-hues"),["Rose"]);
     activate(&mut rt,"team-save",keyboard);
+    crate::people_panel::wait_form_write_test(&mut rt);
     let saved=locust_core::people::team(&store).unwrap()["teammates"][0].clone();
     assert!(!rt.state.people_panel.form_open, "Save refusal: {}", rt.state.people_panel.error);
     assert_eq!(saved["hue"],json!("rose"), "the real Save did not keep the chosen look");
