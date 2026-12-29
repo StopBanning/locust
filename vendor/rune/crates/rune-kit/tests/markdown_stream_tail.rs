@@ -73,3 +73,17 @@ fn a_stream_types_without_swaps_or_jumps() {
         assert!(found.is_empty(), "{doc:?}:\n{}", found.join("\n"));
     }
 }
+
+#[test]
+fn thousands_of_open_stars_stream_as_written() {
+    // Every `*` opening a word in the paragraph still arriving was closed for the parse, so thousands of them nested as
+    // many spans and each build took longer by the square of their number. Past 32 open, the tail draws as written.
+    for n in [3_000, 20_000] {
+        stream(&["*a ".repeat(n).as_str(), "*a"], |src, rt| {
+            let stars: usize = texts(rt).iter().map(|t| t.matches('*').count()).sum();
+            assert_eq!(stars, src.matches('*').count(), "the stars show as written");
+        });
+    }
+    // A few open ones still draw as already styled.
+    stream(&["*a **b ~~c"], |_, rt| assert_eq!(texts(rt), ["a b c"]));
+}
