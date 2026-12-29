@@ -160,6 +160,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("scout-preparing.lock", "the shared Scout fix-preparation gate on this computer"),
     ("compare-operations", "the worker locks of comparisons in progress on this computer"),
     ("compares-write.lock", "the shared comparison receipt writer lock on this computer"),
+    ("folder-writes", "the locks of folders a kept copy's changes are going into on this computer"),
     ("queue-dispatch", "the live queued Send receipt leases on this computer"),
     ("folders.json.lock", "the shared folder registry writer lock on this computer"),
     ("restored-folder-plan.json", "the local receipt of a partially applied restored-folder move"),

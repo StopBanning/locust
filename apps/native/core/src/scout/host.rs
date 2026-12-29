@@ -384,6 +384,14 @@ impl ScoutFixDeps for HostFixDeps {
         scout_fix_root()
     }
 
+    fn copies(&self) -> crate::routine_copy::RoutineCopies {
+        let copies = crate::routine_copy::RoutineCopies::new(self.root());
+        match self.host.upgrade() {
+            Some(host) => copies.taking_turns_in(&host.store),
+            None => copies,
+        }
+    }
+
     fn run_check(&self, command: &str, cwd: &Path) -> FixCheckResult {
         let (passed, lines) = run_check_in(command, cwd);
         FixCheckResult { passed, lines }

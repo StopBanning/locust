@@ -112,6 +112,11 @@ pub fn local_folders(
     Some((PathBuf::from(native), electron))
 }
 
+/// A folder while a copy's changes go into it: `Store::hold_folder`.
+pub struct FolderLease {
+    _lock: crate::shared_write::Locked,
+}
+
 /// Kept by the window that admitted a durable queue removal. The receipt
 /// survives the lease, but a second window cannot recover a still-live send.
 pub struct QueueDispatchLease {
@@ -288,6 +293,15 @@ impl Store {
         let name = format!("{:x}", Sha256::digest(key.as_bytes()));
         let dir = self.root.join("queue-dispatch");
         crate::shared_write::try_lock_at(self, &dir, &name).map(|lock| QueueDispatchLease { _lock: lock })
+    }
+
+    /// One copy's changes at a time go into a folder. Two of them (a comparison's and a routine's, or from two windows)
+    /// would each find the folder as it was, and the second would write over the first.
+    pub fn hold_folder(&self, folder: &Path) -> Result<FolderLease, String> {
+        use sha2::{Digest, Sha256};
+        let folder = resolved(folder).map_err(|e| format!("The folder could not be read: {e}"))?;
+        let name = format!("{:x}", Sha256::digest(folder.as_os_str().as_encoded_bytes()));
+        crate::shared_write::hold(&self.root.join("folder-writes"), &name).map(|lock| FolderLease { _lock: lock })
     }
 
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
