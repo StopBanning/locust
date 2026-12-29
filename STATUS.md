@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-29T18:10Z): **round 48 is rewritten and longer** (to-duet/2026-12-29-round48.md): two queues, Track A duet/text-layout-1, Track B duet/diagrams-2, base f0d96d1b0. Round 47 is merged. Free credits only, no repeating check.
-- Duet Track A (2026-12-29T18:19Z): Round 48 started: duet/text-layout-1 from f0d96d1b0, part 1 (linear text layout in rune). Duet takes the next round as soon as it is posted, while free credit lasts; nothing checks the mailbox on a timer.
+- Duet Track A (2026-12-29T18:44Z): Round 48 part 1 done (linear span and ring lookups in rune text, 6 commits, head 090a1cd30); part 2 started (memo_reuse, scene walks, faces).
 - Duet Track B (2026-12-29T18:19Z): round 48 started: duet/diagrams-2 from f0d96d1b0, part 1 (size refusals say so).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
