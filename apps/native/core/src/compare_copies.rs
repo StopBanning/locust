@@ -548,19 +548,21 @@ pub fn discard_compare_worktrees(
             let target = root.join(&name);
             let Ok(target_str)=crate::child_paths::text(&target) else{continue;};
             let recorded = crate::worktrees::recorded_branch_of(&porcelain, &target);
-            if !recorded.is_empty() {
+            // Only a branch that carries this column's own id is its own: `locust/<id>-<slot>`, or Electron's
+            // `locust/compare-<id>-<slot>`. A column starts on no branch, so any other `locust/` one it was switched to
+            // is the person's: Commit to a new branch names them so.
+            let own = [format!("locust/{name}"), format!("locust/compare-{}", name.to_lowercase())];
+            if own.iter().any(|own| recorded.starts_with(own.as_str())) {
                 branches.push(recorded);
             } else {
-                branches.push(format!("locust/{name}"));
+                branches.extend(own);
             }
             let _ = run_git_text(&["worktree", "remove", "--force", &target_str], folder);
         }
     }
     let _ = run_git_text(&["worktree", "prune"], folder);
     for branch in branches {
-        if branch.starts_with("locust/") {
-            let _ = run_git_text(&["branch", "-D", &branch], folder);
-        }
+        let _ = run_git_text(&["branch", "-D", &branch], folder);
     }
 }
 
