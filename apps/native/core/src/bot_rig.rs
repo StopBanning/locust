@@ -674,6 +674,11 @@ impl BotAvatarSim {
         self.blink_at = self.blink_at.max(self.t + BLINK_GAP_S);
     }
 
+    /// How it jumps now.
+    pub fn jump(&self) -> JumpSpec {
+        self.jump
+    }
+
     pub fn heading(&self) -> f64 {
         self.base_yaw
     }
@@ -2313,6 +2318,13 @@ impl BodyConductor {
             answered_resting: resting_at_start,
             blinked: 0,
         }
+    }
+
+    /// Whether it wears a screen and whether it keeps still, read afresh: both can change under a mounted face
+    /// (Terminal faces, Reduce motion), and Bot.tsx makes its conductor again for each.
+    pub fn set_ways(&mut self, screen: bool, still: bool) {
+        self.screen = screen;
+        self.still = still;
     }
 
     pub fn frame(

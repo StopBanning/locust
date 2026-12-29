@@ -5,21 +5,20 @@ use super::*;
 use crate::look::bot_stage::BotSnapshot;
 use locust_core::bot_rig::{rest_pose, BotAvatarPose, BotAvatarState};
 
-fn snap_at(yaw: f64, pitch: f64, roll: f64, x: f64, y: f64, sx: f64, sy: f64, hop: bool) -> BotSnapshot {
+fn snap_at(yaw: f64, pitch: f64, roll: f64, x: f64, y: f64, sx: f64, sy: f64) -> BotSnapshot {
     let mut snap = still_snapshot(true, true);
     snap.pose = BotAvatarPose { yaw, pitch, roll, x, y, sx, sy, ..rest_pose(BotAvatarState::Default) };
-    snap.hop = hop;
     snap
 }
 
 #[test]
 fn every_pose_is_drawn_exactly_as_the_whole_square_draws_it() {
     let poses = [
-        snap_at(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, false),
-        snap_at(0.35, -0.12, 0.08, 3.0, -6.0, 1.0, 1.0, false),
-        snap_at(-0.4, 0.2, -0.15, -4.0, 2.0, 1.12, 0.86, false),
-        snap_at(0.1, 0.05, 0.3, 8.0, -12.0, 0.9, 1.1, true),
-        snap_at(0.6, 0.3, 0.0, 0.0, 0.0, 1.0, 1.0, false),
+        snap_at(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+        snap_at(0.35, -0.12, 0.08, 3.0, -6.0, 1.0, 1.0),
+        snap_at(-0.4, 0.2, -0.15, -4.0, 2.0, 1.12, 0.86),
+        snap_at(0.1, 0.05, 0.3, 8.0, -12.0, 0.9, 1.1),
+        snap_at(0.6, 0.3, 0.0, 0.0, 0.0, 1.0, 1.0),
     ];
     for (i, snap) in poses.iter().enumerate() {
         for size in [56.0, 96.0] {
@@ -46,9 +45,9 @@ fn every_pose_is_drawn_exactly_as_the_whole_square_draws_it() {
 #[test]
 fn the_turn_worked_out_once_lands_every_pixel_where_the_per_pixel_turn_did() {
     for snap in [
-        snap_at(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, false),
-        snap_at(0.35, -0.12, 0.08, 3.0, -6.0, 1.0, 1.0, true),
-        snap_at(-1.3, 1.1, -0.9, -4.0, 2.0, 1.12, 0.86, false),
+        snap_at(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+        snap_at(0.35, -0.12, 0.08, 3.0, -6.0, 1.0, 1.0),
+        snap_at(-1.3, 1.1, -0.9, -4.0, 2.0, 1.12, 0.86),
     ] {
         let spec = BotDrawSpec { shape: "ghost", face: BotFace::Eyes, hue: "pearl", size: 96.0, light_theme: false, presence: None, ring: false, snap: &snap };
         let vt = view_of(&spec);
@@ -74,14 +73,14 @@ fn same_as_old(lit:&LitBody,vt:&ViewTransform,scale:f32,sides:bool,what:&str) {
 }
 fn signed_poses(plush:bool)->Vec<BotSnapshot>{
     let mut poses=vec![
-        snap_at(0.,0.,0.,0.,0.,1.,1.,false),
+        snap_at(0.,0.,0.,0.,0.,1.,1.),
         // Just below and above the side-depth threshold, with both signs.
-        snap_at(0.0118,0.,0.,0.,0.,1.,1.,false),
-        snap_at(-0.0121,0.,0.,0.,0.,1.,1.,false),
-        snap_at(0.35,-0.12,0.08,3.,-6.,1.,1.,false),
-        snap_at(-0.4,0.2,-0.15,-4.,2.,1.12,0.86,false),
-        snap_at(0.1,0.05,0.3,8.,-12.,0.9,1.1,true),
-        snap_at(-1.3,1.1,-0.9,-4.,2.,1.12,0.86,false),
+        snap_at(0.0118,0.,0.,0.,0.,1.,1.),
+        snap_at(-0.0121,0.,0.,0.,0.,1.,1.),
+        snap_at(0.35,-0.12,0.08,3.,-6.,1.,1.),
+        snap_at(-0.4,0.2,-0.15,-4.,2.,1.12,0.86),
+        snap_at(0.1,0.05,0.3,8.,-12.,0.9,1.1),
+        snap_at(-1.3,1.1,-0.9,-4.,2.,1.12,0.86),
     ];
     for (i,snap) in poses.iter_mut().enumerate(){
         snap.plush=plush;
@@ -104,7 +103,7 @@ fn real_material_matrix(sizes:&[f32],extended:bool){
                     for (i,snap) in poses.iter().enumerate(){
                         // Test all signed/threshold cases at the small and
                         // supersampling boundary sizes. On other sizes keep
-                        // rest, both signed transforms and hop; enough to
+                        // rest and both signed transforms; enough to
                         // compare every material/size without re-lighting
                         // the same front in each pose.
                         if extended && !matches!(size,20.0|34.0|40.0) && ![0,3,4,5].contains(&i){continue;}
@@ -159,7 +158,7 @@ fn job243_alpha_taps_keep_the_original_float_bits_at_all_four_edges(){
 
 #[test]
 fn job243_the_actual_draw_uses_alpha_only_for_its_coarse_and_side_work(){
-    let snap=snap_at(0.35,-0.12,0.08,3.,-6.,1.,1.,false);
+    let snap=snap_at(0.35,-0.12,0.08,3.,-6.,1.,1.);
     let spec=BotDrawSpec{shape:"ghost",face:BotFace::Eyes,hue:"pearl",size:56.,light_theme:false,presence:None,ring:false,snap:&snap};
     let lit=lit_body_for(&spec,BODY_SCALE);
     ALPHA_SAMPLES.with(|n|n.set(0));

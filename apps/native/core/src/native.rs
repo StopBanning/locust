@@ -683,47 +683,17 @@ pub fn parse_looks(text: &str) -> std::collections::HashMap<String, FaceLook> {
         if !kept.iter().any(|k| k == id) || out.contains_key(id) {
             continue;
         }
-        let avatar = &entry["avatar"];
-        let part = |name: &str, count: u64| avatar[name].as_u64().filter(|v| *v < count).map(|v| v as u8);
-        let parts = match (part("headwear", 6), part("accessory", 3), part("mouth", 4)) {
-            (Some(h), Some(a), Some(m)) => Some([h, a, m]),
-            _ => None,
-        };
-        let bot = (|| {
-            if avatar["bot"].get("screen").is_some_and(|v| !v.is_boolean()) {
-                return None;
-            }
-            let shape = avatar["bot"]["shape"].as_str()?;
-            let face = avatar["bot"]["face"].as_str().filter(|f| matches!(*f, "eyes" | "mouth"))?;
-            let ok = !shape.is_empty() && shape.len() <= 24 && shape.bytes().all(|b| b.is_ascii_lowercase());
-            ok.then(|| (shape.to_owned(), face.to_owned()))
-        })();
-        let bot_screen = bot.as_ref().and_then(|_| avatar["bot"]["screen"].as_bool());
-        let pet = (|| {
-            let source = match avatar["pet"]["source"].as_str()? {
-                "gallery" => crate::bot_spec::PetSource::Gallery,
-                "codex" => crate::bot_spec::PetSource::Codex,
-                "bundled" => crate::bot_spec::PetSource::Bundled,
-                _ => return None,
-            };
-            let pet_id = avatar["pet"]["id"].as_str()?;
-            if !crate::bot_spec::is_pet_id(pet_id) {
-                return None;
-            }
-            Some(crate::bot_spec::PetRef {
-                source,
-                id: pet_id.to_owned(),
-                screen: avatar["pet"]["screen"].as_bool(),
-            })
-        })();
+        // One reading of a saved look for the whole app, the editor's too (teammate-store.ts:446): a look that is not one
+        // falls back to the teammate's own seeded face, never to some of its parts.
+        let avatar = crate::look_picker::avatar_from_json(&entry["avatar"]);
         out.insert(
             id.to_owned(),
             FaceLook {
                 hue: hue.to_owned(),
-                parts,
-                bot,
-                bot_screen,
-                pet,
+                parts: avatar.as_ref().map(|a| [a.headwear, a.accessory, a.mouth]),
+                bot_screen: avatar.as_ref().and_then(|a| a.bot.as_ref()?.screen),
+                bot: avatar.as_ref().and_then(|a| a.bot.as_ref().map(|bot| (bot.shape.clone(), bot.face.as_str().to_owned()))),
+                pet: avatar.and_then(|a| a.pet),
             },
         );
     }

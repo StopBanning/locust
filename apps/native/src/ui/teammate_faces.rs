@@ -349,15 +349,15 @@ mod tests {
             s.seen_live.clear();
             note_finished(s, &[listed("m_hop_1", "completed")], &owners, 0.05);
         });
-        let mut hops = 0usize;
+        let (mut hops, mut hopping) = (0usize, false);
         let mut t = 0.05;
-        while t < 1.5 {
+        while t < 1.8 {
             rt.state.bot_stage.begin_frame();
             rt.frame(0.05);
             rt.state.bot_stage.poll(t, false, true, &mut tx);
-            if rt.state.bot_stage.last_hop("rail-wren") == Some(true) {
-                hops += 1;
-            }
+            let now = rt.state.bot_stage.rig("rail-wren").is_some_and(|(_, hopping)| hopping);
+            hops += usize::from(now && !hopping);
+            hopping = now;
             t += 0.05;
         }
         assert_eq!(hops, 1, "done hops once in the subtle rail, not zero and not a loop");

@@ -112,12 +112,11 @@ impl std::fmt::Debug for BodyFrame {
 fn view_of(spec: &BotDrawSpec<'_>) -> ViewTransform {
     let draw_size = draw_size_for(spec.size);
     let pose = spec.snap.pose;
-    let hop_lift = if spec.snap.hop { 3.5 } else { 0.0 };
     ViewTransform {
         draw_size,
         scale: draw_size / 100.0,
         pose,
-        y_shift_100: -(pose.breath * 0.8 + hop_lift),
+        y_shift_100: -(pose.breath * 0.8),
     }
 }
 
@@ -601,9 +600,9 @@ pub fn static_bot_body(
 /// display is two.
 pub const BODY_SCALE: f32 = 2.0;
 
-/// What a body's picture is warped for (`view_of`): the pose's place, turn, squash and breath, and a hop. A face whose
+/// What a body's picture is warped for (`view_of`): the pose's place, turn, squash and breath. A face whose
 /// eyes alone moved (a blink, a glance) keeps the picture it has.
-pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 9] {
+pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 8] {
     let p = spec.snap.pose;
     [
         p.x,
@@ -614,7 +613,6 @@ pub fn body_pose_key(spec: &BotDrawSpec<'_>) -> [u64; 9] {
         p.sx,
         p.sy,
         p.breath,
-        f64::from(u8::from(spec.snap.hop)),
     ]
     .map(f64::to_bits)
 }
@@ -653,7 +651,6 @@ pub fn turn_only(spec: &BotDrawSpec<'_>) -> BotSnapshot {
         ..locust_core::bot_rig::rest_pose(locust_core::bot_rig::BotAvatarState::Default)
     };
     snap.pose.w = p.w;
-    snap.hop = false;
     snap
 }
 

@@ -67,29 +67,24 @@ fn a_small_bots_waiting_ring_is_as_heavy_for_its_size_as_a_big_ones() {
 
 #[test]
 fn a_small_bots_shut_eyes_are_as_heavy_for_their_size_as_a_big_ones() {
-    // case: an eye shut past 0.22 of open is drawn as a line, 2.2 units of the face wide.
+    // case: a shut eye is the library's stroke, 2.8 units of the face wide.
     let mut snap = still_snapshot(false, false);
-    snap.shut = 1.0;
-    let white = |c: [f32; 4]| near(c, [255.0, 255.0, 255.0]) && c[3] > 0.99;
+    (snap.pose.blink_l, snap.pose.blink_r) = (1.0, 1.0);
     assert_as_heavy(
         "shut eye",
-        0.8,
+        0.0,
         |size| face_at("droid", BotFace::Eyes, size, false, &snap),
-        white,
+        |_| true,
     );
 }
 
 #[test]
-fn a_small_bots_smile_is_as_heavy_for_its_size_as_a_big_ones() {
-    // case: a mouth face's smile, 1.4 units of the face wide as its eyes are open.
+fn a_small_bots_open_eyes_are_as_heavy_for_their_size_as_a_big_ones() {
+    // case: an open eye is the library's stroke, 12.6 units of the face wide; a mouth under it changes no eye.
     let snap = still_snapshot(false, false);
-    let white = |c: [f32; 4]| near(c, [255.0, 255.0, 255.0]) && c[3] > 0.99;
-    assert_as_heavy(
-        "smile",
-        0.8,
-        |size| face_at("droid", BotFace::Mouth, size, false, &snap),
-        white,
-    );
+    for face in [BotFace::Eyes, BotFace::Mouth] {
+        assert_as_heavy("open eye", 0.0, |size| face_at("droid", face, size, false, &snap), |_| true);
+    }
 }
 
 #[test]

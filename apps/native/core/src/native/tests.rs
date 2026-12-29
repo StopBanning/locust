@@ -4063,6 +4063,34 @@ fn parse_looks_reads_bot_screen_and_pet_and_rejects_bad_pet() {
     assert_eq!(looks["tm_badpet"].pet, None);
 }
 
+/// Home, the sidebar and the editor read one saved look alike. They used to read it apart: Home drew the cat of a look
+/// whose hair is out of range while the editor showed, and on the next Save wrote, the seeded face.
+#[test]
+fn a_saved_look_is_read_the_same_for_every_face_and_for_the_editor() {
+    let looks_of = |avatar: serde_json::Value| {
+        let file = serde_json::json!({"schemaVersion": 1, "teammates": [{
+            "teammateId": "tm_abc", "name": "Abc", "role": "Code & Migrations", "createdAt": "2026-11-01T00:00:00Z",
+            "hue": "blue", "avatar": avatar,
+        }]});
+        parse_looks(&file.to_string()).remove("tm_abc").unwrap()
+    };
+    let cat = serde_json::json!({"shape": "cat", "face": "mouth", "screen": false});
+    let whole = serde_json::json!({"headwear": 5, "accessory": 0, "mouth": 0, "bot": cat});
+    assert_eq!(looks_of(whole).bot, Some(("cat".into(), "mouth".into())), "a good look is kept");
+    for odd in [
+        serde_json::json!({"headwear": 6, "accessory": 0, "mouth": 0, "bot": cat}),
+        serde_json::json!({"headwear": 0, "accessory": 0, "mouth": 0, "bot": {"shape": "nosuchshape", "face": "eyes"}}),
+        serde_json::json!({"headwear": 0, "accessory": 0, "mouth": 0, "bot": cat, "pet": {"source": "codex", "id": "builtin"}}),
+    ] {
+        assert!(crate::look_picker::avatar_from_json(&odd).is_none());
+        let look = looks_of(odd.clone());
+        assert_eq!((look.parts, look.bot, look.pet), (None, None, None), "{odd} is no look: its own seeded face");
+    }
+    let decimals = serde_json::json!({"headwear": 0.0, "accessory": 0.0, "mouth": 0.0});
+    let spec = crate::look_picker::avatar_from_json(&decimals).unwrap();
+    assert_eq!(looks_of(decimals).parts, Some([spec.headwear, spec.accessory, spec.mouth]));
+}
+
 /// A turn leaves the running list before its thread has done its ending (the relay's hand-off, rooms, Scout,
 /// carry-on). The engine guard a test holds waits for that ending too, so it never acts on the next test's store or
 /// relay: `relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run` hung when its first half's ending ran on

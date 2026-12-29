@@ -858,32 +858,19 @@ fn draw_screen_light(
 }
 
 pub fn draw_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
-    draw_bot_shape_with(spec, false, false)
+    draw_bot_shape_with(spec, false)
 }
 
 /// What `draw_bot_shape` draws over a lit body (`draw_bot_body`): the ring, the chest mark, the face and the dot,
 /// without the vector body, its parts and its sheen.
 pub fn draw_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
-    draw_bot_shape_with(spec, true, false)
-}
-
-
-/// HomeCover.tsx:541–560 asks for the stock rig; Bot.tsx:2212–2229 leaves
-/// optional screens to Terminal faces. Keep this paint choice at the cover,
-/// independent of how the app's other faces render when their screens are off.
-pub(crate) fn draw_cover_bot_face_shape(spec: &BotDrawSpec<'_>) -> Shape {
-    draw_bot_shape_with(spec, true, true)
-}
-
-/// The same stock eyes when the view cannot separate the lit body from the face.
-pub(crate) fn draw_stock_bot_shape(spec: &BotDrawSpec<'_>) -> Shape {
-    draw_bot_shape_with(spec, false, true)
+    draw_bot_shape_with(spec, true)
 }
 
 /// The plain stock rig eye in bot-avatars 0.2.2 (drawBotAvatarFrame's `ii`,
 /// `ri` and `tr` in dist/index.es.js), in the chosen body's face ink
 /// (Electron Bot.tsx:2251–2253,2272–2279,2335–2345).
-fn draw_cover_eyes(
+fn draw_bare_face(
     mut shape: Shape,
     spec: &BotDrawSpec<'_>,
     outline: &locust_core::bot_spec::Outline,
@@ -913,6 +900,13 @@ fn draw_cover_eyes(
     let mut plane = vt;
     plane.pose.yaw = 0.0;
     plane.pose.pitch = 0.0;
+    // The library's own projection (`tr`): a place on the sphere's front, how far it is narrowed there, and its nearness.
+    let on_sphere = |x: f64, y: f64| {
+        let az = (x / SPHERE).clamp(-1.0, 1.0).asin() + pose.yaw;
+        let el = (-y / SPHERE).clamp(-1.0, 1.0).asin() + pose.pitch;
+        let at = [SPHERE * az.sin() * el.cos(), -SPHERE * el.sin()];
+        (at, az.cos().max(0.02), el.cos().max(0.02), az.cos() * el.cos())
+    };
     for (side, blink) in [(-1.0, pose.blink_l), (1.0, pose.blink_r)] {
         let open = (pose.eye_open * (1.0 - blink)).clamp(0.0, 1.0);
         let pupil = awake * open;
@@ -925,13 +919,8 @@ fn draw_cover_eyes(
         let weight = pupil * 12.6 * heavy + shut * 2.8 + laugh * 4.4 + asleep * 4.0;
         let x = side * HALF_GAP + pose.look_x * (pupil + 0.5 * (shut + laugh));
         let y = y + pose.look_y * (pupil + 0.5 * shut);
-        let az = (x / SPHERE).clamp(-1.0, 1.0).asin() + pose.yaw;
-        let el = (-y / SPHERE).clamp(-1.0, 1.0).asin() + pose.pitch;
-        let depth = az.cos() * el.cos();
+        let (center, sx, sy, depth) = on_sphere(x, y);
         if depth <= 0.02 || weight <= 0.01 { continue; }
-        let center = [SPHERE * az.sin() * el.cos(), -SPHERE * el.sin()];
-        let sx = az.cos().max(0.02);
-        let sy = el.cos().max(0.02);
         let arc: Vec<_> = (0..=8).map(|i| {
             let t = f64::from(i) / 8.0;
             let x = center[0] + (2.0 * t - 1.0) * half * sx;
@@ -941,18 +930,71 @@ fn draw_cover_eyes(
         shape = shape.stroke_with(arc, false, weight as f32 * outline.face_scale as f32 * vt.scale * to_points,
             LineCap::Round, ink.alpha((depth * 5.0).min(1.0) as f32));
     }
+    if spec.face == BotFace::Mouth {
+        // The library's mouth (`ii`'s last block): a smile at rest, open at work, a small round one asleep.
+        let [idle, work, asleep] = pose.w;
+        let smile = (0.6 + 0.4 * idle) * (1.0 + 0.06 * pose.breath);
+        let open = (0.6 + 0.4 * work) * (1.0 + 0.25 * (-pose.y).max(0.0) / 26.0);
+        let round = 2.7 * asleep * (1.0 + 0.25 * pose.breath);
+        let mix = |a: f64, b: f64, c: f64| idle * a + work * b + asleep * c;
+        let outline_of_mouth = mouth_outline([
+            mix(6.5 * smile, 9.5 * open, round),
+            mix(1.9, 0.0, 0.0),
+            mix(2.0 / 3.0, 2.0 / 3.0, 0.0),
+            mix(3.53 * smile, 1.6 * open, -4.0 * round / 3.0),
+            mix(2.0 / 3.0, 0.0, 0.0),
+            mix(3.53 * smile, 17.3 * open, 4.0 * round / 3.0),
+        ]);
+        let (center, sx, sy, depth) = on_sphere(pose.look_x * 0.35, mix(12.5, 11.6, 15.5));
+        if depth > 0.02 {
+            let points = outline_of_mouth.into_iter().map(|[x, y]| {
+                plane.map([
+                    outline.face_x + (center[0] + x * sx) * outline.face_scale,
+                    outline.face_y + (center[1] + y * sy) * outline.face_scale,
+                ], 0.0)
+            }).collect::<Vec<_>>();
+            shape = shape.fill(points, ink.alpha((depth * 5.0).min(1.0) as f32));
+        }
+    }
     shape
 }
 
-fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool, cover_eyes: bool) -> Shape {
+/// The library's mouth path (`ci` in bot-avatars 0.2.2): half width, half thickness at the corners, and how far the
+/// upper and the lower edge are pulled, sideways and down.
+fn mouth_outline([half, thick, upper_in, upper, lower_in, lower]: [f64; 6]) -> Vec<[f64; 2]> {
+    const CORNER: f64 = 0.684;
+    let (across, down) = (thick * CORNER.sin(), thick * CORNER.cos());
+    let (round_x, round_y) = (4.0 / 3.0 * down, 4.0 / 3.0 * across);
+    let start = [-half + across, -down];
+    let curves = [
+        [[-half + upper_in * half, upper - thick], [half - upper_in * half, upper - thick], [half - across, -down]],
+        [[half - across + round_x, -down - round_y], [half + across + round_x, down - round_y], [half + across, down]],
+        [[half - lower_in * half, lower + thick], [-half + lower_in * half, lower + thick], [-half - across, down]],
+        [[-half - across - round_x, down - round_y], [start[0] - round_x, start[1] - round_y], start],
+    ];
+    let mut at = start;
+    let mut points = vec![start];
+    for [a, b, end] in curves {
+        for step in 1..=8 {
+            let t = f64::from(step) / 8.0;
+            let u = 1.0 - t;
+            points.push(std::array::from_fn(|i| {
+                u * u * u * at[i] + 3.0 * u * u * t * a[i] + 3.0 * u * t * t * b[i] + t * t * t * end[i]
+            }));
+        }
+        at = end;
+    }
+    points
+}
+
+fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool) -> Shape {
     let draw_size = draw_size_for(spec.size);
     let scale = draw_size / 100.0;
     // Rune takes stroke widths in the element's points, not the view box's units: a small bot's view box is drawn
     // at twice its size (`draw_size_for`), so a width worked out in the view box is given at this much of itself.
     let to_points = spec.size / draw_size;
     let pose = spec.snap.pose;
-    let hop_lift = if spec.snap.hop { 3.5 } else { 0.0 };
-    let y_shift_100 = -(pose.breath * 0.8 + hop_lift);
+    let y_shift_100 = -(pose.breath * 0.8);
     let vt = ViewTransform {
         draw_size,
         scale,
@@ -1032,24 +1074,8 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool, cover_eyes: bool)
     s = draw_chest_mark(s, &outline, &vt, &body_css, to_points);
 
     // Visor & Face expressions in 0..100 face space.
-    let gaze_x = (pose.look_x + spec.snap.lag_x * 0.25).clamp(-1.3, 1.3) * 3.2;
-    let gaze_y = (pose.look_y + spec.snap.lag_y * 0.25).clamp(-1.1, 1.1) * 2.4;
-    let visor = visor_of(&outline, spec.face);
-    let visor_pts_100: Vec<[f64; 2]> = visor_outline(visor)
-        .into_iter()
-        .map(|[vx, vy]| [outline.face_x + vx * outline.face_scale + gaze_x * 0.35, outline.face_y + vy * outline.face_scale + gaze_y * 0.35])
-        .collect();
-    let visor_poly = transform_poly(&visor_pts_100, &vt, 0.0);
-
-    let eye_sep = 11.5 * outline.face_scale;
-    let left_eye = [
-        outline.face_x + gaze_x - eye_sep,
-        outline.face_y + visor.y * outline.face_scale - 1.0 + gaze_y,
-    ];
-    let right_eye = [
-        outline.face_x + gaze_x + eye_sep,
-        outline.face_y + visor.y * outline.face_scale - 1.0 + gaze_y,
-    ];
+    // A screen has no mouth (Bot.tsx 2212-2215): its glass and its eyes sit as they do on the plain face.
+    let visor = visor_of(&outline, BotFace::Eyes);
     let open_l = (pose.eye_open * (1.0 - pose.blink_l) * (1.0 - spec.snap.shut)).clamp(0.05, 1.0);
     let open_r = (pose.eye_open * (1.0 - pose.blink_r) * (1.0 - spec.snap.shut)).clamp(0.05, 1.0);
 
@@ -1068,7 +1094,7 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool, cover_eyes: bool)
         };
         let stroke_px = scale * to_points;
         s = draw_bot_screen_glass(s, visor, &on_face, &body_css, scale * fs as f32);
-        let eye_y = if spec.face == BotFace::Mouth { -3.5 } else { 1.0 };
+        let eye_y = 1.0;
         let laid = screen_eye_layout(visor, [&pair[0], &pair[1]], [0.0, spec.snap.lag_y / 0.5], eye_y);
         let centre = |[x, y]: [f64; 2]| [outline.face_x + x * fs, outline.face_y + y * fs];
         let glass: Vec<[f32; 2]> = visor_outline(visor).into_iter().map(on_face).collect();
@@ -1096,53 +1122,8 @@ fn draw_bot_shape_with(spec: &BotDrawSpec<'_>, body_lit: bool, cover_eyes: bool)
                 glow_sigma: Some(1.6 * stroke_px),
             },
         );
-    } else if cover_eyes {
-        s = draw_cover_eyes(s, spec, &outline, &body_css, vt, to_points);
     } else {
-        s = s.fill(visor_poly, rgba8(14, 18, 26, 232));
-        let eye_rx = (3.4 * outline.face_scale as f32) * scale;
-        let eye_ry_base = (4.8 * outline.face_scale as f32) * scale;
-        let lp = vt.map(left_eye, 0.0);
-        let rp = vt.map(right_eye, 0.0);
-        for (p, open) in [(lp, open_l), (rp, open_r)] {
-            if open < 0.22 {
-                s = s.line(
-                    [p[0] - eye_rx, p[1]],
-                    [p[0] + eye_rx, p[1]],
-                    (2.2 * scale * to_points).max(0.8),
-                    LineCap::Round,
-                    Color::WHITE,
-                );
-            } else {
-                let ry = (eye_ry_base * (open as f32)).max(0.6);
-                s = s.fill(disc_points(p[0], p[1], eye_rx, ry, 14), Color::WHITE);
-                if ry > 1.3 {
-                    s = s.fill(
-                        disc_points(
-                            p[0] - eye_rx * 0.28,
-                            p[1] - ry * 0.28,
-                            eye_rx * 0.3,
-                            ry * 0.25,
-                            8,
-                        ),
-                        rgba8(255, 255, 255, 200),
-                    );
-                }
-            }
-        }
-        if spec.face == BotFace::Mouth {
-            let mw = 9.0 * outline.face_scale;
-            let my = outline.face_y + (visor.y + 8.5) * outline.face_scale + gaze_y;
-            let smile_curve: Vec<[f32; 2]> = (-4..=4)
-                .map(|i| {
-                    let t = (i as f64) / 4.0;
-                    let sag = (1.0 - t * t) * 3.2 * (1.0 + pose.laugh * 0.5);
-                    vt.map([outline.face_x + gaze_x + t * mw, my + sag], 0.0)
-                })
-                .collect();
-            let sw = ((eye_openness(spec.size as f64) as f32) * scale * 1.4 * to_points).max(0.8);
-            s = s.stroke_with(smile_curve, false, sw, LineCap::Round, Color::WHITE);
-        }
+        s = draw_bare_face(s, spec, &outline, &body_css, vt, to_points);
     }
 
     // Presence dot using anchored `(dot.x, dot.y)`.
@@ -1279,7 +1260,8 @@ pub fn draw_buddy_shape(spec: &BuddyDrawSpec<'_>) -> Shape {
         s = s.stroke_with(
             disc_points(draw_size * 0.5, draw_size * 0.5, r, r, 32),
             true,
-            (draw_size * 0.035).max(1.0),
+            // Rune takes a stroke in the element's points, not the drawing's, which a small face has twice as many of.
+            (spec.size * 0.035).max(1.0),
             LineCap::Round,
             rgba8(245, 166, 35, 220),
         );
@@ -1643,9 +1625,7 @@ fn still_snapshot(screen: bool, plush: bool) -> BotSnapshot {
         flash_progress: 1.0,
         power_on: None,
         shut: 0.0,
-        lag_x: 0.0,
         lag_y: 0.0,
-        hop: false,
         screen,
         plush,
         s_seconds: 0.0,
@@ -1787,3 +1767,7 @@ mod the_lit_body_paints_hairs_and_outlines_tests;
 #[cfg(test)]
 #[path = "job165_face_presence_tests.rs"]
 mod job165_face_presence_tests;
+
+#[cfg(test)]
+#[path = "bare_faces_are_the_librarys_tests.rs"]
+mod bare_faces_are_the_librarys_tests;
