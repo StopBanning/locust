@@ -92,7 +92,11 @@ impl Hash for Words<'_> {
                 inner.len().hash(h);
                 for b in inner { Words(b).hash(h); }
             }
-            Block::Code(_) | Block::Rule | Block::Table(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
+            Block::Table(t) => {
+                for a in &t.align { (*a as u8).hash(h); }
+                (&t.head, &t.rows, t.open).hash(h);
+            }
+            Block::Code(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
         }
     }
 }
@@ -468,7 +472,10 @@ impl Renderer {
             };
             if let Some(look) = look.filter(|_| !self.streaming || i + 1 < blocks.len()) && let Some(items) = self.own_words(b) {
                 let seat = (&key, top.to_bits(), flow.map(|_| mb.to_bits()));
-                let words = rune::memo::digest(&(look, seat, Words(b)));
+                // A table's columns are measured as it is built: in the fonts of the moment, the room the text has, and
+                // whether it scrolls sideways.
+                let measured = matches!(b, Block::Table(_)).then(|| (rune::text::font_epoch(), self.scroll_wide, self.flow.get().inset.to_bits()));
+                let words = rune::memo::digest(&(look, seat, Words(b), measured));
                 c = c.child(rune::memo::cached(words, || {
                     FINISHED_BUILT.with(|n| n.set(n.get() + 1));
                     seated(self.block(b, maps.get(i).unwrap_or(&empty)))
@@ -517,13 +524,17 @@ impl Renderer {
     fn own_words_at(&self, b: &Block, task: &mut usize) -> Option<usize> {
         let first = *task;
         let menu = self.on_link_secondary.as_ref().and_then(|wire| wire.code.as_ref());
+        let asks = |inl: &Inline| !inl.links.is_empty() || inl.spans.iter().any(|&(a, b, style)| match style {
+            Style::Code => menu.is_some_and(|menu| inl.text.get(a..b).is_some_and(|words| menu(words).is_some())),
+            _ => false,
+        });
         match b {
             Block::Para(inl) | Block::Heading(_, inl) => {
-                let asks = !inl.links.is_empty() || inl.spans.iter().any(|&(a, b, style)| match style {
-                    Style::Code => menu.is_some_and(|menu| inl.text.get(a..b).is_some_and(|words| menu(words).is_some())),
-                    _ => false,
-                });
-                if asks { return None; }
+                if asks(inl) { return None; }
+            }
+            // Its column widths are measured as it is built, so it is kept with the fonts it was measured in.
+            Block::Table(t) => {
+                if t.head.iter().chain(t.rows.iter().flatten()).any(asks) { return None; }
             }
             Block::List { items, .. } => {
                 for item in items {
@@ -533,7 +544,7 @@ impl Renderer {
                 }
             }
             Block::Quote(inner) => for b in inner { self.own_words_at(b, task)?; },
-            Block::Code(_) | Block::Rule | Block::Table(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => return None,
+            Block::Code(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => return None,
         }
         Some(*task - first)
     }
