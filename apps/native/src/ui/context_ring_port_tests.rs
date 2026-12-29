@@ -291,3 +291,30 @@ fn the_estimate_and_the_advice_keep_their_own_line_heights() {
         }
     }
 }
+
+// Composer.tsx:835–836 gives the open context menu the common Escape dismissal.
+// A press on the ring has moved focus out of the person's unfinished message.
+#[inline(never)]
+fn job259_ring_window() -> Box<rune::Runtime<State>> {
+    let mut rt = Box::new(window(with_context(false)));
+    rt.on_key = Some(crate::on_key);
+    rt
+}
+
+#[test]
+fn job259_escape_closes_the_context_ring_without_erasing_the_draft() {
+    let mut rt = job259_ring_window();
+    press(&mut rt, "composer");
+    rt.paste("Keep this note");
+    settle(&mut rt);
+    assert_eq!(part(&rt, "composer").text.as_deref(), Some("Keep this note"));
+    press(&mut rt, "context-ring");
+    assert!(part(&rt, "context-ring").focused);
+    assert!(rt.find("context-ring-menu").is_some());
+    rt.key(rune::Key::Escape.into());
+    settle(&mut rt);
+    assert_eq!(part(&rt, "composer").text.as_deref(), Some("Keep this note"),
+        "Escape belongs to the menu, not to the unfinished message behind it");
+    assert!(rt.find("context-ring-menu").is_none());
+    assert!(part(&rt, "context-ring").focused);
+}

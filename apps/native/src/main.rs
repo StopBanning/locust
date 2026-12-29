@@ -3073,6 +3073,15 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             thread_view::close_composer_menus(s);
             return true;
         }
+        // Composer.tsx:835–836, useDismissOnOutsidePress.ts:35–37. Dismiss
+        // the context menu before Escape can clear the draft behind its ring.
+        if s.runtime_commands.ring_open && pages::is(s, pages::Page::Conversation)
+            && s.ledger.is_some() && (runtime_commands_ui::offer(s).is_some()
+                || runtime_commands_ui::compact_settings_possible(s))
+        {
+            s.runtime_commands.ring_open = false;
+            return true;
+        }
         if s.terminal.open && s.terminal.menu {
             s.terminal.menu = false;
             return true;
