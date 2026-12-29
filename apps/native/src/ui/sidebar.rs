@@ -2455,14 +2455,12 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         strip = strip.child(
             // `.lc-faces__more` (shell.css:20769): 26 high, padding 0 4, a hairline, radius 7, mono 11.5, muted;
             // text-secondary on the hover surface under the pointer.
-            row().key("sidebar-faces-more").h(26.0).px(TEAM_PAD).center().radius(TEAM_RADIUS).border(1.0, l.c("border-hairline"))
+            roster_navigation_button(l, row().key("sidebar-faces-more").h(26.0).px(TEAM_PAD).center().radius(TEAM_RADIUS).border(1.0, l.c("border-hairline"))
                 .hover(l.c("hover-surface")).hover_group()
                 .child(text(format!("+{rest}")).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted"))
                     .group_color(l.c("text-secondary")))
-                .role("button")
                 .label(format!("{rest} more on the team — open the roster"))
-                .help(format!("{rest} more on the team — open the roster"))
-                .on_press(crate::people_panel::open),
+                .help(format!("{rest} more on the team — open the roster"))),
         );
     }
     // `.lc-faces__team` (shell.css:20145 at 3f8b2e0b2): pushed to the end, so however many faces there are the way to
@@ -2481,16 +2479,23 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
     let team_title = format!("Team ({})", window_keys("Ctrl 2"));
     // `margin-left: auto`: the pill takes the strip's end, one gap after the last face.
     strip = strip.child(row().grow(1.0).justify_end().child(
-        team.child(crate::look::controls::glyph(l, &crate::look::icons::USERS, 13.0, Some(team_ink)).group_color(lit))
+        roster_navigation_button(l, team.child(crate::look::controls::glyph(l, &crate::look::icons::USERS, 13.0, Some(team_ink)).group_color(lit))
             .child(text("Team").font(type_::SIDEBAR_CAPTION).color(team_ink).group_color(lit)
                 .key("sidebar-faces-team-words"))
-            .role("button")
             .label("Team")
             .current_page(on_team)
-            .help(team_title)
-            .on_press(crate::people_panel::open),
+            .help(team_title)),
     ));
     Some(strip)
+}
+
+/// Sidebar.tsx:1303–1316: the Team and +N controls use the same ordinary
+/// roster navigation. Both have the existing keyboard-only button ring.
+fn roster_navigation_button(l: &crate::look::controls::Look, button: El) -> El {
+    button.role("button").focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .on_key(enter_on_conversation_button(|s, _| crate::people_panel::open(s)))
+        .on_press(crate::people_panel::open)
 }
 
 /// A face in the strip: `BOT_SIZE.sidebarFaces` (botSizes.ts:27), 32, in the 268 column both apps now have.

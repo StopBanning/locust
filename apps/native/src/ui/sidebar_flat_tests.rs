@@ -1077,3 +1077,51 @@ fn job259_wide_footer_board_and_settings_take_real_keyboard_presses(){
         }
     }
 }
+
+// Sidebar.tsx:1303–1316. Both the rest-of-roster button and the named Team
+// button are real buttons. With twelve teammates +8 is a positive seat.
+#[inline(never)]
+fn job259_roster_keys_window(dark:bool)->Box<Runtime<State>>{
+    let mut s=state(team(12),vec![conv("m_one","Example conversation","T0",0)]);
+    s.appearance=Some(dark);
+    s.layout_pref="wide".into();
+    s.browser.initialized=true;
+    crate::pages::show(&mut s,crate::pages::Page::Home);
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1240.,860.),Env::new(dark,1.0)));
+    rt.on_key=Some(crate::on_key);
+    for _ in 0..8 {rt.frame(0.05);}
+    rt
+}
+fn job259_tab_roster_button(rt:&mut Runtime<State>,target:&str,key:Key){
+    let actual=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(target)).expect("visible roster button");
+    assert_eq!(actual.role,"button");
+    assert!(actual.visible[2]>0.0&&actual.visible[3]>0.0);
+    assert!(!crate::pages::is(&rt.state,crate::pages::Page::Team));
+    for _ in 0..160 {
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some(target)){break;}
+        rt.key(Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some(target)),"Tab never reached {target}");
+    rt.key(key.into());
+    for _ in 0..8 {rt.frame(0.05);}
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Team),"the real key must open Team from {target}");
+}
+#[test]
+fn job259_wide_team_button_has_a_real_keyboard_entrance(){
+    for dark in [true,false] {
+        for key in [Key::Enter,Key::Text(" ".into())] {
+            let mut rt=job259_roster_keys_window(dark);
+            job259_tab_roster_button(&mut rt,"sidebar-faces-team",key);
+        }
+    }
+}
+#[test]
+fn job259_wide_roster_overflow_has_a_real_keyboard_entrance(){
+    for dark in [true,false] {
+        for key in [Key::Enter,Key::Text(" ".into())] {
+            let mut rt=job259_roster_keys_window(dark);
+            assert!(texts(&rt).iter().any(|s|s=="+8"));
+            job259_tab_roster_button(&mut rt,"sidebar-faces-more",key);
+        }
+    }
+}
