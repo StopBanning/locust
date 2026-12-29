@@ -748,6 +748,7 @@ pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
     let mut gate = crate::shared_write::lock(store, "workspace.json")?;
     write_open_folder(store,path,&mut gate).map(|_|())
 }
+pub use crate::shared_write::SAVED_ELSEWHERE;
 /// Local window chooser: obtain BOTH mutation gates without waiting before
 /// changing the registry or open-folder receipt. Worker roads keep the
 /// existing blocking calls. The order here is workspace then registry;

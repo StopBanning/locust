@@ -18,6 +18,9 @@ pub(crate) type LockFile=crate::store_windows::Held;
 #[cfg(not(windows))]
 pub(crate) type LockFile=File;
 
+/// What a save says when another one holds the file.
+pub const SAVED_ELSEWHERE: &str = "Another Locust is saving this data. Nothing was changed; please try again.";
+
 #[derive(Debug)]
 pub struct Locked(LockFile);
 
@@ -116,7 +119,7 @@ pub(crate) fn hold(dir: &std::path::Path, name: &str) -> Result<Locked, String> 
         match file.try_lock() {
             Ok(()) => return Ok(Locked::new(file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+            Err(TryLockError::WouldBlock) => return Err(SAVED_ELSEWHERE.into()),
             Err(TryLockError::Error(e)) => return Err(e.to_string()),
         }
     }
@@ -132,7 +135,7 @@ pub(crate) fn try_lock_at(store: &Store, dir: &std::path::Path, name: &str) -> R
     let file = open_at(store, dir, name)?;
     match file.try_lock() {
         Ok(()) => Ok(Locked::new(file)),
-        Err(TryLockError::WouldBlock) => Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+        Err(TryLockError::WouldBlock) => Err(SAVED_ELSEWHERE.into()),
         Err(TryLockError::Error(e)) => Err(e.to_string()),
     }
 }
@@ -174,7 +177,7 @@ pub(crate) fn lock(store: &Store, name: &str) -> Result<Locked, String> {
                 tell_contention_for_test();
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+            Err(TryLockError::WouldBlock) => return Err(SAVED_ELSEWHERE.into()),
             Err(TryLockError::Error(e)) => return Err(e.to_string()),
         }
     }
