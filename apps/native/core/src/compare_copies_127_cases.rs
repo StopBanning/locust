@@ -145,3 +145,19 @@ fn discarding_a_column_never_takes_a_branch_the_person_made() {
     let left = run_git_text(&["branch", "--list", "--format=%(refname:short)", "locust/*"], &folder).unwrap();
     assert_eq!(left.lines().collect::<Vec<_>>(), ["locust/cmp_1-b", "locust/fix-login"], "only the column's own is gone");
 }
+
+/// One whose name begins with the column's is the person's all the same.
+#[test]
+fn discarding_a_column_leaves_a_branch_that_only_begins_with_its_name() {
+    let scratch = Scratch::new();
+    let folder = project(&scratch.0);
+    let copies = scratch.0.join("copies");
+    for (branch, own) in [("locust/cmp_1-a-followup", false), ("locust/compare-cmp_1-a-2", false), ("locust/cmp_1-a", true), ("locust/compare-cmp_1-a-cmp_1-a", true)] {
+        let a = ensure_compare_worktree(&folder, "cmp_1", CompareSlotId::A, &copies, None).unwrap();
+        run_git_text(&["checkout", "-q", "-b", branch], &a).unwrap();
+        discard_compare_worktrees(&folder, "cmp_1", &[CompareSlotId::A], &copies);
+        assert!(!a.exists());
+        let left = run_git_text(&["branch", "--list", "--format=%(refname:short)", branch], &folder).unwrap();
+        assert_eq!(left.trim().is_empty(), own, "{branch}");
+    }
+}

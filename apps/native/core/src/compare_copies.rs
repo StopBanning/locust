@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 pub const COMPARE_ROOT_ENV: &str = "LOCUST_COMPARE_ROOT";
 pub const COPY_DIFF_CHARS: usize = 6_000;
@@ -204,15 +205,30 @@ pub fn bounded_copy_diff(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! { static GIT_LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) }; }
+
+/// How long one git call may take: a filter of the project's own that never answers would hold up every Keep behind it.
+/// One that reads or writes the files themselves gets Electron's 15 minutes (worktrees.ts:57).
+fn git_limit(args: &[&str]) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = GIT_LIMIT.get() { return limit; }
+    let works_on_the_files = matches!(args.first(), Some(&("add" | "apply"))) || args.starts_with(&["worktree", "add"])
+        || args.iter().any(|arg| arg.starts_with("--output="));
+    Duration::from_secs(if works_on_the_files { 15 * 60 } else { 2 * 60 })
+}
+
 fn run_git_output(args: &[&str], cwd: &Path) -> Result<(i32, Vec<u8>, String), String> {
     let (lock_key, lock_value) = crate::git_quiet::NO_OPTIONAL_LOCKS;
-    let out = Command::new("git")
-        .args(["-c", "core.fsmonitor=false"])
-        .args(args)
-        .env(lock_key, lock_value)
-        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
-        .output()
-        .map_err(|e| format!("git could not run: {e}"))?;
+    let limit = git_limit(args);
+    let mut command = Command::new("git");
+    command.args(["-c", "core.fsmonitor=false"]).args(args).env(lock_key, lock_value)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?);
+    let out = crate::session_import::output_within(&mut command, limit).map_err(|e| if e.kind() == std::io::ErrorKind::TimedOut {
+        format!("git {}: took longer than {} s and was stopped.", args.first().unwrap_or(&""), limit.as_secs())
+    } else {
+        format!("git could not run: {e}")
+    })?;
     let code = out.status.code().unwrap_or(-1);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     Ok((code, out.stdout, stderr))
@@ -548,11 +564,12 @@ pub fn discard_compare_worktrees(
             let target = root.join(&name);
             let Ok(target_str)=crate::child_paths::text(&target) else{continue;};
             let recorded = crate::worktrees::recorded_branch_of(&porcelain, &target);
-            // Only a branch that carries this column's own id is its own: `locust/<id>-<slot>`, or Electron's
-            // `locust/compare-<id>-<slot>`. A column starts on no branch, so any other `locust/` one it was switched to
-            // is the person's: Commit to a new branch names them so.
-            let own = [format!("locust/{name}"), format!("locust/compare-{}", name.to_lowercase())];
-            if own.iter().any(|own| recorded.starts_with(own.as_str())) {
+            // Only the names a column's branch is ever given are its own: `locust/<id>-<slot>`, and Electron's two
+            // (worktree-name.ts `branchNameFor`, `distinctBranchNameFor`). A column starts on no branch, so any other
+            // `locust/` one it was switched to is the person's, one that begins with the column's name included.
+            let id = name.to_lowercase();
+            let own = [format!("locust/{name}"), format!("locust/compare-{id}"), format!("locust/compare-{id}-{id}")];
+            if own.contains(&recorded) {
                 branches.push(recorded);
             } else {
                 branches.extend(own);
@@ -705,9 +722,15 @@ fn same_file(mine: &Path, theirs: &Path) -> bool {
     }
 }
 
-/// Whether a folder lists a file under exactly this name: a disk that takes `Notes.md` for `notes.md` answers for both.
-fn spelled_so(path: &Path) -> bool {
-    path.parent().and_then(|folder| fs::read_dir(folder).ok()).is_some_and(|entries| entries.flatten().any(|entry| Some(entry.file_name().as_os_str()) == path.file_name()))
+/// Whether `rel` is there under exactly these names, its folders' too: a disk that takes `Docs/Notes.md` for
+/// `docs/notes.md` answers for both.
+fn spelled_so(root: &Path, rel: &str) -> bool {
+    let mut at = root.to_path_buf();
+    rel.split('/').all(|name| {
+        let listed = fs::read_dir(&at).is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name));
+        at.push(name);
+        listed
+    })
 }
 
 /// Keep this one, for a column that worked in a git worktree (Electron's `bringIn`): its changes from where it was cut
@@ -738,7 +761,7 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     for path in &files { *names.entry(path.to_lowercase()).or_default() += 1; }
     let (there, coming): (Vec<&String>, Vec<&String>) = files.iter().partition(|path| {
         matches!((in_folder(folder, path), in_folder(&target, path)), (Ok(mine), Ok(theirs))
-            if (names[&path.to_lowercase()] == 1 || spelled_so(&mine) == spelled_so(&theirs)) && same_file(&mine, &theirs))
+            if (names[&path.to_lowercase()] == 1 || spelled_so(folder, path) == spelled_so(&target, path)) && same_file(&mine, &theirs))
     });
     if coming.is_empty() {
         return Ok(BringIn::Brought(files));
@@ -1215,12 +1238,51 @@ mod worktree_keep_tests {
         let brought = BringIn::Brought(["README.md", "Readme.md"].map(String::from).to_vec());
         if one_name {
             assert!(keep().is_err(), "git cannot change only the capitals on this disk");
-            assert!(spelled_so(&t.folder.join("README.md")), "nothing was touched");
+            assert!(spelled_so(&t.folder, "README.md"), "nothing was touched");
             // Renamed by hand, there is nothing left to bring.
             fs::rename(t.folder.join("README.md"), t.folder.join("Readme.md")).unwrap();
         }
         assert_eq!(keep().unwrap(), brought);
-        assert!(spelled_so(&t.folder.join("Readme.md")) && !spelled_so(&t.folder.join("README.md")));
+        assert!(spelled_so(&t.folder, "Readme.md") && !spelled_so(&t.folder, "README.md"));
+    }
+
+    /// The same for a folder's name: the file's own did not change, and its words are the same.
+    #[test]
+    fn a_folder_whose_capitals_changed_is_brought_in_or_refused_and_never_called_done() {
+        let t = two_columns();
+        fs::create_dir(t.folder.join("Docs")).unwrap();
+        fs::write(t.folder.join("Docs/plan.md"), "the plan\n").unwrap();
+        git(&["add", "."], &t.folder);
+        git(&["commit", "-q", "-m", "a plan"], &t.folder);
+        let base = git(&["rev-parse", "HEAD"], &t.folder).trim().to_owned();
+        let copy = ensure_compare_worktree(&t.folder, "cmp_2", CompareSlotId::A, &t.copies, Some(&base)).unwrap();
+        git(&["mv", "Docs", "moving"], &copy);
+        git(&["mv", "moving", "docs"], &copy);
+        let keep = || bring_in_compare_worktree(&t.folder, "cmp_2", CompareSlotId::A, &t.copies, Some(&base));
+        if t.folder.join("docs").exists() {
+            assert!(keep().is_err(), "git cannot change only the capitals on this disk");
+            assert!(spelled_so(&t.folder, "Docs/plan.md"), "nothing was touched");
+            fs::rename(t.folder.join("Docs"), t.folder.join("docs")).unwrap();
+        }
+        assert_eq!(keep().unwrap(), BringIn::Brought(["Docs/plan.md", "docs/plan.md"].map(String::from).to_vec()));
+        assert!(spelled_so(&t.folder, "docs/plan.md") && !spelled_so(&t.folder, "Docs/plan.md"));
+    }
+
+    /// worktrees.ts:412: a filter of the project's own that never answers is stopped, or every Keep would wait behind it.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_never_answers_is_stopped_and_said() {
+        let t = two_columns();
+        git(&["config", "filter.stuck.clean", "sleep 60"], &t.folder);
+        fs::write(t.a.join(".gitattributes"), "*.stuck filter=stuck\n").unwrap();
+        fs::write(t.a.join("one.stuck"), "never read\n").unwrap();
+        GIT_LIMIT.set(Some(Duration::from_secs(1)));
+        let began = std::time::Instant::now();
+        let kept = bring_in_compare_worktree(&t.folder, "cmp_1", CompareSlotId::A, &t.copies, Some(&t.base));
+        GIT_LIMIT.set(None);
+        assert_eq!(kept.unwrap_err(), "git add: took longer than 1 s and was stopped.");
+        assert!(began.elapsed() < Duration::from_secs(30));
+        assert!(status(&t.folder).is_empty(), "nothing came into the project");
     }
 
     /// The same words are not the same file when one is to be run and the other is not.
