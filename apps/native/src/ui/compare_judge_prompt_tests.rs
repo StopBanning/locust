@@ -126,7 +126,7 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
 struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool, Mutex<Option<ReceiptFault>>,
-    Mutex<Option<Result<Vec<String>,String>>>,Mutex<Vec<String>>,Mutex<Option<crate::store::Store>>);
+    Mutex<Option<Result<Vec<String>,String>>>,Mutex<Vec<String>>,Mutex<Option<crate::store::Store>>,Mutex<Option<(Option<usize>, String)>>);
 struct ReceiptFault {
     store:crate::store::Store,
     fail_at:usize,
@@ -169,6 +169,7 @@ impl EngineApi for FakeEngine {
         Some(locust_core::engine_api::PresentationReads::from_local(self))
     }
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
+        let marked = origin.window_send_id.is_some();
         let count = {
             let mut calls = self.0.lock().unwrap();
             calls.push((job, origin));
@@ -185,10 +186,13 @@ impl EngineApi for FakeEngine {
             gate.release.recv_timeout(std::time::Duration::from_secs(30))
                 .expect("The window answers while this host request waits.");
         }
+        if let Some((at, reason)) = self.8.lock().unwrap().as_ref() {
+            if at.is_none_or(|at| at == count) { return Err(reason.clone()); }
+        }
         if self.3.load(std::sync::atomic::Ordering::SeqCst) || self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("The fixture judge refused the draft.".into());
         }
-        if let Some(fault)=self.4.lock().unwrap().as_ref(){
+        if let Some(fault)=self.4.lock().unwrap().as_ref() && marked{
             let calls=self.0.lock().unwrap();let (job,origin)=&calls[count-1];
             return fault.answer(count,job,origin);
         }
@@ -1410,4 +1414,240 @@ fn c404_two_captured_tag_sends_each_land_their_own_receipt() {
     assert!(calls[0].0.prompt.starts_with("First packet"));
     assert_eq!(calls[1].0.teammate.id, "tm_second_tag");
     assert!(calls[1].0.prompt.starts_with("Second packet"));
+}
+
+// The Send button owns its exact tag/point/file packet through the column
+// admissions. The fake engine never invokes an installed runtime.
+#[test]
+fn job258_f4501_launch_refusal_returns_packet_to_its_original_draft() {
+    if !in_a_child("job258_f4501_launch_refusal_returns_packet_to_its_original_draft", "LOCUST_F4501_LAUNCH_CHILD") { return }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: std::thread::current().id(), entered: enter, release: released });
+    engine.3.store(true, std::sync::atomic::Ordering::SeqCst);
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dirs, _store, mut rt) = crate::compare_window_tests::boxed_window();
+    press(&mut rt, "compare-mode-chip");
+    press(&mut rt, "compare-mode-compare");
+    rt.update(|s,_| {
+        let mut other = s.teammates[0].clone();
+        other.id = "tm_tagged".into(); other.name = "Fixture tagged peer".into();
+        // apply_team creates a conversation seat for every real teammate.
+        s.conversations.entry(other.id.clone()).or_default();
+        s.teammates.push(other);
+        crate::composer_wiring::sync_draft_key(s);
+        s.tagged = vec!["tm_tagged".into()];
+        s.attached = vec!["fixture-original.md".into()];
+        point_at(s,"original");
+    });
+    let original = crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+    let original_mate = rt.state.teammates[rt.state.selected].id.clone();
+    settle(&mut rt);
+    press(&mut rt, "composer");
+    rt.paste("Original question");
+    settle(&mut rt);
+    let (wake,woken)=mpsc::channel();
+    set_file_work_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    press(&mut rt,"send");
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    // No tag may race ahead of the first column's held admission.
+    assert_eq!(engine.0.lock().unwrap().len(),1);
+    assert!(!rt.state.tag_active);
+    press(&mut rt,"compare-mode-chip");
+    press(&mut rt,"compare-mode-direct");
+    press(&mut rt,"composer");
+    rt.paste("Typing while the first Send waits");
+    settle(&mut rt);
+    rt.update(|s,_| {
+        s.selected_ready=true;s.route_can_run=true;
+        let held=s.compare.file_request.take().expect("the original packet remains in flight");
+        let otherwise_sendable=crate::can_send(s);
+        s.compare.file_request=Some(held);
+        assert!(otherwise_sendable,"the fixture isolates the held-packet guard from other Send refusals");
+    });
+    assert!(!crate::can_send(&rt.state), "Direct cannot start another first send while Compare owns this key");
+    press(&mut rt,"send");
+    assert_eq!(engine.0.lock().unwrap().len(),1);
+    // The old box has newer words; never overwrite them on return.
+    // The real face press captures the departing draft key before it changes
+    // the selected teammate. Updating selected first lost the test fixture's own newer words.
+    press(&mut rt,"teammate-tm_tagged");
+    rt.update(|s,_|{
+        s.draft.replace_text("Another question");
+        s.attached=vec!["newer.md".into()];
+        point_at(s,"elsewhere");
+    });
+    let current=crate::composer_wiring::conversation_draft_key(&rt.state).unwrap();
+    assert_ne!(current,original);
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{poll_file_work(s);});
+    assert_eq!(rt.state.draft.text,"Another question");
+    assert_eq!(rt.state.attached,["newer.md"]);
+    assert!(rt.state.tagged.is_empty());
+    assert_eq!(rt.state.page_points.chips.len(),1);
+    assert_eq!(engine.0.lock().unwrap().len(),2);
+    press(&mut rt,&format!("teammate-{original_mate}"));
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(),Some(original.as_str()));
+    assert_eq!(rt.state.draft.text,"Original question\n\nTyping while the first Send waits");
+    assert_eq!(rt.state.attached,["fixture-original.md"]);
+    assert_eq!(rt.state.tagged,["tm_tagged"]);
+    assert_eq!(rt.state.page_points.chips[0].point.selector(),"button#original");
+}
+
+#[test]
+fn job258_f4501_unknown_ask_never_returns_or_dispatches_the_packet() {
+    if !in_a_child("job258_f4501_unknown_ask_never_returns_or_dispatches_the_packet", "LOCUST_F4501_UNKNOWN_CHILD") { return }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine=Arc::new(FakeEngine::default());
+    *engine.8.lock().unwrap()=Some((None, "Locust's engine did not answer: fixture lost receipt".into()));
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir,_store,mut rt)=window(false);
+    rt.update(|s,_| {
+        s.engine=Some(Kind::Native);s.browser.initialized=true;
+        let mut asked=synthetic_teammate(s,None,&routes(false)[0]);asked.id="tm_asked".into();
+        let mut tagged=asked.clone();tagged.id="tm_tagged".into();
+        s.teammates=vec![asked,tagged];s.selected=0;s.compare.loaded=true;
+        crate::composer_wiring::sync_draft_key(s);
+        s.tagged=vec!["tm_tagged".into()];
+        s.attached=vec!["fixture.md".into()];
+        point_at(s,"unknown");
+    });
+    settle(&mut rt);
+    press(&mut rt,"composer");
+    rt.paste("Ask with unknown receipt");
+    settle(&mut rt);
+    let(wake,woken)=mpsc::channel();
+    set_file_work_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    press(&mut rt,"send");
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{poll_file_work(s);});
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.state.attached.is_empty());
+    assert!(rt.state.tagged.is_empty());
+    assert!(rt.state.page_points.chips.is_empty());
+    assert!(!rt.state.tag_active);
+    assert_eq!(engine.0.lock().unwrap().len(),3);
+    assert!(rt.state.compare.problem.as_deref().unwrap().contains(locust_core::compare::UNKNOWN_COMPARISON));
+    rt.update(|s,_|{poll_file_work(s);});
+    assert_eq!(engine.0.lock().unwrap().len(),3);
+}
+
+fn f4501_ask_with_packet(rt: &mut Runtime<State>) {
+    rt.update(|s,_| {
+        s.engine=Some(Kind::Native);s.browser.initialized=true;
+        let mut asked=synthetic_teammate(s,None,&routes(false)[0]);asked.id="tm_asked".into();
+        let mut tagged=asked.clone();tagged.id="tm_tagged".into();
+        s.teammates=vec![asked,tagged];s.selected=0;s.compare.loaded=true;
+        crate::composer_wiring::sync_draft_key(s);
+        s.tagged=vec!["tm_tagged".into()];
+        s.attached=vec!["fixture.md".into()];
+        point_at(s,"captured");
+    });
+    settle(rt);
+    press(rt,"composer");rt.paste("Original packet");
+    settle(rt);
+}
+
+#[test]
+fn job258_f4501_mixed_ask_never_returns_or_dispatches_the_packet() {
+    if !in_a_child("job258_f4501_mixed_ask_never_returns_or_dispatches_the_packet", "LOCUST_F4501_MIXED_CHILD") { return }
+    use std::{sync::mpsc,time::Duration};
+    let engine=Arc::new(FakeEngine::default());
+    *engine.8.lock().unwrap()=Some((Some(2),"Locust's engine did not answer: fixture lost receipt".into()));
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir,store,mut rt)=window(false);
+    f4501_ask_with_packet(&mut rt);
+    let id=rt.state.compare.active_id.clone().unwrap();
+    let(wake,woken)=mpsc::channel();
+    set_file_work_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    press(&mut rt,"send");woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{poll_file_work(s);});
+    let row=store.get(&id).unwrap().unwrap();
+    assert_eq!(row.slots.iter().filter(|c|c.mission_ids.len()==2).count(),2,"two other columns accepted");
+    assert!(rt.state.draft.text.is_empty()&&rt.state.attached.is_empty()&&rt.state.page_points.chips.is_empty()&&rt.state.tagged.is_empty());
+    assert!(!rt.state.tag_active,"even a partly admitted batch with an unknown column cannot dispatch tagged copies");
+    assert_eq!(engine.0.lock().unwrap().len(),3);
+    assert!(rt.state.compare.problem.as_deref().unwrap().contains(locust_core::compare::UNKNOWN_COMPARISON));
+}
+
+#[test]
+fn job258_f4501_known_admission_without_saved_column_is_not_a_refusal() {
+    if !in_a_child("job258_f4501_known_admission_without_saved_column_is_not_a_refusal", "LOCUST_F4501_ADMITTED_CHILD") { return }
+    use std::{sync::mpsc,time::Duration};
+    let engine=Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir,_store,mut rt)=window(false);
+    let store=rt.state.data.clone().unwrap();
+    *engine.4.lock().unwrap()=Some(ReceiptFault{store:store.clone(),fail_at:1,saved:Mutex::new(None)});
+    f4501_ask_with_packet(&mut rt);
+    let(wake,woken)=mpsc::channel();
+    set_file_work_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    let(tag_wake,tag_woken)=mpsc::channel();
+    rt.state.tag_job.set_waker(Arc::new(move||{let _=tag_wake.send(());}));
+    press(&mut rt,"send");woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{poll_file_work(s);});
+    assert!(rt.state.draft.text.is_empty()&&rt.state.attached.is_empty()&&rt.state.page_points.chips.is_empty()&&rt.state.tagged.is_empty());
+    // No new column link could be saved, but the engine's three typed Started receipts are known.
+    assert!(rt.state.compare.problem.as_deref().unwrap().contains("fixture_judge_1"));
+    tag_woken.recv_timeout(Duration::from_secs(30)).expect("the accepted packet dispatches its tagged copy once");
+    assert_eq!(engine.0.lock().unwrap().len(),4);
+    assert_eq!(engine.0.lock().unwrap()[3].0.teammate.id,"tm_tagged");
+    rt.update(|s,_|{poll_file_work(s);});
+    assert_eq!(engine.0.lock().unwrap().len(),4);
+    // Repair fixture damage before leaving. The accepted ledger was not deleted.
+    let saved=engine.4.lock().unwrap().as_ref().unwrap().saved.lock().unwrap().take().unwrap();
+    std::fs::write(store.root().join("compares.json"),saved).unwrap();
+    assert!(store.ledger_dir().unwrap().join("fixture_judge_1.jsonl").is_file());
+}
+
+#[test]
+fn job258_f4501_lost_worker_answer_marks_unknown_without_tag_dispatch() {
+    if !in_a_child("job258_f4501_lost_worker_answer_marks_unknown_without_tag_dispatch", "LOCUST_F4501_LOST_CHILD") { return }
+    use std::{sync::mpsc,time::Duration};
+    let engine=Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir,store,mut rt)=window(false);
+    f4501_ask_with_packet(&mut rt);
+    let id=rt.state.compare.active_id.clone().unwrap();
+    let(wake,woken)=mpsc::channel();
+    set_file_work_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    press(&mut rt,"send");woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(file_work_busy(&rt.state),"the mounted press still owns the packet");
+    // Lose the settled mailbox reply. The worker did run, so a refusal is not safe.
+    rt.update(|s,_|{s.compare.file_work.cancel();assert!(poll_file_work(s));});
+    assert!(store.get(&id).unwrap().unwrap().slots.iter().all(|c|c.mission_ids.len()==2));
+    assert!(rt.state.draft.text.is_empty()&&rt.state.attached.is_empty()&&rt.state.page_points.chips.is_empty()&&rt.state.tagged.is_empty());
+    assert!(!rt.state.tag_active);
+    assert_eq!(engine.0.lock().unwrap().len(),3);
+    assert_eq!(rt.state.compare.problem.as_deref(),Some(locust_core::compare::UNKNOWN_COMPARISON));
+}
+
+#[test]
+fn job258_f4501_launch_worker_panic_delivers_unknown_even_at_rest() {
+    if !in_a_child("job258_f4501_launch_worker_panic_delivers_unknown_even_at_rest", "LOCUST_F4501_PANIC_CHILD") { return }
+    use std::{sync::mpsc,time::Duration};
+    let engine=Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dirs,_store,mut rt)=crate::compare_window_tests::boxed_window();
+    press(&mut rt,"compare-mode-chip");press(&mut rt,"compare-mode-compare");
+    rt.update(|s,_| {
+        s.attached=vec!["fixture.md".into()];point_at(s,"captured");
+        s.compare.file_work_test_gate=Some(Box::new(||panic!("fixture comparison worker disappeared")));
+    });
+    settle(&mut rt);press(&mut rt,"composer");rt.paste("Panic packet");settle(&mut rt);
+    let(wake,woken)=mpsc::channel();
+    set_file_work_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    press(&mut rt,"send");
+    // rune::Latest drops a panicking worker's reply and doesn't wake the window;
+    // Compare must convert the panic into an explicit unknown result before it lands.
+    woken.recv_timeout(Duration::from_secs(30)).expect("an unknown result must wake even an idle window");
+    rt.update(|s,_|{poll_file_work(s);});
+    assert!(rt.state.draft.text.is_empty()&&rt.state.attached.is_empty()&&rt.state.page_points.chips.is_empty());
+    assert_eq!(rt.state.compare.problem.as_deref(),Some(locust_core::compare::UNKNOWN_COMPARISON));
+    assert!(engine.0.lock().unwrap().is_empty());
 }

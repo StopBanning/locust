@@ -771,7 +771,6 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     s.selected = index;
     // Looking at a teammate clears their unseen finishes (App.tsx finishedUnseen).
     s.home.teammates_unseen.remove(id);
-    s.tagged.clear();
     s.at_dismissed = None;
     if s.ledger_available {
         let header = s.teammates.get(index).cloned();
@@ -1767,7 +1766,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
-    if startup_engine_waiting(s) || claude_cloud_panel::pending_here(s) { return false; }
+    if startup_engine_waiting(s) || claude_cloud_panel::pending_here(s) || compare_view::packet_busy_here(s) { return false; }
     if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() || named_project_send::switching(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
@@ -2965,7 +2964,6 @@ fn fresh_conversation(s: &mut State) {
     // Once, from the conversation left to the box now on screen: again, and Home's own words go under that conversation.
     switch_recent_draft(s, previous);
     if goes_home { home_panel::show_home(s); }
-    s.tagged.clear();
     s.handed_file_refusal = None;
 }
 

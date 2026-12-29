@@ -811,8 +811,10 @@ fn auto_is_on(store: &locust_core::store::Store) -> bool {
 
 pub(super) fn start_comparison(s: &mut State, typed_draft: Option<composer::BoxDraft>) {
     if file_work_busy(s) { return }
-    let prompt = s.draft.text.trim().to_owned();
-    if prompt.is_empty() {
+    let draft = typed_draft.unwrap_or_else(|| composer::BoxDraft { words: s.draft.text.clone(), files: s.attached.clone(), why: None });
+    let (words, files) = crate::page_points_ui::with_points(s, draft.words.trim(), &draft.files);
+    let prompt = composer::with_attachments(&words, &files);
+    if prompt.trim().is_empty() {
         s.compare.problem = Some("There is nothing to compare yet. Write the ask first.".into());
         return;
     }
@@ -868,8 +870,6 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<composer::BoxD
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
     // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
     // Only the box's own Send prepared a prompt with the files beside it.
-    let from_box = typed_draft.is_some();
-    let draft = typed_draft.unwrap_or_else(|| composer::BoxDraft { words: s.draft.text.clone(), files: s.attached.clone(), why: None });
     match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(&draft)) {
         Ok(()) => {
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
@@ -877,7 +877,9 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<composer::BoxD
             }
             s.composer_note = None;
             s.draft.clear();
-            if from_box { s.attached.clear(); }
+            s.attached.clear();
+            s.tagged.clear();
+            crate::page_points_ui::sent(s);
         }
         Err(why) => {
             s.draft.replace_text(draft.words);
@@ -996,20 +998,35 @@ struct FileReceipt {
     compare: Compare,
     initial_list: Option<Vec<Compare>>,
     receipt_problems: Vec<String>,
-    ask_refusal: Option<String>,
+    admission: DraftAdmission,
     refused_now:Vec<(CompareSlotId,String)>,
     uncertain_columns:Vec<CompareSlotId>,
+}
+
+// Neither a missing mission id nor a missing worker reply is a refusal.
+#[derive(Debug, PartialEq, Eq)]
+enum DraftAdmission {
+    Refused(String),
+    Unknown,
+    Accepted,
+}
+
+fn draft_admission(admitted: bool, uncertain: bool, refusal: Option<String>) -> DraftAdmission {
+    if uncertain { DraftAdmission::Unknown }
+    else if admitted { DraftAdmission::Accepted }
+    else if let Some(reason) = refusal { DraftAdmission::Refused(reason) }
+    else { DraftAdmission::Unknown }
 }
 
 struct AskDraft {
     files: Vec<String>,
     tags: Vec<String>,
     tagged_send: Option<crate::tag_send::CapturedTags>,
-    point_ids: Vec<String>,
+    points: Vec<crate::page_points_ui::Part>,
 }
 
 enum FileAction {
-    Launch { tune: Option<crate::tune_teammate::TuneCardState>, files: Vec<String> },
+    Launch { tune: Option<crate::tune_teammate::TuneCardState>, packet: Option<AskDraft> },
     Keep(CompareSlotId),
     Ask(AskDraft),
     AcknowledgeUnknown,
@@ -1017,6 +1034,16 @@ enum FileAction {
 
 pub(super) fn file_work_busy(s: &State) -> bool {
     s.compare.file_request.is_some()
+}
+
+/// A direct send from the same pending box cannot promote its key while a
+/// comparison owns that box's packet. A different draft is not blocked.
+pub(super) fn packet_busy_here(s: &State) -> bool {
+    s.compare.file_request.as_ref().is_some_and(|request| {
+        request.draft_words.is_some()
+            && s.data.as_ref().is_some_and(|store| store.root()==request.store.root() && store.electron()==request.store.electron())
+            && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
+    })
 }
 
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
@@ -1064,7 +1091,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
         && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal,.. }))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, admission,.. }))) => {
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -1076,21 +1103,32 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
             if matches!(request.action, FileAction::Keep(_)) {
                 s.compare.changes_lines.retain(|(id, _), _| id != &compare.compare_id);
             }
-            if matches!(request.action, FileAction::Launch { .. }) && request.draft_words.is_some() {
-                back_to_one_model(s);
-            }
-            // Background work may finish after navigation. Keep its durable receipt without
-            // moving the person back into an older page or using the wrong chat box.
-            if let FileAction::Ask(ref mut draft) = request.action {
-                if let Some(why) = ask_refusal {
-                    return_comparison_ask(s, &request.draft_key, request.draft_words.as_deref().unwrap_or_default(), &draft.files, &draft.tags, &why);
-                    if still_here { s.compare.problem = Some(why); }
-                    return true;
+            let packet = match &mut request.action {
+                FileAction::Launch { packet, .. } => packet.take(),
+                FileAction::Ask(draft) => Some(std::mem::replace(draft, empty_packet())),
+                _ => None,
+            };
+            if let Some(mut draft) = packet {
+                match admission {
+                    DraftAdmission::Refused(why) => {
+                        return_comparison_packet(s, &request.draft_key, request.draft_words.as_deref().unwrap_or_default(), draft, &why, still_here);
+                        if still_here { s.compare.problem = Some(why); }
+                        return true;
+                    }
+                    DraftAdmission::Unknown => {
+                        let why = locust_core::compare::UNKNOWN_COMPARISON;
+                        if let Some(key) = &request.draft_key { s.send_refusals.insert(key.clone(), why.into()); }
+                        if still_here { s.compare.problem = Some(why.into()); }
+                        // The original packet is not retryable. Show the durable comparison,
+                        // including its unknown columns, if the person is still here.
+                    }
+                    DraftAdmission::Accepted => {
+                        if let Some(tags) = draft.tagged_send.take() { crate::tag_send::dispatch(s, tags); }
+                    }
                 }
-                if let Some(tags) = draft.tagged_send.take() { crate::tag_send::dispatch(s, tags); }
-                // Remove only points actually sent; a new pick can have arrived meanwhile.
-                s.page_points.chips.retain(|chip| !draft.point_ids.contains(&chip.id));
-                s.page_points.notes.retain(|id, _| !draft.point_ids.contains(id));
+            }
+            if still_here && matches!(request.action, FileAction::Launch { .. }) && request.draft_words.is_some() {
+                back_to_one_model(s);
             }
             if still_here {
                 match request.action {
@@ -1108,36 +1146,29 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                 s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
             }
         }
-        Some(Err(why)) if matches!(&request.action, FileAction::Ask(_)) => {
-            let FileAction::Ask(draft) = request.action else { unreachable!() };
-            return_comparison_ask(s, &request.draft_key, request.draft_words.as_deref().unwrap_or_default(), &draft.files, &draft.tags, &why);
-            if still_here { s.compare.problem = Some(why); }
-        }
-        Some(Err(why)) if request.draft_words.is_some() => {
-            // Electron Composer.tsx:1326–1340 hands the words back to the draft that sent them.
-            let words = request.draft_words.as_deref().unwrap();
-            let FileAction::Launch { files, .. } = &request.action else { return true };
-            let current = crate::composer_wiring::conversation_draft_key(s);
-            let restore_files = |current: &mut Vec<String>| {
-                let mut returned = files.clone();
-                composer::drafts::add_unique_files(&mut returned, std::mem::take(current));
-                *current = returned;
+        answer if request.draft_words.is_some() => {
+            let packet = match request.action {
+                FileAction::Launch { packet, .. } => packet,
+                FileAction::Ask(draft) => Some(draft),
+                _ => None,
             };
-            if let Some(key) = &request.draft_key {
-                if current.as_ref() == Some(key) {
-                    s.draft.replace_text(composer::Drafts::restored_text(words, &s.draft.text));
-                    restore_files(&mut s.attached);
-                } else {
-                    s.drafts.return_to(key, words, files, None);
+            if let Some(draft) = packet {
+                // A panic or missing receipt could have happened after dispatch.
+                let disposition = match answer {
+                    Some(Err(why)) if !unknown_comparison(&why) && !crate::send_away::unconfirmed(&why) => DraftAdmission::Refused(why),
+                    _ => DraftAdmission::Unknown,
+                };
+                match disposition {
+                    DraftAdmission::Refused(why) => {
+                        return_comparison_packet(s, &request.draft_key, request.draft_words.as_deref().unwrap_or_default(), draft, &why, still_here);
+                        if still_here { s.compare.problem = Some(why); }
+                    }
+                    _ => {
+                        let why = locust_core::compare::UNKNOWN_COMPARISON;
+                        if let Some(key) = &request.draft_key { s.send_refusals.insert(key.clone(), why.into()); }
+                        if still_here { s.compare.problem = Some(why.into()); s.composer_note = Some(why.into()); }
+                    }
                 }
-                s.send_refusals.insert(key.clone(), why.clone());
-            } else if still_here {
-                s.draft.replace_text(composer::Drafts::restored_text(words, &s.draft.text));
-                restore_files(&mut s.attached);
-                s.composer_note = Some(why.clone());
-            }
-            if still_here {
-                s.compare.problem = Some(why);
             }
         }
         Some(Err(why)) if still_here => {
@@ -1184,7 +1215,7 @@ fn launch_compare(
         draft_key: crate::composer_wiring::conversation_draft_key(s),
         draft_words: composer.map(|draft| draft.words.clone()),
         compare: s.compare.active_id.clone(),
-        action: FileAction::Launch { tune, files: composer.map(|draft| draft.files.clone()).unwrap_or_default() },
+        action: FileAction::Launch { tune, packet: composer.map(|draft| capture_packet(s, draft.files.clone(), &prompt)) },
     });
     s.compare.problem = None;
     // Electron main/index.ts:7973–7991,8051–8105: the copy/worktree and engine admission
@@ -1195,9 +1226,11 @@ fn launch_compare(
     s.compare.file_work.request((store, folder, CreateCompareInput {
         teammate_id, prompt, routes, changes, changes_in: None, blind, base: None, rerun_of: None,
     }, teammates), move |(store, folder, input, teammates)| {
-        #[cfg(test)]
-        if let Some(gate) = gate { gate(); }
-        create_and_start_columns(store, folder, input, teammates, initial).map(Some)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            create_and_start_columns(store, folder, input, teammates, initial).map(Some)
+        })).unwrap_or_else(|_| Err(locust_core::compare::UNKNOWN_COMPARISON.into()))
     });
     Ok(())
 }
@@ -1243,6 +1276,7 @@ fn create_and_start_columns_with_engine(
     let mut refused_now=Vec::new();
     let mut uncertain_columns=Vec::new();
     let mut current = created;
+    let mut admitted = false;
 
     for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
         if let Some(reason) = compare_refusal_of(&col.route.runtime, true) {
@@ -1338,6 +1372,7 @@ fn create_and_start_columns_with_engine(
         ));
         match res {
             Ok(started) => {
+                admitted = true;
                 match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
                     Ok(updated) => {current=updated;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                     Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
@@ -1353,7 +1388,8 @@ fn create_and_start_columns_with_engine(
         }
     }
 
-    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, ask_refusal: None,refused_now,uncertain_columns })
+    let admission = draft_admission(admitted, !uncertain_columns.is_empty(), refused_now.first().map(|(_, why)| why.clone()));
+    Ok(FileReceipt { admission, compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, refused_now,uncertain_columns })
 }
 
 fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
@@ -1366,8 +1402,8 @@ fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
     });
     s.compare.file_work.request((store,cmp_id.to_owned()),|(store,id)|{
         let compare=locust_core::compare::acknowledge_unknown(&store,&id)?;
-        Ok(Some(FileReceipt{compare,initial_list:None,receipt_problems:vec![locust_core::compare::ACKNOWLEDGED_UNKNOWN.into()],
-            ask_refusal:None,refused_now:vec![],uncertain_columns:vec![]}))
+        Ok(Some(FileReceipt{admission:DraftAdmission::Accepted,compare,initial_list:None,receipt_problems:vec![locust_core::compare::ACKNOWLEDGED_UNKNOWN.into()],
+            refused_now:vec![],uncertain_columns:vec![]}))
     });
 }
 
@@ -1519,7 +1555,7 @@ fn keep_files_with_engine(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), ask_refusal: None,refused_now:vec![],uncertain_columns:vec![] }))
+    Ok(Some(FileReceipt { admission:DraftAdmission::Accepted, compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), refused_now:vec![],uncertain_columns:vec![] }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -2690,23 +2726,44 @@ fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,fol
 
 /// COMPARE_ASK_CHANNEL (main/index.ts:8073-8083, `askEveryColumn`): the message box's words, sent to every column of the
 /// comparison on screen. `Err` is what the box says when no column took them.
-fn return_comparison_ask(s: &mut State, draft_key: &Option<String>, words: &str, files: &[String], tags: &[String], why: &str) {
+fn empty_packet() -> AskDraft {
+    AskDraft { files: Vec::new(), tags: Vec::new(), tagged_send: None, points: Vec::new() }
+}
+
+fn capture_packet(s: &State, files: Vec<String>, prompt: &str) -> AskDraft {
+    AskDraft {
+        files, tags: s.tagged.clone(),
+        tagged_send: crate::tag_send::capture(s, prompt),
+        points: crate::page_points_ui::waiting(s),
+    }
+}
+
+fn return_comparison_packet(s: &mut State, draft_key: &Option<String>, words: &str, draft: AskDraft, why: &str, same_visit: bool) {
+    let AskDraft { files, tags, points, .. } = draft;
+    let current = crate::composer_wiring::conversation_draft_key(s);
     if let Some(key) = draft_key {
-        crate::send_away::return_draft(s, &crate::send_away::Origin {
-            draft_key: key.clone(), queue_key: None, words: words.to_owned(), files: Some(files.to_vec()),
-            carried: Default::default(),
-        }, why);
-    }
-    if crate::composer_wiring::conversation_draft_key(s) == *draft_key {
-        if draft_key.is_none() {
+        if current.as_ref() == Some(key) {
             s.draft.replace_text(composer::Drafts::restored_text(words, &s.draft.text));
-            s.attached = files.to_vec();
+            let mut original = files;
+            composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
+            s.attached = original;
+            composer::drafts::add_unique_files(&mut s.tagged, tags);
+            crate::page_points_ui::put_back(s, points);
+        } else {
+            s.drafts.return_to(key, words, &files, None);
+            s.drafts.return_tags(key, tags);
+            crate::page_points_ui::give_back(s, key, points);
         }
-        for tag in tags {
-            if !s.tagged.contains(tag) { s.tagged.push(tag.clone()); }
-        }
-        s.composer_note = Some(why.to_owned());
+        s.send_refusals.insert(key.clone(), why.to_owned());
+    } else if current.is_none() && same_visit {
+        s.draft.replace_text(composer::Drafts::restored_text(words, &s.draft.text));
+        let mut original = files;
+        composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
+        s.attached = original;
+        composer::drafts::add_unique_files(&mut s.tagged, tags);
+        crate::page_points_ui::put_back(s, points);
     }
+    if current == *draft_key && (draft_key.is_some() || same_visit) { s.composer_note = Some(why.to_owned()); }
 }
 
 pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<(), String> {
@@ -2720,11 +2777,7 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<()
         (col.slot, synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route))
     }).collect();
     let folder = active_folder(s);
-    let draft = AskDraft {
-        files: s.attached.clone(), tags: s.tagged.clone(),
-        tagged_send: crate::tag_send::capture(s, &composer::with_attachments(typed, &s.attached)),
-        point_ids: s.page_points.chips.iter().map(|chip| chip.id.clone()).collect(),
-    };
+    let draft = capture_packet(s, s.attached.clone(), prompt);
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
@@ -2735,7 +2788,7 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<()
     s.compare.file_work.request((store, id, prompt.to_owned(), folder, teammates), |(store, id, prompt, folder, teammates)| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             admit_ask(&store, &id, &prompt, folder, teammates, send_column_turn).map(Some)
-        })).unwrap_or_else(|_| Err(NOT_ASKED.into()))
+        })).unwrap_or_else(|_| Err(locust_core::compare::UNKNOWN_COMPARISON.into()))
     });
     Ok(())
 }
@@ -2770,6 +2823,7 @@ fn admit_ask_guarded(
     let mut uncertain_columns=Vec::new();
     let mut receipt_problems = Vec::new();
     let mut current = cmp.clone();
+    let mut admitted = false;
     let mut eligible=0;
     for col in &cmp.slots {
         if from_desk && (col.refused.is_some()||col.mission_ids.is_empty()){continue;}
@@ -2784,10 +2838,10 @@ fn admit_ask_guarded(
         }
         let key=format!("ask-{}",col.slot.as_str());
         match marked_send(&mut operation,&key,|marker|send(tm, &col.route, prompt, follow_id, Origin{window_send_id:Some(marker),..origin})) {
-            Ok(started) => match cmp_store.add_turn(id, col.slot, &started.conversation_id) {
+            Ok(started) => { admitted = true; match cmp_store.add_turn(id, col.slot, &started.conversation_id) {
                 Ok(saved) => {current=saved;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                 Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
-            },
+            }},
             Err(why) if unknown_comparison(&why)=>{uncertain_columns.push(col.slot);receipt_problems.push(why)},
             Err(why) => {
                 let why = if why == "A turn is already running in this conversation." {
@@ -2800,7 +2854,8 @@ fn admit_ask_guarded(
         }
     }
     let ask_refusal = (eligible>0 && refused.len() >= eligible).then(|| refused.swap_remove(0));
-    Ok(FileReceipt { compare: current, initial_list: None, receipt_problems, ask_refusal,refused_now,uncertain_columns })
+    let admission = draft_admission(admitted, !uncertain_columns.is_empty(), ask_refusal.clone());
+    Ok(FileReceipt { admission, compare: current, initial_list: None, receipt_problems, refused_now,uncertain_columns })
 }
 
 #[cfg(test)]
@@ -2814,7 +2869,7 @@ fn ask_compare_with(
     let receipt = admit_ask(&store, &cmp.compare_id, prompt, active_folder(s), teammates, send)?;
     merge_admission(s, receipt.compare);
     s.compare.problem = (!receipt.receipt_problems.is_empty()).then(|| receipt.receipt_problems.join("\n"));
-    receipt.ask_refusal.map_or(Ok(()), Err)
+    match receipt.admission { DraftAdmission::Refused(why) => Err(why), _ => Ok(()) }
 }
 
 pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {

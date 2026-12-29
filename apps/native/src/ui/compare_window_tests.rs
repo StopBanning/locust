@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 static TEMP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-struct Dirs(PathBuf);
+pub(super) struct Dirs(PathBuf);
 impl Drop for Dirs {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -86,7 +86,7 @@ fn boxed_window_unsettled() -> (Dirs,Store,Box<Runtime<State>>){
     (dirs,store,Box::new(Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0))))
 }
 
-fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
+pub(super) fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
     let (dirs,store,mut rt)=boxed_window_unsettled();
     rt.frame(0.0);
     (dirs,store,rt)

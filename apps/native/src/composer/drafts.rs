@@ -41,6 +41,7 @@ impl Eq for DraftTarget {}
 #[derive(Default, Debug)]
 pub struct Drafts {
     map: HashMap<String, Saved>,
+    tags: HashMap<String, Vec<String>>,
     current: Option<String>,
     starting: HashMap<String, Weak<OnceLock<String>>>,
     /// Refused first sends whose box a later first send is using. Both use the same `pending:` key, so
@@ -94,7 +95,24 @@ impl Drafts {
                 if !saved.copied.contains(&receipt) { saved.copied.push(receipt); }
             }
         }
+        if let Some(tags) = self.tags.remove(from) { self.return_tags(to, tags); }
         self.current = Some(to.to_owned());
+    }
+
+    /// Tags belong to the draft, including tags handed back by Compare.
+    pub(crate) fn switch_tags(&mut self, previous: Option<&str>, next: Option<&str>, tags: &mut Vec<String>) {
+        if previous == next { return; }
+        let departing = std::mem::take(tags);
+        if let Some(key) = previous {
+            if !departing.is_empty() { self.tags.insert(key.to_owned(), departing); }
+        }
+        *tags = next.and_then(|key| self.tags.remove(key)).unwrap_or_default();
+    }
+
+    pub(crate) fn return_tags(&mut self, key: &str, tags: Vec<String>) {
+        if !tags.is_empty() {
+            add_unique_files(self.tags.entry(key.to_owned()).or_default(), tags);
+        }
     }
 
     pub(crate) fn current(&self) -> Option<String> { self.current.clone() }
