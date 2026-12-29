@@ -393,16 +393,25 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     let run_end = ledger::RunEnd::with_host_failure(
         ledger::RunEnd::latest(ordered_events.iter()), host.as_ref().map(|(message, _)| message.as_str()),
     );
-    let updated = if let Some((_, when)) = host {
+    let updated = if let Some((_, when)) = &host {
         if matches!(run_end, Some(ledger::RunEnd::Failed { .. })) {
             running = false;
             failed = true;
             cancelled = false;
         }
-        updated.max(when)
+        updated.max(when.clone())
     } else {
         updated
     };
+    // The same time, compared as an instant and written one way, so every list ordered by it orders by when it
+    // happened (Electron's `Date.parse`), whatever offset or precision the record spelled it with.
+    let last_event = ordered_events.iter().rev().find_map(|e| e.get("occurredAt").and_then(Value::as_str));
+    let updated = [Some(m.created_at.as_str()), last_event, host.as_ref().map(|(_, when)| when.as_str())]
+        .into_iter()
+        .flatten()
+        .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .max()
+        .map_or(updated, |at| at.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     let title = ledger::stored_mission_title(&m.prompt);
     let summary = Summary {
         reported_model: crate::model_alias::reported_model(&ordered_events, &m.model),
