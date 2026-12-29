@@ -901,7 +901,7 @@ fn a_message_id_is_found_in_the_conversations_earlier_turns() {
         if let Some(more) = more { lines += &(more.to_string() + "\n"); }
         std::fs::write(ledger.join(format!("{id}.jsonl")), lines).unwrap();
     }
-    let _engine = crate::native::hooks::install(store.clone(), crate::soak_tests::fake("quick"));
+    let _engine = crate::native::hooks::install(store.clone(), None);
     let engine = Engine { store, settings: Arc::new(Mutex::new(Settings::default())), voice: false };
     let found = |from: &str, id: &str| engine.earlier_turn_naming(from, id).map(|turn| turn.mission_id);
     assert_eq!(found("m3", "first").as_deref(), Some("m1"));
