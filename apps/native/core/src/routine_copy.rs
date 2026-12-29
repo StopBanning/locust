@@ -416,6 +416,16 @@ impl RoutineCopies {
 
     /// A fresh copy of `folder` for this routine's run; any earlier one is removed first.
     pub fn make(&self, routine_id: &str, folder: &Path) -> Result<PathBuf, String> {
+        self.make_copy(routine_id, folder, None)
+    }
+
+    pub(crate) fn make_for_run(&self, routine_id: &str, folder: &Path) -> Result<String, String> {
+        let copy_id = crate::native::uuid_v4().map_err(|err| err.to_string())?;
+        self.make_copy(routine_id, folder, Some(&copy_id))?;
+        Ok(copy_id)
+    }
+
+    fn make_copy(&self, routine_id: &str, folder: &Path, copy_id: Option<&str>) -> Result<PathBuf, String> {
         let target = self.path(routine_id)?;
         self.remove_named(routine_id)?;
         let source = folder.canonicalize().map_err(|_| "The folder to copy could not be read.".to_string())?;
@@ -439,15 +449,43 @@ impl RoutineCopies {
             }
             }
         }
-        fs::write(self.source_file(routine_id)?, serde_json::json!({"folder": source.to_string_lossy()}).to_string()).map_err(|e| e.to_string())?;
+        let mut receipt = serde_json::json!({"folder": source.to_string_lossy()});
+        if let Some(copy_id) = copy_id {
+            receipt["copyId"] = serde_json::json!(copy_id);
+        }
+        {
+            use std::io::Write;
+            let mut file = fs::File::create(self.source_file(routine_id)?).map_err(|err| err.to_string())?;
+            file.write_all(receipt.to_string().as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(|err| err.to_string())?;
+        }
         Ok(target)
+    }
+
+    fn source_receipt(&self, routine_id: &str) -> Option<serde_json::Value> {
+        let text = fs::read_to_string(self.source_file(routine_id).ok()?).ok()?;
+        serde_json::from_str(&text).ok()
     }
 
     /// The folder the copy was made from.
     pub fn source(&self, routine_id: &str) -> Option<PathBuf> {
-        let text = fs::read_to_string(self.source_file(routine_id).ok()?).ok()?;
-        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let value = self.source_receipt(routine_id)?;
         value["folder"].as_str().filter(|f| !f.is_empty()).map(PathBuf::from)
+    }
+
+    /// New copies carry a generation. For a legacy receipt only a legacy
+    /// copy can match, and a staged decision also checks its recorded folder.
+    pub(crate) fn source_for(&self, routine_id: &str, receipt: &serde_json::Value) -> Result<PathBuf, String> {
+        let source = self.source_receipt(routine_id).ok_or("Where this copy came from is not recorded.")?;
+        let folder = source["folder"].as_str().filter(|f| !f.is_empty())
+            .map(PathBuf::from).ok_or("Where this copy came from is not recorded.")?;
+        if source.get("copyId") != receipt.get("copyId")
+            || receipt["folder"].as_str().is_some_and(|path| crate::store::resolved(Path::new(path)).ok().as_ref() != Some(&folder))
+        {
+            return Err("That copy no longer matches the saved run. Nothing was removed.".into());
+        }
+        Ok(folder)
     }
 
     /// What the run changed in its copy.
@@ -464,6 +502,17 @@ impl RoutineCopies {
     pub fn keep(&self, routine_id: &str) -> Result<BringIn, String> {
         let folder = self.source(routine_id).ok_or("Where this copy came from is not recorded, so it cannot be kept.")?;
         self.keep_at(routine_id,folder,false,true)
+    }
+
+    pub(crate) fn keep_staged(&self, routine_id: &str, staged: &serde_json::Value) -> Result<BringIn, String> {
+        let folder = self.source_for(routine_id, staged)?;
+        let kept = self.keep_at(routine_id, folder.clone(), false, true)?;
+        if let BringIn::Brought(files) = &kept {
+            sync_kept_files(&folder, files).map_err(|err| {
+                format!("The changes could not be synced to disk: {err}. The routine copy was kept.")
+            })?;
+        }
+        Ok(kept)
     }
 
     pub(crate) fn checked_source(&self,routine_id:&str,expected:&Path)->Result<PathBuf,String>{
@@ -525,6 +574,34 @@ impl RoutineCopies {
         let _ = fs::remove_file(self.source_file(routine_id)?);
         Ok(())
     }
+}
+
+fn sync_kept_files(folder: &Path, files: &[String]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let mut dirs = std::collections::BTreeSet::from([folder.to_path_buf()]);
+    for name in files {
+        let path = at(folder, name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                #[cfg(windows)]
+                let file = fs::OpenOptions::new().write(true).open(&path)?;
+                #[cfg(not(windows))]
+                let file = fs::File::open(&path)?;
+                file.sync_all()?;
+            }
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(err) => return Err(err),
+        }
+        #[cfg(unix)]
+        dirs.extend(path.ancestors().skip(1).take_while(|dir| dir.starts_with(folder))
+            .filter(|dir| dir.is_dir()).map(Path::to_path_buf));
+    }
+    #[cfg(unix)]
+    for dir in dirs.into_iter().rev() {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
