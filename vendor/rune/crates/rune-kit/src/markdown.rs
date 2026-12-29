@@ -73,7 +73,7 @@ use crate::budget::Budget;
 use crate::syntax::{Highlighter, SyntaxTheme};
 pub use crate::syntax::Syntax;
 use links::{LinkHelp, LinkLook, LinkRing, LinkWire, PassiveLinkLook, SecondaryWire};
-pub use cache::parse_cached;
+pub use cache::{parse_cached, take_whole_parses};
 pub use highlight::{Highlight, HighlightItem};
 pub use parser::parse;
 #[doc(hidden)]

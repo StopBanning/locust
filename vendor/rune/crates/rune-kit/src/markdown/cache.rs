@@ -34,6 +34,16 @@ thread_local! {
     static LINE_STREAMS: RefCell<Cache> = RefCell::new(Cache::new(CACHE_BYTES / 4));
 }
 
+thread_local! {
+    static WHOLE_PARSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many documents this thread has parsed whole, not grown from an earlier parse, since it was last asked. For tests.
+#[doc(hidden)]
+pub fn take_whole_parses() -> usize {
+    WHOLE_PARSES.with(|n| n.replace(0))
+}
+
 #[cfg(test)]
 thread_local! {
     /// (whole documents parsed, streams parsed from their last block).
@@ -71,6 +81,7 @@ fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool) -> ParsedDoc) -> Doc {
     let parsed = grown.as_ref().and_then(|last| extend(c.docs.peek(&**last)?, last.len(), src, parse)).unwrap_or_else(|| {
         #[cfg(test)]
         PARSES.with(|p| p.set((p.get().0 + 1, p.get().1)));
+        WHOLE_PARSES.with(|n| n.set(n.get() + 1));
         let (blocks, sources, tasks, cuts, starts, maps) = parse(src, true);
         Parsed { doc: (Rc::new(blocks), sources.into(), tasks.into(), starts.into(), maps.into()), cuts: cuts.into() }
     });
@@ -89,6 +100,25 @@ fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool) -> ParsedDoc) -> Doc {
     parsed.doc
 }
 
+/// Whether `src` may hold a link reference definition: a `]:` whose label's `[` starts a line,
+/// past any indent and quote or list markers. A label holds no unescaped bracket, so the `[` is
+/// the nearest bracket before the `]`; an escaped one is taken as a possible label to be safe.
+fn may_define(src: &str) -> bool {
+    src.match_indices("]:").any(|(at, _)| {
+        let before = &src[..at];
+        let Some(open) = before.rfind(['[', ']']) else { return false };
+        if before[..open].ends_with('\\') {
+            return true;
+        }
+        before.as_bytes()[open] == b'['
+            && before[..open]
+                .chars()
+                .rev()
+                .take_while(|&c| c != '\n')
+                .all(|c| c.is_whitespace() || c.is_ascii_digit() || matches!(c, '>' | '-' | '*' | '+' | '.' | ')'))
+    })
+}
+
 /// The parse of `src`, which extends the `base_len` bytes `base` parsed, reusing every
 /// top-level block before `base`'s last: appended text can change only the last block or add
 /// blocks after it. Whether a line starts a block can depend on the rest of that line (`|`
@@ -99,7 +129,7 @@ fn cached(c: &mut Cache, src: &str, parse: fn(&str, bool) -> ParsedDoc) -> Doc {
 fn extend(base: &Parsed, base_len: usize, src: &str, parse: fn(&str, bool) -> ParsedDoc) -> Option<Parsed> {
     let i = base.cuts.iter().rposition(|c| c.at <= base_len && src[c.at..base_len].contains('\n'))?;
     let cut = base.cuts[i];
-    if cut.at == 0 || cut.blocks >= base.doc.0.len() || src.contains("]:") {
+    if cut.at == 0 || cut.blocks >= base.doc.0.len() || may_define(src) {
         return None;
     }
     #[cfg(test)]
