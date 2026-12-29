@@ -747,15 +747,11 @@ fn output_of(program: &str, args: &[&str], limit: Duration) -> Option<String> {
         use std::io::Read;
         let mut out = String::new();
         let mut err = String::new();
-        let _ = stdout.read_to_string(&mut out);
-        let _ = stderr.read_to_string(&mut err);
-        let _ = tx.send(format!("{out}\n{err}"));
+        let read = stdout.read_to_string(&mut out).and_then(|_| stderr.read_to_string(&mut err));
+        let _ = tx.send(read.map(|_| format!("{out}\n{err}")));
     });
     match rx.recv_timeout(limit) {
-        Ok(text) => {
-            let _ = child.wait();
-            Some(text)
-        }
+        Ok(text) => child.wait().ok().filter(|status| status.success()).and_then(|_| text.ok()),
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -1251,7 +1247,7 @@ fn probe_codex_models_with(
 /// waits for the first read and is answered from it rather than starting a second sweep.
 pub fn kept_catalog(cache: &std::sync::Mutex<Option<(Instant, Vec<Value>)>>, read: impl FnOnce() -> (Listed, bool)) -> Vec<Value> {
     let mut held = crate::invariants::lock(cache);
-    if let Some((_, models)) = held.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(600)) {
+    if let Some((_, models)) = held.as_ref().filter(|(at, _)| at.elapsed() < crate::model_lists::CATALOG_TTL) {
         return models.clone();
     }
     let (listed, incomplete) = read();
@@ -1264,6 +1260,12 @@ pub fn kept_catalog(cache: &std::sync::Mutex<Option<(Instant, Vec<Value>)>>, rea
 
 /// The catalog `local` read last, with the moment it was read.
 static LOCAL_CATALOG: std::sync::Mutex<Option<(Instant, Vec<Value>)>> = std::sync::Mutex::new(None);
+static REFRESH_CATALOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An agent rejected the current choice. The picker should ask again when the person opens it from that failure.
+pub fn refresh_next_catalog_read() {
+    REFRESH_CATALOG.store(true, std::sync::atomic::Ordering::Release);
+}
 
 /// The last whole catalog, for a reader that must not wait: `LOCAL_CATALOG` stays locked for as long as
 /// every agent takes to list its models.
@@ -1271,9 +1273,14 @@ static LAST_READ: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new(
 
 /// The catalog for this computer, read once and kept ten minutes (CACHE_MS): models change on release, not hourly.
 pub fn local() -> Vec<Value> {
+    if REFRESH_CATALOG.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        *crate::invariants::lock(&LOCAL_CATALOG) = None;
+    }
     local_over(&LOCAL_CATALOG, || {
+        let at = Instant::now();
         let read = read_listed_checked();
         let (listed, incomplete) = &read;
+        crate::model_lists::remember_catalog(listed, at);
         let models = catalog(listed);
         // As `kept_catalog` keeps it: a list with an agent missing never takes the place of a whole one.
         if !incomplete && !models.is_empty() {
@@ -1289,7 +1296,9 @@ fn local_over(cache: &std::sync::Mutex<Option<(Instant, Vec<Value>)>>, read: imp
     // Your own models under OpenCode and your own ACP agents, read fresh: one added a moment ago is offered at once.
     if let Ok(store) = crate::store::Store::local() {
         models.extend(crate::own_models::for_store(&store).catalog().unwrap_or_default());
-        models.extend(crate::acp_agents::acp_catalog(&crate::acp_agents::agents_for_store(&store)));
+        let agents = crate::acp_agents::agents_for_store(&store);
+        crate::model_lists::remember_acp_lists(&agents);
+        models.extend(crate::acp_agents::acp_catalog(&agents));
     }
     keep_for_the_chip(&models);
     models

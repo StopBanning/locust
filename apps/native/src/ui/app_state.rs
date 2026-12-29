@@ -647,6 +647,7 @@ pub(super) struct State {
     pub(super) send_start: send_away::Start,
     pub(super) send_starts: u64,
     pub(super) send_refusals: HashMap<String, String>,
+    pub(super) first_send_refusals: HashMap<String, send_away::FirstRefusal>,
     /// Messages whose send was never answered, kept beside the box they were written in.
     pub(super) unanswered: Vec<crate::send_away::Unanswered>,
     /// Why a pressed Carry on was refused, by the turn it was for, whatever is on screen when the answer comes.
@@ -1177,6 +1178,7 @@ impl Default for State {
             send_start: send_away::Start::default(),
             send_starts: 0,
             send_refusals: HashMap::new(),
+            first_send_refusals: HashMap::new(),
             unanswered: Vec::new(),
             carry_refusals: Default::default(),
             ledger_reveal: Latest::default(),

@@ -348,8 +348,8 @@ fn in_order(needles: &[String], haystack: &[String]) -> bool {
 }
 
 /// Electron's `RUN_FAILED`: the words a thread uses for a run that failed.
-const RUN_FAILED: [&str; 6] =
-    ["ended without a reply", "no answer was recorded", "the run failed", "could not run it", "ended without a record", "did not finish"];
+const RUN_FAILED: [&str; 7] =
+    ["ended without a reply", "no answer was recorded", "the run failed", "could not run it", "ended without a record", "did not finish", "no longer offers"];
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {

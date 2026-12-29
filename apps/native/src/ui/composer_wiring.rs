@@ -574,7 +574,7 @@ fn notes_go_along(s: &State) -> bool {
 }
 
 /// Send is an ordinary message to the conversation on screen: no comparison, background turn or cloud takes it.
-fn goes_to_the_conversation(s: &State) -> bool {
+pub(super) fn goes_to_the_conversation(s: &State) -> bool {
     s.compare.composer_mode == compare_view::CompareComposerMode::Direct
         && crate::compare_view::asked(s).is_none()
         && crate::cloud_window::selected_agent(s).is_none()

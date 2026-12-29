@@ -116,6 +116,7 @@ pub(super) fn blocks_send(s: &State) -> bool {
 /// The origin still identifies the draft to restore after a refusal. NEXT belongs to a
 /// different address: the one specific send (App.tsx:5759,6136–6140,7378–7390).
 pub(super) fn begin(s: &mut State, mut origin: Origin) {
+    s.first_send_refusals.remove(&origin.draft_key);
     if origin.draft_key.starts_with("pending:") {
         let pending = composer::queue_store::starting_key(&origin.draft_key);
         if let Some(from) = &origin.queue_key {
@@ -146,6 +147,10 @@ pub(super) fn words_stay_where_pressed(s: &mut State) { s.send_start.words_stay 
 pub(super) fn starts(s: &State) -> u64 { s.send_starts }
 
 pub(super) fn words_stayed(s: &State) -> bool { s.send_start.words_stay }
+
+pub(super) fn ordinary_start(s: &State) -> bool {
+    s.send_start.cloud.is_none() && s.send_start.named_project.is_none()
+}
 
 pub(super) fn set_named_project(s:&mut State, moved:Option<crate::named_project_send::Move>){
     s.send_start.named_project=moved;
@@ -515,6 +520,11 @@ pub(super) fn poll(s: &mut State) -> bool {
                     if !held && !kept_elsewhere { hold_unanswered(s, &send.origin); }
                 } else if !held && !send.from_card {
                     return_draft(s, &send.origin, &error);
+                    if send.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none())
+                        && !kept_elsewhere
+                    {
+                        remember_first_refusal(s, &send.origin, send.start.attempt);
+                    }
                 } else {
                     s.send_refusals.insert(key.clone(), error.clone());
                 }
@@ -871,4 +881,29 @@ pub(super) fn refusal(s: &State) -> Option<&String> {
     // The note is about an earlier send, not the one now starting in this box.
     if on_a_starting_row(s, &key) { return None; }
     s.send_refusals.get(&key)
+}
+
+pub(super) struct FirstRefusal {
+    attempt: u64,
+    words: String,
+    files: Vec<String>,
+}
+
+/// Only an acknowledged refusal of an unnamed start can offer to send its restored draft again.
+pub(super) fn remember_first_refusal(s: &mut State, origin: &Origin, attempt: u64) {
+    if let Some(current) = s.first_send_refusals.get(&origin.draft_key) && current.attempt > attempt { return; }
+    s.first_send_refusals.insert(origin.draft_key.clone(), FirstRefusal {
+        attempt, words: origin.words.clone(), files: origin.files.clone().unwrap_or_default(),
+    });
+}
+
+pub(super) fn first_retry(s: &State) -> Option<(String, u64)> {
+    let key = conversation_draft_key(s)?;
+    let refused = s.first_send_refusals.get(&key)?;
+    (s.draft_return_note.is_some() && refusal(s).is_none() && unanswered_here(s).is_none()
+        && !s.sending.is_pending() && s.flight.is_none() && !on_a_starting_row(s, &key)
+        && !crate::composer_wiring::composer_queue_waiting(s)
+        && s.draft.text == refused.words && s.attached == refused.files
+        && crate::composer_wiring::goes_to_the_conversation(s))
+        .then_some((key, refused.attempt))
 }
