@@ -1,4 +1,4 @@
-//! Made-up input for every reader of what an agent sends: the records each agent wrote in a recorded run (the
+//! Made-up input for every reader of what an agent sends (Kilo's runs are read by OpenCode's reader): the records each agent wrote in a recorded run (the
 //! Electron adapters' fixtures), then the same run with its lines cut in the middle, records twice, in the wrong
 //! order, with values of the wrong type, very long and very deep values. Whatever comes, a reader must not panic, must
 //! answer each record with a bounded number of events of bounded size, must end its turn exactly once when told the
@@ -85,6 +85,21 @@ impl Reader for Acp {
     fn end(&mut self) -> Vec<Event> { self.0.finish("end_turn", Value::Null, false, None, false) }
 }
 
+/// Codex's app server: the notifications it sent (no id), as the runtime hands them on.
+struct Codex(super::events::Normalizer);
+impl Reader for Codex {
+    fn line(&mut self, raw: &str) -> Vec<Event> {
+        let Ok(v) = serde_json::from_str::<Value>(raw) else { return Vec::new() };
+        let m = if v["dir"] == "in" { &v["message"] } else { &v };
+        match m["method"].as_str() {
+            Some(method) if m.get("id").is_none() => self.0.accept(method, &m["params"]),
+            _ => Vec::new(),
+        }
+    }
+    // codex.rs calls `finish` only for a run the server did not end itself.
+    fn end(&mut self) -> Vec<Event> { if self.0.ended { Vec::new() } else { vec![self.0.finish(false, "")] } }
+}
+
 fn reader(agent: &str) -> Box<dyn Reader> {
     match agent {
         "claude" => Box::new(Claude(Default::default())),
@@ -94,11 +109,12 @@ fn reader(agent: &str) -> Box<dyn Reader> {
         "agy-2026-12-16" => Box::new(Agy(Default::default())),
         "opencode" => Box::new(OpenCode(super::opencode_events::Normalizer::new(None))),
         "acp" => Box::new(Acp(Default::default())),
+        "codex" => Box::new(Codex(Default::default())),
         _ => unreachable!("{agent}"),
     }
 }
 
-const AGENTS: [&str; 7] = ["claude", "copilot", "cursor", "muse", "agy-2026-12-16", "opencode", "acp"];
+const AGENTS: [&str; 8] = ["claude", "copilot", "cursor", "muse", "agy-2026-12-16", "opencode", "acp", "codex"];
 
 /// Every recorded run of `agent`: its file name and its lines.
 fn runs(agent: &str) -> Vec<(String, Vec<String>)> {
