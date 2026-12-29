@@ -898,6 +898,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 // Ignore a worker result if the open ledger changed while the job was running.
                 let mut focus_decision = false;
+                let mut completed_route = None;
                 if let Some(pane) = s.ledger.as_mut()
                     && pane.conversation.conversation_id.as_deref() == Some(worker.anchor())
                 {
@@ -911,6 +912,12 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     let new_tip = pane.snapshot.tip != snapshot.tip
                         && !(pane.snapshot.tip.is_empty() && s.recent.iter().any(|row| row.id == snapshot.tip));
                     let waiting_for_child = pane.after_tip.is_some();
+                    if !snapshot.running && snapshot.run_end == Some(ledger::RunEnd::Completed)
+                        && (finished || (pane.snapshot.tip != snapshot.tip && s.flight.is_some()))
+                        && let Some(meta) = snapshot.turn_metas.last().filter(|meta| meta.mission_id == snapshot.tip)
+                    {
+                        completed_route = Some((meta.runtime.clone(), meta.resolved_route_id.clone(), meta.cloud_computer));
+                    }
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_none() {
                         pane.after_tip_deadline = Some(now + 30.0);
                     }
@@ -1048,6 +1055,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                     reply_actions::history::refresh(s);
                     // stick_bottom follows new text while the listener stays at the bottom.
+                }
+                if let Some((runtime, route, cloud)) = completed_route {
+                    changed |= agents_section::completed_turn(s, &runtime, &route, cloud);
                 }
                 if focus_decision && decision_card::active_decision(s).is_some() {
                     s.draft.focused = false;
@@ -3462,6 +3472,12 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
                 return;
             };
             conversation.turns.push((who, message));
+            if let Some(header) = s.flight.as_ref().and_then(|flight| flight.header.as_ref())
+                .filter(|header| header.account.is_none())
+                && let Some(runtime) = header.runtime.clone()
+            {
+                agents_section::completed_turn(s, &runtime, "", false);
+            }
             set_status(s, teammate_id, "Ready", StatusTone::Muted);
             s.own_turn = None;
             s.flight = None;

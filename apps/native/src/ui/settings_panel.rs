@@ -81,6 +81,9 @@ pub(super) struct Panel {
     /// "AI agents & accounts": what discovery found (None until the first check lands), and the check itself.
     pub agents: Option<Vec<locust_core::agents::Found>>,
     pub agents_job: Latest<locust_core::discovery_service::Answered>,
+    /// A requested sweep may have answered on its worker, but can still be waiting for the window to take it.
+    pub agents_check_open: bool,
+    pub agents_completed_during_check: std::collections::HashSet<String>,
     /// An actual discovery failure, distinct from a completed list with no usable agent.
     pub(crate) agents_discovery_error: bool,
     /// The re-asks after the first check (App.tsx's give-up budget): sweeps answered so far, whether the window has

@@ -1405,12 +1405,36 @@ pub fn discover_installed(machine: &Machine, options: &EachOptions) -> Vec<Found
 }
 
 /// The name a row carries while its check is still going, for any agent a sweep asks.
-fn display_name_of(id: &str) -> &'static str {
+pub fn display_name_of(id: &str) -> &'static str {
     match id {
         "antigravity" => "Antigravity",
         _ if id == crate::runtime::apple::APPLE_RUNTIME => crate::runtime::apple::APPLE_DISPLAY_NAME,
         _ => DEFINITIONS.iter().find(|d| d.id == id).map_or("", |d| d.name),
     }
+}
+
+/// A successful turn on this computer's regular account is a readiness receipt.
+pub fn ready_after_turn(row: &mut Found) {
+    row.installed = true;
+    row.ready = true;
+    row.status = Probe::Ready;
+    if row.auth == Auth::Unauthenticated { row.auth = Auth::Authenticated; }
+    row.unsupported_note = None;
+    row.checking = false;
+}
+
+#[cfg(test)]
+#[test]
+fn a_completed_turn_replaces_stale_negative_readiness() {
+    let mut row = pending_found("codex", "Codex CLI");
+    row.status = Probe::AuthRequired;
+    row.auth = Auth::Unauthenticated;
+    row.version = Some("1.2.3".into());
+    ready_after_turn(&mut row);
+    assert!(connected(&row));
+    assert!(!row.checking);
+    assert_eq!(row.auth, Auth::Authenticated);
+    assert_eq!(row.version.as_deref(), Some("1.2.3"));
 }
 
 /// Where an agent sits in the list: Electron's order, Antigravity after Copilot, Apple's model last.
