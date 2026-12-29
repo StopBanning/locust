@@ -214,17 +214,19 @@ pub(super) fn shell_badge(status: ledger::Status, d: &ledger::ToolDetail, finish
     ShellBadge::Ok
 }
 
+const SURELY_FITS_A_ROW: usize = 60;
+
 /// The command is behind the fold, not on the row: the row led with a description, or the command runs past its
-/// first line (the row draws one line).
+/// first line (the row draws one line) or past what a row fits. Electron leaves such a command out of the fold too.
 pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
     if arguments.trim().is_empty() { return false; }
     let command = locust_core::shell_words::displayed_command(arguments);
-    if command.lines().count() > 1 { return true; }
+    // A row fits about 90 characters and takes the middle out of a longer command; what surely fits is the foot's limit.
+    if command.lines().count() > 1 || command.chars().count() > SURELY_FITS_A_ROW { return true; }
     if summary.is_empty() { return false; }
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let summary = one_line(&locust_core::shell_words::displayed_command(summary));
     let command = one_line(&command);
-    // A row holds a command's first 240 characters (ledger.rs), so a longer one is whole only behind the fold.
     summary != command
 }
 
@@ -3180,9 +3182,9 @@ mod tests {
         assert!(shell_command_folded("Checked the free route", "curl x"));
         assert!(shell_command_folded("", "cd a\nmake"));
         assert!(!shell_command_folded("", "git status"));
-        let long = format!("cargo test {}", "one_long_name ".repeat(30));
-        let row: String = long.chars().take(240).collect();
-        assert!(shell_command_folded(&row, &long), "the rest of a long command is behind the fold");
+        let (fits, longer) = ("x".repeat(60), "x".repeat(61));
+        assert!(!shell_command_folded(&fits, &fits));
+        assert!(shell_command_folded(&longer, &longer), "a command too long for its row is whole behind the fold");
         assert!(!shell_command_folded("git  status", "git status"));
         assert!(!shell_command_folded("Checked", ""));
     }
