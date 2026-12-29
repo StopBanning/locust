@@ -249,6 +249,12 @@ impl<S: 'static> Runtime<S> {
                     // text does; a multi-line field's wraps at its width.
                     let wrap = (!inp.single_line).then(|| (w - pl_indent).max(1.0) / tk.max(1e-4));
                     let pl = self.text.layout_rich(&inp.placeholder, &[], spec.style, s, wrap);
+                    // The field's clip above went by the value's width, and an empty value has none.
+                    let hint_clip = if inp.single_line && pl_origin[0] + pl.full_width() * tk > x1 {
+                        [clip[0].max(x0), clip[1], clip[2].min(x1), clip[3]]
+                    } else {
+                        clip
+                    };
                     self.glyph_scratch.clear();
                     self.text.set_glyph_inks(inp.placeholder_color, &[]);
                     self.text.set_glide(glide);
@@ -256,7 +262,7 @@ impl<S: 'static> Runtime<S> {
                     self.text.set_glide([0.0; 2]);
                     let pc = premul(inp.placeholder_color, o, srgb);
                     for q in &self.glyph_scratch {
-                        self.instances.extend(glyph_or_image(q, &self.text, &mut self.images, pc, clip, fade)
+                        self.instances.extend(glyph_or_image(q, &self.text, &mut self.images, pc, hint_clip, fade)
                             .map(|g| zoom_glyph(g, pl_origin, pl_r_origin, tk / raster)));
                     }
                 }
