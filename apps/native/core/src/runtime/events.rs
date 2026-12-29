@@ -548,18 +548,20 @@ impl Normalizer {
                         json!({"stepKind":"item","itemId":id,"itemType":kind,"evidence":evidence});
                     if done
                         && kind == "reasoning"
-                        && let Some(parts) = i["summary"].as_array()
                     {
-                        let summary = parts
+                        // AGENTS.md: thinking an agent gives us goes in the thinking row and stays. Codex gives a summary,
+                        // the thinking itself (`content`: models that show it), or both.
+                        let thought = ["summary", "content"]
                             .iter()
+                            .flat_map(|part| i[*part].as_array().into_iter().flatten())
                             .filter_map(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                             .collect::<Vec<_>>()
                             .join("\n\n");
-                        if !summary.is_empty() {
-                            payload["message"] = json!(text(&summary, 16384));
+                        if !thought.is_empty() {
+                            payload["message"] = json!(text(&thought, 16384));
                         }
-                    } // Deliberately never reads reasoning content.
+                    }
                     self.event(
                         if done {
                             "step.completed"

@@ -475,8 +475,8 @@ for line in sys.stdin:
         notify('item/agentMessage/delta', itemId='answer', delta='Hello ')
         time.sleep(0.4)  # CLI test must observe this delta before the turn can end.
         notify('item/agentMessage/delta', itemId='answer', delta='world')
-        item(False, id='thinking', type='reasoning', content=['RAW_REASONING_MUST_NOT_SURVIVE'])
-        item(True, id='thinking', type='reasoning', summary=['Checking the fixture'], content=['RAW_REASONING_MUST_NOT_SURVIVE'])
+        item(False, id='thinking', type='reasoning', content=['THE_THOUGHT_ITSELF'])
+        item(True, id='thinking', type='reasoning', summary=['Checking the fixture'], content=['THE_THOUGHT_ITSELF'])
         notify('turn/plan/updated', turnId='turn_fake', plan=[{'step':'Check fixture','status':'completed'}])
         for kind, fields in [('commandExecution', {'command':'echo hello','aggregatedOutput':'hello','exitCode':0}), ('webSearch', {'query':'fixture'}), ('fileChange', {}), ('mcpToolCall', {'server':'docs','tool':'read'})]:
             item(False, id=kind, type=kind, **fields)
@@ -521,6 +521,10 @@ for line in sys.stdin:
                 'secondary': {'usedPercent': 71, 'windowDurationMins': 43200 if scenario == 'models-usage-month' else 10080, 'resetsAt': 1790363478 + 86400},
                 'credits': {'hasCredits': False, 'unlimited': False, 'balance': '0'},
                 'planType': 'plus'}}))
+    elif method == 'thread/name/set':
+        # What the conversation is called in Locust, for Codex's own list; never the role words the prompt opens with.
+        assert p['threadId'] == thread_id and 0 < len(p['name']) <= 100 and not p['name'].startswith('Your role is'), p
+        send(dict(id=msg['id'], result={}))
     elif method == 'thread/goal/get':
         # A reopened thread asks after its standing goal; this one holds none.
         assert p == {'threadId':thread_id}, p

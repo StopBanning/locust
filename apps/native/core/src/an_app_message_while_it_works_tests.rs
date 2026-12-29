@@ -627,6 +627,23 @@ fn holds_a_message_whose_start_was_not_confirmed_and_never_sends_it_again_on_its
     assert_eq!(tools.locust.queue.list().unwrap().len(), 1);
 }
 
+#[test]
+fn a_lost_engine_answer_leaves_the_claim_held_even_if_the_app_retries() {
+    let mut fake = Fake::new("engine-answer-lost", vec![Given::Refused]);
+    fake.start_fails = Some("Locust's engine did not answer: connection closed.".into());
+    let tools = Tools::new(fake);
+    let request = json!({"conversation_id": "mission_a", "message": "Next.", "message_id": "answer-lost"});
+    assert_eq!(status(&tools.call("send_message", &request))["status"], "queued");
+    end(&tools, "mission_a", completed("mission_a"));
+    let reply = tools.call("send_message", &request);
+    assert_eq!(status(&reply)["status"], "held");
+    assert_eq!(*tools.locust.attempts.lock().unwrap(), 1);
+    assert_eq!(tools.locust.queue.list().unwrap()[0].message_id, "answer-lost");
+    // The sender lives on, so it says so itself: a claim left standing would hide the row from the window for as long.
+    let file = tools.locust.queue.file_for_test();
+    assert!(!std::fs::read_to_string(file).unwrap().contains("claimId"));
+}
+
 // case: keeps a message waiting when its start is refused as busy, and sends it after the next turn ends
 #[test]
 fn keeps_a_message_waiting_when_its_start_is_refused_as_busy_and_sends_it_after_the_next_turn_ends() {
@@ -784,7 +801,7 @@ fn answers_a_retry_after_the_turn_ended_from_its_record_never_starting_it_as_a_n
     assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
 }
 
-/// The host observes Busy, then the competing turn ends while the sole row is out of the queue.
+/// The host observes Busy, then the competing turn ends while the sole row is claimed.
 #[test]
 fn a_busy_drains_overlapping_end_retries_the_same_row_once() {
     let tools = std::sync::Arc::new(Tools::new(Fake::new("busy-requeue-race", vec![])));
@@ -805,6 +822,56 @@ fn a_busy_drains_overlapping_end_retries_the_same_row_once() {
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].prompt, "First.");
     assert!(tools.locust.queue.list().unwrap().is_empty());
+}
+
+#[test]
+fn a_busy_start_keeps_its_message_when_other_conversations_fill_the_file() {
+    let tools = Tools::new(Fake::new("full-file-during-start", vec![]));
+    let original = "é".repeat(8_000);
+    tools.locust.queue.add("mission_a", &original, "first", "now").unwrap();
+    *tools.locust.start_busy_once.lock().unwrap() = true;
+    let queue = tools.locust.queue.clone();
+    *tools.locust.during_start.lock().unwrap() = Some(Box::new(move |started| {
+        assert!(started.is_none());
+        let text = "x".repeat(8_000);
+        for index in 0..200 {
+            if queue.add(&format!("other_{index}"), &text, "fill", "now").is_err() {
+                assert!(index > 0, "other conversations accepted messages during dispatch");
+                return;
+            }
+        }
+        panic!("the file limit should have been reached");
+    }));
+    end(&tools, "mission_a", completed("mission_a"));
+    let rows = tools.locust.queue.list().unwrap();
+    let first = rows.iter().find(|row| row.message_id == "first")
+        .expect("Busy must leave the original message in the queue even when the file is full");
+    assert_eq!(first.text, original);
+    assert_eq!(first.held, None);
+    tools.drain("mission_a");
+    let sent = tools.locust.started.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].prompt, original);
+}
+
+#[test]
+fn an_app_message_being_dispatched_still_counts_against_the_row_limit() {
+    let tools = Tools::new(Fake::new("full-rows-during-start", vec![]));
+    let queue = tools.locust.queue.clone();
+    queue.add("mission_a", "First.", "first", "now").unwrap();
+    for index in 0..199 {
+        queue.add("other", "Wait.", &format!("fill_{index}"), "now").unwrap();
+    }
+    let extra = std::sync::Arc::new(Mutex::new(None));
+    let result = extra.clone();
+    *tools.locust.during_start.lock().unwrap() = Some(Box::new(move |started| {
+        assert!(started.is_some());
+        *result.lock().unwrap() = Some(queue.add("other", "Extra.", "extra", "now"));
+    }));
+    end(&tools, "mission_a", completed("mission_a"));
+    let refused = extra.lock().unwrap().take().unwrap();
+    assert!(refused.is_err(), "the claimed row still occupies its slot");
+    assert_eq!(tools.locust.queue.add("other", "Extra.", "extra", "now").unwrap(), (200, true));
 }
 
 /// An admitted follow-up can itself end before the call that started it lets go of the claim.

@@ -39,6 +39,10 @@ pub struct Tx {
     // the actual ordinary key edit. Never by a submit/paste/IME callback.
     pub(crate) ordinary_edit_allowed: bool,
     pub(crate) ordinary_edits: u64,
+    /// `Tx::only_arrived`.
+    pub(crate) only_arrived: bool,
+    /// What the handler merged last said by `only_arrived`.
+    pub(crate) vouched: bool,
     pub(crate) menu_scroll_source: Option<(rune_motion::NodeId, Vec<(rune_motion::NodeId, [f64; 2])>)>,
     pub(crate) shortcut_activation_token: Option<String>,
     pub(crate) key_repeat: bool,
@@ -513,6 +517,13 @@ impl Tx {
     /// to turn it off for such a view. It does no checking in release builds.
     pub fn live_only(&mut self) {
         self.live_only = true;
+    }
+    /// Said by a poll that returns true: all that changed is what is still arriving, and nothing
+    /// a view keeps under [`settled_generation`](crate::settled_generation) reads it. A layout
+    /// handler says it of the place it noted. Heard only when nothing else causes the commit:
+    /// another event, an update or a relayout in the same frame counts as a change to everything.
+    pub fn only_arrived(&mut self) {
+        self.only_arrived = true;
     }
     /// A handler that declined its event (`taken` false) takes back its `live_only`.
     pub(crate) fn took(taken: bool, tx: &mut Tx) -> bool {

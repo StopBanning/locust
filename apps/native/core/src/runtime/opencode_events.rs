@@ -148,6 +148,8 @@ pub struct Normalizer {
     parts: HashMap<String, (String, String, bool)>,
     step_messages: Vec<String>,
     step_tools: bool,
+    /// The thinking part being written, as its row's id.
+    thinking: Option<String>,
     finished: Option<(Vec<String>, bool)>,
     changed: bool,
     retries: HashMap<String, usize>,
@@ -177,6 +179,7 @@ impl Normalizer {
             parts: HashMap::new(),
             step_messages: vec![],
             step_tools: false,
+            thinking: None,
             finished: None,
             changed: false,
             retries: HashMap::new(),
@@ -277,6 +280,27 @@ impl Normalizer {
                 if self.step {
                     self.step = false;
                     out.push(self.emit("step.completed", json!({"stepKind":"turn"})));
+                }
+            }
+            // AGENTS.md: thinking an agent gives us goes in the thinking row and stays in the conversation.
+            "reasoning_start" | "reasoning" => {
+                let item = format!("reasoning_{}", p["id"].as_str().unwrap_or("part"));
+                // The words are the row's own; its evidence names the record without a second copy of them.
+                let evidence = super::events::evidence_of("reasoning", None);
+                if self.thinking.as_deref() != Some(item.as_str()) {
+                    self.thinking = Some(item.clone());
+                    out.push(self.emit("step.started", json!({"stepKind":"reasoning","itemId":item,"evidence":evidence})));
+                }
+                if kind == "reasoning" {
+                    self.thinking = None;
+                    let mut done = json!({"stepKind":"reasoning","itemId":item,"evidence":evidence});
+                    if let Some(said) = p["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        done["message"] = json!(text(said, 16384));
+                    }
+                    if let (Some(from), Some(to)) = (p["time"]["start"].as_f64(), p["time"]["end"].as_f64()) && to >= from {
+                        done["durationMs"] = json!((to - from).round() as i64);
+                    }
+                    out.push(self.emit("step.completed", done));
                 }
             }
             "text_partial" | "text" => {

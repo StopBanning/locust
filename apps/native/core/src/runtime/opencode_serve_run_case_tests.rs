@@ -334,10 +334,10 @@ fn asks_the_person_sends_their_answer_back_and_reads_as_an_ordinary_opencode_run
         t.effort = Some("high".into());
         rt
     });
-    // The run's own records, in `run --format json`'s words: two steps, two tools, the answer, and never the
-    // person's prompt echoed back.
+    // The run's own records, in `run --format json`'s words: two steps, each with its thinking, two tools, the answer,
+    // and never the person's prompt echoed back.
     let types: Vec<&str> = ran.records.iter().map(|(kind, _)| kind.as_str()).collect();
-    assert_eq!(types, ["step_start", "tool_use", "tool_use", "step_finish", "step_start", "text", "step_finish"]);
+    assert_eq!(types, ["step_start", "reasoning_start", "reasoning", "tool_use", "tool_use", "step_finish", "step_start", "reasoning_start", "reasoning", "text", "step_finish"]);
     // The shell call was put to the person, and their answer went back.
     let asked: Vec<(&str, &str)> = ran.cards.iter().map(|c| (c.kind.as_str(), c.detail.as_str())).collect();
     assert_eq!(asked, [("command", "echo SERVED")]);

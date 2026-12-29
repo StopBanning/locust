@@ -121,10 +121,24 @@ pub fn turn_foot(items: &[Item], workspace: Option<&str>) -> Option<Foot> {
     }
     // netFileEntries only filters, leaving the original details' order (missionView.ts:625–632).
     rows.sort_by_key(|(r, _)| match r { Row::File { at, .. } | Row::Unreported { at, .. } => *at });
-    let mut kept = std::collections::HashSet::new();
-    let rows: Vec<Row> = rows.into_iter()
-        .filter_map(|(row, key)| kept.insert(key).then_some(row))
-        .collect();
+    // One row per file, with every edit of it. Electron keeps the first one's lines alone, so a file edited three times
+    // said what its first edit did; the host's own look (`observed`) is already the whole change.
+    let mut place = std::collections::HashMap::<Option<String>, usize>::new();
+    let mut kept: Vec<Row> = Vec::new();
+    for (row, key) in rows {
+        match place.entry(key) {
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(kept.len());
+                kept.push(row);
+            }
+            std::collections::hash_map::Entry::Occupied(held) => {
+                if let (Row::File { entry, observed: false, .. }, Row::File { entry: later, observed: false, .. }) = (&mut kept[*held.get()], row) {
+                    entry.then(later);
+                }
+            }
+        }
+    }
+    let rows = kept;
     let seen = rows.iter().filter(|r| r.observed()).count();
     let edited = rows.len() - seen;
     (edited + seen > 0).then(|| Foot { heading: files_heading(edited, seen, false), edits, rows, edited, seen })

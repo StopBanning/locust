@@ -100,7 +100,6 @@ fn run(scenario: &str, keep: Option<PathBuf>) {
         }
     }
     let contents = std::fs::read_to_string(&writer.path).unwrap();
-    assert!(!contents.contains("RAW_REASONING_MUST_NOT_SURVIVE"));
     let transcript = ledger::read_transcript(&writer.path);
     assert!(transcript.error.is_none());
     assert!(!transcript.running);
@@ -308,7 +307,7 @@ fn run_claude(scenario: &str) {
     let contents = std::fs::read_to_string(&writer.path).unwrap();
     // Thinking Claude Code shows is kept for its thinking row (claude-thinking-is-kept-for-its-thinking-row.test.ts);
     // every other scenario carries none.
-    assert_eq!(contents.contains("RAW_REASONING_MUST_NOT_SURVIVE"), scenario == "thinking");
+    assert_eq!(contents.contains("THE_THOUGHT_ITSELF"), scenario == "thinking");
     assert!(!contents.contains("Gmail"));
     assert!(!contents.contains("powershell"));
     let transcript = ledger::read_transcript(&writer.path);

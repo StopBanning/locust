@@ -18,6 +18,11 @@ use std::path::Path;
 const MAX_FOLDERS: usize = 100;
 const MAX_PREVIEWS: usize = 8;
 
+/// Save the prepared export at the path selected by the person.
+pub fn write_export(target: &Path, content: &str, store: Option<&Store>) -> Result<(), String> {
+    crate::store::replace_export(target, content.as_bytes(), store).map_err(|err| err.to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewOrigin {
     File,
@@ -367,6 +372,44 @@ impl RoutineIO {
 mod tests {
     use super::*;
     use crate::routine_file::routine_file_text;
+
+    #[cfg(unix)]
+    #[test]
+    fn routine_export_replaces_the_file_a_symlink_points_to() {
+        use std::os::unix::fs::symlink;
+
+        let (store, dir) = test_store();
+        let target = dir.join("routine.md");
+        let link = dir.join("shortcut.md");
+        let old = dir.join("old.md");
+        std::fs::write(&target, "Older routine").unwrap();
+        std::fs::hard_link(&target, &old).unwrap();
+        symlink("routine.md", &link).unwrap();
+
+        write_export(&link, "New routine", Some(&store)).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "New routine");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "New routine");
+        let previous = std::fs::read_to_string(&old).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(previous, "Older routine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exported_file_keeps_who_may_read_it_and_a_new_one_is_an_ordinary_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (store, dir) = test_store();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let old = dir.join("shared.md");
+        std::fs::write(&old, "Older").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o664)).unwrap();
+        write_export(&old, "New", Some(&store)).unwrap();
+        write_export(&dir.join("fresh.md"), "New", Some(&store)).unwrap();
+        let got = (mode(&old), mode(&dir.join("fresh.md")));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(got, (0o664, 0o644));
+    }
 
     pub(super) fn test_store() -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(

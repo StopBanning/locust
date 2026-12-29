@@ -8,7 +8,11 @@ impl<S: 'static> Runtime<S> {
         self.commit_why |= why;
         if crate::tooling::interaction::on() { self.watch.interaction.committed(why); }
         self.watch.cause = why;
-        if why != CommitWhy::INPUT || tx.ordinary_edits == 0 {
+        // A layout handler that didn't vouch for its change has counted it already (`run_action`).
+        let arrivals = why != 0 && why & !(CommitWhy::POLL | CommitWhy::LAYOUT) == 0;
+        if arrivals && (why & CommitWhy::POLL == 0 || tx.only_arrived) {
+            crate::runtime::cx::arrived();
+        } else if why != CommitWhy::INPUT || tx.ordinary_edits == 0 {
             crate::runtime::cx::non_text_edit();
         }
         self.commit_counted(tx);

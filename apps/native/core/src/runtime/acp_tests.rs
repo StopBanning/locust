@@ -178,8 +178,8 @@ fn run(scenario: &str) {
     }
     // What was thought is the thinking step's own words, as every runtime's is (acp-events.test.ts), never a message.
     if phase == "completed" && scenario != "terminal-pending" {
-        assert!(events.iter().any(|e| e.kind == "step.completed" && e.payload["message"] == "RAW_REASONING_MUST_NOT_SURVIVE"));
-        assert!(events.iter().all(|e| e.kind == "step.completed" || !e.payload.to_string().contains("RAW_REASONING")));
+        assert!(events.iter().any(|e| e.kind == "step.completed" && e.payload["message"] == "THE_THOUGHT_ITSELF"));
+        assert!(events.iter().all(|e| e.kind == "step.completed" || !e.payload.to_string().contains("THE_THOUGHT_ITSELF")));
     }
     if phase == "completed" && scenario != "terminal-pending" {
         let messages: Vec<_> = events
