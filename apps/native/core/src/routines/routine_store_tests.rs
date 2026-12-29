@@ -86,6 +86,72 @@ fn latest(store: &Store) -> Value {
     progress::all(store).unwrap().pop().unwrap()
 }
 
+// Fill through the ordinary checked writer, not by planting an oversized
+// file. Seven sets of 12 valid 8,000-character steps take about 2,016,000
+// UTF-8 bytes; an eighth set crosses the native reader's two-MiB limit.
+fn seven_large_routines(t: &Temp) -> Vec<Value> {
+    let steps = vec!["界".repeat(8000); 12];
+    let mut rows = Vec::new();
+    for n in 0..7 {
+        rows.push(save_with_receipt(&t.store, fresh(json!({
+            "name": format!("Large routine {n}"), "steps": steps, "workspaceId": "ws_fixture"
+        }))).unwrap());
+    }
+    assert_eq!(list(&t.store).unwrap()["routines"], json!(rows));
+    rows
+}
+
+#[test]
+fn routine_store_refuses_a_valid_definition_that_would_make_the_saved_store_unreadable() {
+    let t = Temp::new();
+    let rows = seven_large_routines(&t);
+    let path = t.routines_path();
+    let before = fs::read(&path).unwrap();
+    let limit = crate::store::most_bytes("routines.json") as usize;
+    let next = fresh(json!({
+        "name": "One more routine", "steps": vec!["界".repeat(8000); 12],
+        "workspaceId": "ws_fixture"
+    }));
+    assert!(before.len() <= limit);
+    assert!(before.len() + 12 * 8000 * "界".len() > limit);
+
+    let result = save_with_receipt(&t.store, next.clone());
+    assert_eq!(result.unwrap_err(), "Routine store is full; reduce saved routines before starting more work.");
+    assert_eq!(fs::read(&path).unwrap(), before, "the checked save must preserve the old bytes");
+    let fresh_store = Store::new(t.store.root().to_path_buf(), t.store.electron().to_path_buf()).unwrap();
+    assert_eq!(list(&fresh_store).unwrap()["routines"], json!(rows));
+    // The person can reduce the saved routines and try the same valid save.
+    remove(&fresh_store, rows[0]["routineId"].as_str().unwrap()).unwrap();
+    let saved = save_with_receipt(&fresh_store, next).unwrap();
+    assert_eq!(progress::get(&fresh_store, saved["routineId"].as_str().unwrap()).unwrap(), Some(saved));
+}
+
+#[test]
+fn routine_store_refuses_progress_growth_before_it_makes_the_saved_store_unreadable() {
+    let t = Temp::new();
+    let rows = seven_large_routines(&t);
+    let path = t.routines_path();
+    let before = fs::read(&path).unwrap();
+    let id = rows[0]["routineId"].as_str().unwrap();
+    let at = "2026-09-05T00:00:00.000Z";
+    let dispatch = json!({
+        "attemptId": "attempt_large", "status": "dispatching", "step": 1,
+        "of": 12, "steps": rows[0]["steps"], "route": rows[0]["route"],
+        "workspaceId": "ws_fixture", "startedAt": at, "updatedAt": at
+    });
+    assert_eq!(progress::save_progress(&t.store, id, &dispatch, None).unwrap_err(),
+        "Routine store is full; reduce saved routines before starting more work.");
+    assert_eq!(fs::read(&path).unwrap(), before, "no progress displaced the readable file");
+    let fresh_store = Store::new(t.store.root().to_path_buf(), t.store.electron().to_path_buf()).unwrap();
+    assert_eq!(list(&fresh_store).unwrap()["routines"], json!(rows));
+    // Prove the progress itself was admissible, once enough room is available.
+    remove(&fresh_store, rows[1]["routineId"].as_str().unwrap()).unwrap();
+    progress::save_progress(&fresh_store, id, &dispatch, None).unwrap();
+    let saved = progress::get(&fresh_store, id).unwrap().unwrap();
+    assert_eq!(saved["execution"]["attemptId"], "attempt_large");
+    assert_eq!(saved["execution"]["status"], "dispatching");
+}
+
 #[test]
 // case: a name is one line of printable text, bounded
 fn a_name_is_one_line_of_printable_text_bounded() {

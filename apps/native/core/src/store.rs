@@ -404,6 +404,12 @@ impl Store {
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
+        let body = value.to_string();
+        // The reader's bound also belongs at the routine store's only
+        // publication boundary, including saved execution and history.
+        if name == "routines.json" && body.len() as u64 > most_bytes(name) {
+            return Err("Routine store is full; reduce saved routines before starting more work.".into());
+        }
         let tmp = format!(
             "{name}.{}.tmp",
             crate::native::uuid_v4().map_err(|e| e.to_string())?
@@ -412,7 +418,7 @@ impl Store {
         {
             let _=path;
             self.write_checked_replacement(&self.root,name,&tmp,true,|file|{
-                file.write_all(value.to_string().as_bytes())?;
+                file.write_all(body.as_bytes())?;
                 file.sync_all()
             }).map_err(|e|e.to_string())
         }
@@ -422,7 +428,7 @@ impl Store {
                 .create_new_file_in(&self.root, &tmp)
                 .map_err(|e| e.to_string())?;
             let result = (|| {
-                file.write_all(value.to_string().as_bytes())?;
+                file.write_all(body.as_bytes())?;
                 file.sync_all()?;
                 self.check(&path)?;
                 std::fs::rename(self.root.join(&tmp), path)
