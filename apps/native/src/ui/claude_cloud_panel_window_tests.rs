@@ -507,3 +507,23 @@ fn an_unconfirmed_claude_cloud_start_does_not_stop_a_new_request_in_that_box_for
     type_and_send(&mut rt, "Write the changelog");
     pump(&mut rt, "the new request's own start", |_| starts.load(std::sync::atomic::Ordering::SeqCst) == 2);
 }
+
+#[test]
+fn a_button_send_waits_while_this_box_is_starting_a_claude_cloud_task() {
+    // A decision's option or Send again pressed while the box's own Cloud start has not answered does not start a
+    // second task beside it: its words come back unsent.
+    let (make, heard, release, starts) = held_start();
+    let (_dirs, mut rt) = window("claude", Some(make));
+    click(&mut rt, "compare-mode-chip");
+    click(&mut rt, "compare-mode-cloud");
+    pump(&mut rt, "where a send goes", read);
+    type_and_send(&mut rt, "Tidy the README");
+    heard.recv_timeout(std::time::Duration::from_secs(5)).expect("the local start arrived");
+    rt.update(|s, tx| {
+        assert_eq!(crate::composer_wiring::send_beside_the_box(s, tx, "Run the tests".into()).as_deref(), Some("Run the tests"));
+    });
+    assert!(heard.recv_timeout(std::time::Duration::from_millis(500)).is_err(), "no second start was made");
+    release.send(()).expect("the local stand-in is waiting");
+    pump(&mut rt, "the first start's answer", |s| s.cloud.starting.is_none());
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
