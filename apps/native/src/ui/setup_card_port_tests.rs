@@ -226,6 +226,8 @@ fn edit_opens_the_form_without_saving_a_teammate() {
     let mut rt = draw(s);
     queue_press(&mut rt, "setup-edit");
     settle(&mut rt);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     assert!(rt.state.setup_card.is_none());
     assert!(rt.state.people_panel.form_open);
     assert_eq!(rt.state.people_panel.entry["teammateId"], ID);

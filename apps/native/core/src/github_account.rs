@@ -510,7 +510,7 @@ pub fn real_gh_command() -> String {
 
 pub(crate) fn run_bounded(command: &mut std::process::Command, limit: Duration) -> GhAnswer {
     use std::process::Stdio;
-    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let child = crate::runtime::process::spawn_when_free(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     let mut child = match child {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return GhAnswer::missing(),

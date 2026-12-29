@@ -155,28 +155,54 @@ fn apply_folders_moves_the_folder_its_check_and_its_conversations_and_opens_it()
 // A deliberate second Apply must finish the original move, even after
 // the registry has reached its new path. A healthy ledger must not be
 // told twice when another, later ledger could not be appended.
+/// A conversation that cannot be written to right now keeps its folder's move waiting; one that is damaged for good does not.
+#[cfg(unix)]
+fn allow(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn job256_a_restored_folder_finishes_the_reviewed_move_on_the_next_press() {
     let mut t = setup(None);
     let store = t.rt.state.data.clone().unwrap();
     let old_id = locust_core::people::workspace_id(Path::new(OLD));
-    let damaged = t.ledger.with_file_name("mission_second.jsonl");
+    let second = t.ledger.with_file_name("mission_second.jsonl");
     let created = json!({"schemaVersion": 27, "recordType": "mission.created", "ledgerSequence": 1, "occurredAt": "2026-11-01T00:00:00.000Z",
         "metadata": {"missionId": "mission_second", "runId": "run_second", "runtime": "codex", "workspaceId": old_id}});
     let original = format!("{created}\n");
-    std::fs::write(&damaged, format!("{original}{{\"recordType\":\"mission.ev")).unwrap();
+    std::fs::write(&second, original).unwrap();
+    allow(&second, 0o400);
     press(&mut t.rt, "restore-folders-apply");
     assert!(t.rt.find("restore-folders").is_some(), "a partial move stays visible");
     assert_eq!(locust_core::folders::path_of(&store, &old_id).unwrap(), Some(path_text(&t.local)),
         "the registry phase had already completed");
     let healthy = std::fs::read_to_string(&t.ledger).unwrap();
     assert_eq!(healthy.matches("host.folder_moved").count(), 1);
-    // Repair only the synthetic cut record and make a fresh choice to resume.
-    std::fs::write(&damaged, original).unwrap();
+    // It can be written to again: a fresh choice resumes.
+    allow(&second, 0o600);
     press(&mut t.rt, "restore-folders-apply");
     assert!(t.rt.find("restore-folders").is_none(), "the deliberate Apply finishes the pending plan");
     assert_eq!(std::fs::read_to_string(&t.ledger).unwrap(), healthy, "the earlier marker is not repeated");
-    assert_eq!(std::fs::read_to_string(&damaged).unwrap().matches("host.folder_moved").count(), 1);
+    assert_eq!(std::fs::read_to_string(&second).unwrap().matches("host.folder_moved").count(), 1);
+}
+
+#[test]
+fn a_move_that_left_a_damaged_conversation_as_it_was_is_finished_and_says_so() {
+    let mut t = setup(None);
+    let store = t.rt.state.data.clone().unwrap();
+    let old_id = locust_core::people::workspace_id(Path::new(OLD));
+    let original = std::fs::read_to_string(&t.ledger).unwrap();
+    std::fs::write(&t.ledger, format!("{original}{{\"recordType\":\"mission.ev")).unwrap();
+    press(&mut t.rt, "restore-folders-apply");
+    assert_eq!(locust_core::folders::path_of(&store, &old_id).unwrap(), Some(path_text(&t.local)));
+    let said = words(&t.rt);
+    assert!(said.contains("The folders were moved. Some conversations had changed or could not be read, so they were left as they were."), "{said}");
+    assert!(!said.contains(OLD) && !said.contains(TITLE), "nothing is left to find: {said}");
+    assert!(t.rt.find("restore-folders-apply").is_none(), "nor to apply");
+    press(&mut t.rt, "restore-folders-dismiss");
+    assert!(t.rt.find("restore-folders").is_none());
 }
 
 #[inline(never)]
@@ -208,16 +234,17 @@ fn a_saved_move_that_cannot_be_read_is_set_aside_from_its_card_and_the_folder_is
     assert!(words(&rt).contains(OLD) && rt.find("restore-folders-apply").is_some(), "{}", words(&rt));
 }
 
+#[cfg(unix)]
 #[test]
 fn job256_a_pending_folder_move_is_offered_after_reopening_but_not_run_until_pressed() {
     let mut t = setup(None);
     let old_id = locust_core::people::workspace_id(Path::new(OLD));
     let store = t.rt.state.data.clone().unwrap();
     let original = std::fs::read_to_string(&t.ledger).unwrap();
-    std::fs::write(&t.ledger, format!("{original}{{\"recordType\":\"mission.ev")).unwrap();
+    allow(&t.ledger, 0o400);
     press(&mut t.rt, "restore-folders-apply");
     assert_eq!(locust_core::folders::path_of(&store, &old_id).unwrap(), Some(path_text(&t.local)));
-    std::fs::write(&t.ledger, &original).unwrap();
+    allow(&t.ledger, 0o600);
     drop(t.rt);
     let mut fresh = reopen_move_card(store, &t.home);
     assert!(!fresh.state.restore_folders.matches.is_empty());

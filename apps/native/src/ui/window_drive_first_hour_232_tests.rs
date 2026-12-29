@@ -149,16 +149,21 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
 
     // The first teammate is created by the real Home chip and form, not by seeding a roster.
     click_into_view(&mut rt,"home-templates-new-teammate");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     assert!(rt.find("team-form").is_some());
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Home));
     click(&mut rt,"person-field-0");rt.paste("Made-up teammate");rt.frame(0.016);
     click(&mut rt,"team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     assert!(rt.find("team-form").is_none(), "Create must close its actual dialog");
     assert_eq!(rt.state.teammates.len(),1);
     let mate=rt.state.teammates[0].id.clone();
     placeholder(&rt,"Install an AI agent to start…");
     // New teammate in the populated Team card opens the same form over Home.
     click_into_view(&mut rt,"home-new-teammate");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     assert!(rt.find("team-form").is_some() && crate::pages::is(&rt.state,crate::pages::Page::Home));
     click(&mut rt,"team-cancel");
     click_into_view(&mut rt,&format!("home-card-{mate}"));
@@ -167,6 +172,8 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     // The derived Home still owns the New teammate modal, even though the
     // selected recipient and its draft remain the conversation's own.
     click_into_view(&mut rt,"home-new-teammate");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    settle(&mut rt);
     assert!(rt.find("team-form").is_some());
     assert_eq!(rt.state.teammates[rt.state.selected].id,mate);
     click(&mut rt,"team-cancel");

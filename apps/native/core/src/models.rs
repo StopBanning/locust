@@ -739,7 +739,7 @@ fn output_of(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     let path = crate::runtime::discovery::find_named(program).ok()?;
     let mut command = Command::new(path);
     crate::runtime::process::no_window(&mut command);
-    let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut child = crate::runtime::process::spawn_when_free(command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).ok()?;
     let (tx, rx) = mpsc::channel();
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -889,7 +889,7 @@ fn codex_session(mut command: Command, limit: Duration) -> Option<(Value, Option
     // the server running after the launcher was killed: a background process nobody asked for.
     crate::runtime::process::own_group(&mut command);
     crate::runtime::process::no_window(&mut command);
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = crate::runtime::process::spawn_when_free(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
     let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
@@ -1059,11 +1059,20 @@ pub(crate) fn catalog_usage_windows_in(
 /// A test build starts no agent of this machine (their servers and updaters outlive the test: 23 Dec, a `git` Codex had
 /// started was still running 50 minutes later); only a run asked for by a `LOCUST_REAL_` name does.
 pub fn read_listed_checked() -> (Listed, bool) {
+    #[cfg(test)]
+    if let Some(read) = TEST_CATALOG_READS.with(|rows| rows.borrow_mut().pop_front()) {
+        return read;
+    }
     #[cfg(any(test, feature = "test-hooks"))]
     if !std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("LOCUST_REAL_")) {
         return (Listed::default(), true);
     }
     read_after_discovery(crate::agents::held_answer, || read_listed_from(&CatalogSources::machine()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CATALOG_READS: std::cell::RefCell<std::collections::VecDeque<(Listed, bool)>> = Default::default();
 }
 
 /// A catalogue built while a sweep went on without an installed agent is usable now, but not the last word.

@@ -23,6 +23,7 @@ struct Forget;
 impl Drop for Forget {
     fn drop(&mut self) {
         locust_core::runtime::acp_modes::remember_offered("acp", &[]);
+        let _ = locust_core::runtime::acp_modes::choose_for("acp", None);
     }
 }
 
@@ -144,4 +145,189 @@ fn an_agent_that_offered_no_modes_or_another_runtime_keeps_locusts_own_menu() {
     let mut rt = window("acp");
     open_menu(&mut rt);
     assert!(rt.find("mode-approve-each").is_some() && rt.find("mode-own-code").is_none());
+}
+
+#[test]
+fn job258_f2003_a_withdrawn_mode_needs_an_explicit_new_menu_choice() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &list[..1]);
+    open_menu(&mut rt);
+    assert!(modes::chosen_for_launch("acp").is_err(), "an ordinary second Send would refuse");
+    assert!(rt.find("mode-own-architect").is_none(), "an absent mode is not offered");
+    assert_eq!(chip_label(&rt), "Mode: Choose a mode again");
+    assert!(texts(&rt).iter().any(|line| line == modes::WITHDRAWN_MODE));
+    press(&mut rt, "mode-own-code");
+    assert_eq!(modes::chosen_for_launch("acp").unwrap().as_deref(), Some("code"));
+
+    modes::remember_offered("acp", &list);
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    assert!(modes::chosen_for_launch("acp").is_err());
+    assert!(rt.find("mode-own-default").is_some(), "only a deliberate default press releases the absent choice");
+    press(&mut rt, "mode-own-default");
+    assert_eq!(modes::chosen_for_launch("acp"), Ok(None));
+    assert!(!rt.state.mode_menu);
+    // The stale default press is refused if the agent has offered modes
+    // since the draw. A keyboard pick is also a deliberate choice.
+    modes::remember_offered("acp", &list);
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    modes::remember_offered("acp", &list[..1]);
+    press(&mut rt, "mode-own-default");
+    assert!(modes::chosen_for_launch("acp").is_err(), "the old default button cannot clear the new offering");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    rt.key(KeyEvent { key: Key::Text("1".into()), mods: Default::default() });
+    settle(&mut rt);
+    assert_eq!(modes::chosen_for_launch("acp"), Ok(None));
+    assert!(!rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_reclassified_mode_has_no_check_until_deliberately_chosen() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    let mut changed = list.clone();
+    changed[1].name = "Writes files".into();
+    modes::remember_offered("acp", &changed);
+    open_menu(&mut rt);
+    assert_eq!(chip_label(&rt), "Mode: Choose a mode again");
+    assert!(!checked(&rt, "mode-own-architect"), "new writing semantics are not checked as chosen");
+    assert!(modes::chosen_for_launch("acp").is_err());
+    press(&mut rt, "mode-own-architect");
+    assert_eq!(modes::chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+    assert_eq!(chip_label(&rt), "Mode: Writes files");
+}
+
+
+// Refresh comes between a rendered menu and the very next key event: no
+// frame, no reopening and no draw of the newly saved rows in between.
+fn stale_digit(rt: &mut Runtime<State>, digit: &str) {
+    rt.key(KeyEvent { key: Key::Text(digit.into()), mods: Default::default() });
+    settle(rt);
+}
+
+#[test]
+fn job258_f2003_digit_keeps_the_drawn_identity_through_a_reorder() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let mut list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    let drawn: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitemradio")
+        .filter_map(|e| e.key).collect();
+    assert_eq!(drawn, ["mode-own-code", "mode-own-architect"]);
+    list.reverse();
+    modes::remember_offered("acp", &list);
+    stale_digit(&mut rt, "2");
+    assert_eq!(modes::chosen_for("acp").as_deref(), Some("architect"),
+        "2 was the read-only architect on screen, not the writing mode now second in the file");
+    assert!(!rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_digit_refuses_the_drawn_mode_if_its_meaning_changes() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let mut list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    assert!(texts(&rt).iter().any(|line| line == "Plan first"));
+    list[1].name = "Writes files".into();
+    modes::remember_offered("acp", &list);
+    stale_digit(&mut rt, "2");
+    assert_eq!(modes::chosen_for("acp"), None, "the old read-only row grants no writing choice");
+    assert!(rt.state.mode_menu, "refusal keeps the menu open");
+    assert_eq!(rt.state.status, "The agent's mode could not be saved. Choose an offered mode again.");
+}
+
+#[test]
+fn job258_f2003_digit_does_not_select_a_new_row_if_drawn_mode_was_withdrawn() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    assert!(rt.find("mode-own-architect").is_some());
+    let mut changed = list.clone();
+    changed[1].id = "other".into();
+    changed[1].name = "Write all".into();
+    modes::remember_offered("acp", &changed);
+    stale_digit(&mut rt, "2");
+    assert_eq!(modes::chosen_for("acp"), None);
+    assert!(rt.state.mode_menu);
+    assert_eq!(rt.state.status, "The agent's mode could not be saved. Choose an offered mode again.");
+}
+
+#[test]
+fn job258_f2003_digit_on_a_drawn_default_cannot_choose_a_newly_offered_mode() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let list = offered();
+    modes::remember_offered("acp", &list);
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    press(&mut rt, "mode-own-architect");
+    modes::remember_offered("acp", &[]);
+    open_menu(&mut rt);
+    assert!(rt.find("mode-own-default").is_some());
+    modes::remember_offered("acp", &list[..1]);
+    stale_digit(&mut rt, "1");
+    assert_eq!(modes::chosen_for("acp").as_deref(), Some("architect"));
+    assert!(modes::chosen_for_launch("acp").is_err(), "the withdrawn choice remains refused");
+    assert!(rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_digit_on_a_builtin_row_refuses_when_agent_offers_its_own_modes() {
+    use locust_core::runtime::acp_modes as modes;
+    modes::own_store_for_this_thread();
+    let _forget = Forget;
+    let mut rt = window("acp");
+    open_menu(&mut rt);
+    assert!(rt.find("mode-approve-each").is_some());
+    modes::remember_offered("acp", &offered());
+    stale_digit(&mut rt, "1");
+    assert_eq!(modes::chosen_for("acp"), None);
+    assert_eq!(rt.state.composer_mode, None);
+    assert!(rt.state.mode_menu);
+}
+
+#[test]
+fn job258_f2003_digit_counts_drawn_rows_not_a_new_policy_list() {
+    use locust_core::org_policy::{PolicyState, use_policy_on_this_thread};
+    let mut rt = window("claude");
+    open_menu(&mut rt);
+    assert!(rt.find("mode-accept-edits").is_some());
+    use_policy_on_this_thread(Some(PolicyState {
+        path: "/test/policy.json".into(), present: true,
+        policy: serde_json::json!({"highestMode":"plan"}).as_object().unwrap().clone(), error: None,
+    }));
+    stale_digit(&mut rt, "2");
+    assert_eq!(rt.state.composer_mode, None, "a removed Edit row must not pick Plan in its place");
+    assert!(rt.state.mode_menu);
 }

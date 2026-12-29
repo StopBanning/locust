@@ -678,11 +678,15 @@ fn the_team_screen_opens_the_dialog_over_itself() {
     // App.tsx:11610–11624 (3f8b2e0b2) owns the dialog at the shell;
     // shell.css:10661–10671 starts its scrim below the title bar, over the sidebar too.
     let l = look();
+    let (_root, store) = store_with(&wren());
     let mut s = state(Some(wren()));
+    s.data = Some(store);
     s.people_panel.form_open = false;
     let mut rt = draw_screen(s, (1219.0, 800.0));
     assert!(!has(&rt, "team-form"));
     press(&mut rt, "team-new");
+    rt.update(|s,_| wait_for_form_test(s));
+    for _ in 0..6 { rt.frame(0.05); }
     let scrim = info(&rt, "team-dialog-scrim");
     let window = info(&rt, "app-window");
     let screen = info(&rt, "people-screen");
@@ -1587,31 +1591,50 @@ fn saved_wren(store: &Store) -> Value {
     people::team(store).unwrap()["teammates"][0].clone()
 }
 
+// A saved form has an actual profile and page before it opens. Keep State
+// construction separate from the mounted runtime and wait for the write receipt.
+#[inline(never)]
+fn saving_form_state(store: &Store, mate: Value) -> State {
+    let id = mate["teammateId"].as_str().unwrap().to_owned();
+    let mut s = state(Some(mate));
+    s.data = Some(store.clone());
+    edit(&mut s, Some(&id));
+    s
+}
+#[inline(never)]
+fn saving_form_window(store: &Store, mate: Value) -> Box<Runtime<State>> {
+    Box::new(Runtime::new(saving_form_state(store, mate), |s, _| {
+        rune::col().items_start().child(edit_form(s, &Palette::new(true)))
+    }, (1100.0, 4000.0), Env::new(true, 1.0)))
+}
+
 // The form is a picture of the record from when it was opened. Electron's update carries the route for the same reason.
 #[test]
 fn saving_the_form_keeps_what_was_changed_elsewhere_while_it_was_open() {
     let (_root, store) = store_with(&wren());
-    let mut s = state(Some(wren()));
-    s.data = Some(store.clone());
+    let mut rt = saving_form_window(&store, wren());
     let route = json!({"runtime":"claude","model":"sonnet","mode":"ask"});
     let mut elsewhere = people::team(&store).unwrap();
     elsewhere["teammates"][0]["route"] = route.clone();
     elsewhere["teammates"][0]["instructions"] = json!("Answer briefly.");
     store.save_json("teammates.json", &elsewhere).unwrap();
-    s.people_panel.fields[0] = field("Wren the Second");
-    save(&mut s);
-    assert_eq!(s.people_panel.error, "");
+    rt.update(|s,_| { s.people_panel.fields[0] = field("Wren the Second"); save(s); });
+    wait_form_write_test(&mut rt);
+    assert_eq!(rt.state.people_panel.error, "");
     let saved = saved_wren(&store);
     assert_eq!(saved["name"], "Wren the Second");
     assert_eq!(saved["route"], route, "the model picked elsewhere stays");
     assert_eq!(saved["instructions"], "Answer briefly.");
 
     // What the form did change is written, a model picked in it included.
-    edit(&mut s, Some("tm_wren"));
-    pick_model(&mut s, TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
-    s.people_panel.fields[2] = field("");
-    save(&mut s);
-    assert_eq!(s.people_panel.error, "");
+    rt.update(|s,_| {
+        edit(s, Some("tm_wren"));
+        pick_model(s, TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
+        s.people_panel.fields[2] = field("");
+        save(s);
+    });
+    wait_form_write_test(&mut rt);
+    assert_eq!(rt.state.people_panel.error, "");
     let saved = saved_wren(&store);
     assert_eq!(saved["route"]["model"], "opus");
     assert_eq!(saved["instructions"].as_str().unwrap_or(""), "", "emptied in the form");
@@ -1623,11 +1646,10 @@ fn going_back_to_talks_own_voice_is_saved() {
     let mut mate = wren();
     mate["voice"] = json!("maple");
     let (_root, store) = store_with(&mate);
-    let mut s = state(Some(mate));
-    s.data = Some(store.clone());
-    choose_voice(&mut s, 0);
-    save(&mut s);
-    assert_eq!(s.people_panel.error, "");
+    let mut rt = saving_form_window(&store, mate);
+    rt.update(|s,_| { choose_voice(s, 0); save(s); });
+    wait_form_write_test(&mut rt);
+    assert_eq!(rt.state.people_panel.error, "");
     assert!(saved_wren(&store).get("voice").is_none());
 }
 
@@ -1641,6 +1663,48 @@ fn opening_a_teammate_to_edit_draws_its_keys() {
     assert!(!has(&draw(state(None)), "team-keys"), "a new teammate has no id to keep keys under yet");
 }
 
+/// The real Team card presses must leave a still-unpolled roster receipt,
+/// not mount a form from the cached roster on the press's own frame.
+#[test]
+fn job258_team_new_and_edit_wait_for_their_own_roster_visit() {
+    let (_root, store) = store_with(&wren());
+    let mut s = state(Some(wren()));
+    s.data = Some(store);
+    close_form(&mut s);
+    s.reduced_motion.set(true);
+    let mut rt = Box::new(draw_screen(s, (1440.0, 1200.0)));
+    let click = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).expect(key);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    };
+    click(&mut rt, "team-new");
+    assert!(!rt.state.people_panel.form_open, "no form until the worker receipt is taken");
+    // A second real press resolves only its own teammate, not the New request.
+    click(&mut rt, "team-edit-tm_wren");
+    assert!(!rt.state.people_panel.form_open);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !rt.state.people_panel.form_open {
+        rt.update_if(|s,_| poll(s));
+        assert!(std::time::Instant::now() < deadline, "the Edit press did not land");
+        std::thread::yield_now();
+    }
+    assert_eq!(rt.state.people_panel.editing.as_deref(), Some("tm_wren"));
+    assert_eq!(rt.state.people_panel.fields[0].text, "Wren");
+    rt.frame(0.0);
+    assert!(rt.find("team-form").is_some());
+    rt.update(|s,_| close_form(s));
+    rt.frame(0.0);
+    click(&mut rt, "team-new");
+    assert!(!rt.state.people_panel.form_open);
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Home));
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Team));
+    // Do not mount a request from the old visit after returning to Team.
+    rt.update_if(|s,_| poll(s));
+    assert!(!rt.state.people_panel.form_open);
+}
+
 #[test]
 fn a_form_opens_without_the_last_ones_refusal() {
     let (_root, store) = store_with(&wren());
@@ -1648,6 +1712,7 @@ fn a_form_opens_without_the_last_ones_refusal() {
     s.data = Some(store);
     s.people_panel.error = "Another teammate is already called Wren. Pick another name.".into();
     open_edit(&mut s, "tm_wren");
+    wait_for_form_test(&mut s);
     assert_eq!(s.people_panel.error, "");
 }
 

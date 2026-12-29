@@ -45,7 +45,7 @@ pub fn read_commands(mut command: Command, v2: bool, timeout: Duration) -> Resul
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = command.spawn().map_err(|e| format!("OpenCode could not be started: {e}"))?;
+    let mut child = super::process::spawn_when_free(&mut command).map_err(|e| format!("OpenCode could not be started: {e}"))?;
     let stdout = child.stdout.take().expect("stdout was piped");
     let (send, lines) = mpsc::channel::<String>();
     std::thread::spawn(move || {

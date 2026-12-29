@@ -751,6 +751,26 @@ fn two_new_conversations_starting() -> TwoStarts {
     TwoStarts { rt, first, second, landed, fresh }
 }
 
+#[test]
+fn a_tagged_draft_left_for_a_starting_conversation_keeps_its_tags() {
+    let TwoStarts { mut rt, .. } = two_new_conversations_starting();
+    let row = rt.state.detached_sends[0].row().expect("the first is listed as starting").0;
+    let tagged = vec![rt.state.teammates[1].id.clone()];
+    let mate = rt.state.teammates[0].id.clone();
+    // A teammate's own box, with someone tagged in it.
+    rt.update(|s, tx| crate::select_teammate(s, &mate, tx));
+    for _ in 0..4 { rt.frame(0.05); }
+    let own = conversation_draft_key(&rt.state).unwrap();
+    rt.update(|s, _| { s.draft.replace_text("ask them both"); s.tagged = vec![s.teammates[1].id.clone()]; });
+    rt.update(|s, tx| assert!(send_away::open_row(s, &row, tx)));
+    for _ in 0..4 { rt.frame(0.05); }
+    assert_ne!(conversation_draft_key(&rt.state).unwrap(), own);
+    assert!(rt.state.tagged.is_empty(), "the tags are not the other box's");
+    rt.update(|s, tx| crate::select_teammate(s, &mate, tx));
+    for _ in 0..4 { rt.frame(0.05); }
+    assert_eq!((rt.state.draft.text.as_str(), &rt.state.tagged), ("ask them both", &tagged));
+}
+
 fn host_answers(rt: &Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
     let out = || usize::from(rt.state.sending.is_pending())
         + rt.state.detached_sends.iter().filter(|send| send.request.is_pending()).count();

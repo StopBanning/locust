@@ -140,6 +140,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
     if previous != next {
         crate::claude_cloud_panel::leaving_box(s, previous.as_deref());
         crate::page_points_ui::change_draft(s, previous.as_deref(), next.as_deref());
+        s.drafts.switch_tags(previous.as_deref(), next.as_deref(), &mut s.tagged);
     }
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
         // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
@@ -1160,6 +1161,7 @@ fn ask_comparison(s: &mut State, typed: &str) {
     s.draft.clear();
     s.attached.clear();
     s.tagged.clear();
+    crate::page_points_ui::sent(s);
 }
 
 /// Words from the row or button that still shows them (Send again, Run it again, Accept edits, a failed check, Compact).
@@ -1231,6 +1233,7 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
 }
 
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
+    if crate::compare_view::packet_busy_here(s) { return; }
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
     if crate::cloud_window::pending_here(s) || crate::claude_cloud_panel::pending_here(s) || crate::named_project_send::unknown_here(s).is_some() { return; }
@@ -1387,6 +1390,12 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         s.draft.text.clone() // Keep Compare's separate launch-refusal contract.
     };
     let original = composer::BoxDraft { words, files: s.attached.clone(), why: None };
+    // Compare captures its packet before a worker starts; do not dispatch the
+    // tagged sends or consume page points via the direct-send path.
+    if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
+        crate::send_with_draft(s, tx, Some(original));
+        return;
+    }
     // The parts pointed at in the browser go with this message, after the person's words (PagePointChips).
     let typed = crate::page_points_ui::take_into(s, &typed);
     s.draft

@@ -196,6 +196,11 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
             let interrupt_file = interrupt_to_launch.clone();
             let id = input.mission_id.clone();
             let (moved, stopping) = (scenario == "moved-copy", (scenario == "stop-preparing").then(|| stop.clone()));
+            if scenario == "carry-warning" {
+                // The checked placement has already finished; the file disappears before the cloud's own read.
+                assert!(input.files.contains(&".locust/attachments/NOTES.md".to_owned()));
+                fs::remove_file(source.join(".locust/attachments/NOTES.md")).unwrap();
+            }
             let prepared = crate::cloud_service::test_begin_native_codex(&service, input, stop, say, Arc::new(move |_, target, _, _, _| {
                 assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
                 let ledger = store_launch.write_path(&id).unwrap();
@@ -206,6 +211,7 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
 import json,sys,time
 from pathlib import Path
 source,scenario,ready,interrupt=sys.argv[1:]
+if scenario=="carry-warning": scenario="run"
 def emit(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
     v=json.loads(line); m=v.get('method'); p=v.get('params',{})
@@ -350,7 +356,7 @@ for line in sys.stdin:
             cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
             return;
         }
-        if which == "run" || which == "approval" {
+        if which == "run" || which == "approval" || which == "carry-warning" {
             let project = f.root.join("open-project");
             fs::create_dir(&project).unwrap();
             fs::write(project.join("NOTES.md"), "notes").unwrap();
@@ -428,6 +434,13 @@ for line in sys.stdin:
         assert_eq!(launches.load(Ordering::SeqCst), 1);
         let record = fs::read_to_string(store.write_path(&id).unwrap()).unwrap();
         assert!(record.contains("fixture-send"));
+        if which == "carry-warning" {
+            let warning = "1 file did not reach the cloud computer: NOTES.md could not be read.";
+            assert_eq!(record.matches(warning).count(), 1, "{record}");
+            let visible = crate::ledger::read_transcript(store.write_path(&id).unwrap());
+            assert_eq!(visible.items.iter().filter(|item| matches!(item, crate::ledger::Item::Note { level, text } if level=="warning" && text==warning)).count(), 1);
+
+        }
         assert!(!record.contains("codespace ssh"));
         let state = crate::cloud_turns::recorded_state(&store.root().join("cloud-turns.json"), &id);
         if which == "quit" {
@@ -447,7 +460,7 @@ for line in sys.stdin:
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    for which in ["setup","sign-in","origins","files","settling","busy-elsewhere","moved-copy","stop-preparing","run","stop","quit","approval"] {
+    for which in ["setup","sign-in","origins","files","settling","busy-elsewhere","moved-copy","stop-preparing","run","carry-warning","stop","quit","approval"] {
         let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }

@@ -759,6 +759,8 @@ fn job207_teammate_menu_edit_opens_the_real_target_teammate_form() {
     let (_dir,_store,mut rt) = job207_teammate_menu_window("compact",false);
     job207_open_teammate_menu(&mut rt,"rail-tm_sage");
     press(&mut rt,"row-menu-item-edit");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    for _ in 0..8 { rt.frame(0.05); }
     // people_panel::edit loads the complete saved record into entry; the
     // old editing Option is not set by this form. Check its exact record and
     // the drawn name field, not that unused option.

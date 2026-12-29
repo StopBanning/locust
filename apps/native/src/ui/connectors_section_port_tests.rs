@@ -160,7 +160,7 @@ fn complete(rt: &mut Runtime<State>, wake: &mpsc::Receiver<()>) {
 }
 
 #[test]
-fn check_again_keeps_the_recent_reading_and_asks_again_when_it_is_old() {
+fn automatic_health_reads_keep_the_recent_reading_and_ask_again_when_it_is_old() {
     let mut rt = draw(None);
     let count = Arc::new(AtomicUsize::new(0));
     let clock = Arc::new(AtomicI64::new(NOW));
@@ -181,14 +181,43 @@ fn check_again_keeps_the_recent_reading_and_asks_again_when_it_is_old() {
     assert!(words(&rt).contains(&"Checking…".into()));
     complete(&mut rt, &wake);
     assert!(rt.find("connector-before").is_some());
-    press(&mut rt, "connectors-check-again");
+    rt.update(|s, _| request_health(s, false));
+    rt.frame(0.0);
     complete(&mut rt, &wake);
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert!(rt.find("connector-before").is_some());
     clock.store(NOW + 5 * 60_000, Ordering::SeqCst);
-    press(&mut rt, "connectors-check-again");
+    rt.update(|s, _| request_health(s, false));
+    rt.frame(0.0);
     complete(&mut rt, &wake);
     assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert!(rt.find("connector-after").is_some());
+    assert!(rt.find("connector-before").is_none());
+}
+
+#[test]
+fn job257_f4223_check_again_reads_the_connector_even_while_the_list_is_fresh() {
+    let mut rt = draw(None);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reader = Arc::new(Reader::new(
+        Box::new({
+            let reads = reads.clone();
+            move |_| {
+                let name = if reads.fetch_add(1, Ordering::SeqCst) == 0 { "before" } else { "after" };
+                Some(Read::Text(format!("{name}: https://example.test/mcp - ✔ Connected")))
+            }
+        }),
+        Box::new(|| NOW), // no time at all elapses on the reader's clock
+    ));
+    let wake = attach_reader(&mut rt, reader);
+    rt.update(|s, _| request_health(s, false));
+    rt.frame(0.0);
+    complete(&mut rt, &wake);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(rt.find("connector-before").is_some());
+    press(&mut rt, "connectors-check-again");
+    complete(&mut rt, &wake);
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "explicit Check again reads past a still-fresh cache");
     assert!(rt.find("connector-after").is_some());
     assert!(rt.find("connector-before").is_none());
 }

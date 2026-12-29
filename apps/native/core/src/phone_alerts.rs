@@ -201,7 +201,7 @@ pub struct PhoneAlertsOptions {
 
 #[derive(Default)]
 struct AlertsState {
-    last_sent: Option<i64>,
+    last_sent: Option<u64>,
     waiting: Vec<PhoneAlert>,
     flush_at: Option<u64>,
     spent_day: Option<NaiveDate>,
@@ -235,7 +235,7 @@ impl PhoneAlerts {
         if state.waiting.is_empty() {
             return None;
         }
-        state.last_sent = Some((self.options.now_ms)());
+        state.last_sent = Some(self.options.scheduler.monotonic_ms());
         Some(std::mem::take(&mut state.waiting))
     }
 
@@ -290,13 +290,14 @@ impl PhoneAlerts {
             if state.flush_at.is_some() {
                 return;
             }
-            let wait = state.last_sent.map_or(0, |last| last + MERGE_MS - at);
-            if wait <= 0 {
+            let now = self.options.scheduler.monotonic_ms();
+            let wait = state.last_sent.map_or(0, |last| (MERGE_MS as u64).saturating_sub(now.saturating_sub(last)));
+            if wait == 0 {
                 self.take_flush(&mut state)
             } else {
                 let me = self.me.clone();
                 let handle = self.options.scheduler.later(
-                    wait as u64,
+                    wait,
                     Box::new(move || {
                         if let Some(me) = me.upgrade() {
                             me.flush();

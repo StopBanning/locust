@@ -486,10 +486,31 @@ pub fn events_line(report: &RunReport) -> String {
     format!("{} recorded{}", report.event_count, if report.events_truncated { " \u{b7} window truncated for display" } else { "" })
 }
 
+/// The following turn's provenance, without its event payloads or derived detail.
+pub(crate) struct NextTurn<'a> {
+    pub mission_id: &'a str,
+    pub runtime: &'a str,
+    pub model: &'a str,
+    pub continues_reason: Option<&'a str>,
+    pub started_by_kind: Option<&'a str>,
+}
+
 pub fn build_run_report(
     input: &TurnInput,
     next_turn: Option<&TurnInput>,
     workspace_path: Option<&str>,
+) -> RunReport {
+    build_selected_report(input, next_turn.map(|next| NextTurn {
+        mission_id: &next.mission_id,
+        runtime: &next.runtime,
+        model: &next.model,
+        continues_reason: next.continues_reason.as_deref(),
+        started_by_kind: next.started_by_kind.as_deref(),
+    }), workspace_path)
+}
+
+pub(crate) fn build_selected_report(
+    input: &TurnInput, next_turn: Option<NextTurn<'_>>, workspace_path: Option<&str>,
 ) -> RunReport {
     let runtime_label = if let Some(v) = input.cli_version.as_deref().filter(|s| !s.is_empty()) {
         format!("{} {v}", runtime_display_name(&input.runtime))
@@ -502,14 +523,14 @@ pub fn build_run_report(
     let (cost_label, cost_line) = cost_label_and_line(&input.events, input.running);
 
     let recovery_note = if let Some(next) = next_turn {
-        if next.continues_reason.as_deref() == Some("route-switch")
-            || next.started_by_kind.as_deref() == Some("carry-on")
+        if next.continues_reason == Some("route-switch")
+            || next.started_by_kind == Some("carry-on")
         {
             Some(format!(
                 "Carried on to {} ({}) in {}.",
-                runtime_display_name(&next.runtime),
+                runtime_display_name(next.runtime),
                 next.model,
-                short_mission_id(&next.mission_id)
+                short_mission_id(next.mission_id)
             ))
         } else {
             None

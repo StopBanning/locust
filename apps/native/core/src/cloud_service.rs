@@ -107,7 +107,7 @@ pub trait DispatchRuntime: Send + Sync {
     fn preflight(&self, input: &Dispatch) -> Result<(), CloudDispatchError>;
     /// The exact prepared mission must be durably admitted before a runtime
     /// is allowed to receive the person's prompt.
-    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String>;
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str, warning: Option<&str>) -> Result<(), String>;
     fn brief_hint(&self, own_folder: Option<&str>);
     fn claude(
         &self,
@@ -1380,10 +1380,10 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             Ok(())
         })
     }
-    fn carry(&self, id: &str, folder: &Path, files: &[String]) {
+    fn carry(&self, id: &str, folder: &Path, files: &[String]) -> Vec<crate::cloud_turns::CarryFailure> {
         if !(self.cancelled)() {
             self.turns.carry(id, folder, &strs(files))
-        }
+        } else { Vec::new() }
     }
     fn settled(&self, id: &str) {
         if self.ended.get() {
@@ -1398,11 +1398,11 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             self.settled_receipt.set(self.turns.settled(id));
         }
     }
-    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str, warning: Option<&str>) -> Result<(), String> {
         if (self.cancelled)() {
             return Err(CLOSED.into());
         }
-        self.runtime.record_mission(mission_id, target, prompt)
+        self.runtime.record_mission(mission_id, target, prompt, warning)
     }
     fn brief_hint(&self, folder: Option<&str>) {
         if !(self.cancelled)() {

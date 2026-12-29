@@ -69,9 +69,13 @@ pub fn valid_goal(value: &Value) -> bool {
 /// What a finished copy run left, as the store will keep it (0.533). As many names as a copy may hold, so a formatter
 /// that touches all of it is still a run whose changes can be kept.
 pub fn valid_staged(value: &Value) -> bool {
+    valid_staged_with_limit(value, crate::routine_copy::MAX_COPY_FILES as usize)
+}
+
+pub(crate) fn valid_staged_with_limit(value: &Value, files: usize) -> bool {
     let paths = |list: &Value| {
         list.as_array().is_some_and(|l| {
-            l.len() <= crate::routine_copy::MAX_COPY_FILES as usize
+            l.len() <= files
                 && l.iter().all(|p| p.as_str().is_some_and(|p| !p.is_empty() && p.len() <= 4_096))
         })
     };
@@ -117,6 +121,7 @@ pub fn parsed_execution(item: &Value, steps: &Value, route: &Value) -> Value {
         && opt("waitsForOk", &|v| v == true)
         && opt("inCopy", &|v| v == true)
         && opt("hook", &|v| v == true)
+        && opt("byHand", &|v| v == true)
         && opt("arrivalFiles", &crate::routine_files::FileArrivals::valid_receipt)
         && opt("arrivalFileAt", &Value::is_i64)
         && (item.get("arrivalFiles").is_some() == item.get("arrivalFileAt").is_some())

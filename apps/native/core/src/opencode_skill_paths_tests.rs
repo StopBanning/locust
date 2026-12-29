@@ -117,7 +117,7 @@ fn a_variable_that_is_not_text_does_not_stop_a_run() {
     use std::os::unix::ffi::OsStrExt;
     const ODD: &str = "LOCUST_ODD_VARIABLE_CHILD";
     if std::env::var_os(ODD).is_some() {
-        assert!(!unicode_vars().contains_key(ODD));
+        assert!(!unicode_vars(std::env::vars_os()).contains_key(ODD));
         return;
     }
     let ran = std::process::Command::new(std::env::current_exe().unwrap())
@@ -126,4 +126,26 @@ fn a_variable_that_is_not_text_does_not_stop_a_run() {
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+}
+
+
+#[cfg(any(unix, windows))]
+#[test]
+fn job258_non_text_environment_does_not_prevent_locusts_skill_config() {
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    let bad = { use std::os::unix::ffi::OsStringExt; OsString::from_vec(vec![0xff]) };
+    #[cfg(windows)]
+    let bad = { use std::os::windows::ffi::OsStringExt; OsString::from_wide(&[0xd800]) };
+    let f = fixture();
+    put(&f.cwd.join("opencode.json"), r#"{"skills":{"paths":["/project"]}}"#);
+    let vars = unicode_vars([
+        (bad.clone(), OsString::from("unrelated")),
+        (OsString::from("OPENCODE_CONFIG"), bad),
+        (OsString::from("OPENCODE_CONFIG_CONTENT"), OsString::from(r#"{"skills":{"paths":["/kept"]}}"#)),
+    ].into_iter());
+    assert_eq!(vars.len(), 1);
+    let paths = opencode_skill_paths(&f.cwd, &f.home, &vars).unwrap();
+    let config = with_skills(legacy_config(Mode::Ask, None), Some("/run/skills"), &paths);
+    assert_eq!(config["skills"]["paths"], serde_json::json!(["/kept", "/run/skills"]));
 }

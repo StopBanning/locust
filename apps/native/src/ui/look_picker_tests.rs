@@ -144,6 +144,7 @@ fn picking_a_shape_keeps_the_face_chosen_and_create_saves_what_the_preview_shows
     let (_dir, store) = crate::org::tests::temp_store();
     let mut s = form(json!([]), None, false);
     s.data = Some(store.clone());
+    crate::people_panel::edit(&mut s, None);
     s.people_panel.fields[0].replace_text("Iris");
     let mut rt = render(s);
     click(&mut rt, "team-look-face-mouth");
@@ -154,6 +155,7 @@ fn picking_a_shape_keeps_the_face_chosen_and_create_saves_what_the_preview_shows
     assert_eq!(checked_in(&rt, "team-hues"), ["Rose"]);
     let shown = avatar(&rt);
     click(&mut rt, "team-save");
+    crate::people_panel::wait_form_write_test(&mut rt);
     let saved = locust_core::people::team(&store).unwrap()["teammates"][0].clone();
     assert_eq!(saved["name"], "Iris");
     assert_eq!(saved["hue"], "rose");

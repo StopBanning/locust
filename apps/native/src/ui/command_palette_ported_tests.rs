@@ -237,9 +237,16 @@ fn the_actions_are_electrons_in_its_groups_and_order() {
         assert!(APP_TSX.contains(&format!("'{label}'")), "{label} is App.tsx's word");
     }
     // Each goes where Electron's does.
+    let (_dir, store) = crate::org::tests::temp_store();
     let go = |id: &str| {
-        let mut rt = draw(palette_state(actions()));
+        let mut state = palette_state(actions());
+        if id == "new-teammate" { state.data = Some(store.clone()); }
+        let mut rt = draw(state);
         rt.update(move |s, tx| run_palette_action(s, id, tx));
+        if id == "new-teammate" {
+            rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+            rt.frame(0.0);
+        }
         rt
     };
     let rt = go("go-teammates");

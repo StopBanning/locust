@@ -142,7 +142,7 @@ struct Runtime {
 impl DispatchRuntime for Runtime {
     fn preflight(&self, _: &Dispatch) -> Result<(), CloudDispatchError> { Ok(()) }
 
-    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str, _warning: Option<&str>) -> Result<(), String> {
         assert!(matches!(mission_id, "mission_follow" | "mission_next"));
         assert_eq!(target.codespace, "owned-space");
         assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
@@ -1002,7 +1002,7 @@ struct HeldFailedAdmission {
 impl DispatchRuntime for HeldFailedAdmission {
     fn preflight(&self, _: &Dispatch) -> Result<(), CloudDispatchError> { Ok(()) }
 
-    fn record_mission(&self, id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+    fn record_mission(&self, id: &str, target: &CloudTarget, prompt: &str, _warning: Option<&str>) -> Result<(), String> {
         self.observed.send((id.into(), target.clone(), prompt.into())).unwrap();
         self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
         Err("fake ledger failure; an untrusted diagnostic".into())
@@ -1070,7 +1070,7 @@ struct HeldRunControl {
 impl DispatchRuntime for HeldRunControl {
     fn preflight(&self, _: &Dispatch) -> Result<(), CloudDispatchError> { Ok(()) }
 
-    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str) -> Result<(), String> { Ok(()) }
+    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str, _warning: Option<&str>) -> Result<(), String> { Ok(()) }
     fn brief_hint(&self, _: Option<&str>) {}
     fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &CloudRunControl<'_>) -> bool { panic!("wrong runtime") }
     fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool { panic!("wrong runtime") }

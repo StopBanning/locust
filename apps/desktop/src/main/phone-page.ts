@@ -881,7 +881,12 @@ export const PHONE_ANSWER = String.raw`
       if (item) {
         endPara();
         var ordered = /\d/.test(item[1]);
-        if (list === null || list.ordered !== ordered) { endList(); list = { ordered: ordered, node: el(ordered ? 'ol' : 'ul') }; }
+        if (list === null || list.ordered !== ordered) {
+          endList();
+          var start = ordered ? parseInt(item[1], 10) : 1;
+          var attrs = { start: ordered && Number.isInteger(start) && start >= 0 && start <= 2147483647 && start !== 1 ? start : null };
+          list = { ordered: ordered, node: el(ordered ? 'ol' : 'ul', attrs) };
+        }
         list.node.append(el('li', null, inlineOf(item[2])));
         return;
       }
@@ -916,6 +921,9 @@ const UI = `
   var open = null;       // the conversation shown, by its newest turn's id
   var openTitle = '';
   var state = null;
+  var readTrouble = '';
+  var GONE = 'That conversation is not in Locust any more.';
+  var UNREACHED = 'Your computer could not be reached. Check that it is on and awake, and that Locust is open.';
   var timer = null;
   var refreshId = 0;
   // A draft follows only addresses that an actual turns read has joined.
@@ -928,6 +936,8 @@ const UI = `
   // A held note's dispatch receipt survives all redraws in this pairing.
   // A confirmed send may only remove this exact note afterwards.
   var noteSendReceipts = new Map();
+  // A disclosure belongs to the current approval's exact words and this pairing.
+  var expandedApprovals = new Map();
   function draftFor(id) {
     if (!drafts.has(id)) drafts.set(id, { words: '', edited: 0, pending: false });
     return drafts.get(id);
@@ -936,6 +946,7 @@ const UI = `
     visit += 1;
     open = c.missionId;
     openTitle = c.title;
+    readTrouble = '';
     draft = draftFor(open);
     composer = null;
     turns = null;
@@ -946,6 +957,7 @@ const UI = `
     visit += 1;
     open = null;
     turns = null;
+    readTrouble = '';
     draft = null;
     render();
     refresh();
@@ -1020,13 +1032,14 @@ const UI = `
     ]));
   }
   // The whole of what Allow once allows, folded behind Show all when it is longer than six lines (13 Dec 2026).
-  function exactBlock(text) {
+  function exactBlock(item) {
+    var text = item.exact;
     var block = el('div', { class: 'exact', text: text });
     var lines = text.split('\\n').length;
-    if (lines <= 6 && text.length <= 480) return [block];
+    if (lines <= 6 && text.length <= 480 || expandedApprovals.get(item.approvalId) === text) return [block];
     block.setAttribute('data-folded', '');
     var more = el('button', { class: 'show-all', type: 'button', text: lines > 6 ? 'Show all ' + lines + ' lines' : 'Show all' });
-    more.addEventListener('click', function () { block.removeAttribute('data-folded'); more.remove(); });
+    more.addEventListener('click', function () { expandedApprovals.set(item.approvalId, text); block.removeAttribute('data-folded'); more.remove(); });
     return [block, more];
   }
   function waitingCard(item) {
@@ -1045,7 +1058,7 @@ const UI = `
       });
     });
     card.append.apply(card, [el('div', { class: 'who', text: (item.name ? item.name + ' asks' : 'An agent asks') + ' · ' + when(item.requestedAt) }),
-      el('div', { class: 'what', text: item.summary })].concat(item.exact ? exactBlock(item.exact) : [], [
+      el('div', { class: 'what', text: item.summary })].concat(item.exact ? exactBlock(item) : [], [
       item.plain ? el('div', { class: 'plain', 'data-careful': item.plain.careful === true, text: item.plain.said }) : '',
       el('div', { class: 'row' }, buttons)]));
     return card;
@@ -1059,7 +1072,7 @@ const UI = `
       var off = transport.offline && transport.offline();
       main.append(el('div', { class: 'note', 'data-off': off, text: off && kept
         ? 'Your computer is off. This is what your phone last saw, at ' + clock(kept.at) + '. A message you write now waits, and Locust sends it when your computer is back.'
-        : transport.problem() || 'Reaching Locust…' }));
+        : readTrouble || transport.problem() || 'Reaching Locust…' }));
       var waits = notesSection(null);
       if (waits) main.append(waits);
       if (kept && kept.conversations.length > 0) main.append(conversationsSection(kept.conversations, true));
@@ -1274,7 +1287,8 @@ const UI = `
     var kept = turns === null && transport.kept ? transport.kept() : null;
     var shown = turns !== null ? turns : kept && kept.turns && kept.turns[open] ? kept.turns[open] : null;
     if (turns === null && shown !== null) list.append(el('div', { class: 'note', 'data-off': off, text: (off ? 'Your computer is off. ' : '') + 'This is the conversation as your phone last saw it, at ' + clock(kept.at) + '.' }));
-    if (shown === null) list.append(el('div', { class: 'note', text: transport.problem() || 'Opening…' }));
+    if (readTrouble) list.append(el('div', { class: 'note', text: readTrouble }));
+    if (shown === null) { if (!readTrouble) list.append(el('div', { class: 'note', text: transport.problem() || 'Opening…' })); }
     else shown.forEach(function (turn) {
       if (turn.asked) list.append(el('div', { class: 'asked', text: turn.asked }));
       var said = el('div', null, [el('div', { class: 'by', text: turn.agent })]);
@@ -1304,6 +1318,7 @@ const UI = `
       composer.resize();
     }
     composer.off = off;
+    composer.unreadable = readTrouble === GONE || (!!readTrouble && !off);
     composer.running = running;
     composer.controls();
   }
@@ -1319,7 +1334,7 @@ const UI = `
     one.controls = function () {
       box.placeholder = one.running ? 'Wait for this turn to finish' : one.off ? 'Leave a message for later' : 'Send the next message';
       send.textContent = one.off ? 'Leave' : 'Send';
-      send.disabled = one.running || one.draft.pending;
+      send.disabled = one.running || one.draft.pending || one.unreadable;
     };
     box.addEventListener('input', function () { if (!currentComposer()) return; one.draft.words = box.value; one.draft.edited += 1; one.resize(); });
     box.addEventListener('compositionstart', function () { one.composing = true; });
@@ -1336,7 +1351,7 @@ const UI = `
     }
     one.form = el('form', { class: 'compose', on: { submit: function (event) {
       event.preventDefault();
-      if (!currentComposer() || one.draft.pending || one.running || one.composing) return;
+      if (!currentComposer() || one.draft.pending || one.running || one.composing || one.unreadable) return;
       var text = box.value.trim(); if (!text) return;
       var sentDraft = one.draft, edited = sentDraft.edited;
       function failed(e) {
@@ -1377,6 +1392,7 @@ const UI = `
       ? transport.api('/api/turns?id=' + encodeURIComponent(asked)).then(function (r) {
           if (open !== asked || !currentRead()) return;
           var before = turns === null ? 0 : turns.length;
+          readTrouble = '';
           turns = r.turns;
           followDraft(asked, turns);
           // A message sent from here starts a newer turn: follow it.
@@ -1388,15 +1404,22 @@ const UI = `
         })
       : transport.api('/api/state').then(function (r) {
           if (!currentRead()) return;
-          state = r; if (transport.keepState) transport.keepState(r); render();
+          readTrouble = '';
+          state = r;
+          expandedApprovals.forEach(function (words, id) {
+            if (!state.waiting.some(function (item) { return item.approvalId === id && item.exact === words && item.answerOnComputer !== true; })) expandedApprovals.delete(id);
+          });
+          if (transport.keepState) transport.keepState(r); render();
         });
     work.catch(function (e) {
       if (!currentRead() || e.message === 'unpaired') return;
       // Seen again, the line is still opening: what was on screen stays until it answers (0.827).
       if (e.message === 'Reaching Locust…') return;
+      var off = !!(transport.offline && transport.offline());
+      readTrouble = asked && e.message === GONE ? GONE : off ? transport.problem() || UNREACHED : UNREACHED;
       if (!asked) { state = null; render(); }
       // The computer went off with a conversation open: it shows as the phone last saw it, with a way to leave a message.
-      else if (open === asked && turns !== null && transport.offline && transport.offline()) { turns = null; render(); }
+      else if (open === asked) { if (off) turns = null; render(); }
     }).then(function () {
       if (currentRead() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
     });
@@ -1413,8 +1436,8 @@ const UI = `
   transport.start(function (reset) {
     if (reset) {
       visit += 1; pairingVisit += 1;
-      open = null; turns = null; state = null; draft = null; composer = null;
-      drafts.clear(); noteSendReceipts.clear();
+      open = null; turns = null; state = null; readTrouble = ''; draft = null; composer = null;
+      drafts.clear(); noteSendReceipts.clear(); expandedApprovals.clear();
     }
     render(); refresh();
   });

@@ -332,3 +332,45 @@ fn headless_run_checks_organization_policy_before_discovery_and_recording() {
     );
     run_case("no-policy", "codex", Some("gpt-6"), "", None, None);
 }
+
+// The prompt file is prepared before the standalone recorder validates the
+// prompt. If that record cannot be made, the temporary prompt must go too.
+#[test]
+fn job258_muse_removes_its_temporary_prompt_when_the_record_is_refused() {
+    const MARKER: &str = "LOCUST_JOB258_MUSE_REFUSED_RECORD";
+    if std::env::var_os(MARKER).is_some() {
+        let error = run(&["muse".into(), " ".into()]).unwrap_err();
+        assert_eq!(error.to_string(), "Prompt must be nonempty text without NUL");
+        return;
+    }
+    let root = Scratch(std::env::temp_dir().join(format!(
+        "job258-muse-prompt-{}", crate::invariants::unique_nanos()
+    )));
+    for folder in ["bin", "home", "work", "codex", "config", "native"] {
+        fs::create_dir_all(root.0.join(folder)).unwrap();
+    }
+    let fake = root.0.join("bin/muse");
+    fs::write(&fake, b"#!/bin/sh\nprintf 'started\\n' > invoked\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "run_cli::policy_tests::job258_muse_removes_its_temporary_prompt_when_the_record_is_refused", "--nocapture"])
+        .env_clear()
+        .env(MARKER, "1")
+        .env("PATH", root.0.join("bin"))
+        .env("HOME", root.0.join("home"))
+        .env("CODEX_HOME", root.0.join("codex"))
+        .env("XDG_CONFIG_HOME", root.0.join("config"))
+        .env("LOCUST_NATIVE_DATA", root.0.join("native"))
+        .env("LOCUST_TEST_ROOT", &root.0)
+        .env("LOCUST_POLICY_FILE", root.0.join("no-policy.json"))
+        .env("TMPDIR", &root.0)
+        .current_dir(root.0.join("work"))
+        .output().unwrap();
+    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+    assert!(!root.0.join("work/invoked").exists(), "no executable started");
+    let native = root.0.join("native");
+    assert!(!fs::read_dir(&native).unwrap().flatten().any(|entry|
+        entry.file_name().to_string_lossy().starts_with("muse-prompt-")), "a refused record leaves no temporary prompt");
+    assert!(fs::read_dir(native.join("mission-ledger")).map_or(true, |entries|
+        entries.flatten().all(|entry| entry.path().extension().is_none_or(|ext| ext != "jsonl"))));
+}

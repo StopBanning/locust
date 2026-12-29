@@ -120,7 +120,7 @@ fn a_disabled_starter_does_not_answer_the_pointer() {
     // `:hover:not(:disabled)`: a starter that cannot be pressed keeps its look under the pointer.
     let l = Look::new(true);
     let mut s = state();
-    s.teammates[0].busy = true;
+    s.opening_teammate = Some("tm_codec".into());
     let mut rt = draw(s);
     let r = info(&rt, "idle-starter-0").rect;
     rt.pointer_move(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
@@ -133,22 +133,33 @@ fn a_disabled_starter_does_not_answer_the_pointer() {
 }
 
 #[test]
-fn while_a_run_is_going_the_line_says_connect_a_runtime_and_the_starters_wait() {
+fn while_a_run_is_going_the_line_names_the_running_turn_and_the_starters_wait() {
     // IdleTeammate.tsx:185-191 with App.tsx:9966 `canStart={busyRun === undefined}`: not able to start, and nothing
-    // blocking, says "Connect a runtime to start a mission."
+    // blocking, misleadingly says "Connect a runtime to start a mission." Native now says why the starters wait.
     assert!(IDLE_TSX.contains("'Connect a runtime to start a mission.'"));
     assert!(APP_TSX.contains("canStart={busyRun === undefined}"));
     let l = Look::new(true);
     let mut s = state();
-    s.teammates[0].busy = true;
+    s.opening_teammate = Some("tm_codec".into());
     let rt = draw(s);
     let hint = info(&rt, "idle-hint");
-    assert_eq!(hint.text.as_deref(), Some("Connect a runtime to start a mission."));
+    assert_eq!(hint.text.as_deref(), Some("A turn is already running."));
     assert!(same(hint.text_color.unwrap(), l.c(token(decl(".lc-footnote", "color")))), "muted, not red");
     assert!((info(&rt, "idle-starter-0").opacity - 0.5).abs() < 0.01, "the starters wait");
     // Able to start: the invitation.
     let rt = draw(state());
     assert_eq!(info(&rt, "idle-hint").text.as_deref(), Some("Pick one, or say what you need below."));
+}
+
+#[test]
+fn a_teammate_at_work_in_another_conversation_can_be_given_a_starter() {
+    // App.tsx:7359-7363 (3f8b2e0b2): `busyRun` is the run on screen and no other; each conversation takes its own turns.
+    assert!(APP_TSX.contains("const busyRun = shownKey !== undefined && liveRunIsActive(runs.get(shownKey)) ? runs.get(shownKey) : undefined"));
+    let mut s = state();
+    s.teammates[0].busy = true;
+    let rt = draw(s);
+    assert_eq!(info(&rt, "idle-hint").text.as_deref(), Some("Pick one, or say what you need below."));
+    assert!((info(&rt, "idle-starter-0").opacity - 1.0).abs() < 0.01, "the starters can be pressed");
 }
 
 #[test]
@@ -221,7 +232,7 @@ fn a_starter_pressed_after_a_run_began_but_before_the_next_frame_does_nothing() 
     let mut rt = draw(state());
     let r = info(&rt, "idle-starter-0").rect;
     rt.state.draft.replace_text("left as it was");
-    rt.state.teammates[0].busy = true;
+    rt.state.opening_teammate = Some("tm_codec".into());
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.016);

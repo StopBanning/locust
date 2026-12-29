@@ -938,13 +938,25 @@ impl RoutineHooks {
         if entry.closed {
             return Ok(None);
         }
-        let Some(pending) = entry.pending.clone() else {
+        let Some(mut pending) = entry.pending.clone() else {
             return Ok(None);
         };
-        if pending.count != pending.ids.len() as u64 || pending.ids.iter().collect::<BTreeSet<_>>().len() != pending.ids.len() {
+        if pending.ids.iter().collect::<BTreeSet<_>>().len() != pending.ids.len() {
             return Err("This may already have started. The exact saved link calls could not be established.".into());
         }
         let now = self.now_ms();
+        if pending.count != pending.ids.len() as u64 {
+            // The earlier version kept only the newest 200 call names and counted every call. The calls it no longer
+            // names are lost, and said so; the ones it names still run.
+            let unnamed = pending.count.saturating_sub(pending.ids.len() as u64);
+            if unnamed > 0 { (self.options.lost)(id, unnamed, &iso_millis(now))?; }
+            pending.count = pending.ids.len() as u64;
+            let mut next = entry.clone();
+            next.pending = (!pending.ids.is_empty()).then(|| pending.clone());
+            self.put(&mut inner, id, next)?;
+            if pending.ids.is_empty() { return Ok(None); }
+        }
+        let entry = inner.saved.entries.get(id).cloned().ok_or(CANNOT_READ)?;
         if now - pending.at >= WEEK_MS {
             (self.options.lost)(id, pending.count, &iso_millis(now))?;
             let mut next = entry;

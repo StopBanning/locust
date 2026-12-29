@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::look::controls::Look;
 use locust_core::ran_on::{folder_name, ran_on_line};
 use locust_core::inspector::{
-    self, RunReport, SignalTone, build_conversation_reports, checkpoint_label, no_artifacts_line,
+    self, RunReport, SignalTone, checkpoint_label, no_artifacts_line,
     short_mission_id,
 };
 
@@ -67,17 +67,14 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     Some(icon)
 }
 
-fn reports_for_state(s: &State) -> Vec<RunReport> {
-    let Some(pane) = &s.ledger else {
-        return Vec::new();
-    };
+fn report_for_state(s: &State, worker: &ledger::Session, index: usize) -> Option<RunReport> {
     let workspace = crate::thread_view::conversation_folder(s).map(|path| path.to_string_lossy().into_owned());
-    let inputs = pane
-        .worker
-        .as_ref()
-        .map(|w| w.inspector_inputs())
-        .unwrap_or_default();
-    build_conversation_reports(&inputs, workspace.as_deref())
+    worker.inspector_report(index, workspace.as_deref())
+}
+
+fn selected_index(s: &State, count: usize) -> usize {
+    let last = count.saturating_sub(1);
+    s.inspector_turn.unwrap_or(last).min(last)
 }
 
 fn tone_color(tone: SignalTone, l: &Look) -> Color {
@@ -300,10 +297,9 @@ fn show_artifact(s: &mut State, dir: &Path, mission: &str, path: &str) {
     { return; }
     // The press target may be from the last paint: never act on a
     // different report, or an artifact no longer in that report.
-    let reports = reports_for_state(s);
-    let index = s.inspector_turn.unwrap_or_else(|| reports.len().saturating_sub(1))
-        .min(reports.len().saturating_sub(1));
-    if reports.get(index).is_none_or(|report| report.mission_id != mission
+    let Some(worker) = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref()) else { return; };
+    let index = selected_index(s, worker.inspector_headers().count());
+    if report_for_state(s, worker, index).is_none_or(|report| report.mission_id != mission
         || !report.artifacts.iter().any(|art| art.path == path)) { return; }
     let file = match artifact_on_disk(s, mission, path) {
         Ok(file) => file,
@@ -334,7 +330,10 @@ pub(super) fn panel_with_tabs(s: &State, p: &Palette, scroll_tabs:bool) -> Optio
         return None;
     }
     selected_conversation(s)?;
-    let reports = reports_for_state(s);
+    let worker = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref());
+    let headers: Vec<_> = worker.into_iter().flat_map(|w| w.inspector_headers()).collect();
+    let selected_idx = selected_index(s, headers.len());
+    let report = worker.and_then(|w| report_for_state(s, w, selected_idx));
     let l = Look::of(p);
     let header = inspector_head(&l);
     let tabs = inspector_tabs(s.inspector_tab, &l);
@@ -342,7 +341,7 @@ pub(super) fn panel_with_tabs(s: &State, p: &Palette, scroll_tabs:bool) -> Optio
     let mut body = col().key("inspector-scroll").w_full().grow(1.0).min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).px(14.0).pt(14.0).pb(18.0);
 
-    if reports.is_empty() {
+    if report.is_none() {
         if s.inspector_tab == Tab::Activity {
             body = body.child(field_label(&l, "What happened", true).key("inspector-activity-heading").mb(10.0));
         }
@@ -352,14 +351,9 @@ pub(super) fn panel_with_tabs(s: &State, p: &Palette, scroll_tabs:bool) -> Optio
             empty(&l, "No events yet.")
         });
     } else {
-        let selected_idx = s
-            .inspector_turn
-            .unwrap_or_else(|| reports.len().saturating_sub(1))
-            .min(reports.len().saturating_sub(1));
-
-        if reports.len() > 1 {
+        if headers.len() > 1 {
             let mut switcher = row().w_full().gap(4.0).flex_wrap().mb(10.0);
-            for (idx, r) in reports.iter().enumerate() {
+            for (idx, r) in headers.iter().enumerate() {
                 let on = idx == selected_idx;
                 let label = format!("Turn {} · {}", idx + 1, inspector::runtime_display_name(&r.runtime));
                 switcher = switcher.child(
@@ -382,7 +376,7 @@ pub(super) fn panel_with_tabs(s: &State, p: &Palette, scroll_tabs:bool) -> Optio
             body = body.child(switcher);
         }
 
-        let report = &reports[selected_idx];
+        let report = report.as_ref().expect("selected report");
         match s.inspector_tab {
             Tab::Activity => {
                 body = body.child(field_label(&l, "What happened", true).key("inspector-activity-heading").mb(10.0));

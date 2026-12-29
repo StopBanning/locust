@@ -902,8 +902,7 @@ fn capture_with_input(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::runtime::process::spawn_when_free(&mut cmd)
         .map_err(|e| format!("{command} could not be started: {e}"))?;
     if let Some(bytes) = input
         && let Some(mut stdin) = child.stdin.take()

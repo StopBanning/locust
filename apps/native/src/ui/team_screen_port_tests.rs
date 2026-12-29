@@ -144,8 +144,14 @@ fn team_actions_recheck_the_page_and_the_teammate_before_dispatch() {
 
 #[test]
 fn team_can_open_the_new_teammate_form_and_removal_only_arms_first() {
-    let mut rt = mount(fixture(), FontSmoothing::Off);
+    let (_dir, store) = crate::org::tests::temp_store();
+    let mut s = fixture();
+    store.save_json("teammates.json", &s.people_panel.team).unwrap();
+    s.data = Some(store);
+    let mut rt = mount(s, FontSmoothing::Off);
     press(&mut rt, "team-new");
+    rt.update(|s,_| wait_for_form_test(s));
+    flip(&mut rt);
     assert!(rt.state.people_panel.form_open);
     let mut rt = mount(fixture(), FontSmoothing::Off);
     press(&mut rt, "team-remove-tm_wren");

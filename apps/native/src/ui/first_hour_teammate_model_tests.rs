@@ -5,7 +5,8 @@ use rune::{Env, Runtime};
 #[test]
 fn a_new_teammate_puts_the_model_between_the_name_and_look() {
     let mut s = State::default();
-    open_new(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    edit(&mut s, None);
     let mut rt = Runtime::new(
         s,
         |s, _| edit_form(s, &Palette::new(true)),

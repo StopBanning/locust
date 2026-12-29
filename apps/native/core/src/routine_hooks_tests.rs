@@ -171,6 +171,8 @@ struct FakeRunnerHost {
     starts: Mutex<Vec<StartRequest>>,
     live: Mutex<HashSet<String>>,
     refuse: AtomicBool,
+    /// The engine's answer to a start is lost: nothing says whether it began.
+    lose_start: AtomicBool,
     updates: Mutex<Vec<Update>>,
 }
 
@@ -186,6 +188,9 @@ impl Host for FakeRunnerHost {
     }
     fn start(&self, request: StartRequest) -> Result<Begun, StartError> {
         self.starts.lock().unwrap().push(request);
+        if self.lose_start.load(Ordering::SeqCst) {
+            return Err(StartError::Threw("Locust's engine did not answer.".into()));
+        }
         if self.refuse.load(Ordering::SeqCst) {
             return Err(StartError::Refused {
                 code: "SPEND_LIMIT_REACHED".into(),
@@ -282,6 +287,7 @@ impl Fixture {
             starts: Mutex::default(),
             live: Mutex::default(),
             refuse: AtomicBool::new(false),
+            lose_start: AtomicBool::new(false),
             updates: Mutex::default(),
         });
         let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host.clone());
@@ -621,7 +627,7 @@ fn job256_f1311_two_link_owners_cannot_start_one_cached_exact_batch_twice() {
     let hooks=make_hooks(&f.hooks_file,f.secrets.clone(),f.relay.clone(),&f.store,f.now_ms.clone(),f.protection.clone());
     assert_eq!(hooks.ready(&f.routine_id).unwrap().unwrap().ids,first.ids);
     let host=Arc::new(FakeRunnerHost {
-        hooks, now_ms:f.now_ms.clone(), starts:Mutex::default(), live:Mutex::default(), refuse:AtomicBool::new(false), updates:Mutex::default(),
+        hooks, now_ms:f.now_ms.clone(), starts:Mutex::default(), live:Mutex::default(), refuse:AtomicBool::new(false), lose_start:AtomicBool::new(false), updates:Mutex::default(),
     });
     let second=RoutineRunner::new(Arc::new(StoreRoutines(f.store.clone())),host.clone());
     assert_eq!(f.tick(),[f.routine_id.clone()]);
@@ -633,6 +639,24 @@ fn job256_f1311_two_link_owners_cannot_start_one_cached_exact_batch_twice() {
     let now=DateTime::from_timestamp_millis(f.now_ms.load(Ordering::SeqCst)).unwrap();
     assert!(second.tick(now).unwrap().is_empty(),"the exact consumed link IDs cannot start from a second owner's stale cache");
     assert!(host.starts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_waiting_link_call_is_offered_only_to_the_window_that_owns_routines() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("one call");
+    f.hooks.sync().unwrap();
+    let window = || {
+        let hooks = make_hooks(&f.hooks_file, f.secrets.clone(), f.relay.clone(), &f.store, f.now_ms.clone(), f.protection.clone());
+        let owner = Arc::new(crate::routine_host::ArrivalOwner::new(f.store.clone()));
+        Arc::try_unwrap(hooks).unwrap_or_else(|_| panic!("held once")).with_arrival_owner(owner)
+    };
+    let (first, second) = (window(), window());
+    assert_eq!(first.ready(&f.routine_id).unwrap().unwrap().count, 1);
+    assert!(second.ready(&f.routine_id).unwrap().is_none(), "the other window has it");
+    drop(first);
+    assert_eq!(second.ready(&f.routine_id).unwrap().unwrap().count, 1, "it takes over once that window is gone");
 }
 
 #[test]
@@ -653,6 +677,22 @@ fn job257_f1311_link_capacity_never_acknowledges_an_unkept_call() {
     f.hooks.sync().unwrap();
     assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().ids, [waiting]);
     assert!(f.relay.boxes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn calls_put_back_beside_a_full_batch_are_refused_and_drop_none_of_it() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("the first call");
+    f.hooks.sync().unwrap();
+    let first = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    f.hooks.fired(&f.routine_id, &first).unwrap();
+    for _ in 0..200 { f.call("a later call"); }
+    f.hooks.sync().unwrap();
+    let full = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_eq!(full.ids.len(), 200);
+    assert!(f.hooks.restore(&f.routine_id, &first).is_err());
+    assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().ids, full.ids);
 }
 
 #[test]
@@ -1010,4 +1050,85 @@ fn job249_c0_routine_link_entropy_failure_does_not_register_or_write() {
     assert_eq!(*f.relay.hashes.lock().unwrap(), hashes);
     assert_eq!(std::fs::read(&f.hooks_file).unwrap(), before);
     assert_eq!(f.hooks.state(&f.routine_id, false).unwrap().url.as_deref(), Some(old.as_str()));
+}
+
+#[test]
+fn a_link_routine_run_by_hand_whose_start_went_unanswered_can_be_kept_or_put_down() {
+    // Run now on a link routine is no link call: it names none, so there is no old receipt to protect.
+    for decision in [crate::routine_runner::Decision::Keep, crate::routine_runner::Decision::Abandon] {
+        let f = Fixture::new(&["Summarize the event."]);
+        f.host.lose_start.store(true, Ordering::SeqCst);
+        assert!(f.runner.run(&f.routine_id, None).is_err(), "the start's answer is lost");
+        f.runner.reconcile().unwrap();
+        let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+        assert_eq!(r["execution"]["status"], "held");
+        let request = crate::routine_runner::RecoveryRequest {
+            routine_id: f.routine_id.clone(),
+            attempt_id: r["execution"]["attemptId"].as_str().unwrap().to_owned(),
+            step: 1,
+            decision,
+        };
+        assert_eq!(f.runner.recover(&request).unwrap(), Ok(()), "{decision:?} is the way out of a held run");
+    }
+}
+
+#[test]
+fn a_waiting_batch_saved_by_the_earlier_version_with_more_calls_than_names_still_runs() {
+    // The earlier version kept the newest 200 call names and counted every call, so a link called more often than that
+    // while its routine waited was saved with a count past its names. That routine still runs for the calls it can name.
+    let f = Fixture::new(&["Summarize the event."]);
+    let at = f.now_ms.load(Ordering::SeqCst) - 1_000;
+    let letter = format!("{at:013}-{}", random_base64url(6).unwrap());
+    let saved = json!({"v": 1, "entries": {f.routine_id.as_str(): {
+        "secret": random_base64url(32).unwrap(), "room": f.relay.room, "lost": 0, "seen": [letter], "confirmed": true,
+        "pending": {"ids": [letter], "count": 250, "at": at, "body": "the newest call", "contentType": "text/plain"}
+    }}});
+    std::fs::create_dir_all(f.hooks_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.hooks_file, saved.to_string()).unwrap();
+    assert_eq!(f.tick(), vec![f.routine_id.clone()], "the routine runs for the calls it can name");
+    let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert_eq!(r["execution"]["arrivalLinkIds"], json!([letter]));
+}
+
+#[test]
+fn a_held_link_run_saved_by_the_earlier_version_is_not_cleared_without_naming_its_calls() {
+    // The earlier version's receipt for a link run did not name the calls it took. Keeping it could drop calls that
+    // never ran, or run some twice, so it is refused until the person looks at what ran.
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("a synthetic call");
+    f.hooks.sync().unwrap();
+    f.host.lose_start.store(true, Ordering::SeqCst);
+    let now = DateTime::from_timestamp_millis(f.now_ms.load(Ordering::SeqCst)).unwrap();
+    assert!(f.runner.tick(now).is_err(), "the start's answer is lost");
+    f.runner.reconcile().unwrap();
+    let mut file = crate::routines::list(&f.store).unwrap();
+    let execution = &mut file["routines"][0]["execution"];
+    assert_eq!(execution["status"], "held");
+    execution.as_object_mut().unwrap().remove("arrivalLinkIds");
+    let attempt = execution["attemptId"].as_str().unwrap().to_owned();
+    f.store.save_json("routines.json", &file).unwrap();
+    let request = crate::routine_runner::RecoveryRequest {
+        routine_id: f.routine_id.clone(), attempt_id: attempt, step: 1, decision: crate::routine_runner::Decision::Keep,
+    };
+    let refused = f.runner.recover(&request).unwrap().unwrap_err();
+    assert!(refused.contains("old arrival receipt"), "{refused}");
+}
+
+#[test]
+fn a_waiting_batch_that_names_one_call_twice_is_not_started() {
+    let f = Fixture::new(&["Summarize the event."]);
+    let at = f.now_ms.load(Ordering::SeqCst) - 1_000;
+    let letter = format!("{at:013}-{}", random_base64url(6).unwrap());
+    let saved = json!({"v": 1, "entries": {f.routine_id.as_str(): {
+        "secret": random_base64url(32).unwrap(), "room": f.relay.room, "lost": 0, "seen": [letter], "confirmed": true,
+        "pending": {"ids": [letter, letter], "count": 2, "at": at, "body": "a call", "contentType": "text/plain"}
+    }}});
+    std::fs::create_dir_all(f.hooks_file.parent().unwrap()).unwrap();
+    std::fs::write(&f.hooks_file, saved.to_string()).unwrap();
+    assert!(f.hooks.ready(&f.routine_id).is_err());
+    assert!(f.tick().is_empty());
+    assert!(f.host.starts.lock().unwrap().is_empty());
+    let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert!(r.get("execution").is_none(), "nothing was taken for a run");
 }

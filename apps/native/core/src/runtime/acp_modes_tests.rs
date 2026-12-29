@@ -42,14 +42,19 @@ fn what_the_agent_offered_and_the_persons_choice_survive_a_restart() {
 }
 
 #[test]
-fn a_choice_the_agent_stops_offering_is_forgotten() {
+fn a_choice_the_agent_stops_offering_is_held_until_a_deliberate_replacement() {
     let t = temp();
     let mut kept = AcpModesStore::new(&t.0);
     kept.remember("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
     assert!(kept.choose("acp", Some("architect")));
     kept.remember("acp", &[mode("code", "Code")]);
+    // Revised requirement: a vanished planning choice must never be
+    // interpreted as consent to the agent's writing default.
+    assert_eq!(kept.chosen("acp").as_deref(), Some("architect"));
+    assert!(!kept.choose("acp", None), "choose one of the modes the agent offers now");
+    kept.remember("acp", &[]);
+    assert!(kept.choose("acp", None), "back to the agent's own default only when none are offered");
     assert_eq!(kept.chosen("acp"), None);
-    assert!(kept.choose("acp", None), "back to the agent's own default");
 }
 
 #[test]
@@ -179,4 +184,68 @@ fn a_mode_pick_cannot_write_through_another_processs_mutation_gate() {
     drop(gate);
     assert!(kept.choose("acp", Some("architect")));
     assert_eq!(kept.chosen("acp").as_deref(), Some("architect"));
+}
+
+#[test]
+fn job258_f2003_withdrawn_explicit_mode_never_launches_the_default() {
+    own_store_for_this_thread();
+    remember_offered("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
+    assert!(choose_for("acp", Some("architect")));
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+    remember_offered("acp", &[mode("code", "Code")]);
+    assert!(chosen_for_launch("acp").is_err(), "an absent choice is not the agent's writing default");
+    assert_eq!(chosen_for("acp").as_deref(), Some("architect"));
+    remember_offered("acp", &[]);
+    assert!(chosen_for_launch("acp").is_err(), "a second observation of an empty list cannot clear the choice");
+    assert!(choose_for("acp", None), "an explicit default choice with no offered modes");
+    assert_eq!(chosen_for_launch("acp"), Ok(None));
+    remember_offered("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
+    assert!(choose_for("acp", Some("architect")));
+    remember_offered("acp", &[mode("code", "Code")]);
+    assert!(chosen_for_launch("acp").is_err());
+    assert!(choose_for("acp", Some("code")), "the person deliberately chooses an offered mode");
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("code"));
+}
+
+#[test]
+fn job258_f2003_same_id_can_never_change_a_saved_planning_choice_to_writing() {
+    own_store_for_this_thread();
+    remember_offered("acp", &[mode("architect", "Plan first")]);
+    assert!(choose_for("acp", Some("architect")));
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+    remember_offered("acp", &[mode("architect", "Write files")]);
+    assert!(chosen_for_launch("acp").is_err(), "the ID matches but the person's read-only choice does not");
+    assert_eq!(chosen_for("acp").as_deref(), Some("architect"));
+    remember_offered("acp", &[mode("architect", "Write files")]);
+    assert!(chosen_for_launch("acp").is_err(), "a second receipt cannot turn the held choice into consent");
+    assert!(choose_for("acp", Some("architect")), "only a deliberate new choice of the writing mode");
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+}
+
+#[test]
+fn job258_f2003_legacy_choice_keeps_its_old_classification_before_an_offer_replaces_it() {
+    let t = temp();
+    let mut kept = AcpModesStore::new(&t.0);
+    let old = mode("architect", "Plan first");
+    // The previous schema had a chosen ID but no separate classification.
+    kept.store.save_json(FILE_NAME, &json!({
+        "schemaVersion": 1, "agents": {"acp": {"offered": [mode_json(&old)], "chosen": "architect"}}
+    })).unwrap();
+    kept.remember("acp", &[mode("architect", "Write files")]);
+    let again = AcpModesStore::new(&t.0);
+    let (offered, chosen) = again.checked_snapshot("acp").unwrap();
+    assert_eq!(choice_problem(&offered, chosen.as_ref()), Some(CHANGED_MODE));
+    assert_eq!(chosen.unwrap().read_only, true);
+}
+
+#[test]
+fn job258_f2003_an_old_planning_menu_row_cannot_pick_new_writing_semantics() {
+    own_store_for_this_thread();
+    remember_offered("acp", &[mode("architect", "Plan first")]);
+    assert!(choose_offered_mode("acp", "architect", true));
+    remember_offered("acp", &[mode("architect", "Write files")]);
+    assert!(!choose_offered_mode("acp", "architect", true), "stale planning row");
+    assert!(chosen_for_launch("acp").is_err());
+    assert!(choose_offered_mode("acp", "architect", false), "actual writing row only");
+    assert_eq!(checked_choice_for_launch("acp").unwrap().unwrap().read_only, false);
 }

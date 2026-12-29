@@ -970,3 +970,66 @@ fn link_ring_frames_chosen_links_merges_inner_runs_and_stays_on_hover() {
     assert_eq!(hovered.len(), 1);
     assert_eq!((hovered[0].rect, hovered[0].params[0], hovered[0].border), (ringed[0].rect, 1.0, want_ring));
 }
+
+#[test]
+fn very_deep_quotes_and_lists_draw_without_running_out_of_stack() {
+    // A reply can nest quotes or lists thousands deep; each level drew one more level of the tree, until drawing ran out
+    // of stack. Drawn on a thread with the main thread's 8 MiB, the deepest words still show.
+    let docs = [
+        format!("{}deepest", "> ".repeat(5000)),
+        format!("{}deepest", "- ".repeat(5000)),
+        format!("{}deepest", "> 1. ".repeat(2500)),
+        (0..3000).map(|d| format!("{}- level\n", "  ".repeat(d))).collect::<String>() + &"  ".repeat(3000) + "- deepest\n",
+    ];
+    for src in docs {
+        let drawn = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || {
+                let rt = laid_out(&src);
+                rt.elements().into_iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("deepest")))
+            })
+            .unwrap()
+            .join()
+            .expect("drawing a deep reply ended");
+        assert!(drawn);
+    }
+}
+
+#[test]
+fn a_growing_reply_with_brackets_before_a_colon_grows_its_parse() {
+    // A `]:` anywhere made every longer string of a reply parse whole, in case it was a link reference definition
+    // (`[x]: url`), which can change links anywhere. Only one whose `[` starts a line is now taken for one.
+    let whole_parses = |doc: &str| {
+        rune_kit::markdown::take_whole_parses();
+        for (cut, _) in doc.char_indices().skip(1) {
+            let _ = parse_cached(&doc[..cut]);
+        }
+        rune_kit::markdown::take_whole_parses()
+    };
+    let doc = "Indexing.\n\n`arr[i]: x` and map[key]: value, then | a[1]: b |.\n\nMore words here.\n\n- one\n- two\n\nThe end.";
+    let plain = whole_parses(&doc.replace("]:", "] "));
+    assert_eq!(whole_parses(doc), plain, "as many whole parses as without the colons");
+
+    // A real definition, whatever its indent, quote or list, still changes the links before it.
+    for def in ["[x]: https://a.io", "   [x]: https://a.io", "> [x]: https://a.io", "- [x]: https://a.io", "[x\ny]: https://a.io"] {
+        let label = if def.contains('\n') { "x y" } else { "x" };
+        let doc = format!("See [it][{label}].\n\nMore.\n\n{def}\n");
+        for (cut, _) in doc.char_indices().skip(1) {
+            assert_eq!(*parse_cached(&doc[..cut]), parse(&doc[..cut]), "{:?}", &doc[..cut]);
+        }
+        let Block::Para(p) = &parse_cached(&doc)[0] else { panic!() };
+        assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io"], "{def:?}");
+    }
+}
+
+#[test]
+fn a_table_that_turns_back_into_text_rejoins_the_paragraph_above_it() {
+    // Under a paragraph, `| a |` over `|-` starts a table; one more letter on the dash line makes it text again, which
+    // runs on in the paragraph above. A reply growing its parse kept that paragraph as it was and parsed the lines below
+    // it as a paragraph of their own.
+    for doc in ["i\n|`\n|-[", "d\n|i\n|-b", "Some text\n| a | b |\n|---|--x and more", "x\n\ny\n| a |\n|-:x"] {
+        for (cut, _) in doc.char_indices().skip(1).chain([(doc.len(), ' ')]) {
+            assert_eq!(*parse_cached(&doc[..cut]), parse(&doc[..cut]), "{:?}", &doc[..cut]);
+        }
+    }
+}

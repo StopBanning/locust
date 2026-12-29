@@ -642,15 +642,18 @@ where
 pub(crate) fn append_folder_move_once(path: &std::path::Path, mission: &str, run: &str,
     workspace: &str, plan: &str, message: &str) -> io::Result<()> {
     ledger_turn(path, || {
-        if !std::fs::symlink_metadata(path)?.is_file() { return Err(io::Error::other("The conversation changed.")); }
+        // What the next press would find again is `InvalidData`: another conversation in its place, or one that does not
+        // read. The rest may pass.
+        let changed = || io::Error::new(io::ErrorKind::InvalidData, "The conversation changed.");
+        if !std::fs::symlink_metadata(path)?.is_file() { return Err(changed()); }
         let held = crate::ledger::read_ledger(path)?;
         if held.unreadable || !held.issues.is_empty() {
-            return Err(io::Error::other("The conversation could not be read."));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The conversation could not be read."));
         }
         let first = held.records.first().ok_or_else(|| io::Error::other("The conversation is missing."))?;
         let meta = &first["metadata"];
         if meta["missionId"] != mission || meta["runId"] != run || meta["workspaceId"] != workspace {
-            return Err(io::Error::other("The conversation changed."));
+            return Err(changed());
         }
         let mut markers = held.records.iter().filter_map(|row| row.get("event"))
             .filter(|event| event["payload"]["code"] == "host.folder_moved"

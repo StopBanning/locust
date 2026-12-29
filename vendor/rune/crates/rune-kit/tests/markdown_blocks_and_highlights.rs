@@ -695,3 +695,56 @@ fn review_two_thousand_matches_add_no_layout_nodes_or_shapes() {
     assert_eq!(rt.elements().iter().filter(|e| e.role == "mark").count(), 2000);
     assert!(rt.find("md-mark-1999").is_some());
 }
+
+#[test]
+fn a_bare_url_before_an_image_with_no_alt_text_parses_and_streams() {
+    // An empty-alt image at the end of a block leaves trailing space behind it that the block trims away; the bare URL
+    // before it must still link, in a paragraph, a heading, a table cell and emphasis, and at every cut of a stream.
+    for src in [
+        "x www.a.com ![]()",
+        "## Results from https://site.com ![](chart.png)",
+        "| a |\n|---|\n| https://a.io ![](x.png) |",
+        "*see https://a.io ![](x.png)*",
+        "Screenshot of https://example.com ![](shot.png) and more",
+    ] {
+        for (cut, _) in src.char_indices().chain([(src.len(), ' ')]) {
+            let _ = parse(&src[..cut]);
+        }
+        let urls: Vec<String> = parse(src)
+            .iter()
+            .flat_map(|b| match b {
+                Block::Para(i) | Block::Heading(_, i) => i.links.iter().map(|l| l.2.clone()).collect(),
+                Block::Table(t) => t.rows.iter().flatten().flat_map(|c| c.links.iter().map(|l| l.2.clone())).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(urls.len(), 1, "{src:?}: {urls:?}");
+    }
+}
+
+#[test]
+fn a_bare_url_with_a_long_run_of_closing_marks_parses_in_one_pass() {
+    // Each trailing `)`, `]` or `;` trimmed off a bare URL counted every bracket or looked for an `&` in the whole URL again,
+    // so a few hundred thousand of them took minutes. They still trim as GitHub trims them.
+    for tail in [")", "]", ";"] {
+        let src = format!("see https://a.io/x{}", tail.repeat(200_000));
+        let Block::Para(p) = &parse(&src)[0] else { panic!() };
+        assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io/x"], "{tail}");
+    }
+    let Block::Para(p) = &parse("https://a.io/(x)) and https://a.io/[x]] and https://a.io/x\\&amp; and https://a.io/x;")[0] else { panic!() };
+    let urls: Vec<_> = p.links.iter().map(|l| l.2.as_str()).collect();
+    assert_eq!(urls, ["https://a.io/(x)", "https://a.io/[x]", "https://a.io/x", "https://a.io/x"]);
+}
+
+#[test]
+fn a_long_word_full_of_would_be_links_parses_in_one_pass() {
+    // Every `www.` or `https://` that could start a link read the rest of its word again, so a few hundred kilobytes of
+    // them in one word took minutes. A word gives up after a few that aren't links; a real one after a false start links.
+    for piece in ["(www.", "_www.", "*https://", "[http://"] {
+        let src = format!("x {}", piece.repeat(40_000));
+        let Block::Para(p) = &parse(&src)[0] else { panic!() };
+        assert!(p.links.is_empty(), "{piece}");
+    }
+    let Block::Para(p) = &parse("see (www.(https://a.io/x)")[0] else { panic!() };
+    assert_eq!(p.links.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["https://a.io/x"]);
+}

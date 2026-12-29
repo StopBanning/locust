@@ -5,7 +5,6 @@
 
 use crate::{routine_runner::RoutineRunner, store::Store};
 use serde_json::{Value, json};
-#[cfg(test)]
 use std::collections::HashMap;
 #[cfg(any(unix, test))]
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,7 +13,7 @@ use std::os::unix::{fs::{OpenOptionsExt, PermissionsExt}, net::{UnixListener, Un
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 #[cfg(any(unix, test))]
 use std::time::Duration;
 
@@ -33,47 +32,77 @@ const MAX_REQUEST: u64 = 512 * 1024;
 #[cfg(any(unix, test))]
 const MAX_REPLY: u64 = 5 * 1024 * 1024;
 
-struct Offered {
+// An advertisement never owns a runner. The owning runner's registration
+// contains the listener and removes only its own entry on retirement.
+static RUNNERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<RoutineRunner>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) struct Offer {
     root: PathBuf,
-    runner: Arc<RoutineRunner>,
+    runner: Weak<RoutineRunner>,
+    shared: bool,
+    _server: Option<Server>,
 }
-static RUNNER: Mutex<Option<Offered>> = Mutex::new(None);
-static SERVER: Mutex<Option<Server>> = Mutex::new(None);
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        let mut all = crate::invariants::lock(&RUNNERS);
+        if all.get(&self.root).is_some_and(|old| old.ptr_eq(&self.runner)) {
+            all.remove(&self.root);
+        }
+        // The listener is shut down after this guard has gone; its admitted
+        // requests may still be unwinding and must not wait for this mutex.
+    }
+}
 
 fn root_of(store: &Store) -> PathBuf {
     store.root().canonicalize().unwrap_or_else(|_| store.root().to_path_buf())
 }
 
-/// Called once when the window makes its runner. Preserve the in-process path and advertise to the
-/// shared engine only when there is one. Losing the callback never starts a second runner.
+const NOT_OWNER: &str = "Another Locust owns this folder's routines.";
+
+/// Existing in-process callers use the same profile; the window's worker
+/// already has its explicit store and uses offer_for instead.
 pub fn offer(runner: Arc<RoutineRunner>) {
     let Some(store) = crate::native::store() else { return };
-    if let Err(why) = offer_in(&store, runner, crate::engine_api::shared()) {
-        eprintln!("Locust's routine door: {why}");
+    offer_for(&store, runner);
+}
+
+/// Called on an existing routine worker, including a later owner takeover.
+pub fn offer_for(store: &Store, runner: Arc<RoutineRunner>) {
+    if let Err(why) = offer_in(store, runner, crate::engine_api::shared()) {
+        if why != NOT_OWNER { eprintln!("Locust's routine door: {why}"); }
     }
 }
 
 fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(), String> {
+    if !runner.owns_arrivals() {
+        // A stale observer can retire its own registration only.
+        runner.door_offer.lock().unwrap_or_else(|err| err.into_inner()).take();
+        return Err(NOT_OWNER.into());
+    }
     let root = root_of(store);
-    let mut server = crate::invariants::lock(&SERVER);
-    if server.as_ref().is_some_and(|s| s.root != root || !shared) {
-        // The folder and engine mode are fixed for a window's lifetime. Refuse changing the
-        // owner while published rather than blocking the window on an admitted callback's engine call.
-        return Err("The routine runner already belongs to another Locust data folder or engine mode.".into());
+    let mut registration = runner.door_offer.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(held) = registration.as_ref() {
+        return if held.root == root && held.shared == shared { Ok(()) }
+            else { Err("The routine runner already belongs to another Locust data folder or engine mode.".into()) };
     }
-    {
-        let mut held = crate::invariants::lock(&RUNNER);
-        *held = Some(Offered { root, runner });
+    let mut all = crate::invariants::lock(&RUNNERS);
+    if all.get(&root).is_some_and(|old| old.strong_count() != 0) {
+        return Err(NOT_OWNER.into());
     }
-    if shared && server.is_none() {
-        *server = Some(Server::start(store.clone())?);
-    }
+    // Keep the existing private listener. A failed bind must not advertise
+    // a half-started owner. Local mode needs no listener at all.
+    let server = if shared { Some(Server::start(store.clone())?) } else { None };
+    let weak = Arc::downgrade(&runner);
+    all.insert(root.clone(), weak.clone());
+    *registration = Some(Offer { root, runner: weak, shared, _server: server });
     Ok(())
 }
 
 fn runner_for(store: &Store) -> Option<Arc<RoutineRunner>> {
     let root = root_of(store);
-    crate::invariants::lock(&RUNNER).as_ref().filter(|o| o.root == root).map(|o| o.runner.clone())
+    crate::invariants::lock(&RUNNERS).get(&root).and_then(Weak::upgrade)
 }
 
 fn dispatch(store: &Store, runner: &RoutineRunner, request: &Value) -> Result<Value, String> {
@@ -261,14 +290,14 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         let _ = UnixStream::connect(self.root.join(SOCKET));
-        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != std::thread::current().id()
+        { let _ = thread.join(); }
     }
 }
 
 #[cfg(not(unix))]
-struct Server {
-    root: PathBuf,
-}
+struct Server;
 
 #[cfg(not(unix))]
 impl Server {
@@ -298,6 +327,42 @@ pub(crate) fn test_serve_one(store: &Store, stream: &mut std::net::TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job258_f2415_the_local_offer_follows_the_arrival_owner() {
+        use crate::routine_runner::Host;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("routine-owner-{}-{}", std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        std::fs::create_dir_all(store.electron()).unwrap();
+        std::fs::write(store.electron().join("routines.json"), br#"{"schemaVersion":1,"routines":[]}"#).unwrap();
+        let first_host = Arc::new(crate::routine_host::LiveHost::new(store.clone(), chrono::Utc::now()));
+        let second_host = Arc::new(crate::routine_host::LiveHost::new(store.clone(), chrono::Utc::now()));
+        let first = Arc::new(RoutineRunner::new(Arc::new(crate::routines::progress::StoreRoutines(store.clone())), first_host.clone()));
+        let second = Arc::new(RoutineRunner::new(Arc::new(crate::routines::progress::StoreRoutines(store.clone())), second_host.clone()));
+
+        assert!(first_host.arrival_owner());
+        offer_in(&store, first.clone(), false).unwrap();
+        assert!(Arc::ptr_eq(&runner_for(&store).unwrap(), &first));
+        assert_eq!(list(&store).unwrap(), Vec::<Value>::new());
+        assert!(!second_host.arrival_owner());
+        assert!(offer_in(&store, second.clone(), false).is_err(), "the observer cannot advertise itself");
+        assert!(Arc::ptr_eq(&runner_for(&store).unwrap(), &first), "the observer cannot withdraw the actual owner's offer");
+        let old = Arc::downgrade(&first);
+        drop(first);
+        drop(first_host);
+        assert!(old.upgrade().is_none(), "advertising must not keep a closed window's runner and lease alive");
+        assert!(runner_for(&store).is_none(), "the old local offer is withdrawn");
+        assert!(second_host.arrival_owner(), "the observer can take ownership after the owner goes");
+        offer_in(&store, second.clone(), false).unwrap();
+        assert!(Arc::ptr_eq(&runner_for(&store).unwrap(), &second));
+        assert_eq!(list(&store).unwrap(), Vec::<Value>::new());
+        drop(second);
+        drop(second_host);
+        assert!(runner_for(&store).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// The stand-in owner's own connection, kept here so the network list holds only what the app itself opens.
     pub(super) fn connect(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {

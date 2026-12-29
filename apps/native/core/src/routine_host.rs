@@ -31,7 +31,7 @@ pub(crate) struct ArrivalOwner {
 }
 
 impl ArrivalOwner {
-    fn new(store: Store) -> Self { Self { store, lease: Mutex::new(None) } }
+    pub(crate) fn new(store: Store) -> Self { Self { store, lease: Mutex::new(None) } }
     pub(crate) fn owns(&self) -> bool {
         let mut lease = self.lease.lock().unwrap_or_else(|e| e.into_inner());
         if lease.is_none() {
@@ -708,6 +708,45 @@ mod tests {
     }
 
     #[test]
+    fn an_arrival_that_could_not_be_written_down_starts_nothing_yet() {
+        let (_profile, store, _id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let host = LiveHost::new(store.clone(), Utc::now());
+        f1311_observe_arrival(&[&host], &watch);
+        let file = store.root().join("routine-arrivals.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        assert!(!host.watch(&rows), "nothing on disk says this file was seen");
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(host.watch(&rows), "it is still waiting once it can be written down");
+    }
+
+    #[test]
+    fn a_file_whose_run_was_refused_before_it_started_waits_for_the_next_one() {
+        use std::sync::atomic::AtomicUsize;
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let calls = starts.clone();
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |job, _| {
+            assert!(job.prompt.contains("inbox/fixture.txt"));
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("That teammate no longer exists.".into())
+        }));
+        f1311_observe_arrival(&[&host], &watch);
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        for round in 1..=2 {
+            // A refused start is left alone for a while before the next try.
+            let later = chrono::Duration::hours(round as i64 - 1);
+            assert!(runner.tick(Utc::now() + later).unwrap().is_empty());
+            assert_eq!(starts.load(Ordering::SeqCst), round, "the file was put back");
+            assert!(crate::routines::progress::get(&store, &id).unwrap().unwrap().get("execution").is_none());
+        }
+    }
+
+    #[test]
     fn job257_f1311_second_window_does_not_collect_while_the_owner_is_alive() {
         let (_profile, store, _id, watch) = f1311_profile();
         let _hook = crate::native::hooks::install(store.clone(), None);
@@ -1188,6 +1227,95 @@ mod tests {
         assert!(host.watch(&both));
         assert_eq!(host.arrivals_ready(&second_id, host.now().timestamp_millis()), vec!["report.md"]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_file_routine_run_by_hand_whose_start_went_unanswered_can_be_kept() {
+        // Run now names no arrived file, so there is no old file receipt to protect: Keep is the way out.
+        let (_profile, store, id, _watch) = f1311_profile();
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(|_,_| Err("Locust's engine did not answer: synthetic missing receipt".into())));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        assert!(runner.run(&id, None).is_err());
+        runner.reconcile().unwrap();
+        let held = crate::routines::progress::get(&store, &id).unwrap().unwrap();
+        assert_eq!(held["execution"]["status"], "held");
+        let request = crate::routine_runner::RecoveryRequest {
+            routine_id: id.clone(), attempt_id: held["execution"]["attemptId"].as_str().unwrap().to_owned(),
+            step: 1, decision: crate::routine_runner::Decision::Keep,
+        };
+        assert_eq!(runner.recover(&request).unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn files_given_back_after_a_refused_start_are_not_lost_when_another_arrived_meanwhile() {
+        // Twenty files wait (the most a watch holds); their run is refused before anything started, and while it was
+        // being refused one more file came and settled. All of them are still waiting after Locust opens again.
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let shared: Arc<std::sync::OnceLock<std::sync::Weak<LiveHost>>> = Arc::default();
+        let inside = shared.clone();
+        let (fixture_rows, inbox) = (rows.clone(), watch.project.join("inbox"));
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |_, _| {
+            let host = inside.get().and_then(std::sync::Weak::upgrade).unwrap();
+            std::fs::write(inbox.join("later.txt"), "came while the start was refused").unwrap();
+            host.watch(&fixture_rows);
+            host.skew(crate::routine_files::SETTLE_MS + 1);
+            host.watch(&fixture_rows);
+            Err("That teammate no longer exists.".into())
+        }));
+        let host = Arc::new(host);
+        let _ = shared.set(Arc::downgrade(&host));
+        assert!(!host.watch(&rows));
+        for n in 0..20 { std::fs::write(watch.project.join(format!("inbox/f{n:02}.txt")), "a file").unwrap(); }
+        assert!(!host.watch(&rows));
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(host.watch(&rows));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host.clone());
+        assert!(runner.tick(host.now()).unwrap().is_empty(), "the start is refused");
+        drop(runner);
+        drop(host);
+        let next = LiveHost::new(store.clone(), Utc::now());
+        next.skew(2 * (crate::routine_files::SETTLE_MS + 1));
+        next.watch(&rows);
+        next.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(next.watch(&rows));
+        let waiting = next.arrivals_ready(&id, next.now().timestamp_millis());
+        assert!(waiting.contains(&"f00.txt".to_owned()) && waiting.contains(&"f19.txt".to_owned()), "{waiting:?}");
+    }
+
+    #[test]
+    fn a_waiting_file_replaced_before_its_run_runs_once_for_the_new_version() {
+        use std::sync::atomic::AtomicUsize;
+        let (_profile, store, id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let (count, local_store) = (starts.clone(), store.clone());
+        let mut host = LiveHost::new(store.clone(), Utc::now());
+        host.send_fixture = Some(Arc::new(move |job, _| {
+            assert!(job.prompt.contains("inbox/fixture.txt"));
+            let mission = format!("m_replaced_{}", count.fetch_add(1, Ordering::SeqCst));
+            let mut writer = crate::ledger_write::LedgerWriter::create(&local_store, &mission, "Read the file", "fixture", "fake-codex").unwrap();
+            writer.append("run.completed", json!({}), None).unwrap();
+            Ok(crate::engine::Started { conversation_id: mission.clone(), mode: "ask".into(), turn: Some(mission) })
+        }));
+        let file = watch.project.join("inbox/fixture.txt");
+        assert!(!host.watch(&rows));
+        std::fs::write(&file, "first version").unwrap();
+        assert!(!host.watch(&rows));
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(host.watch(&rows));
+        // Before its run, the file is replaced by a newer version under the same name.
+        std::fs::write(&file, "the second, longer version").unwrap();
+        host.watch(&rows);
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        host.watch(&rows);
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        assert_eq!(runner.tick(Utc::now()).unwrap(), [id.clone()]);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
     }
 }
 

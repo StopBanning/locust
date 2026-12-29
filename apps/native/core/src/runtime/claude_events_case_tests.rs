@@ -429,6 +429,21 @@ fn says_what_the_run_was_refused_permission_to_do_on_an_otherwise_successful_res
 }
 
 #[test]
+fn a_request_too_large_for_a_card_says_why_it_did_not_run() {
+    let input = json!({"file_path":"/work/big.json","content":"x"});
+    let mut claude = normalizer();
+    record(&mut claude, tool_start("toolu_1", "Write"));
+    record(&mut claude, json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":input}]}}));
+    let events = record(&mut claude, tool_result("toolu_1", true, TOO_LARGE_TO_ASK));
+    assert_eq!(diagnostics(&events), ["Claude asked to use Write `/work/big.json`. It was too large to show you, so Locust said no. Ask Claude to do it in smaller parts."]);
+    let row = events.iter().find(|e| e.kind == "tool.failed").unwrap();
+    assert_eq!((&row.payload["status"], &row.payload["output"]), (&json!("refused"), &json!(TOO_LARGE_TO_ASK)));
+    let end = record(&mut claude, json!({"type":"result","subtype":"success","is_error":false,"result":"ok",
+        "permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_1","tool_input":input}]}));
+    assert!(diagnostics(&end).is_empty(), "said once");
+}
+
+#[test]
 fn a_card_nobody_answered_leaves_one_true_line_where_it_was() {
     let call = |id: &str, name: &str, input: Value| json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":id,"name":name,"input":input}]}});
     for (name, input, words) in [

@@ -791,7 +791,7 @@ fn another_comparisons_keep_also_holds_the_visible_retry() {
     assert!(in_state(&rt, "compare-retry-b", "disabled"));
     // Electron's keepingCompare is not a generic file operation flag: a launch is distinct.
     rt.update(|s, _| {
-        s.compare.file_request.as_mut().unwrap().action = FileAction::Launch { tune: None, files: Vec::new() };
+        s.compare.file_request.as_mut().unwrap().action = FileAction::Launch { tune: None, packet: None };
     });
     rt.frame(0.0);
     assert!(!in_state(&rt, "compare-retry-b", "disabled"));

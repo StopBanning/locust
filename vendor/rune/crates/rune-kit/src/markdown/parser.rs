@@ -120,7 +120,13 @@ pub(super) struct Builder {
     /// Each open image's source and title, beside `image_starts`.
     image_dests: Vec<(String, String)>,
     tail: Tail,
+    /// Quotes, lists and items opened past [`MAX_NESTING`], whose words join the deepest one kept.
+    flattened: usize,
 }
+
+/// How many quotes and lists deep a reply is drawn. Deeper ones draw at this depth, as their
+/// own words: each level is one more level of the drawn tree, and thousands ran out of stack.
+const MAX_NESTING: usize = 32;
 
 /// What the source ends inside, from the last block-level start the walk met.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -294,6 +300,11 @@ impl Builder {
         }
     }
 
+    /// How many quotes and lists are open.
+    fn nesting(&self) -> usize {
+        self.stack.iter().filter(|(c, _, _)| matches!(c, Container::Quote | Container::List(..))).count()
+    }
+
     /// Closes the innermost container into its parent.
     fn pop_container(&mut self) {
         self.flush_inline();
@@ -442,6 +453,7 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, keep_lines: bool) -> (Pa
         image_ranges: Vec::new(),
         image_dests: Vec::new(),
         tail: Tail::None,
+        flattened: 0,
     };
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut events = super::interrupt::list_interrupts(src, Parser::new_ext(src, opts).into_offset_iter());
@@ -503,6 +515,10 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, keep_lines: bool) -> (Pa
                         CodeBlockKind::Indented => Fence::Plain(None, true),
                     };
                     b.code = Some((String::new(), fence, SpanMap::default()));
+                }
+                Tag::BlockQuote(_) | Tag::List(_) | Tag::Item if b.flattened > 0 || (!matches!(tag, Tag::Item) && b.nesting() >= MAX_NESTING) => {
+                    b.flush_inline();
+                    b.flattened += 1;
                 }
                 Tag::BlockQuote(_) => {
                     b.flush_inline();
@@ -577,6 +593,10 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, keep_lines: bool) -> (Pa
                         rows.push(std::mem::take(cell_maps));
                     }
                 }
+                TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::List(_) if b.flattened > 0 => {
+                    b.flush_inline();
+                    b.flattened -= 1;
+                }
                 TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::List(_) | TagEnd::Table => b.pop_container(),
                 TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => close(&mut b),
                 TagEnd::Image => {
@@ -635,6 +655,8 @@ pub(super) fn parse_doc_tail(src: &str, autolink: bool, keep_lines: bool) -> (Pa
                 inl.1.text.push('\n');
                 inl.3.push(range, start..inl.1.text.len());
             }
+            // A tick box past the deepest drawn list has no item of its own to stand in.
+            Event::TaskListMarker(_) if b.flattened > 0 => {}
             Event::TaskListMarker(checked) => {
                 if let Some(idx) = b.stack.iter().rev().find_map(|(c, _, _)| match c {
                     Container::Item(idx) => Some(*idx),

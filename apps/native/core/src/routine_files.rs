@@ -309,10 +309,15 @@ impl FileArrivals {
         let watched = self.by_routine.get_mut(routine).ok_or(CHANGED)?;
         let folder = watched_path(&watched.project, &watched.folder).ok_or(CHANGED)?;
         if serde_json::json!(watched.project) != receipt["project"] || receipt["folder"] != watched.folder { return Err(CHANGED.into()); }
-        for arrival in &exact {
+        for arrival in exact.iter().rev() {
             if stamp(&folder.join(&arrival.name)).as_ref() == Some(&arrival.stamp) && !watched.pending.contains(arrival) {
-                watched.pending.push(arrival.clone());
+                watched.pending.insert(0, arrival.clone());
             }
+        }
+        // What came meanwhile makes room for what is given back: it is let go unseen, so a later look finds it again.
+        while watched.pending.len() + watched.held.len() > MAX_PENDING {
+            let Some(newest) = watched.pending.pop() else { break };
+            watched.seen.remove(&newest.name);
         }
         if let Some(at) = watched.fires.iter().rposition(|at| *at == now) { watched.fires.remove(at); }
         let project = watched.project.clone();
@@ -716,6 +721,22 @@ mod tests {
     }
 
     #[test]
+    fn a_file_replaced_since_the_last_look_is_not_the_one_that_was_ready() {
+        let p = project();
+        let file = p.0.join("inbox/report.csv");
+        let mut arrivals = FileArrivals::new();
+        let w = watching(&p.0);
+        arrivals.poll(&w, T0, false);
+        fs::write(&file, "first").unwrap();
+        arrivals.poll(&w, T0 + 1, false);
+        let now = T0 + SETTLE_MS + 2;
+        arrivals.poll(&w, now, false);
+        assert_eq!(arrivals.checked_ready("rt_1", now).unwrap(), ["report.csv"]);
+        fs::write(&file, "another one, still being written").unwrap();
+        assert!(arrivals.checked_ready("rt_1", now).unwrap().is_empty(), "it settles in its own right first");
+    }
+
+    #[test]
     fn step_one_is_told_the_files_by_name() {
         let ready = vec!["invoice-1043.pdf".to_owned(), "invoice-1051.pdf".to_owned()];
         assert_eq!(
@@ -723,5 +744,27 @@ mod tests {
             "2 new files just arrived: inbox/invoice-1043.pdf, inbox/invoice-1051.pdf. This run is for them."
         );
         assert_eq!(arrival_note("in\\box", &ready[..1]), "A new file just arrived: in/box/invoice-1043.pdf. This run is for it.");
+    }
+
+    #[test]
+    fn the_saved_record_of_files_already_run_for_stays_bounded_in_a_busy_folder() {
+        let p = project();
+        let w = watching(&p.0);
+        let mut arrivals = FileArrivals::new();
+        arrivals.poll(&w, T0, false);
+        for n in 0..=MAX_CLAIMS as i64 {
+            // One file an hour, each run for and then taken away, for longer than the record keeps.
+            let at = T0 + (n + 1) * HOUR_MS;
+            let name = format!("report-{n}.csv");
+            fs::write(p.0.join("inbox").join(&name), "rows\n").unwrap();
+            arrivals.poll(&w, at, false);
+            arrivals.poll(&w, at + SETTLE_MS + 1, false);
+            assert_eq!(arrivals.ready("rt_1", at + SETTLE_MS + 1), [name.clone()]);
+            arrivals.fired("rt_1", &[name.clone()], at + SETTLE_MS + 1);
+            fs::remove_file(p.0.join("inbox").join(&name)).unwrap();
+        }
+        let saved = serde_json::to_value(&arrivals).unwrap();
+        let kept: usize = saved["claims"].as_object().unwrap().values().map(|c| c.as_array().unwrap().len()).sum();
+        assert!(kept <= MAX_CLAIMS, "{kept} files kept");
     }
 }

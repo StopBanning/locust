@@ -154,6 +154,20 @@ pub(super) struct Panel {
     pub form_open: bool,
     voice_preview: voice_preview::Preview,
     home_form_visit: Option<u64>,
+    pending_form: Option<FormRead>,
+    form_generation: u64,
+    form_origin: Option<(ReadScope, u64)>,
+    form_write: Option<FormWrite>,
+    form_write_close_result: Option<Result<(), String>>,
+    form_write_blocked: bool,
+    /// What the open form itself said in `error`: it goes away with the form.
+    form_said: Option<String>,
+    #[cfg(test)]
+    form_write_hold: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    form_saved_hold: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    form_read_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// The teammate whose remove button was pressed once, asking before it removes (Electron's armed confirm).
     pub removing: Option<String>,
     removing_at: Option<RosterPress>,
@@ -249,24 +263,113 @@ pub(super) fn open_memory(s: &mut State) {
     s.people_panel.memory_error = None;
 }
 
+/// New/Edit only read the roster on the worker, with the exact press's
+/// store, page visit and teammate held until its answer returns.
+struct FormRead {
+    scope: ReadScope,
+    visit: u64,
+    home: bool,
+    teammate: Option<String>,
+    revision: u64,
+    job: Latest<Result<Value, String>>,
+}
+
+const STILL_SAVING: &str = "A teammate is still being saved. Try again in a moment.";
+const SAVED_WITHOUT_INTERVIEW: &str = "The teammate was saved. The interview was not started.";
+
+fn request_form(s: &mut State, home: bool, teammate: Option<String>) {
+    if s.people_panel.form_write.is_some() {
+        if home { s.status = STILL_SAVING.into(); s.status_tone = StatusTone::Amber; }
+        else { s.people_panel.error = STILL_SAVING.into(); }
+        return;
+    }
+    close_form(s);
+    s.people_panel.team_notice = None;
+    s.people_panel.pending_form = None;
+    let Some(scope) = ReadScope::current(s) else {
+        s.people_panel.error = "Native data folder could not be determined.".into();
+        return;
+    };
+    let store = s.data.as_ref().unwrap().clone();
+    // An older general profile read cannot supply the roster of this press.
+    s.people_panel.month_job.cancel();
+    s.people_panel.read_kind = None;
+    let job = s.people_panel.month_job.sibling();
+    #[cfg(test)]
+    let gate = s.people_panel.form_read_gate.clone();
+    job.request((), move |()| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        people::team(&store)
+    });
+    s.people_panel.pending_form = Some(FormRead {
+        scope, visit: s.page_visit, home, teammate, revision: s.people_panel.team_revision, job,
+    });
+}
+
+fn poll_form(s: &mut State) -> bool {
+    let Some(asked) = s.people_panel.pending_form.as_ref() else { return false; };
+    let same_page = if asked.home {
+        crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Conversation)
+    } else {
+        crate::pages::is(s, crate::pages::Page::Team) && !s.people_panel.memory_tab && s.people_panel.tab != 2
+    };
+    if !same_page || s.page_visit != asked.visit || ReadScope::current(s).as_ref() != Some(&asked.scope) {
+        s.people_panel.pending_form = None;
+        return false;
+    }
+    if asked.job.is_pending() { return false; }
+    let asked = s.people_panel.pending_form.take().unwrap();
+    if s.people_panel.team_revision != asked.revision {
+        // A newer explicit local roster change wins; ask once more for the
+        // still-current press rather than filling a form from its old read.
+        request_form(s, asked.home, asked.teammate);
+        return false;
+    }
+    match asked.job.take().unwrap_or_else(|| Err("Your team could not be read.".into())) {
+        Ok(team) => {
+            show_saved_note(&mut s.people_panel, &saved_note(&team));
+            s.people_panel.team = team;
+            s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
+            s.people_panel.error.clear();
+            // Removed meanwhile: never open a blank creation form for Edit.
+            if asked.teammate.as_ref().is_some_and(|id| !s.people_panel.team["teammates"].as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["teammateId"].as_str() == Some(id.as_str())))) {
+                return true;
+            }
+            edit(s, asked.teammate.as_deref());
+            s.people_panel.removing = None;
+            if asked.home { s.people_panel.home_form_visit = Some(asked.visit); }
+            request_profile(s);
+        }
+        Err(why) => s.people_panel.error = why,
+    }
+    true
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_form_test(s: &mut State) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.pending_form.is_some() {
+        poll_form(s);
+        assert!(std::time::Instant::now() < until, "the form roster read did not land");
+        std::thread::yield_now();
+    }
+}
+
 pub(super) fn open_new(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Team);
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     // What went wrong before this form opened is not about it. A team that cannot be read still says so.
     s.people_panel.error.clear();
-    reload(s);
-    edit(s, None);
-    s.people_panel.removing = None;
+    request_form(s, false, None);
 }
 
 /// App.tsx:10090–10093: the first Home teammate opens the create dialog without leaving Home.
 pub(super) fn open_home_new(s: &mut State) {
     s.people_panel.error.clear();
-    reload(s);
-    edit(s, None);
-    s.people_panel.removing = None;
-    s.people_panel.home_form_visit = Some(s.page_visit);
+    request_form(s, true, None);
 }
 
 /// App.tsx:11610–11624 (3f8b2e0b2): New/Edit teammate is mounted in the
@@ -299,11 +402,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.tab = 0;
     s.people_panel.memory_tab = false;
     s.people_panel.error.clear();
-    reload(s);
-    // Removed meanwhile, in the other app say: an empty form here would make a new teammate at Save.
-    if !s.people_panel.team["teammates"].as_array().is_some_and(|entries| entries.iter().any(|e| e["teammateId"] == id)) { return; }
-    edit(s, Some(id));
-    s.people_panel.removing = None;
+    request_form(s, false, Some(id.to_owned()));
 }
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_rule_removals(s) | poll_rule_read(s) | poll_share_card(s) | poll_remove(s);
@@ -314,8 +413,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         heard_memory_changed(s, &update);
         changed = true;
     }
+    changed |= poll_form(s);
     changed |= poll_profile(s);
-    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+    if s.people_panel.pending_form.is_none() && crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
         request_month(s);
     }
     changed
@@ -367,6 +467,9 @@ fn request_month(s: &mut State) {
     if s.people_panel.read_kind.is_none() { request_read(s, ReadKind::Month); }
 }
 fn request_read(s: &mut State, kind: ReadKind) {
+    // The write worker carries a full receipt. No older periodic read may
+    // overwrite it or advance the revision while this operation is in flight.
+    if s.people_panel.form_write.is_some() { return; }
     let (Some(store), Some(scope)) = (s.data.clone(), ReadScope::current(s)) else { return };
     let panel = &mut s.people_panel;
     // One Latest drives all the reads serially. A newer memory change
@@ -447,7 +550,7 @@ fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
         Ok(answer) => answer,
         Err(why) => {
             if receipt.kind == ReadKind::Memory { return false; }
-            s.people_panel.error = why;
+            if !s.people_panel.form_write_blocked { s.people_panel.error = why; }
             return true;
         }
     };
@@ -479,7 +582,7 @@ fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
                 panel.memory_mode = panel.team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
                 panel.changed_since = profile.changed_since;
                 panel.memories = profile.memories;
-                panel.error.clear();
+                if !panel.form_write_blocked { panel.error.clear(); }
                 if panel.rule_removals.revision == receipt.rule_revision {
                     panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
                     match profile.rules {
@@ -492,7 +595,8 @@ fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
                 agent_accounts_card::reload(s);
                 if !same_team && crate::pages::is(s, crate::pages::Page::Team) { request_month(s); }
             }
-            Err(e) => panel.error = e,
+            Err(e) if !panel.form_write_blocked => panel.error = e,
+            Err(_) => {},
         }
     }
     true
@@ -586,6 +690,9 @@ fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections
         .collect()
 }
 pub(super) fn edit(s: &mut State, id: Option<&str>) {
+    s.people_panel.form_generation = s.people_panel.form_generation.wrapping_add(1);
+    s.people_panel.form_write_blocked = false;
+    s.people_panel.form_origin = ReadScope::current(s).map(|scope| (scope, s.page_visit));
     crate::pet_picks::editor_opened(s);
     s.people_panel.voice_preview.reset();
     s.people_panel.skill_problem = None;
@@ -952,60 +1059,246 @@ fn form_name_clash(s: &State) -> Option<String> {
 }
 
 /// Create, or Save: an edit writes what was changed in the form, not the record as the form found it.
-fn save_entry(panel: &Panel, store: &locust_core::store::Store, mut entry: Value) -> Result<String, String> {
+fn save_entry(opened: &Value, route_changed: bool, store: &locust_core::store::Store, mut entry: Value)
+    -> Result<people::TeammateSaved, people::TeammateSaveError> {
     if entry["teammateId"].as_str().unwrap_or("").is_empty() {
-        return people::save_teammate_id(store, entry);
+        return people::save_teammate_receipt(store, entry);
     }
-    // Reading the route into the form fills in what it left unsaid, which is no change of it. A pick is (pick_model).
-    // An agent the record names in a way that does not read is never sent back: it would be refused, and no edit of this
-    // teammate could ever be saved. Without a pick the save leaves it on the record.
-    let opened = &panel.opened["route"];
-    if !panel.route_changed && (opened.is_null() || locust_core::native::route_reads(opened)) {
-        entry["route"] = opened.clone();
+    let route = &opened["route"];
+    if !route_changed && (route.is_null() || locust_core::native::route_reads(route)) {
+        entry["route"] = route.clone();
     }
-    people::save_teammate_edit(store, &panel.opened, &entry)
+    people::save_teammate_edit_receipt(store, opened, &entry)
 }
 
-fn save(s: &mut State) {
-    if form_name_clash(s).is_some() { return; }
-    let Some(entry) = build_entry_from_form(s) else {
-        return;
-    };
-    let result = s
-        .data
-        .as_ref()
-        .ok_or("Native data folder could not be determined.".into())
-        .and_then(|store| save_entry(&s.people_panel, store, entry));
-    done(s, result.map(|_| ()));
-    if s.people_panel.error.is_empty() {
-        close_form(s);
-    }
+struct FormWrite {
+    scope: ReadScope,
+    visit: u64,
+    generation: u64,
+    entry: Value,
+    interview: bool,
+    revision: u64,
+    job: Latest<FormWriteAnswer>,
+    // The disk receipt is separate from the subsequent presentation read.
+    // Closing waits for the mutation only, never for that optional read.
+    disk: std::sync::mpsc::Receiver<FormWriteDisk>,
+}
+enum FormWriteDisk {
+    Refused(String),
+    Unknown,
+    Accepted,
+}
+enum FormWriteAnswer {
+    Refused(String),
+    Unknown,
+    Accepted { id: String, profile: Option<(TeamActivity, Vec<Teammate>, Value, bool)> },
 }
 
-fn save_and_interview(s: &mut State, tx: &mut Tx) {
-    if form_name_clash(s).is_some() { return; }
-    let Some(entry) = build_entry_from_form(s) else {
+fn save(s: &mut State) { begin_form_write(s, false); }
+fn save_and_interview(s: &mut State, _: &mut Tx) { begin_form_write(s, true); }
+
+fn begin_form_write(s: &mut State, interview: bool) {
+    if s.quit_guard.quit_requested || rune::quitting() || s.people_panel.form_write_close_result.is_some()
+        || s.people_panel.form_write.is_some() || s.people_panel.form_write_blocked || form_name_clash(s).is_some() { return; }
+    let Some(entry) = build_entry_from_form(s) else { return; };
+    let (Some(store), Some(scope)) = (s.data.clone(), ReadScope::current(s)) else {
+        s.people_panel.error = "Native data folder could not be determined.".into();
         return;
     };
-    let saved = s
-        .data
-        .as_ref()
-        .ok_or("Native data folder could not be determined.".into())
-        .and_then(|store| save_entry(&s.people_panel, store, entry));
-    let teammate_id = match saved {
-        Ok(id) => {
-            done(s, Ok(()));
-            id
-        }
-        Err(e) => {
-            done(s, Err(e));
-            return;
-        }
-    };
-    if !s.people_panel.error.is_empty() {
+    if !s.people_panel.form_origin.as_ref().is_some_and(|(opened, visit)| opened == &scope && *visit == s.page_visit) {
+        form_says(s, "Not saved: the page or the open folder changed after you opened this form. Copy what you need, close it and open it again.".into());
         return;
     }
-    close_form(s);
+    let panel = &mut s.people_panel;
+    panel.month_job.cancel();
+    panel.read_kind = None;
+    let job = panel.month_job.sibling().own_workers();
+    let (disk_told, disk) = std::sync::mpsc::channel();
+    let opened = panel.opened.clone();
+    let route_changed = panel.route_changed;
+    let revision = panel.team_revision;
+    let routine_revision = s.routines.read_revision;
+    let rule_revision = panel.rule_removals.revision;
+    let note_at_press = panel.note.text.clone();
+    let asked = scope.clone();
+    let writing = entry.clone();
+    #[cfg(test)]
+    let hold = panel.form_write_hold.take();
+    #[cfg(test)]
+    let saved_hold = panel.form_saved_hold.take();
+    #[cfg(test)]
+    let policy = locust_core::org_policy::current();
+    job.request((), move |()| {
+        #[cfg(test)]
+        let _guard = {
+            struct PolicyGuard;
+            impl Drop for PolicyGuard {
+                fn drop(&mut self) { locust_core::org_policy::use_policy_on_this_thread(None); }
+            }
+            locust_core::org_policy::use_policy_on_this_thread(Some(policy));
+            PolicyGuard
+        };
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(hold) = hold { hold(); }
+            save_entry(&opened, route_changed, &store, writing)
+        }));
+        let disk_receipt = match &written {
+            Ok(Ok(_)) => FormWriteDisk::Accepted,
+            Ok(Err(people::TeammateSaveError::Refused(words))) => FormWriteDisk::Refused(words.clone()),
+            Ok(Err(people::TeammateSaveError::Unknown(_))) | Err(_) => FormWriteDisk::Unknown,
+        };
+        // No receiver is a window which has already finished closing, not permission
+        // to retry. Publish once, before any reading done for the UI.
+        let _ = disk_told.send(disk_receipt);
+        match written {
+            Ok(Ok(saved)) => {
+                let id = saved.id;
+                // The save is already confirmed. A damaged read or panic after it
+                // cannot turn that receipt into permission to repeat Create.
+                let profile = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if let Some(hold) = saved_hold { hold(); }
+                    let team = people::team(&store).ok()?;
+                    let mates = native::parse_roster(&team.to_string()).ok()?;
+                    let exact = team["teammates"].as_array()?.iter()
+                        .any(|row| row["teammateId"].as_str() == Some(id.as_str()) && row == &saved.row);
+                    if !mates.iter().any(|mate| mate.id == id) { return None; }
+                    let answer = read_profile_with_team(&store, ReadKind::Full, asked.folder.as_deref(), Some(Ok(team.clone())));
+                    // Match the existing post-save path: do not close the editor or
+                    // start the interview until the profile read itself is known.
+                    if !matches!(&answer.profile, Some(Ok(_))) { return None; }
+                    Some((TeamActivity { scope: asked, kind: ReadKind::Full,
+                        routine_revision, rule_revision, team_revision: revision, note_at_press,
+                        answer: Ok(answer) }, mates, team, exact))
+                })).ok().flatten();
+                FormWriteAnswer::Accepted { id, profile }
+            }
+            Ok(Err(people::TeammateSaveError::Refused(words))) => FormWriteAnswer::Refused(words),
+            Ok(Err(people::TeammateSaveError::Unknown(_))) | Err(_) => FormWriteAnswer::Unknown,
+        }
+    });
+    panel.error.clear();
+    panel.team_notice = None;
+    panel.form_write = Some(FormWrite { scope, visit: s.page_visit, generation: panel.form_generation,
+        entry, interview, revision, job, disk });
+}
+
+/// Said inside the open form, and taken away with it.
+fn form_says(s: &mut State, words: String) {
+    s.people_panel.form_said = Some(words.clone());
+    s.people_panel.error = words;
+}
+
+/// A save whose form was closed before it answered. On Team it is said on Team, which draws no status line; a refusal
+/// stands where a refused removal does, and the rest in the line the read that follows does not clear.
+fn say_without_form(s: &mut State, words: String, refused: bool) {
+    if !crate::pages::is(s, crate::pages::Page::Team) { s.status = words; s.status_tone = StatusTone::Amber; }
+    else if refused { s.people_panel.error = words; }
+    else { s.people_panel.team_notice = Some(words); }
+}
+
+pub(super) fn poll_form_write(s: &mut State, tx: &mut Tx) -> bool {
+    // A quit begins before on_close/on_quit drains local receipts; do not
+    // consume a completed reply as permission to send during that gap.
+    if s.quit_guard.quit_requested || rune::quitting() || s.people_panel.form_write_close_result.is_some() { return false; }
+    let Some(pending) = s.people_panel.form_write.as_ref() else { return false; };
+    if pending.job.is_pending() { return false; }
+    let pending = s.people_panel.form_write.take().unwrap();
+    if s.people_panel.error == STILL_SAVING { s.people_panel.error.clear(); }
+    if s.status == STILL_SAVING { s.status = "Ready".into(); s.status_tone = StatusTone::Muted; }
+    let Some(current) = ReadScope::current(s) else { return false; };
+    if current.root != pending.scope.root || current.electron != pending.scope.electron { return false; }
+    let current_form = s.people_panel.form_open && s.page_visit == pending.visit
+        && s.people_panel.form_generation == pending.generation && current == pending.scope;
+    match pending.job.take().unwrap_or(FormWriteAnswer::Unknown) {
+        FormWriteAnswer::Refused(words) => {
+            if current_form { form_says(s, words); } else { say_without_form(s, words, true); }
+        }
+        FormWriteAnswer::Unknown => {
+            if current_form {
+                s.people_panel.form_write_blocked = true;
+                form_says(s, "The teammate save could not be confirmed. Copy what you need, close this form and check Team before trying again.".into());
+            } else {
+                say_without_form(s, "The teammate save could not be confirmed. Check Team before trying again.".into(), false);
+            }
+            request_profile(s);
+        }
+        FormWriteAnswer::Accepted { id, profile } => {
+            let fresh = current == pending.scope && s.people_panel.team_revision == pending.revision;
+            let ready = if fresh {
+                if let Some((receipt, mates, team, exact)) = profile {
+                    land_profile(s, receipt);
+                    s.engine = Some(Kind::Native);
+                    apply_team_loaded(s, mates, team);
+                    exact
+                } else { false }
+            } else { false };
+            // A later edit belongs to this person, not to the frozen write;
+            // never close that newer draft, nor start a new conversation for it.
+            // With nothing typed since the press the form holds nothing new, whatever became of the team meanwhile.
+            if current_form && build_entry_from_form(s).as_ref() == Some(&pending.entry) {
+                close_form(s);
+                if pending.interview {
+                    if ready { start_interview(s, tx, id); }
+                    else { say_without_form(s, SAVED_WITHOUT_INTERVIEW.into(), false); }
+                }
+            } else if current_form {
+                s.people_panel.form_write_blocked = true;
+                let mut words = "The teammate was saved, but not what you changed after that. Copy what you need, close this form and edit the teammate again.".to_owned();
+                if pending.interview { words.push_str(" The interview was not started."); }
+                form_says(s, words);
+            } else if pending.interview {
+                say_without_form(s, SAVED_WITHOUT_INTERVIEW.into(), false);
+            }
+            if !ready { request_profile(s); }
+        }
+    }
+    true
+}
+
+/// Use the same bounded shutdown deadline as the other local receipts.
+/// This is not an interview admission and it never invokes the ordinary poll.
+pub(super) fn flush_form_write_for_quit(s: &mut State, deadline: std::time::Instant) -> Result<(), String> {
+    if let Some(answer) = &s.people_panel.form_write_close_result { return answer.clone(); }
+    let answer = if let Some(pending) = s.people_panel.form_write.take() {
+        match pending.disk.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(FormWriteDisk::Accepted) => Ok(()),
+            Ok(FormWriteDisk::Refused(words)) => Err(words),
+            Ok(FormWriteDisk::Unknown) | Err(_) =>
+                Err("The teammate save could not be confirmed before Locust closed. Check Team before trying again.".into()),
+        }
+    } else { Ok(()) };
+    s.people_panel.form_write_close_result = Some(answer.clone());
+    answer
+}
+
+#[cfg(test)]
+pub(super) fn hold_form_saved_test(s: &mut State, hold: impl FnOnce() + Send + 'static) {
+    s.people_panel.form_saved_hold = Some(Box::new(hold));
+}
+#[cfg(test)]
+pub(super) fn hold_form_write_test(s: &mut State, hold: impl FnOnce() + Send + 'static) {
+    s.people_panel.form_write_hold = Some(Box::new(hold));
+}
+#[cfg(test)]
+pub(super) fn form_write_pending_test(s: &State) -> bool { s.people_panel.form_write.is_some() }
+#[cfg(test)]
+pub(super) fn form_write_ready_test(s: &State) -> bool {
+    s.people_panel.form_write.as_ref().is_some_and(|pending| !pending.job.is_pending())
+}
+#[cfg(test)]
+pub(super) fn wait_form_write_test(rt: &mut rune::Runtime<State>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while form_write_pending_test(&rt.state) {
+        rt.update(|s, tx| { poll_form_write(s, tx); });
+        assert!(std::time::Instant::now() < deadline, "the teammate save did not answer");
+        std::thread::yield_now();
+    }
+    rt.frame(0.016);
+}
+
+fn start_interview(s: &mut State, tx: &mut Tx, teammate_id: String) {
     if crate::pages::is(s, crate::pages::Page::Team) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
@@ -1571,6 +1864,12 @@ fn set_own_browser(s: &mut State, id: &str, on: bool) {
 }
 
 fn close_form(s: &mut State) {
+    if let Some(said) = s.people_panel.form_said.take()
+        && s.people_panel.error == said { s.people_panel.error.clear(); }
+    s.people_panel.form_generation = s.people_panel.form_generation.wrapping_add(1);
+    s.people_panel.form_write_blocked = false;
+    s.people_panel.form_origin = None;
+    s.people_panel.pending_form = None;
     s.people_panel.voice_preview.reset();
     s.people_panel.form_open = false;
     s.people_panel.model_open = false;
@@ -1716,7 +2015,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let cap = locust_core::org_policy::monthly_limit(Some(&locust_core::org_policy::current()), None);
     let limit_error = dialog_limit(&panel.limit.text, cap).err();
     // NewTeammateDialog.tsx:415 `canCreate`: a name, not taken, and a limit that reads.
-    let can_create = !name_now.is_empty() && clash.is_none() && limit_error.is_none();
+    let can_create = !name_now.is_empty() && clash.is_none() && limit_error.is_none() && panel.form_write.is_none() && !panel.form_write_blocked;
     let mut body = col().key("team-dialog-fields").w_full().padding(18.0).gap(18.0);
     // `.lc-dialog__note` (shell.css:11248-11254), first in the body (NewTeammateDialog.tsx:509-511).
     body = body.child(
@@ -1848,7 +2147,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
             .key("team-interview-field")
             .gap(l.t.px("space-2"))
             .child(crate::look::controls::button(&l, &interview_label, crate::look::controls::Tone::Neutral, !can_create).key("team-interview").on_press_tx(|s: &mut State, tx| {
-                if s.people_panel.form_open { save_and_interview(s, tx); }
+                if s.people_panel.form_open && s.people_panel.form_write.is_none() && !s.people_panel.form_write_blocked { save_and_interview(s, tx); }
             }))
             .child(field_hint(&l, format!(
                 "{} {who}, then opens a conversation where {who_pronoun} asks you a few short questions and writes its instructions for you to keep. The interview only asks: nothing is changed in the folder.",
@@ -2660,7 +2959,7 @@ pub(crate) fn request_remove(s:&mut State,id:&str) {
             let org=crate::org::load_org(&store);
             Ok(RemoveAnswer {own,team,org,profile:TeamActivity {scope:asked,kind:ReadKind::Full,
                 routine_revision,rule_revision,team_revision,note_at_press,answer:Ok(answer)}})
-        })).unwrap_or_else(|_|Err("The teammate removal could not be confirmed. Read Team again before retrying.".into()))
+        })).unwrap_or_else(|_|Err("The teammate removal could not be confirmed. Check Team before trying again.".into()))
     });
     s.people_panel.remove_action=Some(RemoveAction {id:id.into(),scope,team_revision,from_team:team_is_shown(s),job});
 }
@@ -2783,7 +3082,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             }))
         .child(team_icon(l, &crate::look::icons::PENCIL, format!("Edit {name}")).help("Edit teammate").key(format!("team-edit-{id}"))
             .on_press(move |s: &mut State| {
-                if team_has(s, &edit_id) { s.people_panel.removing = None; s.people_panel.error.clear(); edit(s, Some(&edit_id)); }
+                if team_has(s, &edit_id) { s.people_panel.removing = None; s.people_panel.error.clear(); request_form(s, false, Some(edit_id.clone())); }
             }));
     let remove_button = if panel.remove_action.is_some() {
         team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).disabled(true).hit()
@@ -3016,7 +3315,7 @@ fn team_new(l: &crate::look::controls::Look) -> El {
             .border(1.0, l.c("border-hairline")).child(text("+").font(type_::REPLY_HEADING_1).color(l.c("text-muted"))))
         .child(text("New teammate").key("team-new-name").font(type_::ROSTER_NAME).color(l.c("text-name")))
         .child(text("Name, role and avatar. Their conversations group under them.").font(type_::BODY).color(l.c("text-muted")).wrap())
-        .on_press(|s: &mut State| { if team_is_shown(s) { edit(s, None); } })
+        .on_press(|s: &mut State| { if team_is_shown(s) { s.people_panel.error.clear(); request_form(s, false, None); } })
 }
 
 /// The settings a paired browser changed, shown here too (App.tsx:1841 rereadSettings): the memory mode, and About you

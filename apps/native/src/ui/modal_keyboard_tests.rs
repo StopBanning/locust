@@ -286,7 +286,7 @@ fn dialogs_and_forms() -> Vec<Dialog> {
     let mut all = dialogs();
     all.push(Dialog {
         within: "team-dialog-scrim",
-        open: |s| { crate::people_panel::open_new(s); },
+        open: |s| { crate::pages::show(s, crate::pages::Page::Team); crate::people_panel::edit(s, None); },
         is_open: |_| true,
     });
     all.push(Dialog {

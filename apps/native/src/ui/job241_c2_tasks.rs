@@ -138,6 +138,8 @@ fn job241_c2_task9_create_edit_remove_through_the_team_card(){
     rt.frame(0.0);
     click(&mut rt,"sidebar-add-button");
     click(&mut rt,"row-menu-item-new-teammate");
+    pump(&mut rt,"the create form opens",|s|s.people_panel.form_open);
+    settle(&mut rt);
     assert!(focused(&rt,"person-field-0"),"the real create form puts the keyboard in Name");
     rt.paste("Juniper");
     settle(&mut rt);
@@ -147,6 +149,8 @@ fn job241_c2_task9_create_edit_remove_through_the_team_card(){
     let id=team["teammates"].as_array().unwrap().iter().find(|p|p["name"]=="Juniper").unwrap()["teammateId"].as_str().unwrap().to_owned();
     assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Juniper")));
     click_into_view(&mut rt,&format!("team-edit-{id}"));
+    pump(&mut rt,"the edit form opens",|s|s.people_panel.form_open);
+    settle(&mut rt);
     assert!(focused(&rt,"person-field-0"));
     fill_field(&mut rt,"person-field-0","Juniper edited");
     click(&mut rt,"team-save");

@@ -416,6 +416,7 @@ fn change_look(keyboard: bool) {
     let old_team = drawn("team-face-tm_codec");
     let old_roster = drawn(face_slot);
     activate(&mut rt,"team-edit-tm_codec",keyboard);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
     settle(&mut rt);
     assert!(rt.find("team-form").is_some());
     activate(&mut rt,"team-look-shape-ghost",keyboard);
@@ -425,6 +426,7 @@ fn change_look(keyboard: bool) {
     activate(&mut rt,"team-hue-rose",keyboard);
     assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-hues"),["Rose"]);
     activate(&mut rt,"team-save",keyboard);
+    crate::people_panel::wait_form_write_test(&mut rt);
     let saved=locust_core::people::team(&store).unwrap()["teammates"][0].clone();
     assert!(!rt.state.people_panel.form_open, "Save refusal: {}", rt.state.people_panel.error);
     assert_eq!(saved["hue"],json!("rose"), "the real Save did not keep the chosen look");

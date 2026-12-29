@@ -76,7 +76,13 @@ fn receipt_names_the_machine_and_the_selected_turns_recorded_folder() {
     });
     let mut rt = Runtime::new(
         state,
-        |s, _| panel(s, &Palette::new(true)).expect("open inspector"),
+        |s, _| {
+            ledger::Session::take_inspector_input_count();
+            let drawn = panel(s, &Palette::new(true)).expect("open inspector");
+            assert_eq!(ledger::Session::take_inspector_input_count(), 1,
+                "the two-turn switcher draws only its selected detail");
+            drawn
+        },
         (500.0, 600.0),
         Env::new(true, 1.0),
     );

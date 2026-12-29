@@ -1,7 +1,7 @@
 //! The local, durable continuation of one reviewed restored-folder Apply.
 //! No background work resumes it. Each phase compares the exact old or
 //! already-written value under its own store gate before advancing.
-use super::{FolderMove, FOLDERS_CHANGED, NOT_SAVED};
+use super::{FolderMove, FOLDERS_CHANGED, NOT_SAVED, ONE_UNTOLD};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -230,7 +230,8 @@ fn prepare(store: &Store, reviewed: &[FolderMove]) -> Result<Plan, String> {
             let file = file.map_err(|_| NOT_SAVED)?;
             if file.path().extension().is_none_or(|ext| ext != "jsonl") { continue; }
             if !file.file_type().map_err(|_| NOT_SAVED)?.is_file() { return Err(NOT_SAVED.into()); }
-            let meta = crate::ledger::read_metadata(&file.path()).ok_or(NOT_SAVED)?;
+            // A conversation whose first record cannot be read names no folder (an empty file Locust stopped writing).
+            let Some(meta) = crate::ledger::read_metadata(&file.path()) else { continue };
             let Some(one) = moves.iter_mut().find(|m| meta.workspace_id.as_deref() == Some(m.reviewed.id.as_str())) else { continue };
             let mission = meta.mission_id;
             let run = meta.run_id.ok_or(NOT_SAVED)?;
@@ -344,6 +345,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         sync_root(store)?;
         let dir = store.ledger_dir().map_err(|_| NOT_SAVED)?;
         let mut refused = false;
+        let mut untold = false;
         for i in 0..plan.moves.len() {
             let one = &plan.moves[i];
             if directory_identity(Path::new(&one.reviewed.path))? != one.identity { return Err(FOLDERS_CHANGED.into()); }
@@ -370,12 +372,20 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
                 let path = store.write_path(&mission.mission).map_err(|_| NOT_SAVED)?;
                 if path.parent() != Some(dir.as_path()) { return Err(NOT_SAVED.into()); }
                 let message = format!("Folder moved from {} to {}.", one.reviewed.old_path, one.reviewed.path);
-                if crate::ledger_write::append_folder_move_once(&path, &mission.mission, &mission.run,
-                    &one.reviewed.id, &plan.id, &message).is_err() {
-                    // Healthy reviewed records continue even when another
-                    // has an unreadable tail. Each phase is kept.
-                    refused = true;
-                    continue;
+                match crate::ledger_write::append_folder_move_once(&path, &mission.mission, &mission.run,
+                    &one.reviewed.id, &plan.id, &message) {
+                    Ok(()) => {}
+                    // Deleted, or in the Trash, since the move was reviewed: there is nobody to tell.
+                    Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                    // One that has changed or cannot be read is never told, on this press or the next: the move goes on
+                    // without it, or its folder would wait for ever and no message could be sent there.
+                    Err(why) if why.kind() == io::ErrorKind::InvalidData => untold = true,
+                    Err(_) => {
+                        // Healthy reviewed records continue even when another
+                        // has an unreadable tail. Each phase is kept.
+                        refused = true;
+                        continue;
+                    }
                 }
                 plan.moves[i].missions[j].done = true;
                 save(store, &plan)?;
@@ -387,6 +397,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         if refused || !plan.moves.iter().all(Move::done) { return Err(NOT_SAVED.into()); }
         plan.complete = true;
         save(store, &plan)?;
+        if untold { return Err(ONE_UNTOLD.into()); }
         Ok(())
     })();
     (applied, result)
@@ -619,10 +630,125 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_that_can_be_read_is_never_set_aside() {
+        let f=Fixture::new();
+        let p=f.ready();
+        assert!(set_aside(&f.store).is_err());
+        assert_eq!(pending(&f.store).unwrap().unwrap().0,p.id,"the move still waits to be finished");
+    }
+
+    #[test]
+    fn a_conversation_deleted_since_the_move_was_reviewed_does_not_hold_the_folder() {
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        std::fs::remove_file(&ledger).unwrap();
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert!(!ledger.exists(),"it is not made again");
+        assert!(pending(&f.store).unwrap().is_none());
+        assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_teammate_given_another_folder_while_the_rest_waits_keeps_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let may=|path:&Path,mode| std::fs::set_permissions(path,std::fs::Permissions::from_mode(mode)).unwrap();
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        // A refusal that passes: the file may not be opened for the moment.
+        may(&ledger,0o000);
+        assert!(apply(&f.store,f.reviewed(),Some(&p.id)).1.is_err());
+        let waiting=read(&f.store).unwrap().unwrap();
+        assert!(waiting.moves[0].team_done&&!waiting.moves[0].missions[0].done);
+        let mut team=crate::people::team(&f.store).unwrap();
+        assert_eq!(team["teammates"][0]["folder"],f.moved.path);
+        team["teammates"][0]["folder"]=json!(f.other);
+        f.store.save_json("teammates.json",&team).unwrap();
+        may(&ledger,0o600);
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert_eq!(crate::people::team(&f.store).unwrap()["teammates"][0]["folder"],json!(f.other));
+        assert!(pending(&f.store).unwrap().is_none());
+    }
+
+    #[test]
     fn a_folder_that_cannot_be_identified_does_not_stop_a_message() {
         let f=Fixture::new();
         assert!(directory_identity(Path::new("a/relative/one")).is_err());
         assert!(run_lease(&f.store,&[Path::new("a/relative/one")]).unwrap().is_empty());
         assert_eq!(run_lease(&f.store,&[Path::new("a/relative/one"),Path::new(&f.moved.path),Path::new(&f.moved.path)]).unwrap().len(),1);
+    }
+
+    #[test]
+    fn an_empty_conversation_file_of_another_folder_does_not_stop_the_move() {
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        // Another conversation whose file was made but never written (Locust stopped at that moment).
+        std::fs::write(f.store.ledger_dir().unwrap().join("mission_other.jsonl"),b"").unwrap();
+        apply(&f.store,f.reviewed(),None).1.unwrap();
+        assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
+        assert!(std::fs::read_to_string(ledger).unwrap().contains("host.folder_moved"));
+    }
+
+    #[test]
+    fn a_conversation_whose_last_line_was_cut_off_does_not_hold_the_moved_folder_for_ever() {
+        use std::io::Write;
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        // Locust stopped while it was writing: the last line has no end.
+        std::fs::OpenOptions::new().append(true).open(&ledger).unwrap().write_all(b"{\"recordType\":\"mission.ev").unwrap();
+        assert_eq!(apply(&f.store,f.reviewed(),None).1,Err(ONE_UNTOLD.to_owned()),"it says the folders were moved");
+        assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
+        // The card says to press Apply folders again; the person does.
+        if let Some((id,reviewed))=pending(&f.store).unwrap() { let _=apply(&f.store,&reviewed,Some(&id)); }
+        assert!(pending(&f.store).unwrap().is_none(),"the move finishes");
+        assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok(),"a message in the moved folder can be sent");
+    }
+
+    #[test]
+    fn a_saved_move_written_by_another_version_is_not_acted_on() {
+        let f=Fixture::new();
+        f.ready();
+        let path=f.store.root().join(PLAN_FILE);
+        let mut saved: Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["version"]=json!(2);
+        std::fs::write(&path,serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(pending(&f.store),Err(UNREADABLE.to_owned()));
+        assert!(apply(&f.store,f.reviewed(),None).1.is_err());
+        assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()),"nothing was moved");
+    }
+
+    #[test]
+    fn a_finished_move_pressed_again_after_an_older_folder_list_came_back_moves_nothing() {
+        // The folder list from before the move is put back (an older backup). A second press on the finished move's
+        // card, whose answer was lost, does not move the folder again on its old receipt.
+        let f=Fixture::new();
+        let list=f.store.root().join(crate::folders::FOLDERS_FILE);
+        let before=std::fs::read(&list).unwrap();
+        let p=f.ready();
+        apply(&f.store,f.reviewed(),Some(&p.id)).1.unwrap();
+        assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
+        std::fs::write(&list,&before).unwrap();
+        assert!(apply(&f.store,f.reviewed(),Some(&p.id)).1.is_err());
+        assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()));
+    }
+
+    #[test]
+    fn a_conversation_replaced_after_the_move_was_reviewed_is_not_written_to() {
+        // The plan names each conversation by its run. One put back from another computer under the same name since is
+        // not the one reviewed, and gets no note of this move.
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        let p=f.ready();
+        // Same conversation name, another run: written somewhere else and put here since.
+        let text=std::fs::read_to_string(&ledger).unwrap().replace("\"runId\":\"run_mission_sample\"","\"runId\":\"run_from_elsewhere\"");
+        assert!(text.contains("run_from_elsewhere"));
+        std::fs::remove_file(&ledger).unwrap();
+        std::fs::write(&ledger,&text).unwrap();
+        let (replaced,bytes)=(ledger.clone(),text.into_bytes());
+        assert_eq!(apply(&f.store,f.reviewed(),Some(&p.id)).1,Err(ONE_UNTOLD.to_owned()));
+        assert_eq!(std::fs::read(&replaced).unwrap(),bytes);
+        assert!(pending(&f.store).unwrap().is_none(),"and the folder does not wait for it");
     }
 }

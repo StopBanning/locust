@@ -419,17 +419,23 @@ struct Inner {
     active: Vec<Progress>,
     /// routineId -> ms before which a scheduled start is not tried again.
     held_off: HashMap<String, i64>,
+    staged_file_limit: usize,
 }
 
 /// `createRoutineRunner`.
 pub struct RoutineRunner {
+    // Drop the callback advertisement before the host's lifetime lease.
+    pub(crate) door_offer: Mutex<Option<crate::door_routines::Offer>>,
     inner: Mutex<Inner>,
 }
 
 impl RoutineRunner {
     pub fn new(routines: Arc<dyn Routines>, host: Arc<dyn Host>) -> Self {
-        Self { inner: Mutex::new(Inner { routines, host, active: Vec::new(), held_off: HashMap::new() }) }
+        Self { door_offer: Mutex::new(None), inner: Mutex::new(Inner { routines, host, active: Vec::new(), held_off: HashMap::new(), staged_file_limit: crate::routine_copy::MAX_COPY_FILES as usize }) }
     }
+
+    /// The callback advertisement takes the same owner as the runner.
+    pub(crate) fn owns_arrivals(&self) -> bool { self.lock().host.arrival_owner() }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -595,7 +601,7 @@ impl Inner {
                 let left = json!({"attemptId": execution["attemptId"], "finishedAt": iso(self.host.now()),
                     "folder": folder.to_string_lossy(), "changed": changes.changed, "deleted": changes.deleted});
                 // More than the store keeps: the store would refuse the whole run, on every look from now on.
-                if !crate::routines::progress::valid_staged(&left) {
+                if !crate::routines::progress::valid_staged_with_limit(&left, self.staged_file_limit) {
                     let routine = self.routines.get(routine_id)?.ok_or("That routine is no longer here.")?;
                     let why = format!("it changed {count} files, more than Locust can list");
                     let reason = format!("The run finished, but {why}. The copy is kept as it is.");
@@ -826,6 +832,12 @@ impl Inner {
         if let Some(f) = &follow_up_of {
             intent.insert("followUpOf".into(), json!(f));
         }
+        // Run now names no arrival: there is no file or call to protect when the person later keeps or puts it down.
+        if self.host.requires_exact_arrivals()
+            && ((fresh && arrived.is_none()) || (!fresh && prior.as_ref().is_some_and(|p| p["byHand"] == true)))
+        {
+            intent.insert("byHand".into(), json!(true));
+        }
         if let Some(Arrival::Files { files, .. }) = arrived {
             if let Some(receipt) = self.host.arrival_file_receipt(&id, files)? {
                 intent.insert("arrivalFiles".into(), receipt);
@@ -973,7 +985,7 @@ impl Inner {
         }
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&execution["attemptId"]).to_owned();
-        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none()
+        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none() && execution["byHand"] != true
             && matches!(request.decision, Decision::Keep | Decision::Abandon)
             && (((execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none())
                 || (routine["schedule"]["kind"] == "files" && execution.get("arrivalFiles").is_none()))

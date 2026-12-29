@@ -457,6 +457,9 @@ struct InnerState {
     refused_by_relay: bool,
     mcp_room_occupied: bool,
     online: HashSet<String>,
+    // Alerts refused before any transport attempt, for this exact link
+    // and the registrations that owned them at the time.
+    deferred_alerts: VecDeque<DeferredPhoneAlert>,
     pairing: Option<PairingState>,
     message: Option<String>,
     attempt: u32,
@@ -474,6 +477,13 @@ struct InnerState {
     device_lines: HashMap<String, VecDeque<DeviceMessage>>,
     github_epoch:u64,
     github_closing:bool,
+}
+
+struct DeferredPhoneAlert {
+    room: String,
+    public_key: String,
+    targets: Vec<(String, PushSubscriptionKeys)>,
+    alert: PhoneAlert,
 }
 
 struct DeviceMessage {
@@ -1036,6 +1046,7 @@ impl PhoneAnywhere {
                     refused_by_relay: false,
                     mcp_room_occupied: false,
                     online: HashSet::new(),
+                    deferred_alerts: VecDeque::new(),
                     pairing: None,
                     message: None,
                     attempt: 0,
@@ -1514,67 +1525,28 @@ impl PhoneAnywhere {
     }
 
     pub fn alert(&self, alert: &PhoneAlert) -> usize {
-        if self.inner.refusal().is_some() {
-            return 0;
-        }
-        let targets: Vec<(String, PushSubscriptionKeys)> = {
-            let st = self.inner.state.lock().unwrap();
-            let Some(held) = st.saved.as_ref() else {
-                return 0;
+        if self.inner.refusal().is_some() { return 0; }
+        let (job, connection) = {
+            let mut st = self.inner.state.lock().unwrap();
+            let Some(held) = st.saved.as_ref().filter(|held| !held.closing) else { return 0; };
+            if st.disposed { return 0; }
+            let job=DeferredPhoneAlert {
+                room:held.room.clone(), public_key:held.public_key.clone(), alert:alert.clone(),
+                targets:held.devices.iter().filter(|d|!st.connected || !st.online.contains(&d.id))
+                    .filter_map(|d|d.push.clone().map(|push|(d.id.clone(),push))).collect(),
             };
+            if job.targets.is_empty(){return 0;}
             if !st.connected {
+                // No transport attempt has taken place. Only these alerts
+                // can be offered later; an unknown push receipt never retries.
+                if st.deferred_alerts.len()>=32{st.deferred_alerts.pop_front();}
+                st.deferred_alerts.push_back(job);
                 return 0;
             }
-            held.devices
-                .iter()
-                .filter_map(|d| {
-                    if st.online.contains(&d.id) {
-                        return None;
-                    }
-                    d.push.clone().map(|p| (d.id.clone(), p))
-                })
-                .collect()
+            let Some((connection,_))=st.socket.as_ref() else{return 0;};
+            (job,*connection)
         };
-        let mut sent = 0;
-        let urgency = match alert.kind {
-            AlertKind::Approval | AlertKind::Question => "high",
-            _ => "normal",
-        };
-        let payload = json!({
-            "title": alert.title,
-            "body": alert.body,
-            "tag": alert.tag,
-        })
-        .to_string();
-        for (device_id, push) in targets {
-            let Ok(encrypted) = encrypt_push(&push.p256dh, &push.auth, &payload, None) else {
-                continue;
-            };
-            let body = to_base64url(&encrypted);
-            let answer = self.inner.answer_of(json!({
-                "t": "push",
-                "endpoint": push.endpoint,
-                "body": body,
-                "urgency": urgency,
-            }));
-            match answer {
-                CommandAnswer::Ok => sent += 1,
-                CommandAnswer::Err(code) if code == "push-gone" => {
-                    {
-                        let mut st = self.inner.state.lock().unwrap();
-                        if let Some(held) = st.saved.as_mut()
-                            && let Some(d) = held.devices.iter_mut().find(|d| d.id == device_id)
-                        {
-                            d.push = None;
-                        }
-                    }
-                    let _ = self.inner.persist();
-                    self.inner.tell();
-                }
-                _ => {}
-            }
-        }
-        sent
+        self.inner.deliver_alert(job,connection)
     }
 
     /// Where other apps reach this computer from anywhere (0.841): its room's MCP address, while From anywhere is on.
@@ -2187,11 +2159,60 @@ impl PhoneAnywhereInner {
         });
     }
 
+    fn deliver_alert(&self, job:DeferredPhoneAlert, connection:u64)->usize {
+        let urgency=match job.alert.kind {AlertKind::Approval|AlertKind::Question=>"high",_=>"normal"};
+        let payload=json!({"title":job.alert.title,"body":job.alert.body,"tag":job.alert.tag}).to_string();
+        let mut sent=0;
+        for (device_id,push) in job.targets {
+            if self.refusal().is_some(){break;}
+            let current={
+                let st=self.state.lock().unwrap();
+                !st.disposed&&st.connected&&st.socket.as_ref().is_some_and(|(id,_)|*id==connection)
+                    &&!st.online.contains(&device_id)
+                    &&st.saved.as_ref().is_some_and(|held|!held.closing&&held.room==job.room
+                        &&held.public_key==job.public_key&&held.devices.iter().any(|d|d.id==device_id&&d.push.as_ref()==Some(&push)))
+            };
+            if !current{continue;}
+            let Ok(encrypted)=encrypt_push(&push.p256dh,&push.auth,&payload,None) else{continue;};
+            let answer=self.answer_of_on(json!({"t":"push","endpoint":push.endpoint,"body":to_base64url(&encrypted),"urgency":urgency}),Some(connection));
+            match answer {
+                CommandAnswer::Ok=>sent+=1,
+                CommandAnswer::Err(code) if code=="push-gone"=>{
+                    let cleared={
+                        let mut st=self.state.lock().unwrap();
+                        if let Some(held)=st.saved.as_mut().filter(|h|h.room==job.room&&h.public_key==job.public_key)
+                            && let Some(d)=held.devices.iter_mut().find(|d|d.id==device_id&&d.push.as_ref()==Some(&push)){
+                            d.push=None;
+                            true
+                        }else{false}
+                    };
+                    if cleared{let _=self.persist();self.tell();}
+                }
+                // A failed or lost receipt may already have buzzed; consume it.
+                _=>{}
+            }
+        }
+        sent
+    }
+
+    fn flush_deferred_alerts(&self,connection:u64){
+        loop {
+            let job={
+                let mut st=self.state.lock().unwrap();
+                if st.disposed||!st.connected||!st.socket.as_ref().is_some_and(|(id,_)|*id==connection){return;}
+                st.deferred_alerts.pop_front()
+            };
+            let Some(job)=job else{return;};
+            self.deliver_alert(job,connection);
+        }
+    }
+
     fn forget_room(&self) {
         self.stop_socket();
         {
             let mut st = self.state.lock().unwrap();
             st.saved = None;
+            st.deferred_alerts.clear();
             st.keys.clear();
             st.pairing = None;
             st.message = None;
@@ -2460,6 +2481,9 @@ impl PhoneAnywhereInner {
                     self.spawn_tracked(move |_| mcp.sync());
                 }
                 self.trigger_collect_notes();
+                if !self.state.lock().unwrap().deferred_alerts.is_empty() {
+                    self.spawn_tracked(move |this|this.flush_deferred_alerts(conn_id));
+                }
             }
             "mcp-ask" => {
                 // An app's request (0.841): answered, however long the person takes over a card; the relay holds the rest.

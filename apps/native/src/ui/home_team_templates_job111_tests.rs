@@ -87,10 +87,14 @@ fn home_template_cards_are_whole_named_buttons_with_the_real_cast() {
 // case: TeamTemplates.tsx:48–50 and App.tsx:10090–10093 — the named New teammate chip opens the real create form over Home.
 #[test]
 fn home_templates_new_teammate_uses_the_create_form() {
-    let mut rt = render(home(true));
+    let mut state = home(true);
+    let (_store, _ready) = with_store(&mut state);
+    let mut rt = render(state);
     assert_eq!(item(&rt, "home-templates-new-teammate").unwrap().label.as_deref(), Some("New teammate"));
     assert!(item(&rt, "home-templates-new-plus").is_some());
     press(&mut rt, "home-templates-new-teammate");
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
+    rt.frame(0.016);
     assert!(rt.state.people_panel.form_open);
     assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Home);
     assert!(item(&rt, "team-dialog-scrim").is_some(), "the live window mounts the create form");

@@ -501,6 +501,12 @@ pub(crate) fn clean_quoted(s: &str) -> String {
     clean(t)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes [`clean`] has lowercased on this thread.
+    static LOWERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Mermaid label markup to plain text: `<br>` and `\n` breaks, entity codes, markdown-string backticks.
 pub(crate) fn clean(s: &str) -> String {
     let s = s.trim();
@@ -510,7 +516,14 @@ pub(crate) fn clean(s: &str) -> String {
     while let Some(i) = rest.find(['<', '#', '&', '\\']) {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let lower = rest.get(..6).unwrap_or(rest).to_ascii_lowercase();
+        // The longest markup is six bytes; a wide letter inside them ends the look there.
+        let mut look = rest.len().min(6);
+        while !rest.is_char_boundary(look) {
+            look -= 1;
+        }
+        let lower = rest[..look].to_ascii_lowercase();
+        #[cfg(test)]
+        LOWERED.with(|n| n.set(n.get() + lower.len()));
         let (rep, len) = if lower.starts_with("<br>") {
             ("\n", 4)
         } else if lower.starts_with("<br/>") {

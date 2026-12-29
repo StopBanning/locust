@@ -4082,3 +4082,114 @@ fn does_nothing_a_phone_asks_and_takes_no_frame_when_its_clock_is_far_from_this_
     assert_eq!(*desk.0.lock().unwrap(), vec![json!({ "kind": "hello", "id": "fresh" })]);
     assert_eq!(*calls.sent.lock().unwrap(), vec![("m1".to_owned(), "Now".to_owned())]);
 }
+
+#[test]
+fn job257_f506_an_alert_raised_while_reconnecting_reaches_the_same_paired_phone_once() {
+    let pushed = Arc::new(AtomicUsize::new(0));
+    let count = pushed.clone();
+    let relay = MemoryRelay::new(Some(Arc::new(move |_,_| {
+        count.fetch_add(1,Ordering::SeqCst); 201
+    })));
+    let dir = TempDir::new("locust-reconnect-alert-257");
+    let open = Arc::new(AtomicBool::new(true));
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(), calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()), refusal: None, changed: None,
+        connect: {
+            let open = open.clone(); let fake = relay.clone();
+            Arc::new(move |_| if open.load(Ordering::SeqCst) {
+                Ok(fake.connect_line() as Arc<dyn RelaySocket>)
+            } else { Err("offline".into()) })
+        },
+        now: None, protect_file: Some(Arc::new(|_| Ok(()))), retry_ms: Some(Arc::new(|_| 20)),
+        away: None, hooks: None, desk: None, notes: None, github_user: None, computer_name: None, mcp: None,
+    });
+    let on = pc.set_enabled(true);
+    relay.wait_for_pairing_offer();
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    let receiver = p256_generate_keypair();
+    let auth = random_bytes(16);
+    assert_eq!(device.ask("/api/alerts",Some(json!({
+        "endpoint":"https://fcm.googleapis.com/fcm/send/fixture-alert",
+        "p256dh":to_base64url(&receiver.public_key),"auth":to_base64url(&auth)
+    }))).0["status"],200);
+    until(3_000, || pc.settings().devices.first().is_some_and(|d|d.alerts));
+    device.line.close();
+    open.store(false, Ordering::SeqCst);
+    relay.drop_all();
+    until(3_000, || !pc.connected());
+    let alert=PhoneAlert {kind:AlertKind::Approval,title:"Fixture needs your approval".into(),
+        body:"The turn is paused until you answer.".into(),tag:"waiting".into(),approval_id:None,who:None};
+    assert_eq!(pc.alert(&alert),0,"no relay push has been attempted");
+    assert_eq!(pushed.load(Ordering::SeqCst),0);
+    open.store(true,Ordering::SeqCst);
+    until(3_000,||pc.connected());
+    until(3_000,||pushed.load(Ordering::SeqCst)==1);
+    open.store(false,Ordering::SeqCst);
+    relay.drop_all();
+    until(3_000,||!pc.connected());
+    open.store(true,Ordering::SeqCst);
+    until(3_000,||pc.connected());
+    assert_eq!(pushed.load(Ordering::SeqCst),1,"no replay on another reconnect");
+    open.store(false,Ordering::SeqCst);
+    relay.drop_all();
+    until(3_000,||!pc.connected());
+    assert_eq!(pc.alert(&alert),0);
+    assert!(pc.remove(&phone.device).devices.is_empty());
+    open.store(true,Ordering::SeqCst);
+    until(3_000,||pc.connected());
+    until(3_000,||!relay.room.lock().unwrap().devices.contains_key(&phone.device));
+    pc.dispose();
+    assert_eq!(pushed.load(Ordering::SeqCst),1,"a removed registration cannot receive a held buzz");
+}
+
+#[test]
+fn alerts_held_while_the_relay_is_away_are_kept_to_the_newest_thirty_two() {
+    let pushed = Arc::new(AtomicUsize::new(0));
+    let count = pushed.clone();
+    let relay = MemoryRelay::new(Some(Arc::new(move |_,_| {
+        count.fetch_add(1,Ordering::SeqCst); 201
+    })));
+    let dir = TempDir::new("locust-held-alerts-bound");
+    let open = Arc::new(AtomicBool::new(true));
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(), calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()), refusal: None, changed: None,
+        connect: {
+            let open = open.clone(); let fake = relay.clone();
+            Arc::new(move |_| if open.load(Ordering::SeqCst) {
+                Ok(fake.connect_line() as Arc<dyn RelaySocket>)
+            } else { Err("offline".into()) })
+        },
+        now: None, protect_file: Some(Arc::new(|_| Ok(()))), retry_ms: Some(Arc::new(|_| 20)),
+        away: None, hooks: None, desk: None, notes: None, github_user: None, computer_name: None, mcp: None,
+    });
+    let on = pc.set_enabled(true);
+    relay.wait_for_pairing_offer();
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    let receiver = p256_generate_keypair();
+    let auth = random_bytes(16);
+    assert_eq!(device.ask("/api/alerts",Some(json!({
+        "endpoint":"https://fcm.googleapis.com/fcm/send/fixture-alert",
+        "p256dh":to_base64url(&receiver.public_key),"auth":to_base64url(&auth)
+    }))).0["status"],200);
+    until(3_000, || pc.settings().devices.first().is_some_and(|d|d.alerts));
+    device.line.close();
+    open.store(false, Ordering::SeqCst);
+    relay.drop_all();
+    until(3_000, || !pc.connected());
+    // A long time away: many more alerts than are kept.
+    for n in 0..40 {
+        let alert=PhoneAlert {kind:AlertKind::Approval,title:format!("Fixture alert {n}"),
+            body:"The turn is paused until you answer.".into(),tag:format!("waiting-{n}"),approval_id:None,who:None};
+        assert_eq!(pc.alert(&alert),0);
+    }
+    open.store(true,Ordering::SeqCst);
+    until(3_000,||pc.connected());
+    until(3_000,||pushed.load(Ordering::SeqCst)>=32);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    pc.dispose();
+    assert_eq!(pushed.load(Ordering::SeqCst),32,"only the newest thirty-two are kept");
+}

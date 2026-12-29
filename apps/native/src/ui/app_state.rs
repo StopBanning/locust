@@ -540,6 +540,7 @@ pub(super) struct State {
     /// teammate's own. Picking another teammate goes back to theirs.
     pub(super) composer_mode: Option<String>,
     pub(super) mode_menu: bool,
+    pub(super) mode_digit_menu: std::cell::RefCell<Option<thread_view::ModeDigitMenu>>,
     /// The message box's + menu (Attach files, Choose a folder).
     pub(super) plus_menu: bool,
     pub(super) plus_dip: crate::thread_view::PlusDip,
@@ -1089,6 +1090,7 @@ impl Default for State {
             minute_wake: None,
             composer_mode: None,
             mode_menu: false,
+            mode_digit_menu: Default::default(),
             plus_menu: false,
             plus_dip: Default::default(),
             attaching: false,

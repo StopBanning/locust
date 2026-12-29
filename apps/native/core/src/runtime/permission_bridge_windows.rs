@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{io::{self, BufRead, Read}, path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use crate::runtime::permission_wire::{nonce, proof, verified};
 
-const FRAME: usize = 256 * 1024;
+const FRAME: usize = super::REQUEST_FRAME_LIMIT;
 const HEADER_WAIT: Duration = Duration::from_secs(5);
 const TOKEN_ENV: &str = "LOCUST_PERMISSION_TOKEN";
 const ACK: &[u8] = b"received\n";
@@ -121,9 +121,7 @@ fn authenticated_request(pipe: &Pipe, stop: &Stop, token: &str, arguments: &Valu
 pub(super) fn ask_with_token(socket: &str, token: &str, arguments: &Value) -> io::Result<Value> {
     if !nonce(token) { return Err(bad_proof()); }
     // Bound the body before making any connection.
-    if format!("{}\n",json!({"request":arguments,"proof":"0".repeat(64)})).len() > FRAME {
-        return Err(io::Error::other("Permission request was too large."));
-    }
+    super::checked_request_frame(&json!({"request":arguments,"proof":"0".repeat(64)}))?;
     let pipe = Pipe::connect(socket, Instant::now() + HEADER_WAIT)?;
     let stop = Stop::new()?;
     let (client,server) = authenticated_request(&pipe,&stop,token,arguments)?;
@@ -234,6 +232,16 @@ mod tests {
             if allow { assert_eq!(answer["updatedInput"], request()["input"]); }
             assert!(ch.waiting().is_empty());
         }
+    }
+
+    #[test]
+    fn job258_windows_large_complete_request_refuses_before_connecting() {
+        // Made-up capability shape, no connection: this must fail at the
+        // preflight of the actual authenticated frame, not during pipe I/O.
+        let fixture_token = "0".repeat(64); // public-guard: allow
+        let huge = json!({"tool_name":"fixture","input":{"text":"x".repeat(FRAME)}});
+        let error = ask_with_token("", &fixture_token, &huge).unwrap_err();
+        assert!(super::super::is_request_too_large(&error));
     }
 
     #[test]

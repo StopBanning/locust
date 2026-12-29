@@ -15,6 +15,9 @@ pub(super) struct InstructionsCardState {
     pub(super) draft: TextEdit,
     /// Changed and not saved when another interview took the card: put back when theirs is on screen again.
     kept: std::collections::HashMap<InterviewKey, TextEdit>,
+    /// Successful edited Saves, by the exact interview and the profile that owns it.
+    /// Returning from another card must not turn that receipt into an offer of the original wording.
+    saved_edits: std::collections::HashMap<InterviewKey, (std::path::PathBuf, String)>,
     pub(super) problem: Option<String>,
     pub(super) saved: bool,
 }
@@ -121,10 +124,16 @@ fn active_interview_instructions(s: &State) -> Option<(InterviewKey, String)> {
     Some((key, teammate.name.clone()))
 }
 
+fn already_saved(s: &State, key: &InterviewKey) -> bool {
+    let Some(current) = cached_instructions(s, &key.teammate_id) else { return false; };
+    current.trim() == key.written.trim() || s.instructions_card.saved_edits.get(key)
+        .is_some_and(|(profile, saved)| s.data.as_ref().is_some_and(|store| store.root() == profile)
+            && current.trim() == saved.trim())
+}
+
 fn prepare_draft(s: &mut State, key: InterviewKey) {
     if s.instructions_card.key.as_ref() != Some(&key) {
-        let mut saved = cached_instructions(s, &key.teammate_id)
-            .is_some_and(|c| c.trim() == key.written.trim());
+        let mut saved = already_saved(s, &key);
         if let Some(old) = s.instructions_card.key.take()
             && !s.instructions_card.saved
             && s.instructions_card.draft.text != old.written
@@ -172,7 +181,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let saved = if state_matches {
         s.instructions_card.saved
     } else {
-        current.is_some_and(|c| c.trim() == key.written.trim())
+        already_saved(s, &key)
     };
     if saved {
         return Some(
@@ -326,6 +335,9 @@ fn keep(s: &mut State, painted: &InterviewKey, name: &str) {
     match result {
         Ok(()) => {
             s.instructions_card.saved = true;
+            if let Some(store) = &s.data {
+                s.instructions_card.saved_edits.insert(painted.clone(), (store.root().to_owned(), text_to_save));
+            }
             s.instructions_card.problem = None;
             if let Some(store) = &s.data
                 && let Ok(team) = people::team(store)

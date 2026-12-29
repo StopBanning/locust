@@ -231,7 +231,7 @@ fn run_bounded(command: SetupCommand) -> Option<SetupResult> {
         use std::os::windows::process::CommandExt;
         line.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = line.spawn().ok()?;
+    let mut child = crate::runtime::process::spawn_when_free(&mut line).ok()?;
     let mut out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

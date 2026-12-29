@@ -2129,32 +2129,24 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }
     }
 
-    pub fn carry(&self, mission_id: &str, folder: &Path, files: &[&str]) {
+    pub fn carry(&self, mission_id: &str, folder: &Path, files: &[&str]) -> Vec<CarryFailure> {
         let wanted: Vec<&str> = files.iter().copied().filter(|p| carried_path(p)).collect();
-        if wanted.is_empty() {
-            return;
-        }
+        if wanted.is_empty() { return Vec::new(); }
+        let unavailable = || wanted.iter().map(|rel| CarryFailure::new(rel, "could not be sent")).collect();
         let store = self.read_store();
-        let Some(turn) = store.turns.get(mission_id) else {
-            return;
-        };
-        let Some(task) = store.tasks.get(&turn.task_id) else {
-            return;
-        };
-        // A lexical .locust/attachments path can still point outside the
-        // folder through a symlink. Never send a local guard or credential in
-        // its place; anchor the read, and bound the total before allocation.
+        let Some(turn) = store.turns.get(mission_id) else { return unavailable(); };
+        let Some(task) = store.tasks.get(&turn.task_id) else { return unavailable(); };
         use std::io::Read;
         #[cfg(unix)]
-        let Ok(root) = fs::File::open(folder) else { return };
+        let Ok(root) = fs::File::open(folder) else {
+            return wanted.iter().map(|rel| CarryFailure::new(rel, "could not be read")).collect();
+        };
         let mut loaded = Vec::new();
+        let mut failures = Vec::new();
         let mut room = crate::cloud_computer::MAX_CARRY_BYTES;
         for rel in wanted {
             #[cfg(unix)]
             let file = crate::page_preview::open_beneath(&root, Path::new(rel));
-            // The cloud's real provider is Unix-only. Keep the non-Unix
-            // fixture port's ordinary regular-file reads without following
-            // a symlink; the Unix provider uses the anchored path above.
             #[cfg(not(unix))]
             let file = {
                 let mut path = folder.to_path_buf();
@@ -2162,24 +2154,57 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                     path.push(part);
                     fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink())
                 });
-                if !safe { continue; }
+                if !safe {
+                    failures.push(CarryFailure::new(rel, "could not be read"));
+                    continue;
+                }
                 fs::File::open(path)
             };
-            let Ok(file) = file else { continue };
-            let Ok(meta) = file.metadata() else { continue };
-            if !meta.is_file() { continue; }
-            if meta.len() > room as u64 { return; }
+            let read_failure = || CarryFailure::new(rel, "could not be read");
+            let Ok(file) = file else { failures.push(read_failure()); continue; };
+            let Ok(meta) = file.metadata() else { failures.push(read_failure()); continue; };
+            if !meta.is_file() { failures.push(read_failure()); continue; }
+            if meta.len() > room as u64 {
+                failures.push(CarryFailure::new(rel, "is too large"));
+                continue;
+            }
             let mut bytes = Vec::new();
-            if file.take(room as u64 + 1).read_to_end(&mut bytes).is_err() { continue; }
-            if bytes.len() > room { return; }
+            if file.take(room as u64 + 1).read_to_end(&mut bytes).is_err() {
+                failures.push(read_failure()); continue;
+            }
+            if bytes.len() > room { failures.push(CarryFailure::new(rel, "is too large")); continue; }
             room -= bytes.len();
             loaded.push(CarriedFile { path: rel.to_string(), bytes });
         }
-        if loaded.is_empty() { return; }
-        let _ = self.on_computer(&task.codespace, || {
+        if !loaded.is_empty() && self.on_computer(&task.codespace, || {
             self.computers.carry(&task.codespace, &task.task_id, &loaded)
-        });
+        }).is_err() {
+            // One request, no retry. The provider did not confirm any of this batch.
+            failures.extend(loaded.iter().map(|file| CarryFailure::new(&file.path, "was not confirmed by the cloud computer")));
+        }
+        failures
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarryFailure {
+    pub path: String,
+    pub reason: &'static str,
+}
+
+impl CarryFailure {
+    fn new(path: &str, reason: &'static str) -> Self { Self { path: path.to_owned(), reason } }
+}
+
+pub fn carry_warning(failures: &[CarryFailure]) -> Option<String> {
+    if failures.is_empty() { return None; }
+    let details = failures.iter().map(|f| {
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        format!("{name} {}", f.reason)
+    }).collect::<Vec<_>>().join(", ");
+    Some(format!("{} {} did not reach the cloud computer: {details}.", failures.len(),
+        if failures.len()==1 {"file"} else {"files"}))
 }
 
 fn resolve_carried(

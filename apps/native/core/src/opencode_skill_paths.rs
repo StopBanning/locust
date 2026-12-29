@@ -143,14 +143,14 @@ pub fn opencode_skill_paths(cwd: &Path, home: &Path, env: &HashMap<String, Strin
 }
 
 /// This process's variables, without any that is not text: `std::env::vars` stops the program at one.
-fn unicode_vars() -> std::collections::HashMap<String, String> {
-    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
+fn unicode_vars(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> std::collections::HashMap<String, String> {
+    vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
 /// The paths for a run in `cwd`, read from Locust's own HOME and environment.
 pub fn for_this_process(cwd: &Path) -> Result<Vec<String>, String> {
     let Some(home) = crate::home_folder::path() else { return Ok(Vec::new()) };
-    opencode_skill_paths(cwd, &home, &unicode_vars())
+    opencode_skill_paths(cwd, &home, &unicode_vars(std::env::vars_os()))
 }
 
 #[cfg(test)]

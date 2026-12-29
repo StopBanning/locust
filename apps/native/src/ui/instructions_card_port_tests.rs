@@ -355,6 +355,46 @@ fn an_unsaved_edit_is_still_there_after_another_interview_was_opened() {
     assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(PRIOR), "and nothing was saved");
 }
 
+/// Saving edited instructions acknowledges this offer, not the original
+/// model prose nor another interview from the same teammate.
+#[test]
+fn job257_f4307_an_edited_saved_interview_stays_saved_when_reopened() {
+    let (_root, mut rt) = window(Some(PRIOR));
+    let changed = "Two bullet points, and no jokes.";
+    edit(&mut rt, changed);
+    click(&mut rt, "instructions-card-save");
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(changed));
+    assert!(said(&rt, "Saved as Ada’s instructions."));
+    let show = |rt: &mut Runtime<State>, id: Option<&str>| {
+        let id = id.map(str::to_owned);
+        rt.update(move |s, _| s.conversations.get_mut("tm_ada").unwrap().conversation_id = id);
+        rt.update(|s, _| sync_state(s));
+        frame(rt);
+    };
+    show(&mut rt, Some("m_other_interview"));
+    assert_eq!(element(&rt, "instructions-card-input").text.as_deref(), Some(WRITTEN),
+        "another interview has not been saved, even if its original offer is identical");
+    show(&mut rt, None);
+    assert!(said(&rt, "Saved as Ada’s instructions."), "the edited receipt still belongs to this offer");
+    assert!(rt.find("instructions-card-save").is_none(), "do not offer the unedited model text again");
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some(changed));
+
+    // A later deliberate Settings edit changes the current instructions.
+    // The old receipt must not claim that the teammate still follows them.
+    show(&mut rt, Some("m_other_interview"));
+    rt.update(|s, _| {
+        let store = s.data.as_ref().unwrap();
+        let mut row = people::team(store).unwrap()["teammates"][0].clone();
+        row["instructions"] = json!("Changed later in Settings.");
+        people::save_teammate(store, row).unwrap();
+        s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
+        s.people_panel.team = people::team(store).unwrap();
+    });
+    show(&mut rt, None);
+    assert!(rt.find("instructions-card-save").is_some(), "the old edited receipt is no longer the current instructions");
+    assert_eq!(current_teammate_instructions(&rt.state, "tm_ada").as_deref(), Some("Changed later in Settings."));
+}
+
 /// A full box takes no more, wherever the caret is: its own last words stay.
 #[test]
 fn typing_in_a_full_box_takes_nothing_from_its_end() {

@@ -261,6 +261,11 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
     // borrowed from the remote child. It never records gh's argv/environment.
     let mut writer = LedgerWriter::create_runtime_with(&store, &id, &job.prompt, model.as_deref().unwrap_or("account-default"),
         &runtime, &runtime, &args, continuation.as_ref(), &extra).map_err(|_| uncertain())?;
+    // The warning is appended to this exact ledger before acknowledging admission.
+    if let Some(warning) = &prepared.carry_warning {
+        writer.append("adapter.diagnostic", json!({"level":"warning","code":"cloud.attachment_carry.notification","message":warning,"terminal":false,"evidence":{"redacted":true}}), None)
+            .map_err(|_| uncertain())?;
+    }
     for message in &delivered {
         writer.write_peer_link("received", &message.message_id, &message.from.teammate_id, &message.posted_at).map_err(|_| uncertain())?;
     }

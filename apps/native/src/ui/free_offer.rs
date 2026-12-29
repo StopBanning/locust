@@ -495,6 +495,19 @@ mod tests {
         );
         assert!(rt_early.find("quiet-free-offer").is_none());
     }
+
+    #[test]
+    fn the_offer_does_not_put_the_message_in_the_box_twice() {
+        // The words are already back in the box (handed back before); pressing the offer leaves them there once.
+        let mut rt = render_recorded_busy("opencode.provider_busy.runtime_error");
+        rt.update(|s, _| s.draft.replace_text("Where can I keep savings for three years?"));
+        rt.frame(0.016);
+        let (x, y) = rt.find("busy-free-offer").expect("busy offer button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.draft.text, "Where can I keep savings for three years?");
+    }
 }
 
 #[cfg(test)]

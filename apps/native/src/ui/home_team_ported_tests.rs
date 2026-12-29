@@ -195,9 +195,13 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     let lit = info(&rt, "home-new-teammate");
     assert!(lit.hover > 0.99);
     // Pressing it opens New teammate, from Home.
+    let (_dir, store) = crate::org::tests::temp_store();
+    rt.state.data = Some(store);
     let r = lit.rect;
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.frame(0.05);
+    rt.update(|s,_| crate::people_panel::wait_for_form_test(s));
     rt.frame(0.05);
     // App.tsx:10107–10110: the button opens New teammate over Home
     // without replacing the workroom. The whole-window witness mounts it.

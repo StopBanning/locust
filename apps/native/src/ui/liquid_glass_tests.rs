@@ -657,7 +657,7 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
             float("setup-card", raised_2, |s| s.teammates.push(a_teammate("tm_wren", "Wren")),
                 |s| { crate::setup_card::open_for_teammate(s, "tm_wren"); }),
             float("import-dialog", raised_2, nothing, |s| s.import_dialog.open = true),
-            alone("team-form", raised_2, |s| { crate::people_panel::open_new(s); },
+            alone("team-form", raised_2, |s| { crate::pages::show(s, crate::pages::Page::Team); crate::people_panel::edit(s, None); },
                 |s, _| over_page(s, |p| Some(crate::people_panel::edit_form(s, p)))),
             float("team-card-frame", raised_2, nothing, |s| s.people_panel.share_card_open = true),
             float("scout-invite-dialog", raised_2, nothing, |s| s.scout.invite_open = true),
