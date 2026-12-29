@@ -49,6 +49,7 @@ fn your_own_agent_runs_in_the_mode_chosen_from_its_own_and_offers_them_in_its_ow
     impl Drop for Forget {
         fn drop(&mut self) {
             crate::runtime::acp_modes::remember_offered("acp", &[]);
+            let _ = crate::runtime::acp_modes::choose_for("acp", None);
         }
     }
     let _forget = Forget;
@@ -81,7 +82,10 @@ print(json.dumps(dict(jsonrpc='2.0', id=request['id'], error=dict(code=-32603, m
     let _hook = hooks::install(t.store(), Some((PathBuf::from("python3"), vec![script.to_string_lossy().into_owned()])));
     struct Forget;
     impl Drop for Forget {
-        fn drop(&mut self) { crate::runtime::acp_modes::remember_offered("acp", &[]); }
+        fn drop(&mut self) {
+            crate::runtime::acp_modes::remember_offered("acp", &[]);
+            let _ = crate::runtime::acp_modes::choose_for("acp", None);
+        }
     }
     let _forget = Forget;
     use crate::runtime::acp_modes::{self, AgentMode};

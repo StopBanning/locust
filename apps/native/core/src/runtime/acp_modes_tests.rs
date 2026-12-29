@@ -42,14 +42,19 @@ fn what_the_agent_offered_and_the_persons_choice_survive_a_restart() {
 }
 
 #[test]
-fn a_choice_the_agent_stops_offering_is_forgotten() {
+fn a_choice_the_agent_stops_offering_is_held_until_a_deliberate_replacement() {
     let t = temp();
     let mut kept = AcpModesStore::new(&t.0);
     kept.remember("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
     assert!(kept.choose("acp", Some("architect")));
     kept.remember("acp", &[mode("code", "Code")]);
+    // Revised requirement: a vanished planning choice must never be
+    // interpreted as consent to the agent's writing default.
+    assert_eq!(kept.chosen("acp").as_deref(), Some("architect"));
+    assert!(!kept.choose("acp", None), "choose one of the modes the agent offers now");
+    kept.remember("acp", &[]);
+    assert!(kept.choose("acp", None), "back to the agent's own default only when none are offered");
     assert_eq!(kept.chosen("acp"), None);
-    assert!(kept.choose("acp", None), "back to the agent's own default");
 }
 
 #[test]
