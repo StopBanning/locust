@@ -156,10 +156,22 @@ pub(crate) fn children() -> (usize, usize) {
         return (alive, zombies);
     }
     let out = Command::new("ps").args(["-o", "stat=", "-g", &me]).output().unwrap();
+    children_from_ps(&out).unwrap_or_else(|e| panic!("the children could not be counted: {e}"))
+}
+
+/// What `ps -o stat=` printed, as (still running, never reaped). A `ps` that failed has counted nothing: that is an
+/// error, never "no children", or every soak that ends on "no child left" passes without having looked. A `ps` that
+/// found no process at all exits 1 and says nothing; that one is zero.
+pub(crate) fn children_from_ps(out: &Output) -> Result<(usize, usize), String> {
+    let quiet = out.stdout.is_empty() && out.stderr.is_empty();
+    if !out.status.success() && !(quiet && out.status.code() == Some(1)) {
+        return Err(format!("ps failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let (mut alive, mut zombies) = (0, 0);
     for l in String::from_utf8_lossy(&out.stdout).lines() {
         if l.starts_with('Z') { zombies += 1 } else { alive += 1 }
     }
-    (alive, zombies)
+    Ok((alive, zombies))
 }
 
 /// One reading of everything the soak watches.
@@ -230,4 +242,23 @@ pub(crate) fn field<T: std::str::FromStr>(line: &[(String, String)], key: &str) 
 
 pub(crate) fn since(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
+}
+
+/// A `ps` that failed is not read as "no children": the soaks that end on "no child left" would pass without looking.
+#[cfg(unix)]
+#[test]
+fn a_failed_ps_is_not_read_as_no_children() {
+    use std::os::unix::process::ExitStatusExt;
+    let out = |code: i32, stdout: &str, stderr: &str| Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    };
+    assert_eq!(children_from_ps(&out(0, "S\nZ\nR+\n", "")), Ok((2, 1)));
+    assert_eq!(children_from_ps(&out(1, "", "")), Ok((0, 0)), "no process found is zero");
+    let refused = children_from_ps(&out(1, "", "ps: illegal option -- g\nusage: ps ...\n"));
+    assert!(refused.as_ref().is_err_and(|e| e.contains("illegal option")), "{refused:?}");
+    assert!(children_from_ps(&out(2, "", "")).is_err());
+    let killed = Output { status: std::process::ExitStatus::from_raw(9), stdout: Vec::new(), stderr: Vec::new() };
+    assert!(children_from_ps(&killed).is_err(), "a ps that was killed counted nothing");
 }
