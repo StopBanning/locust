@@ -855,6 +855,19 @@ fn queued_for(key: &str) -> composer::QueuedRow {
     }
 }
 
+// App.tsx:5946,5966,5995: a send that certainly did not start says why once, beside the box its words are back in.
+#[test]
+fn a_refused_send_says_why_once() {
+    let mut rt = refusal_fixture();
+    let receipt = schedule_refusal(&mut rt, WORDS, &[]);
+    finish_refusal(&mut rt, receipt);
+    for _ in 0..5 { rt.frame(0.1); }
+    assert_eq!(rt.state.draft.text, WORDS);
+    let said: Vec<_> = rt.elements().into_iter().filter(|el| !el.exiting).filter_map(|el| el.text)
+        .filter(|words| words.contains(REFUSAL)).collect();
+    assert_eq!(said, [REFUSAL]);
+}
+
 // case: is not taken for the box of a later send from the same place
 // Electron main c29efbfd1 a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts:98–111.
 #[test]

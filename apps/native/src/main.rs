@@ -4276,7 +4276,12 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         if origin.is_none() && let Some((who, pick)) = s.turn_undo.resume_pick.take() {
                             s.picks.entry(who).or_insert(pick);
                         }
-                        set_status(s, &id, &error, StatusTone::Red);
+                        if s.draft_return_note.as_deref() == Some(error.as_str()) {
+                            // Said beside the box the words are back in, and only there.
+                            s.status.clear();
+                        } else {
+                            set_status(s, &id, &error, StatusTone::Red);
+                        }
                     }
                     if let Some(origin) = &origin {
                         send_away::named_project_refused(s, origin, &error);
