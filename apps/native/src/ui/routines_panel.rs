@@ -106,6 +106,8 @@ pub(super) struct Panel {
     recovery_error: std::collections::HashMap<(String, String), String>,
     pub file: Value,
     folder_receipt: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>,
+    label_read: Option<(FolderLabelScope, Latest<FolderLabels>)>,
+    labels: Option<FolderLabels>,
     pub(super) read_revision: u64,
     pub(super) shelf_job: Latest<ShelfRead>,
     pub(super) write_job: Latest<WriteReceipt>,
@@ -231,6 +233,8 @@ impl Default for Panel {
             recovery_error: Default::default(),
             file: Value::Null,
             folder_receipt: None,
+            label_read: None,
+            labels: None,
             read_revision: 0,
             shelf_job: Latest::default(),
             write_job: Latest::default().own_workers(),
@@ -899,24 +903,98 @@ fn change_words(s: &State) -> &'static str {
     }
 }
 
-/// The folders Locust knows: the one it has open and each teammate's own, as their paths are on disk.
-fn known_folders(s: &State) -> Vec<locust_core::folders::KnownFolder> {
-    use locust_core::folders::{KnownFolder, folder_labels, folder_name};
-    let mut rows = s.routines.folder_receipt.as_ref()
-        .filter(|(root, electron, _)| s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron))
+/// The list itself comes from held presentation state. Only the worker
+/// resolves paths; a frame cannot canonicalize a folder or read workspace settings.
+#[derive(Clone, PartialEq, Eq)]
+struct FolderLabelScope {
+    profile: Option<(PathBuf, PathBuf)>,
+    remembered: Vec<locust_core::folders::KnownFolder>,
+    paths: Vec<String>,
+}
+struct FolderLabels {
+    scope: FolderLabelScope,
+    rows: Vec<locust_core::folders::KnownFolder>,
+    resolved: std::collections::HashMap<String, String>,
+}
+fn folder_label_scope(s: &State) -> FolderLabelScope {
+    let profile = s.data.as_ref().map(|store| (store.root().to_owned(), store.electron().to_owned()));
+    let remembered = s.routines.folder_receipt.as_ref()
+        .filter(|(root, electron, _)| profile.as_ref().is_some_and(|(r,e)| r == root && e == electron))
         .map(|(_, _, rows)| rows.clone()).unwrap_or_default();
-    // Preserve the original current/team fallback before a first profile read (also used by synthetic screens).
-    let paths = locust_core::native::open_folder().into_iter()
-        .chain(s.teammates.iter().filter_map(|t| t.folder.as_deref()).map(PathBuf::from));
-    for path in paths {
+    let paths = s.home.folder_path.iter().cloned()
+        .chain(s.teammates.iter().filter_map(|t| t.folder.clone()))
+        .filter(|path| !path.trim().is_empty()).collect();
+    FolderLabelScope { profile, remembered, paths }
+}
+fn read_folder_labels(scope: FolderLabelScope) -> FolderLabels {
+    use locust_core::folders::{KnownFolder, folder_labels, folder_name};
+    let mut rows = scope.remembered.clone();
+    let mut resolved = std::collections::HashMap::new();
+    for original in &scope.paths {
+        let path = PathBuf::from(original);
         let path = path.canonicalize().unwrap_or(path);
         let id = locust_core::people::workspace_id(&path);
         let path = path.to_string_lossy().into_owned();
         if !rows.iter().any(|row| row.id == id || row.path == path) {
-            rows.push(KnownFolder { id, name: folder_name(&path), path, previous_path: None, remote: None, last_used_at: None });
+            rows.push(KnownFolder { id, name: folder_name(&path), path: path.clone(), previous_path: None, remote: None, last_used_at: None });
         }
+        resolved.insert(original.clone(), path);
     }
-    folder_labels(&rows)
+    FolderLabels { scope, rows: folder_labels(&rows), resolved }
+}
+fn poll_folder_labels(s: &mut State) -> bool {
+    if !crate::pages::is(s, crate::pages::Page::Routines) && s.routines.fields.is_empty() {
+        s.routines.label_read = None;
+        return false;
+    }
+    let current = folder_label_scope(s);
+    let mut changed = false;
+    if s.routines.label_read.as_ref().is_some_and(|(asked, _)| asked != &current) {
+        s.routines.label_read = None;
+    }
+    if let Some((_, answer)) = s.routines.label_read.as_ref() {
+        if let Some(labels) = answer.take() {
+            s.routines.label_read = None;
+            if labels.scope == current {
+                s.routines.labels = Some(labels);
+                changed = true;
+            }
+        }
+    } else if s.routines.labels.as_ref().is_none_or(|held| held.scope != current) {
+        let job = s.routines.shelf_job.sibling();
+        job.request(current.clone(), read_folder_labels);
+        s.routines.label_read = Some((current, job));
+    }
+    changed
+}
+#[cfg(test)]
+fn wait_for_folder_labels_test(s: &mut State) {
+    if !crate::pages::is(s, crate::pages::Page::Routines) && s.routines.fields.is_empty() { return; }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        poll_folder_labels(s);
+        if s.routines.labels.as_ref().is_some_and(|held| held.scope == folder_label_scope(s)) { break; }
+        assert!(std::time::Instant::now() < deadline, "folder labels did not land");
+        std::thread::yield_now();
+    }
+}
+fn held_folder_labels(s: &State) -> Option<&FolderLabels> {
+    s.routines.labels.as_ref().filter(|held| held.scope.profile ==
+        s.data.as_ref().map(|store| (store.root().to_owned(), store.electron().to_owned())))
+}
+fn known_folders(s: &State) -> Vec<locust_core::folders::KnownFolder> {
+    // Keep the last answered list while another exact set is requested.
+    // Before its first answer we have only the remembered profile receipt.
+    held_folder_labels(s).map(|held| held.rows.clone()).unwrap_or_else(||
+        locust_core::folders::folder_labels(&folder_label_scope(s).remembered))
+}
+fn shown_folder_path(s: &State, raw: &str) -> Option<String> {
+    if let Some(held) = held_folder_labels(s) {
+        held.resolved.get(raw).cloned()
+    } else {
+        // A remembered path is already a confirmed label, not a filesystem lookup.
+        known_folders(s).iter().find(|row| row.path == raw).map(|row| row.path.clone())
+    }
 }
 
 /// Only the label changes: a routine still carries its recorded workspace ID, never the decorated name.
@@ -941,7 +1019,10 @@ fn editor_folder(s: &State) -> Option<(String, String)> {
     let known = known_folders(s);
     routine_folder_label(&s.routines.entry, &known).or_else(|| {
         if !s.routines.entry["workspaceId"].is_null() { return None; }
-        let whole = folder_to_be(s)?.to_string_lossy().into_owned();
+        let raw = s.teammates.iter().find(|t| s.routines.entry["teammateId"] == t.id.as_str())
+            .and_then(|t| t.folder.as_deref()).filter(|own| !own.trim().is_empty())
+            .or(s.home.folder_path.as_deref())?;
+        let whole = shown_folder_path(s, raw)?;
         known.iter().find(|row| row.path == whole).map(|row| (row.name.clone(), row.path.clone()))
     })
 }
@@ -1774,7 +1855,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let mut ordered: Vec<&Value> = rs.iter().collect();
         ordered.sort_by(|a, b| shelf_order(a).cmp(&shelf_order(b)));
         let rows_after = usize::from(offer.is_some()) + usize::from(templates);
-        let open = locust_core::native::open_folder().map(|path| path.canonicalize().unwrap_or(path).to_string_lossy().into_owned());
+        let open = s.home.folder_path.as_deref().and_then(|raw| shown_folder_path(s, raw));
         for (at, r) in ordered.iter().copied().enumerate() {
             let last = at + 1 == ordered.len() && rows_after == 0;
             list = list.child(routine_row(s, r, &known, open.as_deref(), last, &l, p));
@@ -1947,9 +2028,9 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
     let under_way = r.get("execution").is_some_and(|e| !e.is_null() && e["status"] != "abandoned");
     let on_its_own = r.get("schedule").filter(|v| !v.is_null() && r["paused"] != true && !under_way && !r["missedAt"].is_string());
     let elsewhere = on_its_own.zip(owner).and_then(|(schedule, mate)| {
-        let own = mate.folder.as_deref().filter(|own| !own.trim().is_empty())
-            .map(|own| std::path::Path::new(own).canonicalize().map_or_else(|_| own.to_owned(), |path| path.to_string_lossy().into_owned()));
-        let folder = waits_for_folder(r, own.as_deref().or(open), known)?;
+        let own = mate.folder.as_deref().filter(|own| !own.trim().is_empty());
+        let resolved = own.and_then(|raw| shown_folder_path(s, raw));
+        let folder = waits_for_folder(r, if own.is_some() { resolved.as_deref() } else { open }, known)?;
         Some(format!("{} · only while {} works in {folder}", crate::routines::schedule::label(schedule), mate.name))
     });
     let when = elsewhere.or_else(|| crate::routines::schedule::summary(r, chrono::Local::now())).unwrap_or_else(|| "no schedule".to_owned());
@@ -3052,9 +3133,6 @@ fn engine(s: &mut State) -> Option<&mut Engine> {
         let host = super::phone_section::routine_host(&s.phone_anywhere_link, store.clone(), opened_at);
         let routines = std::sync::Arc::new(locust_core::routines::progress::StoreRoutines(store));
         let runner = std::sync::Arc::new(locust_core::routine_runner::RoutineRunner::new(routines, host.clone()));
-        // Other apps run routines through this same runner, the routine card's own path (locust-mcp-tools.ts, 0.704).
-        #[cfg(not(test))]
-        locust_core::door_routines::offer(runner.clone());
         Engine {
             runner,
             host,
@@ -3091,6 +3169,10 @@ fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker:
         last_ended: None,
     };
     std::thread::spawn(move || {
+        // Other apps use only the profile's actual arrival owner. A later
+        // worker can acquire and advertise after the old window goes away.
+        #[cfg(not(test))]
+        locust_core::door_routines::offer_for(worker.host.store(), worker.runner.clone());
         let answer = work(&worker);
         worker.answers.lock().unwrap_or_else(|e| e.into_inner()).push(answer);
     });
@@ -3213,7 +3295,7 @@ fn behind(why: &str) -> String {
     format!("Routines could not be brought up to date: {why}")
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = land_write(s) | land_shelf_refresh(s) | land_copy_open(s);
+    let mut changed = land_write(s) | land_shelf_refresh(s) | land_copy_open(s) | poll_folder_labels(s);
     if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.is_shown(s)) {
         s.routines.armed_discard = None;
         changed = true;
@@ -3248,6 +3330,8 @@ pub(super) fn poll(s: &mut State) -> bool {
             engine.busy.store(true, std::sync::atomic::Ordering::SeqCst);
             let (runner, host, busy, answers) = (engine.runner.clone(), engine.host.clone(), engine.busy.clone(), engine.answers.clone());
             std::thread::spawn(move || {
+                #[cfg(not(test))]
+                locust_core::door_routines::offer_for(host.store(), runner.clone());
                 let mut tick = tick;
                 if watch
                     && let Ok(list) = locust_core::routines::progress::all(host.store())

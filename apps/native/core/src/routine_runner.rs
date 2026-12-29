@@ -423,13 +423,18 @@ struct Inner {
 
 /// `createRoutineRunner`.
 pub struct RoutineRunner {
+    // Drop the callback advertisement before the host's lifetime lease.
+    pub(crate) door_offer: Mutex<Option<crate::door_routines::Offer>>,
     inner: Mutex<Inner>,
 }
 
 impl RoutineRunner {
     pub fn new(routines: Arc<dyn Routines>, host: Arc<dyn Host>) -> Self {
-        Self { inner: Mutex::new(Inner { routines, host, active: Vec::new(), held_off: HashMap::new() }) }
+        Self { door_offer: Mutex::new(None), inner: Mutex::new(Inner { routines, host, active: Vec::new(), held_off: HashMap::new() }) }
     }
+
+    /// The callback advertisement takes the same owner as the runner.
+    pub(crate) fn owns_arrivals(&self) -> bool { self.lock().host.arrival_owner() }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())

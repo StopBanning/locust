@@ -33,7 +33,8 @@ fn routine(workspace: Option<&std::path::Path>) -> Value {
     r
 }
 
-fn draw(s: State) -> Vec<rune::ElementInfo> {
+fn draw(mut s: State) -> Vec<rune::ElementInfo> {
+    wait_for_folder_labels_test(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt.elements().into_iter().filter(|e| !e.exiting).collect()
@@ -64,6 +65,40 @@ fn on_its_card_with_the_whole_path_on_hover() {
         locust_core::routines::routine_folder(&routine(Some(&dir)), &known),
         Some(("sol-long-project".to_owned(), dir.to_string_lossy().into_owned()))
     );
+}
+
+#[test]
+fn job258_routine_labels_hold_the_last_answer_until_the_new_folder_list_lands() {
+    let first = folder("worker-old");
+    let next = folder("worker-new");
+    let (a, b) = (project(&first), project(&next));
+    let s = screen(vec![routine(Some(&a))], Some(&a));
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1200.0, 1200.0), Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.find("routine-folder-rt_1").is_none() {
+        rt.update_if(|s,_| poll(s));
+        rt.frame(0.0);
+        assert!(std::time::Instant::now() < deadline, "initial folder names did not land");
+        std::thread::yield_now();
+    }
+    let old = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref()==Some("routine-folder-rt_1")).unwrap();
+    assert_eq!(old.help.as_deref(), a.to_str());
+    rt.update(|s,_| s.teammates[0].folder = Some(b.to_string_lossy().into_owned()));
+    rt.frame(0.0);
+    assert!(rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref()==Some("routine-folder-rt_1") && e.help.as_deref()==a.to_str()),
+        "the last answered name stays while a new list has not yet been polled");
+    rt.update(|s,_| {
+        s.routines.file = json!({"schemaVersion":1,"routines":[routine(Some(&b))]});
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,_| poll(s));
+        rt.frame(0.0);
+        if rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref()==Some("routine-folder-rt_1") && e.help.as_deref()==b.to_str()) { break; }
+        assert!(std::time::Instant::now() < deadline, "new exact folder list did not land");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -918,6 +953,7 @@ fn a_new_routine_names_its_teammates_own_folder() {
     assert!(editor_folder(&s).is_none_or(|(_, path)| path != dir.to_string_lossy()));
     let at = s.teammates.iter().position(|mate| mate.id == owner).unwrap() + 1;
     choose_new_runner(&mut s, at);
+    wait_for_folder_labels_test(&mut s);
     assert_eq!(editor_folder(&s).map(|(_, path)| path), Some(dir.to_string_lossy().into_owned()));
 }
 
