@@ -1698,8 +1698,21 @@ fn push_svg_arc(
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static SVG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many SVG paths this thread has read into polygons, for the tests that count what a redraw costs.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn svg_parses() -> usize {
+    SVG_PARSES.with(|c| c.get())
+}
+
 /// Parses an SVG path string into closed polygon subpaths.
 pub fn parse_svg_subpaths(d: &str) -> Vec<Vec<[f64; 2]>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    SVG_PARSES.with(|c| c.set(c.get() + 1));
     let tokens = tokenize_svg_path(d);
     let mut subpaths: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut cur: Vec<[f64; 2]> = Vec::new();
