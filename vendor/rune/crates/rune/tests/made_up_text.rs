@@ -410,3 +410,37 @@ fn editing_made_up_text_keeps_the_caret_on_characters_and_undoes_back() {
         assert_eq!(rt.state.field.text, t, "{name}: undo brings the text back after {}", log.join(" "));
     }
 }
+
+#[test]
+fn a_wheel_or_fling_that_is_not_a_number_leaves_the_scroll_where_it_was() {
+    let t = "a line of words to scroll through ".repeat(60);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut rt = runtime(&t, 133.0);
+        let pane = find(&rt, "pane");
+        let (x, y) = (pane.rect[0] + 50.0, pane.rect[1] + 50.0);
+        let top = |rt: &Runtime<S>| find(rt, "t").rect[1];
+        rt.wheel(x, y, -300.0);
+        wait(&mut rt);
+        let start = top(&rt);
+        assert!((start - (pane.rect[1] - 300.0)).abs() < 0.5, "a plain wheel scrolls: {start}");
+        let tries: [(&str, fn(&mut Runtime<S>, f32, f32, f32)); 4] = [
+            ("wheel", |rt, x, y, v| rt.wheel(x, y, v)),
+            ("wheel_xy", |rt, x, y, v| rt.wheel_xy(x, y, v, v)),
+            ("fling", |rt, x, y, v| rt.fling(x, y, v)),
+            ("fling_xy", |rt, x, y, v| rt.fling_xy(x, y, v, v)),
+        ];
+        for (how, f) in tries {
+            f(&mut rt, x, y, bad);
+            for _ in 0..5 { wait(&mut rt); }
+            let now = top(&rt);
+            let most = find(&rt, "t").rect[3] - pane.rect[3];
+            assert!(now.is_finite() && pane.rect[1] - now >= -0.5 && pane.rect[1] - now <= most + 0.5,
+                "{how} by {bad}: the text's top is at {now}, scrolled 0..{most} from {}", pane.rect[1]);
+            // The view still scrolls afterwards.
+            let before = top(&rt);
+            rt.wheel(x, y, if pane.rect[1] - before > 100.0 { 40.0 } else { -40.0 });
+            wait(&mut rt);
+            assert!((top(&rt) - before).abs() > 39.5, "{how} by {bad}: a wheel after it still scrolls, {before} then {}", top(&rt));
+        }
+    }
+}
