@@ -213,3 +213,19 @@ fn job258_a_turn_keeps_the_last_complete_catalogue_while_a_partial_read_lands() 
         .output().unwrap();
     assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
 }
+
+/// A refresh asked for (the window's offer to choose another model, after one was said gone) reads the agents again at
+/// the next look, though the kept catalog is still fresh; without one the kept catalog answers.
+#[test]
+fn a_refresh_asked_for_reads_the_catalogue_again_at_the_next_look() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (cache, refresh) = (std::sync::Mutex::new(None), AtomicBool::new(false));
+    let first = local_after(&refresh, &cache, || (Listed { muse: true, ..Default::default() }, false));
+    assert!(!first.is_empty());
+    assert_eq!(local_after(&refresh, &cache, || panic!("a fresh catalog is kept")), first);
+    refresh.store(true, Ordering::Release);
+    let again = local_after(&refresh, &cache, || (Listed { copilot: true, ..Default::default() }, false));
+    assert_ne!(again, first);
+    assert!(!refresh.load(Ordering::Acquire), "one refresh asked for is one read");
+    assert_eq!(local_after(&refresh, &cache, || panic!("kept again")), again);
+}
