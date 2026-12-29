@@ -480,7 +480,13 @@ fn unknown_start(message: &str) -> Option<&'static str> {
 /// The exact originating box stays held even after the user changes mode.
 pub(super) fn pending_here(s: &State) -> bool {
     s.cloud.starting.as_ref().is_some_and(|origin| origin.here(s))
-        || s.cloud.unanswered.iter().any(|(origin, _)| origin.here(s))
+        || s.cloud.unanswered.iter().any(|(origin, _)| unanswered_here(origin, s))
+}
+
+/// A start whose answer is not known holds back the words it took, not every later request in that box: once the box
+/// holds other words, they are a new request.
+fn unanswered_here(origin: &StartOrigin, s: &State) -> bool {
+    origin.here(s) && s.draft.text == origin.words
 }
 
 pub(super) fn starting_here(s: &State) -> bool {
@@ -489,7 +495,7 @@ pub(super) fn starting_here(s: &State) -> bool {
 
 pub(super) fn pending_note(s: &State) -> Option<&'static str> {
     if starting_here(s) { Some(STARTING) }
-    else { s.cloud.unanswered.iter().find(|(origin, _)| origin.here(s)).map(|(_, note)| *note) }
+    else { s.cloud.unanswered.iter().find(|(origin, _)| unanswered_here(origin, s)).map(|(_, note)| *note) }
 }
 
 /// The temporary box for a button's own words was restored by the caller.
