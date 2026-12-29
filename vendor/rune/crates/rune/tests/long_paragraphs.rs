@@ -1,8 +1,11 @@
 //! One long paragraph with many spans costs in proportion to its length: the span and ring lookups
 //! of text layout and paint take about four times the steps for four times the spans, not sixteen.
 //! The steps are counted (`rune::text::span_lookup_steps`), never timed.
-use rune::text::{Span, flatten_spans, span_lookup_steps};
-use rune::Color;
+use rune::text::{Span, TextSystem, flatten_spans, span_lookup_steps};
+use rune::{Color, TextStyle};
+
+const INTER: &[u8] = include_bytes!("../assets/Inter-Regular.ttf");
+const PLEX: &[u8] = include_bytes!("../../../themes/opencode/assets/fonts/IBMPlexMono-Regular.ttf");
 
 fn steps(f: impl FnOnce()) -> u64 {
     let before = span_lookup_steps();
@@ -11,7 +14,7 @@ fn steps(f: impl FnOnce()) -> u64 {
 }
 
 /// Steps for `4n` against steps for `n`: about 4 when linear, about 16 when quadratic.
-fn growth(n: usize, run: impl Fn(usize)) -> f64 {
+fn growth(n: usize, mut run: impl FnMut(usize)) -> f64 {
     run(n / 2); // warm caches out of the count
     let small = steps(|| run(n));
     let big = steps(|| run(4 * n));
@@ -134,4 +137,39 @@ fn flattened_spans_are_the_ones_folding_every_covering_span_gives() {
             .collect();
         assert_eq!(flatten_spans(&spans), flatten_by_folding(&spans), "round {round}: {spans:?}");
     }
+}
+
+/// One paragraph of `n` pieces: inline code with a tab, bold, tracked and slanted words (one with
+/// an emoji asking for colour), and plain ones, each piece its own span.
+fn paragraph(n: usize) -> (String, Vec<Span>) {
+    let (mut text, mut spans) = (String::new(), Vec::new());
+    for i in 0..n {
+        let start = text.len();
+        let span = match i % 5 {
+            0 => { text.push_str("co\tde"); Some(Span::new(start, text.len()).mono().size(12.0)) }
+            1 => { text.push_str("bold"); Some(Span::new(start, text.len()).bold()) }
+            2 => { text.push_str("wide"); Some(Span::new(start, text.len()).tracking(0.5)) }
+            3 => { text.push_str("ok \u{2714}\u{fe0f}"); Some(Span::new(start, text.len()).italic()) }
+            _ => { text.push_str("plain"); None }
+        };
+        spans.extend(span);
+        text.push_str(if i % 7 == 6 { "\n" } else { " " });
+    }
+    (text, spans)
+}
+
+#[test]
+fn laying_out_a_paragraph_of_many_spans_grows_with_their_number_not_its_square() {
+    let mut system = TextSystem::new(&[INTER, PLEX], ("Inter", "IBM Plex Mono"));
+    let style = TextStyle::new(14.0, 400.0).lh(20.0);
+    let mut seed = 0;
+    let g = growth(200, |n| {
+        // A text not laid out before, so it is shaped again.
+        seed += 1;
+        let (mut text, spans) = paragraph(n);
+        text.push_str(&"x".repeat(seed));
+        let layout = system.layout_rich(&text, &spans, style, 2.0, Some(600.0));
+        assert!(layout.len() > n / 10, "{} lines", layout.len());
+    });
+    assert!(g < 8.0, "four times the spans took {g:.1} times the steps");
 }

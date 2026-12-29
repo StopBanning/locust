@@ -723,7 +723,7 @@ impl TextSystem {
             if fonts.is_empty() {
                 continue;
             }
-            let mono_span = spans.iter().any(|s| s.mono && (s.start as usize) < range.end && range.start < s.end as usize);
+            let mono_span = spans.iter().inspect(|_| step(1)).any(|s| s.mono && (s.start as usize) < range.end && range.start < s.end as usize);
             let stack = 2 * (route == Route::Emoji) as usize + mono_span as usize;
             stacks[stack].get_or_insert_with(|| {
                 let base = if mono_span { &mono } else { &sans };
@@ -859,7 +859,7 @@ impl TextSystem {
         let mut layout = build(&mut self.layout_cx, &mut self.font_cx, &[], &widen);
         // The spacing each run got, against the spacing its own font needs.
         let given = |at: usize| {
-            spans.iter().zip(&span_spacing).rev().find_map(|(s, v)| v.filter(|_| span_range(s).contains(&at))).unwrap_or(base_spacing)
+            spans.iter().zip(&span_spacing).rev().inspect(|_| step(1)).find_map(|(s, v)| v.filter(|_| span_range(s).contains(&at))).unwrap_or(base_spacing)
         };
         let has_span_tracking = spans.iter().any(|s| s.tracking.is_some());
         let mut exact: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
@@ -870,7 +870,7 @@ impl TextSystem {
                 let trak = font_trak(&mut self.traks, &font.data, font.index);
                 let range = run.text_range();
                 let added = if has_span_tracking {
-                    spans.iter().rev().find_map(|s| s.tracking.filter(|_| span_range(s).contains(&range.start))).unwrap_or_default()
+                    spans.iter().rev().inspect(|_| step(1)).find_map(|s| s.tracking.filter(|_| span_range(s).contains(&range.start))).unwrap_or_default()
                 } else {
                     0.0
                 };
@@ -917,6 +917,7 @@ impl TextSystem {
             }
             let (mut sz, mut wt, mut it) = (style.size, style.weight, style.italic);
             for s in spans {
+                step(1);
                 if (s.start as usize) <= at && at < s.end as usize {
                     if let Some(v) = s.size { sz = v; }
                     if let Some(v) = s.weight { wt = v; }
