@@ -3337,6 +3337,56 @@ fn a_conversations_dropped_model_is_not_saved_on_a_teammate_of_another_agent() {
     assert_eq!(rt.state.teammates[0].model.as_deref(), Some("opus"), "the teammate is as it was");
 }
 
+#[test]
+fn job258_f4105_switching_a_teammates_gone_model_switches_the_open_conversations_next_send() {
+    let (_dirs, store, mut rt) = window();
+    let _hook = native::hooks::install(store.clone(), None);
+    let gone = "opencode/longcat-2.5-preview-free";
+    let next = "opencode/deepseek-v4.1-flash-free";
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"tm_pip","name":"Pip","role":"Docs & QA","hue":"violet","createdAt":"2026-11-12T00:00:00.000Z",
+        "route":{"runtime":"opencode","model":gone,"mode":"ask"}
+    }],"missionOwners":{},"settings":{}})).unwrap();
+    rt.update(|s,_| {
+        let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
+        apply_team(s, team);
+        s.selected = 0;
+        let header = s.teammates[0].clone();
+        s.models.insert(header.id.clone(), vec![engine::Models {
+            teammate: None, runtime:"opencode".into(), model:Some(gone.into()), effort:None,
+            models:vec![engine::Model{id:next.into(),name:"DeepSeek V4.1 Flash Free".into(),efforts:vec![]}],
+        }]);
+        s.ledger = Some(LedgerPane {
+            cold_tip:None, header, conversation:Conversation{conversation_id:Some("mission_pip".into()),turns:vec![]},
+            items:vec![ledger::Item::User("Hello".into())], dir:Default::default(), worker:None,
+            snapshot:ledger::Snapshot{tip:"mission_pip".into(),turn_metas:vec![ledger::Metadata{
+                mission_id:"mission_pip".into(), runtime:"opencode".into(), model:gone.into(), ..Default::default()
+            }],..Default::default()},due:f64::INFINITY, loading:false, after_tip:None,after_tip_deadline:None,backoff:0.0,
+        });
+        crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
+        s.draft.replace_text("Keep my next message.");
+    });
+    settle(&mut rt);
+    assert!(text_in(&rt,"model-dropped-offer").join(" ").contains("Switch Pip to"));
+    let (x,y) = rt.find("model-dropped-switch").unwrap();
+    rt.pointer_down(x,y);
+    rt.state.ledger.as_mut().unwrap().conversation.conversation_id = Some("other_conversation".into());
+    rt.pointer_up(x,y);
+    rt.frame(0.0);
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["route"]["model"], gone,
+        "a still-painted press from another conversation owns neither this box nor its saved switch");
+    rt.update(|s,_| s.ledger.as_mut().unwrap().conversation.conversation_id = Some("mission_pip".into()));
+    settle(&mut rt);
+    click(&mut rt,"model-dropped-switch");
+    settle(&mut rt);
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["route"]["model"], next);
+    let target = composer_target(&rt.state).unwrap();
+    assert_eq!(thread_view::route_on_the_chip(&rt.state,&target).1, next, "the actual next-send route, not just the roster");
+    assert!(rt.find("model-dropped-offer").is_none());
+    assert_eq!(rt.state.draft.text, "Keep my next message.");
+    assert!(rt.state.flight.is_none());
+}
+
 /// a-new-teammate-interviews-you.test.tsx, "draws no card outside an interview, nor while the turn is still going":
 /// an instructions block in an ordinary conversation is only words, and an interview's card waits for its turn to end.
 #[test]

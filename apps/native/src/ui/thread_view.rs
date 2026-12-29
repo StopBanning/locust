@@ -1128,6 +1128,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 format!("Switch to {next_display}")
             };
             let switch_id = id.clone();
+            let switch_box = conversation_draft_key(s);
+            let switch_visit = s.page_visit;
             let dropped_key = dropped_id.to_owned();
             let next_model = next_id;
             composer_stack = apart(|| composer_stack.child(
@@ -1154,6 +1156,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .h(28.0).shrink_weight(0.0)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
+                                if s.page_visit != switch_visit || conversation_draft_key(s) != switch_box {
+                                    return;
+                                }
                                 s.dropped_problem = None;
                                 if !on_teammate {
                                     pick_composer_model(
@@ -1193,7 +1198,15 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     });
                                 match saved {
                                     Ok(()) => {
-                                        s.picks.remove(&switch_id);
+                                        // The conversation's recorded route remains the old model.
+                                        // Like App.tsx:6514–6516, after saving the teammate
+                                        // switch the actual next-send route as well.
+                                        pick_composer_model(s, &switch_id, TurnPick {
+                                            runtime: Some("opencode".into()),
+                                            model: next_model.clone(),
+                                            effort: None,
+                                            account: None,
+                                        });
                                         if let Some(mate) =
                                             s.teammates.iter_mut().find(|t| t.id == switch_id)
                                         {
