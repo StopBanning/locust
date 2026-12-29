@@ -417,8 +417,9 @@ mod tests {
             read_one(&mut stream, MAX_REQUEST).unwrap();
         });
         assert_eq!(list(&store), Err(UNKNOWN.to_owned()));
-        // The listener went with the thread: nobody is there now.
         server.join().unwrap();
+        // Nobody listens on port 1. The port the listener just gave back can go to another test at once.
+        test_remote_at(&store, ([127, 0, 0, 1], 1).into());
         assert_eq!(list(&store), Err(crate::door_tools::NO_ROUTINES.to_owned()));
         let _ = std::fs::remove_dir_all(base);
     }
