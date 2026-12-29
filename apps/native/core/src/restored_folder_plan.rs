@@ -345,6 +345,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         sync_root(store)?;
         let dir = store.ledger_dir().map_err(|_| NOT_SAVED)?;
         let mut refused = false;
+        let mut untold = false;
         for i in 0..plan.moves.len() {
             let one = &plan.moves[i];
             if directory_identity(Path::new(&one.reviewed.path))? != one.identity { return Err(FOLDERS_CHANGED.into()); }
@@ -371,12 +372,18 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
                 let path = store.write_path(&mission.mission).map_err(|_| NOT_SAVED)?;
                 if path.parent() != Some(dir.as_path()) { return Err(NOT_SAVED.into()); }
                 let message = format!("Folder moved from {} to {}.", one.reviewed.old_path, one.reviewed.path);
-                if crate::ledger_write::append_folder_move_once(&path, &mission.mission, &mission.run,
-                    &one.reviewed.id, &plan.id, &message).is_err() {
-                    // Healthy reviewed records continue even when another
-                    // has an unreadable tail. Each phase is kept.
-                    refused = true;
-                    continue;
+                match crate::ledger_write::append_folder_move_once(&path, &mission.mission, &mission.run,
+                    &one.reviewed.id, &plan.id, &message) {
+                    Ok(()) => {}
+                    // A conversation that cannot be read is never told, on this press or the next: the move goes on
+                    // without it, or its folder would wait for ever and no message could be sent there.
+                    Err(why) if why.kind() == io::ErrorKind::InvalidData => untold = true,
+                    Err(_) => {
+                        // Healthy reviewed records continue even when another
+                        // has an unreadable tail. Each phase is kept.
+                        refused = true;
+                        continue;
+                    }
                 }
                 plan.moves[i].missions[j].done = true;
                 save(store, &plan)?;
@@ -388,6 +395,7 @@ pub(super) fn apply(store: &Store, reviewed: &[FolderMove], plan_id: Option<&str
         if refused || !plan.moves.iter().all(Move::done) { return Err(NOT_SAVED.into()); }
         plan.complete = true;
         save(store, &plan)?;
+        if untold { return Err(NOT_SAVED.into()); }
         Ok(())
     })();
     (applied, result)
@@ -664,5 +672,20 @@ mod tests {
         apply(&f.store,f.reviewed(),None).1.unwrap();
         assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
         assert!(std::fs::read_to_string(ledger).unwrap().contains("host.folder_moved"));
+    }
+
+    #[test]
+    fn a_conversation_whose_last_line_was_cut_off_does_not_hold_the_moved_folder_for_ever() {
+        use std::io::Write;
+        let f=Fixture::new();
+        let ledger=f.ledger("mission_sample");
+        // Locust stopped while it was writing: the last line has no end.
+        std::fs::OpenOptions::new().append(true).open(&ledger).unwrap().write_all(b"{\"recordType\":\"mission.ev").unwrap();
+        let _=apply(&f.store,f.reviewed(),None);
+        assert_eq!(f.registry().as_deref(),Some(f.moved.path.as_str()));
+        // The card says to press Apply folders again; the person does.
+        if let Some((id,reviewed))=pending(&f.store).unwrap() { let _=apply(&f.store,&reviewed,Some(&id)); }
+        assert!(pending(&f.store).unwrap().is_none(),"the move finishes");
+        assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok(),"a message in the moved folder can be sent");
     }
 }
