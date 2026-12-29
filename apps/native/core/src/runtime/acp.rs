@@ -1110,5 +1110,6 @@ mod stream_close_tests;
 #[cfg(test)]
 #[path = "acp_own_modes_tests.rs"]
 mod own_modes_tests;
+#[cfg(test)]
 #[path = "antigravity_acp_tests.rs"]
 mod antigravity_acp_tests;
