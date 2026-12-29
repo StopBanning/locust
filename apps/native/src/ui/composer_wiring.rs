@@ -1349,6 +1349,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
         return;
     }
+    if crate::failure_offers::missing_composer_model(s).is_some() { return; }
     if send_blocked_now(s).is_some() || !can_send(s) {
         if let Some(why) = send_blocked_now(s) {
             s.composer_note = Some(why.to_owned());

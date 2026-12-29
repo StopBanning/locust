@@ -32,7 +32,7 @@ Replay the recorded run. Read a file, edited a file I have inspected words (whic
 Replay the recorded run. Read note.txt hello from a file DONE (time) · 1 tool call Details
 
 ## agy-2026-10-02/unknown-model.jsonl
-Replay the recorded run. Antigravity could not run it: invalid model selection (--model "no-such-model" --effort ""): model no-such-model is not recognized as a known model or custom model in settings Nothing had started, so running this again cannot repeat anything. Run it again DURABLE RECEIPT Failed restored from local ledger antigravity / recorded · no checkpoints · record readable
+Replay the recorded run. Antigravity no longer offers no-such-model. Nothing had started, so running this again cannot repeat anything. Run it again DURABLE RECEIPT Failed restored from local ledger antigravity / recorded · no checkpoints · record readable Choose another model
 
 ## agy-2026-10-02/write-denied.jsonl
 Replay the recorded run. 1 step · 1 refused It stopped there. Antigravity was not allowed to change files in this mode. Choose Edit or Auto to let it. (time) · 1 tool call · 1 refused Details

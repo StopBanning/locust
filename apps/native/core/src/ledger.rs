@@ -508,6 +508,12 @@ fn note_words(event: &Value) -> String {
         &string(&event["payload"], "message"), Some(runtime.as_str()).filter(|r| !r.is_empty())))
 }
 
+fn model_selection_failure(meta: &Metadata, message: &str, stderr: Option<&str>) -> Option<String> {
+    crate::model_lists::model_selection_failure(&meta.runtime, &meta.model, message)
+        .or_else(|| stderr.and_then(|words| crate::model_lists::model_selection_failure(&meta.runtime, &meta.model, words)))
+        .map(|words| scrub(&words))
+}
+
 fn string(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(Value::as_str)
@@ -1975,7 +1981,9 @@ impl Transcript {
                         // The failure card: the host's sentence and the runtime's own last word (failureMessage).
                         let runtime = self.metadata.as_ref().map(|m| m.runtime.as_str()).filter(|r| !r.is_empty());
                         let cwd = self.metadata.as_ref().and_then(|m| m.cwd.as_deref());
-                        let said = crate::failure_words::failure_message_in_cwd(&message, p["process"]["stderr"].as_str(), runtime, cwd);
+                        let stderr = p["process"]["stderr"].as_str();
+                        let said = self.metadata.as_ref().and_then(|m| model_selection_failure(m, &message, stderr))
+                            .unwrap_or_else(|| crate::failure_words::failure_message_in_cwd(&message, stderr, runtime, cwd));
                         if !crate::thread_view::error_already_shown(&items, &said) {
                             items.push(Item::Note { level: "error".into(), text: scrub(&said) });
                         }
@@ -2104,7 +2112,9 @@ impl Transcript {
                 let code = string(&e["payload"], "code");
                 // A provider's JSON is said as a sentence, as it is where it stands in the turn (buildThread).
                 let runtime = string(e, "sourceAdapter");
-                let text = scrub(&crate::provider_error::provider_error_sentence(&string(&e["payload"], "message"), Some(runtime.as_str()).filter(|r| !r.is_empty())));
+                let raw = string(&e["payload"], "message");
+                let text = scrub(&self.metadata.as_ref().filter(|_| self.failed).and_then(|m| model_selection_failure(m, &raw, None))
+                    .unwrap_or_else(|| crate::provider_error::provider_error_sentence(&raw, Some(runtime.as_str()).filter(|r| !r.is_empty()))));
                 // Decided where it stands in the turn, above: never promoted as it was.
                 if retrying_note(&attempt_ends, last_reply_or_tool, *at, &code, &string(&e["payload"], "message")).is_some() {
                     continue;
@@ -2685,6 +2695,8 @@ pub struct Snapshot {
     /// What the host said ended the tip (Thread.tsx `error`): the words of the note drawn as "The run could not continue".
     pub host_card: Option<String>,
     pub run_end: Option<RunEnd>,
+    /// The agent rejected the latest turn's chosen model.
+    pub model_selection_failure: Option<String>,
     /// The tip went quiet or lost its engine before recording an ending.
     pub interrupted: bool,
     /// The tip's record holds only its failure and the host's notes (`thread_view::runtime_never_started`).
@@ -2712,7 +2724,7 @@ impl Snapshot {
             started_label, started_at, started_label_minute, live, recovery, recovery_checkpoint_label, context, items,
             timings, peer_links, peer_link_index, turn_metas, turn_edits, cost, tip, tip_receipt: _, tip_decision, running,
             failed, host_card, run_end, interrupted, never_started, busy_note, busy_continue, next_model, next_model_down,
-            sign_in, damaged,
+            model_selection_failure, sign_in, damaged,
         } = next;
         if !self.running || !running || shown.len() != items.len()
             || self.started_label != *started_label || self.started_at != *started_at
@@ -2721,7 +2733,8 @@ impl Snapshot {
             || self.timings != *timings || self.peer_links != *peer_links || self.peer_link_index != *peer_link_index
             || self.turn_metas != *turn_metas || self.turn_edits != *turn_edits || self.cost != *cost || self.tip != *tip
             || self.tip_decision != *tip_decision || self.failed != *failed || self.host_card != *host_card
-            || self.run_end != *run_end || self.interrupted != *interrupted || self.never_started != *never_started
+            || self.run_end != *run_end || self.model_selection_failure != *model_selection_failure
+            || self.interrupted != *interrupted || self.never_started != *never_started
             || self.busy_note != *busy_note || self.busy_continue != *busy_continue || self.next_model != *next_model
             || self.next_model_down != *next_model_down || self.sign_in != *sign_in || self.damaged != *damaged
         {
@@ -3630,6 +3643,13 @@ impl Session {
                 snapshot.run_end = RunEnd::with_host_failure(
                     RunEnd::latest(reader.transcript.events.values()), reader.transcript.host_failure.as_deref(),
                 );
+                if let Some(RunEnd::Failed { message, .. }) = &snapshot.run_end
+                    && let Some(meta) = &reader.transcript.metadata
+                {
+                    let stderr = reader.transcript.events.values().rev().find(|event| event["type"] == "run.failed")
+                        .and_then(|event| event["payload"]["process"]["stderr"].as_str());
+                    snapshot.model_selection_failure = model_selection_failure(meta, message, stderr);
+                }
                 snapshot.tip_decision = Some((!snapshot.running
                     && reader.transcript.metadata.as_ref().is_some_and(|m| !m.prompt.trim().is_empty()))
                     .then(|| decision_from_record(&reader.transcript))

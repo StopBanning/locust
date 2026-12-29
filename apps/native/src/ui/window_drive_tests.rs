@@ -3256,6 +3256,7 @@ fn a_send_with_the_connectors_off_says_so_first() {
 // case: is said over the chat box, with the one press off it
 #[test]
 fn a_dropped_free_model_is_said_before_the_send() {
+    let _list = fresh_opencode_list();
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
     store
@@ -3277,6 +3278,7 @@ fn a_dropped_free_model_is_said_before_the_send() {
         )
         .unwrap();
     rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
         if crate::pages::is(s, crate::pages::Page::Home) {
             crate::pages::show(s, crate::pages::Page::Conversation);
         }
@@ -3358,12 +3360,14 @@ fn a_dropped_free_model_is_said_before_the_send() {
 /// The dropped model is this conversation's, not the teammate's: the press changes the next message, never the teammate.
 #[test]
 fn a_conversations_dropped_model_is_not_saved_on_a_teammate_of_another_agent() {
+    let _list = fresh_opencode_list();
     let saved = Teammate {
         id: "tm_pip".into(), name: "Pip".into(), role: "Docs".into(), runtime: Some("claude".into()), model: Some("opus".into()),
         account: None, busy: false, runs_in: "accept-edits".into(), folder: None,
     };
     let header = Teammate { runtime: Some("opencode".into()), model: Some("opencode/longcat-2.5-preview-free".into()), ..saved.clone() };
     let mut s = State::default();
+    s.engine = Some(Kind::Native);
     s.browser.initialized = true;
     s.teammates = vec![saved];
     s.selected = 0;
@@ -3389,6 +3393,7 @@ fn a_conversations_dropped_model_is_not_saved_on_a_teammate_of_another_agent() {
 
 #[test]
 fn job258_f4105_switching_a_teammates_gone_model_switches_the_open_conversations_next_send() {
+    let _list = fresh_opencode_list();
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
     let gone = "opencode/longcat-2.5-preview-free";
@@ -3398,6 +3403,7 @@ fn job258_f4105_switching_a_teammates_gone_model_switches_the_open_conversations
         "route":{"runtime":"opencode","model":gone,"mode":"ask"}
     }],"missionOwners":{},"settings":{}})).unwrap();
     rt.update(|s,_| {
+        s.engine = Some(Kind::Native);
         let team = native::parse_roster(&people::team(&store).unwrap().to_string()).unwrap();
         apply_team(s, team);
         s.selected = 0;
@@ -3435,6 +3441,13 @@ fn job258_f4105_switching_a_teammates_gone_model_switches_the_open_conversations
     assert!(rt.find("model-dropped-offer").is_none());
     assert_eq!(rt.state.draft.text, "Keep my next message.");
     assert!(rt.state.flight.is_none());
+}
+
+fn fresh_opencode_list() -> impl Drop {
+    locust_core::model_lists::use_model_list_for_test(&locust_core::models::Listed {
+        opencode: locust_core::models::parse_opencode_model_list("opencode/deepseek-v4.1-flash-free"),
+        ..Default::default()
+    }, Duration::ZERO)
 }
 
 /// a-new-teammate-interviews-you.test.tsx, "draws no card outside an interview, nor while the turn is still going":
