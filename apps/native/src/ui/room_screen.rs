@@ -4190,7 +4190,7 @@ mod tests {
         assert_eq!((4..8).filter(|i| rt.presented(&format!("room-answer-post_1-tm_{i}")).is_some()).count(), 0);
         assert_eq!((0..4).filter(|i| rt.presented(&format!("room-answer-post_1-tm_{i}")).is_some()).count(), 4);
         assert!(els.iter().filter_map(|e| e.text.as_deref()).any(|t| t.contains("Otto, Pike, Dell and Ember were not asked.")));
-        assert!(els.iter().filter_map(|e| e.text.as_deref()).any(|t| t == "1 of 2 done"));
+        assert!(els.iter().filter_map(|e| e.text.as_deref()).any(|t| t == "TASKS · 1 of 2 done"));
         assert!(els.iter().any(|e| e.label.as_deref() == Some("in hand")));
         assert!(els.iter().any(|e| e.label.as_deref() == Some("Actions for Map v2 to v3 payloads")));
         assert!(!els.iter().filter_map(|e| e.text.as_deref()).any(|t| matches!(t, "Assign" | "Remove" | "Reopen")));

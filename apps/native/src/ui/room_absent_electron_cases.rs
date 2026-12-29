@@ -285,7 +285,7 @@ fn a_done_task_is_a_step_with_a_tick_not_a_state_tag() {
 fn a_room_board_counts_like_a_plan_not_an_open_status_rollup() {
     let rt = with_tasks(vec![task("t1", "done"), task("t2", "open")]);
     let words = texts(&rt);
-    assert!(words.iter().any(|s| s == "1 of 2 done"), "board header counts only done tasks");
+    assert!(words.iter().any(|s| s == "TASKS · 1 of 2 done"), "board header counts only done tasks");
     assert!(!words.iter().any(|s| s.contains("open ·")));
 }
 

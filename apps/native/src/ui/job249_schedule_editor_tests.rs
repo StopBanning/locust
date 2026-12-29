@@ -438,6 +438,24 @@ fn job259_step_owner_opens_before_it_changes_and_cancel_keeps_saved_bytes() {
     assert_eq!(fresh.state.routines.entry["handOffs"], hand_offs);
 }
 
+/// A pick from a list drawn before a step was taken out or added belongs to a step that has moved: nobody is changed.
+#[test]
+fn a_step_owner_picked_from_a_list_drawn_before_the_steps_moved_changes_nobody() {
+    let f = Fixture::new(Value::Null);
+    let mut rt = window(&f);
+    open(&mut rt);
+    for _ in 0..2 { press(&mut rt, "routine-step-add"); }
+    let (_, drawn) = step_owner_options(&rt.state, 1);
+    let before = rt.state.routines.entry["handOffs"].clone();
+    press(&mut rt, "routine-step-remove-0");
+    assert_eq!(rt.state.routines.steps.len(), 2, "step 2 is there still, and is another step");
+    rt.update(|s, _| drawn.choose(s, 1));
+    assert_eq!(rt.state.routines.entry["handOffs"][1]["teammateId"], before[1]["teammateId"]);
+    let (_, drawn) = step_owner_options(&rt.state, 1);
+    rt.update(|s, _| drawn.choose(s, 1));
+    assert!(rt.state.routines.entry["handOffs"][1]["teammateId"].is_string(), "a list drawn now is followed");
+}
+
 // A Save receipt can close the real editor while the person has a select
 // open. Opening it was not a draft edit, but no open picker may outlive the
 // editor. Deliberate Save here writes only the fixture's own routine.
