@@ -189,6 +189,25 @@ pub fn is_turn_result(raw: &str) -> bool {
         && serde_json::from_str::<serde_json::Value>(raw).is_ok_and(|v| v["type"] == "result")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes `Lines` looked at for a line end or moved, on this thread: tests count work, never time it.
+    static LINE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn line_steps() -> usize {
+    LINE_STEPS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn step(n: usize) {
+    LINE_STEPS.with(|s| s.set(s.get() + n));
+}
+
+#[cfg(not(test))]
+fn step(_: usize) {}
+
 /// What one stretch of stdout came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
@@ -238,6 +257,8 @@ impl Lines {
         let mut out = Vec::new();
         self.held.extend_from_slice(bytes);
         while let Some(end) = self.held.iter().position(|b| *b == b'\n') {
+            // The search up to the line end, and the move of what follows it.
+            step(self.held.len());
             let mut line: Vec<u8> = self.held.drain(..=end).collect();
             line.pop();
             if line.last() == Some(&b'\r') {
@@ -249,6 +270,8 @@ impl Lines {
                 self.emit(&line, &mut out);
             }
         }
+        // The search past the last line end.
+        step(self.held.len());
         if self.held.len() > self.cap_for(&self.held) {
             let held = std::mem::take(&mut self.held);
             if !self.skipping {
