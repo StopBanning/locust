@@ -43,14 +43,43 @@ pub(crate) fn diagram(src: &str, paint: &DiagramPaint, streaming: bool, open: bo
         (true, false) => Hover::Edges,
         (true, true) => Hover::Neighbours,
     };
-    let card = match (streaming, open) {
-        (false, _) => kept_closed(src, &style, hover, paint.hover),
-        (true, true) => rune_mermaid::render_streaming(src, &style, hover, paint.hover),
-        (true, false) => rune_mermaid::render_streamed(src, &style, hover, paint.hover),
-    }?;
     // A drawing says nothing to a screen reader: it reads the diagram's kind, then its source.
-    Some(card.role("figure").label(kind(src)).description(src.trim()))
+    let figure = |card: El| card.role("figure").label(kind(src)).description(src.trim());
+    if !streaming {
+        // A finished diagram the window drew last frame is mounted again as it was. The 64 kept below are a store across
+        // replies; on their own, a reply with more diagrams than that lost each one just before it was drawn again.
+        let look = rune::memo::digest(&(src, &style, hover, paint.hover, rune::text::font_epoch()));
+        if !draws(look, || kept_closed(src, &style, hover, paint.hover).is_some()) {
+            return None;
+        }
+        return Some(rune::memo::cached(look, || kept_closed(src, &style, hover, paint.hover).map(figure).unwrap_or_else(rune::el)));
+    }
+    let card = if open {
+        rune_mermaid::render_streaming(src, &style, hover, paint.hover)
+    } else {
+        rune_mermaid::render_streamed(src, &style, hover, paint.hover)
+    }?;
+    Some(figure(card))
 }
+
+/// Whether the finished diagram `look` names draws, asking `draw` the first time. A diagram that doesn't draw leaves its
+/// fence as code, so the answer is known before a kept drawing is mounted in its place.
+fn draws(look: (u64, u64), draw: impl FnOnce() -> bool) -> bool {
+    if let Some(known) = DRAWS.with_borrow(|d| d.get(&look).copied()) {
+        return known;
+    }
+    let drawn = draw();
+    DRAWS.with_borrow_mut(|d| {
+        if d.len() >= KNOWN_DRAWS {
+            d.clear();
+        }
+        d.insert(look, drawn);
+    });
+    drawn
+}
+
+/// How many finished diagrams [`draws`] remembers the answer for, a few bytes each.
+const KNOWN_DRAWS: usize = 4096;
 
 // Electron's diagrams.ts:13–34 keeps the latest 64 drawings. Here the result is a Rune element tree,
 // not an SVG, and it depends on the drawing style and the fonts used to measure its labels. Keep just the
@@ -75,6 +104,7 @@ struct ClosedDiagrams {
 
 thread_local! {
     static CLOSED: RefCell<ClosedDiagrams> = RefCell::new(ClosedDiagrams::default());
+    static DRAWS: RefCell<std::collections::HashMap<(u64, u64), bool>> = RefCell::new(std::collections::HashMap::new());
 }
 
 fn kept_closed(source: &str, style: &DiagramStyle, hover: Hover, glow: Color) -> Option<El> {

@@ -127,3 +127,21 @@ fn fitting_and_settling_a_streamed_diagram_never_bloats_its_canvas() {
     let peak = widths.into_iter().fold(before, f32::max);
     assert!(peak <= before.max(end) + 0.5, "the fit and size must share one destination: {before} → {peak} → {end}");
 }
+
+#[test]
+fn a_reply_with_more_diagrams_than_are_kept_draws_none_again_each_frame() {
+    // The finished diagrams kept 64 drawings, oldest out first, so a reply with 65 lost each one just before it was drawn
+    // again: every frame built all 65. The ones still drawn every frame now stay.
+    use rune_kit::mermaid::closed_diagram_cache_builds as builds;
+    for n in [10, 65, 200] {
+        let src: String = (0..n).map(|i| format!("```mermaid\ngraph TD\n  A{n}x{i} --> B{i}\n```\n\n")).collect();
+        let mut rt = Runtime::new((src, false), view, (480.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let first = builds();
+        for _ in 0..3 {
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(builds() - first, 0, "{n} diagrams built again");
+    }
+}
