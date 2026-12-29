@@ -252,8 +252,38 @@ fn prepare_text(
 
 /// `El::border_layout`: the border's sides as layout room, each as wide as it draws at `scale`.
 fn lay_out_border(style: &mut CompactStyle, vis: &Visual, scale: f32) {
-    let sides = vis.border_sides.unwrap_or([vis.border_width; 4]);
-    style.set_border(sides.map(|w| crate::runtime::pixel_snap::line_width(w * scale) / scale));
+    style.set_border(snapped_border(vis, scale));
+}
+
+fn snapped_border(vis: &Visual, scale: f32) -> [f32; 4] {
+    vis.border_sides.unwrap_or([vis.border_width; 4])
+        .map(|w| crate::runtime::pixel_snap::line_width(w * scale) / scale)
+}
+
+fn textarea_padding(parent: Option<usize>, nodes: &[Node], style: &mut Cow<'_, CompactStyle>, scale: f32) {
+    use taffy::util::ResolveOrZero;
+
+    let Some(viewport) = parent.map(|p| &nodes[p]) else { return };
+    if viewport.scroll_edges.textarea != Some(crate::el::TextareaBorder::Overlay) { return; }
+    let Some(frame) = viewport.parent.map(|p| &nodes[p]) else { return };
+    let vis = &frame.vis;
+    if vis.border_width == 0.0 { return; }
+
+    // The viewport needs room for a border that used to draw over the field's padding.
+    let [bt, br, bb, bl] = snapped_border(vis, scale);
+    let p = style.padding();
+    let [t, r, b, l] = [p.top, p.right, p.bottom, p.left]
+        .map(|p| p.resolve_or_zero(None, |_, _| 0.0));
+    let [t, r, b, l] = [t - bt, r - br, b - bb, l - bl];
+    let style = style.to_mut();
+    style.set_pad_top(t.max(0.0));
+    style.set_pad_right(r.max(0.0));
+    style.set_pad_bottom(b.max(0.0));
+    style.set_pad_left(l.max(0.0));
+    style.set_margin_top(t.min(0.0));
+    style.set_margin_right(r.min(0.0));
+    style.set_margin_bottom(b.min(0.0));
+    style.set_margin_left(l.min(0.0));
 }
 
 /// Text, an icon, and a text field's placeholder that weren't given a colour take the window's
@@ -453,6 +483,11 @@ fn flatten_owned(
     let (measure, secure_measure) = prepare_text(&mut text, input.as_deref(), scale);
     take_foreground(&mut text, input.as_deref_mut(), &mut vis, memo_ctx.foreground);
     if vis.border_layout { lay_out_border(&mut style, &vis, scale); }
+    if input.is_some() {
+        let mut adjusted = Cow::Owned(style);
+        textarea_padding(parent, nodes, &mut adjusted, scale);
+        style = adjusted.into_owned();
+    }
     let inert = inert || parent.is_some_and(|p| nodes[p].inert);
     let hover_within = inherit_hover_within(&vis, above.as_ref(), parent, nodes);
     let pixel_aspect = vis.pixels.as_ref()
@@ -635,6 +670,7 @@ fn flatten_ref(
     let mut vis = el.vis.clone();
     take_foreground(&mut text, input.as_deref_mut(), &mut vis, memo_ctx.foreground);
     if vis.border_layout { lay_out_border(style.to_mut(), &vis, scale); }
+    if input.is_some() { textarea_padding(parent, nodes, &mut style, scale); }
     let hover_within = inherit_hover_within(&vis, el.above.as_ref(), parent, nodes);
     let pixel_aspect = vis.pixels.as_ref()
         .filter(|_| {

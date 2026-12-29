@@ -423,12 +423,19 @@ impl<S: 'static> Runtime<S> {
 
     /// The innermost scroll viewport at (x, y) that moves on the horizontal axis or the vertical.
     pub(super) fn scroll_at_axis(&self, x: f32, y: f32, horizontal: bool) -> Option<NodeId> {
+        self.scroll_at_where(x, y, horizontal, |_| true)
+    }
+
+    fn scroll_at_where(&self, x: f32, y: f32, horizontal: bool, accepts: impl Fn(&Node) -> bool) -> Option<NodeId> {
         self.nodes
             .iter()
             .enumerate()
             .rev()
-            .filter(|(i, n)| n.scroll.is_some() && n.scroll_axes.has(horizontal) && !self.subtree_exiting(*i) && self.scroll_allowed(*i, x, y))
-            .find(|(i, _)| self.node_contains(*i, x, y))
+            .filter(|(i, n)| n.scroll.is_some() && n.scroll_axes.has(horizontal) && accepts(n) && !self.subtree_exiting(*i) && self.scroll_allowed(*i, x, y))
+            .find(|(i, n)| {
+                let target = if n.scroll_edges.textarea.is_some() { n.parent.unwrap_or(*i) } else { *i };
+                self.node_contains(target, x, y)
+            })
             .map(|(_, n)| n.id)
     }
 
@@ -438,7 +445,11 @@ impl<S: 'static> Runtime<S> {
         self.release_hover_hold();
         self.drop_scroll_holds();
         self.dismiss_help();
-        let Some(id) = self.scroll_at(x, y) else { return };
+        let Some(id) = self.scroll_at_where(x, y, false, |n| {
+            n.scroll_edges.textarea.is_none() || self.scrolls.get(&n.id).is_some_and(|st| {
+                if dy > 0.0 { st.offset > 0.0 } else { st.offset < st.max }
+            })
+        }) else { return };
         let node = self.node_index.get(&id).map(|&i| &self.nodes[i]);
         let stick = node.and_then(|n| n.scroll).is_some_and(|s| s.stick_bottom);
         let soft_stop = node.is_some_and(|n| n.scroll_edges.wheel_soft_stop) && !self.reduced_motion && !self.settled;

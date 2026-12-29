@@ -484,6 +484,13 @@ impl<S: 'static> Runtime<S> {
                 one.drag_repeat = repeat;
                 d.data = if d.phase == Phase::Down { 0.0 } else { self.drag_data };
                 f(states!(self), &mut d, &mut one);
+                if one.textarea_resized
+                    && let Some(frame) = self.focused_index().and_then(|i| self.textarea_frame(i))
+                    && let Some(parent) = self.nodes[frame].parent
+                    && path.rsplit_once('/').is_some_and(|(wrapper, _)| wrapper == self.nodes[parent].path)
+                {
+                    self.caret_follow = true;
+                }
                 self.drag_data = d.data;
                 if let Some(after) = one.drag_repeat_after.take() {
                     self.arm_press_repeat(&path, after);

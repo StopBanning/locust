@@ -689,6 +689,45 @@ fn job231_step_grid_has_number_field_compact_remove_and_checkbox_box() {
 }
 
 #[test]
+fn long_routine_step_does_not_paint_on_the_next_row() {
+    let mut s = screen(vec![], None);
+    let mut r = routine(None);
+    r["steps"] = json!(["Read notes.", "Report it."]);
+    edit(&mut s, r);
+    wait_for_folder_labels_test(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 1800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let bounds = |rt: &Runtime<State>, key: &str| {
+        rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap().rect
+    };
+    let area = bounds(&rt, "routine-step-0");
+    let next = bounds(&rt, "routine-step-row-1");
+    let glyphs_in_row = |rt: &Runtime<State>| {
+        let [x, y, w, h] = next;
+        rt.instances.iter().filter_map(|i| {
+            let [left, top, width, height] = i.rect;
+            let [cl, ct, cr, cb] = i.clip;
+            (i.params[1] == rune::render::KIND_GLYPH
+                && left.max(cl).max(x) < (left + width).min(cr).min(x + w)
+                && top.max(ct).max(y) < (top + height).min(cb).min(y + h))
+                .then_some((i.rect, i.fill))
+        }).collect::<Vec<_>>()
+    };
+    let baseline = glyphs_in_row(&rt);
+    assert!(!baseline.is_empty(), "the second row must be visible");
+
+    rt.update(|s, _| {
+        s.routines.steps[0].text = "Read the long list of notes and record what changed. ".repeat(40);
+    });
+    rt.frame(0.0);
+    assert_eq!(bounds(&rt, "routine-step-0"), area);
+    assert_eq!(bounds(&rt, "routine-step-row-1"), next);
+    assert_eq!(glyphs_in_row(&rt), baseline);
+}
+
+#[test]
 fn job231_editor_schedule_and_inputs_use_shared_control_chrome_and_note_types() {
     let mut s = file_routine("accept-edits");
     s.routines.input_rows.push(InputDraft {

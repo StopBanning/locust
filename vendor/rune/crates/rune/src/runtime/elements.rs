@@ -167,6 +167,13 @@ impl Pose {
 }
 
 impl<S: 'static> Runtime<S> {
+    /// The keyed editor reports the fixed control's bounds and appearance.
+    pub(super) fn textarea_frame(&self, i: usize) -> Option<usize> {
+        let viewport = &self.nodes[self.nodes[i].parent?];
+        viewport.scroll_edges.textarea?;
+        viewport.parent
+    }
+
     /// Authored geometry goals, before scroll and spring sampling, in parent space.
     pub(crate) fn trace_goals(&self) -> impl Iterator<Item = (&str, [f32; 7])> {
         self.nodes.iter().map(|n| (n.path.as_str(), [n.local.x, n.local.y, n.local.w, n.local.h, n.vis.offset[0], n.vis.offset[1], n.static_scale]))
@@ -247,11 +254,13 @@ impl<S: 'static> Runtime<S> {
             .iter()
             .enumerate()
             .filter_map(|(i, n)| {
-                let p = self.scene.presented(n.id)?;
+                let box_i = self.textarea_frame(i).unwrap_or(i);
+                let box_node = &self.nodes[box_i];
+                let p = self.scene.presented(box_node.id)?;
                 let exiting = self.subtree_exiting(i);
                 let flight = self.flights.iter().find(|f| f.lands(&n.path, n.key.as_deref()));
                 let mut moving = flight.is_some() || animating(n.id) || self.grows.get(&n.id).is_some_and(|g| g.moving());
-                let drawn = self.drawn.get(i).copied().unwrap_or([p.rect.x, p.rect.y, p.rect.w, p.rect.h]);
+                let drawn = self.drawn.get(box_i).copied().unwrap_or([p.rect.x, p.rect.y, p.rect.w, p.rect.h]);
                 // A flight carries the destination's laid-out text, which can be narrower than
                 // its box. Report the box carried along with it, so the element lands on its own
                 // frame instead of jumping out to it when the flight ends.
@@ -262,7 +271,7 @@ impl<S: 'static> Runtime<S> {
                 });
                 let s = self.env.scale;
                 let clip = if self.launches.flying(n.id) { NO_CLIP } else {
-                    flight.map_or_else(|| self.screen_clip_of_parent(n.parent), |f| f.clip.map(|v| v * s))
+                    flight.map_or_else(|| self.screen_clip_of_parent(box_node.parent), |f| f.clip.map(|v| v * s))
                 };
                 let (x0, y0) = (rect[0].max(clip[0] / s), rect[1].max(clip[1] / s));
                 let (x1, y1) = ((rect[0] + rect[2]).min(clip[2] / s), (rect[1] + rect[3]).min(clip[3] / s));
@@ -291,13 +300,13 @@ impl<S: 'static> Runtime<S> {
                 // every scale and turn above. Below a lift (a flight or launch drawn over the
                 // window), the scales holding still above it carry them, unturned.
                 let mut lifted = None;
-                let mut j = i;
+                let mut j = box_i;
                 loop {
                     let to_window = |at: Option<usize>, v: [f32; 2]| match lifted {
                         Some(k) => v.map(|c| c * k),
                         None => at.map_or(v, |at| self.content_to_window(at, v)),
                     };
-                    if j != i && let Some(st) = self.scrolls.get(&self.nodes[j].id) {
+                    if j != box_i && let Some(st) = self.scrolls.get(&self.nodes[j].id) {
                         let [x, y] = to_window(Some(j), st.drawn);
                         scrolled = [scrolled[0] + x, scrolled[1] + y];
                     }
@@ -347,14 +356,14 @@ impl<S: 'static> Runtime<S> {
                         None => (!secure).then(|| n.label.clone()).flatten().filter(|_| n.role == "text"),
                     },
                     rect,
-                    target: [n.target[0], n.target[1], n.target[2] - n.target[0], n.target[3] - n.target[1]],
+                    target: [box_node.target[0], box_node.target[1], box_node.target[2] - box_node.target[0], box_node.target[3] - box_node.target[1]],
                     opacity: flight.map_or_else(|| self.inh_scratch.get(i).map_or(p.opacity, |h| h.opacity), |f| f.target_alpha),
                     scale: if flight.is_some() { 1.0 } else { self.inh_scratch.get(i).map_or(p.transform.scale.x, |h| h.scale) },
                     blur: if flight.is_some() { 0.0 } else { self.inh_scratch.get(i).map_or(p.blur, |h| h.blur) },
                     radius: p.radius.0[0],
-                    fill: self.color(n.id, P_FILL, n.vis.fill),
-                    border: self.color(n.id, P_BORDER, n.vis.border),
-                    border_width: n.vis.border_width,
+                    fill: self.color(box_node.id, P_FILL, box_node.vis.fill),
+                    border: self.color(box_node.id, P_BORDER, box_node.vis.border),
+                    border_width: box_node.vis.border_width,
                     text_style: n.text.as_ref().map(|t| t.style),
                     text_color: n.text.as_ref().map(|t| t.color).or(n.vis.icon.map(|(_, c)| c)).map(|c| self.color(n.id, P_TEXT, c)),
                     hover: if n.focus.highlight.is_some() && self.highlight_visible(i) { 1.0 }
@@ -474,7 +483,7 @@ impl<S: 'static> Runtime<S> {
         };
         let i = (0..self.nodes.len()).find(|&i| matches(&self.nodes[i]) && !self.subtree_exiting(i));
         let Some(i) = i else { return self.find_link(key).or_else(|| self.find_highlight(key)) };
-        let r = self.drawn.get(i).copied()?;
+        let r = self.drawn.get(self.textarea_frame(i).unwrap_or(i)).copied()?;
         Some((r[0] + r[2] * 0.5, r[1] + r[3] * 0.5))
     }
 
@@ -482,6 +491,7 @@ impl<S: 'static> Runtime<S> {
     /// element keyed `key`, exiting or not, as of the last frame.
     pub fn presented(&self, key: &str) -> Option<([f32; 4], f32)> {
         let i = self.nodes.iter().position(|n| n.key.as_deref() == Some(key))?;
+        let i = self.textarea_frame(i).unwrap_or(i);
         Some((*self.drawn.get(i)?, self.inh_scratch.get(i)?.opacity))
     }
 
