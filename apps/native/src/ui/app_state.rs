@@ -531,6 +531,8 @@ pub(super) struct State {
     pub(crate) live_clock_on_screen: bool,
     /// The whole second the live line's clock last showed, and the one a wake is asked for (`messages::live_clock_second`).
     pub(crate) live_clock_shown: Option<u64>,
+    /// Of the ledger read that just landed, only the arriving reply's words are new (`Tx::only_arrived`).
+    pub(crate) only_words_arrived: bool,
     pub(crate) live_clock_wake: Option<u64>,
     /// The minute the clock-reading words last showed while something moved (`poll`, once a minute).
     pub(crate) ages_minute: Option<i64>,
@@ -1085,6 +1087,7 @@ impl Default for State {
             live_word_on_screen: false,
             live_clock_on_screen: false,
             live_clock_shown: None,
+            only_words_arrived: false,
             live_clock_wake: None,
             ages_minute: None,
             minute_wake: None,

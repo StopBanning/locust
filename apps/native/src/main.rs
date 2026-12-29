@@ -867,6 +867,8 @@ fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::en
 
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    s.only_words_arrived = false;
+    let mut only_words = false;
     let owner_waiting = startup_engine_waiting(s);
     let lost = engine_was_lost(s);
     let engine = read_engine_presentation(s);
@@ -899,6 +901,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 if let Some(pane) = s.ledger.as_mut()
                     && pane.conversation.conversation_id.as_deref() == Some(worker.anchor())
                 {
+                    only_words = !changed && !pane.loading && pane.after_tip.is_none() && s.calls.saved == calls
+                        && pane.snapshot.only_words_arrived(&pane.items, &snapshot);
+                    let stood = (s.own_turn.is_some(), s.stop_acknowledged.is_some(), s.carry_offer.clone());
                     changed |= pane.loading || pane.snapshot != snapshot || s.calls.saved != calls;
                     s.calls.saved = calls;
                     let finished = pane.snapshot.running && !snapshot.running;
@@ -975,6 +980,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
                     s.changes.invalidate_history_turns();
                     s.carry_offer = carry_offer_for(s, &snapshot);
+                    only_words &= stood == (s.own_turn.is_some(), s.stop_acknowledged.is_some(), s.carry_offer.clone());
                     let pane = s.ledger.as_mut().expect("the pane being updated");
                     pane.loading = false;
                     pane.backoff = 0.0;
@@ -1081,7 +1087,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             let local_now = chrono::DateTime::from_timestamp(wall.floor() as i64, 0)
                 .map_or_else(chrono::Local::now, |now| now.with_timezone(&chrono::Local));
             let label = locust_core::time_marker::started_label(pane.snapshot.started_marker_at(), local_now.naive_local());
-            changed |= pane.snapshot.started_label != label;
+            let new_label = pane.snapshot.started_label != label;
+            changed |= new_label;
+            only_words &= !new_label;
             pane.snapshot.started_label = label;
             pane.snapshot.started_label_minute = minute;
         }
@@ -1101,6 +1109,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if s.running_checks != checks {
             s.running_checks = checks;
             changed = true;
+            only_words = false;
         }
     }
 
@@ -1192,6 +1201,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             });
         }
     }
+    s.only_words_arrived = only_words;
     changed
 }
 
@@ -3619,6 +3629,7 @@ thread_local! {
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     workroom_zoom::sync(s,tx);
     let data = tx.poll_for_data();
+    s.only_words_arrived = false;
     if s.window_fallback.failed() {
         return data && poll_data(s, now, tx);
     }
@@ -3639,33 +3650,46 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
     thread_view::poll_plus_dip(s, now, tx);
     changed |= row_notices::poll(s, now, tx);
+    let mut words = false;
     if data {
         // Read the updated org (including Snooze and Bring back) before
         // choosing the next expiry.
-        changed |= poll_data(s, now, tx);
+        let told = poll_data(s, now, tx);
+        words = told && std::mem::take(&mut s.only_words_arrived);
+        changed |= told && !words;
         changed |= sidebar::poll_snoozes(s, now, tx);
         changed |= scout_cards::poll_watch(s, now, tx);
     }
     changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
-        return changed;
+        return changed || words;
     }
     changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
-    poll_visual_tail(s, now, stood, changed, tx)
+    let (drawn, more) = visual_tail(s, now, stood, changed || words, tx);
+    // The arriving words and the live line's clock are drawn outside every finished row.
+    if drawn && !changed && !more { tx.only_arrived(); }
+    drawn
+}
+
+#[cfg(test)]
+fn poll_visual_tail(s: &mut State, now: f64, stood: f64, changed: bool, tx: &mut Tx) -> bool {
+    visual_tail(s, now, stood, changed, tx).0
 }
 
 // The production visual work after the non-demo data poll. The mounted
 // idle audit also exercises this exact road with synthetic fixture data,
 // without installing or calling account, cloud or ledger readers.
-fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
+/// Whether the window is to be built again, and whether more than the live line's clock asks for it here.
+fn visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> (bool, bool) {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     let band_moving = turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s));
-    changed |= s
+    let bots = s
         .bot_stage
         .poll_with_band(now, s.reduced_motion.get(), s.window_focused && tx.shown(), band_moving, tx);
+    changed |= bots;
     if changed
         && turn_motion_drawn(s, tx)
         && s.bot_stage.active_count() == 0
@@ -3698,7 +3722,7 @@ fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: 
     } else {
         s.live_clock_wake = None;
     }
-    changed
+    (changed, bots)
 }
 
 fn live_word_moving(s: &State) -> bool {
@@ -3719,6 +3743,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.engine_presentation_poll = true;
     let changed = poll_data_in_generation(s, now, tx, lost && answer.is_some()) | presentation_changed | visible_changed;
     s.engine_presentation_poll = false;
+    s.only_words_arrived &= !presentation_changed && !visible_changed;
     changed
 }
 
@@ -4278,7 +4303,10 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     }
 
     changed |= voice_panel::tick(s, now, tx);
-    changed |= ledger_tick(s, now, tx);
+    // Words of the arriving reply are told apart from every other change: with nothing else, finished rows stand.
+    let read = ledger_tick(s, now, tx);
+    let words = read && std::mem::take(&mut s.only_words_arrived);
+    changed |= read && !words;
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
@@ -4298,7 +4326,8 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     phone_section::mirror_desk(s);
     #[cfg(any(test, target_os = "macos"))]
     menu_bar::window::sync_badge(s);
-    changed
+    s.only_words_arrived = words && !changed;
+    changed || words
 }
 
 /// Whether a running turn's motion (the orb, the live word's sweep, a working row's band) is drawn: while any of the

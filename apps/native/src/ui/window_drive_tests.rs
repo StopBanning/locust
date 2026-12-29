@@ -9018,3 +9018,22 @@ fn job258_an_interview_receipt_ready_when_quit_is_requested_is_not_admitted() {
     assert!(rt.state.flight.is_none());
     assert!(!rt.state.sending.is_pending());
 }
+
+#[test]
+fn a_links_words_still_make_room_for_the_next_link_after_a_visit_to_an_empty_conversation() {
+    let (_dirs, _store, mut rt) = boxed_version_window();
+    let home = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+    click(&mut rt, home);
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=First%20link"));
+    assert_eq!(rt.state.draft.text, "First link");
+    // A look at a teammate's conversation, whose box is empty, and back.
+    let mate = if rt.find("teammate-tm_codec").is_some() { "teammate-tm_codec" } else { "rail-tm_codec" };
+    click(&mut rt, mate);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+    assert!(rt.state.draft.text.is_empty());
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    click(&mut rt, home);
+    assert_eq!(rt.state.draft.text, "First link");
+    rt.update(|s, _| crate::link_open::open(s, "locust://new?prompt=Second%20link"));
+    assert_eq!(rt.state.draft.text, "Second link", "an earlier link's words make room; they were never the person's");
+}

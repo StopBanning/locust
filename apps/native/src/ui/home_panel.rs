@@ -423,6 +423,14 @@ struct AwayRead {
     said: HashMap<String, String>,
 }
 
+/// Lands an answer about what happened while the person was away, for tests of what a poll says it changed.
+#[cfg(test)]
+pub(crate) fn answer_away(s: &State, said: HashMap<String, String>) {
+    let root = s.data.as_ref().expect("a store").root().to_path_buf();
+    s.home.away_job.request((), move |()| AwayRead { root, summary: None, said });
+    while s.home.away_job.is_pending() { std::thread::yield_now(); }
+}
+
 pub(super) fn set_away_waker(s: &State, wake: Waker) {
     s.home.away_job.set_waker(wake);
 }

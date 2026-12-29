@@ -2703,6 +2703,37 @@ pub struct Snapshot {
     pub damaged: bool,
 }
 impl Snapshot {
+    /// Whether `next` differs from this only by more words of the reply still arriving, `shown` being the items on
+    /// screen for this one: every other item, and every other fact but the tip's own receipt, is the same. The reply has
+    /// words to show before and after, so where the steps around it are folded cannot have moved either.
+    pub fn only_words_arrived(&self, shown: &[Item], next: &Snapshot) -> bool {
+        // Named one by one, so a new fact has to be given its place here before this builds.
+        let Snapshot {
+            started_label, started_at, started_label_minute, live, recovery, recovery_checkpoint_label, context, items,
+            timings, peer_links, peer_link_index, turn_metas, turn_edits, cost, tip, tip_receipt: _, tip_decision, running,
+            failed, host_card, run_end, interrupted, never_started, busy_note, busy_continue, next_model, next_model_down,
+            sign_in, damaged,
+        } = next;
+        if !self.running || !running || shown.len() != items.len()
+            || self.started_label != *started_label || self.started_at != *started_at
+            || self.started_label_minute != *started_label_minute || self.live != *live || self.recovery != *recovery
+            || self.recovery_checkpoint_label != *recovery_checkpoint_label || self.context != *context
+            || self.timings != *timings || self.peer_links != *peer_links || self.peer_link_index != *peer_link_index
+            || self.turn_metas != *turn_metas || self.turn_edits != *turn_edits || self.cost != *cost || self.tip != *tip
+            || self.tip_decision != *tip_decision || self.failed != *failed || self.host_card != *host_card
+            || self.run_end != *run_end || self.interrupted != *interrupted || self.never_started != *never_started
+            || self.busy_note != *busy_note || self.busy_continue != *busy_continue || self.next_model != *next_model
+            || self.next_model_down != *next_model_down || self.sign_in != *sign_in || self.damaged != *damaged
+        {
+            return false;
+        }
+        let mut other = shown.iter().zip(items).filter(|(was, now)| was != now);
+        let Some((Item::Assistant { item_id: was_id, text: was, r#final: false },
+            Item::Assistant { item_id: now_id, text: now, r#final: false })) = other.next() else { return false };
+        let said = |text: &str| !crate::protocol_tags::shown_text_shared(text).trim().is_empty();
+        other.next().is_none() && was_id == now_id && now.starts_with(was.as_str()) && said(was) && said(now)
+    }
+
     /// App.tsx:10720–10724 (3f8b2e0b2): the marker labels the restored
     /// run, while the elapsed conversation clock still begins at the origin.
     pub fn started_marker_at(&self) -> &str {
@@ -5369,3 +5400,7 @@ fn applying_a_streamed_tool_turn_borrows_projection_event_payloads() {
     assert!(transcript.items.iter().any(|item| matches!(item, Item::Trace(_))));
     assert_eq!(PROJECTION_CLONES.get(), 0, "projection readers must borrow all 32 held payloads");
 }
+
+#[cfg(test)]
+#[path = "only_words_arrived_tests.rs"]
+mod only_words_arrived_tests;
