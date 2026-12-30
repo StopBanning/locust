@@ -92,14 +92,37 @@ impl Pair {
 
     fn both(&mut self,act:impl Fn(&mut rune::Runtime<State>)) { act(&mut self.kept); act(&mut self.cold); }
 
-    fn same(&self,what:&str) {
-        let (kept,cold)=(scene(&self.kept),scene(&self.cold));
+    /// The whole run is one program, so what another test does can move something in one window a moment before the other.
+    /// Only the last pixel of a move that both are making to the same place is waited for; anything else fails at once.
+    fn same(&mut self,what:&str) {
+        let (mut kept,mut cold)=(scene(&self.kept),scene(&self.cold));
+        if kept.tree!=cold.tree && nearly_there(&kept.tree)==nearly_there(&cold.tree) {
+            self.settle();
+            (kept,cold)=(scene(&self.kept),scene(&self.cold));
+        }
         assert!(kept.tree==cold.tree,"{what}: elements differ: {}",first_difference(&kept.tree,&cold.tree));
         assert!(kept.paint==cold.paint,"{what}: paint differs: {}",first_difference(&kept.paint,&cold.paint));
         assert_eq!(kept.accessibility,cold.accessibility,"{what}: accessibility");
         assert_eq!(kept.keyboard,cold.keyboard,"{what}: keyboard order");
         assert_eq!((kept.pages,kept.register),(cold.pages,cold.register),"{what}: pages and the live line");
     }
+}
+
+/// The element list with each place less than a pixel from where it is going written as there.
+fn nearly_there(tree:&str)->String {
+    static PLACE:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||
+        regex::Regex::new(r"rect: \[([^\]]*)\], target: \[([^\]]*)\]").unwrap());
+    PLACE.replace_all(tree,|found:&regex::Captures| {
+        let numbers=|n:usize|found[n].split(',').map(|v|v.trim().parse::<f32>().unwrap()).collect::<Vec<_>>();
+        if numbers(1).iter().zip(numbers(2)).all(|(at,to)|(at-to).abs()<1.0) { format!("there: [{}]",&found[2]) } else { found[0].to_owned() }
+    }).into_owned()
+}
+#[test]
+fn only_the_last_pixel_of_a_move_is_waited_for() {
+    let at=|x:&str,to:&str|nearly_there(&format!("Element {{ rect: [{x}, 2.0], target: [{to}, 2.0], opacity: 1.0 }}"));
+    assert_eq!(at("6.125","6.0"),at("6.0","6.0"));
+    assert_ne!(at("8.0","6.0"),at("6.0","6.0"),"still on its way");
+    assert_ne!(at("6.0","6.0"),at("6.5","6.5"),"another place");
 }
 
 fn arriving(next:&mut ledger::Snapshot)->&mut String {
