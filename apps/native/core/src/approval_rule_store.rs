@@ -155,8 +155,30 @@ fn load_from(store: &Store, locked: bool) -> Result<Vec<StoredRule>, String> {
     parsed_rule_file(&raw)
 }
 
+/// The fields a rule is written with; any other a saved rule holds is kept as it was.
+const RULE_FIELDS: [&str; 9] = ["ruleId", "effect", "kind", "pattern", "teammateId", "folder", "createdAt", "uses", "lastUsedAt"];
+
 fn save(store: &Store, rules: &[StoredRule]) -> Result<(), String> {
-    store.save_json(FILE_NAME, &to_json(rules))
+    let mut file = to_json(rules);
+    // Every write follows a whole read of the file under the same gate, so what it holds is known to read; a field
+    // this version does not know, on the file or on a rule still saved, is kept.
+    if let Ok(before) = store.seeded_json_locked(FILE_NAME, empty_file()) {
+        let old_rules = before["rules"].as_array().cloned().unwrap_or_default();
+        for row in file["rules"].as_array_mut().into_iter().flatten() {
+            let old = old_rules.iter().find(|r| r.get("ruleId").is_some() && r.get("ruleId") == row.get("ruleId"));
+            for (key, value) in old.and_then(Value::as_object).into_iter().flatten() {
+                if !RULE_FIELDS.contains(&key.as_str()) {
+                    row[key] = value.clone();
+                }
+            }
+        }
+        for (key, value) in before.as_object().into_iter().flatten() {
+            if file.get(key).is_none() {
+                file[key] = value.clone();
+            }
+        }
+    }
+    store.save_json(FILE_NAME, &file)
 }
 
 pub fn list(store: &Store) -> Result<Vec<StoredRule>, String> {
