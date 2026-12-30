@@ -46,26 +46,6 @@ pub(crate) struct ClassDiagram {
     pub notes: Vec<Note>,
 }
 
-/// Relationship tokens, longest first: `(token, start_head, end_head, line)`.
-const RELS: &[(&str, Head, Head, Line)] = &[
-    ("<|..", Head::OpenTriangle, Head::None, Line::Dotted),
-    ("..|>", Head::None, Head::OpenTriangle, Line::Dotted),
-    ("<|--", Head::OpenTriangle, Head::None, Line::Solid),
-    ("--|>", Head::None, Head::OpenTriangle, Line::Solid),
-    ("*--", Head::DiamondFilled, Head::None, Line::Solid),
-    ("--*", Head::None, Head::DiamondFilled, Line::Solid),
-    ("o--", Head::DiamondOpen, Head::None, Line::Solid),
-    ("--o", Head::None, Head::DiamondOpen, Line::Solid),
-    ("<-->", Head::Arrow, Head::Arrow, Line::Solid),
-    ("<..>", Head::Arrow, Head::Arrow, Line::Dotted),
-    ("-->", Head::None, Head::Arrow, Line::Solid),
-    ("<--", Head::Arrow, Head::None, Line::Solid),
-    ("..>", Head::None, Head::Arrow, Line::Dotted),
-    ("<..", Head::Arrow, Head::None, Line::Dotted),
-    ("--", Head::None, Head::None, Line::Solid),
-    ("..", Head::None, Head::None, Line::Dotted),
-];
-
 pub(crate) fn parse<'a>(header: &'a str, body: &[&'a str], rejected: &mut Option<crate::Rejected<'a>>) -> Option<ClassDiagram> {
     let mut p = Parser {
         d: ClassDiagram { title: None, dir: Dir::Down, classes: Vec::new(), edges: Vec::new(), namespaces: Vec::new(), notes: Vec::new() },
@@ -296,9 +276,9 @@ impl Parser {
             Some(at) => (&s[..at], Some(clean_quoted(&s[at + 1..]))),
             None => (s, None),
         };
-        let (pos, &(tok, start_h, end_h, line)) = find_rel(lhs_rel)?;
+        let (pos, len, start_h, end_h, line) = find_rel(lhs_rel)?;
         let (left_id, left_card) = parse_side(lhs_rel[..pos].trim(), true)?;
-        let (right_id, right_card) = parse_side(lhs_rel[pos + tok.len()..].trim(), false)?;
+        let (right_id, right_card) = parse_side(lhs_rel[pos + len..].trim(), false)?;
         let left_id = self.styles.strip_inline(&left_id)?;
         let right_id = self.styles.strip_inline(&right_id)?;
         let from = self.ensure_class(&left_id)?;
@@ -457,28 +437,68 @@ fn find_colon_outside_quotes(s: &str) -> Option<usize> {
     None
 }
 
-fn find_rel(s: &str) -> Option<(usize, &'static (&'static str, Head, Head, Line))> {
+/// classDiagram.jison relation: an optional relation type, `--` or `..`, an optional relation type; each type is
+/// `<|` or `|>` (extension), `*` (composition), `o` (aggregation, a word of its own), `<` or `>` (dependency) or `()`
+/// (lollipop). Where the relation starts, how long it is, its two heads and its line.
+fn find_rel(s: &str) -> Option<(usize, usize, Head, Head, Line)> {
+    let b = s.as_bytes();
     let mut quoted = false;
-    for (i, ch) in s.char_indices() {
-        if ch == '"' {
+    for i in 0..b.len() {
+        if b[i] == b'"' {
             quoted = !quoted;
             continue;
         }
-        if quoted {
+        let line = match b.get(i..i + 2) {
+            _ if quoted => continue,
+            Some(b"--") => Line::Solid,
+            Some(b"..") => Line::Dotted,
+            _ => continue,
+        };
+        let (start, before) = head_before(&s[..i]);
+        let (end, after) = head_after(&s[i + 2..]);
+        // A plain `--` inside a hyphenated identifier like `rune-kit` is no relation.
+        let prev = s[..i].chars().next_back();
+        let next = s[i + 2..].chars().next();
+        if before + after == 0 && prev.is_some_and(|c| c.is_alphanumeric()) && next.is_some_and(|c| c.is_alphanumeric()) {
             continue;
         }
-        if let Some(rel) = RELS.iter().find(|r| s[i..].starts_with(r.0)) {
-            // Avoid matching a single `-` inside a hyphenated identifier like `rune-kit`:
-            // `--` only counts as a relation when whitespace or a quote borders it.
-            let prev = s[..i].chars().next_back();
-            let next = s[i + rel.0.len()..].chars().next();
-            if rel.0 == "--" && prev.is_some_and(|c| c.is_alphanumeric()) && next.is_some_and(|c| c.is_alphanumeric()) {
-                continue;
-            }
-            return Some((i, rel));
-        }
+        return Some((i - before, before + 2 + after, start, end, line));
     }
     None
+}
+
+fn head_of(token: &str) -> Head {
+    match token {
+        "<|" | "|>" => Head::OpenTriangle,
+        "*" => Head::DiamondFilled,
+        "o" => Head::DiamondOpen,
+        "<" | ">" => Head::Arrow,
+        _ => Head::Circle,
+    }
+}
+
+const TYPES: [&str; 7] = ["<|", "|>", "()", "*", "<", ">", "o"];
+
+fn head_before(s: &str) -> (Head, usize) {
+    for t in TYPES {
+        if let Some(rest) = s.strip_suffix(t)
+            && (t != "o" || rest.ends_with(char::is_whitespace))
+        {
+            return (head_of(t), t.len());
+        }
+    }
+    (Head::None, 0)
+}
+
+fn head_after(s: &str) -> (Head, usize) {
+    for t in TYPES {
+        if let Some(rest) = s.strip_prefix(t)
+            && (t != "o" || !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        {
+            return (head_of(t), t.len());
+        }
+    }
+    (Head::None, 0)
 }
 
 fn parse_side(s: &str, left: bool) -> Option<(String, Option<String>)> {
