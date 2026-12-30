@@ -463,6 +463,9 @@ struct InnerState {
     deferred_alerts: VecDeque<DeferredPhoneAlert>,
     slept_connections: HashSet<u64>,
     deferred_replies: VecDeque<DeferredPhoneReply>,
+    /// How many replies the line that was up has taken. One that failed meanwhile knows by it that its own line works
+    /// again; what an earlier line still took says nothing of this one.
+    replies_taken: u64,
     pairing: Option<PairingState>,
     message: Option<String>,
     attempt: u32,
@@ -481,6 +484,15 @@ struct InnerState {
     device_lines: HashMap<String, VecDeque<DeviceMessage>>,
     github_epoch:u64,
     github_closing:bool,
+}
+
+impl InnerState {
+    /// The line `on` took a reply.
+    fn reply_taken(&mut self, on: Option<u64>) {
+        if on.is_some() && self.socket.as_ref().map(|(id, _)| *id) == on {
+            self.replies_taken += 1;
+        }
+    }
 }
 
 struct DeferredPhoneAlert {
@@ -1075,6 +1087,7 @@ impl PhoneAnywhere {
                     deferred_alerts: VecDeque::new(),
                     slept_connections: HashSet::new(),
                     deferred_replies: VecDeque::new(),
+                    replies_taken: 0,
                     pairing: None,
                     message: None,
                     attempt: 0,
@@ -3243,19 +3256,23 @@ impl PhoneAnywhereInner {
     }
 
     fn send_device_reply(&self, device: &str, message: &DeviceMessage, frame: Value) {
-        let socket = {
+        let (socket, taken) = {
             let st = self.state.lock().unwrap();
             if !message.can_finish(&st, device) {
                 return;
             }
-            if st.connected { st.socket.clone() } else { None }
+            (if st.connected { st.socket.clone() } else { None }, st.replies_taken)
         };
         let tried = socket.as_ref().map(|(id, _)| *id);
         // A reply the line did not take waits for the next line. The phone asked by number, so one that did arrive after
         // all is only answered twice.
         if socket.is_some_and(|(_, socket)| socket.send(frame.to_string()).is_ok()) {
             // This line takes replies again: what an earlier refusal left behind goes too.
-            let waiting = !self.state.lock().unwrap().deferred_replies.is_empty();
+            let waiting = {
+                let mut st = self.state.lock().unwrap();
+                st.reply_taken(tried);
+                !st.deferred_replies.is_empty()
+            };
             if let Some(line) = tried.filter(|_| waiting) {
                 self.flush_device_replies(line);
             }
@@ -3271,17 +3288,19 @@ impl PhoneAnywhereInner {
                 refused: u8::from(tried.is_some()),
             });
         }
-        // The next line can be up already, its own look at the waiting replies behind it.
+        // The next line can be up already, its own look at the waiting replies behind it. So can this one again: a reply
+        // it took meanwhile found nothing waiting.
         let line = st.socket.as_ref().filter(|_| st.connected).map(|(id, _)| *id);
+        let again = st.replies_taken != taken;
         drop(st);
-        if let Some(line) = line.filter(|line| Some(*line) != tried) {
+        if let Some(line) = line.filter(|line| again || Some(*line) != tried) {
             self.flush_device_replies(line);
         }
     }
 
     fn flush_device_replies(&self, mut connection: u64) {
         loop {
-            let (socket, mut reply) = {
+            let (socket, mut reply, taken) = {
                 let mut st = self.state.lock().unwrap();
                 if !st.connected || st.disposed { return; }
                 let Some((id, socket)) = &st.socket else { return };
@@ -3291,15 +3310,19 @@ impl PhoneAnywhereInner {
                 if !device_still_linked(&st, &reply.device, &reply.room, &reply.link) {
                     continue;
                 }
-                (socket, reply)
+                (socket, reply, st.replies_taken)
             };
-            if socket.send(reply.frame.to_string()).is_err() {
+            if socket.send(reply.frame.to_string()).is_ok() {
+                self.state.lock().unwrap().reply_taken(Some(connection));
+            } else {
                 reply.refused += 1;
                 let mut st = self.state.lock().unwrap();
                 if reply.refused < REPLY_LINES && device_still_linked(&st, &reply.device, &reply.room, &reply.link) {
                     st.deferred_replies.push_front(reply);
                     // A line that came while this one was failing found nothing waiting: it is this worker's to use.
-                    match st.socket.as_ref().filter(|(id, _)| st.connected && *id != connection) {
+                    // So it is when this same line took another reply meanwhile, which found nothing waiting either.
+                    let again = st.replies_taken != taken;
+                    match st.socket.as_ref().filter(|(id, _)| st.connected && (again || *id != connection)) {
                         Some((id, _)) => connection = *id,
                         None => return,
                     }
