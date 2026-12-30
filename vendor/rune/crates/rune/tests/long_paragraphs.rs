@@ -411,7 +411,7 @@ struct Mixed { pieces: usize }
 /// overlapping highlights (some colouring their letters, one ringed, one only a background over a
 /// coloured one), a link across lines, right-to-left words, a selectable paragraph of pills, and
 /// texts cut short by "…" (at the end, the start, the middle, and after two lines) whose
-/// highlights reach past the cut.
+/// highlights reach past the cut, and pills whose labels wrap.
 fn mixed(m: &Mixed, _: &mut rune::Cx<Mixed>) -> rune::El {
     use rune::{Link, LinkPaint, PillStyle, TextHighlight, col};
     let style = TextStyle::new(14.0, 400.0).lh(20.0);
@@ -450,6 +450,21 @@ fn mixed(m: &Mixed, _: &mut rune::Cx<Mixed>) -> rune::El {
         .child(para("head", 220.0).truncate_head())
         .child(para("middle", 220.0).truncate_middle())
         .child(para("clamped", 240.0).max_lines(2))
+        .child(long_pills(m.pieces))
+}
+
+/// A narrow paragraph of pills whose labels are wider than a line, so each wraps onto the next.
+fn long_pills(pieces: usize) -> rune::El {
+    use rune::PillStyle;
+    let (mut text, mut pills) = (String::new(), Vec::new());
+    for i in 0..pieces.div_ceil(6) {
+        text.push_str(["see ", "and ", "then "][i % 3]);
+        let start = text.len();
+        text.push_str("a label far too long for one line of this narrow paragraph");
+        pills.push((start..text.len(), PillStyle::new().bg(ink(i))));
+        text.push_str(" done. ");
+    }
+    rune::rich(text, Vec::new()).key("long pills").font(TextStyle::new(14.0, 400.0).lh(20.0)).w(150.0).pills(pills)
 }
 
 #[test]
