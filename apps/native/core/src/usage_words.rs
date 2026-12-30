@@ -30,10 +30,8 @@ pub fn usage_window_label(said: &str, now: DateTime<Utc>) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageWindow {
     pub name: String,
-    /// Consumption: bars and warning tones use it.
+    /// How much is used, also where the agent reported what is left: the figure, the bar and the warning tones all say it.
     pub percent: u32,
-    /// The runtime reported remaining quota instead.
-    pub remaining: Option<u32>,
     pub resets: Option<String>,
     /// Its reset has passed since the reading: what it said is no longer true.
     pub expired: bool,
@@ -55,7 +53,6 @@ pub fn usage_windows_of(said: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
         out.push(UsageWindow {
             name: format!("{} window", c[1].trim()),
             percent: if left { 100 - value } else { value },
-            remaining: left.then_some(value),
             resets: reset.map(|r| usage_window_label(&r, now)),
             expired,
         });
@@ -120,12 +117,8 @@ pub fn usage_window_sentence(said: &str, now: DateTime<Utc>) -> String {
             if w.expired {
                 return format!("the {} has reset since", w.name);
             }
-            let tail = match w.remaining {
-                Some(_) => " left",
-                None if first => " used",
-                None => "",
-            };
-            let text = format!("{}% of the {}{tail}{}", w.remaining.unwrap_or(w.percent), w.name, w.resets.as_ref().map(|r| format!(", resets {r}")).unwrap_or_default());
+            let tail = if first { " used" } else { "" };
+            let text = format!("{}% of the {}{tail}{}", w.percent, w.name, w.resets.as_ref().map(|r| format!(", resets {r}")).unwrap_or_default());
             first = false;
             text
         })
@@ -190,9 +183,9 @@ mod tests {
     }
 
     #[test]
-    fn a_window_of_remaining_quota_says_left_and_counts_its_use() {
+    fn a_window_reported_as_what_is_left_says_what_is_used() {
         let windows = usage_windows_of("week window 15% left", Utc::now());
-        assert_eq!(windows, vec![UsageWindow { name: "week window".into(), percent: 85, remaining: Some(15), resets: None, expired: false }]);
-        assert_eq!(usage_window_sentence("week window 15% left", Utc::now()), "15% of the week window left");
+        assert_eq!(windows, vec![UsageWindow { name: "week window".into(), percent: 85, resets: None, expired: false }]);
+        assert_eq!(usage_window_sentence("week window 15% left", Utc::now()), "85% of the week window used");
     }
 }

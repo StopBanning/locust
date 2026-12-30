@@ -426,6 +426,10 @@ impl State {
 thread_local! {
     /// Called once by this test's thread as it comes to wait for its turn.
     pub(crate) static AT_THE_GATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once by this test's thread when it has its turn, before it looks at its place in the chat.
+    pub(crate) static BEFORE_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Called once by this test's thread as it writes its place in the chat.
+    pub(crate) static WRITING_THE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// How often a link started by this test's thread looks at the refusal and its commands.
     static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
 }
@@ -438,7 +442,7 @@ fn ticker_period() -> Duration {
 }
 
 #[derive(Default)]
-struct StopSignal {
+pub(crate) struct StopSignal {
     stopped: Mutex<bool>,
     wake: Condvar,
     #[cfg(test)]
@@ -526,28 +530,14 @@ impl EventsAdapter {
         if self.stopped.is_stopped() {
             return true;
         }
-        if next.is_some_and(|next| !self.save_offset(next)) {
-            return false;
+        match next.map(|next| link.persist_place(next, |state| self.current(state))) {
+            Some(Err(_)) => return false,
+            // The link was let go meanwhile, so its place did not move: whoever looks next is given this one again.
+            Some(Ok(false)) => return true,
+            Some(Ok(true)) | None => {}
         }
         take(&link);
         true
-    }
-
-    /// Moves the place in the chat, on disk too. A place the disk refused is put back.
-    fn save_offset(&self, offset: i64) -> bool {
-        let Some(link) = self.link.upgrade() else { return true };
-        let before = {
-            let mut s = crate::invariants::lock(&link.state);
-            if !self.current(&s) { return true; }
-            let Some(sv) = s.saved.as_mut() else { return true };
-            sv.offset.replace(offset)
-        };
-        if link.persist_snapshot(None).is_ok() { return true; }
-        let mut s = crate::invariants::lock(&link.state);
-        if self.current(&s) && let Some(sv) = s.saved.as_mut() && sv.offset == Some(offset) {
-            sv.offset = before;
-        }
-        false
     }
 }
 
@@ -679,7 +669,9 @@ impl ChatEvents for EventsAdapter {
     }
 
     fn set_offset(&self, offset: i64) {
-        self.save_offset(offset);
+        if let Some(link) = self.link.upgrade() {
+            let _ = link.persist_place(offset, |state| self.current(state));
+        }
     }
 }
 
@@ -1230,6 +1222,33 @@ impl ChatLink {
         }
     }
 
+    /// Moves the place in the chat: on disk first, and only then for the next look. A place nobody could save is never
+    /// asked past, whatever becomes of the link while it is written. False when the link is not `current` any more.
+    fn persist_place(&self, offset: i64, current: impl Fn(&State) -> bool) -> std::io::Result<bool> {
+        #[cfg(test)]
+        if let Some(before) = BEFORE_THE_PLACE.with(|hook| hook.borrow_mut().take()) {
+            before();
+        }
+        let _guard = crate::invariants::gate(&self.persist_lock);
+        let mut moved = {
+            let s = crate::invariants::lock(&self.state);
+            if !current(&s) { return Ok(false); }
+            let Some(saved) = s.saved.clone() else { return Ok(true) };
+            saved
+        };
+        moved.offset = Some(offset);
+        #[cfg(test)]
+        if let Some(writing) = WRITING_THE_PLACE.with(|hook| hook.borrow_mut().take()) {
+            writing();
+        }
+        write_private_file(&self.file, &saved_to_json(&moved).to_string())?;
+        // Whatever else changed meanwhile waits for this lock to be written, with this place in it.
+        if let Some(saved) = crate::invariants::lock(&self.state).saved.as_mut().filter(|saved| saved.bot == moved.bot) {
+            saved.offset = Some(offset);
+        }
+        Ok(true)
+    }
+
     pub fn keeps_key(&self) -> bool {
         let Ok(text) = std::fs::read_to_string(&self.file) else {
             return false;
@@ -1577,19 +1596,20 @@ impl ChatLink {
         self.stop_transport();
     }
 
-    fn stop_transport(&self) {
-        let transport = {
-            let mut s = crate::invariants::lock(&self.state);
-            if let Some(signal) = s.ticker_stop.take() {
-                signal.stop();
-            }
-            s.connected = false;
-            s.sleep_gaps.clear();
-            s.transport.take()
-        };
+    pub(crate) fn stop_transport(&self) {
+        let transport = Self::let_go(&mut crate::invariants::lock(&self.state));
         if let Some(t) = transport {
             t.stop();
         }
+    }
+
+    fn let_go(s: &mut State) -> Option<Arc<dyn ChatTransport>> {
+        if let Some(signal) = s.ticker_stop.take() {
+            signal.stop();
+        }
+        s.connected = false;
+        s.sleep_gaps.clear();
+        s.transport.take()
     }
 
     fn start_transport(self: &Arc<Self>) {
@@ -1628,15 +1648,7 @@ impl ChatLink {
             while stop_signal.wait(every) {
                 let Some(link) = weak.upgrade() else { return };
                 let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Some(refused) = (link.options.refusal)() {
-                        {
-                            let mut s = crate::invariants::lock(&link.state);
-                            s.message = Some(refused);
-                            s.off_by_policy = true;
-                        }
-                        link.stop_transport();
-                        let settings = link.settings();
-                        link.emit_changed(settings);
+                    if (link.options.refusal)().is_some() && link.stop_as_refused(&stop_signal) {
                         return true;
                     }
                     link.refresh_commands(false);
@@ -1648,6 +1660,36 @@ impl ChatLink {
                 }
             }
         });
+    }
+
+    /// The organization turned chat off: the link stops and says why, until it is allowed again. `looked` is the link the
+    /// refusal was seen for: one removed, replaced or allowed again while a message was in hand is left as it is, and the
+    /// answer is false.
+    pub(crate) fn stop_as_refused(&self, looked: &Arc<StopSignal>) -> bool {
+        let transport = {
+            // Not in the middle of a message: one whose place is saved is never asked for again, so it is answered first,
+            // and the answer needs the bot.
+            let _turn = crate::invariants::gate(&self.turn_lock);
+            let Some(refused) = (self.options.refusal)() else { return false };
+            let mut s = crate::invariants::lock(&self.state);
+            if !s.ticker_stop.as_ref().is_some_and(|signal| Arc::ptr_eq(signal, looked)) {
+                return false;
+            }
+            s.message = Some(refused);
+            s.off_by_policy = true;
+            Self::let_go(&mut s)
+        };
+        if let Some(t) = transport {
+            t.stop();
+        }
+        self.emit_changed(self.settings());
+        true
+    }
+
+    /// What the link's own look holds while it runs.
+    #[cfg(test)]
+    pub(crate) fn looking(&self) -> Arc<StopSignal> {
+        crate::invariants::lock(&self.state).ticker_stop.clone().expect("the link is running")
     }
 
     fn send_raw(&self, text: &str, extra: ChatSendExtra) -> Option<String> {

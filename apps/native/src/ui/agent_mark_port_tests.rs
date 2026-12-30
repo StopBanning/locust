@@ -125,7 +125,7 @@ fn reset_and_reading_captions_take_their_css_ink_and_space() {
 
 // case: uses consumption for bar width and warning tone, but names the remaining percentage
 #[test]
-fn antigravitys_card_writes_whats_left_and_fills_only_whats_used() {
+fn antigravitys_card_writes_and_fills_whats_used() {
     let said = "Gemini: 5-hour window 95% left · Gemini: weekly window 67% left · Claude and GPT: 5-hour window 100% left · Claude and GPT: weekly window 20% left · resets 2099-10-10T19:09:25Z · as of 2026-10-07T04:00:00Z";
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-10T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
     let mut rt = Runtime::new((said, now), |(said, now), _| {
@@ -144,12 +144,12 @@ fn antigravitys_card_writes_whats_left_and_fills_only_whats_used() {
         assert!((f.rect[2] - w * fraction).abs() < 1.0, "{:?}", f.rect);
         assert_eq!(f.fill, crate::look::controls::Look::new(true).c(colour));
     };
-    check("Gemini: 5-hour", "95% left", 0.05, "text-secondary");
-    check("Claude and GPT: weekly", "20% left", 0.80, "amber");
+    check("Gemini: 5-hour", "5% used", 0.05, "text-secondary");
+    check("Claude and GPT: weekly", "80% used", 0.80, "amber");
     assert!(by_key(&elements, "usage-meters-read").text.as_deref().unwrap().starts_with("Read from your account at "));
     let help = by_key(&elements, "usage-meters").help.as_deref().unwrap();
-    assert!(help.contains("95% of the Gemini: 5-hour window left"));
-    assert!(help.contains("20% of the Claude and GPT: weekly window left"));
+    assert!(help.contains("5% of the Gemini: 5-hour window used"));
+    assert!(help.contains("80% of the Claude and GPT: weekly window"));
 }
 
 fn styled_card_window(
@@ -199,7 +199,7 @@ fn the_usage_window_label_and_percent_share_their_baseline() {
                 row().items_baseline()
                     .child(text("Weekly").key("reference-label")
                         .font((TextStyle { size: label_size, ..crate::look::type_::BODY }).lh(label_size * leading)))
-                    .child(text("64%").key("reference-figure")
+                    .child(text("64% used").key("reference-figure")
                         .font((TextStyle { size: figure_size, ..crate::look::type_::BODY }).mono().features("'tnum' 1").lh(figure_size * leading)))
             }, dark, smoothing, 4.0);
             let actual = measure(&rt, "usage-meter-0-name", "usage-meter-0-figure");
